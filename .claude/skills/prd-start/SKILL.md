@@ -165,11 +165,11 @@ The claim needs no release once the issue closes (`/prd-close`, or the PR that c
 ### Git Branch Management
 
 1. **Check current branch**: Run `git branch --show-current`
-2. **If on `main` or `master`**: Create and switch to feature branch:
+2. **If on `main` or `master`**: ask the user whether they want a worktree or a regular branch (CLAUDE.md rule 1). For a worktree, run `/worktree-prd` for this PRD; for a branch, create and switch to it:
    ```bash
    git checkout -b feature/prd-[issue-id]-[feature-name]
    ```
-3. **If already on a feature branch**: Verify it's the correct branch for this PRD
+3. **If already on a feature branch**: Verify it's the correct branch for this PRD. A dispatched unit's `agent/dispatch-prd-[issue-id]` branch, and the branch or worktree `/prd-full` set up from its `mode`, are correct: CLAUDE.md rule 1 asks nothing there.
 
 ### Development Environment Setup
 - **Dependencies**: Install any new dependencies required by the PRD
