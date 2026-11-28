@@ -1434,6 +1434,7 @@ dependencies = [
  "getrandom 0.4.3",
  "gtk",
  "http",
+ "icu_normalizer",
  "keyring",
  "libc",
  "objc2",

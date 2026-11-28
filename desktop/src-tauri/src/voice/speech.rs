@@ -748,13 +748,21 @@ fn starts_as_mp3(bytes: &[u8]) -> bool {
 /// Whether two texts say the same words in the same order, ignoring case,
 /// punctuation and spacing: "agent/fix-123." and "Agent fix 123" are the same,
 /// "Should I fix them?" and "Yes, fix them." are not.
+///
+/// Both are NFKC-normalised first, so the same word spelled with a
+/// precomposed letter ("é") in one and a letter plus a combining mark ("e" and
+/// U+0301) in the other is one word rather than a split at the mark (PR
+/// #2583's review).
 pub fn same_words(a: &str, b: &str) -> bool {
-    fn words(text: &str) -> impl Iterator<Item = String> + '_ {
-        text.split(|c: char| !c.is_alphanumeric())
+    fn words(text: &str) -> Vec<String> {
+        let normalised = icu_normalizer::ComposingNormalizerBorrowed::new_nfkc().normalize(text);
+        normalised
+            .split(|c: char| !c.is_alphanumeric())
             .filter(|word| !word.is_empty())
             .map(str::to_lowercase)
+            .collect()
     }
-    words(a).eq(words(b))
+    words(a) == words(b)
 }
 
 #[cfg(test)]
@@ -1043,6 +1051,10 @@ mod tests {
     fn voice_speech_same_words_ignores_case_punctuation_and_spacing() {
         assert!(same_words("Pushed agent/fix-123.", "pushed agent fix 123"));
         assert!(same_words("Ça marche, merci.", "ça  marche merci"));
+        // A precomposed letter and the same letter with a combining mark are
+        // one word (PR #2583's review).
+        assert!(same_words("Caf\u{e9} ouvert", "Cafe\u{301} ouvert"));
+        assert!(!same_words("Caf\u{e9}", "Cafe"));
         assert!(!same_words("Say yes, no, or always.", "Say yes or no."));
         assert!(!same_words("fix them", "them fix"));
     }

@@ -21,6 +21,14 @@ serde_json = "1"
 # crate in the graph: this crate already links `base64 0.23.1` through
 # `reqwest` and `tauri-codegen`, and this names the same version.
 base64 = "0.23"
+# Issue #2538: `voice/speech.rs`'s `same_words` compares OpenAI's transcript
+# with the sentence after NFKC normalisation, so a precomposed "é" and an "e"
+# plus a combining accent are one word (PR #2583's review). Not a new crate:
+# `icu_normalizer 2.4.0` with `compiled_data` is already linked through
+# `url` -> `idna` -> `idna_adapter`. Default features off: they add
+# `utf16_iter`, which brings `utf16_iter` and `write16` into the lockfile, and
+# only `str` normalisation is used.
+icu_normalizer = { version = "2.4", default-features = false, features = ["compiled_data"] }
 # PRD #1401: `unstable` is what exposes `Window::add_child`, the child webview
 # the in-app pull request browser is drawn in (`pr_browser.rs`). It adds no
 # crate; what it changes is that the main webview, too, is created as a child
