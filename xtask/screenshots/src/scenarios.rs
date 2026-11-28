@@ -228,6 +228,11 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Desktop],
     },
     Scenario {
+        name: "agent-cards-press-no-answer",
+        description: "One card's Go ahead sent from its review on a deck that never answered: the review reads \"No answer\", says the deck may still deliver it, and offers only Close (issue #2490).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
         name: "agent-cards-actions-editor",
         description: "The desktop Card actions editor, opened from the daemon's ⋯ menu and titled with its name: the form for a new action, Deploy it, with its text over two lines and its icon grid open on the rocket; the listed actions are below it (PRD #2374 decision 2026-11-24, PR #2491 decision 2026-11-25).",
         clients: &[Client::Desktop],

@@ -2104,7 +2104,8 @@ async fn interrupted_work_start_over(
 /// refuses an action that changed since (`stale_action`). The answer is the
 /// daemon's result as is — a refusal is `outcome: "refused"` with its code —
 /// or `daemon_replaced` / `unsupported`. `request_id` names the press, so a
-/// repeat sends nothing again.
+/// repeat sends nothing again. The wait is bounded (issue #2490,
+/// [`agent_card_invoke_on`]).
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn agent_card_invoke(
@@ -2121,9 +2122,6 @@ async fn agent_card_invoke(
     instance_id: String,
 ) -> Result<dot_agent_deck::agent_cards::CardActionResult, String> {
     ensure_main_webview(&webview)?;
-    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
-    let daemon = state.daemon.trusted(scope.endpoint()).await?;
-    daemon.require_compatible()?;
     let target = dot_agent_deck::agent_cards::CardActionTarget {
         instance_id,
         pane_id,
@@ -2131,25 +2129,120 @@ async fn agent_card_invoke(
         action_id,
         action_token,
     };
-    let answer = match daemon
-        .client
-        .invoke_card_action(&target, &request_id, confirm, text.as_deref())
-        .await
+    agent_card_invoke_on(
+        &state,
+        &deck_id,
+        &target,
+        &request_id,
+        confirm,
+        text.as_deref(),
+    )
+    .await
+}
+
+/// How long the desktop waits for a daemon's answer to one card press (issue
+/// #2490): what a one-entry executed batch is allowed
+/// ([`card_batch_reply_timeout`]), since the daemon does the same work for a
+/// press as for one batch entry — a prompt is an in-memory post, a close waits
+/// for its agent to stop.
+pub(crate) fn card_action_reply_timeout() -> Duration {
+    card_batch_reply_timeout(dot_agent_deck::agent_cards::CardBatchMode::Execute, 1)
+}
+
+/// A single press's answer whose fate the bridge cannot confirm (issue
+/// #2490): outcome [`CARD_BATCH_UNKNOWN`] with `code`, as an executed batch
+/// entry's would be. Neither `refused` ("not sent") nor `sent`.
+fn card_action_unknown(
+    request_id: &str,
+    code: &str,
+    message: &str,
+) -> dot_agent_deck::agent_cards::CardActionResult {
+    dot_agent_deck::agent_cards::CardActionResult {
+        request_id: request_id.to_string(),
+        outcome: CARD_BATCH_UNKNOWN.to_string(),
+        message_id: None,
+        kept_worktree: None,
+        code: Some(code.to_string()),
+        message: Some(safe_message(message)),
+        entry_revision: None,
+    }
+}
+
+/// [`agent_card_invoke`] minus the webview (issue #2490).
+///
+/// The whole command — acquiring the trusted link, then the exchange — runs
+/// against one deadline, [`card_action_reply_timeout`] from when it starts,
+/// as a batch does ([`agent_card_invoke_batch_on`]):
+///
+/// - a failure known to come before the request was written (the deck could
+///   not be reached or trusted in time, its `Hello` failed or was declined)
+///   is an error, which the webview shows as not sent; a daemon that replaced
+///   the one that listed the card is `refused` with `daemon_replaced`, nothing
+///   sent.
+/// - a failure after it was written (the connection broke, the reply was cut
+///   off or unreadable) is outcome [`CARD_BATCH_UNKNOWN`] with
+///   [`CODE_CARD_BATCH_CONNECTION_LOST`]: the daemon may have acted on it.
+/// - the bound running out once the link is held is outcome
+///   [`CARD_BATCH_UNKNOWN`] with [`CODE_CARD_BATCH_NO_ANSWER`]: the bound does
+///   not say whether the request was written, and the deck may still deliver
+///   it, so it claims neither.
+///
+/// Nothing is sent again: the user decides, from the card, whether to.
+pub(crate) async fn agent_card_invoke_on(
+    state: &DesktopState,
+    deck_id: &str,
+    target: &dot_agent_deck::agent_cards::CardActionTarget,
+    request_id: &str,
+    confirm: bool,
+    text: Option<&str>,
+) -> Result<dot_agent_deck::agent_cards::CardActionResult, String> {
+    let deadline = card_action_reply_timeout();
+    let until = tokio::time::Instant::now() + deadline;
+    let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
+    let daemon = match tokio::time::timeout_at(until, state.daemon.trusted(scope.endpoint())).await
     {
-        Ok(answer) => answer,
-        Err(ClientError::DaemonRestarted | ClientError::DaemonUnnamed) => {
+        Ok(Ok(daemon)) => daemon,
+        Ok(Err(error)) => return Err(safe_message(error)),
+        Err(_) => {
+            return Err(format!(
+                "the deck could not be reached within {}s; nothing was sent",
+                deadline.as_secs()
+            ));
+        }
+    };
+    daemon.require_compatible()?;
+    let reply = daemon
+        .client
+        .invoke_card_action(target, request_id, confirm, text);
+    let answer = match tokio::time::timeout_at(until, reply).await {
+        Ok(Ok(answer)) => answer,
+        Ok(Err(ClientError::DaemonRestarted | ClientError::DaemonUnnamed)) => {
             return Ok(dot_agent_deck::agent_cards::CardActionResult::refused(
-                &request_id,
+                request_id,
                 dot_agent_deck::agent_cards::CODE_DAEMON_REPLACED,
                 "the deck's daemon was restarted after this card was read; nothing was sent",
             ));
         }
-        Err(error) => return Err(safe_message(error.to_string())),
+        Ok(Err(ClientError::Unanswered(detail))) => {
+            return Ok(card_action_unknown(
+                request_id,
+                CODE_CARD_BATCH_CONNECTION_LOST,
+                &card_batch_connection_lost_message(&detail),
+            ));
+        }
+        Ok(Err(error)) => return Err(safe_message(error.to_string())),
+        Err(_) => {
+            return Ok(card_action_unknown(
+                request_id,
+                CODE_CARD_BATCH_NO_ANSWER,
+                &card_batch_no_answer_message(deadline),
+            ));
+        }
     };
     Ok(match answer {
         GatedQuery::Answered(result) => result,
         GatedQuery::Unsupported => dot_agent_deck::agent_cards::CardActionResult::refused(
-            &request_id,
+            request_id,
             "unsupported",
             "this deck's daemon does not support agent cards; upgrade it to act on cards",
         ),
@@ -2325,7 +2418,8 @@ pub(crate) async fn agent_card_catalog_edit_on(
     }
 }
 
-/// Issue #2399 re-review: the outcome of an executed entry whose fate the
+/// Issue #2399 re-review: the outcome of an executed entry — and, since issue
+/// #2490, of a single press ([`agent_card_invoke_on`]) — whose fate the
 /// bridge cannot confirm — the same word as the daemon's
 /// [`dot_agent_deck::agent_cards::BATCH_UNKNOWN`], which a daemon answers for
 /// an entry of a batch it started and cannot account for (codes `interrupted`

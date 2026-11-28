@@ -51,6 +51,14 @@ struct Script {
     silent_batch: bool,
     /// Every `invoke-card-action-batch` request, as sent.
     batch_requests: Vec<serde_json::Value>,
+    /// Issue #2490: an `invoke-card-action` is read and never answered, the
+    /// connection held open.
+    silent_card_action: bool,
+    /// Issue #2490: an `invoke-card-action` is read and the connection closed
+    /// without an answer.
+    drop_card_action: bool,
+    /// Every `invoke-card-action` request, as sent.
+    card_action_requests: Vec<serde_json::Value>,
     /// Issue #2399: an `invoke-card-action-batch` is read and the connection
     /// closed without an answer — a deck that goes away mid-batch.
     drop_batch: bool,
@@ -151,6 +159,18 @@ fn serve(op: &str) -> AttachResponse {
             reply.applied_cols = Some(80);
             reply
         }
+        "invoke-card-action" => AttachResponse {
+            card_action: Some(dot_agent_deck::agent_cards::CardActionResult {
+                request_id: "card-press".into(),
+                outcome: "sent".into(),
+                message_id: Some("m-card".into()),
+                kept_worktree: None,
+                code: None,
+                message: None,
+                entry_revision: None,
+            }),
+            ..AttachResponse::ok()
+        },
         "inbox-retry" | "inbox-cancel" => {
             let mut reply = AttachResponse::ok();
             reply.inbox_action = Some(InboxActionReply {
@@ -236,6 +256,19 @@ impl RestartingDeck {
                                     std::future::pending::<()>().await;
                                 }
                                 if script.lock().unwrap().drop_batch {
+                                    return;
+                                }
+                            }
+                            if op == "invoke-card-action" {
+                                script
+                                    .lock()
+                                    .unwrap()
+                                    .card_action_requests
+                                    .push(request.clone());
+                                if script.lock().unwrap().silent_card_action {
+                                    std::future::pending::<()>().await;
+                                }
+                                if script.lock().unwrap().drop_card_action {
                                     return;
                                 }
                             }
@@ -1485,6 +1518,164 @@ async fn handshake_013_a_start_result_names_the_process_that_answered_it() {
     let bound = client.bound_to(Some("a".to_string()).into());
     assert_eq!(bound.launch_incarnation().as_deref(), Some("a"));
     assert!(client.launch_incarnation().is_unnamed());
+}
+
+/// The card of agent `1` in `pane-1`, as deck process `a` listed it, with its
+/// `go` action.
+fn card_press_target() -> dot_agent_deck::agent_cards::CardActionTarget {
+    dot_agent_deck::agent_cards::CardActionTarget {
+        instance_id: "a".into(),
+        pane_id: "pane-1".into(),
+        agent_id: "1".into(),
+        action_id: "go".into(),
+        action_token: "token".into(),
+    }
+}
+
+/// Scenario (issue #2490): the user presses "Go ahead" on one agent's card,
+/// on a deck that takes the request and never answers it. When the press's
+/// bound runs out its result is "unknown" with a sentence saying the deck may
+/// still deliver it, never "refused" or an error that reads as not sent; the
+/// request was sent once and not again. A deck that answers is served as
+/// before (control).
+#[tokio::test]
+async fn agent_cards_145_a_card_press_the_deck_never_answers_ends_unknown_at_its_bound_and_is_not_resent()
+ {
+    let _selection = crate::dto::SELECTION_LOCK.lock().await;
+    let deck = RestartingDeck::start("press-silent", "a");
+    let _local = select(&deck);
+    let state = DesktopState::default();
+    let wire = crate::dto::deck_wire_id(&deck.endpoint());
+    state
+        .daemon
+        .trusted(&deck.endpoint())
+        .await
+        .expect("precondition: the deck is trusted");
+    let target = card_press_target();
+
+    // Control: a deck that answers is served its answer.
+    let answered = crate::agent_card_invoke_on(&state, &wire, &target, "press-0", false, None)
+        .await
+        .expect("an answered press");
+    assert_eq!(answered.outcome, "sent", "{answered:?}");
+    assert_eq!(deck.script.lock().unwrap().card_action_requests.len(), 1);
+
+    let deadline = crate::card_action_reply_timeout();
+    assert_eq!(
+        deadline,
+        crate::card_batch_reply_timeout(dot_agent_deck::agent_cards::CardBatchMode::Execute, 1),
+        "a press is allowed what a one-entry batch is"
+    );
+    deck.script.lock().unwrap().silent_card_action = true;
+    // Paused, so the bound elapses as soon as nothing but the silent press is
+    // left to wait on.
+    tokio::time::pause();
+    let started = tokio::time::Instant::now();
+    let pressed =
+        crate::agent_card_invoke_on(&state, &wire, &target, "press-silent-1", false, None).await;
+    let waited = started.elapsed();
+    tokio::time::resume();
+
+    let result = pressed.expect("an unanswered press still answers, rather than failing");
+    assert_eq!(result.request_id, "press-silent-1");
+    assert_eq!(result.outcome, crate::CARD_BATCH_UNKNOWN, "{result:?}");
+    assert!(!result.is_refused(), "an unanswered press is not refused");
+    assert_eq!(
+        result.code.as_deref(),
+        Some(crate::CODE_CARD_BATCH_NO_ANSWER)
+    );
+    assert_eq!(
+        result.message.as_deref(),
+        Some(crate::card_batch_no_answer_message(deadline).as_str())
+    );
+    assert!(
+        result
+            .message
+            .as_deref()
+            .is_some_and(|message| message.contains("may still deliver")
+                && !message.contains("nothing was sent")),
+        "the sentence does not claim nothing was sent: {result:?}"
+    );
+    assert!(
+        waited >= deadline && waited < deadline + crate::daemon_bridge::DECK_REPLY_TIMEOUT,
+        "the answer comes from the press's bound: {waited:?}"
+    );
+    let script = deck.script.lock().unwrap();
+    assert_eq!(
+        script.card_action_requests.len(),
+        2,
+        "the press is not sent again"
+    );
+    assert_eq!(
+        script.card_action_requests[1]["request_id"],
+        "press-silent-1"
+    );
+}
+
+/// Scenario (issue #2490): the user presses "Go ahead" on one agent's card,
+/// and the deck closes the connection after reading the request, without an
+/// answer. The result is "unknown" with a sentence saying the answer was lost
+/// after the request was sent — not an error the card shows as not sent — and
+/// the request is not sent again.
+#[tokio::test]
+async fn agent_cards_145_a_card_press_whose_answer_is_lost_after_it_was_sent_ends_unknown() {
+    let _selection = crate::dto::SELECTION_LOCK.lock().await;
+    let deck = RestartingDeck::start("press-drop", "a");
+    deck.script.lock().unwrap().drop_card_action = true;
+    let _local = select(&deck);
+    let state = DesktopState::default();
+    let wire = crate::dto::deck_wire_id(&deck.endpoint());
+    let result = crate::agent_card_invoke_on(
+        &state,
+        &wire,
+        &card_press_target(),
+        "press-drop-1",
+        false,
+        None,
+    )
+    .await
+    .expect("a press whose answer was lost still answers");
+    assert_eq!(result.outcome, crate::CARD_BATCH_UNKNOWN, "{result:?}");
+    assert_eq!(
+        result.code.as_deref(),
+        Some(crate::CODE_CARD_BATCH_CONNECTION_LOST)
+    );
+    assert!(
+        result
+            .message
+            .as_deref()
+            .is_some_and(|message| message.contains("after the request was sent")),
+        "{result:?}"
+    );
+    assert_eq!(deck.script.lock().unwrap().card_action_requests.len(), 1);
+}
+
+/// Scenario (issue #2490 review, Qodo 1): the user presses an action whose text
+/// is too large for one frame. The press fails as not sent — an error the card
+/// shows as "Not sent", never "unknown" — and the deck reads no request.
+#[tokio::test]
+async fn agent_cards_145_a_card_press_too_large_to_frame_is_not_sent_and_never_reaches_the_deck() {
+    let _selection = crate::dto::SELECTION_LOCK.lock().await;
+    let deck = RestartingDeck::start("press-large", "a");
+    let _local = select(&deck);
+    let state = DesktopState::default();
+    let wire = crate::dto::deck_wire_id(&deck.endpoint());
+    let text = "x".repeat(16 * 1024 * 1024 + 1);
+    let result = crate::agent_card_invoke_on(
+        &state,
+        &wire,
+        &card_press_target(),
+        "press-large-1",
+        false,
+        Some(&text),
+    )
+    .await;
+    let error = result.expect_err("a press that cannot be framed is not answered as unknown");
+    assert!(error.contains("nothing was sent"), "{error}");
+    assert!(
+        deck.script.lock().unwrap().card_action_requests.is_empty(),
+        "the deck read no request"
+    );
 }
 
 /// Scenario (issue #2399 re-review): the user sends "Go ahead" to two agents
