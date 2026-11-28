@@ -2542,8 +2542,6 @@ export interface DeckBridge {
    * bridge without it (the browser preview) has no such reads.
    */
   fleetViewOpen?(open: boolean): Promise<void>;
-  /** @internal placeholder replaced below */
-  __fleetSubscribePlaceholder?(listener: (views: FleetViews) => void): Promise<Unsubscribe>;
   /**
    * PRD #2557 — ask the dispatcher in `dispatcherPaneId` for a fresh view
    * (`fleet_view_request`); `force` is the user's Refresh. The daemon asks it

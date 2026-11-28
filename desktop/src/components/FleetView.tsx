@@ -418,29 +418,36 @@ export function partialMatchRefusal(spoken: string, full: string, what: "button"
     : `“${displayText(spoken, DISPLAY_LIMITS.name)}” is only part of the option “${shown}”, so nothing was picked. Say the whole option or pick it with the mouse or keyboard.`;
 }
 
-/** What a spoken pick resolves to: the picker, and the options named in it. */
-export type FleetPick = { picker: FleetPickerOnScreen; options: string[] } | { refused: string };
+/**
+ * What a spoken pick resolves to: the picker, and the options named in it; or
+ * why nothing was picked. `absent` marks a refusal where the words name no
+ * option at all, so a caller can tell "names nothing" from "names options
+ * ambiguously".
+ */
+export type FleetPick = { picker: FleetPickerOnScreen; options: string[] } | { refused: string; absent?: true };
 
 /**
  * Resolve the words of a spoken pick ("merge", "alpha and beta") against the
  * pickers on screen. Each named option must be offered by ONE picker, the same
- * for all of them; the words as a whole are tried first, so an option whose
- * own text has "and" in it is still picked whole. Refused, with what to say,
- * when no picker offers them, more than one does, or a single-choice picker
- * is given several.
+ * for all of them. The words are read two ways, as one whole option and,
+ * where they hold "and" or a comma, as several options; when both readings
+ * name options the words are refused, naming both, rather than one reading
+ * silently winning (round-3 verification, 2026-11-28). Refused, with what to
+ * say, when no picker offers them, more than one does, or a single-choice
+ * picker is given several.
  */
 export function resolveFleetPick(pickers: readonly FleetPickerOnScreen[], spoken: string): FleetPick {
   const shown = displayText(spoken, DISPLAY_LIMITS.name);
   const whole = comparableWords(spoken);
-  if (whole === "") return { refused: "Say which option to pick, such as “pick merge”." };
+  if (whole === "") return { refused: "Say which option to pick, such as “pick merge”.", absent: true };
   /* Only an option's whole words pick it (review finding 7): a part of an
      option never picks the rest of it. Every option the words fit is kept,
      so two of one picker that read the same ("merge!" and "merge?", "Merge"
      and "merge") are an ambiguity, not an absence (review of 2026-11-28). */
   const matchIn = (picker: FleetPickerOnScreen, words: string): string[] => picker.options.filter((option) => comparableWords(option) === words);
-  const parts = whole.split(/\s*(?:\band\b|,)\s*/).map((part) => part.trim()).filter((part) => part !== "");
-  const tries = [[whole], ...(parts.length > 1 ? [parts] : [])];
-  for (const named of tries) {
+  const quoted = (option: string) => `“${displayText(option, DISPLAY_LIMITS.name)}”`;
+  /* One reading of the words: `undefined` where it names no option at all. */
+  const read = (named: readonly string[]): FleetPick | undefined => {
     /* Any picker where the words fit more than one option refuses the whole
        pick: falling through to another picker, or to reading "and" as two
        options, would pick something the user may not have meant. */
@@ -448,7 +455,7 @@ export function resolveFleetPick(pickers: readonly FleetPickerOnScreen[], spoken
       for (const words of named) {
         const fits = matchIn(picker, words);
         if (fits.length > 1) {
-          const listed = fits.slice(0, 3).map((option) => `“${displayText(option, DISPLAY_LIMITS.name)}”`).join(fits.length === 2 ? " and " : ", ");
+          const listed = fits.slice(0, 3).map(quoted).join(fits.length === 2 ? " and " : ", ");
           return { refused: `“${displayText(words, DISPLAY_LIMITS.name)}” fits ${fits.length} options of one choice on the Fleet view (${listed}${fits.length > 3 ? ", …" : ""}), so nothing was picked. Pick it with the mouse or keyboard.` };
         }
       }
@@ -459,7 +466,7 @@ export function resolveFleetPick(pickers: readonly FleetPickerOnScreen[], spoken
     });
     if (found.length > 1) return { refused: `${found.length} choices on the Fleet view offer “${shown}”, so nothing was picked. Pick it with the mouse or keyboard.` };
     const [match] = found;
-    if (!match) continue;
+    if (!match) return undefined;
     if (!match.picker.multiple && match.options.length > 1) return { refused: `That choice takes one option, so nothing was picked. Say one of ${match.options.join(" or ")}.` };
     /* Only an option whose dropped characters were ordinary punctuation is picked by its words (round 4, finding 6). */
     for (const option of match.options) {
@@ -467,10 +474,21 @@ export function resolveFleetPick(pickers: readonly FleetPickerOnScreen[], spoken
       if (symbol !== undefined) return { refused: symbolRefusal(option, symbol, "option") };
     }
     return match;
+  };
+  const parts = whole.split(/\s*(?:\band\b|,)\s*/).map((part) => part.trim()).filter((part) => part !== "");
+  const asWhole = read([whole]);
+  const asParts = parts.length > 1 ? read(parts) : undefined;
+  /* A refusal of the whole words already changes nothing, and says why. */
+  if (asWhole && "refused" in asWhole) return asWhole;
+  if (asWhole && asParts) {
+    /* "alpha and beta" is one choice's option and also alpha and beta of a choice: either could be meant. */
+    return { refused: `“${shown}” could be the option ${quoted(asWhole.options[0])} or the options ${parts.map(quoted).join(" and ")}, so nothing was picked. Pick it with the mouse or keyboard.` };
   }
+  const resolved = asWhole ?? asParts;
+  if (resolved) return resolved;
   const partial = pickers.flatMap((picker) => picker.options.filter((option) => wholeWordsWithin(whole, comparableWords(option))));
-  if (partial.length === 1) return { refused: partialMatchRefusal(spoken, partial[0], "option") };
-  return { refused: `No choice on the Fleet view offers “${shown}”, so nothing was picked.` };
+  if (partial.length === 1) return { refused: partialMatchRefusal(spoken, partial[0], "option"), absent: true };
+  return { refused: `No choice on the Fleet view offers “${shown}”, so nothing was picked.`, absent: true };
 }
 
 /** Text as the catalog allows it: backticked spans as code, nothing else as markup. */

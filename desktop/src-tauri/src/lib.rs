@@ -8354,6 +8354,29 @@ fn window_ends_capture(event: &tauri::WindowEvent) -> bool {
     )
 }
 
+/// Whether a window event means the dashboard's document is gone for good,
+/// for state that document owns ([`main_document_ended`]).
+///
+/// `Destroyed` only, unlike [`window_ends_capture`]: a close the app vetoes
+/// leaves the document, and the Fleet it shows, on screen, so a vetoed
+/// `CloseRequested` must not tell the backend that Fleet closed.
+fn window_ends_document(event: &tauri::WindowEvent) -> bool {
+    matches!(event, tauri::WindowEvent::Destroyed)
+}
+
+/// PRD #2557 (round-3 verification, 2026-11-28): the dashboard's document is
+/// gone — the window destroyed, a reload or navigation started, or (on
+/// Apple's platforms) its web content process terminated — so what only that
+/// document said goes with it. Today that is Fleet being open
+/// ([`DesktopState::set_fleet_open`]): the React cleanup that would say
+/// `false` does not run when the document is replaced or its process dies,
+/// and without this the deck watchers kept re-reading fleet listings on every
+/// membership change and reconciliation tick with no Fleet on screen. A
+/// replacement document that shows Fleet says so again when it mounts.
+fn main_document_ended(state: &DesktopState) {
+    state.set_fleet_open(false);
+}
+
 /// The app's compiled context. One expansion of `generate_context!` only: on
 /// macOS each one embeds an `_EMBED_INFO_PLIST` symbol, so a second one in a
 /// test build fails to link.
@@ -8458,6 +8481,13 @@ pub fn run() {
             {
                 release_microphone(&voice);
             }
+            // PRD #2557: the document that said Fleet was open is gone.
+            if window.label() == "main"
+                && window_ends_document(event)
+                && let Some(state) = window.try_state::<DesktopState>()
+            {
+                main_document_ended(&state);
+            }
         })
         // PRD #802's audit blocker, teardown trigger 2: the DOCUMENT is being
         // replaced without the window going anywhere — a hard reload, or a
@@ -8476,6 +8506,15 @@ pub fn run() {
                 && let Some(voice) = webview.try_state::<VoiceState>()
             {
                 release_microphone(&voice);
+            }
+            // PRD #2557: a reload or navigation replaces the document that
+            // said Fleet was open; the one about to mount says so again if it
+            // shows Fleet.
+            if webview.label() == "main"
+                && payload.event() == tauri::webview::PageLoadEvent::Started
+                && let Some(state) = webview.try_state::<DesktopState>()
+            {
+                main_document_ended(&state);
             }
             // PRD #1401: the document that owned the pull request browser's
             // toolbar is gone, so the browser goes with it rather than staying
@@ -8506,6 +8545,13 @@ pub fn run() {
             && let Some(voice) = webview.try_state::<VoiceState>()
         {
             release_microphone(&voice);
+        }
+        // PRD #2557: the process holding the document that said Fleet was
+        // open is gone. On Linux the reload that follows a crash resets it.
+        if webview.label() == "main"
+            && let Some(state) = webview.try_state::<DesktopState>()
+        {
+            main_document_ended(&state);
         }
     });
     let app = app
@@ -10070,6 +10116,30 @@ mod tests {
     /// the direction that would be a bug in either direction — `Destroyed`
     /// must release, and a focus change must not, because focus changes arrive
     /// constantly while a user is dictating.
+    /// PRD #2557 (round-3 verification, 2026-11-28): the reset the
+    /// document-loss hooks call (page load started, window destroyed, web
+    /// content process terminated) leaves Fleet closed, so a reload whose new
+    /// document never mounts Fleet leaves no membership or tick re-reads
+    /// behind; and only `Destroyed` among window events counts, so a focus
+    /// change never closes it.
+    #[test]
+    fn a_lost_dashboard_document_closes_fleet() {
+        let state = DesktopState::default();
+        state.set_fleet_open(true);
+        assert!(state.fleet_open());
+        main_document_ended(&state);
+        assert!(!state.fleet_open());
+        // Idempotent: the first load, and a second hook for the same loss, are no-ops.
+        main_document_ended(&state);
+        assert!(!state.fleet_open());
+        // A replacement document that shows Fleet says so again.
+        state.set_fleet_open(true);
+        assert!(state.fleet_open());
+        assert!(window_ends_document(&tauri::WindowEvent::Destroyed));
+        assert!(!window_ends_document(&tauri::WindowEvent::Focused(true)));
+        assert!(!window_ends_document(&tauri::WindowEvent::Focused(false)));
+    }
+
     #[test]
     fn a_destroyed_window_ends_capture_and_a_focus_change_does_not() {
         assert!(window_ends_capture(&tauri::WindowEvent::Destroyed));

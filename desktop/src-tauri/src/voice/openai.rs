@@ -409,6 +409,7 @@ mod tests {
                 "press_fleet_control",
                 "pick_fleet_choice",
                 "unpick_fleet_choice",
+                "clear_fleet_choice",
                 "show_agent_card",
                 "next_agent_card",
                 "previous_agent_card",

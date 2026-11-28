@@ -819,6 +819,7 @@ pub(crate) mod tests {
                 "press_fleet_control".to_string(),
                 "pick_fleet_choice".to_string(),
                 "unpick_fleet_choice".to_string(),
+                "clear_fleet_choice".to_string(),
                 "show_agent_card".to_string(),
                 "next_agent_card".to_string(),
                 "previous_agent_card".to_string(),

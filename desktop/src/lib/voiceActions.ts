@@ -689,12 +689,20 @@ export type VoiceActionContext = {
   pickFleetChoice: (text: string) => string | undefined | void;
   /**
    * PRD #2557 — take the option(s) `text` names out of the Fleet view
-   * ChoicePicker that offers them ("unpick gamma"), or, when `text` is a
-   * choice's label or "picks" with one choice holding any, everything picked
-   * in it. Refused when what `text` names is ambiguous, not offered or not
-   * picked.
+   * ChoicePicker that offers them ("unpick gamma"). It only removes options:
+   * refused when what `text` names is ambiguous (two options, a whole option
+   * and several split on "and", or a choice's label as well), not offered or
+   * not picked, and when `text` is only a choice's label, which
+   * `clearFleetChoice` empties.
    */
   unpickFleetChoice: (text: string) => string | undefined | void;
+  /**
+   * PRD #2557 — empty the Fleet view ChoicePicker labelled `text` ("clear
+   * which"), or, for "picks", the one choice holding any. It never takes an
+   * option out by its words (`unpickFleetChoice` does): refused when `text`
+   * names an option, more than one choice, or nothing.
+   */
+  clearFleetChoice: (text: string) => string | undefined | void;
   /**
    * PR #2491 decision 2026-11-26 — open one agent's pane from its card: on
    * Terminal (`"terminal"`, a click on the card or the table's Show card), on
@@ -881,7 +889,8 @@ const CARD_MODE_UNHEARD = "Say whether you want the table, the cards or the flee
 /** PRD #2557 — what pressing a Fleet control by voice says when no words for its text were heard. */
 const FLEET_CONTROL_UNHEARD = "Say the text of the button to press.";
 const FLEET_PICK_UNHEARD = "Say which option to pick, such as “pick merge”.";
-const FLEET_UNPICK_UNHEARD = "Say which option to unpick, such as “unpick gamma”, or which choice to clear.";
+const FLEET_UNPICK_UNHEARD = "Say which option to unpick, such as “unpick gamma”.";
+const FLEET_CLEAR_UNHEARD = "Say which choice to clear, such as “clear” and its label, or “clear picks”.";
 const CARD_FILTER_UNHEARD = "Say whether you want only the cards that need you, or every card.";
 const CARD_ACTION_UNHEARD = "Say which of the card's actions to press, by the label on its button.";
 const CARD_BATCH_UNHEARD = "Say which action to send to the card and every card under it, by the label on its button.";
@@ -1669,6 +1678,18 @@ export const VOICE_ACTIONS = {
     needs: ["unpickFleetChoice"],
     run: (context: Pick<VoiceActionContext, "unpickFleetChoice"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "text">) => {
       const refused = target?.text ? context.unpickFleetChoice(target.text) : FLEET_UNPICK_UNHEARD;
+      if (typeof refused === "string") context.reportRefused?.(refused);
+    },
+  },
+  /* "clear which" or "clear picks": a whole choice emptied, by its label.
+     Sends nothing. A separate verb from unpicking, so words that are a
+     choice's label and also options never do the one meant for the other. */
+  clearFleetChoice: {
+    label: "Clear a choice of a dispatcher's Fleet view",
+    voice: true,
+    needs: ["clearFleetChoice"],
+    run: (context: Pick<VoiceActionContext, "clearFleetChoice"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "text">) => {
+      const refused = target?.text ? context.clearFleetChoice(target.text) : FLEET_CLEAR_UNHEARD;
       if (typeof refused === "string") context.reportRefused?.(refused);
     },
   },
@@ -2827,7 +2848,7 @@ export type PullRequestContext = Pick<VoiceActionContext, "openPullRequest" | "o
 export type VoiceOverviewContext = Pick<VoiceActionContext, "openNewAgent" | "closeNewAgent" | "openDirectory" | "goToParentDirectory" | "useThisDirectory" | "filterDirectories" | "clearDirectoryFilter" | NewAgentFormMember | "confirmStopAgent" | "confirmCloseOrchestration" | "confirmGenerateConfig" | "scrollDashboard" | "revealAgent" | "showHostMetrics" | "closeHostMetrics" | "showDashboardCounters" | "closeDashboardCounters" | "showInterruptedWork" | "hideInterruptedWork" | "interruptedDialog" | AgentCardMember>;
 
 /** PRD #2374 — the agent cards' members, served by the overview. */
-type AgentCardMember = "setOverviewMode" | "refreshFleetView" | "pressFleetControl" | "pickFleetChoice" | "unpickFleetChoice" | "showAgentCard" | "stepAgentCard" | "setNeedsYouFilter" | "closeCardReview" | "runCardAction" | "confirmCardAction" | "toggleOverviewRowMenu" | "setCardTree" | "openCardReference" | "runCardActionBatch" | "clearCardSelection" | "toggleCardSelected" | "runSelectionBatch" | "sendCardBatch" | "closeCardBatch" | CardActionsEditorMember;
+type AgentCardMember = "setOverviewMode" | "refreshFleetView" | "pressFleetControl" | "pickFleetChoice" | "unpickFleetChoice" | "clearFleetChoice" | "showAgentCard" | "stepAgentCard" | "setNeedsYouFilter" | "closeCardReview" | "runCardAction" | "confirmCardAction" | "toggleOverviewRowMenu" | "setCardTree" | "openCardReference" | "runCardActionBatch" | "clearCardSelection" | "toggleCardSelected" | "runSelectionBatch" | "sendCardBatch" | "closeCardBatch" | CardActionsEditorMember;
 
 /** PRD #2374 decision 2026-11-24 — the card actions editor's members, served by the overview. */
 /** PR #2491 decision 2026-11-25 — "open card actions" with several daemons and none named: the sentence, and the daemons to choose from. */

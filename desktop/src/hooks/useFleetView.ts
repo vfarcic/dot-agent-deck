@@ -17,6 +17,7 @@ const ambiguousButton = (text: string, count: number) => `${count} buttons on th
 const NEEDS_INPUT = "That button needs a choice or some text first; it sends nothing until it shows its whole text.";
 const notPicked = (text: string) => `“${displayText(text, DISPLAY_LIMITS.name)}” is not picked, so nothing changed.`;
 const NOTHING_PICKED = "No choice on the Fleet view has anything picked, so nothing changed.";
+const labelAndOption = (text: string) => `“${displayText(text, DISPLAY_LIMITS.name)}” is both a choice's label and an option on the Fleet view, so nothing changed. Change it with the mouse or keyboard.`;
 const whichToClear = (count: number) => `${count} choices on the Fleet view have options picked, so nothing changed. Say the choice's label, such as “clear which”, or unpick the options one by one.`;
 /** Words that name every pick of a choice rather than an option ("clear picks"), used only when no option or label is called that. */
 const ALL_PICKS = new Set(["picks", "the picks", "all picks", "choices", "the choices", "all choices", "all", "everything", "selection", "the selection"]);
@@ -39,7 +40,7 @@ export interface FleetViewState {
   notice: string | undefined;
   dismissNotice: () => void;
   /** The members published to voice while Fleet is offered. */
-  voice: Partial<Pick<VoiceActionContext, "refreshFleetView" | "pressFleetControl" | "pickFleetChoice" | "unpickFleetChoice">>;
+  voice: Partial<Pick<VoiceActionContext, "refreshFleetView" | "pressFleetControl" | "pickFleetChoice" | "unpickFleetChoice" | "clearFleetChoice">>;
 }
 
 type FleetRuntime = Pick<DeckRuntimeState, "fleetViews" | "listFleetViews" | "requestFleetView" | "sendFleetControl" | "fleetViewOpen" | "desktopFeatures">;
@@ -179,6 +180,12 @@ export function useFleetView({ runtime, shown, open }: {
     return picker.options.filter((option) => list.includes(option));
   }, [heldFor]);
 
+  /* Empty one picker: no options in a multiple choice, no option in a single one. */
+  const clearPicker = useCallback((picker: FleetPickerOnScreen & { deckId: string }): undefined => {
+    setValueFor(picker.deckId)(picker.dispatcher.dispatcherPaneId, picker.path, picker.multiple ? [] : "");
+    return undefined;
+  }, [setValueFor]);
+
   const viewsOf = useCallback((deckId: string | undefined) => (open && shown && deckId !== undefined ? fleetViews?.[deckId] : undefined), [fleetViews, open, shown]);
 
   const voice = useMemo<FleetViewState["voice"]>(() => (shown ? {
@@ -241,38 +248,58 @@ export function useFleetView({ runtime, shown, open }: {
     },
     /* The other half of a pick (review of 2026-11-28): "unpick gamma" takes
        an option out of the choice that offers it, by the same whole-words
-       and ambiguity rules as a pick; "clear" and a choice's label (or "clear
-       picks" where one choice has any) takes everything out of it. */
+       and ambiguity rules as a pick. It only ever removes options: a choice
+       is emptied by `clearFleetChoice`, a different spoken verb, so words
+       that are also a choice's label never clear that choice from here
+       (round-3 verification, 2026-11-28). */
     unpickFleetChoice: (text) => {
       if (!latest.current.open) return FLEET_NOT_OPEN_PICK;
       const pickers = pickersOnScreen(latest.current.fleetViews);
-      const spoken = comparable(text);
-      const clear = (picker: FleetPickerOnScreen & { deckId: string }) => {
-        setValueFor(picker.deckId)(picker.dispatcher.dispatcherPaneId, picker.path, picker.multiple ? [] : "");
-        return undefined;
-      };
-      const labelled = pickers.filter((picker) => picker.label !== undefined && comparable(picker.label) === spoken);
-      const optionNamed = spoken !== "" && pickers.some((picker) => picker.options.some((option) => comparable(option) === spoken));
-      if (labelled.length > 0 && optionNamed) return `“${displayText(text, DISPLAY_LIMITS.name)}” is both a choice's label and an option on the Fleet view, so nothing changed. Unpick it with the mouse or keyboard.`;
-      if (labelled.length > 1) return `${labelled.length} choices on the Fleet view are labelled “${displayText(text, DISPLAY_LIMITS.name)}”, so nothing changed. Clear it with the mouse or keyboard.`;
-      if (labelled.length === 1) return clear(labelled[0]);
-      if (!optionNamed && ALL_PICKS.has(spoken)) {
-        const withPicks = pickers.filter((picker) => chosenIn(picker).length > 0);
-        if (withPicks.length === 0) return NOTHING_PICKED;
-        if (withPicks.length > 1) return whichToClear(withPicks.length);
-        return clear(withPicks[0]);
+      const { labelled, resolved, spoken } = readingsOf(pickers, text);
+      const optionReading = !("absent" in resolved);
+      if (labelled.length > 0 && optionReading) return labelAndOption(text);
+      if (!optionReading) {
+        if (labelled.length > 0) return `“${displayText(text, DISPLAY_LIMITS.name)}” is a choice's label, not an option, so nothing changed. To empty that choice, say “clear ${displayText(text, DISPLAY_LIMITS.name)}”.`;
+        if (ALL_PICKS.has(spoken)) return `No option on the Fleet view is called “${displayText(text, DISPLAY_LIMITS.name)}”, so nothing changed. To empty a choice, say “clear picks” or “clear” and its label.`;
+        return resolved.refused;
       }
-      const resolved = resolveFleetPick(pickers, text);
       if ("refused" in resolved) return resolved.refused;
       const picker = resolved.picker as FleetPickerOnScreen & { deckId: string };
       const chosen = chosenIn(picker);
       const absent = resolved.options.find((option) => !chosen.includes(option));
       if (absent !== undefined) return notPicked(absent);
-      if (!picker.multiple) return clear(picker);
+      if (!picker.multiple) return clearPicker(picker);
       setValueFor(picker.deckId)(picker.dispatcher.dispatcherPaneId, picker.path, chosen.filter((option) => !resolved.options.includes(option)));
       return undefined;
     },
-  } : {}), [chosenIn, heldFor, press, refresh, setValueFor, shown]);
+    /* "clear which" empties the choice labelled that; "clear picks" empties
+       the one choice holding any. It never takes out an option by its words:
+       that is `unpickFleetChoice`. Words that also name options, or that read
+       as both a label and "picks", change nothing. */
+    clearFleetChoice: (text) => {
+      if (!latest.current.open) return FLEET_NOT_OPEN_PICK;
+      const pickers = pickersOnScreen(latest.current.fleetViews);
+      const { labelled, resolved, spoken } = readingsOf(pickers, text);
+      const optionReading = !("absent" in resolved);
+      const shownText = displayText(text, DISPLAY_LIMITS.name);
+      if (spoken === "") return "Say which choice to clear, such as “clear” and its label, or “clear picks”.";
+      if (labelled.length > 0 && optionReading) return labelAndOption(text);
+      if (labelled.length > 1) return `${labelled.length} choices on the Fleet view are labelled “${shownText}”, so nothing changed. Clear it with the mouse or keyboard.`;
+      const withPicks = ALL_PICKS.has(spoken) ? pickers.filter((picker) => chosenIn(picker).length > 0) : [];
+      if (labelled.length === 1) {
+        /* A choice labelled "picks" and "clear picks" agree only when that choice is the one holding picks (or none does). */
+        if (withPicks.length > 1 || (withPicks.length === 1 && withPicks[0] !== labelled[0])) return `“${shownText}” is a choice's label and also every pick of another choice, so nothing changed. Clear it with the mouse or keyboard.`;
+        return clearPicker(labelled[0]);
+      }
+      if (optionReading) return `“${shownText}” is an option, not a choice's label, so nothing changed. To take it out, say “unpick ${shownText}”.`;
+      if (ALL_PICKS.has(spoken)) {
+        if (withPicks.length === 0) return NOTHING_PICKED;
+        if (withPicks.length > 1) return whichToClear(withPicks.length);
+        return clearPicker(withPicks[0]);
+      }
+      return `No choice on the Fleet view is labelled “${shownText}”, so nothing changed.`;
+    },
+  } : {}), [chosenIn, clearPicker, heldFor, press, refresh, setValueFor, shown]);
 
   return {
     shown,
@@ -291,4 +318,11 @@ const EMPTY: ReadonlyMap<string, unknown> = new Map();
 /** Every ChoicePicker the Fleet view shows, on every deck. */
 function pickersOnScreen(fleetViews: Readonly<Record<string, FleetViews>> | undefined): (FleetPickerOnScreen & { deckId: string })[] {
   return Object.entries(fleetViews ?? {}).flatMap(([deckId, views]) => fleetPickersOnScreen(views.dispatchers).map((picker) => ({ ...picker, deckId })));
+}
+
+/** The readings of spoken words: the pickers labelled with them, what they name as options, and the words compared. */
+function readingsOf(pickers: readonly (FleetPickerOnScreen & { deckId: string })[], text: string) {
+  const spoken = comparable(text);
+  const labelled = spoken === "" ? [] : pickers.filter((picker) => picker.label !== undefined && comparable(picker.label) === spoken);
+  return { spoken, labelled, resolved: resolveFleetPick(pickers, text) };
 }

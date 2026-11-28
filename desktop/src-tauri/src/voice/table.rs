@@ -1535,6 +1535,7 @@ mod tests {
                 ("press_fleet_control", "pressFleetControl", vec!["overview"]),
                 ("pick_fleet_choice", "pickFleetChoice", vec!["overview"]),
                 ("unpick_fleet_choice", "unpickFleetChoice", vec!["overview"]),
+                ("clear_fleet_choice", "clearFleetChoice", vec!["overview"]),
                 (
                     "show_agent_card",
                     "showAgentCard",
@@ -2644,6 +2645,7 @@ mod tests {
                 "press_fleet_control",
                 "pick_fleet_choice",
                 "unpick_fleet_choice",
+                "clear_fleet_choice",
                 "show_agent_card",
                 "next_needs_you_card",
                 "filter_needs_you_cards",

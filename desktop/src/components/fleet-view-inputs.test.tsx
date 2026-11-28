@@ -163,18 +163,20 @@ describe("desktop/fleet-view — unpicking by voice (review of 2026-11-28)", () 
     expect(runtime.sendFleetControl).toHaveBeenCalledWith(expect.objectContaining({ sourceComponentId: "send", text: "Ship alpha", values: { "/picks": ["alpha"] } }));
   });
 
-  /// Scenario: with Fleet open, say "clear which" (the multiple choice's label) and the choice holds nothing, so its button needs a pick again; then "unpick hold" empties the single choice, and "clear picks" is refused while no choice has anything picked.
+  /// Scenario: with Fleet open, say "clear which" (the multiple choice's label) and the choice holds nothing, so its button needs a pick again; then "unpick hold" empties the single choice, and "clear picks" is refused while no choice has anything picked. "Clear" is its own verb (round-3 verification): "unpick which" names a label, not an option, and changes nothing.
   it("clears a choice by its label, unpicks a single choice, and “clear picks” names what it would clear", () => {
     const runtime = fleetRuntime(inputViews("view-a") as never);
     const { result } = renderHook(() => useFleetView({ runtime: { ...runtime, fleetViews: { [DECK]: inputViews("view-a") } } as never, shown: true, open: true }));
-    expect(result.current.voice.unpickFleetChoice?.("picks")).toMatch(/2 choices on the Fleet view have options picked/);
-    act(() => { expect(result.current.voice.unpickFleetChoice?.("which")).toBeUndefined(); });
+    expect(result.current.voice.clearFleetChoice?.("picks")).toMatch(/2 choices on the Fleet view have options picked/);
+    expect(result.current.voice.unpickFleetChoice?.("which")).toMatch(/is a choice's label, not an option.*say “clear which”/);
+    expect(result.current.valuesFor(DECK)(PANE).size).toBe(0);
+    act(() => { expect(result.current.voice.clearFleetChoice?.("which")).toBeUndefined(); });
     expect(result.current.valuesFor(DECK)(PANE).get("/picks")).toEqual([]);
     act(() => { expect(result.current.voice.unpickFleetChoice?.("hold")).toBeUndefined(); });
     expect(result.current.valuesFor(DECK)(PANE).get("/how")).toBe("");
-    expect(result.current.voice.unpickFleetChoice?.("picks")).toBe("No choice on the Fleet view has anything picked, so nothing changed.");
+    expect(result.current.voice.clearFleetChoice?.("picks")).toBe("No choice on the Fleet view has anything picked, so nothing changed.");
     act(() => { expect(result.current.voice.pickFleetChoice?.("beta")).toBeUndefined(); });
-    act(() => { expect(result.current.voice.unpickFleetChoice?.("picks")).toBeUndefined(); });
+    act(() => { expect(result.current.voice.clearFleetChoice?.("picks")).toBeUndefined(); });
     expect(result.current.valuesFor(DECK)(PANE).get("/picks")).toEqual([]);
   });
 
@@ -188,6 +190,79 @@ describe("desktop/fleet-view — unpicking by voice (review of 2026-11-28)", () 
     expect(result.current.voice.unpickFleetChoice?.("merge")).toMatch(/fits 2 options/);
     expect(result.current.voice.unpickFleetChoice?.("hold")).toMatch(/both a choice's label and an option/);
     expect(result.current.valuesFor(DECK)(PANE).size).toBe(0);
+  });
+});
+
+describe("desktop/fleet-view — unpick and clear are separate verbs (round-3 verification, 2026-11-28)", () => {
+  /** Choice A labelled `alpha and beta` (hold/merge, merge picked) and choice B offering alpha/beta (both picked), in one dispatcher's view. */
+  function collidingViews(): FleetViews {
+    return fleetViews(messagesWith([
+      { id: "a", component: "ChoicePicker", path: "/a", options: ["hold", "merge"], multiple: true, label: "alpha and beta" },
+      { id: "b", component: "ChoicePicker", path: "/b", options: ["alpha", "beta"], multiple: true, label: "Which" },
+    ], { "/a": ["merge"], "/b": ["alpha", "beta"] })) as unknown as FleetViews;
+  }
+  const mount = (views: FleetViews) => {
+    const runtime = fleetRuntime(views as never);
+    return renderHook(() => useFleetView({ runtime: { ...runtime, fleetViews: { [DECK]: views } } as never, shown: true, open: true }));
+  };
+
+  /// Scenario: inspect the production registry and the Tauri command table. Clearing a Fleet choice is its own voice-enabled dashboard action with its own clear_fleet_choice row, separate from unpick_fleet_choice, and the registry routes the spoken words and reports a refusal.
+  it("clearFleetChoice is voice-enabled with its own clear_fleet_choice row and routes the words", () => {
+    expect(registry.clearFleetChoice?.voice).toBe(true);
+    const matched = rows.filter((row) => row.invoke === "clearFleetChoice");
+    expect(matched.map((row) => row.id)).toEqual(["clear_fleet_choice"]);
+    expect(matched[0].chunk).toMatch(/screens\s*=\s*\[[^\]]*"overview"/);
+    expect(matched[0].chunk).toMatch(/kind\s*=\s*"card_action"/);
+    const clearFleetChoice = vi.fn(() => "No choice on the Fleet view is labelled “x”, so nothing changed.");
+    const reportRefused = vi.fn();
+    registry.clearFleetChoice.run({ clearFleetChoice, reportRefused }, { text: "which" });
+    expect(clearFleetChoice).toHaveBeenCalledWith("which");
+    expect(reportRefused).toHaveBeenCalledWith("No choice on the Fleet view is labelled “x”, so nothing changed.");
+  });
+
+  /// Scenario: choice A is labelled "alpha and beta" with merge picked, and choice B offers alpha and beta, both picked. Saying "unpick alpha and beta" or "clear alpha and beta" changes nothing: the words are A's label and also B's options, and the refusal says so, rather than A being cleared silently.
+  it("words that are one choice's label and another's options change neither, under either verb", () => {
+    const { result } = mount(collidingViews());
+    expect(result.current.voice.unpickFleetChoice?.("alpha and beta")).toMatch(/both a choice's label and an option.*nothing changed/);
+    expect(result.current.voice.clearFleetChoice?.("alpha and beta")).toMatch(/both a choice's label and an option.*nothing changed/);
+    expect(result.current.valuesFor(DECK)(PANE).size).toBe(0);
+  });
+
+  /// Scenario: the same two choices, with the plain cases of each verb. "unpick alpha" takes alpha out of B; "clear which" empties B; "clear merge" names an option, not a label, so it changes nothing and says to unpick; "unpick which" names a label, so it changes nothing and says to clear; "clear omega" names nothing.
+  it("each verb does its own job and points to the other for the other's words", () => {
+    const { result } = mount(collidingViews());
+    act(() => { expect(result.current.voice.unpickFleetChoice?.("alpha")).toBeUndefined(); });
+    expect(result.current.valuesFor(DECK)(PANE).get("/b")).toEqual(["beta"]);
+    expect(result.current.voice.clearFleetChoice?.("merge")).toMatch(/“merge” is an option, not a choice's label, so nothing changed.*“unpick merge”/);
+    expect(result.current.voice.unpickFleetChoice?.("which")).toMatch(/“which” is a choice's label, not an option, so nothing changed.*“clear which”/);
+    expect(result.current.voice.clearFleetChoice?.("omega")).toBe("No choice on the Fleet view is labelled “omega”, so nothing changed.");
+    expect(result.current.valuesFor(DECK)(PANE).has("/a")).toBe(false);
+    act(() => { expect(result.current.voice.clearFleetChoice?.("which")).toBeUndefined(); });
+    expect(result.current.valuesFor(DECK)(PANE).get("/b")).toEqual([]);
+    act(() => { expect(result.current.voice.unpickFleetChoice?.("merge")).toBeUndefined(); });
+    expect(result.current.valuesFor(DECK)(PANE).get("/a")).toEqual([]);
+  });
+
+  /// Scenario: a choice labelled "picks" holds nothing while another choice holds picks. "clear picks" could be either choice, so nothing changes; once the labelled choice is the only one holding picks, it is cleared.
+  it("a choice labelled like “picks” is cleared only when both readings agree", () => {
+    const views = fleetViews(messagesWith([
+      { id: "a", component: "ChoicePicker", path: "/a", options: ["hold", "merge"], multiple: true, label: "picks" },
+      { id: "b", component: "ChoicePicker", path: "/b", options: ["alpha", "beta"], multiple: true, label: "Which" },
+    ], { "/a": [], "/b": ["alpha"] })) as unknown as FleetViews;
+    const { result } = mount(views);
+    expect(result.current.voice.clearFleetChoice?.("picks")).toMatch(/a choice's label and also every pick of another choice, so nothing changed/);
+    act(() => { expect(result.current.voice.clearFleetChoice?.("which")).toBeUndefined(); });
+    act(() => { expect(result.current.voice.pickFleetChoice?.("hold")).toBeUndefined(); });
+    act(() => { expect(result.current.voice.clearFleetChoice?.("picks")).toBeUndefined(); });
+    expect(result.current.valuesFor(DECK)(PANE).get("/a")).toEqual([]);
+  });
+
+  /// Scenario: choice A offers an option "alpha and beta" and choice B offers alpha and beta. Picking or unpicking "alpha and beta" could be A's one option or B's two, so the resolver refuses and names both readings; without A's option the words still split into B's two.
+  it("words that are one whole option and several split options are refused, naming both", () => {
+    const refused = resolveFleetPick([picker("a", ["alpha and beta", "hold"], true), picker("b", ["alpha", "beta"], true)], "alpha and beta");
+    expect(refused).toEqual({ refused: "“alpha and beta” could be the option “alpha and beta” or the options “alpha” and “beta”, so nothing was picked. Pick it with the mouse or keyboard." });
+    expect(resolveFleetPick([picker("a", ["hold"], true), picker("b", ["alpha", "beta"], true)], "alpha and beta")).toMatchObject({ picker: { componentId: "b" }, options: ["alpha", "beta"] });
+    expect(resolveFleetPick([picker("a", ["alpha and beta", "hold"], true), picker("b", ["gamma"], true)], "alpha and beta")).toMatchObject({ picker: { componentId: "a" }, options: ["alpha and beta"] });
   });
 });
 
