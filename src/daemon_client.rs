@@ -4635,6 +4635,30 @@ impl DaemonClient {
             .ok_or_else(|| ClientError::Malformed("agent-card-catalog answered no catalog".into()))
     }
 
+    /// Issue #2490 review (Qodo 1): why `req` would be refused before a byte
+    /// of it is written — it does not serialize, or its frame is over
+    /// [`crate::daemon_protocol::MAX_FRAME_LEN`] — or `None` when it can be
+    /// sent. A card request checks this before connecting, so the
+    /// [`ClientError::Unanswered`] it answers for a failed write or reply is
+    /// never a request that could not have left.
+    fn unsendable(req: &AttachRequest) -> Option<ClientError> {
+        let limit = crate::daemon_protocol::MAX_FRAME_LEN;
+        let refused = |why: String| {
+            Some(ClientError::Io(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("nothing was sent: {why}"),
+            )))
+        };
+        match serde_json::to_vec(req) {
+            Ok(payload) if payload.len() <= limit => None,
+            Ok(payload) => refused(format!(
+                "the request is {} bytes, over the {limit}-byte frame limit",
+                payload.len()
+            )),
+            Err(error) => refused(format!("the request could not be encoded: {error}")),
+        }
+    }
+
     /// PRD #2374: invoke one action of one card. `target` names the card as
     /// `card list` showed it — the daemon process that listed it
     /// (`instance_id`), its pane and agent generation, the action and the
@@ -4646,6 +4670,14 @@ impl DaemonClient {
     /// `daemon_replaced` / `stale_action`. A refusal is an answered
     /// [`crate::agent_cards::CardActionResult`] with `outcome: "refused"`.
     /// Withheld like [`Self::list_agent_cards`].
+    ///
+    /// As for [`Self::invoke_card_action_batch`] (issue #2490), a failure up
+    /// to and including the `Hello` on the request's connection means the
+    /// request was not sent, and every failure from the request's first byte
+    /// on — a broken connection, a cut-off, unreadable or empty reply — is
+    /// [`ClientError::Unanswered`]: the daemon may have acted on it whatever
+    /// became of the reply. A request too large to be framed is refused
+    /// before connecting, as not sent.
     pub async fn invoke_card_action(
         &self,
         target: &crate::agent_cards::CardActionTarget,
@@ -4653,25 +4685,26 @@ impl DaemonClient {
         confirm: bool,
         text: Option<&str>,
     ) -> Result<GatedQuery<crate::agent_cards::CardActionResult>, ClientError> {
+        let request = AttachRequest::InvokeCardAction {
+            pane_id: target.pane_id.clone(),
+            agent_id: target.agent_id.clone(),
+            action_id: target.action_id.clone(),
+            action_token: target.action_token.clone(),
+            instance_id: target.instance_id.clone(),
+            request_id: request_id.to_string(),
+            confirm,
+            text: text.map(str::to_string),
+        };
+        if let Some(error) = Self::unsendable(&request) {
+            return Err(error);
+        }
         let bound = self.bound_to(Incarnation::from(Some(target.instance_id.clone())));
         let Some((mut rd, mut wr, _)) = bound.agent_cards_connection().await? else {
             return Ok(GatedQuery::Unsupported);
         };
-        let resp = issue_command(
-            &mut rd,
-            &mut wr,
-            &AttachRequest::InvokeCardAction {
-                pane_id: target.pane_id.clone(),
-                agent_id: target.agent_id.clone(),
-                action_id: target.action_id.clone(),
-                action_token: target.action_token.clone(),
-                instance_id: target.instance_id.clone(),
-                request_id: request_id.to_string(),
-                confirm,
-                text: text.map(str::to_string),
-            },
-        )
-        .await?;
+        let resp = issue_command(&mut rd, &mut wr, &request)
+            .await
+            .map_err(|error| ClientError::Unanswered(error.to_string()))?;
         if !resp.ok {
             return Err(ClientError::Server(
                 resp.error
@@ -4680,7 +4713,7 @@ impl DaemonClient {
         }
         resp.card_action
             .map(GatedQuery::Answered)
-            .ok_or_else(|| ClientError::Malformed("invoke-card-action answered no result".into()))
+            .ok_or_else(|| ClientError::Unanswered("invoke-card-action answered no result".into()))
     }
 
     /// Issue #2399: preview or execute one action on many cards in one
@@ -4713,6 +4746,15 @@ impl DaemonClient {
         request_id: &str,
         entries: Vec<crate::agent_cards::CardBatchEntry>,
     ) -> Result<GatedQuery<crate::agent_cards::CardBatchResult>, ClientError> {
+        let request = AttachRequest::InvokeCardActionBatch {
+            mode,
+            action_id: action_id.to_string(),
+            request_id: request_id.to_string(),
+            entries,
+        };
+        if let Some(error) = Self::unsendable(&request) {
+            return Err(error);
+        }
         let bound = self.bound_to(Incarnation::from(Some(instance_id.to_string())));
         let Some((mut rd, mut wr, _)) = bound
             .follow_on_connection(crate::daemon_protocol::CAP_AGENT_CARDS_BATCH)
@@ -4720,18 +4762,9 @@ impl DaemonClient {
         else {
             return Ok(GatedQuery::Unsupported);
         };
-        let resp = issue_command(
-            &mut rd,
-            &mut wr,
-            &AttachRequest::InvokeCardActionBatch {
-                mode,
-                action_id: action_id.to_string(),
-                request_id: request_id.to_string(),
-                entries,
-            },
-        )
-        .await
-        .map_err(|error| ClientError::Unanswered(error.to_string()))?;
+        let resp = issue_command(&mut rd, &mut wr, &request)
+            .await
+            .map_err(|error| ClientError::Unanswered(error.to_string()))?;
         if !resp.ok {
             return Err(ClientError::Server(
                 resp.error
