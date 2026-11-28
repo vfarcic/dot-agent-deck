@@ -1280,6 +1280,12 @@ reason = "Settings → Voice speech-source radio; a preference edit inside the S
 [[site]]
 file = "desktop/src/components/VoicePanel.tsx"
 handler = "onChange"
+code = "(event) => chooseReadAloudRoute(event.target.value)"
+reason = "Settings → Voice read-aloud route select (issue #2538); a preference edit inside the Settings sheet (opened by `open_settings`), kept off voice with the Commands and Speech backend selects: it decides how the provider is asked to speak, and the model and voice fields beside it are typed, not dictated."
+
+[[site]]
+file = "desktop/src/components/VoicePanel.tsx"
+handler = "onChange"
 code = "(event) => setDraft(event.target.value)"
 reason = "Typing into a Settings → Voice text field (model name and the like); field editing, committed on blur/Enter — not a capability."
 
