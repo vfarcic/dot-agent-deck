@@ -89,14 +89,15 @@ function Deck({ views, onPress }: { views: FleetViews; onPress: () => void }) {
 }
 
 describe("desktop/fleet-view — radio groups per drawn view (review of 2026-11-28, finding 3)", () => {
-  /// Scenario: two daemons each have a dispatcher in the same pane with a single-choice picker at the same path. Picking an option in the second deck's view leaves the first deck's pick checked, since their radio groups have different names.
-  it("two daemons' views with the same pane and path keep their own radio groups", () => {
+  /// Scenario: two daemons each have a dispatcher in the same pane with a single-choice picker at the same path, and even the same view id. Picking an option in the second deck's view leaves the first deck's pick checked, since their radio groups have different names.
+  it("two daemons' views with the same pane, path and view id keep their own radio groups", () => {
     const picker = (viewId: string) => {
       const views = fleetViews(messagesWith([{ id: "pick", component: "ChoicePicker", path: "/decision", display: "checkboxes", options: ["hold", "merge"] }]));
       views.dispatchers[0].view!.viewId = viewId;
       return views;
     };
-    render(<><section data-testid="deck-a"><Deck views={picker("view-a")} onPress={vi.fn()} /></section><section data-testid="deck-b"><Deck views={picker("view-b")} onPress={vi.fn()} /></section></>);
+    /* The same view id on both daemons (round 4, finding 7): only the drawing's own instance tells the groups apart. */
+    render(<><section data-testid="deck-a"><Deck views={picker("view-same")} onPress={vi.fn()} /></section><section data-testid="deck-b"><Deck views={picker("view-same")} onPress={vi.fn()} /></section></>);
     const deckA = within(screen.getByTestId("deck-a"));
     const deckB = within(screen.getByTestId("deck-b"));
     fireEvent.click(deckA.getByRole("radio", { name: "hold" }));
@@ -215,5 +216,95 @@ describe("desktop/fleet-view — membership while Fleet is open (review of 2026-
     view.rerender(<AgentOverview runtime={{ ...runtime, fleetViews: { ...runtime.fleetViews, [Object.keys(runtime.fleetViews)[0]]: structuredClone(started) } }} onNavigate={() => undefined} />);
     await act(async () => { await Promise.resolve(); });
     expect(runtime.requestFleetView.mock.calls).toEqual([[PANE, false]]);
+  });
+});
+
+describe("desktop/fleet-view — one admitted tree for drawing and voice (round 4 of the 2026-11-28 review, findings 8 and B)", () => {
+  const surface = (components: Record<string, unknown>[]) => [
+    { version: "1.0", createSurface: { surfaceId: "fleet", catalogId: "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json" } },
+    { version: "1.0", updateComponents: { surfaceId: "fleet", components } },
+  ];
+
+  /// Scenario: a payload pushed past the daemon has ten nested Columns, each naming the next one twice, and a Text at the bottom. Fleet draws each component once — eleven drawn, one leaf — without a hang, and does not say the view was cut.
+  it("a child named twice by each of ten nested Columns is drawn once", () => {
+    const columns = Array.from({ length: 10 }, (_, at) => ({ id: at === 0 ? "root" : `c${at}`, component: "Column", children: at === 9 ? ["leaf", "leaf"] : [`c${at + 1}`, `c${at + 1}`] }));
+    const messages = surface([...columns, { id: "leaf", component: "Text", text: "the bottom" }]);
+    const parsed = parseFleetView(messages);
+    expect(parsed.drawn.length).toBe(11);
+    expect(new Set(parsed.drawn).size).toBe(11);
+    expect(parsed.cut).toBe(false);
+    expect([...parsed.childrenOf.values()].every((kids) => kids.length === 1)).toBe(true);
+    const started = performance.now();
+    draw(fleetRuntime(fleetViews(messages)));
+    openFleet();
+    expect(performance.now() - started).toBeLessThan(5000);
+    expect(dispatcher().querySelectorAll(".fleet-column").length).toBe(10);
+    expect(within(dispatcher()).getAllByText("the bottom").length).toBe(1);
+  });
+
+  /// Scenario: the same doubled chain ends in a PromptButton. Voice finds that one button once, not once per path to it.
+  it("voice finds a doubly named control once", () => {
+    const columns = Array.from({ length: 10 }, (_, at) => ({ id: at === 0 ? "root" : `c${at}`, component: "Column", children: at === 9 ? ["go", "go"] : [`c${at + 1}`, `c${at + 1}`] }));
+    const views = fleetViews(surface([...columns, { id: "go", component: "PromptButton", agent: "dispatcher", text: "Merge main" }]));
+    expect(fleetControlsOnScreen(views.dispatchers as never, () => undefined).map((control) => control.sourceComponentId)).toEqual(["go"]);
+  });
+
+  /// Scenario: a payload pushed past the daemon puts a PromptButton under a Text root, and in another view a PromptButton straight under a Board. Fleet draws no button in either, and voice finds no control in either.
+  it.each([
+    ["under a Text root", [{ id: "root", component: "Text", text: "Status", children: ["go"] }, { id: "go", component: "PromptButton", agent: "dispatcher", text: "Merge main" }]],
+    ["straight under a Board", [{ id: "root", component: "Board", children: ["go"] }, { id: "go", component: "PromptButton", agent: "dispatcher", text: "Merge main" }]],
+  ])("a PromptButton %s is neither drawn nor voice-reachable", (_where, components) => {
+    const views = fleetViews(surface(components));
+    expect(fleetControlsOnScreen(views.dispatchers as never, () => undefined)).toEqual([]);
+    expect(parseFleetView(views.dispatchers[0].view!.messages).drawn).toEqual(["root"]);
+    draw(fleetRuntime(views));
+    openFleet();
+    expect(within(dispatcher()).queryByRole("button", { name: "Merge main" })).toBeNull();
+  });
+
+  /// Scenario: a Board names a Lane that holds a button. The Lane and its button are drawn and voice finds the button, so the Board rule keeps Lanes.
+  it("a button in a Board's Lane is drawn and voice-reachable", () => {
+    const views = fleetViews(surface([
+      { id: "root", component: "Board", children: ["lane"] },
+      { id: "lane", component: "Lane", title: "Ready", children: ["go"] },
+      { id: "go", component: "PromptButton", agent: "dispatcher", text: "Merge main" },
+    ]));
+    expect(fleetControlsOnScreen(views.dispatchers as never, () => undefined).map((control) => control.sourceComponentId)).toEqual(["go"]);
+    draw(fleetRuntime(views));
+    openFleet();
+    expect(within(dispatcher()).getByRole("button", { name: "Merge main" })).toBeTruthy();
+  });
+});
+
+describe("desktop/fleet-view — prose keeps its tabs and its joined text (round 4 of the 2026-11-28 review, findings 4 and 5)", () => {
+  /// Scenario: a Text says to run `git<TAB>status`, and a Timeline entry has a tab too. Fleet draws both tabs, so the instruction reads as written rather than `gitstatus`.
+  it("a tab in Text and in a Timeline entry is drawn, not deleted", () => {
+    draw(fleetRuntime(fleetViews(messagesWith([
+      { id: "how", component: "Text", text: "Run `git\tstatus` first" },
+      { id: "when", component: "Timeline", items: [{ time: "10:00", text: "ran git\tstatus" }] },
+    ]))));
+    openFleet();
+    expect(within(dispatcher()).getByText("git\tstatus", { normalizer: (text) => text }).tagName).toBe("CODE");
+    expect(within(dispatcher()).getByText((_content, node) => node?.classList.contains("fleet-timeline-text") === true).textContent).toBe("ran git\tstatus");
+  });
+
+  /// Scenario: a Text holds a family emoji and a Persian word with its ZWNJ, and a button sends the same emoji. The Text draws them as themselves, with no marker; the button shows the joiners as markers, stays sendable, and sends the emoji exactly.
+  it("joined emoji draw as themselves in prose and as markers in a button's text", async () => {
+    const family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+    const persian = "\u{0645}\u{06CC}\u{200C}\u{062E}\u{0648}\u{0627}\u{0647}\u{0645}";
+    const runtime = fleetRuntime(fleetViews(messagesWith([
+      { id: "note", component: "Text", text: `Team ${family} ${persian}` },
+      { id: "go", component: "PromptButton", agent: "dispatcher", text: `Ship ${family}` },
+    ])));
+    draw(runtime);
+    openFleet();
+    const paragraph = within(dispatcher()).getByText((_content, node) => node?.tagName === "P" && (node.textContent ?? "").startsWith("Team"));
+    expect(paragraph.textContent).toBe(`Team ${family} ${persian}`);
+    expect(paragraph.querySelector(".exact-text-escape")).toBeNull();
+    const button = within(dispatcher()).getByRole<HTMLButtonElement>("button", { name: /^Ship .*⟦U\+200D⟧/ });
+    expect(button.disabled).toBe(false);
+    expect(button.querySelectorAll(".exact-text-escape").length).toBe(2);
+    await act(async () => { fireEvent.click(button); });
+    expect(runtime.sendFleetControl).toHaveBeenCalledWith(expect.objectContaining({ sourceComponentId: "go", text: `Ship ${family}` }));
   });
 });

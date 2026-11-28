@@ -2,10 +2,10 @@ import { useId, useMemo, useState, type ReactNode } from "react";
 import { BellRing, Check, CircleHelp, Clock, Eye, FlaskConical, GitMerge, Package, Pause, Pin, Play, RefreshCw, Send, SquareTerminal, TriangleAlert, X, type LucideIcon } from "lucide-react";
 import { GitMergeIcon, IssueClosedIcon, IssueOpenedIcon, QuestionIcon, type Icon } from "@primer/octicons-react";
 
-import { cardStatusClass, cardStatusLabel, exactTextString, multilineText } from "../lib/agentCards";
+import { cardStatusClass, cardStatusLabel, exactTextString } from "../lib/agentCards";
 import { checkedRefLabels, referenceView } from "../lib/agentCardsTree";
 import { DISPLAY_LIMITS, clampText, displayText, displayTitle, domIdentity } from "../lib/displayText";
-import { FLEET_LIMITS, fleetTypedProblem } from "../lib/fleetLimits";
+import { FLEET_LIMITS, fleetProse, fleetTypedProblem } from "../lib/fleetLimits";
 import { VOICE_ACTIONS } from "../lib/voiceActions";
 import type { AgentCardCheckedRef, FleetDelivery, FleetDispatcher, FleetViews } from "../types";
 import { ExactText, ExactTextNote, IssueLabelChip } from "./AgentCard";
@@ -123,9 +123,11 @@ const words = (value: unknown, limit: number = DISPLAY_LIMITS.message): string =
 /**
  * The dispatcher's prose as the catalog allows it (review finding 6): up to
  * `limit` characters — the catalog's own bound, so a valid view is never cut
- * — with its line breaks kept, each line sanitised like any daemon string.
+ * — with its line breaks and tabs kept (round 4: `git\tstatus` is not
+ * `gitstatus`) and the joiners of an emoji or a word drawn as themselves;
+ * only what the fleet character policy refuses is dropped ({@link fleetProse}).
  */
-const prose = (value: unknown, limit: number): string => clampText(multilineText(str(value)), limit);
+const prose = (value: unknown, limit: number): string => clampText(fleetProse(str(value)), limit);
 
 /** `HH:MM` on this machine's clock, 24-hour; empty for a time that cannot be read. */
 export function fleetClock(iso: string | null | undefined): string {
@@ -185,28 +187,49 @@ function pendingText(template: string, values: ReadonlyMap<string, unknown>): st
 }
 
 /**
+ * The containers whose children are drawn, and which children each draws:
+ * the renderer's own rules (round 4 of the 2026-11-28 review, finding B), so
+ * the admitted tree holds exactly what {@link Node} draws. A Text, a button
+ * or any other leaf draws no children whatever its `children` says, and a
+ * Board draws only Lanes.
+ */
+const CONTAINERS = new Set(["Column", "Row", "List", "Card", "Board", "Lane"]);
+function drawsChild(parent: Component, child: Component): boolean {
+  return parent.component !== "Board" || child.component === "Lane";
+}
+
+/**
  * The parsed view: its components by id, its data model's starting values,
- * the one parent each component is drawn under, and the components drawn, in
- * the order they are drawn.
+ * the one admitted tree that is drawn, and the components drawn, in the order
+ * they are drawn.
  */
 export interface ParsedView {
   byId: Map<string, Component>;
   data: Map<string, unknown>;
   /**
-   * The parent each component is drawn under: its first parent on a walk from
-   * `root`. A view is a tree and the deck refuses one that is not, but the
-   * drawing does not rely on that: a component a second parent also names is
-   * drawn only under the first, so shared children cannot multiply into more
-   * drawn components than the view holds.
+   * The parent each drawn component is drawn under: its first parent on a
+   * breadth-first walk from `root`. A view is a tree and the deck refuses one
+   * that is not, but the drawing does not rely on that: a component a second
+   * parent also names is drawn only under the first.
    */
   parentOf: Map<string, string>;
   /**
+   * The admitted tree (round 4 of the 2026-11-28 review, findings 8 and B):
+   * each drawn container's children, each id at most once in the whole tree,
+   * in the order the view first names them, and only children the container
+   * draws (a Board's Lanes; nothing under a leaf). Drawing and voice both
+   * walk this and nothing else, so a child named twice is drawn once and a
+   * control the renderer does not draw is never voice-reachable.
+   */
+  childrenOf: Map<string, string[]>;
+  /**
    * Every component drawn, `root` first, in the order the view draws them (a
-   * depth-first walk of the drawn tree). Computed once, iteratively, before
-   * anything is drawn, and bounded (review finding 8): at most
+   * depth-first walk of {@link childrenOf}). Computed once, iteratively,
+   * before anything is drawn, and bounded (review finding 8): at most
    * `FLEET_LIMITS.components` components, none deeper than
-   * `FLEET_LIMITS.depth` below `root`. Voice finds controls in this list, so
-   * it reaches exactly what is drawn.
+   * `FLEET_LIMITS.depth` below `root`, and the walk itself stops at that
+   * budget. Voice finds controls in this list, so it reaches exactly what is
+   * drawn.
    */
   drawn: string[];
   /** Whether part of the view was left out to stay within those bounds; Fleet says so under the view. */
@@ -217,7 +240,7 @@ export interface ParsedView {
  * Read a dispatcher's messages; a message or component this build does not
  * know adds nothing. Bounded whatever it is given (review finding 8): at most
  * `FLEET_LIMITS.messages` messages and `FLEET_LIMITS.components` components
- * are read, and the drawn tree is walked once, without recursion, within the
+ * are read, and the drawn tree is built once, without recursion, within the
  * same component budget and `FLEET_LIMITS.depth`.
  */
 export function parseFleetView(messages: readonly unknown[] | undefined): ParsedView {
@@ -244,17 +267,23 @@ export function parseFleetView(messages: readonly unknown[] | undefined): Parsed
     const model = record.updateDataModel as { path?: unknown; value?: unknown } | undefined;
     if (model && typeof model.path === "string") data.set(model.path, model.value);
   }
-  /* Who is drawn where: breadth first, so each component is drawn under the
-     first parent that reaches it, at the shallowest depth. */
+  /* The admitted tree, breadth first: each component is admitted once, under
+     the first parent that reaches it and draws it, at the shallowest depth;
+     a child a parent names twice is listed once. */
   const parentOf = new Map<string, string>();
+  const childrenOf = new Map<string, string[]>();
   const depthOf = new Map<string, number>();
   const queue = byId.has("root") ? ["root"] : [];
   depthOf.set("root", 0);
   for (let at = 0; at < queue.length; at++) {
     const id = queue[at];
+    const node = byId.get(id) as Component;
+    if (!CONTAINERS.has(node.component)) continue;
     const depth = depthOf.get(id) ?? 0;
-    for (const child of ids(byId.get(id)?.children)) {
-      if (child === "root" || parentOf.has(child) || !byId.has(child)) continue;
+    const admitted: string[] = [];
+    for (const child of ids(node.children)) {
+      const childNode = byId.get(child);
+      if (child === "root" || parentOf.has(child) || childNode === undefined || !drawsChild(node, childNode)) continue;
       if (depth + 1 > FLEET_LIMITS.depth || queue.length >= FLEET_LIMITS.components) {
         cut = true;
         continue;
@@ -262,24 +291,30 @@ export function parseFleetView(messages: readonly unknown[] | undefined): Parsed
       parentOf.set(child, id);
       depthOf.set(child, depth + 1);
       queue.push(child);
+      admitted.push(child);
     }
+    if (admitted.length > 0) childrenOf.set(id, admitted);
   }
-  /* The order they are drawn in: depth first over that tree, with an explicit stack. */
+  /* The order they are drawn in: depth first over that tree, with an explicit
+     stack, and a visit budget on the walk itself. */
   const drawn: string[] = [];
   const stack = queue.length > 0 ? ["root"] : [];
   while (stack.length > 0) {
+    if (drawn.length >= FLEET_LIMITS.components) {
+      cut = true;
+      break;
+    }
     const id = stack.pop() as string;
     drawn.push(id);
-    const node = byId.get(id);
-    const kids = node ? ids(node.children).filter((child) => parentOf.get(child) === id) : [];
+    const kids = childrenOf.get(id) ?? [];
     for (let at = kids.length - 1; at >= 0; at--) stack.push(kids[at]);
   }
-  return { byId, data, parentOf, drawn, cut };
+  return { byId, data, parentOf, childrenOf, drawn, cut };
 }
 
-/** The children `node` draws: those whose one drawn parent it is. */
+/** The children `node` draws: its admitted children ({@link ParsedView.childrenOf}). */
 function drawnChildren(view: ParsedView, node: Component): string[] {
-  return ids(node.children).filter((child) => view.parentOf.get(child) === node.id);
+  return view.childrenOf.get(node.id) ?? [];
 }
 
 /** Every component of type `kind` a parsed view draws, in the order it draws them. */
@@ -329,6 +364,34 @@ export function fleetPickersOnScreen(dispatchers: readonly FleetDispatcher[]): F
 /** Words as voice compares them: case, punctuation and spacing aside. */
 export function comparableWords(text: string): string {
   return text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+
+/** Symbols that change what a text means when voice leaves them out: math and signs, currency, other symbols and emoji, enclosing marks (a keycap), and the percent and per-mille signs. A backtick only quotes. */
+const MEANINGFUL_SYMBOL = /[\p{Sm}\p{Sc}\p{So}\p{Sk}\p{Me}%\u2030\u2031]/u;
+const DASH = /\p{Pd}/u;
+const DIGIT = /\p{Nd}/u;
+
+/**
+ * The first character of `text` that {@link comparableWords} drops although
+ * it carries meaning, or `undefined` when it drops only ordinary punctuation
+ * and spacing (round 4 of the 2026-11-28 review, finding 6). Spoken words
+ * cannot tell `Set retries −1` from `Set retries 1`, `Approve amount ≠ 0`
+ * from `Approve amount 0` or `Ship 🇬🇧` from `Ship`, so voice does not send
+ * such a text on a match: a math or sign character, a currency sign, another
+ * symbol or emoji, an enclosing mark, `%`, or a dash next to a digit (`-1`).
+ * `#`, a hyphen inside a word and other punctuation are ordinary.
+ */
+export function voiceUnsaidSymbol(text: string): string | undefined {
+  const chars = Array.from(text);
+  return chars.find((char, at) => (char !== "`" && MEANINGFUL_SYMBOL.test(char)) || (DASH.test(char) && (DIGIT.test(chars[at - 1] ?? "") || DIGIT.test(chars[at + 1] ?? ""))));
+}
+
+/** What voice says when the text it matched has a symbol it cannot say ({@link voiceUnsaidSymbol}): the whole text read back, and to click it. */
+export function symbolRefusal(full: string, symbol: string, what: "button" | "option"): string {
+  const shown = exactTextString(clampText(full, FLEET_LIMITS.sentText));
+  return what === "button"
+    ? `The button “${shown}” has “${exactTextString(symbol)}” in it, which voice cannot say exactly, so nothing was sent. Press it with the mouse or keyboard.`
+    : `The option “${shown}” has “${exactTextString(symbol)}” in it, which voice cannot say exactly, so nothing was picked. Pick it with the mouse or keyboard.`;
 }
 
 /**
@@ -398,6 +461,11 @@ export function resolveFleetPick(pickers: readonly FleetPickerOnScreen[], spoken
     const [match] = found;
     if (!match) continue;
     if (!match.picker.multiple && match.options.length > 1) return { refused: `That choice takes one option, so nothing was picked. Say one of ${match.options.join(" or ")}.` };
+    /* Only an option whose dropped characters were ordinary punctuation is picked by its words (round 4, finding 6). */
+    for (const option of match.options) {
+      const symbol = voiceUnsaidSymbol(option);
+      if (symbol !== undefined) return { refused: symbolRefusal(option, symbol, "option") };
+    }
     return match;
   }
   const partial = pickers.flatMap((picker) => picker.options.filter((option) => wholeWordsWithin(whole, comparableWords(option))));
@@ -639,15 +707,15 @@ function TextField({ node, ctx }: { node: Component; ctx: DrawContext }) {
 
 /**
  * One component and what it draws. Only components the parse admitted to the
- * drawn tree are drawn (`ParsedView.parentOf`, bounded in size and depth), so
- * the recursion is as deep and as wide as that tree and no more (review
- * finding 8).
+ * drawn tree are drawn, each once (`ParsedView.childrenOf`, bounded in size
+ * and depth), so the recursion is as deep and as wide as that tree and no
+ * more (review finding 8; round 4).
  */
 function Node({ id, ctx }: { id: string; ctx: DrawContext }): ReactNode {
   const node = ctx.view.byId.get(id);
   if (!node || (id !== "root" && !ctx.view.parentOf.has(id))) return null;
   const children = (list: string[]) => list.map((child) => <Node key={child} id={child} ctx={ctx} />);
-  /* Only the children this node is the drawn parent of (`ParsedView.parentOf`). */
+  /* Only this node's admitted children (`ParsedView.childrenOf`): each drawn once, and only those it draws. */
   const kids = drawnChildren(ctx.view, node);
   const gap = `gap-${oneOf(node.gap, ["s", "m", "l"], "m")}`;
   const facts = ctx.dispatcher.checkedRefs as Readonly<Record<string, Record<string, unknown> | undefined>>;

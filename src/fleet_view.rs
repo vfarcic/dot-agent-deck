@@ -62,6 +62,12 @@ pub const MAX_SHORT_CHARS: usize = 200;
 /// The most children a container names.
 pub const MAX_CHILDREN: usize = 200;
 
+/// How many levels below `root` a component may sit: `root` is level 0, its
+/// children level 1. The desktop draws no deeper (`FLEET_LIMITS.depth`), so
+/// the deck refuses a deeper view rather than accept one whose bottom would
+/// not be drawn (round 4 of the 2026-11-28 review, finding C).
+pub const MAX_DEPTH: usize = 32;
+
 /// The most options a `ChoicePicker` offers.
 pub const MAX_OPTIONS: usize = 50;
 
@@ -568,7 +574,7 @@ pub fn catalog_text() -> String {
     }
     out.push_str("\n## Not here\n\nNo colours, fonts or sizes, no HTML, no images, no links other than through DeckRef, no home-directory paths. A component type or property outside this catalog is refused.\n\n");
     out.push_str(&format!(
-        "## Limits\n\nAt most {} KiB of JSON, {MAX_COMPONENTS} components and {MAX_MESSAGES} messages; ids up to {MAX_ID_CHARS} characters (letters, digits, `-`, `_`, `.`, `:`), and not a name every JavaScript object already has (`__proto__`, `constructor`, `prototype`, `toString` and the like); a PromptButton's text up to {MAX_SENT_TEXT_CHARS} characters once its placeholders are filled.\n\n",
+        "## Limits\n\nAt most {} KiB of JSON, {MAX_COMPONENTS} components and {MAX_MESSAGES} messages; at most {MAX_CHILDREN} children in a container and {MAX_DEPTH} levels below `root` (`root`'s children are level 1); ids up to {MAX_ID_CHARS} characters (letters, digits, `-`, `_`, `.`, `:`), and not a name every JavaScript object already has (`__proto__`, `constructor`, `prototype`, `toString` and the like); a PromptButton's text up to {MAX_SENT_TEXT_CHARS} characters once its placeholders are filled.\n\n",
         MAX_VIEW_BYTES / 1024
     ));
     out.push_str("## Example\n\n```json\n");
@@ -621,6 +627,8 @@ pub fn catalog_json() -> Value {
             "max_components": MAX_COMPONENTS,
             "max_messages": MAX_MESSAGES,
             "max_id_chars": MAX_ID_CHARS,
+            "max_children": MAX_CHILDREN,
+            "max_depth": MAX_DEPTH,
             "max_sent_text_chars": MAX_SENT_TEXT_CHARS,
         },
         "example": serde_json::from_str::<Value>(EXAMPLE_VIEW).unwrap_or(Value::Null),
@@ -1012,60 +1020,123 @@ fn valid_path(path: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'/'))
 }
 
-/// A character the desktop must never be handed inside a view's text, nor
-/// sent as a control's text: C0 and C1 controls other than a line break or
-/// tab, the bidirectional overrides, isolates and marks that can make text
-/// read differently from what it sends, and the characters that show nothing
-/// (review of 2026-11-28, blocker 1): zero-width spaces and joiners, word
-/// joiners and invisible operators, the byte-order mark, the soft hyphen,
-/// Unicode tags (U+E0000–U+E007F, which can spell a whole hidden sentence
-/// after a harmless label), the other default-ignorable code points, and the
-/// line and paragraph separators. A variation selector is allowed only where
-/// it selects a presentation: U+FE0E or U+FE0F straight after a character
-/// that is not ASCII (`❤️`), never on its own or after plain text.
-pub fn forbidden_char(c: char) -> bool {
-    (c.is_control() && c != '\n' && c != '\t') || invisible_char(c)
+/// The code points refused wherever they appear in a view's text or a
+/// control's text (review of 2026-11-28, blocker 1; round 4): C0 and C1
+/// controls other than a tab or line break, every format character (`Cf`:
+/// bidi overrides, isolates and marks, zero-width spaces, the word joiner and
+/// invisible operators, the byte-order mark, the soft hyphen, the Arabic
+/// number signs U+0600–U+0605, Unicode tags, which can spell a whole hidden
+/// sentence after a harmless label), the line and paragraph separators, and
+/// every other default-ignorable code point (Hangul fillers, the other
+/// variation selectors). Four characters are left out because they are
+/// refused only in context ([`first_forbidden_char`]): the joiners U+200C /
+/// U+200D and the variation selectors U+FE0E / U+FE0F. The desktop holds the
+/// same table (`desktop/src/lib/fleetLimits.ts`), and both are checked
+/// against `tests/fixtures/fleet_view/text_policy.json`.
+pub const REFUSED_RANGES: &[(u32, u32)] = &[
+    (0x0000, 0x0008),
+    (0x000B, 0x001F),
+    (0x007F, 0x009F),
+    (0x00AD, 0x00AD),
+    (0x034F, 0x034F),
+    (0x0600, 0x0605),
+    (0x061C, 0x061C),
+    (0x06DD, 0x06DD),
+    (0x070F, 0x070F),
+    (0x0890, 0x0891),
+    (0x08E2, 0x08E2),
+    (0x115F, 0x1160),
+    (0x17B4, 0x17B5),
+    (0x180B, 0x180F),
+    (0x200B, 0x200B),
+    (0x200E, 0x200F),
+    (0x2028, 0x202E),
+    (0x2060, 0x206F),
+    (0x3164, 0x3164),
+    (0xFE00, 0xFE0D),
+    (0xFEFF, 0xFEFF),
+    (0xFFA0, 0xFFA0),
+    (0xFFF0, 0xFFFB),
+    (0x110BD, 0x110BD),
+    (0x110CD, 0x110CD),
+    (0x13430, 0x1343F),
+    (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A),
+    (0xE0000, 0xE0FFF),
+];
+
+/// What counts as not visible beside a joiner or a variation selector:
+/// Unicode's White_Space characters. The desktop holds the same list.
+pub const WHITESPACE_RANGES: &[(u32, u32)] = &[
+    (0x0009, 0x000D),
+    (0x0020, 0x0020),
+    (0x0085, 0x0085),
+    (0x00A0, 0x00A0),
+    (0x1680, 0x1680),
+    (0x2000, 0x200A),
+    (0x2028, 0x2029),
+    (0x202F, 0x202F),
+    (0x205F, 0x205F),
+    (0x3000, 0x3000),
+];
+
+fn in_ranges(c: char, ranges: &[(u32, u32)]) -> bool {
+    let c = c as u32;
+    ranges.iter().any(|&(lo, hi)| (lo..=hi).contains(&c))
 }
 
-/// The invisible and reordering characters of [`forbidden_char`], without the
-/// variation-selector exception (which needs the character before).
-fn invisible_char(c: char) -> bool {
-    crate::untrusted_text::is_bidi_format_char(c)
-        || crate::untrusted_text::is_invisible_format_char(c)
-        || matches!(
-            c,
-            '\u{034F}'
-                | '\u{115F}'..='\u{1160}'
-                | '\u{17B4}'..='\u{17B5}'
-                | '\u{180B}'..='\u{180F}'
-                | '\u{200B}'..='\u{200F}'
-                | '\u{2028}'..='\u{202E}'
-                | '\u{2060}'..='\u{206F}'
-                | '\u{3164}'
-                | '\u{FE00}'..='\u{FE0D}'
-                | '\u{FFA0}'
-                | '\u{FFF0}'..='\u{FFFB}'
-                | '\u{1BCA0}'..='\u{1BCA3}'
-                | '\u{1D173}'..='\u{1D17A}'
-                | '\u{E0000}'..='\u{E0FFF}'
-        )
+/// Whether `c` is refused wherever it appears ([`REFUSED_RANGES`]).
+fn always_refused(c: char) -> bool {
+    in_ranges(c, REFUSED_RANGES)
 }
 
-/// The first character of `text` that [`forbidden_char`] refuses, with the
-/// variation-selector exception applied: U+FE0E / U+FE0F is refused unless
-/// the character before it is a visible non-ASCII one.
+fn is_joiner(c: char) -> bool {
+    matches!(c, '\u{200C}' | '\u{200D}')
+}
+
+fn is_selector(c: char) -> bool {
+    matches!(c, '\u{FE0E}' | '\u{FE0F}')
+}
+
+/// A character that shows something of its own: not whitespace, not refused,
+/// and neither a joiner nor a variation selector.
+fn visible(c: char) -> bool {
+    !in_ranges(c, WHITESPACE_RANGES) && !always_refused(c) && !is_joiner(c) && !is_selector(c)
+}
+
+/// The first character of `text` the fleet view's character policy refuses
+/// (round 4 of the 2026-11-28 review: one policy, and legitimate joined text
+/// is not refused). Everything in [`REFUSED_RANGES`] is refused wherever it
+/// is. A joiner (ZWNJ U+200C, ZWJ U+200D) is accepted only between two
+/// visible characters, as in an emoji sequence (`👨‍👩‍👧‍👦`, `🏳️‍🌈`) or Persian
+/// and Indic spelling; at either end, beside a space or beside another joiner
+/// it shows nothing and is refused. A variation selector (U+FE0E / U+FE0F)
+/// is accepted only straight after a visible character that is not ASCII
+/// (`❤️`), or after `0`–`9`, `#` or `*` when U+20E3 follows (the keycap
+/// `1️⃣`); never twice in a row, on its own, or after plain text. A tab and a
+/// line break are accepted; whether a field takes a line break is its own
+/// rule. The desktop implements the same predicate
+/// (`desktop/src/lib/fleetLimits.ts`, `fleetRefusedChar`).
 pub fn first_forbidden_char(text: &str) -> Option<char> {
-    let mut previous: Option<char> = None;
-    for c in text.chars() {
-        let refused = if matches!(c, '\u{FE0E}' | '\u{FE0F}') {
-            !previous.is_some_and(|p| !p.is_ascii() && !forbidden_char(p) && !p.is_whitespace())
+    let chars: Vec<char> = text.chars().collect();
+    for (at, &c) in chars.iter().enumerate() {
+        let previous = at.checked_sub(1).map(|p| chars[p]);
+        let next = chars.get(at + 1).copied();
+        let refused = if is_joiner(c) {
+            // The character before may be an accepted selector (`🏳️‍🌈`).
+            !(previous.is_some_and(|p| visible(p) || is_selector(p)) && next.is_some_and(visible))
+        } else if is_selector(c) {
+            !previous.is_some_and(|p| {
+                visible(p)
+                    && (!p.is_ascii()
+                        || (matches!(p, '0'..='9' | '#' | '*') && next == Some('\u{20E3}')))
+            })
         } else {
-            forbidden_char(c)
+            always_refused(c) && c != '\t' && c != '\n'
         };
         if refused {
             return Some(c);
         }
-        previous = Some(c);
     }
     None
 }
@@ -1081,9 +1152,18 @@ pub fn forbidden_reason(c: char) -> String {
     } else {
         "an invisible character"
     };
+    let place = if is_joiner(c) {
+        ", a joiner that is not between two visible characters"
+    } else if is_selector(c) {
+        ", a variation selector that is not straight after the emoji or symbol it styles"
+    } else {
+        ""
+    };
     format!(
-        "contains {kind} (U+{:04X}); a view and a control send only text that shows as itself, \
-         so no control or text-direction character and no invisible one",
+        "contains {kind} (U+{:04X}{place}); a view and a control send only text that shows as \
+         itself, so no control or text-direction character and no invisible one (a joiner is \
+         accepted only inside a word or an emoji sequence, a variation selector only after the \
+         emoji or symbol it styles)",
         c as u32
     )
 }
@@ -1253,7 +1333,7 @@ fn shown_value(s: &str) -> String {
     let escaped: String = crate::untrusted_text::escape_control_and_bidi(s)
         .chars()
         .flat_map(|c| {
-            if invisible_char(c) || matches!(c, '\u{FE0E}' | '\u{FE0F}') {
+            if always_refused(c) || is_joiner(c) || is_selector(c) {
                 c.escape_unicode().collect::<Vec<_>>()
             } else {
                 vec![c]
@@ -1764,6 +1844,7 @@ fn check_messages(messages: &Value, problems: &mut Problems) -> Option<Validated
         let mut on_path: Vec<&str> = Vec::new();
         let mut stack: Vec<(&str, bool)> = vec![("root", false)];
         let mut cycles = BTreeSet::new();
+        let mut reported_depth = false;
         while let Some((id, leaving)) = stack.pop() {
             if leaving {
                 on_path.pop();
@@ -1777,6 +1858,19 @@ fn check_messages(messages: &Value, problems: &mut Problems) -> Option<Validated
             }
             if !by_id.contains_key(id) || !reachable.insert(id) {
                 continue;
+            }
+            // `on_path` holds `id`'s ancestors, so its length is `id`'s level.
+            // Reported once, at the first component too deep; the walk goes on
+            // so what lies below is not also reported as unreachable.
+            if on_path.len() > MAX_DEPTH && !reported_depth {
+                reported_depth = true;
+                problems.component(
+                        id,
+                        format!(
+                            "is {} levels below `root`; the desktop draws at most {MAX_DEPTH} levels, so nest fewer containers",
+                            on_path.len()
+                    ),
+                );
             }
             on_path.push(id);
             stack.push((id, true));
@@ -2212,7 +2306,7 @@ mod tests {
                {{"id": "wj", "component": "Chip", "text": "a⁠b"}},
                {{"id": "bom", "component": "Stat", "label": "x﻿", "value": 3}},
                {{"id": "vs", "component": "Text", "text": "plain️"}},
-               {{"id": "opt", "component": "ChoicePicker", "path": "/p", "options": ["ok", "hid‍den"]}}"#
+               {{"id": "opt", "component": "ChoicePicker", "path": "/p", "options": ["ok", "hidden\u200d"]}}"#
         ));
         for id in ["go", "zw", "wj", "bom", "vs", "opt"] {
             assert_refused_naming(&json, id, "invisible character");
@@ -2220,6 +2314,134 @@ mod tests {
         // An emoji's presentation selector after the emoji is text that shows.
         let fine = view_of(r#"{"id": "root", "component": "Text", "text": "Shipped ❤️"}"#);
         assert!(validate_view(fine.as_bytes()).is_ok());
+    }
+
+    fn code_point_ranges(list: &Value) -> Vec<(u32, u32)> {
+        list.as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| {
+                let entry = entry.as_str().unwrap();
+                let (lo, hi) = entry.split_once('-').unwrap_or((entry, entry));
+                (
+                    u32::from_str_radix(lo, 16).unwrap(),
+                    u32::from_str_radix(hi, 16).unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    /// Round 4 of the 2026-11-28 review: the daemon and the desktop hold ONE
+    /// character policy. `tests/fixtures/fleet_view/text_policy.json` holds
+    /// its tables and its verdicts on joined emoji, keycaps, Persian ZWNJ,
+    /// repeated selectors, U+0600 and the hidden-text characters; the
+    /// desktop's `fleet-text-policy.test.ts` reads the same file.
+    #[test]
+    fn the_character_policy_matches_the_shared_fixture() {
+        let policy: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/fleet_view/text_policy.json"
+        ))
+        .unwrap();
+        assert_eq!(
+            REFUSED_RANGES,
+            code_point_ranges(&policy["refused"]).as_slice()
+        );
+        assert_eq!(
+            WHITESPACE_RANGES,
+            code_point_ranges(&policy["whitespace"]).as_slice()
+        );
+        for case in policy["accept"].as_array().unwrap() {
+            let text = case["text"].as_str().unwrap();
+            assert_eq!(
+                first_forbidden_char(text),
+                None,
+                "{} should be accepted",
+                case["name"]
+            );
+        }
+        for case in policy["refuse"].as_array().unwrap() {
+            let text = case["text"].as_str().unwrap();
+            let at = u32::from_str_radix(case["at"].as_str().unwrap(), 16).unwrap();
+            assert_eq!(
+                first_forbidden_char(text).map(|c| c as u32),
+                Some(at),
+                "{} should be refused at U+{at:04X}",
+                case["name"]
+            );
+        }
+    }
+
+    /// Round 4: legitimate joined text is accepted in a view and as what a
+    /// control sends — a family emoji in a button, a Persian word with its
+    /// ZWNJ as an option, a keycap in a chip — while a joiner on its own is
+    /// refused naming its component.
+    #[test]
+    fn joined_emoji_and_scripts_are_accepted_and_a_stray_joiner_is_not() {
+        let json = view_of(
+            r#"{"id": "root", "component": "Column", "children": ["go", "p", "k"]},
+               {"id": "go", "component": "PromptButton", "agent": "dispatcher", "text": "Ship \ud83d\udc68\u200d\ud83d\udc69\u200d\ud83d\udc67 {/how}"},
+               {"id": "p", "component": "ChoicePicker", "path": "/how", "options": ["\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645", "\ud83c\udff3\ufe0f\u200d\ud83c\udf08"]},
+               {"id": "k", "component": "Chip", "text": "1\ufe0f\u20e3"}"#,
+        );
+        let view = validate_view(json.as_bytes()).unwrap();
+        let persian = "\u{0645}\u{06CC}\u{200C}\u{062E}\u{0648}\u{0627}\u{0647}\u{0645}";
+        let said = format!("Ship \u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467} {persian}");
+        assert!(
+            view.check_control("go", &said, &values(&[("/how", one(persian))]))
+                .is_ok()
+        );
+        let stray = view_of(r#"{"id": "root", "component": "Chip", "text": "Ship\u200d"}"#);
+        assert_refused_naming(
+            &stray,
+            "root",
+            "a joiner that is not between two visible characters",
+        );
+    }
+
+    /// `root` and `levels` Columns below it in one chain, a PromptButton at the bottom.
+    fn chain_of(levels: usize) -> String {
+        let mut components = Vec::new();
+        for level in 0..levels {
+            let id = if level == 0 {
+                "root".to_string()
+            } else {
+                format!("c{level}")
+            };
+            components.push(format!(
+                r#"{{"id": "{id}", "component": "Column", "children": ["c{}"]}}"#,
+                level + 1
+            ));
+        }
+        components.push(format!(
+            r#"{{"id": "c{levels}", "component": "PromptButton", "agent": "dispatcher", "text": "Merge main"}}"#
+        ));
+        view_of(&components.join(",\n"))
+    }
+
+    /// Round 4 of the 2026-11-28 review, finding C: the desktop draws
+    /// `MAX_DEPTH` levels below `root`, so the deck refuses a deeper view
+    /// with a reason the composer can act on — a 35-component chain is
+    /// refused, naming its first component past the bound, and nothing below
+    /// it is also called unreachable — and the printed catalog states the
+    /// limit. A view exactly `MAX_DEPTH` deep is accepted.
+    #[test]
+    fn a_view_deeper_than_the_desktop_draws_is_refused() {
+        let deep = chain_of(34);
+        assert_refused_naming(
+            &deep,
+            "c33",
+            "is 33 levels below `root`; the desktop draws at most 32 levels",
+        );
+        let refusals = refused(&deep);
+        assert_eq!(
+            refusals.len(),
+            1,
+            "one depth refusal and nothing else: {refusals:?}"
+        );
+        assert!(validate_view(chain_of(MAX_DEPTH).as_bytes()).is_ok());
+        assert!(validate_view(chain_of(MAX_DEPTH + 1).as_bytes()).is_err());
+        assert!(catalog_text().contains("32 levels below `root`"));
+        assert_eq!(catalog_json()["limits"]["max_depth"], MAX_DEPTH);
     }
 
     #[test]

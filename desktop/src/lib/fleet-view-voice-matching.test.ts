@@ -1,6 +1,6 @@
 import { act, renderHook } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { fleetPickersOnScreen, resolveFleetPick } from "../components/FleetView";
+import { fleetPickersOnScreen, resolveFleetPick, voiceUnsaidSymbol } from "../components/FleetView";
 import { useFleetView } from "../hooks/useFleetView";
 import { DECK, PANE, fleetRuntime, fleetViews, messagesWith, roundThreeViews } from "../test/fleetView";
 
@@ -64,5 +64,53 @@ describe("desktop/fleet-view — voice Refresh needs Fleet on screen (review of 
     const open = hook(roundThreeViews() as never, true);
     expect(open.result.current.voice.refreshFleetView?.(PANE)).toBeUndefined();
     expect(open.runtime.requestFleetView).toHaveBeenCalledWith(PANE, true);
+  });
+});
+
+describe("desktop/fleet-view — voice does not drop a meaningful symbol (round 4 of the 2026-11-28 review, finding 6)", () => {
+  const one = (text: string) => fleetViews(messagesWith([{ id: "only", component: "PromptButton", agent: "dispatcher", text }]));
+
+  /// Scenario: the only button reads "Set retries −1" (a minus sign), "Approve amount ≠ 0", "Ship" with a flag, or "Retry -1"; say the same words without the symbol. Nothing is sent, and voice reads the whole text back and says to press it.
+  it.each([
+    ["set retries 1", "Set retries \u{2212}1", "\u{2212}"],
+    ["approve amount 0", "Approve amount \u{2260} 0", "\u{2260}"],
+    ["ship", "Ship \u{1F1EC}\u{1F1E7}", "\u{1F1EC}"],
+    ["retry 1", "Retry -1", "-"],
+    ["pay 5", "Pay $5", "$"],
+    ["cap at 80", "Cap at 80%", "%"],
+  ])("saying %s does not send %s", async (spoken, label, symbol) => {
+    const { runtime, result } = hook(one(label));
+    let said: string | undefined;
+    await act(async () => { said = await result.current.voice.pressFleetControl?.(spoken); });
+    expect(runtime.sendFleetControl).not.toHaveBeenCalled();
+    expect(said).toContain(`The button “${label}”`);
+    expect(said).toContain(`“${symbol}”`);
+    expect(said).toContain("Press it with the mouse or keyboard");
+  });
+
+  /// Scenario: say "hold 2523" while the button reads "Hold #2523", and "force push main" while one reads "Force-push main". `#` and a hyphen inside a word are ordinary punctuation, so each is sent.
+  it.each([["hold 2523", "Hold #2523"], ["force push main", "Force-push main"]])("saying %s still sends %s", async (spoken, label) => { // theme-invariant: a PR number in prompt text, not a colour.
+    const { runtime, result } = hook(one(label));
+    await act(async () => { expect(await result.current.voice.pressFleetControl?.(spoken)).toBeUndefined(); });
+    expect(runtime.sendFleetControl).toHaveBeenCalledWith(expect.objectContaining({ text: label }));
+  });
+
+  /// Scenario: a ChoicePicker offers "−1" and "keep"; say "pick 1", then "pick keep". The first picks nothing and reads the option back; the second picks "keep".
+  it("a spoken pick does not pick an option whose symbol it dropped", () => {
+    const pickers = fleetPickersOnScreen(fleetViews(messagesWith([
+      { id: "how", component: "ChoicePicker", path: "/how", options: ["\u{2212}1", "keep"] },
+    ])).dispatchers as never);
+    expect(resolveFleetPick(pickers, "1")).toMatchObject({ refused: expect.stringContaining("The option “\u{2212}1”") });
+    expect(resolveFleetPick(pickers, "keep")).toMatchObject({ options: ["keep"] });
+  });
+
+  it("voiceUnsaidSymbol names what voice would drop, and nothing for ordinary punctuation", () => {
+    expect(voiceUnsaidSymbol("Merge #2523, then force-push main.")).toBeUndefined(); // theme-invariant: a PR number in prompt text, not a colour.
+    expect(voiceUnsaidSymbol("Run `git status`")).toBeUndefined();
+    expect(voiceUnsaidSymbol("a < b")).toBe("<");
+    expect(voiceUnsaidSymbol("x = 1")).toBe("=");
+    expect(voiceUnsaidSymbol("1 + 1")).toBe("+");
+    expect(voiceUnsaidSymbol("Option 1\u{FE0F}\u{20E3}")).toBe("\u{20E3}");
+    expect(voiceUnsaidSymbol("Shipped \u{2764}\u{FE0F}")).toBe("\u{2764}");
   });
 });

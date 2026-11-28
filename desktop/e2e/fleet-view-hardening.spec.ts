@@ -59,3 +59,36 @@ test("desktop/fleet-view — a dispatcher started while the no-dispatcher Fleet 
   await page.waitForTimeout(300);
   expect((await calls(page)).requests.slice(before)).toEqual([{ dispatcherPaneId: pane, force: false }]);
 });
+
+/// Scenario: a dispatcher's next view has a Text telling you to run `git<TAB>status`, a Column that names its child twice, and a button sending a family emoji. In a real browser the tab is drawn (tab-size 4), the doubly named child is drawn once, and the button shows the emoji's joiners as markers, stays enabled, and sends the emoji exactly.
+test("desktop/fleet-view — prose keeps its tab, a doubled child draws once, and a joined emoji button sends", async ({ page }) => {
+  await fleet(page);
+  const family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+  const pane = await page.evaluate((family) => {
+    const hook = (window as Window & { __dadFixtureFleetView: FleetHook }).__dadFixtureFleetView;
+    const full = hook.snapshot();
+    const view = full.dispatchers[0].view!;
+    view.revision += 1;
+    view.messages = [
+      { version: "1.0", createSurface: { surfaceId: "fleet", catalogId: "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json" } },
+      { version: "1.0", updateComponents: { surfaceId: "fleet", components: [
+        { id: "root", component: "Column", children: ["how", "twice", "twice", "go"] },
+        { id: "how", component: "Text", text: "Run `git\tstatus` first" },
+        { id: "twice", component: "Text", text: "Named twice" },
+        { id: "go", component: "PromptButton", agent: "dispatcher", text: `Ship ${family}` },
+      ] } },
+    ];
+    hook.push(full);
+    return full.dispatchers[0].dispatcherPaneId;
+  }, family);
+  const dispatcher = page.getByTestId(`fleet-view-dispatcher-${pane}`);
+  const code = dispatcher.locator(".fleet-text-run code");
+  await expect(code).toHaveText("git\tstatus");
+  expect(await code.evaluate((node) => getComputedStyle(node.parentElement!).tabSize)).toBe("4");
+  await expect(dispatcher.getByText("Named twice", { exact: true })).toHaveCount(1);
+  const button = dispatcher.getByRole("button", { name: /^Ship .*⟦U\+200D⟧/ });
+  await expect(button).toBeEnabled();
+  await expect(button.locator(".exact-text-escape")).toHaveCount(2);
+  await button.click();
+  await expect.poll(async () => (await calls(page)).controls.map((control) => control.text)).toEqual([`Ship ${family}`]);
+});

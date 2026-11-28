@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { comparableWords, fleetControlsOnScreen, fleetPickersOnScreen, parseFleetView, partialMatchRefusal, resolveFleetPick, wholeWordsWithin, type FleetControlValues, type FleetDeckControls, type FleetPickerOnScreen } from "../components/FleetView";
+import { comparableWords, fleetControlsOnScreen, fleetPickersOnScreen, parseFleetView, partialMatchRefusal, resolveFleetPick, symbolRefusal, voiceUnsaidSymbol, wholeWordsWithin, type FleetControlValues, type FleetDeckControls, type FleetPickerOnScreen } from "../components/FleetView";
 import { newFleetRequestId } from "../lib/bridge";
 import { DISPLAY_LIMITS, displayText } from "../lib/displayText";
 import type { VoiceActionContext } from "../lib/voiceActions";
@@ -208,7 +208,14 @@ export function useFleetView({ runtime, shown, open }: {
       const exact = onScreen.filter((control) => control.text !== undefined && comparable(control.text) === spoken);
       if (exact.length > 1) return ambiguousButton(text, exact.length);
       const [match] = exact;
-      if (match && match.text !== undefined) return press(match.deckId, match.dispatcher, match.sourceComponentId, match.text, match.values);
+      if (match && match.text !== undefined) {
+        /* The words match only once what they leave out is ordinary
+           punctuation and spacing (round 4, finding 6): `set retries 1` never
+           sends `Set retries −1`. */
+        const symbol = voiceUnsaidSymbol(match.text);
+        if (symbol !== undefined) return symbolRefusal(match.text, symbol, "button");
+        return press(match.deckId, match.dispatcher, match.sourceComponentId, match.text, match.values);
+      }
       const partial = onScreen.filter((control) => control.text !== undefined && wholeWordsWithin(spoken, comparable(control.text)));
       if (partial.length > 1) return ambiguousButton(text, partial.length);
       if (partial.length === 1 && partial[0].text !== undefined) return partialMatchRefusal(text, partial[0].text, "button");

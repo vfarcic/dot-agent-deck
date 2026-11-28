@@ -2583,7 +2583,7 @@ button.pr-badge:hover, button.pr-badge:focus-visible { border-color: var(--teal-
 .fleet-view .gap-s { gap: 5px 6px; }
 .fleet-view .gap-m { gap: 10px 12px; }
 .fleet-view .gap-l { gap: 18px 20px; }
-.fleet-text-run { margin: 0; line-height: 1.45; font-size: var(--text-base); color: var(--ink-soft); overflow-wrap: anywhere; white-space: pre-wrap; }
+.fleet-text-run { margin: 0; line-height: 1.45; font-size: var(--text-base); color: var(--ink-soft); overflow-wrap: anywhere; white-space: pre-wrap; tab-size: 4; }
 .fleet-text-run code { padding: 0 4px; border-radius: 3px; background: var(--paper-sunken-strong); font-size: var(--text-sm); }
 .fleet-text-run.v-h1 { font-size: var(--text-xl); line-height: 1.25; font-weight: 800; color: var(--ink); }
 .fleet-text-run.v-h2 { font-size: var(--text-xl); line-height: 1.3; font-weight: 750; color: var(--ink); }
@@ -2668,7 +2668,7 @@ button.pr-badge:hover, button.pr-badge:focus-visible { border-color: var(--teal-
 .fleet-prompt { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; max-width: 100%; }
 .fleet-prompt-button { max-width: 100%; height: auto; min-height: 28px; text-align: left; white-space: pre-wrap; font-weight: 600; }
 .fleet-prompt-button:disabled { opacity: .55; cursor: not-allowed; }
-.fleet-timeline-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.fleet-timeline-text { white-space: pre-wrap; tab-size: 4; overflow-wrap: anywhere; }
 .fleet-text.is-invalid { border-color: var(--red); }
 .fleet-field-group { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .fleet-field-problem { color: var(--red); font-size: var(--text-xs); }
