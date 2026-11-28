@@ -389,6 +389,28 @@ describe("TerminalViewport pastes the operating system's clipboard on macOS (iss
   });
 
   /**
+   * Scenario: in the app on macOS, the user pastes a prompt into an agent's
+   * terminal and presses Enter before the clipboard has been read. The agent
+   * receives the pasted text first and the Enter after it, so the Enter
+   * submits the pasted prompt.
+   */
+  it("keeps an Enter pressed during the clipboard read behind the pasted text", async () => {
+    onPlatform("mac");
+    window.__TAURI_INTERNALS__ = {};
+    let finishRead: (text: string) => void = () => {};
+    readClipboardText.mockImplementation(() => new Promise<string>((resolve) => (finishRead = resolve)));
+    const { sent, terminal } = mountTerminal({ transcript: READY });
+
+    terminal.textarea?.dispatchEvent(pasteEvent("stale"));
+    terminal.input("\r", true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(sent).toEqual([]);
+
+    finishRead("cargo test");
+    await waitFor(() => expect(sent).toEqual(["cargo test", "\r"]));
+  });
+
+  /**
    * Scenario: in the app on macOS, the clipboard holds no text (an image, or
    * nothing) or cannot be read, and the user pastes into an agent's terminal.
    * Nothing is sent to the agent, and in particular not the event's text.

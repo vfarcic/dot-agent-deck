@@ -9,6 +9,7 @@ import { isSelectionCtrlC, isTerminalCopyChord } from "../lib/terminalCopy";
 import { agentKeySequence, keyPlatform, leavesPasteToWebview } from "../lib/terminalKeys";
 import { registerRefit, registerTerminal, unregisterRefit, unregisterTerminal } from "../lib/terminalRegistry";
 import { keepSelectionAcrossResize } from "../lib/terminalSelection";
+import { createPasteQueue, PASTE_READ_TIMEOUT_MS } from "../lib/terminalPaste";
 import { TERMINAL_FONT_SIZE } from "../lib/typeScale";
 
 /**
@@ -432,11 +433,27 @@ export function TerminalViewport({
     // daemon reshaping this grid; see `keepSelectionAcrossResize`.
     const selectionKeeper = keepSelectionAcrossResize(terminal, host);
 
+    // Issue #1964 — every byte for the agent, typed or pasted, goes through
+    // this queue, so a paste that is still reading the clipboard keeps its
+    // place ahead of the keys pressed after it. With no paste pending (and
+    // always outside macOS in the app, where nothing is ever queued) input
+    // goes straight through.
+    const pasteQueue = createPasteQueue({
+      read: () => readClipboardText(),
+      paste: (text) => {
+        if (!readOnlyRef.current) terminal.paste(text);
+      },
+      forward: (data) => {
+        if (!readOnlyRef.current) onInputRef.current(data);
+      },
+      timeoutMs: PASTE_READ_TIMEOUT_MS,
+      onReadFailed: (cause) => console.warn("the terminal could not read the clipboard to paste", cause),
+    });
     const inputDisposable = terminal.onData((data) => {
       // A historical `?1004h`'s focus report (see `focusReportsToDrop` above);
       // nothing else is dropped here, whatever it looks like.
       if (focusReportsToDrop > 0 && (data === FOCUS_IN || data === FOCUS_OUT)) return;
-      if (!readOnlyRef.current) onInputRef.current(data);
+      pasteQueue.input(data);
     });
     // Issue #1403 — copy the selection with `Ctrl+Shift+C` / `Cmd+C`, and
     // (issue #1705) on Windows with plain `Ctrl+C` while text is selected.
@@ -491,27 +508,20 @@ export function TerminalViewport({
     // exactly as xterm's paste handler would. That covers every way a paste
     // arrives: Cmd+V (still left to the webview by `leavesPasteToWebview`, so
     // it reaches here as the Edit menu's paste), the Edit menu and the context
-    // menu. Pastes are chained so two in quick succession arrive in order. A
-    // clipboard with no text, or one that cannot be read, sends nothing.
+    // menu. `createPasteQueue` keeps the order: each paste reads the clipboard
+    // when it happens, pastes arrive in the order they were made, and a key
+    // pressed while a paste is still reading (Enter, say) waits behind it
+    // rather than overtaking it. A read that fails, finds no text or takes
+    // over `PASTE_READ_TIMEOUT_MS` sends nothing.
     //
     // Only macOS in the app: Linux and Windows have not shown the stale paste,
     // and a plain browser has no plugin to read with, so there the paste stays
     // the webview's, as before.
     const readsPasteItself = platform === "mac" && Boolean(window.__TAURI_INTERNALS__);
-    let pastes = Promise.resolve();
-    let mounted = true;
     const onPaste = (event: Event) => {
       event.preventDefault();
       event.stopPropagation();
-      if (readOnlyRef.current) return;
-      pastes = pastes
-        .then(() => readClipboardText())
-        .then(
-          (text) => {
-            if (mounted && text && !readOnlyRef.current) terminal.paste(text);
-          },
-          (cause: unknown) => console.warn("the terminal could not read the clipboard to paste", cause),
-        );
+      if (!readOnlyRef.current) pasteQueue.paste();
     };
     wrapper?.addEventListener("keydown", onCopyKey, true);
     wrapper?.addEventListener("mousedown", onPress, true);
@@ -612,7 +622,7 @@ export function TerminalViewport({
       inputDisposable.dispose();
       for (const listener of scrollbackListeners) listener.dispose();
       selectionKeeper.dispose();
-      mounted = false;
+      pasteQueue.dispose();
       wrapper?.removeEventListener("keydown", onCopyKey, true);
       wrapper?.removeEventListener("mousedown", onPress, true);
       wrapper?.removeEventListener("paste", onPaste, true);
