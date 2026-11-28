@@ -131,6 +131,9 @@ function codePoint(char: string): string {
   return `U+${(char.codePointAt(0) ?? 0).toString(16).toUpperCase().padStart(4, "0")}`;
 }
 
+/** Why a text longer than a control may send cannot be sent: typed into a TextField, or a PromptButton filled from one. */
+export const FLEET_TOO_LONG = `This is longer than ${FLEET_LIMITS.sentText} characters, so it cannot be sent. Shorten it.`;
+
 /**
  * Why text typed into a Fleet TextField cannot be sent, or `undefined` when
  * it can (review of 2026-11-28, blocker 1): it is longer than a control may
@@ -143,7 +146,7 @@ export function fleetTypedProblem(value: string, multiline: boolean): string | u
   /* The length first, reading no further than the bound: a multi-megabyte value is never split into characters. */
   const { head, cut } = codePointPrefix(value, FLEET_LIMITS.sentText);
   const chars = Array.from(head);
-  if (cut) return `This is longer than ${FLEET_LIMITS.sentText} characters, so it cannot be sent. Shorten it.`;
+  if (cut) return FLEET_TOO_LONG;
   const cps = chars.map((char) => char.codePointAt(0) ?? 0);
   for (let at = 0; at < chars.length; at++) {
     const char = chars[at];

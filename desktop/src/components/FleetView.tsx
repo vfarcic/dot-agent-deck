@@ -5,7 +5,7 @@ import { GitMergeIcon, IssueClosedIcon, IssueOpenedIcon, QuestionIcon, type Icon
 import { cardStatusClass, cardStatusLabel, exactTextString } from "../lib/agentCards";
 import { checkedRefLabels, referenceView } from "../lib/agentCardsTree";
 import { DISPLAY_LIMITS, clampAfter, clampText, codePointPrefix, displayText, displayTitle, domIdentity, sanitizeText } from "../lib/displayText";
-import { FLEET_LIMITS, FLEET_PREPROCESS_MARGIN, fleetProse, fleetTypedProblem } from "../lib/fleetLimits";
+import { FLEET_LIMITS, FLEET_PREPROCESS_MARGIN, FLEET_TOO_LONG, fleetProse, fleetTypedProblem } from "../lib/fleetLimits";
 import { VOICE_ACTIONS } from "../lib/voiceActions";
 import type { AgentCardCheckedRef, FleetDelivery, FleetDispatcher, FleetViews } from "../types";
 import { ExactText, ExactTextNote, IssueLabelChip } from "./AgentCard";
@@ -169,17 +169,81 @@ function joined(value: unknown): string {
   return list.length <= 1 ? (list[0] ?? "") : `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}`;
 }
 
+/** A PromptButton's `{/path}` placeholder. */
+const PLACEHOLDER = /\{(\/[^}]*)\}/g;
+
+/** Code points in `value`, counted no further than `cap + 1`: a multi-megabyte value costs its cap. */
+function codePointsUpTo(value: string, cap: number): number {
+  /* Every code point is one or two UTF-16 units. */
+  if (value.length > 2 * cap + 1) return cap + 1;
+  let count = 0;
+  for (let at = 0; at < value.length && count <= cap; at += (value.codePointAt(at) ?? 0) > 0xffff ? 2 : 1) count += 1;
+  return count;
+}
+
+/**
+ * A PromptButton's template with its placeholders filled, an empty value
+ * written as `emptyAs` (round 9 of the 2026-11-28 review, S3). The filled
+ * length is added up first, from the template's own text and each value's
+ * length once per placeholder that uses it, and only a text a control may
+ * send is built whole: a template that repeats a placeholder 500 times never
+ * expands a pasted 2 MiB value 500 times, nor a 4000-character one into two
+ * million. A longer fill is `tooLong`, and its `text` is only as much as a
+ * drawing of it shows ({@link clampText} to `sentText` then marks the cut);
+ * it is never sent.
+ */
+function fillTemplate(template: string, values: ReadonlyMap<string, unknown>, emptyAs: string): { text: string; tooLong: boolean; missing: boolean } {
+  const limit = FLEET_LIMITS.sentText;
+  /* Each path is filled once, however many placeholders repeat it. */
+  const filled = new Map<string, { value: string; length: number; empty: boolean }>();
+  const pieces: { value: string }[] = [];
+  let missing = false;
+  let length = 0;
+  let last = 0;
+  const add = (piece: { value: string; length: number }) => {
+    pieces.push(piece);
+    length = Math.min(length + piece.length, limit + 1);
+  };
+  for (const match of template.matchAll(PLACEHOLDER)) {
+    const literal = template.slice(last, match.index);
+    add({ value: literal, length: codePointsUpTo(literal, limit) });
+    const path = match[1];
+    let piece = filled.get(path);
+    if (piece === undefined) {
+      const value = joined(values.get(path));
+      piece = { value: value || emptyAs, length: codePointsUpTo(value || emptyAs, limit), empty: value === "" };
+      filled.set(path, piece);
+    }
+    if (piece.empty) missing = true;
+    add(piece);
+    last = match.index + match[0].length;
+  }
+  const tail = template.slice(last);
+  add({ value: tail, length: codePointsUpTo(tail, limit) });
+  const tooLong = length > limit;
+  if (!tooLong) return { text: pieces.map((piece) => piece.value).join(""), tooLong, missing };
+  /* Past what a control sends: only as many units as `limit + 1` code points can take, which is all a drawing of it reads. */
+  const budget = 2 * limit + 2;
+  let shown = "";
+  for (const { value } of pieces) {
+    if (shown.length >= budget) break;
+    shown += value.slice(0, budget - shown.length);
+  }
+  return { text: shown, tooLong, missing };
+}
+
 /**
  * Why a PromptButton's finished text cannot be sent, or `undefined` when it
  * can (review of 2026-11-28, blocker 1): it has a character that shows
  * nothing or reorders the text — typed or pasted into a TextField, or in the
  * label of a view from a daemon that let one through — or is longer than a
- * control may send. The button then stays disabled and shows the text with
- * every such character as a marker; nothing is stripped from what it sends.
+ * control may send, which is known before the text is built (round 9, S3).
+ * The button then stays disabled and shows the text with every such
+ * character as a marker; nothing is stripped from what it sends.
  */
 export function fleetPromptProblem(template: string, values: ReadonlyMap<string, unknown>): string | undefined {
-  const text = template.replace(/\{(\/[^}]*)\}/g, (_, path: string) => joined(values.get(path)));
-  return fleetTypedProblem(text, true);
+  const { text, tooLong } = fillTemplate(template, values, "");
+  return tooLong ? FLEET_TOO_LONG : fleetTypedProblem(text, true);
 }
 
 /**
@@ -188,19 +252,14 @@ export function fleetPromptProblem(template: string, values: ReadonlyMap<string,
  * shows ({@link fleetPromptProblem}).
  */
 export function fleetPromptText(template: string, values: ReadonlyMap<string, unknown>): string | undefined {
-  let missing = false;
-  const text = template.replace(/\{(\/[^}]*)\}/g, (_, path: string) => {
-    const filled = joined(values.get(path));
-    if (filled === "") missing = true;
-    return filled;
-  });
-  return missing || fleetTypedProblem(text, true) !== undefined ? undefined : text;
+  const { text, tooLong, missing } = fillTemplate(template, values, "");
+  return missing || tooLong || fleetTypedProblem(text, true) !== undefined ? undefined : text;
 }
 
 /** The value at each of a PromptButton's placeholder paths, as the deck checks the text against them. */
 export function fleetPromptValues(template: string, values: ReadonlyMap<string, unknown>): FleetControlValues {
   const out: FleetControlValues = {};
-  for (const [, path] of template.matchAll(/\{(\/[^}]*)\}/g)) {
+  for (const [, path] of template.matchAll(PLACEHOLDER)) {
     const value = values.get(path);
     if (Array.isArray(value)) out[path] = bounded(value, FLEET_LIMITS.options).map(str).filter((entry) => entry !== "");
     else if (str(value) !== "") out[path] = str(value);
@@ -208,9 +267,9 @@ export function fleetPromptValues(template: string, values: ReadonlyMap<string, 
   return out;
 }
 
-/** The text a still-incomplete PromptButton shows: its placeholders as an ellipsis. */
+/** The text a still-incomplete PromptButton shows: its placeholders as an ellipsis, built no longer than a drawing of it reads. */
 function pendingText(template: string, values: ReadonlyMap<string, unknown>): string {
-  return template.replace(/\{(\/[^}]*)\}/g, (_, path: string) => joined(values.get(path)) || "…");
+  return fillTemplate(template, values, "…").text;
 }
 
 /**

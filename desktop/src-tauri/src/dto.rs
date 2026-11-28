@@ -3061,6 +3061,19 @@ fn fleet_token(id: &str, max: usize) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
 }
 
+/// The inbox message id a daemon answers a Fleet control press with, as the
+/// webview receives it: the same rule a delivery's `message_id` meets in
+/// [`FleetViewsDto::admit`], and empty otherwise, so a reply from a daemon
+/// that let a 2 MiB id through costs the webview nothing (round 9 of the
+/// 2026-11-28 review, N2).
+pub(crate) fn fleet_reply_message_id(id: String) -> String {
+    if fleet_token(&id, dot_agent_deck::fleet_view_store::MAX_REQUEST_ID_BYTES) {
+        id
+    } else {
+        String::new()
+    }
+}
+
 /// Every string in `value` cut to [`FLEET_MAX_FACT_TEXT_CHARS`], every list
 /// to [`FLEET_MAX_FACT_LIST`] items, every object to as many keys; nested no
 /// deeper than a checked fact is.
@@ -6987,6 +7000,28 @@ pub enum InterruptedWorkReply<T> {
 
 #[cfg(test)]
 mod fleet_view_dto_tests {
+    /// Scenario: a daemon answers a Fleet control press with an inbox message id. A well-formed id reaches the webview as sent; a 2 MiB id, an id with a character outside the message-id rule and one a byte past its bound reach it as an empty id.
+    #[test]
+    fn a_control_reply_id_is_admitted_by_the_message_id_rule() {
+        use dot_agent_deck::fleet_view_store::MAX_REQUEST_ID_BYTES;
+        assert_eq!(
+            super::fleet_reply_message_id("m-oj4hazfz-6aa0e915bd381715".to_string()),
+            "m-oj4hazfz-6aa0e915bd381715"
+        );
+        let longest = "m".repeat(MAX_REQUEST_ID_BYTES);
+        assert_eq!(super::fleet_reply_message_id(longest.clone()), longest);
+        assert_eq!(
+            super::fleet_reply_message_id("m".repeat(MAX_REQUEST_ID_BYTES + 1)),
+            ""
+        );
+        assert_eq!(
+            super::fleet_reply_message_id("m".repeat(2 * 1024 * 1024)),
+            ""
+        );
+        assert_eq!(super::fleet_reply_message_id("m 1<b>".to_string()), "");
+        assert_eq!(super::fleet_reply_message_id(String::new()), "");
+    }
+
     use super::*;
     use dot_agent_deck::fleet_view_store::FleetCheckedRef;
     use serde_json::json;

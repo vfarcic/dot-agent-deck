@@ -2093,7 +2093,7 @@ async fn fleet_view_control(
         .await
         .map_err(|error| safe_message(error.to_string()))?;
     match answer {
-        GatedQuery::Answered(result) => Ok(result.message_id),
+        GatedQuery::Answered(result) => Ok(crate::dto::fleet_reply_message_id(result.message_id)),
         GatedQuery::Unsupported => Err(FLEET_VIEW_UNSUPPORTED.to_string()),
     }
 }

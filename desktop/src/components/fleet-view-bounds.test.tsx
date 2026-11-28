@@ -1,11 +1,12 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentOverview } from "./AgentOverview";
-import { comparableWords, fleetControlsOnScreen } from "./FleetView";
+import { comparableWords, fleetControlsOnScreen, fleetPromptProblem, fleetPromptText } from "./FleetView";
+import { useFleetView } from "../hooks/useFleetView";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
 import { clampAfter, clampText } from "../lib/displayText";
 import * as limits from "../lib/fleetLimits";
-import { PANE, fleetRuntime, fleetViews, messagesWith } from "../test/fleetView";
+import { DECK, PANE, fleetRuntime, fleetViews, messagesWith } from "../test/fleetView";
 import { normalizeFleetViews } from "../lib/bridge";
 
 /* Every call FleetView makes to the policy pass is recorded, with what it was given. */
@@ -88,5 +89,107 @@ describe("desktop/fleet-view — view text is bounded before it is preprocessed 
     const note = within(dispatcher).getByTestId("fleet-view-refused");
     expect(note.textContent).toContain("The deck could not draw this dispatcher's view: component `odd`: `Script` is not in the catalog");
     expect(within(dispatcher).queryByRole("button", { name: /Merge|Hold/ })).toBeNull();
+  });
+});
+
+/** A valid view: a field starting `ab`, and a button whose 2000-character text is `{/x}` 500 times, so it fills to 1000 characters as admitted. */
+const REPEATS = 500;
+const REPEATING = "{/x}".repeat(REPEATS);
+function repeatingViews() {
+  return fleetViews(messagesWith([
+    { id: "x", component: "TextField", path: "/x", label: "Paste" },
+    { id: "fill", component: "PromptButton", agent: "dispatcher", text: REPEATING },
+  ], { "/x": "ab" }));
+}
+
+/** Every string `replace` and `join` return while `run` runs, by length: what a fill would have built. */
+function longestBuilt(run: () => void): number {
+  let longest = 0;
+  const replace = String.prototype.replace;
+  const join = Array.prototype.join;
+  const replaceSpy = vi.spyOn(String.prototype, "replace").mockImplementation(function (this: string, ...args: unknown[]) {
+    const out = (replace as (...a: unknown[]) => string).apply(this, args);
+    longest = Math.max(longest, out.length);
+    return out;
+  });
+  const joinSpy = vi.spyOn(Array.prototype, "join").mockImplementation(function (this: unknown[], separator?: string) {
+    const out = join.call(this, separator);
+    longest = Math.max(longest, out.length);
+    return out;
+  });
+  try {
+    run();
+  } finally {
+    replaceSpy.mockRestore();
+    joinSpy.mockRestore();
+  }
+  return longest;
+}
+
+describe("desktop/fleet-view — a fill is bounded before it is built (round 9 of the 2026-11-28 review, S3)", () => {
+  /// Scenario: an admitted view repeats a TextField's placeholder 500 times in one button, starting from `ab`. The user pastes 2 MiB into the field. Fleet draws without throwing, keeps the paste in the field, and the button is disabled and says the text is too long; voice's list of buttons has no text for it, and a voice press is refused rather than throwing.
+  it("a 2 MiB paste into a field a button repeats 500 times renders, enumerates and refuses without throwing", async () => {
+    const paste = "z".repeat(TWO_MIB);
+    const views = repeatingViews();
+    const [before] = fleetControlsOnScreen(views.dispatchers as never, () => undefined);
+    expect(before.text, "the view as admitted fills to 1000 characters and is sendable").toBe("ab".repeat(REPEATS));
+
+    const runtime = fleetRuntime(views);
+    render(<AgentOverview runtime={runtime} onNavigate={() => undefined} />);
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    const view = () => screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
+    expect(() => fireEvent.change(within(view()).getByLabelText("Paste"), { target: { value: paste } })).not.toThrow();
+    expect((within(view()).getByLabelText("Paste") as HTMLInputElement).value.length, "the paste is kept as typed").toBe(TWO_MIB);
+    const button = view().querySelector<HTMLButtonElement>(".fleet-prompt-button");
+    expect(button?.disabled).toBe(true);
+    expect(button?.title).toBe(limits.FLEET_TOO_LONG);
+    expect(within(view()).getByTestId("fleet-view-unsendable-fill").textContent).toBe(limits.FLEET_TOO_LONG);
+    expect(codePoints(button?.textContent ?? "")).toBe(limits.FLEET_LIMITS.sentText + 1);
+
+    const held = new Map<string, unknown>([["/x", paste]]);
+    let controls: ReturnType<typeof fleetControlsOnScreen> = [];
+    expect(() => { controls = fleetControlsOnScreen(views.dispatchers as never, () => held); }).not.toThrow();
+    expect(controls).toHaveLength(1);
+    expect(controls[0].text, "voice treats the button as the mouse does: nothing to send").toBeUndefined();
+    expect(controls[0].values, "what the field holds is passed on whole, never cut").toEqual({ "/x": paste });
+
+    const { result } = renderHook(() => useFleetView({ runtime: { ...runtime, fleetViews: { [DECK]: views } } as never, shown: true, open: true }));
+    act(() => { result.current.setValueFor(DECK)(PANE, "/x", paste); });
+    let said: unknown;
+    await act(async () => { said = await result.current.voice.pressFleetControl?.("zz"); });
+    expect(typeof said).toBe("string");
+    expect(runtime.sendFleetControl).not.toHaveBeenCalled();
+  });
+
+  /// Scenario: the same view with a 4000-character edit in the field. The button is too long to send and says so, and neither the drawing nor voice's list of buttons ever builds the two-million-character expansion: no string the fill builds is longer than a drawing of it reads.
+  it("a 4000-character edit does not build the 2,000,000-character expansion", () => {
+    const edit = "q".repeat(limits.FLEET_LIMITS.sentText);
+    const held = new Map<string, unknown>([["/x", edit]]);
+    const views = repeatingViews();
+    const bound = 2 * limits.FLEET_LIMITS.sentText + 2;
+    expect(longestBuilt(() => {
+      expect(fleetPromptText(REPEATING, held)).toBeUndefined();
+      expect(fleetPromptProblem(REPEATING, held)).toBe(limits.FLEET_TOO_LONG);
+      expect(fleetControlsOnScreen(views.dispatchers as never, () => held)[0].text).toBeUndefined();
+    })).toBeLessThanOrEqual(bound);
+
+    const runtime = fleetRuntime(views);
+    render(<AgentOverview runtime={runtime} onNavigate={() => undefined} />);
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    const view = () => screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
+    const built = longestBuilt(() => { fireEvent.change(within(view()).getByLabelText("Paste"), { target: { value: edit } }); });
+    expect(built, "the drawing builds no more than it shows").toBeLessThan(REPEATS * edit.length);
+    expect(built).toBeLessThanOrEqual(bound);
+    expect(view().querySelector<HTMLButtonElement>(".fleet-prompt-button")?.disabled).toBe(true);
+    expect(within(view()).getByTestId("fleet-view-unsendable-fill").textContent).toBe(limits.FLEET_TOO_LONG);
+  });
+
+  /// Scenario: a button repeats a field twice and the field holds exactly half of what a control may send. The fill is exactly the bound, so it is built and sendable, not refused as too long.
+  it("a fill of exactly the sendable bound is still sent", () => {
+    const half = "😀".repeat(limits.FLEET_LIMITS.sentText / 2);
+    const held = new Map<string, unknown>([["/x", half]]);
+    expect(fleetPromptText("{/x}{/x}", held)).toBe(half + half);
+    expect(fleetPromptText("{/x}{/x}!", held)).toBeUndefined();
+    expect(fleetPromptProblem("{/x}{/x}!", held)).toBe(limits.FLEET_TOO_LONG);
   });
 });
