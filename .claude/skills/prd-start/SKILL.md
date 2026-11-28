@@ -165,7 +165,7 @@ The claim needs no release once the issue closes (`/prd-close`, or the PR that c
 ### Git Branch Management
 
 1. **Check current branch**: Run `git branch --show-current`
-2. **If on `main` or `master`**: ask the user whether they want a worktree or a regular branch (CLAUDE.md rule 1). For a worktree, run `/worktree-prd` for this PRD; for a branch, create and switch to it:
+2. **If on `main` or `master`**: ask the user whether they want a worktree or a regular branch (CLAUDE.md rule 1). For a worktree, run `/worktree-prd` for this PRD, then do the rest of this PRD's work in the worktree it reports (`cd` into its path, or start a session there), never in this checkout on `main`; for a branch, create and switch to it:
    ```bash
    git checkout -b feature/prd-[issue-id]-[feature-name]
    ```
