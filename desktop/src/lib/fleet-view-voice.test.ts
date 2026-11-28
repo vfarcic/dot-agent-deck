@@ -1,0 +1,46 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it, vi } from "vitest";
+import { VOICE_ACTIONS } from "./voiceActions";
+import { CONTROL_TEXT, PANE } from "../test/fleetView";
+
+const source = readFileSync(resolve("src-tauri/src/voice/commands.toml"), "utf8");
+const rows = source.split(/^\[\[commands\]\]\s*$/m).slice(1).map((chunk) => {
+  const value = (key: string) => chunk.match(new RegExp(`^${key}\\s*=\\s*"([^"]*)"`, "m"))?.[1] ?? "";
+  return { id: value("id"), invoke: value("invoke"), chunk };
+});
+const registry = VOICE_ACTIONS as unknown as Record<string, { voice: boolean; run: (context: Record<string, unknown>, target?: Record<string, unknown>) => unknown }>;
+
+describe("desktop/fleet-view — voice contract", () => {
+  /// Scenario: inspect the production registry and the table embedded by Tauri. Switching to Fleet, refreshing a dispatcher and pressing a prompt by its text are voice-enabled dashboard actions with command rows.
+  it.each([
+    ["setOverviewMode", "set_overview_mode"],
+    ["refreshFleetView", "refresh_fleet_view"],
+    ["pressFleetControl", "press_fleet_control"],
+  ])("desktop/fleet-view/011: %s is voice-enabled with its %s row", (action, rowId) => {
+    expect(registry[action]?.voice, `${action} must be voice: true`).toBe(true);
+    const matched = rows.filter((row) => row.invoke === action);
+    expect(matched.map((row) => row.id)).toEqual([rowId]);
+    expect(matched[0].chunk).toMatch(/screens\s*=\s*\[[^\]]*"overview"/);
+    if (action === "setOverviewMode") {
+      expect(matched[0].chunk).toMatch(/kind\s*=\s*"overview_mode"/);
+      expect(matched[0].chunk).toMatch(/\bfleet\b/i);
+    }
+  });
+
+  /// Scenario: dispatch the resolved Fleet voice actions through the registry. Fleet reaches the shared mode setter, Refresh names the dispatcher, and the control sends the same text the button displays.
+  it("desktop/fleet-view/012: the registry routes Fleet, Refresh and the exact control text", async () => {
+    const setOverviewMode = vi.fn();
+    const refreshFleetView = vi.fn();
+    const pressFleetControl = vi.fn();
+    const context = { setOverviewMode, refreshFleetView, pressFleetControl };
+    registry.setOverviewMode.run(context, { overviewMode: "fleet" });
+    expect(setOverviewMode).toHaveBeenCalledWith("fleet");
+    expect(registry.refreshFleetView, "refresh action is implemented").toBeDefined();
+    expect(registry.pressFleetControl, "prompt action is implemented").toBeDefined();
+    await registry.refreshFleetView.run(context, { dispatcherPaneId: PANE });
+    await registry.pressFleetControl.run(context, { text: CONTROL_TEXT });
+    expect(refreshFleetView).toHaveBeenCalledWith(PANE);
+    expect(pressFleetControl).toHaveBeenCalledWith(CONTROL_TEXT);
+  });
+});
