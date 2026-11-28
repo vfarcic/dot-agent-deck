@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { clickFocusesButtons } from "./support/host";
 
 import {
   ALL_COLUMNS,
@@ -115,21 +116,31 @@ test.describe("the overview's column picker", () => {
   test("dismisses on Escape", async ({ page }) => {
     await openOverview(page, "crowded");
     const menu = await openColumnPicker(page);
+    const toggle = page.getByTestId("overview-columns-toggle");
 
     /*
       Where a real click leaves focus, asserted rather than assumed: on the
-      trigger, in both engines this tier runs. That is what makes this the
-      picker ROOT's `onKeyDown` case — the key is raised inside the root, so it
-      never reaches the document listener — and it is why the case below exists
-      separately rather than as one test. Stated here so that if an engine ever
-      stops focusing a button on click, this line names the change instead of
-      leaving the Escape below to look like a mystery.
+      trigger in Chromium and in WebKit on Linux, and nowhere in WebKit on
+      macOS, which does not focus a button on click (`e2e/support/host.ts`,
+      issue #2277). This test is the picker ROOT's `onKeyDown` case — the key
+      is raised inside the root, so it never reaches the document listener —
+      which is why the case below exists separately rather than as one test;
+      where the click left focus outside the root, the trigger is focused
+      directly so the key is still raised inside it. Stated here so that if an
+      engine ever changes where a click leaves focus, this line names the
+      change instead of leaving the Escape below to look like a mystery.
     */
-    await expect(page.getByTestId("overview-columns-toggle")).toBeFocused();
+    if (clickFocusesButtons(page)) {
+      await expect(toggle).toBeFocused();
+    } else {
+      await expect(toggle).not.toBeFocused();
+      await toggle.focus();
+      await expect(menu).toBeVisible();
+    }
 
     await page.keyboard.press("Escape");
     await expect(menu).toBeHidden();
-    await expect(page.getByTestId("overview-columns-toggle")).toHaveAttribute("aria-expanded", "false");
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
   });
 
   test("dismisses on Escape when focus is somewhere else entirely", async ({ page }) => {

@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { nextControl } from "./support/host";
 
 /**
  * Issue #2418 — the Cards tree's layout, "Row, wrapping, roots stay put", in a
@@ -1222,7 +1223,7 @@ test.describe("desktop/agent-cards/061 — card action icons and the card action
       }
       // Tab moves on from an icon to the next control, the disabled icon included.
       await card.getByRole("button", { name: "Deploy it" }).focus();
-      await page.keyboard.press("Tab");
+      await page.keyboard.press(nextControl(page));
       await expect(card.getByRole("button", { name: "Ship it" })).toBeFocused();
       await page.keyboard.press("Escape");
       await expect(page.getByRole("tooltip")).toHaveCount(0);
@@ -1701,7 +1702,7 @@ test.describe("desktop/agent-cards/089 — Clear pressed with the keyboard keeps
     const clear = page.getByTestId("agent-cards-selection-clear");
     for (let presses = 0; presses < 80; presses++) {
       if (await clear.evaluate((node) => node === document.activeElement)) break;
-      await page.keyboard.press("Tab");
+      await page.keyboard.press(nextControl(page));
     }
     await expect(clear, "Tab reached Clear").toBeFocused();
     const before = await region.evaluate((node) => node.scrollTop);
@@ -1714,7 +1715,7 @@ test.describe("desktop/agent-cards/089 — Clear pressed with the keyboard keeps
     const after = await region.evaluate((node) => ({ top: node.scrollTop, max: node.scrollHeight - node.clientHeight }));
     expect(Math.abs(after.top - Math.min(before, after.max)), "the dashboard stays where it was").toBeLessThanOrEqual(2);
 
-    await page.keyboard.press("Tab");
+    await page.keyboard.press(nextControl(page));
     const next = await page.evaluate(() => {
       const active = document.activeElement as HTMLElement | null;
       return { label: active?.getAttribute("aria-label") ?? "", inRegion: !!active?.closest(".overview-body"), scrollTop: document.querySelector(".overview-body")!.scrollTop };

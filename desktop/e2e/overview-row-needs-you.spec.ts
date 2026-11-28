@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { nextControl, previousControl } from "./support/host";
 
 import { selectOverview } from "./support/overview";
 
@@ -86,9 +87,9 @@ test.describe("a dashboard row's Needs you and keyboard open (issue #2454)", () 
     await expect(first).toBeFocused();
     const name = await first.getAttribute("aria-label");
     expect(name).toMatch(/^Open .+ agent$/);
-    await page.keyboard.press("Tab");
+    await page.keyboard.press(nextControl(page));
     await expect(first.getByTestId("overview-stop-agent")).toBeFocused();
-    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press(previousControl(page));
     await expect(first).toBeFocused();
 
     await page.keyboard.press("Enter");

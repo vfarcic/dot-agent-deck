@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type BrowserContext, type Page } from "@playwright/test";
+import { hostPastesWith } from "./support/host";
 import { enterDeck } from "./support/overview";
 
 interface SharedShortcut {
@@ -125,6 +126,29 @@ async function openWritableTerminalAndOutput(page: Page): Promise<{
       data,
     );
   return { press, programWrites };
+}
+
+/**
+ * Put `text` on the clipboard the page's own paste reads, granting Chromium
+ * the permission it asks for first.
+ */
+async function putOnClipboard(page: Page, context: BrowserContext, browserName: string, text: string): Promise<void> {
+  if (browserName === "chromium") await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.evaluate((written) => navigator.clipboard.writeText(written), text);
+}
+
+/**
+ * Record, for every keydown from now on, whether it reached the window
+ * cancelled: a listener in the bubble phase on the window, after xterm and its
+ * key handler ran. Resolves to the list so far.
+ */
+async function recordCancelled(page: Page): Promise<() => Promise<boolean[]>> {
+  await page.evaluate(() => {
+    const recording = window as Window & { __dadE2eCancelled?: boolean[] };
+    recording.__dadE2eCancelled = [];
+    window.addEventListener("keydown", (event) => recording.__dadE2eCancelled?.push(event.defaultPrevented));
+  });
+  return () => page.evaluate(() => (window as Window & { __dadE2eCancelled?: boolean[] }).__dadE2eCancelled ?? []);
 }
 
 /**
@@ -293,8 +317,12 @@ test.describe("agent terminal input", () => {
   /**
    * Scenario: put text on the clipboard, then press the paste shortcut of
    * Windows (Ctrl+V, Ctrl+Shift+V) or Linux (Ctrl+Shift+V) in the writable
-   * agent's terminal. The clipboard's text reaches the agent, and nothing else
-   * does: in particular Windows' Ctrl+V is not sent as ^V (issue #1422).
+   * agent's terminal. Nothing is sent for the key itself and the key is not
+   * cancelled, so the webview's own paste goes ahead: on a Linux host, where
+   * these keys paste, the clipboard's text reaches the agent, and in
+   * particular Windows' Ctrl+V is not sent as ^V (issue #1422). A macOS host
+   * does not paste on these keys whatever the page reports, so there nothing
+   * reaches the agent (issue #2277).
    */
   for (const [platform, chord] of [
     ["Win32", "Control+v"],
@@ -304,30 +332,28 @@ test.describe("agent terminal input", () => {
     test(`pastes the clipboard with ${chord} on ${platform}`, async ({ page, context, browserName }) => {
       await reportPlatform(page, platform);
       const sentFor = await openWritableTerminal(page);
-      if (browserName === "chromium") await context.grantPermissions(["clipboard-read", "clipboard-write"]);
-      await page.evaluate(() => navigator.clipboard.writeText("dad-paste-1422"));
-      expect(await sentFor(chord)).toEqual(["dad-paste-1422"]);
+      await putOnClipboard(page, context, browserName, "dad-paste-1422");
+      const cancelled = await recordCancelled(page);
+      expect(await sentFor(chord)).toEqual(hostPastesWith(chord) ? ["dad-paste-1422"] : []);
+      expect((await cancelled()).at(-1), `${chord}'s own key is not cancelled`).toBe(false);
     });
   }
 
   /**
-   * Scenario: with the webview reporting macOS, press Cmd+V in the writable
-   * agent's terminal. Nothing is sent to the agent for the key itself and the
-   * key is not cancelled, so the webview's own paste can go ahead. (These
-   * engines run on a Linux host, whose editing keys do not paste on Cmd+V, so
-   * the paste itself is not observable here.)
+   * Scenario: with the webview reporting macOS, put text on the clipboard and
+   * press Cmd+V in the writable agent's terminal. Nothing is sent to the agent
+   * for the key itself and the key is not cancelled, so the webview's own
+   * paste can go ahead. On a macOS host, which pastes on Cmd+V, that paste is
+   * the clipboard's text reaching the agent; a Linux host does not paste on
+   * Cmd+V, so there nothing reaches it (issue #2277).
    */
-  test("leaves macOS's Cmd+V to the webview", async ({ page }) => {
+  test("leaves macOS's Cmd+V to the webview", async ({ page, context, browserName }) => {
     await reportPlatform(page, "MacIntel");
     const sentFor = await openWritableTerminal(page);
-    await page.evaluate(() => {
-      const recording = window as Window & { __dadE2eCancelled?: boolean[] };
-      recording.__dadE2eCancelled = [];
-      // Bubble phase on the window, after xterm and its key handler ran.
-      window.addEventListener("keydown", (event) => recording.__dadE2eCancelled?.push(event.defaultPrevented));
-    });
-    expect(await sentFor("Meta+v")).toEqual([]);
-    expect(await page.evaluate(() => (window as Window & { __dadE2eCancelled?: boolean[] }).__dadE2eCancelled)).toEqual([false, false]);
+    await putOnClipboard(page, context, browserName, "dad-paste-2277");
+    const cancelled = await recordCancelled(page);
+    expect(await sentFor("Meta+v")).toEqual(hostPastesWith("Meta+v") ? ["dad-paste-2277"] : []);
+    expect(await cancelled()).toEqual([false, false]);
   });
 
   /**

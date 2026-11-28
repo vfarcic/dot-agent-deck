@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { nextControl } from "./support/host";
 
 /**
  * PR #2491 decision 2026-11-25 — the Dashboard kept uncluttered, in a real
@@ -45,7 +46,7 @@ async function tabTo(page: Page, start: Locator, target: Locator, limit = 80): P
   await start.focus();
   for (let at = 0; at < limit; at += 1) {
     if (await target.evaluate((node) => node === document.activeElement)) return;
-    await page.keyboard.press("Tab");
+    await page.keyboard.press(nextControl(page));
   }
   await expect(target).toBeFocused();
 }

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { pressLeavingFocus } from "./support/host";
 import { selectOverview, ROW_EDGE } from "./support/overview";
 
 /**
@@ -111,8 +112,11 @@ test.describe("scroll indicators", () => {
 
     // Settings leaves the dashboard's rows mounted, so this is the stand-down
     // for an open dialog rather than the handler being absent. First with
-    // focus left on the rail button that opened it, outside the sheet.
-    await page.getByTestId("open-settings").click();
+    // focus left on the rail button that opened it, outside the sheet: where
+    // the click leaves it in Chromium and in WebKit on Linux; WebKit on macOS
+    // does not focus a button on click, so there it is pressed from the
+    // keyboard instead (`e2e/support/host.ts`, issue #2277).
+    await pressLeavingFocus(page, page.getByTestId("open-settings"));
     await expect(page.getByTestId("open-settings")).toBeFocused();
     await page.waitForTimeout(500);
     const fromRail = await top();
