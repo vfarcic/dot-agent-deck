@@ -1321,7 +1321,8 @@ async fn after_local_intercepts(
         directories,
         new_agent,
     )
-    .dashboard(dashboard));
+    .dashboard(dashboard)
+    .daemons_screen(show_deck));
     let mut ballot = Ballot::new([
         resolver.judge_meaning(classification.clone()),
         resolver.judge_meaning(classification),
@@ -1544,7 +1545,8 @@ async fn settle_step(
         screen,
         context.directories,
         context.new_agent,
-    ));
+    )
+    .daemons_screen(context.show_deck));
     let mut ballot = Ballot::new([
         context.resolver.judge_meaning(classification.clone()),
         context.resolver.judge_meaning(classification),
@@ -2079,16 +2081,28 @@ fn decide(picked: &Picked<'_>, judged: &Judged<'_>) -> VoiceOutcome {
             // when there is a value to forgive, so a start with none never
             // waits on it.
             let alone = judged.alone(target);
-            let carries_a_value = answer.params.values().any(|value| {
-                !value.trim().is_empty()
-                    && !restates_the_forms_deck(
-                        value,
-                        alone && judged.names_no_target(),
-                        transcript.text(),
-                        decks,
-                        new_agent,
-                    )
-            });
+            // Only the pick's DECLARED params: one it does not declare is
+            // dropped by every dispatch ([`settle`]'s param loop), so it names
+            // nothing a redirect could lose. "Start the orchestration" over
+            // the form came back as `open_new_agent` with `mode` = "Orch:
+            // build" or "the orchestration" — a param that row does not have —
+            // in 3 of 18 replays on `gpt-6-luna` and was refused, although the
+            // meaning check listed the start in both votes (issue #2138).
+            let carries_a_value = answer
+                .params
+                .iter()
+                .filter(|(name, _)| row.params.iter().any(|spec| &spec.name == *name))
+                .map(|(_, value)| value)
+                .any(|value| {
+                    !value.trim().is_empty()
+                        && !restates_the_forms_deck(
+                            value,
+                            alone && judged.names_no_target(),
+                            transcript.text(),
+                            decks,
+                            new_agent,
+                        )
+                });
             if carries_a_value {
                 return VoiceOutcome::unavailable(transcript, row);
             }
@@ -2787,7 +2801,7 @@ fn said(spoken: &str, transcript: &str) -> bool {
 
 /// Whether `value`, answered with a pick that `unavailable_redirects` hands to
 /// the New agent dialog's start, only restates the form: it is the deck the
-/// form already describes, the meaning check found the utterance to be a
+/// form already describes, or no daemon at all, the meaning check found the utterance to be a
 /// request for the start and nothing else that names no target (`bare`:
 /// [`Judged::alone`] and [`Judged::names_no_target`], each from both votes),
 /// and the transcript names no daemon the app knows
@@ -2819,11 +2833,19 @@ fn restates_the_forms_deck(
     let Some(form) = new_agent.and_then(|dialog| dialog.form.as_ref()) else {
         return false;
     };
+    // A value that is no daemon at all — the model's own words, such as the
+    // utterance itself ("Start orchestration") — names nothing the start
+    // could drop either (issue #2138: fixture `start-orchestration-button-label`,
+    // answered `open_new_agent` with `deck` = "Start orchestration" and
+    // refused in 2 of 3 full runs on `gpt-6-luna`). The same `bare` and
+    // known-deck refusals hold it, so a start on a daemon the user named or
+    // described is refused whatever the value.
     bare && !names_a_known_deck(transcript, decks)
-        && matches!(
-            resolve_new_agent_deck_ref(value, decks),
-            DeckRefMatch::One { id, .. } if id == form.deck_id
-        )
+        && match resolve_new_agent_deck_ref(value, decks) {
+            DeckRefMatch::One { id, .. } => id == form.deck_id,
+            DeckRefMatch::None => true,
+            DeckRefMatch::Ambiguous(_) => false,
+        }
 }
 
 /// Whether a run of up to three adjacent words of `transcript` resolves to one
@@ -19954,6 +19976,58 @@ mod tests {
             matches!(elsewhere, VoiceOutcome::Unavailable { .. }),
             "another deck must not start the form: {elsewhere:?}"
         );
+        // Issue #2138: a `deck` that is no daemon at all — the utterance
+        // itself, echoed — names nothing the start could drop, for a start
+        // that names no target; one that names a target still refuses.
+        let no_daemon = start(
+            "Start orchestration",
+            IntentAnswer::new("open_new_agent").with_param("deck", "Start orchestration"),
+            form.clone(),
+            decks(),
+            true,
+            bare,
+        )
+        .await;
+        let VoiceOutcome::Dispatch { invoke, .. } = &no_daemon else {
+            panic!("a deck that is no daemon: expected a dispatch, got {no_daemon:?}");
+        };
+        assert_eq!(invoke, "startNewAgent");
+        let named = start(
+            "start the orchestration on the gpu box",
+            IntentAnswer::new("open_new_agent").with_param("deck", "gpu box"),
+            form.clone(),
+            decks(),
+            true,
+            [Some(true), Some(false)],
+        )
+        .await;
+        assert!(
+            matches!(named, VoiceOutcome::Unavailable { .. }),
+            "a daemon the user named, known or not, must not start the form: {named:?}"
+        );
+        // Issue #2138: a value for a param the pick does not declare is
+        // dropped by every dispatch, so it names nothing the start could lose:
+        // "Start the orchestration" answered as `open_new_agent` with a
+        // `mode` (a param that row does not have) presses Start. Even one that
+        // names no form chip, and with `only` and `names_target` unanswered.
+        for (said, mode) in [
+            ("Start the orchestration", "Orch: build"),
+            ("Start the orchestration", "the orchestration"),
+        ] {
+            let undeclared = start(
+                said,
+                IntentAnswer::new("open_new_agent").with_param("mode", mode),
+                form.clone(),
+                decks(),
+                false,
+                [None, None],
+            )
+            .await;
+            let VoiceOutcome::Dispatch { invoke, .. } = &undeclared else {
+                panic!("{said} with mode {mode:?}: expected a dispatch, got {undeclared:?}");
+            };
+            assert_eq!(invoke, "startNewAgent", "{said} with mode {mode:?}");
+        }
         // The echo is forgiven only for a start that names no target (final
         // review FR-1; PR #1788 review: Greptile P1, Qodo twice): a user who
         // named a daemon, a machine or the agent to start is not starting the
