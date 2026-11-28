@@ -32,6 +32,22 @@
 //! one device never share an inode number; the child's working directory, and
 //! its identity, are fixed from then on, whatever happens to either pathname.
 //!
+//! **What it trusts: the deck's own executable path**, as the deck's hooks,
+//! the Codex wrapper ([`crate::wrap`]), the Pi extension's
+//! [`crate::platform::paths::DOT_AGENT_DECK_EXE`] and the deck's other
+//! re-execs of itself already do. The trampoline is exec'd by that pathname,
+//! so an account that can rename entries of a directory on the way to the
+//! deck binary (a deck built inside a project whose parent another account
+//! can write, say) can have a program of its own run in the trampoline's
+//! place. Such an account can do the same to those other execs; the
+//! trampoline closes the window for the project directory, not for the
+//! deck's install location.
+//!
+//! **When that path is gone** (an upgrade removed the file this daemon was
+//! started from, while the daemon kept running), [`wrap`] refuses the start
+//! and says to restart the daemon, rather than entering the directory by
+//! pathname alone.
+//!
 //! Not user-facing: the subcommand is intercepted in `main` before the CLI
 //! parser runs, so it is in no help text, and only the daemon's spawn writes
 //! it.
@@ -81,7 +97,8 @@ pub(crate) fn wrap(
 ) -> Result<(), String> {
     let deck = deck_program().ok_or_else(|| {
         "the deck's own executable, which a prepared start on this platform is entered \
-         through, could not be located"
+         through, is no longer at the path this daemon was started from (an upgrade that \
+         removed it, say); run `dot-agent-deck daemon restart` and start the agent again"
             .to_string()
     })?;
     let path_var = cmd.get_env("PATH").map(OsStr::to_os_string);

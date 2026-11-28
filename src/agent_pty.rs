@@ -26853,10 +26853,45 @@ mod spawn_tests {
     }
 
     /// Take the other-Unix (macOS) prepared-start route on this thread when the
-    /// suite runs on Linux, where the route is otherwise the descriptor's.
-    fn take_the_pathname_route() {
+    /// suite runs on Linux, where the route is otherwise the descriptor's, for
+    /// as long as the returned guard lives; dropping it, a panic included,
+    /// restores the route the thread had.
+    #[must_use]
+    fn take_the_pathname_route() -> PathnameRoute {
         #[cfg(target_os = "linux")]
-        FORCE_PATHNAME_ENTRY.with(|force| force.set(true));
+        let previous = FORCE_PATHNAME_ENTRY.with(|force| force.replace(true));
+        #[cfg(not(target_os = "linux"))]
+        let previous = false;
+        PathnameRoute { previous }
+    }
+
+    /// The guard [`take_the_pathname_route`] returns.
+    struct PathnameRoute {
+        #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+        previous: bool,
+    }
+
+    impl Drop for PathnameRoute {
+        fn drop(&mut self) {
+            #[cfg(target_os = "linux")]
+            FORCE_PATHNAME_ENTRY.with(|force| force.set(self.previous));
+        }
+    }
+
+    /// The route guard restores what the thread had, so a forced route never
+    /// outlives the test that took it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_pathname_route_ends_with_its_guard() {
+        assert!(!enters_by_pathname(), "the Linux default is the descriptor");
+        {
+            let _route = take_the_pathname_route();
+            assert!(enters_by_pathname());
+        }
+        assert!(
+            !enters_by_pathname(),
+            "the guard must restore the descriptor route"
+        );
     }
 
     /// Scenario: verify a project directory for a prepared start, then — after
@@ -26871,7 +26906,7 @@ mod spawn_tests {
     #[cfg(unix)]
     #[test]
     fn spawn_in_never_runs_the_agent_in_a_directory_swapped_in_after_its_check() {
-        take_the_pathname_route();
+        let _route = take_the_pathname_route();
         let root = tempfile::tempdir().expect("create tempdir");
         let dir = root.path().join("d");
         std::fs::create_dir(&dir).expect("create the project dir");
@@ -26919,7 +26954,7 @@ mod spawn_tests {
     #[cfg(unix)]
     #[test]
     fn spawn_in_runs_the_agent_in_its_verified_directory_through_the_trampoline() {
-        take_the_pathname_route();
+        let _route = take_the_pathname_route();
         let root = tempfile::tempdir().expect("create tempdir");
         let dir = root.path().join("d");
         std::fs::create_dir(&dir).expect("create the project dir");
