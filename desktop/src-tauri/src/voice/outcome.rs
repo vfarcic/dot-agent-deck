@@ -14595,13 +14595,6 @@ mod tests {
         );
     }
 
-    /// A spaced placeholder renders, because the table ACCEPTS one.
-    ///
-    /// `table::placeholders` trims the name, so `{ agent }` passes the
-    /// declared-param check at parse time; this render used to look the name up
-    /// byte-exactly and print the braces at the user on a dispatch that had
-    /// otherwise succeeded. The absence of exactly this test is why the two
-    /// scanners were allowed to drift.
     /// Scenario (PRD #2557, round 18): the dashboard's view switch resolves
     /// the table, the cards and the fleet while the Fleet view is shown, and
     /// only the table and the cards while it is hidden; its clarification
@@ -14633,6 +14626,13 @@ mod tests {
         );
     }
 
+    /// A spaced placeholder renders, because the table ACCEPTS one.
+    ///
+    /// `table::placeholders` trims the name, so `{ agent }` passes the
+    /// declared-param check at parse time; this render used to look the name up
+    /// byte-exactly and print the braces at the user on a dispatch that had
+    /// otherwise succeeded. The absence of exactly this test is why the two
+    /// scanners were allowed to drift.
     #[test]
     fn voice_outcome_a_report_renders_a_spaced_placeholder() {
         let row = CommandRow {
