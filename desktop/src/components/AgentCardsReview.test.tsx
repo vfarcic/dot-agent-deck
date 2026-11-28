@@ -263,6 +263,28 @@ describe("agent cards: what is sent is what was shown (PRD #2374 review round 1)
     expect(within(step).getByTestId("agent-card-confirm-close")).toBeInTheDocument();
   });
 
+  /// Scenario: Review and send an action on a deck that never answers the press, or loses its answer after the request was sent. The review shows "No answer" with the bridge's sentence that the deck may still deliver it, never "Not sent" or "Nothing was sent", offers only Close, and the press was sent once and not again.
+  it.each([
+    { case: "the bound ran out", code: "no_answer", message: "the deck did not answer within 25s, so it is not known whether this agent got it; the deck may still deliver it. Check the agent before sending again" },
+    { case: "the answer was lost after sending", code: "connection_lost", message: "the deck's answer was lost or could not be read after the request was sent (eof), so it is not known whether this agent got it. Check the agent before sending again" },
+  ])("desktop/agent-cards/145: a press the deck did not answer reads No answer, not Not sent ($case)", async ({ code, message }) => {
+    const invoke = vi.fn(async (_target: unknown, _actionId: string, options: { requestId?: string }) => ({ request_id: options.requestId ?? "r", outcome: "unknown", code, message }));
+    const live = runtime([hostile("Run the tests.", "tok-go-1")], invoke as never);
+    render(<AgentOverview runtime={live} onNavigate={vi.fn()} />);
+    fireEvent.click(within(row()).getByTestId("overview-row-menu"));
+    await act(async () => { fireEvent.click(within(row()).getByTestId("overview-row-primary")); });
+    await act(async () => { fireEvent.click(screen.getByTestId("agent-card-confirm-send")); });
+    const step = screen.getByTestId("agent-card-confirm");
+    const result = within(step).getByTestId("agent-card-action-result");
+    expect(result).toHaveTextContent(`No answer: ${message}`);
+    expect(result.textContent).toContain("it is not known whether this agent got it");
+    expect(step.textContent).not.toContain("Not sent");
+    expect(step.textContent).not.toContain("Nothing was sent");
+    expect(within(step).queryByTestId("agent-card-confirm-send")).toBeNull();
+    expect(within(step).getByTestId("agent-card-confirm-close")).toBeInTheDocument();
+    expect(invoke).toHaveBeenCalledTimes(1);
+  });
+
   /// Scenario: Open the review of an action but do not press Send; the agent is closed and its card goes. The review says the agent was closed and nothing was sent.
   it("desktop/agent-cards/106: a review never sent still says nothing was sent when its card goes", async () => {
     const invoke = vi.fn();

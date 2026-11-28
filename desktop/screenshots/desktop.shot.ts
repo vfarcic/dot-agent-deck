@@ -429,6 +429,32 @@ desktopScenario("agent-cards-batch", async (page) => {
   await expect(dialog.getByRole("button", { name: "Send", exact: true })).toBeEnabled();
 });
 
+// Issue #2490 — one card's Go ahead sent from its review, on a deck that never
+// answered: the review reads No answer, says the deck may still deliver it,
+// and offers only Close.
+desktopScenario("agent-cards-press-no-answer", async (page) => {
+  await page.goto("/?fixture=1&state=docs&cards=tree&press=no-answer");
+  await expect(page.getByRole("complementary", { name: "Primary navigation" })).toBeVisible();
+  await page.getByTestId("open-overview").click();
+  await page.getByTestId("overview-mode-cards").click();
+  // An action the agent wrote always opens its review before anything is sent.
+  await page.evaluate(() => {
+    type Entry = Record<string, unknown> & { agent_id: string; actions: unknown[]; parent?: string };
+    const hook = (window as unknown as { __dadFixtureCards: { snapshot(): { revision: number; entries: Entry[] }; push(next: unknown): void } }).__dadFixtureCards;
+    const next = hook.snapshot();
+    const root = next.entries.find((entry) => !entry.parent)!;
+    root.actions = [{ id: "run-tests", label: "Run the tests", kind: "prompt", prompt: "Run the test suite and report what fails.", prompt_source: "agent", text_input: false, confirm: false, confirm_detail: null, icon: "play",
+      placement: "card", custom: true, source: "agent", enabled: true, disabled_reason: null, last_delivery: null, token: `tok-press-${root.agent_id}` }, ...root.actions];
+    next.revision += 1;
+    hook.push(next);
+  });
+  await page.locator("[data-testid='agent-card-action-icon'][data-action='run-tests']").first().click();
+  const review = page.getByTestId("agent-card-confirm");
+  await review.getByTestId("agent-card-confirm-send").click();
+  await expect(review.getByTestId("agent-card-action-result")).toHaveText(/^No answer: .*may still deliver it/);
+  await expect(review.getByTestId("agent-card-confirm-close")).toBeVisible();
+});
+
 // The same batch after Send: two agents queued, and one the daemon refused
 // because it stopped after the preview, so the headline reads as a partial
 // failure.

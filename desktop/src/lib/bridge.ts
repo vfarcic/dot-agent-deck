@@ -3541,8 +3541,15 @@ class FixtureDeckBridge implements DeckBridge {
     });
     return { request_id: options.requestId, entries };
   }
-  /** The preview answers a card action as a daemon that queued it would; nothing changes in the fixture's state. */
+  /**
+   * The preview answers a card action as a daemon that queued it would;
+   * nothing changes in the fixture's state. With `?press=no-answer` (issue
+   * #2490) it answers as the desktop does for a deck that never answered.
+   */
   async invokeCardAction(_target: AgentCardTarget, actionId: string, options: CardActionOptions): Promise<CardActionResult> {
+    if (new URLSearchParams(window.location.search).get("press") === "no-answer") {
+      return { request_id: options.requestId ?? newCardRequestId(), outcome: "unknown", code: "no_answer", message: "the deck did not answer within 25s, so it is not known whether this agent got it; the deck may still deliver it. Check the agent before sending again" };
+    }
     if (actionId === "close" || actionId === "close-keep-worktree") return { request_id: options.requestId ?? newCardRequestId(), outcome: "refused", code: "client_side_action", message: "the preview closes no agent" };
     return { request_id: options.requestId ?? newCardRequestId(), outcome: "sent", message_id: "m-fixture-card" };
   }
