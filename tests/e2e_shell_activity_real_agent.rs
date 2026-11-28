@@ -1393,6 +1393,10 @@ fn status_waiting_008_real_claude_task_notification_turn_keeps_waiting() {
 fn opencode_background_fixture(name: &str) -> (TuiDeck, common::EventSub, String) {
     let deck = TuiDeck::builder()
         .with_pty_size(180, 45)
+        // Above the harness's 300s default and the self-wake case's 480s
+        // nextest window (`.config/nextest.toml`), so a slow run reaches its
+        // own assertions instead of losing its daemon (PR #2580 review).
+        .with_env("DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS", "600")
         .with_imported_opencode_credentials()
         .launch_with_fixture("minimal");
     assert!(deck.wait_for_grid_string_within("No active agents", Duration::from_secs(30)));
