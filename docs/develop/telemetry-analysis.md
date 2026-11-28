@@ -64,7 +64,7 @@ Round 1's issues also give the cost, the type (which sets when the change takes 
 
 ### Honeycomb
 
-- **Attribute agent telemetry by `deck.run.id`** (#1980's rule), and exclude events without it from per-run figures. In round 1, 60 % of OpenCode's events had none: they came from OpenCode processes outside deck panes.
+- **Attribute agent telemetry by `deck.run.id`** (#1980's rule), and exclude events without it from per-run figures. In round 1, 60 % of OpenCode's events had none: they came from OpenCode processes outside deck panes. Since #2100 the relay drops OpenCode events without one (its `filter/opencode-outside-deck`), so on a box that has installed that config the run-id share rises without any per-run figure changing.
 - **`agent.run` is emitted only when a run ends.** Runs still open at the window's end have no root span; count them from their child spans.
   - Group child spans by their own `deck.agent` and `deck.role`, not by joining to a root that may not exist.
   - For "runs open at once", sample the roots plus the open runs. Honeycomb's `CONCURRENCY` on closed `agent.run` roots misses the open ones.
