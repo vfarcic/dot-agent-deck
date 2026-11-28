@@ -168,7 +168,9 @@ pub const TOOL_INSTRUCTIONS: &str = "Pick the Agent Deck action the user asked f
     `new_agent_form`, when present, is the New \
     agent dialog's form: `modes` are the Mode chips it offers and `agent_types` \
     the agents whose default command it can put in Command, and a `mode_ref` or `agent_type_ref` param \
-    names one of THOSE. \
+    names one of THOSE. An utterance that is only one of those `modes` \
+    chooses that chip (`choose_mode`), even when an agent could be called the same: the form is what \
+    the user is looking at. \
     `orchestrations` lists the orchestrations among those agents by `title`, with \
     their roles; an `orchestration_ref` param names one of them. When the user refers to a daemon, a directory or an \
     orchestration by its position or by what kind of thing it is rather than by a \
@@ -179,7 +181,7 @@ pub const TOOL_INSTRUCTIONS: &str = "Pick the Agent Deck action the user asked f
     stopping. An action that stops something only ASKS: the app shows a \
     confirmation and the user confirms by hand, so pick it whenever the user \
     asked to stop, however urgently. A request to start something — launch, start, \
-    create, run — is answered by an action that starts or opens it, however urgently it is said. Write no prose; the app writes what the \
+    create, run, begin, kick off, execute — is answered by an action that starts or opens it, however urgently it is said. Write no prose; the app writes what the \
     user reads.";
 
 /// The description of the answer's `steps` field (PRD #1184): how to answer

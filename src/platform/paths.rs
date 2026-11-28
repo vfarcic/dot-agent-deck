@@ -940,6 +940,30 @@ fn repair_advice(installed: &Path) -> String {
     )
 }
 
+/// Whether `dir` is a directory named `deps`, where cargo puts test harness
+/// binaries (`target/<profile>/deps/`).
+pub(crate) fn in_deps_dir(dir: &Path) -> bool {
+    dir.file_name() == Some(std::ffi::OsStr::new("deps"))
+}
+
+/// Whether `exe` is a cargo test harness rather than the deck: it lives in a
+/// `deps` directory AND its file stem ends in cargo's `-<16 hex digits>`
+/// metadata hash (`dot_agent_deck-3f…`). Both are required, so a real deck
+/// that merely sits in a directory called `deps` is not mistaken for one.
+/// Shared by [`crate::wrap`]'s wrapper rewrite and
+/// [`crate::enter_verified`]'s trampoline, which both need the deck cargo
+/// built beside a harness instead (issue #533, issue #1396).
+pub(crate) fn is_cargo_test_harness(exe: &Path) -> bool {
+    exe.parent().is_some_and(in_deps_dir)
+        && exe
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .and_then(|stem| stem.rsplit_once('-'))
+            .is_some_and(|(_, hash)| {
+                hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+            })
+}
+
 /// The file name step 2a and 2b look for: the crate's own package name plus the
 /// platform's executable suffix (`.exe` on Windows, empty elsewhere).
 ///
