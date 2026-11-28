@@ -1180,7 +1180,8 @@ export interface AgentCardTarget {
  */
 export interface CardActionResult {
   request_id: string;
-  outcome: "sent" | "closed" | "refused" | string;
+  /** `unknown` (issue #2490): the desktop got no answer, or lost it after the request was sent, so the deck may still deliver it. */
+  outcome: "sent" | "closed" | "refused" | "unknown" | string;
   message_id?: string;
   kept_worktree?: string;
   code?: string;

@@ -4052,7 +4052,8 @@ describe("desktop settings hold no credential (issue 827)", () => {
       // it are gone rather than carried. The sentinel assertion above is what
       // proves the value went; this pins the key set it was rebuilt to.
       if (normalized.voice) {
-        expect(Object.keys(normalized.voice).sort()).toEqual(["activation", "intent", "labels", "reading", "reading_notice", "speech", "transcription"]);
+        expect(Object.keys(normalized.voice).sort()).toEqual(["activation", "intent", "labels", "read_aloud", "reading", "reading_notice", "speech", "transcription"]);
+        expect(Object.keys(normalized.voice.read_aloud).sort()).toEqual(["model", "route", "voice"]);
         // Each stage is rebuilt to its own declared keys, so a key smuggled
         // one level down is gone with the rest. `endpoint` and `model` ARE
         // declared and are carried verbatim — deliberately, because coercing

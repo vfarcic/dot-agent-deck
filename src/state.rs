@@ -22401,6 +22401,83 @@ mod tests {
         );
     }
 
+    /// Scenario: Drive a daemon-owned OpenCode pane through a typed turn that starts a long background command and ends while it runs, so the card reads Waiting. OpenCode then starts a turn of its own, a busy report with no prompt that the hook CLI marked as OpenCode's own, and ends it while the long command still runs: the card still reads Waiting, and Idle once the command exits. The same prompt-less busy report without the mark, as a plugin from before the fix sends it, starts a new chain, so the carried-over command leaves the card Idle with its background line (issue #2542).
+    #[spec("status/waiting/001")]
+    #[test]
+    fn status_waiting_001_an_opencode_turn_it_started_itself_continues_the_chain() {
+        let mut state = AppState::default();
+        let _ownership =
+            install_ownership(&mut state, StubOwnership::owning(CLI_PANE, CLI_AGENT_ID));
+        state.register_pane(CLI_PANE.into());
+        let frame = |event_type: &str, prompt: Option<&str>, marked: bool| {
+            let mut event = serde_json::from_value::<AgentEvent>(serde_json::json!({
+                "session_id": "conversation", "pane_id": CLI_PANE, "agent_id": CLI_AGENT_ID,
+                "agent_type": "open_code", "event_type": event_type, "timestamp": Utc::now(),
+                "user_prompt": prompt
+            }))
+            .unwrap();
+            if marked {
+                event.metadata.insert(
+                    crate::event::HARNESS_TURN_METADATA_KEY.into(),
+                    crate::event::HARNESS_TURN_OPENCODE_SYNTHETIC.into(),
+                );
+            }
+            event
+        };
+        let tick = || std::thread::sleep(std::time::Duration::from_millis(5));
+        let waiting = waiting_status_1757();
+        // As the deck's plugin reports a typed turn on OpenCode 2.x: the busy
+        // status, then the prompt.
+        let start_chain = |state: &mut AppState, session: i32| {
+            tick();
+            state.apply_event(frame("thinking", None, false));
+            state.apply_event(frame("thinking", Some("start the tests"), false));
+            tick();
+            state.observe_command_sessions(
+                CLI_PANE,
+                CLI_AGENT_ID,
+                &[session].into_iter().collect(),
+            );
+            state.apply_event(frame("idle", None, false));
+        };
+        // A turn OpenCode starts with a busy status and no prompt, and ends.
+        let later_turn = |state: &mut AppState, marked: bool| {
+            tick();
+            state.apply_event(frame("thinking", None, marked));
+            tick();
+            state.apply_event(frame("idle", None, false));
+        };
+
+        state.apply_event(frame("session_start", None, false));
+        start_chain(&mut state, 4001);
+        assert_eq!(state.pane_status_of(CLI_PANE), Some(waiting.clone()));
+        for _ in 0..2 {
+            later_turn(&mut state, true);
+            assert_eq!(
+                state.pane_status_of(CLI_PANE),
+                Some(waiting.clone()),
+                "a turn OpenCode started itself continues the chain that started the command"
+            );
+            let work = state.pane_background_of(CLI_PANE).expect("the command");
+            assert_eq!((work.commands, awaited_of(Some(work))), (1, 1));
+        }
+        state.observe_command_sessions(CLI_PANE, CLI_AGENT_ID, &HashSet::new());
+        state.apply_event(frame("shell_idle", None, false));
+        assert_eq!(state.pane_status_of(CLI_PANE), Some(SessionStatus::Idle));
+
+        // Control: the same turn unmarked is a new chain.
+        start_chain(&mut state, 4002);
+        assert_eq!(state.pane_status_of(CLI_PANE), Some(waiting));
+        later_turn(&mut state, false);
+        assert_eq!(
+            state.pane_status_of(CLI_PANE),
+            Some(SessionStatus::Idle),
+            "an unmarked prompt-less turn leaves the earlier command an earlier turn's"
+        );
+        let work = state.pane_background_of(CLI_PANE).expect("the command");
+        assert_eq!((work.commands, awaited_of(Some(work))), (1, 0));
+    }
+
     /// Scenario: An OpenCode pane whose private server the deck could not recognise (its command line was not read) is sampled before a turn, so the server counts as a command from an earlier turn. The next turn's tool starts a command in a session of its own below that server, and the turn ends while it runs. The scan counts the new command as a session of its own, so the card reads Waiting with two commands, one of them awaited.
     #[spec("status/waiting/027")]
     #[test]

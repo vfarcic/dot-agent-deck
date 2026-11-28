@@ -22,7 +22,8 @@
 //!
 //! - OpenCode marks the text it adds to a user message itself `synthetic`; the
 //!   deck's plugin does not report it ([`crate::opencode_manage`]), so it never
-//!   reaches this check.
+//!   reaches this check. On OpenCode 2.x the plugin marks the turn such text
+//!   opens instead, which [`opens_harness_turn`] reads (issue #2542).
 //! - Pi starts its own runs from `custom` messages, which carry no prompt the
 //!   deck's extension could report.
 //! - Codex (`<subagent_notification>`) and Devin
@@ -65,10 +66,18 @@ pub fn is_harness_turn(prompt: &str) -> bool {
 /// labelled `✉ …` by the daemon before this is read
 /// ([`crate::inbox_prompt::stamp_deck_message_prompt`]), so it matches none of
 /// the openers and starts a new chain like a typed prompt.
+///
+/// Issue #2542: OpenCode 2.x reports such a turn as a `Thinking` with no
+/// prompt, which the hook CLI marks with
+/// [`crate::event::HARNESS_TURN_METADATA_KEY`] when the deck's plugin saw that
+/// everything OpenCode queued for the turn was its own `synthetic` text.
 pub fn opens_harness_turn(event: &crate::event::AgentEvent) -> bool {
     event.event_type == crate::event::EventType::Thinking
         && !crate::inbox_prompt::is_deck_message(event)
-        && event.user_prompt.as_deref().is_some_and(is_harness_turn)
+        && (event.user_prompt.as_deref().is_some_and(is_harness_turn)
+            || event
+                .metadata
+                .contains_key(crate::event::HARNESS_TURN_METADATA_KEY))
 }
 
 #[cfg(test)]
@@ -99,5 +108,38 @@ mod tests {
         ] {
             assert!(!is_harness_turn(typed), "{typed:?}");
         }
+    }
+
+    /// Issue #2542: an OpenCode `Thinking` the hook CLI marked as opening a
+    /// turn OpenCode started by itself opens a harness turn without a prompt;
+    /// the same mark on a deck message, or on an event that opens no turn,
+    /// does not.
+    #[test]
+    fn a_marked_opencode_turn_is_a_harness_turn() {
+        use crate::event::{AgentEvent, EventType, HARNESS_TURN_METADATA_KEY};
+        let event = |event_type: EventType, marked: bool| {
+            let mut event = serde_json::from_value::<AgentEvent>(serde_json::json!({
+                "session_id": "s", "agent_type": "open_code", "event_type": "thinking",
+                "timestamp": chrono::Utc::now(),
+            }))
+            .unwrap();
+            event.event_type = event_type;
+            if marked {
+                event.metadata.insert(
+                    HARNESS_TURN_METADATA_KEY.into(),
+                    crate::event::HARNESS_TURN_OPENCODE_SYNTHETIC.into(),
+                );
+            }
+            event
+        };
+        assert!(opens_harness_turn(&event(EventType::Thinking, true)));
+        assert!(!opens_harness_turn(&event(EventType::Thinking, false)));
+        assert!(!opens_harness_turn(&event(EventType::ToolStart, true)));
+        let mut deck_message = event(EventType::Thinking, true);
+        deck_message.metadata.insert(
+            crate::inbox_prompt::DECK_MESSAGE_METADATA_KEY.into(),
+            String::new(),
+        );
+        assert!(!opens_harness_turn(&deck_message));
     }
 }

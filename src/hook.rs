@@ -111,6 +111,12 @@ pub(crate) struct OpenCodeHookInput {
     // `tool.callID`, so a permission question clears on its own call's end.
     #[serde(default, deserialize_with = "lenient_string")]
     call_id: Option<String>,
+    // Issue #2542: `"harness"` on the busy report of a turn OpenCode 2.x
+    // started by itself, every inbox item of which it queued as `synthetic`
+    // (`crate::opencode_manage`). Any other value, or none, is a turn of the
+    // usual kind.
+    #[serde(default, deserialize_with = "lenient_string")]
+    turn_origin: Option<String>,
     #[serde(flatten)]
     _extra: HashMap<String, Value>,
 }
@@ -3016,6 +3022,23 @@ pub(crate) fn build_opencode_event_with_question(
         metadata.insert(
             crate::event::SUBAGENT_ID_METADATA_KEY.to_string(),
             subagent_id,
+        );
+    }
+
+    // Issue #2542: a turn OpenCode started by itself, to report a background
+    // command that finished, continues the chain of turns before it
+    // (`crate::injected_prompt::opens_harness_turn`). Only on the busy report
+    // that opens a turn: the mark says nothing on any other event.
+    if event_type == EventType::Thinking
+        && matches!(
+            input.event.as_str(),
+            "session.status" | "session.status.updated"
+        )
+        && input.turn_origin.as_deref() == Some("harness")
+    {
+        metadata.insert(
+            crate::event::HARNESS_TURN_METADATA_KEY.to_string(),
+            crate::event::HARNESS_TURN_OPENCODE_SYNTHETIC.to_string(),
         );
     }
 
@@ -7388,6 +7411,39 @@ mod tests {
         }));
         assert!(!odd.is_from_subagent());
         assert_eq!(odd.event_type, EventType::ToolStart);
+    }
+
+    /// Issue #2542: the OpenCode plugin's `turn_origin: "harness"` on a busy
+    /// status marks the `Thinking` as opening a turn OpenCode started by
+    /// itself; the same field on an idle status, on a prompt or with another
+    /// value marks nothing, and neither does a busy status without it.
+    #[test]
+    fn opencode_harness_turn_origin_marks_only_a_busy_status() {
+        let key = crate::event::HARNESS_TURN_METADATA_KEY;
+        let decode = |payload: Value| {
+            build_opencode_event(serde_json::from_value(payload).unwrap())
+                .expect("a known OpenCode event")
+        };
+        let marked = decode(serde_json::json!({
+            "session_id": "root", "event": "session.status", "status": "busy",
+            "turn_origin": "harness",
+        }));
+        assert_eq!(marked.event_type, EventType::Thinking);
+        assert_eq!(
+            marked.metadata.get(key).map(String::as_str),
+            Some(crate::event::HARNESS_TURN_OPENCODE_SYNTHETIC)
+        );
+        assert!(crate::injected_prompt::opens_harness_turn(&marked));
+        for payload in [
+            serde_json::json!({"session_id": "root", "event": "session.status", "status": "busy"}),
+            serde_json::json!({"session_id": "root", "event": "session.status", "status": "busy", "turn_origin": "user"}),
+            serde_json::json!({"session_id": "root", "event": "session.status", "status": "busy", "turn_origin": true}),
+            serde_json::json!({"session_id": "root", "event": "session.status", "status": "idle", "turn_origin": "harness"}),
+            serde_json::json!({"session_id": "root", "event": "session.prompt", "prompt": "hi", "turn_origin": "harness"}),
+        ] {
+            let decoded = decode(payload.clone());
+            assert!(!decoded.metadata.contains_key(key), "{payload}");
+        }
     }
 
     /// Issue #1354: the payload's `agent_id` — set by Claude Code and Codex

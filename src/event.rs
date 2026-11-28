@@ -1048,6 +1048,28 @@ pub const WRAPPER_PROMPT_REPORTS_UNAVAILABLE_METADATA_VALUE: &str = "1";
 /// would end too.
 pub const SUBAGENT_ID_METADATA_KEY: &str = "subagent_id";
 
+/// Issue #2542: `AgentEvent.metadata` key marking a `Thinking` that opens a
+/// turn the agent's harness started by itself — OpenCode 2.x starting a turn
+/// to report a background command that finished — when the turn carries no
+/// prompt that says so. Claude Code's own such turns are recognised by their
+/// `<task-notification>` prompt instead
+/// ([`crate::injected_prompt::opens_harness_turn`] reads both).
+///
+/// Set by the hook CLI from the deck's OpenCode plugin's `turn_origin`
+/// (`crate::opencode_manage`): the plugin marks the busy report of a turn every
+/// inbox item of which OpenCode queued as `synthetic`. Additive like
+/// [`SUBAGENT_ID_METADATA_KEY`]: an older daemon ignores it and reads the turn
+/// as a new one, today's behaviour, and an older hook CLI never sets it, so no
+/// [`crate::daemon_protocol::PROTOCOL_VERSION`] bump is needed. Nor is it a
+/// privilege: its one effect is that the turn continues the chain of turns
+/// before it, which a producer can already claim with a `<task-notification>`
+/// prompt.
+pub const HARNESS_TURN_METADATA_KEY: &str = "harness_turn";
+
+/// The one [`HARNESS_TURN_METADATA_KEY`] value the hook CLI sets: OpenCode's
+/// `synthetic` inbox items.
+pub const HARNESS_TURN_OPENCODE_SYNTHETIC: &str = "opencode_synthetic";
+
 /// PRD #1631: the question an event raises, as a JSON-encoded
 /// [`crate::question::PendingQuestion`] riding the free-form `metadata` map.
 ///

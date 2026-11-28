@@ -683,6 +683,11 @@ export interface VoiceSettingsDto {
    */
   speech: string;
   /**
+   * Which model reads aloud, in which voice, on which route (issue #2538).
+   * See `VoiceReadAloudDto`.
+   */
+  read_aloud: VoiceReadAloudDto;
+  /**
    * Whether reading is on (PRD #1497 D4; decision 1 of 2026-10-09: Settings →
    * Voice → Reading, the only reading state, which "reading on" / "reading
    * off" also flip): `off` (the default) or `on`. One of `VOICE_READING_CONSENT`.
@@ -694,6 +699,23 @@ export interface VoiceSettingsDto {
    * `VOICE_READING_NOTICE`.
    */
   reading_notice: string;
+}
+
+/**
+ * Reading's provider voice (issue #2538): the route beside the Commands
+ * endpoint, and the model and voice asked for there. The server and the key
+ * are the Commands connection's, so there is no endpoint here.
+ *
+ * `null` model or voice means this build's default for the route
+ * (`READ_ALOUD_DEFAULTS`), which is why they are not presets written into the
+ * document: the default moves with the Commands address. References only,
+ * never a credential: the Rust counterpart of each is a closed token
+ * (`ReadAloudRoute`) or an `Option<ModelId>`.
+ */
+export interface VoiceReadAloudDto {
+  route: string;
+  model: string | null;
+  voice: string | null;
 }
 
 /**
@@ -909,6 +931,43 @@ export const VOICE_LABEL_SHARING = ["shared", "withheld"] as const;
 export const VOICE_SPEECH_SOURCES = ["auto", "provider", "system"] as const;
 
 /**
+ * How reading's provider voice is asked for (issue #2538). `auto` is the
+ * default: chat audio at OpenAI's address, the speech endpoint elsewhere.
+ * Keep identical to `ReadAloudRoute::TOKENS` in `src-tauri/src/settings.rs`.
+ */
+export const VOICE_READ_ALOUD_ROUTES = ["auto", "chat_audio", "audio_speech"] as const;
+
+/**
+ * What an empty read-aloud model or voice asks for, by route, and the host
+ * whose **Auto** route is chat audio (issue #2538). Mirrors
+ * `OPENAI_READING_MODEL`, `AUDIO_SPEECH_MODEL`, `DEFAULT_SPEECH_VOICE` and
+ * `OPENAI_HOST` in `src-tauri/src/voice/speech.rs`, pinned there by
+ * `the_voice_presets_match_the_frontends_copy`. The panel only shows them;
+ * Rust decides what is sent.
+ */
+export const READ_ALOUD_DEFAULTS = {
+  chatAudioModel: "gpt-audio-1.5",
+  audioSpeechModel: "gpt-4o-mini-tts",
+  voice: "alloy",
+  openaiHost: "api.openai.com",
+} as const;
+
+/**
+ * Whether the read-aloud request goes to chat audio for this Commands stage
+ * and route: `voice::speech::speech_route`'s choice, for the panel to show the
+ * default an empty model field asks for.
+ */
+export function readAloudIsChatAudio(intent: VoiceStageDto, route: string): boolean {
+  if (route === "chat_audio") return true;
+  if (route === "audio_speech") return false;
+  try {
+    return new URL(intent.endpoint).hostname.toLowerCase() === READ_ALOUD_DEFAULTS.openaiHost;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Whether reading is on (PRD #1497 D4). `off` is the default.
  * Keep identical to `ReadingConsent::TOKENS` in `src-tauri/src/settings.rs`.
  */
@@ -998,6 +1057,7 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettingsDto = {
   transcription: { ...VOICE_STAGE_PRESETS.transcription.local, language: DEFAULT_SPEECH_LANGUAGE },
   labels: "shared",
   speech: "auto",
+  read_aloud: { route: "auto", model: null, voice: null },
   reading: "off",
   reading_notice: "pending",
 };
@@ -1620,6 +1680,7 @@ function normalizeVoiceSettings(value: unknown): VoiceSettingsDto | undefined {
     ?? DEFAULT_VOICE_SETTINGS.labels;
   const speech = VOICE_SPEECH_SOURCES.find((candidate) => candidate === record.speech)
     ?? DEFAULT_VOICE_SETTINGS.speech;
+  const readAloud = normalizeVoiceReadAloud(record.read_aloud);
   const reading = VOICE_READING_CONSENT.find((candidate) => candidate === record.reading)
     ?? DEFAULT_VOICE_SETTINGS.reading;
   const readingNotice = VOICE_READING_NOTICE.find((candidate) => candidate === record.reading_notice)
@@ -1630,8 +1691,26 @@ function normalizeVoiceSettings(value: unknown): VoiceSettingsDto | undefined {
     transcription: normalizeVoiceTranscriptionStage(record.transcription),
     labels,
     speech,
+    read_aloud: readAloud,
     reading,
     reading_notice: readingNotice,
+  };
+}
+
+/**
+ * The read-aloud section (issue #2538), rebuilt key by key for the parent's
+ * reason. An unknown route folds to `auto`, as Rust's `ReadAloudRoute` folds
+ * it; the model and the voice are carried through as written, or `null` for
+ * the route's default, since Rust is the boundary that refuses a bad one.
+ */
+function normalizeVoiceReadAloud(value: unknown): VoiceReadAloudDto {
+  const record = typeof value === "object" && value !== null ? value as Record<string, unknown> : {};
+  const route = VOICE_READ_ALOUD_ROUTES.find((candidate) => candidate === record.route)
+    ?? DEFAULT_VOICE_SETTINGS.read_aloud.route;
+  return {
+    route,
+    model: typeof record.model === "string" && record.model ? record.model : null,
+    voice: typeof record.voice === "string" && record.voice ? record.voice : null,
   };
 }
 
@@ -3713,8 +3792,15 @@ class FixtureDeckBridge implements DeckBridge {
     });
     return { request_id: options.requestId, entries };
   }
-  /** The preview answers a card action as a daemon that queued it would; nothing changes in the fixture's state. */
+  /**
+   * The preview answers a card action as a daemon that queued it would;
+   * nothing changes in the fixture's state. With `?press=no-answer` (issue
+   * #2490) it answers as the desktop does for a deck that never answered.
+   */
   async invokeCardAction(_target: AgentCardTarget, actionId: string, options: CardActionOptions): Promise<CardActionResult> {
+    if (new URLSearchParams(window.location.search).get("press") === "no-answer") {
+      return { request_id: options.requestId ?? newCardRequestId(), outcome: "unknown", code: "no_answer", message: "the deck did not answer within 25s, so it is not known whether this agent got it; the deck may still deliver it. Check the agent before sending again" };
+    }
     if (actionId === "close" || actionId === "close-keep-worktree") return { request_id: options.requestId ?? newCardRequestId(), outcome: "refused", code: "client_side_action", message: "the preview closes no agent" };
     return { request_id: options.requestId ?? newCardRequestId(), outcome: "sent", message_id: "m-fixture-card" };
   }
