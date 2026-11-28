@@ -78,7 +78,7 @@ Or keep them in a file only you can read (`chmod 600`) and point at it with `Env
 The service is a LaunchAgent, `~/Library/LaunchAgents/ai.devopstoolkit.dot-agent-deck.plist`, and its output goes to `~/Library/Logs/dot-agent-deck.log`, which only you can read. The macOS service has not been tested on a Mac yet. If it does not behave as this page describes, the `launchctl print` line above and that log are where to look, and please report it.
 
 - **It starts at login, not at boot.** A LaunchAgent runs inside your user session, which is what gives the agents your environment and credentials. An unattended Mac therefore needs automatic login to come back after a reboot, and FileVault asks for a password at startup before any automatic login. Decide that trade-off deliberately.
-- **Over ssh**, `daemon install` can write the plist but may not be able to load it while nobody is logged in at the Mac. It then loads at the next login.
+- **Over ssh**, `daemon install` can write the plist but may not be able to load it while nobody is logged in at the Mac. It then exits with an error naming `launchctl bootstrap`; the plist is written, and it loads at the next login.
 
 ## Remove the service
 

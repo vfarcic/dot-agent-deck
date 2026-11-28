@@ -23,7 +23,7 @@ Everything under [Required](#required) must hold before `remote add` succeeds an
 | Linux on x86_64 | Yes | `linux-amd64` |
 | Linux on aarch64 / arm64 | Yes | `linux-arm64` |
 | macOS on Apple Silicon | Yes; see [macOS as a remote host](#macos-as-a-remote-host) | `darwin-arm64` |
-| macOS on Intel | Installs, but has not been exercised end to end | `darwin-amd64` |
+| macOS on Intel | Not tested. `remote add` installs the Intel build the release publishes, but no Intel Mac has been run as a host. | `darwin-amd64` |
 | Windows | No. `remote add` refuses it (`Remote arch is …`), and there is no Windows daemon build. Windows works as the laptop. | none |
 
 #### Which Linux distribution
@@ -140,19 +140,27 @@ echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
 
 ### Daemon socket security
 
-The sockets are created owner-only (mode `0600`), and a client checks that the process listening on the socket runs as the same user before using it. Other unprivileged users on the host cannot use your sockets; root and any process running as you can, which is how hooks reach the daemon. On a host shared with other users, put the sockets in a directory you own by setting both variables for every process that runs the deck (the systemd unit, your shell profile):
+The sockets are created owner-only (mode `0600`), and a client checks that the process listening on the socket runs as the same user before using it. Other unprivileged users on the host cannot use your sockets; root and any process running as you can, which is how hooks reach the daemon. On a host shared with other users, put the sockets in a directory you own by setting both variables for every process that runs the deck. Create the directory once, on the host:
+
+```bash
+mkdir -p ~/.local/state/dot-agent-deck && chmod 700 ~/.local/state/dot-agent-deck
+```
+
+Then set the variables:
 
 ```bash
 export DOT_AGENT_DECK_SOCKET="$HOME/.local/state/dot-agent-deck/daemon.sock"
 export DOT_AGENT_DECK_ATTACH_SOCKET="$HOME/.local/state/dot-agent-deck/attach.sock"
-mkdir -p ~/.local/state/dot-agent-deck && chmod 700 ~/.local/state/dot-agent-deck
 ```
+
+- **In a startup file that a plain ssh command reads.** `connect`, and the desktop app when it connects to the host, run the deck there as a command over ssh, not in a login shell, and such a command reads fewer of your startup files: with zsh, the default shell on macOS, only `~/.zshenv`, not `~/.zprofile` or `~/.zshrc`. Check from your laptop: `ssh <target> 'echo $DOT_AGENT_DECK_ATTACH_SOCKET'` prints the path. If it prints nothing, `connect` looks for the daemon at the default socket instead, and starts another daemon there when none answers.
+- **In the service**, if you run one: run `daemon install` again from a shell that has them set. It copies them into the systemd unit or the LaunchAgent ([What the service changes](daemon-service.md#what-the-service-changes)), and the service uses them from its next start (on macOS, from your next login).
 
 A restrictive `umask 077` in the unit or login profile is a sound default on a shared host: it does not change the sockets' mode, but it does apply to other files the daemon and agents write.
 
 ## macOS as a remote host
 
-A Mac on Apple Silicon works as a host: `remote add`, `connect`, a Claude Code agent working in a pane, disconnecting and reconnecting have been run end to end. Four things differ from Linux.
+A Mac on Apple Silicon works as a host: `remote add`, `connect`, a Claude Code agent working in a pane, disconnecting and reconnecting have been run end to end. An Intel Mac has not been tested as a host. Four things differ from Linux.
 
 **Enable Remote Login.** In System Settings → General → Sharing, turn on **Remote Login** so the Mac accepts ssh.
 
@@ -166,7 +174,7 @@ sudo pmset -a displaysleep 15  # screen off after 15 minutes
 sudo pmset -a disksleep 0
 ```
 
-**Sockets are in the temp directory.** macOS does not set `XDG_RUNTIME_DIR`, so the sockets use the temp-directory fallback in [Where the deck puts its files](#where-the-deck-puts-its-files) unless you set `DOT_AGENT_DECK_SOCKET` and `DOT_AGENT_DECK_ATTACH_SOCKET`. Those overrides have not been exercised on macOS.
+**Sockets are in the temp directory.** macOS does not set `XDG_RUNTIME_DIR`, so the sockets use the temp-directory fallback in [Where the deck puts its files](#where-the-deck-puts-its-files) unless you set `DOT_AGENT_DECK_SOCKET` and `DOT_AGENT_DECK_ATTACH_SOCKET`, in `~/.zshenv` ([Daemon socket security](#daemon-socket-security)). Those overrides have not been exercised on macOS.
 
 **Restarting after a reboot** needs a LaunchAgent. `~/.local/bin/dot-agent-deck daemon install`, run on the Mac, writes and loads one; this has not been tested on a Mac yet. Two constraints apply to any LaunchAgent:
 
