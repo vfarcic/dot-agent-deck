@@ -8331,8 +8331,9 @@ pub fn run() {
         // already the one the user chose. Registered before `build()`, which is
         // what puts it in the plugin store ahead of the config-declared window.
         .plugin(appearance::init())
-        // Issue #1403: the terminal copy chord's clipboard write. The page may
-        // only write through it (`capabilities/default.json`).
+        // Issue #1403: the terminal copy chord's clipboard write, and (issue
+        // #1964) the terminal's paste on macOS. The page may only write and
+        // read text through it (`capabilities/default.json`).
         .plugin(tauri_plugin_clipboard_manager::init())
         // Issue #2075: the one notification for a question left unanswered.
         // The page may only post through it (`capabilities/default.json`).
