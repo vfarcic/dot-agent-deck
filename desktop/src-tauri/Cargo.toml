@@ -16,6 +16,11 @@ tauri-build = { version = "2", features = [] }
 dot-agent-deck = { path = "../.." }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Issue #2538: OpenAI's reading voice comes back from chat completions as
+# base64 MP3 inside the JSON (`voice/speech.rs`, `read_aloud_audio`). Not a new
+# crate in the graph: this crate already links `base64 0.23.1` through
+# `reqwest` and `tauri-codegen`, and this names the same version.
+base64 = "0.23"
 # PRD #1401: `unstable` is what exposes `Window::add_child`, the child webview
 # the in-app pull request browser is drawn in (`pr_browser.rs`). It adds no
 # crate; what it changes is that the main webview, too, is created as a child
