@@ -1975,6 +1975,11 @@ struct OrchestrationTabUi {
     /// prompt not yet posted, a role file that could not be written, the
     /// retry floor), so a later frame retries it (issue #797).
     remit_compacting: bool,
+    /// Issue #797: a compaction was seen and not answered yet. Kept so the
+    /// re-arm retries it after the pane's status has left `Compacting` and its
+    /// event has left `recent_events` (50 later events push it out while a
+    /// re-arm stays blocked), until it is answered.
+    remit_compaction_pending: bool,
     /// PRD #82: the timestamp of the newest `Compacting` event on the start
     /// role's pane that the compaction re-arm has already answered. The status
     /// can be `Compacting` for less than a frame — OpenCode 1.x reports the
@@ -1998,6 +2003,10 @@ struct OrchestrationTabUi {
     /// per frame the same event stays within `SessionState::recent_events`'s
     /// retained window.
     remit_clear_reasserted_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Issue #797: the newest `/clear` seen and not answered yet, as
+    /// [`Self::remit_compaction_pending`] is for a compaction: the re-arm
+    /// retries it after its event has left `recent_events`.
+    remit_clear_pending: Option<chrono::DateTime<chrono::Utc>>,
     /// The wall-clock moment a re-arm loop FIRST evaluated this tab — set
     /// once, lazily, and never advanced afterward. Guards against a compaction
     /// or `/clear` that predates the tab's own lifetime: not reachable today
@@ -2014,9 +2023,7 @@ struct OrchestrationTabUi {
     /// triggering event stays inside the pane's `recent_events` window. It
     /// floors the rate of retrying, not the duration, so a transient failure
     /// still recovers once the floor next elapses. Cleared once the `/clear`
-    /// is answered; one left behind by an event that aged out of
-    /// `recent_events` first only ever compares as long past, so it throttles
-    /// nothing.
+    /// is answered.
     remit_clear_retry_at: Option<std::time::Instant>,
 }
 
@@ -2024,6 +2031,7 @@ impl OrchestrationTabUi {
     /// The `/clear` at `at` is answered: never re-armed for again.
     fn settle_clear(&mut self, at: chrono::DateTime<chrono::Utc>) {
         self.remit_clear_reasserted_at = Some(at);
+        self.remit_clear_pending = None;
         self.remit_clear_retry_at = None;
     }
 }
@@ -4468,9 +4476,13 @@ fn drive_orchestrator_remits(
             if !is_compacting {
                 tab_ui.remit_compacting = false;
                 record_event(tab_ui);
-                continue;
-            }
-            if tab_ui.remit_compacting {
+                // Issue #797: a compaction still unanswered is retried after
+                // its status and its event are gone (the event can leave
+                // `recent_events` while the re-arm is blocked).
+                if !tab_ui.remit_compaction_pending {
+                    continue;
+                }
+            } else if tab_ui.remit_compacting {
                 // This compaction is answered already.
                 record_event(tab_ui);
                 continue;
@@ -4517,7 +4529,7 @@ fn drive_orchestrator_remits(
             };
             let settled = if owner == RearmOwner::Asking {
                 // The daemon has not said yet; the compaction stays
-                // unanswered and uncounted until it has.
+                // unanswered (pending) until it has.
                 false
             } else if start_role_is_pi || owner == RearmOwner::Daemon {
                 // Not this TUI's to answer, now or later.
@@ -4571,11 +4583,16 @@ fn drive_orchestrator_remits(
                     None => false,
                 }
             };
+            // The event is counted either way: an unanswered compaction is
+            // carried by `remit_compaction_pending` from here on.
+            let tab_ui = ui.orch_tab(*id);
+            record_event(tab_ui);
             if settled {
-                let tab_ui = ui.orch_tab(*id);
-                tab_ui.remit_compacting = true;
+                tab_ui.remit_compacting = is_compacting;
+                tab_ui.remit_compaction_pending = false;
                 tab_ui.remit_compacting_retry_at = None;
-                record_event(tab_ui);
+            } else {
+                tab_ui.remit_compaction_pending = true;
             }
         }
     }
@@ -4637,6 +4654,10 @@ fn drive_orchestrator_remits(
                 .remit_tab_anchor_at
                 .get_or_insert(clear_guard_now);
             let latest_clear = latest_clear.filter(|latest_clear| *latest_clear >= tab_anchor);
+            // Issue #797: or a `/clear` still unanswered whose event has left
+            // `recent_events` while the re-arm was blocked; the newer of the
+            // two, since one re-assertion answers both.
+            let latest_clear = latest_clear.max(ui.orch_tab(*id).remit_clear_pending);
 
             if let Some(latest_clear) = latest_clear
                 && ui.orch_tab(*id).remit_clear_reasserted_at != Some(latest_clear)
@@ -4723,7 +4744,12 @@ fn drive_orchestrator_remits(
                 // having elapsed yet) — deliberately left unmarked, so a
                 // later frame retries against the SAME `latest_clear`
                 // event rather than silently dropping the re-assertion
-                // the way marking it seen here would.
+                // the way marking it seen here would. Kept as pending, so the
+                // retry outlives the event's stay in `recent_events`.
+                let tab_ui = ui.orch_tab(*id);
+                if tab_ui.remit_clear_reasserted_at != Some(latest_clear) {
+                    tab_ui.remit_clear_pending = Some(latest_clear);
+                }
             }
         }
     }

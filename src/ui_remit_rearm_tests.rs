@@ -238,10 +238,11 @@ fn ms(n: u64) -> std::time::Duration {
 
 /// Scenario: open an orchestration tab whose project cannot take the role
 /// file yet (`.dot-agent-deck` is a plain file), and compact its orchestrator.
-/// Nothing is posted while the file cannot be written; once it can, the
-/// re-arm posts the role on the next attempt after the retry floor, not on
-/// every frame before it, and posts it once for that compaction. The same
-/// holds for a `/clear` (control: the loop that already behaved so).
+/// Nothing is posted while the file cannot be written, and meanwhile the
+/// orchestrator goes back to work and the compaction's event leaves the
+/// pane's recent events. Once the file can be written, the re-arm posts the
+/// role on the next attempt after the retry floor, not on every frame before
+/// it, and posts it once for that compaction. The same holds for a `/clear`.
 #[spec("orchestration/remit/016")]
 #[test]
 fn remit_016_a_rearm_blocked_by_a_failed_write_retries_after_the_floor() {
@@ -273,14 +274,20 @@ fn remit_016_a_rearm_blocked_by_a_failed_write_retries_after_the_floor() {
             "{what}: no role file could be written, so nothing is posted"
         );
 
+        // The orchestrator works on; 50 later events push the trigger out of
+        // the pane's recent events.
+        let moved_on = deck.start_role(SessionStatus::Working, Vec::new());
+        deck.frame(&moved_on, t0 + ms(300));
+        assert_eq!(deck.panes.posts().len(), 0, "{what}: still blocked");
+
         std::fs::remove_file(&blocker).unwrap();
-        deck.frame(&trigger, t0 + ms(60));
+        deck.frame(&moved_on, t0 + ms(360));
         assert_eq!(
             deck.panes.posts().len(),
             0,
             "{what}: a retry inside the floor ({CLEAR_REASSERT_RETRY_FLOOR:?}) does not run"
         );
-        deck.frame(&trigger, t0 + ms(400));
+        deck.frame(&moved_on, t0 + ms(700));
         assert_eq!(
             deck.panes.accepted(),
             1,
@@ -288,8 +295,8 @@ fn remit_016_a_rearm_blocked_by_a_failed_write_retries_after_the_floor() {
              the role; posts: {:?}",
             deck.panes.posts()
         );
-        deck.frame(&trigger, t0 + ms(800));
-        deck.frame(&trigger, t0 + ms(1200));
+        deck.frame(&moved_on, t0 + ms(1100));
+        deck.frame(&moved_on, t0 + ms(1500));
         assert_eq!(
             deck.panes.posts().len(),
             1,
