@@ -71,14 +71,18 @@ import {
   LOCAL_SPEECH_IMAGE,
   MAX_TOKEN_CEILING,
   MIN_TOKEN_CEILING,
+  READ_ALOUD_DEFAULTS,
   VOICE_INTENT_BACKENDS,
   VOICE_LABEL_SHARING,
+  VOICE_READ_ALOUD_ROUTES,
   VOICE_READING_CONSENT,
   VOICE_SPEECH_SOURCES,
   VOICE_STAGE_PRESETS,
   VOICE_TRANSCRIPTION_BACKENDS,
+  readAloudIsChatAudio,
   type SecretStatusDto,
   type VoiceIntentStageDto,
+  type VoiceReadAloudDto,
   type VoiceSecretId,
   type VoiceSettingsDto,
   type VoiceStageDto,
@@ -165,6 +169,20 @@ const SPEECH_SOURCE_HINTS: Record<string, string> = {
   auto: "The Commands connection's voice when it has one (OpenAI-compatible connections do, Anthropic does not), otherwise this computer's voice.",
   provider: "The Commands connection's voice. Reading says so when the connection has none.",
   system: "This computer's voice. Nothing is sent to be spoken.",
+};
+
+/** Issue #2538 — the Read-aloud route select's options. */
+const READ_ALOUD_ROUTE_LABELS: Record<string, string> = {
+  auto: "Auto",
+  chat_audio: "Chat audio",
+  audio_speech: "Speech endpoint",
+};
+
+/** Issue #2538 — what each read-aloud route asks the server, shown under the select. */
+const READ_ALOUD_ROUTE_HINTS: Record<string, string> = {
+  auto: "Chat audio at OpenAI (api.openai.com), the speech endpoint at any other server.",
+  chat_audio: "The Commands endpoint itself, asking the model to reply with audio.",
+  audio_speech: "The /audio/speech endpoint beside the Commands endpoint.",
 };
 
 /**
@@ -312,6 +330,14 @@ export function VoicePanel({ settings, onSave, saveError }: SettingsPanelProps) 
   const speechLabelId = useId();
 
   const saveVoice = (next: VoiceSettingsDto) => onSave({ ...settings, voice: next });
+
+  // Issue #2538: an empty model or voice is `null`, the route's default.
+  const saveReadAloud = (next: Partial<VoiceReadAloudDto>) =>
+    saveVoice({ ...voice, read_aloud: { ...voice.read_aloud, ...next } });
+  const chooseReadAloudRoute = (route: string) => saveReadAloud({ route });
+  const readAloudModelDefault = readAloudIsChatAudio(voice.intent, voice.read_aloud.route)
+    ? READ_ALOUD_DEFAULTS.chatAudioModel
+    : READ_ALOUD_DEFAULTS.audioSpeechModel;
 
   const saveStage = (stage: Stage, next: Partial<VoiceIntentStageDto & VoiceTranscriptionStageDto>) =>
     saveVoice({ ...voice, [stage]: { ...voice[stage], ...next } });
@@ -504,6 +530,49 @@ export function VoicePanel({ settings, onSave, saveError }: SettingsPanelProps) 
       </div>
       <p className="settings-hint" data-testid="voice-speech-hint">{SPEECH_SOURCE_HINTS[voice.speech] ?? SPEECH_SOURCE_HINTS.auto}</p>
 
+      {/* Issue #2538 — which model reads aloud, in which voice, and on which
+          route, beside the Commands and Speech models. Only an
+          OpenAI-compatible Commands connection has a voice (Anthropic's has
+          no text-to-speech), so only that one shows the rows. An empty field
+          is the route's default, which the placeholder names. */}
+      {voice.intent.backend === "openai_compatible" && (
+        <>
+          <div className="settings-row">
+            <label htmlFor="voice-read-aloud-route">Read-aloud route</label>
+            <select
+              id="voice-read-aloud-route"
+              value={voice.read_aloud.route}
+              onChange={(event) => chooseReadAloudRoute(event.target.value)}
+            >
+              {VOICE_READ_ALOUD_ROUTES.map((token) => (
+                <option key={token} value={token}>{READ_ALOUD_ROUTE_LABELS[token]}</option>
+              ))}
+            </select>
+          </div>
+          <p className="settings-hint" data-testid="voice-read-aloud-route-hint">
+            {READ_ALOUD_ROUTE_HINTS[voice.read_aloud.route] ?? READ_ALOUD_ROUTE_HINTS.auto}
+          </p>
+          <TextRow
+            id="voice-read-aloud-model"
+            label="Read-aloud model"
+            value={voice.read_aloud.model ?? ""}
+            placeholder={readAloudModelDefault}
+            optional
+            hint={`Empty uses ${readAloudModelDefault}.`}
+            onCommit={(model) => saveReadAloud({ model: model || null })}
+          />
+          <TextRow
+            id="voice-read-aloud-voice"
+            label="Read-aloud voice"
+            value={voice.read_aloud.voice ?? ""}
+            placeholder={READ_ALOUD_DEFAULTS.voice}
+            optional
+            hint={`Empty uses ${READ_ALOUD_DEFAULTS.voice}.`}
+            onCommit={(voiceName) => saveReadAloud({ voice: voiceName || null })}
+          />
+        </>
+      )}
+
       {/* Rendered verbatim: `saveError` is a complete sentence composed by
           `useDesktopSettings`, because the same prop also carries "your
           settings file cannot be read" (issue #1072) — which must not acquire a
@@ -561,18 +630,28 @@ function StageFields({
   );
 }
 
-/** One committed-on-blur text field, with the rule under it in words. */
+/**
+ * One committed-on-blur text field, with the rule under it in words.
+ *
+ * `optional` lets an emptied field commit `""`, which the caller reads as "the
+ * default" (the read-aloud model and voice, issue #2538); without it an empty
+ * field restores what is stored, since every other field here needs a value.
+ */
 function TextRow({
   id,
   label,
   value,
   hint,
+  placeholder,
+  optional = false,
   onCommit,
 }: {
   id: string;
   label: string;
   value: string;
   hint?: string;
+  placeholder?: string;
+  optional?: boolean;
   onCommit: (next: string) => void;
 }) {
   const [draft, setDraft] = useState(value);
@@ -583,7 +662,7 @@ function TextRow({
 
   const commit = () => {
     const next = draft.trim();
-    if (next && next !== value) onCommit(next);
+    if ((next || optional) && next !== value) onCommit(next);
     else setDraft(value);
   };
 
@@ -597,6 +676,7 @@ function TextRow({
           type="text"
           spellCheck={false}
           autoComplete="off"
+          placeholder={placeholder}
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
           onBlur={commit}

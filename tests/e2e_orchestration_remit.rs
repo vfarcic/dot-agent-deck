@@ -996,23 +996,10 @@ fn orchestration_remit_005_non_start_role_clear_reasserts_nothing() {
 /// fires on the orchestrator START role's own pane, but stamped with a
 /// non-Claude-Code `agent_type` — this must NOT re-deliver the remit
 /// pointer, since the `/clear` trigger's scope is Claude Code only
-/// (`AgentType::ClaudeCode`). Deliberately negative-only: unlike
-/// `orchestration_remit_002`/`_005`, this test does not chase the negative
-/// check with a same-pane positive-control injection, because applying a
-/// second `SessionStart` to the SAME pane — even one this guard correctly
-/// filters from re-arming — legitimately advances `pane_hook_session`
-/// (`src/state.rs`), the bookkeeping `delivery_target_changed` (`src/ui.rs`)
-/// compares against, and reads the pane as a stale delivery
-/// target after two hops, an artifact of the test's own two-hop injection
-/// shape rather than anything a real pane (whose `agent_type` is fixed for
-/// its whole life) can ever encounter. The "is this harness capable of
-/// proving a positive case at all" concern a positive control exists to rule
-/// out is already covered independently by
-/// `orchestration_remit_004_start_role_clear_reasserts_remit`, a genuine
-/// single-hop injection on this same pane shape proving the trigger fires —
-/// the same relationship `_001`'s positive proof bears to `_002`'s negative
-/// check on a different pane, applied here across the agent-type axis
-/// instead of the pane-identity axis.
+/// (`AgentType::ClaudeCode`). The same marker stamped `AgentType::ClaudeCode`
+/// on the same pane then DOES re-deliver it: the positive control that keeps
+/// the negative check from passing against a deck with no `/clear` re-arm at
+/// all (issue #797).
 #[spec("orchestration/remit/006")]
 #[test]
 #[cfg(unix)]
@@ -1039,6 +1026,24 @@ fn orchestration_remit_006_non_claude_agent_type_clear_reasserts_nothing() {
          `agent_type` must not re-assert the orchestrator's remit (the trigger's stated \
          scope is Claude Code only); the start role's delivery log rose past its \
          settled {baseline} `{DELIVERED_POINTER}` line(s) anyway.\nFinal grid:\n{}",
+        deck.snapshot_grid()
+    );
+
+    inject_clear_session_start(
+        &deck,
+        &socket,
+        &pane_id,
+        &agent_id,
+        &format!("{agent_id}-remit006-claude-session"),
+        AgentType::ClaudeCode,
+    );
+    let reasserted_for_claude_code =
+        wait_for_remits(&log, baseline + 1, REASSERTION_DELIVERY_TIMEOUT);
+    assert!(
+        reasserted_for_claude_code,
+        "control failed: the same `/clear` marker stamped `AgentType::ClaudeCode` on the \
+         same start-role pane must re-deliver the remit pointer — the negative check above \
+         is only meaningful if this positive control also passes.\nFinal grid:\n{}",
         deck.snapshot_grid()
     );
 }

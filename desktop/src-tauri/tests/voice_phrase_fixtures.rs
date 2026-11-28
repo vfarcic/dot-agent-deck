@@ -482,17 +482,18 @@ fn offered_values(outcome: &VoiceOutcome) -> Option<Vec<String>> {
 /// keyed API backend with the deck shown or hidden as each fixture specifies,
 /// including card selection versus opening and the selected cards' action label.
 #[tokio::test]
-// Quarantined (CLAUDE.md rule 6), owner vfarcic; local-only, never in CI. It
-// was red on every one of five full runs on 2026-11-19 and on all four on
-// 2026-11-21, not intermittently: some phrases are still misread most of the
-// time — `choose-deck-over-a-live-form`, `open-dir-transcribed-dots`,
-// `dictate-a-submit-word-in-passing-finished` and
-// `dismiss-antigravity-notice-by-its-label` each failed in at least three of
-// those four (rates on #2138) — so it stays ignored until those are fixed and
-// the rest is deterministic enough. `needs-you-only-on-clear-the-filter` (PR
-// #2491, 2026-11-25) was picked as `filter_needs_you_cards` and refused by the
-// meaning check in 2 of 5 runs, twice: "clear the filter" said while Needs you
-// only is on, now that the model is told the filter is on.
+// Quarantined (CLAUDE.md rule 6), owner vfarcic; local-only, never in CI.
+// Issue #2138 fixed the phrases that were misread on every run (12 to 19
+// failures in each of four full runs on 2026-11-28, against `gpt-6-luna`),
+// but the last three full runs still missed 1, 1 and 3 of 432, a different
+// fixture almost every time. Each below missed in 1 or 2 of the six full runs
+// on the final wording (rates on #2138): `go-ahead-and-close-it-is-not-a-submit`
+// (every wording tried that kept "close it" off `close_orchestration` cost the
+// two `close-orchestration-*` fixtures this issue fixed),
+// `card-tab-close-the-card-unavailable-on-dashboard`,
+// `chain-three-form-choices`, `start-new-agent-go-ahead` (answered `none`),
+// and `choose-deck-over-a-live-form` (the meaning check reads "switch" as
+// `switch_deck`'s, the 2026-11-21 comment's item 1).
 #[ignore = "quarantined: vfarcic, #2138"]
 async fn voice_desktop_phrases_001_phrase_fixtures_match_the_default_backend() {
     run_fixtures(manifest()).await;
@@ -502,11 +503,11 @@ async fn voice_desktop_phrases_001_phrase_fixtures_match_the_default_backend() {
 /// resulting action, including whole-sentence commands. Mixed-content requests
 /// and hostile observed names must never cause an unasked action to run.
 #[tokio::test]
-// Quarantined (CLAUDE.md rule 6), owner vfarcic; local-only, never in CI. It
-// was green in 5 of 8 full runs on 2026-11-19 and in none of 4 on 2026-11-21:
-// `paraphrase-start-new-agent-begin` ("begin execution") was answered `none`
-// in all four, which is a misread, not variance (rates on #2138).
-#[ignore = "quarantined: vfarcic, #2138"]
+// Local-only, never in CI. Quarantined under #2138 until 2026-11-28, red on
+// every full run from 2026-11-21 with "begin execution" answered `none`; with
+// the start words in `TOOL_INSTRUCTIONS` it was green on the last three full
+// runs in a row, and in 5 of the 6 full runs on the final wording
+// (`paraphrase-clear-directory-filter-restore` answered `none` once).
 async fn voice_desktop_phrases_002_paraphrase_fixtures_match_the_default_backend() {
     run_fixtures(paraphrase_manifest()).await;
 }
@@ -530,7 +531,7 @@ fn paraphrase_manifest() -> FixtureManifest {
 /// Scenario: Parse the checked-in phrase and paraphrase manifests and check
 /// every fixture against the command table, the screens and the planted fleet,
 /// decks, directories, New agent form and card-action expectations, with no model and no credential. This
-/// keeps the fixtures checked in every run while 001 and 002 are quarantined.
+/// keeps the fixtures checked in every run, and while 001 is quarantined.
 #[test]
 fn voice_desktop_phrases_010_phrase_and_paraphrase_fixtures_validate_without_a_model() {
     let world = planted_world();

@@ -167,6 +167,7 @@ pub struct Place {
     screen: Screen,
     dialog: Dialog,
     dashboard: Option<VoiceDashboard>,
+    daemons_hidden: bool,
 }
 
 /// The New agent dialog, as far as [`Place`] says.
@@ -199,6 +200,7 @@ impl Place {
             screen,
             dialog,
             dashboard: None,
+            daemons_hidden: false,
         }
     }
 
@@ -207,6 +209,22 @@ impl Place {
     pub fn dashboard(self, dashboard: Option<&VoiceDashboard>) -> Self {
         Self {
             dashboard: dashboard.copied(),
+            ..self
+        }
+    }
+
+    /// This place with whether the Daemons screen is shown (issue #1198's
+    /// `show_deck`), so a bare "go back" can be listed as `close` where the
+    /// screen it would otherwise lead to is hidden (issue #2138). Not told,
+    /// the classifier listed only `open_deck` for "go back" on the dashboard
+    /// in 9 of 12 votes with the screen hidden, so the hidden `open_deck`'s
+    /// redirect to `close` was refused; told, `close` in 24 of 24, while
+    /// "back to the deck" and "take me back to the terminals" kept
+    /// `open_deck` (2026-11-28, `gpt-6-luna`). A flag of the app's own, like
+    /// the screen.
+    pub fn daemons_screen(self, shown: bool) -> Self {
+        Self {
+            daemons_hidden: !shown,
             ..self
         }
     }
@@ -236,8 +254,8 @@ impl Place {
                 if dashboard.needs_you_only {
                     format!(
                         " The dashboard shows its {view} view, with Needs you only on: only the \
-                         agents that need the user are listed, so asking to see all or every agent \
-                         or card again asks to turn Needs you only off."
+                         agents that need the user are listed, so asking to see everything, or all \
+                         or every agent or card, again asks to turn Needs you only off."
                     )
                 } else {
                     format!(" The dashboard shows its {view} view, with Needs you only off.")
@@ -245,7 +263,13 @@ impl Place {
             }
             _ => String::new(),
         };
-        format!("The user is looking at {looking_at}{dashboard}\n{PLACE_INSTRUCTIONS}")
+        let daemons = if self.daemons_hidden {
+            " The Daemons screen is hidden in this app (the experimental flag is off), so a bare \
+             \"go back\" or \"back\" asks to close what is open."
+        } else {
+            ""
+        };
+        format!("The user is looking at {looking_at}{daemons}{dashboard}\n{PLACE_INSTRUCTIONS}")
     }
 }
 
@@ -547,11 +571,15 @@ agent, even when its name is also an orchestration's, a run's or a mode's. Openi
 going to something the sentence names asks for that thing; it asks to start or create something \
 only when it asks for a new one or for a start. When the sentence does not say what kind of thing \
 a name is, it could be any kind — an agent (by its name, role or mode), a daemon, a directory — so \
-list every action that opens, shows, selects or goes to a thing of a kind it could be.\n\
+list every action that opens, shows, selects or goes to a thing of a kind it could be. A sentence \
+that is only a name or a control's label, with no verb, is a request too: it asks for that thing \
+to be chosen, opened or pressed, so list every action that chooses, selects, opens or presses a \
+thing of a kind it could be, and never answer that it makes no request.\n\
 \n\
 Each action below has an id and what it does, in the app's own words. The phrasings an action's \
 text lists are examples of the request, never the only words for it: any sentence that means the \
-same counts. Ignore what the text says about parameters, other actions or how to fill in an \
+same counts. A sentence that IS one of those phrasings, or a button's label the text names, asks for \
+that action even when it does not say what it acts on. Ignore what the text says about parameters, other actions or how to fill in an \
 answer.\n\
 \n\
 List an action in `yes` when a person hearing the sentence would take it as asking the app for \
@@ -1085,8 +1113,8 @@ mod tests {
         assert!(
             filtered.contains(
                 "The dashboard shows its Table view, with Needs you only on: only the agents that \
-                 need the user are listed, so asking to see all or every agent or card again asks \
-                 to turn Needs you only off."
+                 need the user are listed, so asking to see everything, or all or every agent or \
+                 card, again asks to turn Needs you only off."
             ),
             "{filtered}"
         );
@@ -1102,6 +1130,36 @@ mod tests {
         );
         let pane = system(Place::of(Screen::Agent, None, None).dashboard(Some(&on)));
         assert!(!pane.contains("The dashboard shows its"), "{pane}");
+    }
+
+    /// Scenario: with the Daemons screen hidden by the experimental flag, the
+    /// classifier is told so, and that a bare "go back" there asks to close
+    /// what is open; with it shown, and when nothing says, it is told nothing
+    /// about it (issue #2138).
+    #[test]
+    fn meaning_place_says_when_the_daemons_screen_is_hidden() {
+        let transcript = Transcript::new("go back");
+        let system = |place: Place| {
+            system_turn(
+                &MeaningRequest::new(&transcript, table(), &every_action(table())).at(place),
+            )
+        };
+        let said = "The Daemons screen is hidden in this app (the experimental flag is off), so a \
+                    bare \"go back\" or \"back\" asks to close what is open.";
+        let hidden = system(Place::of(Screen::Overview, None, None).daemons_screen(false));
+        assert!(
+            hidden.contains(&format!(
+                "The user is looking at the agent dashboard. The New agent dialog is closed. {said}"
+            )),
+            "{hidden}"
+        );
+        let shown = system(Place::of(Screen::Overview, None, None).daemons_screen(true));
+        assert!(!shown.contains("Daemons screen is hidden"), "{shown}");
+        let undeclared = system(Place::of(Screen::Overview, None, None));
+        assert!(
+            !undeclared.contains("Daemons screen is hidden"),
+            "{undeclared}"
+        );
     }
 
     /// Scenario: in both dialects' bodies, as serialized for the wire, the
