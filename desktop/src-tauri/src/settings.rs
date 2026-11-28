@@ -528,17 +528,21 @@ fn is_retired_read_aloud_model(model: &ModelId) -> bool {
 }
 
 /// A read-aloud section as this build reads it for the Commands connection
-/// `intent`: a retired OpenAI model ([`is_retired_read_aloud_model`]) at
-/// OpenAI's address loads as the current default there, which is no model on
-/// chat audio, so a **Speech endpoint** route goes back to **Auto** with it.
-/// That is #2539's `whisper-1` fold ([`RETIRED_OPENAI_SPEECH_MODELS`]) for the
+/// `intent`: at OpenAI's address, a section that would ask for a retired model
+/// loads as the current default there, which is no model on chat audio. That
+/// is #2539's `whisper-1` fold ([`RETIRED_OPENAI_SPEECH_MODELS`]) for the
 /// third model the app asks OpenAI for, and [`merged_document`] keeps it
-/// through an edit of the Commands endpoint the same way.
+/// through an edit of the Commands endpoint the same way. Two sections ask for
+/// one:
 ///
-/// The route goes with the model because OpenAI's speech endpoint serves
-/// nothing after that date: the default model there is the retired
-/// `gpt-4o-mini-tts`, so folding the model alone would leave the same request.
-/// The voice is the user's and is kept.
+/// - a retired model ([`is_retired_read_aloud_model`]) on any route, and
+/// - a **Speech endpoint** route with no model, whose default there is the
+///   retired [`crate::voice::speech::AUDIO_SPEECH_MODEL`] (PR #2583's review).
+///
+/// Either way a **Speech endpoint** route goes back to **Auto**: OpenAI's
+/// speech endpoint serves nothing after 2027-01-06, so folding the model alone
+/// would leave the same request. The voice is the user's and is kept, and so
+/// is a Speech endpoint route with a model OpenAI does not retire.
 ///
 /// At any other address the section is the user's and is kept as written:
 /// what a gateway or a speech server on this machine serves is its own, not
@@ -547,10 +551,10 @@ fn fold_retired_read_aloud(
     intent: &IntentSettings,
     read_aloud: ReadAloudSettings,
 ) -> ReadAloudSettings {
-    let retired = read_aloud
-        .model
-        .as_ref()
-        .is_some_and(is_retired_read_aloud_model);
+    let retired = match &read_aloud.model {
+        Some(model) => is_retired_read_aloud_model(model),
+        None => read_aloud.route == ReadAloudRoute::AudioSpeech,
+    };
     if !(retired && crate::voice::speech::at_openai(intent)) {
         return read_aloud;
     }
@@ -7892,6 +7896,27 @@ mod tests {
                 );
             }
         }
+        // A Speech endpoint route with no model asks OpenAI for the retiring
+        // default (PR #2583's review), so it folds to Auto too; elsewhere it
+        // is kept.
+        assert_eq!(
+            load(openai_chat, "route = \"audio_speech\"\nvoice = \"coral\"\n"),
+            ReadAloudSettings {
+                route: ReadAloudRoute::Auto,
+                model: None,
+                voice: Some(ModelId::parse("coral").unwrap()),
+            }
+        );
+        assert_eq!(
+            load(
+                "http://127.0.0.1:8880/v1/chat/completions",
+                "route = \"audio_speech\"\n"
+            ),
+            ReadAloudSettings {
+                route: ReadAloudRoute::AudioSpeech,
+                ..ReadAloudSettings::default()
+            }
+        );
         // An explicit chat-audio route is already the default's, and stays.
         assert_eq!(
             load(openai_chat, "route = \"chat_audio\"\nmodel = \"tts-1\"\n"),
@@ -7976,6 +8001,21 @@ mod tests {
         let read_aloud = load_from(&path).voice.unwrap().read_aloud;
         assert_eq!(read_aloud.model, Some(ModelId::parse("kokoro").unwrap()));
         assert_eq!(read_aloud.route, ReadAloudRoute::AudioSpeech);
+
+        // A Speech endpoint route with no model, folded on its own (PR #2583's
+        // review): the route the user saw, Auto, is what the gateway keeps.
+        let empty_model = retired.replace("model = \"tts-1\"\n", "");
+        std::fs::write(&path, &empty_model).unwrap();
+        let loaded = load_from(&path);
+        assert_eq!(
+            loaded.voice.as_ref().unwrap().read_aloud.route,
+            ReadAloudRoute::Auto
+        );
+        let mut edited = loaded.clone();
+        edited.voice.as_mut().unwrap().intent.endpoint =
+            ServiceUrl::parse("https://gateway.example.com/v1/chat/completions").unwrap();
+        save_to(&path, Some(&loaded), &edited).unwrap();
+        assert_eq!(load_from(&path), edited);
     }
 
     /// Scenario (issue #828, and PRD #803's container promise): a hand-written

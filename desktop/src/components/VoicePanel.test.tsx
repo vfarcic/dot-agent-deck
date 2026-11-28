@@ -804,6 +804,31 @@ describe("VoicePanel reading settings (PRD #1497 D4, D9)", () => {
     }));
   });
 
+  /**
+   * Scenario (PR #2583's review): a retired model typed at OpenAI, `tts-1`, is
+   * shown while the save is in flight and the settings hold it, and the field
+   * empties when the saved settings come back with it read as the default
+   * (`null`), so it never shows a model the app is not using.
+   */
+  it("empties the read-aloud model when the saved settings read it as the default", () => {
+    const settingsWith = (model: string | null): DesktopSettingsDto => ({
+      ...DEFAULT_DESKTOP_SETTINGS,
+      voice: { ...DEFAULT_VOICE_SETTINGS, read_aloud: { route: "auto", model, voice: null } },
+    });
+    const onSave = vi.fn();
+    const panel = (settings: DesktopSettingsDto) => (
+      <VoicePanel settings={settings} onSave={onSave} mode="live" />
+    );
+    const { rerender } = render(panel(settingsWith(null)));
+    const model = screen.getByLabelText("Read-aloud model");
+    fireEvent.change(model, { target: { value: "tts-1" } });
+    fireEvent.blur(model);
+    rerender(panel(settingsWith("tts-1")));
+    expect(model).toHaveValue("tts-1");
+    rerender(panel(settingsWith(null)));
+    expect(model).toHaveValue("");
+  });
+
   /** Scenario (issue #2538): emptying a model the user set saves `null`, so the route's default is used again. */
   it("saves an emptied read-aloud model as the default", () => {
     const { onSave } = renderPanel({
