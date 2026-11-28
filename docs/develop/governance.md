@@ -207,7 +207,7 @@ It publishes on four surfaces, and the one that matters is the last:
 
 Two consequences for anything that waits on it. **Never block a merge on the reviewer**: an exhausted month is indistinguishable from an uninstalled app from inside the repository, so check the dashboard before concluding the integration broke. And **bound the wait**: a wait keyed on "the check-run appears" never terminates when no check-run is ever created. The [`pr-create`](../../.claude/skills/pr-create/SKILL.md) skill does this — after its budget it proceeds and reports that no automated review was obtained, which is a result rather than a pass.
 
-**A finding in a summary comment counts as much as an inline one.** Qodo's informational tier and Greptile's summary items have no inline thread, and an unanswered bot finding was the commonest reason for the agent reviewer's `REQUEST_CHANGES` (issue #2081: 22 of 40 verdicts read were an unanswered bot finding, at least 13 of them a Qodo summary item, while unresolved threads at merge were zero), which is why `pr-create` lists them with `unanswered-findings.sh`.
+**A finding in a summary comment counts as much as an inline one.** Qodo's informational tier has no inline thread, while Greptile's summary items can link to theirs. An unanswered bot finding was the commonest reason for the agent reviewer's `REQUEST_CHANGES` (issue #2081: 22 of 40 verdicts read were an unanswered bot finding, at least 13 of them a Qodo summary item, while unresolved threads at merge were zero), which is why `pr-create` lists them with `unanswered-findings.sh`.
 
 ### Regenerating the agent reviewer's gh-aw files
 

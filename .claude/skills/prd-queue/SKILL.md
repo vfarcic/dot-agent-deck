@@ -66,10 +66,9 @@ A stale checkout does not fail loudly. It reports every recently-added symbol as
 ME=$(gh api user --jq .login)
 OWNER=$(gh repo view --json owner --jq .owner.login)
 REPO=$(gh repo view --json name --jq .name)
-OTHER=$(gh api "repos/$OWNER/$REPO/collaborators" --jq '.[].login' | grep -vx "$ME" | head -1)
 ```
 
-Never hardcode a login. This repo has two maintainers and a hardcoded one silently hands the other person somebody else's queue. `$OTHER` is needed as well as `$ME` here, because every composed task carries "request review from the other maintainer" as its stop condition and the unit cannot resolve that for itself — it runs as the same account you do.
+Never hardcode a login. This repo has two maintainers and a hardcoded one silently hands the other person somebody else's queue. No task needs the other maintainer's login: `.github/CODEOWNERS` requests their review on every PR.
 
 **Then pass `--repo "$OWNER/$REPO"` on every `gh` call below.** Without it `gh` re-resolves the repo from the cwd on each invocation, so a run from inside a dispatch worktree can query a different remote than the one just resolved.
 
@@ -570,10 +569,12 @@ report which review was not obtained and go on. Do not defer it to the merge: th
 before merge, so a finding left for "before merging" is read by nobody.
 
 STOP CONDITION: once the PR is open, CI has settled and every finding is
-answered and resolved, request review LAST (CLAUDE.md rule 8), not at
-creation: the agent review with `gh workflow run pr-review-batch.yml -f
-pr_number=<n> -f dry_run=false`, and the other maintainer with
-`gh pr edit <n> --add-reviewer <OTHER>`. Then STOP. Do not merge. Per CLAUDE.md rule 8
+answered and resolved, request the agent review LAST (CLAUDE.md rule 8):
+`gh workflow run pr-review-batch.yml -f pr_number=<n> -f dry_run=false`.
+Watch that run and read `gh pr view <n> --json reviewDecision`; on
+CHANGES_REQUESTED fix, run the gates, push, reply and resolve, and request
+again, at most three rounds. The other maintainer needs no request:
+.github/CODEOWNERS asks them when the PR opens. Then STOP. Do not merge. Per CLAUDE.md rule 8
 nobody merges their own unapproved PR, and for an admin account that would
 succeed silently rather than fail. Do not arm auto-merge either (CLAUDE.md
 rule 8): it would merge the moment the approval lands, with nobody present to
@@ -672,11 +673,10 @@ lifecycle, and it covers what /prd-full does not.
   Under dispatch that pause is where this unit ENDS: send the merge-gate
   notification, report, and stop. Do not merge, and do not delegate a merge.
   Per CLAUDE.md rule 8 nobody merges their own unapproved PR, and for an admin
-  account that would succeed silently rather than fail. Once the PR's CI and
-  findings are settled, have release request review LAST (CLAUDE.md rule 8):
-  the agent review with `gh workflow run pr-review-batch.yml -f pr_number=<n>
-  -f dry_run=false`, and the other maintainer with
-  `gh pr edit <n> --add-reviewer <OTHER>`.
+  account that would succeed silently rather than fail. The other maintainer
+  needs no request: .github/CODEOWNERS asks them when release opens the PR.
+  The agent review belongs to your template's step 6 path after the user's
+  go-ahead, so do not request it before this stop.
   The merge happens after this unit has ended, so the PR must already carry
   what the merge should do — including your template's step-5 archival when
   this PR completes the PRD.

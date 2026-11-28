@@ -57,7 +57,7 @@ Pass both themes of every image, and only the images of the clients that have th
 
 Then update the body with `gh pr edit <n> --body-file <file>`. When a later push changes what the screen shows, capture and upload again and replace the lines; a body showing an older state than the head is wrong.
 
-Then `gh pr edit <n> --add-reviewer <the other maintainer>` — but **request review last**, after CI and the automated review have settled, you have pushed the fixes, and every finding is answered (step 4's two checks). `dismiss_stale_reviews_on_push` voids an approval when you push new commits (a `gh pr update-branch` merge was measured not to), so asking early buys a guaranteed second round trip.
+The other maintainer is requested already: `.github/CODEOWNERS` asks the maintainer who did not open the PR when it opens. Any review you request by hand (the agent review when your task asks for it, or a re-request after a dismissal with `gh pr edit <n> --add-reviewer`) comes **last**, after CI and the automated review have settled, you have pushed the fixes, and every finding is answered (step 4's two checks). `dismiss_stale_reviews_on_push` voids an approval when you push new commits (a `gh pr update-branch` merge was measured not to), so asking early buys a guaranteed second round trip.
 
 ## 3. Settle CI and the automated review
 
