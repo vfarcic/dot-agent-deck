@@ -613,7 +613,7 @@ mod tests {
     /// the stable `unconfirmed` code rather than `failed`, and sends it once.
     #[cfg(unix)]
     #[tokio::test]
-    async fn card_act_whose_answer_is_lost_is_unconfirmed_not_failed() {
+    async fn agent_cards_145_card_act_whose_answer_is_lost_is_unconfirmed_not_failed() {
         let dir = tempfile::tempdir().expect("tempdir");
         let socket = dir.path().join("s");
         let read = deck_that_drops_card_actions(socket.clone()).await;
@@ -638,7 +638,7 @@ mod tests {
     /// reads no `invoke-card-action`.
     #[cfg(unix)]
     #[tokio::test]
-    async fn card_act_too_large_to_frame_is_not_sent() {
+    async fn agent_cards_145_card_act_too_large_to_frame_is_not_sent() {
         let dir = tempfile::tempdir().expect("tempdir");
         let socket = dir.path().join("s");
         let read = deck_that_drops_card_actions(socket.clone()).await;

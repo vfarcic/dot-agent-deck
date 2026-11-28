@@ -1539,7 +1539,8 @@ fn card_press_target() -> dot_agent_deck::agent_cards::CardActionTarget {
 /// request was sent once and not again. A deck that answers is served as
 /// before (control).
 #[tokio::test]
-async fn a_card_press_the_deck_never_answers_ends_unknown_at_its_bound_and_is_not_resent() {
+async fn agent_cards_145_a_card_press_the_deck_never_answers_ends_unknown_at_its_bound_and_is_not_resent()
+ {
     let _selection = crate::dto::SELECTION_LOCK.lock().await;
     let deck = RestartingDeck::start("press-silent", "a");
     let _local = select(&deck);
@@ -1617,7 +1618,7 @@ async fn a_card_press_the_deck_never_answers_ends_unknown_at_its_bound_and_is_no
 /// after the request was sent — not an error the card shows as not sent — and
 /// the request is not sent again.
 #[tokio::test]
-async fn a_card_press_whose_answer_is_lost_after_it_was_sent_ends_unknown() {
+async fn agent_cards_145_a_card_press_whose_answer_is_lost_after_it_was_sent_ends_unknown() {
     let _selection = crate::dto::SELECTION_LOCK.lock().await;
     let deck = RestartingDeck::start("press-drop", "a");
     deck.script.lock().unwrap().drop_card_action = true;
@@ -1653,7 +1654,7 @@ async fn a_card_press_whose_answer_is_lost_after_it_was_sent_ends_unknown() {
 /// is too large for one frame. The press fails as not sent — an error the card
 /// shows as "Not sent", never "unknown" — and the deck reads no request.
 #[tokio::test]
-async fn a_card_press_too_large_to_frame_is_not_sent_and_never_reaches_the_deck() {
+async fn agent_cards_145_a_card_press_too_large_to_frame_is_not_sent_and_never_reaches_the_deck() {
     let _selection = crate::dto::SELECTION_LOCK.lock().await;
     let deck = RestartingDeck::start("press-large", "a");
     let _local = select(&deck);
