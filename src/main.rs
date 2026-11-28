@@ -1930,6 +1930,14 @@ fn is_retired_delivery_id(id: &str) -> bool {
 }
 
 fn main() -> ExitCode {
+    // Issue #1396 item 1: a prepared start's trampoline on every Unix but
+    // Linux. First of all, so nothing the deck does at startup runs in the
+    // agent's directory before its identity is checked, and the agent's
+    // arguments are never read as the deck's.
+    #[cfg(unix)]
+    if let Some(code) = dot_agent_deck::enter_verified::run_if_invoked() {
+        return code;
+    }
     // PRD #1666 part 3 (Q35-12): invoked as an agent's editor through the
     // daemon's private helper copy, the binary is the editor helper, before
     // anything else runs, so the helper stays single-threaded.

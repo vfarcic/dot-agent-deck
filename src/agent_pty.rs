@@ -1596,11 +1596,17 @@ pub fn spawn(opts: SpawnOptions<'_>) -> Result<AgentPty, AgentPtyError> {
 ///   descriptor closes ([`linux_fd_cwd`]).
 /// * **Every other Unix:** the pathname is re-`stat`ed immediately before
 ///   `spawn_command` and must match `dir`'s identity, or the spawn is refused.
-///   **That narrows the window without closing it**: a rename-and-replace
-///   between that `stat` and the child's `chdir` still lands the agent in the
-///   replacement. Closing it needs control of the exec that portable-pty 0.8.1
-///   does not give (no caller `pre_exec`, and `close_random_fds` closes every
-///   inherited descriptor above 2) — the follow-up options are in issue #1233.
+///   That alone narrows the window without closing it — portable-pty 0.8.1
+///   gives a caller no `pre_exec`, and `close_random_fds` closes every
+///   inherited descriptor above 2, so the child can only `chdir` by pathname.
+///   So the child also runs through the deck's own trampoline first
+///   ([`crate::enter_verified`], issue #1396 item 1): after that pathname
+///   `chdir` it `stat`s `.` and execs the agent only when `.` is `dir`, so a
+///   rename-and-replace between the parent's `stat` and the child's `chdir`
+///   ends the child with a refusal on the pane instead of running the agent
+///   in the replacement. That refusal comes from the child, after
+///   `spawn` has returned `Ok`: the window is closed, but a swap inside it is
+///   reported by the pane, not by the start.
 /// * **Both:** a pathname that is not a directory at spawn time is refused,
 ///   never silently replaced by `$HOME` — which is what portable-pty's
 ///   `as_command` does with a cwd that fails its `is_dir()` filter.
@@ -1631,6 +1637,27 @@ pub fn spawn_in(
     spawn_with_dir(opts, Some(dir))
 }
 
+#[cfg(all(test, target_os = "linux"))]
+thread_local! {
+    /// Test seam (issue #1396 item 1): make this thread's prepared starts on
+    /// Linux take the other-Unix route — pathname `chdir` plus
+    /// [`crate::enter_verified`]'s trampoline — so the route macOS runs is
+    /// exercised by the Linux suite too.
+    static FORCE_PATHNAME_ENTRY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether a prepared start's child enters its directory by pathname, checked
+/// by [`crate::enter_verified`]'s trampoline (every Unix but Linux), rather than
+/// through the held descriptor (Linux).
+#[cfg(unix)]
+fn enters_by_pathname() -> bool {
+    #[cfg(all(test, target_os = "linux"))]
+    if FORCE_PATHNAME_ENTRY.with(std::cell::Cell::get) {
+        return true;
+    }
+    !cfg!(target_os = "linux")
+}
+
 /// Where a prepared start's child enters — see [`spawn_in`] for the per-platform
 /// rules. Called immediately before `spawn_command`, so the other-Unix
 /// comparison is as late as the parent can make it.
@@ -1656,30 +1683,29 @@ fn prepared_spawn_cwd(
     }
 
     #[cfg(target_os = "linux")]
-    {
+    if !enters_by_pathname() {
         use std::os::fd::{AsFd as _, AsRawFd as _};
-        linux_fd_cwd(dir.as_fd().as_raw_fd(), dir.identity(), &|via_fd| {
+        return linux_fd_cwd(dir.as_fd().as_raw_fd(), dir.identity(), &|via_fd| {
             std::fs::metadata(via_fd)
                 .ok()
                 .filter(|m| m.is_dir())
                 .as_ref()
                 .and_then(crate::prep_token::inode_identity)
-        })
+        });
     }
 
-    #[cfg(not(target_os = "linux"))]
-    {
-        let identity = by_path
-            .ok()
-            .as_ref()
-            .and_then(crate::prep_token::inode_identity);
-        if identity != Some(dir.identity()) {
-            return Err(AgentPtyError::PreparedDirChanged(
-                "the prepared working directory was replaced after it was verified",
-            ));
-        }
-        Ok(path.into())
+    // The other-Unix route: the pathname, re-checked here and again by the
+    // child's trampoline once it is in the directory ([`spawn_in`]).
+    let identity = by_path
+        .ok()
+        .as_ref()
+        .and_then(crate::prep_token::inode_identity);
+    if identity != Some(dir.identity()) {
+        return Err(AgentPtyError::PreparedDirChanged(
+            "the prepared working directory was replaced after it was verified",
+        ));
     }
+    Ok(path.into())
 }
 
 /// PRD #1666 G6: the directory a Pi child's relative agent dir is resolved
@@ -1688,9 +1714,9 @@ fn prepared_spawn_cwd(
 /// open: it creates and writes everything relative to its descriptor
 /// ([`crate::orchestrator_ext::materialize_beneath`]), so a rename-and-replace
 /// of the pathname, before or after this check, cannot redirect a write into
-/// another directory. Only on Linux does the child enter that object too; on
-/// other Unix it enters the pathname after an identity check, with the
-/// stat-to-chdir window [`spawn_in`] documents. A start that cannot enter its directory
+/// another directory. The child enters that object too, or does not run: on
+/// Linux through the descriptor, on other Unix by pathname with the child's
+/// own identity check before the agent is exec'd ([`spawn_in`]). A start that cannot enter its directory
 /// ([`prepared_spawn_cwd`]) is refused here, as the spawn will refuse it, and
 /// nothing is written. Otherwise `cwd`, or the daemon's own directory for a
 /// child that inherits it.
@@ -1750,8 +1776,8 @@ const EXEC_FROM_CWD_SCRIPT: &str = r#"exec "$0" "$@""#;
 /// would sit in the verified directory object while executing whatever the
 /// pathname named by then. Here the only lookup of the program that counts is
 /// the child's own `exec`, and it runs after the `chdir`, relative to the
-/// directory that `chdir` entered — on Linux the verified object itself, and on
-/// every other Unix whatever the pathname named at that `chdir`, so program and
+/// directory that `chdir` entered — the verified object itself (on every Unix
+/// but Linux the trampoline refuses any other, [`spawn_in`]), so program and
 /// working directory can never come from two different directories. The
 /// parent's `exists()` is only the decision to rewrite, made against the same
 /// cwd string portable-pty uses.
@@ -1766,8 +1792,7 @@ const EXEC_FROM_CWD_SCRIPT: &str = r#"exec "$0" "$@""#;
 /// relative candidate such as `bin/<program>` is checked against the spawning
 /// process's own cwd. It then hands that relative candidate to `Command::new`
 /// with `current_dir` set to the cwd string, so the child's exec resolves it
-/// against the directory the child entered: on Linux the verified object, on
-/// every other Unix whatever the pathname named at the `chdir`. The file that
+/// against the directory the child entered, the verified object. The file that
 /// passed the check and the file exec'd can therefore differ, and when the
 /// latter does not exist the exec fails inside the child rather than failing
 /// the spawn. The rewrite does not fire for it (the cwd join does not exist),
@@ -1779,7 +1804,7 @@ const EXEC_FROM_CWD_SCRIPT: &str = r#"exec "$0" "$@""#;
 /// an already-started PTY, so before rewriting, [`probe_program_in_child_cwd`]
 /// requires the target to be a regular file the daemon's effective ids may
 /// execute, asked of the directory the child will enter — `dir`, the held
-/// descriptor, on Linux, and the cwd pathname elsewhere. A failure is a spawn
+/// descriptor. A failure is a spawn
 /// error carrying the probe's errno (`EACCES` for a non-regular target, as
 /// `execve` answers for a directory) and no program bytes.
 ///
@@ -2227,18 +2252,25 @@ fn spawn_with_dir(
     // closed or the daemon restarts).
     #[allow(unused_mut)]
     let mut prepared_launch: Option<Option<PreparedLaunchFolder>> = None;
+    // Issue #1396 item 1: the argv the agent's own image runs with, which a
+    // trampoline start's `cmd` no longer is once it is wrapped.
+    #[allow(unused_mut)]
+    let mut agent_argv: Option<Vec<std::ffi::OsString>> = None;
     // Issue #1233 item 2: as late as the parent can decide it. See `spawn_in`.
     #[cfg(unix)]
     if let Some(dir) = verified_dir {
         let cwd = prepared_spawn_cwd(opts.cwd, dir)?;
         prepared_launch = Some(prepared_launch_folder(opts.cwd, dir));
-        // Probe the program against the held descriptor where the child enters
-        // it (Linux), and by pathname where the child does too.
-        #[cfg(target_os = "linux")]
-        let probe_dir = Some(std::os::fd::AsFd::as_fd(dir));
-        #[cfg(not(target_os = "linux"))]
-        let probe_dir = None;
-        exec_program_from_child_cwd(&mut cmd, &cwd, probe_dir)?;
+        // Probe the program against the held descriptor: the directory the
+        // child enters, or refuses to run in, on every Unix.
+        exec_program_from_child_cwd(&mut cmd, &cwd, Some(std::os::fd::AsFd::as_fd(dir)))?;
+        // Issue #1396 item 1: where the child can only `chdir` by pathname, it
+        // passes through the trampoline that checks it arrived in `dir`.
+        if enters_by_pathname() {
+            agent_argv = Some(cmd.get_argv().clone());
+            crate::enter_verified::wrap(&mut cmd, &cwd, dir.identity())
+                .map_err(AgentPtyError::Spawn)?;
+        }
         cmd.cwd(cwd);
     }
     #[cfg(not(unix))]
@@ -2246,7 +2278,7 @@ fn spawn_with_dir(
         match *never {}
     }
 
-    let argv = cmd.get_argv().clone();
+    let argv = agent_argv.unwrap_or_else(|| cmd.get_argv().clone());
     let pathname_start = prepared_launch.is_none();
     let (launch_dir, launch_dir_moved_from) = match prepared_launch {
         Some(Some(PreparedLaunchFolder::At(path))) => (Some(path), None),
@@ -26818,6 +26850,106 @@ mod spawn_tests {
             "the launch folder must be where the child ran, not the replacement at {path}"
         );
         assert_eq!(moved_from, None);
+    }
+
+    /// Take the other-Unix (macOS) prepared-start route on this thread when the
+    /// suite runs on Linux, where the route is otherwise the descriptor's.
+    fn take_the_pathname_route() {
+        #[cfg(target_os = "linux")]
+        FORCE_PATHNAME_ENTRY.with(|force| force.set(true));
+    }
+
+    /// Scenario: verify a project directory for a prepared start, then — after
+    /// the deck's last check and before the PTY spawns the child — swap the
+    /// directory for a symlink to another one. The agent must not run in the
+    /// directory swapped in: the child refuses, and writes nothing anywhere.
+    ///
+    /// Issue #1396 item 1. On macOS, without the trampoline, the child
+    /// `chdir`s by pathname, follows the symlink and writes its marker in
+    /// `elsewhere`; this is that reproduction. On Linux it runs the same
+    /// route through [`FORCE_PATHNAME_ENTRY`].
+    #[cfg(unix)]
+    #[test]
+    fn spawn_in_never_runs_the_agent_in_a_directory_swapped_in_after_its_check() {
+        take_the_pathname_route();
+        let root = tempfile::tempdir().expect("create tempdir");
+        let dir = root.path().join("d");
+        std::fs::create_dir(&dir).expect("create the project dir");
+        let elsewhere = root.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).expect("create the directory swapped in");
+        let old = root.path().join("d.old");
+        let verified =
+            crate::project_resolve::VerifiedProjectDir::open(&dir).expect("verify the project dir");
+
+        let (swap_dir, swap_old, swap_to) = (dir.clone(), old.clone(), elsewhere.clone());
+        BEFORE_SPAWN_COMMAND.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                std::fs::rename(&swap_dir, &swap_old).expect("move the verified directory away");
+                std::os::unix::fs::symlink(&swap_to, &swap_dir)
+                    .expect("put a symlink to another directory at the verified path");
+            }));
+        });
+
+        let path = dir.to_str().expect("utf-8 tempdir");
+        let pty = spawn_in(marker_writer(path), &verified).expect("spawn should start the child");
+        let mut child = pty.child;
+        let status = child.wait().expect("wait should succeed");
+
+        assert!(
+            !elsewhere.join("marker").exists(),
+            "the agent ran in the directory swapped in after the deck checked the project \
+             directory (issue #1396 item 1)"
+        );
+        assert!(
+            !old.join("marker").exists(),
+            "the agent must not run at all once its directory was swapped"
+        );
+        assert_eq!(
+            status.exit_code(),
+            u32::from(crate::enter_verified::EXIT_REFUSED),
+            "the child must be the trampoline's refusal: {status:?}"
+        );
+    }
+
+    /// Scenario: a prepared start on the other-Unix route whose directory is
+    /// left alone runs its command there, through the trampoline, with the
+    /// command's arguments intact.
+    ///
+    /// Issue #1396 item 1: the control for the refusal above.
+    #[cfg(unix)]
+    #[test]
+    fn spawn_in_runs_the_agent_in_its_verified_directory_through_the_trampoline() {
+        take_the_pathname_route();
+        let root = tempfile::tempdir().expect("create tempdir");
+        let dir = root.path().join("d");
+        std::fs::create_dir(&dir).expect("create the project dir");
+        let verified =
+            crate::project_resolve::VerifiedProjectDir::open(&dir).expect("verify the project dir");
+        let path = dir.to_str().expect("utf-8 tempdir");
+        let pty = spawn_in(
+            SpawnOptions {
+                command: Some("printf '%s|%s' \"$0\" one > marker"),
+                cwd: Some(path),
+                env: vec![("SHELL".into(), "/bin/sh".into())],
+                ..SpawnOptions::default()
+            },
+            &verified,
+        )
+        .expect("spawn should succeed");
+        assert_eq!(
+            pty.argv.first().map(|arg| arg.as_os_str()),
+            Some(std::ffi::OsStr::new("/bin/sh")),
+            "the recorded argv is the agent's, not the trampoline's: {:?}",
+            pty.argv
+        );
+        let mut child = pty.child;
+        let status = child.wait().expect("wait should succeed");
+        assert!(status.success(), "the command failed: {status:?}");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("marker")).expect("the command ran in the directory"),
+            "/bin/sh|one",
+            "argv[0] is the command's own first word, as portable-pty sets it"
+        );
     }
 
     /// PRD #1790 (G2): the launch folder of a prepared start names the
