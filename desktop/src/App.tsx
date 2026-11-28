@@ -262,6 +262,8 @@ const RUN_SELECTION_BATCH_INVOKE: keyof typeof VOICE_ACTIONS = "runSelectionBatc
 const PRESS_FLEET_CONTROL_INVOKE: keyof typeof VOICE_ACTIONS = "pressFleetControl";
 /** PRD #2557 — a Fleet button's Send again, which takes its `card_action` param as the button's text. */
 const SEND_FLEET_CONTROL_AGAIN_INVOKE: keyof typeof VOICE_ACTIONS = "sendFleetControlAgain";
+/** PRD #2557 — clearing a Fleet button's unconfirmed press ("I checked …"), which takes its `card_action` param as the press's text. */
+const DISMISS_FLEET_UNCERTAIN_INVOKE: keyof typeof VOICE_ACTIONS = "dismissFleetUncertain";
 /** PRD #2557 — a Fleet ChoicePicker's pick, which takes its `card_action` param as the option's words. */
 const PICK_FLEET_CHOICE_INVOKE: keyof typeof VOICE_ACTIONS = "pickFleetChoice";
 /** PRD #2557 — a Fleet ChoicePicker's unpick, which takes its `card_action` param as the option's words. */
@@ -1572,7 +1574,7 @@ export function DeckShell({ runtime, orchestrationPlatformIssue, initialView = {
          transcript), and a reply's words (a `reply_text`: the transcript's
          own slice), each for its own row only. */
       /* PRD #2557 — a Fleet button's text as the user said it, held to the transcript like a card action's label. */
-      ...((outcome.invoke === PRESS_FLEET_CONTROL_INVOKE || outcome.invoke === SEND_FLEET_CONTROL_AGAIN_INVOKE) && namedCardAction ? { text: namedCardAction.value } : {}),
+      ...((outcome.invoke === PRESS_FLEET_CONTROL_INVOKE || outcome.invoke === SEND_FLEET_CONTROL_AGAIN_INVOKE || outcome.invoke === DISMISS_FLEET_UNCERTAIN_INVOKE) && namedCardAction ? { text: namedCardAction.value } : {}),
       /* PRD #2557 — the words of a Fleet picker's option(s), held to the transcript the same way. */
       ...((outcome.invoke === PICK_FLEET_CHOICE_INVOKE || outcome.invoke === UNPICK_FLEET_CHOICE_INVOKE || outcome.invoke === CLEAR_FLEET_CHOICE_INVOKE) && namedCardAction ? { text: namedCardAction.value } : {}),
       ...((outcome.invoke === RUN_CARD_ACTION_INVOKE || outcome.invoke === RUN_CARD_ACTION_BATCH_INVOKE || outcome.invoke === RUN_SELECTION_BATCH_INVOKE || CARD_ACTION_EDITOR_INVOKES.includes(outcome.invoke as keyof typeof VOICE_ACTIONS)) && namedCardAction ? { cardActionLabel: namedCardAction.value } : {}),

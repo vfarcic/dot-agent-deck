@@ -1,6 +1,7 @@
 import { vi } from "vitest";
 import { createFixtureSnapshot, createFixtureStartedAgent, FIXTURE_DAEMON_ID } from "../data/fixture";
 import dispatcherMessages from "../data/fleet-view.dispatcher.json";
+import { createFleetPressStore } from "../lib/fleetPresses";
 import { DEFAULT_DESKTOP_FEATURES, type DeckRuntimeState } from "../types";
 
 /** Test-local contract until the desktop implements the fleet DTOs. No renderer/bridge behaviour lives here. */
@@ -88,6 +89,8 @@ export function fleetRuntime(views = fleetViews(), enabled = true, capable = tru
     listProjects: vi.fn(async () => ({ projects: [] })), resolveProject: vi.fn(), getSettings: vi.fn(), saveSettings: vi.fn(), testEndpoint: vi.fn(), secretStatus: vi.fn(), storeSecret: vi.fn(), forgetSecret: vi.fn(), setZoom: vi.fn(),
     agentCards: {},
     fleetViews: { [DECK]: views },
+    /* The deck runtime's store of unconfirmed presses, which outlives the overview (round 15). */
+    fleetPresses: createFleetPressStore(),
     ...methods,
   } as unknown as DeckRuntimeState & { fleetViews: Record<string, FleetViews> } & typeof methods;
   return runtime;

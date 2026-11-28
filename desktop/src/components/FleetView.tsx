@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { useId, useMemo, type ReactNode } from "react";
 import { BellRing, Check, CircleHelp, Clock, Eye, FlaskConical, GitMerge, Package, Pause, Pin, Play, RefreshCw, Send, SquareTerminal, TriangleAlert, X, type LucideIcon } from "lucide-react";
 import { GitMergeIcon, IssueClosedIcon, IssueOpenedIcon, QuestionIcon, type Icon } from "@primer/octicons-react";
 
@@ -46,37 +46,53 @@ export interface FleetDeckControls {
   noticeFor?: (dispatcherPaneId: string) => string | undefined;
   dismissNotice?: (dispatcherPaneId: string) => void;
   /**
-   * Send a control's text again after a press of it was not confirmed: a new
-   * press with a new request id, which the dispatcher may get twice. Answers
-   * why not, or `undefined`.
+   * Send again, after a press of the control was not confirmed: exactly the
+   * text and values that press sent, stored with it, whatever the control's
+   * inputs show now. A new press with a new request id, which the dispatcher
+   * may get twice. Answers why not, or `undefined`.
    */
-  sendAgain?: (dispatcher: FleetDispatcher, sourceComponentId: string, text: string, values: FleetControlValues) => Promise<string | undefined>;
+  sendAgain?: (dispatcher: FleetDispatcher, sourceComponentId: string) => Promise<string | undefined>;
+  /**
+   * The user checked and clears the control's unconfirmed presses ("I checked,
+   * clear this"): nothing is sent, and the button works again. Answers why
+   * not, or `undefined`.
+   */
+  dismissUncertain?: (dispatcher: FleetDispatcher, sourceComponentId: string) => string | undefined;
   /** Whether a control's presses in the view shown are awaiting an answer or unconfirmed; `undefined` when neither. */
   pressStateFor?: (dispatcher: FleetDispatcher, sourceComponentId: string) => FleetPressState | undefined;
+  /** Why the control's latest press, by click or by voice, was not sent, until its next press starts. */
+  lineFor?: (dispatcher: FleetDispatcher, sourceComponentId: string) => string | undefined;
 }
 
 /** A control's presses in the view shown: one awaits its answer (`sending`), or one's answer did not arrive (`uncertain`). */
 export interface FleetPressState {
   sending: boolean;
   uncertain: boolean;
+  /** Exactly the text the latest unconfirmed press sent: what its Send again sends. */
+  uncertainText?: string;
 }
 
 /**
  * What a control says when a press's answer did not arrive (none came in
  * time, or the connection broke after it was sent): it was not refused, and
- * the deck may have sent it (rounds 11, 13 and 14 of the 2026-11-28 review).
- * Its button stays disabled for this view until a listing shows that press
- * sent; Send again sends the text as a new press, which may arrive twice.
+ * the deck may have sent it (rounds 11, 13, 14 and 15 of the 2026-11-28
+ * review). Its button stays disabled for this view until that press, or a
+ * later press of the same text, is confirmed sent, or the user clears it with
+ * {@link FLEET_DISMISS_UNCERTAIN}. Send again sends that press's own text as a
+ * new press, which may arrive twice. No timer clears it.
  */
-export const FLEET_CONTROL_UNCERTAIN = "Not confirmed: the deck's answer did not arrive, so this may have been sent. If it was, it shows below as sent and the button works again. Send again sends it as a new press, so the dispatcher may get it twice.";
+export const FLEET_CONTROL_UNCERTAIN = "Not confirmed: the deck's answer did not arrive, so this may have been sent. If it was, it shows below as sent and the button works again. Send again sends this same text as a new press, so the dispatcher may get it twice. If you checked and want to press the button afresh, choose “I checked, clear this”: it sends nothing.";
 
-/** The label of the Send again an unconfirmed press offers: it says the text may be sent twice. */
+/** The label of the Send again an unconfirmed press offers: it says the text may be sent twice. What follows it is the text it sends. */
 export const FLEET_SEND_AGAIN = "Send again (may send it twice)";
 
-/** What pressing a button by voice says while its last press is unconfirmed: nothing is sent, and how to send it anyway. */
+/** The label of the dismissal an unconfirmed press offers: the user checked, and wants the button back without sending. */
+export const FLEET_DISMISS_UNCERTAIN = "I checked, clear this";
+
+/** What pressing a button by voice says while its last press is unconfirmed: nothing is sent, and how to send it anyway or clear it. */
 export function fleetPressUncertain(text: string): string {
   const shown = displayText(text, DISPLAY_LIMITS.name);
-  return `Nothing was sent: the last press of “${shown}” was not confirmed, so it may have been sent. If it was, it shows under the button as sent. To send it anyway, say “send ${shown} again”: the dispatcher may then get it twice.`;
+  return `Nothing was sent: the last press of “${shown}” was not confirmed, so it may have been sent. If it was, it shows under the button as sent. To send it anyway, say “send ${shown} again”: the dispatcher may then get it twice. If you checked and want to press it afresh, say “I checked ${shown}”: that sends nothing.`;
 }
 
 /** What a control sends besides its text: the value at each placeholder's path. */
@@ -803,10 +819,6 @@ interface DrawContext {
   values: ReadonlyMap<string, unknown>;
   setValue: (path: string, value: unknown) => void;
   controls: FleetDeckControls;
-  /** A refused press's reason, by component id: a `Map`, since ids are the view's text (review of 2026-11-28, finding 1). */
-  pressed: ReadonlyMap<string, string>;
-  /** A press of a control starts: answers the function its answer goes to, which shows it only while no later press of that control has started. */
-  onPressing: (sourceComponentId: string) => (refusal: string | undefined) => void;
 }
 
 /** The latest delivery of the text a control sent. */
@@ -844,17 +856,14 @@ function PromptButton({ node, ctx }: { node: Component; ctx: DrawContext }) {
   const problem = text === undefined ? fleetPromptProblem(template, ctx.values) : undefined;
   const shown = clampText(text ?? pendingText(template, ctx.values), FLEET_LIMITS.sentText);
   const delivery = latestDelivery(ctx.dispatcher.deliveries, node.id);
-  const refusal = ctx.pressed.get(node.id);
+  /* Why the latest press of this control, by click or by voice, was not sent (round 15: a new press clears it). */
+  const refusal = ctx.controls.lineFor?.(ctx.dispatcher, node.id);
   const state = ctx.controls.pressStateFor?.(ctx.dispatcher, node.id);
-  /* A press, or a Send again: the item shows only the answer of the latest one. */
-  const pressWith = (send: FleetDeckControls["press"]) => async () => {
-    const press = ctx.onPressing(node.id);
-    const why = await send(ctx.dispatcher, node.id, text ?? "", fleetPromptValues(template, ctx.values));
-    press(why);
-    return why;
-  };
-  const press = pressWith(ctx.controls.press);
+  const press = () => ctx.controls.press(ctx.dispatcher, node.id, text ?? "", fleetPromptValues(template, ctx.values));
   const sendAgain = ctx.controls.sendAgain;
+  const dismiss = ctx.controls.dismissUncertain;
+  /* What Send again sends: the unconfirmed press's own text, never what the inputs show now (round 15). */
+  const again = state?.uncertainText === undefined ? undefined : clampText(state.uncertainText, FLEET_LIMITS.sentText);
   return (
     <div className="fleet-prompt">
       <button
@@ -869,18 +878,29 @@ function PromptButton({ node, ctx }: { node: Component; ctx: DrawContext }) {
       ><ExactText text={shown} /></button>
       <ExactTextNote text={shown} />
       {problem !== undefined && <div className="fleet-delivery is-not_delivered" role="alert" data-testid={`fleet-view-unsendable-${domIdentity(node.id)}`}>{problem}</div>}
-      {refusal !== undefined && <div className="fleet-delivery is-not_delivered" role="alert">{refusal}</div>}
+      {refusal !== undefined && <div className="fleet-delivery is-not_delivered" role="alert" data-testid={`fleet-view-not-sent-${domIdentity(node.id)}`}>{refusal}</div>}
       {state?.uncertain === true && (
         <div className="fleet-delivery is-uncertain" role="status" data-testid={`fleet-view-uncertain-${domIdentity(node.id)}`}>
           <span>{FLEET_CONTROL_UNCERTAIN}</span>
-          {sendAgain !== undefined && text !== undefined && (
+          {sendAgain !== undefined && again !== undefined && (
             <button
               type="button"
               className="button secondary compact fleet-send-again"
               disabled={state.sending}
-              title="Sends this text as a new press. If the earlier press was sent, the dispatcher gets it twice."
-              onClick={() => VOICE_ACTIONS.sendFleetControlAgain.run({ sendFleetControlAgain: pressWith(sendAgain) }, { text })}
-            >{FLEET_SEND_AGAIN}</button>
+              aria-label={`${FLEET_SEND_AGAIN}: ${exactTextString(again).replace(/\s+/g, " ").trim()}`}
+              title="Sends exactly this text, the text of the press that was not confirmed, as a new press. If the earlier press was sent, the dispatcher gets it twice."
+              onClick={() => VOICE_ACTIONS.sendFleetControlAgain.run({ sendFleetControlAgain: () => sendAgain(ctx.dispatcher, node.id) }, { text: state.uncertainText })}
+            >{FLEET_SEND_AGAIN}: <ExactText text={again} /></button>
+          )}
+          {sendAgain !== undefined && again !== undefined && <ExactTextNote text={again} />}
+          {dismiss !== undefined && (
+            <button
+              type="button"
+              className="button secondary compact fleet-dismiss-uncertain"
+              disabled={state.sending}
+              title="Sends nothing. Use it once you have checked whether the dispatcher got this text: the warning goes and the button works again."
+              onClick={() => VOICE_ACTIONS.dismissFleetUncertain.run({ dismissFleetUncertain: () => dismiss(ctx.dispatcher, node.id) }, { text: state.uncertainText })}
+            >{FLEET_DISMISS_UNCERTAIN}</button>
           )}
         </div>
       )}
@@ -1152,8 +1172,6 @@ function DeckLine({ dispatcher, controls }: { dispatcher: FleetDispatcher; contr
 function DispatcherView({ dispatcher, controls, values, setValue }: { dispatcher: FleetDispatcher; controls: FleetDeckControls; values: ReadonlyMap<string, unknown>; setValue: (path: string, value: unknown) => void }) {
   const view = useMemo(() => parseFleetView(dispatcher.view?.messages), [dispatcher.view?.messages]);
   const instance = useId();
-  const [pressed, setPressed] = useState<ReadonlyMap<string, string>>(() => new Map());
-  const latestPress = useRef(new Map<string, number>());
   const merged = useMemo(() => {
     const next = new Map(view.data);
     for (const [path, value] of values) next.set(path, value);
@@ -1166,24 +1184,6 @@ function DispatcherView({ dispatcher, controls, values, setValue }: { dispatcher
     values: merged,
     setValue,
     controls,
-    pressed,
-    /* A refusal is shown here, from the latest press of its control only: an
-       older press's late answer never changes a newer one's line. Whether a
-       press is in flight or unconfirmed is the hook's (`pressStateFor`),
-       which a listing showing it sent settles (rounds 13 and 14). */
-    onPressing: (sourceComponentId) => {
-      const mine = (latestPress.current.get(sourceComponentId) ?? 0) + 1;
-      latestPress.current.set(sourceComponentId, mine);
-      return (refusal) => {
-        if (latestPress.current.get(sourceComponentId) !== mine) return;
-        setPressed((current) => {
-          const next = new Map(current);
-          if (refusal === undefined || refusal === FLEET_CONTROL_UNCERTAIN) next.delete(sourceComponentId);
-          else next.set(sourceComponentId, refusal);
-          return next;
-        });
-      };
-    },
   };
   /* A control's delivery is drawn under its button; one whose button the
      current view no longer has is listed after the view. */

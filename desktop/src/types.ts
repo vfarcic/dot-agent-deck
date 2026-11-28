@@ -1,3 +1,5 @@
+import type { FleetPressStore } from "./lib/fleetPresses";
+
 export type RuntimeMode = "fixture" | "live";
 
 /**
@@ -2258,6 +2260,13 @@ export interface DeckRuntimeState {
   requestFleetView?: (dispatcherPaneId: string, force: boolean, deckId?: string) => Promise<FleetViewRequestAnswer>;
   /** PRD #2557 — send a pressed control's exact text to its dispatcher; `deckId` as for `requestFleetView`. */
   sendFleetControl?: (request: FleetControlRequest, deckId?: string) => Promise<{ messageId: string }>;
+  /**
+   * PRD #2557 — the Fleet presses the deck has not confirmed, held here
+   * rather than by the overview so that leaving the dashboard and coming back
+   * keeps an unconfirmed press and its disabled button (round 15 of the
+   * 2026-11-28 review). Reconciled with every listing.
+   */
+  fleetPresses?: FleetPressStore;
   /**
    * PRD #2374 — start consuming agent cards: the first call asks the backend
    * for them, after which `agentCards` is pushed and read; later calls do

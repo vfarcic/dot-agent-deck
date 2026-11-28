@@ -10,6 +10,7 @@ import type { ProjectTrustTarget } from "../lib/projectTrust";
 import type { StarChoice } from "../lib/starPrompt";
 import type { NoticeChoice } from "../lib/antigravityNotice";
 import { applyTerminalChunk } from "../lib/terminalBuffer";
+import { createFleetPressStore } from "../lib/fleetPresses";
 import { deckName } from "../lib/displayText";
 import type { WorktreeKeptEntry } from "../lib/worktreeClose";
 import type { VoiceNumberedListDto } from "../lib/voiceNumbers";
@@ -775,6 +776,12 @@ export function useDeckRuntime(): DeckRuntimeState {
   const sendFleetControl = useMemo(() => (typeof bridge.sendFleetControl === "function"
     ? async (request: FleetControlRequest, deckId?: string) => bridge.sendFleetControl!(request, fleetDeckOf(request.dispatcherPaneId, deckId))
     : undefined), [bridge, fleetDeckOf]);
+  /* PRD #2557 round 15 — the presses the deck has not confirmed live here,
+     above the dashboard, so an unconfirmed press keeps its button disabled
+     when the overview is left and opened again. Every listing settles what
+     it shows delivered, whether or not the overview is mounted. */
+  const [fleetPresses] = useState(createFleetPressStore);
+  useEffect(() => fleetPresses.reconcile(fleetViews), [fleetPresses, fleetViews]);
   /* PRD #1790 stage 2 — each deck's interrupted work, asked for once per daemon process. */
   const interruptedWork = useInterruptedWork(bridge, fleet);
   const invokeCardAction = useMemo(() => (typeof bridge.invokeCardAction === "function"
@@ -818,7 +825,7 @@ export function useDeckRuntime(): DeckRuntimeState {
     ...(fleetViewsOffered ? { fleetViews, listFleetViews } : {}),
     ...(fleetViewOpen ? { fleetViewOpen } : {}),
     ...(requestFleetView ? { requestFleetView } : {}),
-    ...(sendFleetControl ? { sendFleetControl } : {}),
+    ...(sendFleetControl ? { sendFleetControl, fleetPresses } : {}),
     ...(invokeCardAction ? { invokeCardAction } : {}),
     ...(invokeCardActionBatch ? { invokeCardActionBatch } : {}),
     ...(readCardCatalog ? { readCardCatalog } : {}),

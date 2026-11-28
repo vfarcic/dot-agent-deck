@@ -2875,6 +2875,29 @@ try_saying  = "send {text} again"
   name = "text"
   kind = "card_action"
 
+# PRD #2557 (round 15) — the user checked an unconfirmed Fleet press (its
+# answer did not arrive, so it may have been sent) and wants the button back
+# without sending: this clears it and sends nothing. It is the recovery for a
+# press that never reached the deck or whose delivery is no longer listed.
+[[commands]]
+id          = "dismiss_fleet_uncertain"
+description = """Clear the warning on one button of a dispatcher's view on the agent dashboard's Fleet view whose
+last press was not confirmed, without sending anything, so the button can be pressed again. Use
+only when the user says "I checked <the button's text>", "I checked, clear <text>" or "dismiss
+<text>" while the Fleet view is shown. Set `text` to the words of the button's text exactly as the
+user said them, without punctuation such as `#`. Sending the text again is
+`send_fleet_control_again`; emptying a choice is `clear_fleet_choice`."""
+invoke      = "dismissFleetUncertain"
+screens     = ["overview"]
+unavailable_hint = "a Fleet view's unconfirmed presses are cleared on the agent dashboard's Fleet view"
+report      = "Cleared the unconfirmed press of {text}. Nothing was sent."
+asks_to     = "clear a Fleet view button's unconfirmed press without sending anything"
+try_saying  = "I checked {text}"
+
+  [[commands.params]]
+  name = "text"
+  kind = "card_action"
+
 # PRD #2557 — an option of a ChoicePicker a dispatcher composed in its Fleet
 # view, picked by its words. A pick sends nothing: it fills the text a button
 # shows, which is then pressed with `press_fleet_control`.

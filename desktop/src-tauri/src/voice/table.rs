@@ -1538,6 +1538,11 @@ mod tests {
                     "sendFleetControlAgain",
                     vec!["overview"]
                 ),
+                (
+                    "dismiss_fleet_uncertain",
+                    "dismissFleetUncertain",
+                    vec!["overview"]
+                ),
                 ("pick_fleet_choice", "pickFleetChoice", vec!["overview"]),
                 ("unpick_fleet_choice", "unpickFleetChoice", vec!["overview"]),
                 ("clear_fleet_choice", "clearFleetChoice", vec!["overview"]),
@@ -2649,6 +2654,7 @@ mod tests {
                 "refresh_fleet_view",
                 "press_fleet_control",
                 "send_fleet_control_again",
+                "dismiss_fleet_uncertain",
                 "pick_fleet_choice",
                 "unpick_fleet_choice",
                 "clear_fleet_choice",

@@ -902,6 +902,7 @@ mod tests {
                 "refresh_fleet_view",
                 "press_fleet_control",
                 "send_fleet_control_again",
+                "dismiss_fleet_uncertain",
                 "pick_fleet_choice",
                 "unpick_fleet_choice",
                 "clear_fleet_choice",

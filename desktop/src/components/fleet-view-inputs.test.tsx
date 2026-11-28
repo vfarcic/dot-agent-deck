@@ -49,15 +49,16 @@ describe("desktop/fleet-view — prototype-named ids (review of 2026-11-28, find
 
   /// Scenario: press a PromptButton whose id is `__proto__` and have the deck refuse it. The refusal shows under that button, and a second press that succeeds clears it, without the renderer throwing.
   it("a refused press of a `__proto__` button shows its reason and clears on the next press", async () => {
-    const views = fleetViews(messagesWith([{ id: "__proto__", component: "PromptButton", agent: "dispatcher", text: "Hold it" }])) as unknown as FleetViews;
-    const press = vi.fn<FleetDeckControls["press"]>().mockResolvedValueOnce("Not sent: the deck refused it").mockResolvedValueOnce(undefined);
-    render(<FleetDeckBody views={views} unowned={null} controls={controls(press)} values={() => new Map()} setValue={() => undefined} />);
+    const runtime = fleetRuntime(fleetViews(messagesWith([{ id: "__proto__", component: "PromptButton", agent: "dispatcher", text: "Hold it" }])));
+    runtime.sendFleetControl.mockRejectedValueOnce(new Error("the deck refused it")).mockResolvedValueOnce({ messageId: "m-held" });
+    render(<AgentOverview runtime={runtime} onNavigate={() => undefined} />);
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
     const view = screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
     await act(async () => { fireEvent.click(within(view).getByRole("button", { name: "Hold it" })); });
     expect(within(view).getByRole("alert").textContent).toBe("Not sent: the deck refused it");
     await act(async () => { fireEvent.click(within(view).getByRole("button", { name: "Hold it" })); });
     expect(within(view).queryByRole("alert")).toBeNull();
-    expect(press).toHaveBeenCalledTimes(2);
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(2);
   });
 });
 
