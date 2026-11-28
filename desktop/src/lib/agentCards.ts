@@ -501,6 +501,11 @@ export function resultSentence(result: CardResults[string]): string {
       return "message_id" in result && result.message_id ? `Sent (message ${result.message_id}).` : "Sent.";
     case "closed":
       return "kept_worktree" in result && result.kept_worktree ? `Closed; kept its worktree at ${result.kept_worktree}.` : "Closed.";
+    /* Issue #2490 — the deck did not answer, or its answer was lost after the
+       request was sent: it may have delivered it, or still deliver it, so
+       this reads as neither sent nor not sent, as a batch's "No answer" does. */
+    case "unknown":
+      return `No answer: ${"message" in result && result.message ? result.message : "it is not known whether this agent got it. Check the agent before sending again"}`;
     case "refused":
       return `Refused: ${"message" in result && result.message ? result.message : "code" in result && result.code ? result.code : "the daemon did not say why"}`;
     default:

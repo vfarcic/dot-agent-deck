@@ -4646,6 +4646,13 @@ impl DaemonClient {
     /// `daemon_replaced` / `stale_action`. A refusal is an answered
     /// [`crate::agent_cards::CardActionResult`] with `outcome: "refused"`.
     /// Withheld like [`Self::list_agent_cards`].
+    ///
+    /// As for [`Self::invoke_card_action_batch`] (issue #2490), a failure up
+    /// to and including the `Hello` on the request's connection means the
+    /// request was not sent, and every failure from the request's first byte
+    /// on — a broken connection, a cut-off, unreadable or empty reply — is
+    /// [`ClientError::Unanswered`]: the daemon may have acted on it whatever
+    /// became of the reply.
     pub async fn invoke_card_action(
         &self,
         target: &crate::agent_cards::CardActionTarget,
@@ -4671,7 +4678,8 @@ impl DaemonClient {
                 text: text.map(str::to_string),
             },
         )
-        .await?;
+        .await
+        .map_err(|error| ClientError::Unanswered(error.to_string()))?;
         if !resp.ok {
             return Err(ClientError::Server(
                 resp.error
@@ -4680,7 +4688,7 @@ impl DaemonClient {
         }
         resp.card_action
             .map(GatedQuery::Answered)
-            .ok_or_else(|| ClientError::Malformed("invoke-card-action answered no result".into()))
+            .ok_or_else(|| ClientError::Unanswered("invoke-card-action answered no result".into()))
     }
 
     /// Issue #2399: preview or execute one action on many cards in one
