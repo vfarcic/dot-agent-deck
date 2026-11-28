@@ -2395,6 +2395,43 @@ mod tests {
             .collect()
     }
 
+    /// Round 10 of the 2026-11-28 review: the daemon and the desktop read a
+    /// PromptButton's placeholders by ONE grammar.
+    /// `tests/fixtures/fleet_view/placeholders.json` holds the cases — a
+    /// brace run whose path is not valid is literal text — and the desktop's
+    /// `fleet-placeholders.test.ts` reads the same file.
+    #[test]
+    fn the_placeholder_grammar_matches_the_shared_fixture() {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/fleet_view/placeholders.json"
+        ))
+        .unwrap();
+        let cases = fixture["cases"].as_array().unwrap();
+        assert!(!cases.is_empty());
+        for case in cases {
+            let name = case["name"].as_str().unwrap();
+            let text = case["text"].as_str().unwrap();
+            let expected: Vec<String> = case["placeholders"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|p| p.as_str().unwrap().to_string())
+                .collect();
+            assert_eq!(placeholders(text), expected, "{name}");
+            let values: HashMap<String, Value> = case["values"]
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect();
+            assert_eq!(
+                fill_placeholders(text, &values),
+                case["filled"].as_str().map(str::to_string),
+                "{name}"
+            );
+        }
+    }
+
     /// Round 4 of the 2026-11-28 review: the daemon and the desktop hold ONE
     /// character policy. `tests/fixtures/fleet_view/text_policy.json` holds
     /// its tables and its verdicts on joined emoji, keycaps, Persian ZWNJ,

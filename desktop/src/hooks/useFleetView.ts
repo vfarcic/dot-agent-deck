@@ -12,6 +12,9 @@ const FLEET_NOT_OPEN_PICK = "Open the Fleet view first: its choices are there.";
 const FLEET_NOT_OPEN_REFRESH = "Open the Fleet view first: its Refresh is there, so no dispatcher was asked.";
 const NO_DISPATCHER = "No dispatcher on the Fleet view composes a view, so nothing was asked.";
 const NO_SENDING = "This window cannot send text to a dispatcher.";
+
+/** What a Refresh says when the deck did not ask the dispatcher again: an earlier request is still unanswered. */
+export const FLEET_REFRESH_SKIPPED = "The dispatcher was not asked again: it has not answered the last request for a fresh view yet.";
 const noSuchButton = (text: string) => `No button on the Fleet view says “${displayText(text, DISPLAY_LIMITS.name)}”, so nothing was sent.`;
 const ambiguousButton = (text: string, count: number) => `${count} buttons on the Fleet view match “${displayText(text, DISPLAY_LIMITS.name)}”, so nothing was sent. Say the whole text of the one you mean.`;
 const NEEDS_INPUT = "That button needs a choice or some text first; it sends nothing until it shows its whole text.";
@@ -68,7 +71,11 @@ export function useFleetView({ runtime, shown, open }: {
   open: boolean;
 }): FleetViewState {
   const fleetViews = runtime.fleetViews;
-  const [notice, setNotice] = useState<string>();
+  /* Why a Refresh did not ask its dispatcher, keyed by deck and dispatcher:
+     a Refresh that asks clears only its own dispatcher's notice, so a
+     dispatcher skipped or refused earlier keeps saying so (round 10 of the
+     2026-11-28 review). */
+  const [notice, setNotice] = useState<{ key: string; text: string }>();
   /* What the user picked or typed, by deck and dispatcher, for the view it
      was done in: the view's identity (`viewId`) as well as its revision, so a
      dispatcher replaced in the same pane at the same revision starts from its
@@ -120,9 +127,14 @@ export function useFleetView({ runtime, shown, open }: {
   const refresh = useCallback((deckId: string, dispatcherPaneId: string): string | undefined => {
     const request = latest.current.runtime.requestFleetView;
     if (!request) return NO_SENDING;
+    const key = `${deckId}\u0000${dispatcherPaneId}`;
     void request(dispatcherPaneId, true, ...deckArg(deckId, dispatcherPaneId)).then(
-      () => setNotice(undefined),
-      (error: unknown) => setNotice(`The dispatcher was not asked for a fresh view: ${error instanceof Error ? error.message : String(error)}`),
+      (answer) => {
+        if (answer.asked) setNotice((current) => (current?.key === key ? undefined : current));
+        /* The deck asks no dispatcher twice while a request is unanswered; say so, rather than read as asked. */
+        else setNotice({ key, text: FLEET_REFRESH_SKIPPED });
+      },
+      (error: unknown) => setNotice({ key, text: `The dispatcher was not asked for a fresh view: ${error instanceof Error ? error.message : String(error)}` }),
     );
     return undefined;
   }, [deckArg]);
@@ -316,7 +328,7 @@ export function useFleetView({ runtime, shown, open }: {
     controlsFor,
     valuesFor,
     setValueFor,
-    notice,
+    notice: notice?.text,
     dismissNotice: () => setNotice(undefined),
     voice,
   };

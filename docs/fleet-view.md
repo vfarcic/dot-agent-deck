@@ -60,7 +60,7 @@ Work that is going well usually offers no controls, since nothing waits on you t
 
 Nothing for your agents unless you open Fleet: the deck asks no agent anything, and spends no tokens, while no one has Fleet open. The only work it does without you is checking the pull requests, issues and `main` CI that a dispatcher's latest view names, as described above; a dispatcher that has never sent a view costs no checks at all.
 
-When you open Fleet, the last view shows at once, with its time. The deck asks the dispatcher for a fresh one only when you press **Refresh**, or when the view you would see is more than 10 minutes old. Composing a view takes the dispatcher a turn, in which it may ask its units how they are doing first, so a fresh view can take a while to arrive; it replaces the old one when it does.
+When you open Fleet, the last view shows at once, with its time. The deck asks the dispatcher for a fresh one only when you press **Refresh**, or when the view you would see is more than 10 minutes old. Composing a view takes the dispatcher a turn, in which it may ask its units how they are doing first, so a fresh view can take a while to arrive; it replaces the old one when it does. While the dispatcher is still working on a request, pressing **Refresh** does not ask it again, and Fleet says so.
 
 A dispatcher that has not answered within 5 minutes is marked **not answering**. Its last view stays, and its controls stay usable: what you press waits in the dispatcher's inbox until it next takes a message. **Refresh** asks it again.
 

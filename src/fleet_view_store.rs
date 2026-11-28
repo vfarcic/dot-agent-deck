@@ -483,16 +483,53 @@ impl FleetViewStore {
     /// applies a snapshot of the deck that is older than another's change
     /// (review finding of 2026-11-28: a listing gathered before a dispatcher
     /// published, then pruned the view it had just stored).
+    ///
+    /// The read is bounded at [`GATHER_TIMEOUT`]: a read that stalls fails
+    /// this one turn with [`DeckReadStalled`] and releases the turn, so it
+    /// does not hold every other Fleet operation behind it (round 10 of the
+    /// 2026-11-28 review).
     async fn turn<D, R>(
         &self,
         gather: impl std::future::Future<Output = D>,
         then: impl FnOnce(D, &mut Inner) -> R,
-    ) -> R {
+    ) -> Result<R, DeckReadStalled> {
         let _turn = self.serial.lock().await;
-        let gathered = gather.await;
+        let gathered = bounded_gather(gather).await?;
         let mut inner = self.lock();
-        then(gathered, &mut inner)
+        Ok(then(gathered, &mut inner))
     }
+}
+
+/// How long one Fleet operation waits for its read of the deck before it
+/// gives up and releases the turn. Well inside the desktop's fifteen-second
+/// reply bound, so the refusal reaches the user rather than a timeout.
+pub const GATHER_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// A Fleet operation's read of the deck did not finish within
+/// [`GATHER_TIMEOUT`]; the operation did nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeckReadStalled;
+
+impl std::fmt::Display for DeckReadStalled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "the deck was too busy to read within {}s; nothing was changed or sent, try again",
+            GATHER_TIMEOUT.as_secs()
+        )
+    }
+}
+
+/// The refusal code of a publication whose read of the deck stalled.
+pub const CODE_DECK_BUSY: &str = "deck_busy";
+
+/// `gather`, bounded at [`GATHER_TIMEOUT`].
+async fn bounded_gather<D>(
+    gather: impl std::future::Future<Output = D>,
+) -> Result<D, DeckReadStalled> {
+    tokio::time::timeout(GATHER_TIMEOUT, gather)
+        .await
+        .map_err(|_| DeckReadStalled)
 }
 
 // ---------------------------------------------------------------------------
@@ -890,11 +927,12 @@ pub fn doorbell_dispatcher(event: &crate::event::AgentEvent) -> Option<&str> {
 // The verbs
 // ---------------------------------------------------------------------------
 
-/// `list-fleet-views`. Sends nothing to any agent.
+/// `list-fleet-views`. Sends nothing to any agent. Refused when the deck
+/// could not be read within [`GATHER_TIMEOUT`].
 pub async fn list(
     registry: &Arc<AgentPtyRegistry>,
     state: &crate::state::SharedState,
-) -> FleetViewList {
+) -> Result<FleetViewList, DeckReadStalled> {
     let store = registry.fleet_views();
     store
         .turn(
@@ -919,7 +957,8 @@ pub async fn tick(registry: &Arc<AgentPtyRegistry>, state: &crate::state::Shared
     if store.is_empty() {
         return;
     }
-    let changed = store
+    // A tick whose read stalled is skipped; the next one reads again.
+    let Ok(changed) = store
         .turn(
             async {
                 (
@@ -946,7 +985,10 @@ pub async fn tick(registry: &Arc<AgentPtyRegistry>, state: &crate::state::Shared
                 changed
             },
         )
-        .await;
+        .await
+    else {
+        return;
+    };
     for (pane, agent) in changed {
         ring(registry, &pane, agent.as_deref(), CHANGE_STATE);
     }
@@ -972,7 +1014,9 @@ pub async fn request(
 ) -> Result<FleetViewRequestResult, String> {
     let store = registry.fleet_views();
     let _turn = store.serial.lock().await;
-    let deck = gather(registry, state).await;
+    let deck = bounded_gather(gather(registry, state))
+        .await
+        .map_err(|stalled| stalled.to_string())?;
     let Some(dispatcher) = deck.dispatcher(pane_id) else {
         return Err(not_a_dispatcher(pane_id));
     };
@@ -1101,7 +1145,9 @@ pub async fn control(
                 .to_string(),
         );
     };
-    let deck = gather(registry, state).await;
+    let deck = bounded_gather(gather(registry, state))
+        .await
+        .map_err(|stalled| stalled.to_string())?;
     let pane_id = request.dispatcher_pane_id.as_str();
     let Some(dispatcher) = deck.dispatcher(pane_id) else {
         return Err(not_a_dispatcher(pane_id));
@@ -1229,7 +1275,14 @@ pub async fn store(
                 Ok(revision)
             },
         )
-        .await;
+        .await
+        .unwrap_or_else(|stalled| {
+            Err(crate::event::FleetViewSendReply::refused(
+                CODE_DECK_BUSY,
+                &stalled.to_string(),
+                Vec::new(),
+            ))
+        });
     match outcome {
         Ok(revision) => {
             ring(registry, pane_id, Some(agent_id), CHANGE_VIEW);
@@ -1470,6 +1523,7 @@ mod tests {
                         |deck, inner| inner.prune(&deck),
                     )
                     .await
+                    .expect("the read finished in time")
             }
         });
         gathered.await.unwrap();
@@ -1486,6 +1540,7 @@ mod tests {
                         inner.publish(&deck, "p", "D", view(DISPATCHER_VIEW))
                     })
                     .await
+                    .expect("the read finished in time")
             }
         });
         tokio::time::sleep(Duration::from_millis(50)).await;
@@ -1533,6 +1588,7 @@ mod tests {
                         |deck, inner| inner.prune(&deck),
                     )
                     .await
+                    .expect("the read finished in time")
             }
         });
         gathered.await.unwrap();
@@ -1546,6 +1602,7 @@ mod tests {
                         inner.publish(&deck, "p", "A", view(DISPATCHER_VIEW))
                     })
                     .await
+                    .expect("the read finished in time")
             }
         });
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1563,6 +1620,7 @@ mod tests {
                         inner.publish(&deck, "p", "B", view(DISPATCHER_VIEW))
                     })
                     .await
+                    .expect("the read finished in time")
             }
         });
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -1578,6 +1636,58 @@ mod tests {
         let slot = &inner.slots["p"];
         assert_eq!(slot.agent_id, "B");
         assert_eq!(slot.view.as_ref().unwrap().revision, 1);
+    }
+
+    /// Round 10 of the 2026-11-28 review: the turn stays serial, but a read
+    /// of the deck that never completes fails its own operation at
+    /// [`GATHER_TIMEOUT`] and releases the turn, so the operation queued
+    /// behind it (here a publication) proceeds instead of waiting forever.
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_read_releases_the_turn_and_the_next_operation_proceeds() {
+        let store = Arc::new(FleetViewStore::default());
+        let stalled = tokio::spawn({
+            let store = Arc::clone(&store);
+            async move {
+                store
+                    .turn(std::future::pending::<Deck>(), |deck, inner| {
+                        inner.prune(&deck)
+                    })
+                    .await
+            }
+        });
+        // Let the stalled operation take the turn first.
+        tokio::task::yield_now().await;
+        let next = tokio::spawn({
+            let store = Arc::clone(&store);
+            async move {
+                let deck = Deck {
+                    agents: vec![dispatcher_agent("p", "D")],
+                    units: Vec::new(),
+                };
+                store
+                    .turn(async move { deck }, |deck, inner| {
+                        inner.publish(&deck, "p", "D", view(DISPATCHER_VIEW))
+                    })
+                    .await
+            }
+        });
+        let stalled = tokio::time::timeout(GATHER_TIMEOUT * 10, stalled)
+            .await
+            .expect("a stalled read must not hold its turn forever")
+            .unwrap();
+        assert_eq!(stalled, Err(DeckReadStalled));
+        let next = tokio::time::timeout(GATHER_TIMEOUT * 10, next)
+            .await
+            .expect("the operation behind a stalled read must get the turn")
+            .unwrap();
+        assert_eq!(next, Ok(Some(1)));
+        assert!(store.lock().slots["p"].view.is_some());
+        assert!(
+            DeckReadStalled
+                .to_string()
+                .contains("nothing was changed or sent"),
+            "the refusal says the operation did nothing"
+        );
     }
 
     #[test]

@@ -1227,6 +1227,65 @@ impl<K: LookupKey, A: LookupAnswer> Scheduler<K, A> {
     }
 }
 
+/// The two producers that share the lookup queue and budget — references and
+/// (PRD #2557) default-branch CI — take turns at the first pick of a free
+/// slot: whichever planned first and started something hands the first pick
+/// to the other on the next pass. References alone could otherwise take every
+/// slot a finished lookup frees, so a deck with more open references than the
+/// queue holds never checked its default-branch CI (round 10 of the
+/// 2026-11-28 review). Neither producer gets more than the shared queue bound
+/// and budget allow; a producer with nothing due leaves every slot to the
+/// other.
+#[derive(Debug, Default)]
+struct SharedTurns {
+    ci_first: bool,
+}
+
+impl SharedTurns {
+    /// One pass of both schedulers over the shared queue (`queued` lookups
+    /// unfinished), in this pass's order. Returns what each starts now.
+    #[allow(clippy::too_many_arguments)]
+    fn plan(
+        &mut self,
+        refs: &mut Scheduler,
+        ci: &mut Scheduler<String, MainCiAnswer>,
+        view: &mut ReferenceView,
+        wanted: &WantedRefs,
+        ref_running: impl Fn(&ResolvedReference) -> bool,
+        ci_running: impl Fn(&String) -> bool,
+        queued: usize,
+        now: Instant,
+    ) -> (Vec<ResolvedReference>, Vec<String>) {
+        if self.ci_first {
+            let ci_due = ci.plan(&mut view.main_ci, &wanted.main_ci, ci_running, queued, now);
+            let ref_due = refs.plan(
+                &mut view.answers,
+                &wanted.refs,
+                ref_running,
+                queued + ci_due.len(),
+                now,
+            );
+            if !ci_due.is_empty() {
+                self.ci_first = false;
+            }
+            (ref_due, ci_due)
+        } else {
+            let ref_due = refs.plan(&mut view.answers, &wanted.refs, ref_running, queued, now);
+            let ci_due = ci.plan(
+                &mut view.main_ci,
+                &wanted.main_ci,
+                ci_running,
+                queued + ref_due.len(),
+                now,
+            );
+            if !ref_due.is_empty() {
+                self.ci_first = true;
+            }
+            (ref_due, ci_due)
+        }
+    }
+}
+
 /// The daemon's background task that resolves the folders and looks up the
 /// references the card projection wants ([`ReferenceChecks`]). Runs until
 /// aborted; its jobs, and the children they run, go with it. Every `git` and
@@ -1274,6 +1333,7 @@ async fn monitor_references<L, F, M, G>(
         JobPool::with_lane(permits, lane);
     let mut scheduler: Scheduler = Scheduler::new(Instant::now(), interval);
     let mut ci_scheduler: Scheduler<String, MainCiAnswer> = scheduler.sharing_budget();
+    let mut turns = SharedTurns::default();
     let mut probed_at: HashMap<String, Instant> = HashMap::new();
     let mut ticker = tokio::time::interval(interval.min(Duration::from_secs(5)));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -1352,16 +1412,23 @@ async fn monitor_references<L, F, M, G>(
             );
         }
 
-        // References: a lookup a card stopped naming is not cancelled, so a
-        // call it makes is recorded rather than wasted.
-        let due = scheduler.plan(
-            &mut checks.lock().view.answers,
-            &wanted.refs,
+        // References and default-branch CI (PRD #2557): one budget, queue
+        // bound and refresh policy, with the first pick of a free slot
+        // alternating between them ([`SharedTurns`]). A lookup a producer
+        // stopped wanting is not cancelled, so a call it makes is recorded
+        // rather than wasted; an entry no producer wants any more is dropped
+        // from the view.
+        let (ref_due, ci_due) = turns.plan(
+            &mut scheduler,
+            &mut ci_scheduler,
+            &mut checks.lock().view,
+            &wanted,
             |reference| lookups.is_running(reference),
+            |repo| ci_lookups.is_running(repo),
             lookups.len() + ci_lookups.len(),
             now,
         );
-        for reference in due {
+        for reference in ref_due {
             debug!(
                 repo = %escape_control_and_bidi(&reference.repo),
                 kind = reference.kind.as_str(),
@@ -1375,17 +1442,7 @@ async fn monitor_references<L, F, M, G>(
             lookups.spawn(reference, job);
         }
 
-        // Default-branch CI (PRD #2557): the same budget, queue bound and
-        // refresh policy; an entry no producer wants any more is dropped
-        // from the view as a reference's is.
-        let due = ci_scheduler.plan(
-            &mut checks.lock().view.main_ci,
-            &wanted.main_ci,
-            |repo| ci_lookups.is_running(repo),
-            lookups.len() + ci_lookups.len(),
-            now,
-        );
-        for repo in due {
+        for repo in ci_due {
             debug!(repo = %escape_control_and_bidi(&repo), "checking a default-branch CI");
             let job = gated(
                 ci_scheduler.budget().cooldown.clone(),
@@ -2857,6 +2914,132 @@ mod tests {
         assert!(!serde_json::to_string(&result).unwrap().contains("secret"));
         let wire = serde_json::to_value(MainCiResult::Pending).unwrap();
         assert_eq!(wire, serde_json::json!({"status": "pending"}));
+    }
+
+    /// Round 10 of the 2026-11-28 review (Greptile P1): with the shared
+    /// queue saturated by ~50 open references, a due default-branch CI
+    /// lookup still starts within a bounded number of passes, rather than
+    /// losing every freed slot to the references; and references still take
+    /// every slot the CI lookup does not need.
+    #[test]
+    fn a_due_main_ci_lookup_is_not_starved_by_references() {
+        let interval = Duration::from_secs(60);
+        let start = Instant::now();
+        let mut refs: Scheduler = Scheduler::new(start, interval);
+        let mut ci: Scheduler<String, MainCiAnswer> = refs.sharing_budget();
+        let mut turns = SharedTurns::default();
+        let mut view = ReferenceView::default();
+        let mut wanted = WantedRefs {
+            refs: (1..=50u64)
+                .map(|n| resolved("o/r", ReferenceKind::Issue, n))
+                .collect(),
+            ..WantedRefs::default()
+        };
+        let mut running: Vec<ResolvedReference> = Vec::new();
+        let (first, none) = turns.plan(
+            &mut refs,
+            &mut ci,
+            &mut view,
+            &wanted,
+            |_| false,
+            |_| false,
+            0,
+            start,
+        );
+        assert_eq!(first.len(), MAX_QUEUED_LOOKUPS, "references fill the queue");
+        assert!(none.is_empty());
+        running.extend(first);
+
+        // The CI lookup becomes due while the queue is full of references.
+        wanted.main_ci.insert("o/r".to_string());
+        let mut ci_started_at = None;
+        let mut refs_started_after_ci = 0;
+        for pass in 1..=6u32 {
+            let now = start + LOOKUP_REFILL_EVERY * pass;
+            // One reference lookup finishes each pass, freeing one slot.
+            let done = running.remove(0);
+            refs.finished(
+                &mut view.answers,
+                &done,
+                failed(GhFailureReason::Error),
+                now,
+            );
+            let queued = running.len() + usize::from(ci_started_at.is_some());
+            let held = running.clone();
+            let (ref_due, ci_due) = turns.plan(
+                &mut refs,
+                &mut ci,
+                &mut view,
+                &wanted,
+                |r| held.contains(r),
+                |_| ci_started_at.is_some(),
+                queued,
+                now,
+            );
+            assert!(
+                ref_due.len() + ci_due.len() <= MAX_QUEUED_LOOKUPS - queued,
+                "never past the shared queue bound"
+            );
+            if !ci_due.is_empty() {
+                assert_eq!(ci_due, ["o/r"]);
+                assert!(ci_started_at.is_none(), "one CI lookup at a time");
+                ci_started_at = Some(pass);
+            } else if ci_started_at.is_some() {
+                refs_started_after_ci += ref_due.len();
+            }
+            running.extend(ref_due);
+        }
+        let at = ci_started_at.expect("the due main-CI lookup must get a freed slot");
+        assert!(
+            at <= 2,
+            "within two freed slots, not after every reference: pass {at}"
+        );
+        assert!(
+            refs_started_after_ci > 0,
+            "references take the slots the CI lookup does not need"
+        );
+
+        // With no CI wanted, references take every freed slot, as before.
+        let mut refs: Scheduler = Scheduler::new(start, interval);
+        let mut ci: Scheduler<String, MainCiAnswer> = refs.sharing_budget();
+        let mut turns = SharedTurns::default();
+        let mut view = ReferenceView::default();
+        wanted.main_ci.clear();
+        let (first, _) = turns.plan(
+            &mut refs,
+            &mut ci,
+            &mut view,
+            &wanted,
+            |_| false,
+            |_| false,
+            0,
+            start,
+        );
+        let mut running = first;
+        for pass in 1..=4u32 {
+            let now = start + LOOKUP_REFILL_EVERY * pass;
+            let done = running.remove(0);
+            refs.finished(
+                &mut view.answers,
+                &done,
+                failed(GhFailureReason::Error),
+                now,
+            );
+            let held = running.clone();
+            let (ref_due, ci_due) = turns.plan(
+                &mut refs,
+                &mut ci,
+                &mut view,
+                &wanted,
+                |r| held.contains(r),
+                |_| false,
+                running.len(),
+                now,
+            );
+            assert!(ci_due.is_empty());
+            assert_eq!(ref_due.len(), 1, "the freed slot goes to a reference");
+            running.extend(ref_due);
+        }
     }
 
     /// PRD #2557: default-branch CI lookups spend the references' budget,

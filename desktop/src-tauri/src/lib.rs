@@ -2079,20 +2079,28 @@ async fn fleet_view_control(
     let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
     let daemon = state.daemon.trusted(scope.endpoint()).await?;
     daemon.require_compatible()?;
-    let answer = daemon
-        .client
-        .fleet_control(&dot_agent_deck::fleet_view_store::FleetControlRequest {
-            dispatcher_pane_id,
-            revision,
-            view_id: Some(view_id),
-            source_component_id,
-            text,
-            values,
-            request_id,
-        })
-        .await
-        .map_err(|error| safe_message(error.to_string()))?;
-    match answer {
+    let request = dot_agent_deck::fleet_view_store::FleetControlRequest {
+        dispatcher_pane_id,
+        revision,
+        view_id: Some(view_id),
+        source_component_id,
+        text,
+        values,
+        request_id,
+    };
+    fleet_control_answer(daemon.client.fleet_control(&request)).await
+}
+
+/// PRD #2557: a control press's answer, bounded at the deck reply timeout
+/// the other daemon calls use, so a daemon that took the connection and
+/// stalls is a refusal the webview shows on the item rather than a press
+/// that never settles (round 10 of the 2026-11-28 review).
+async fn fleet_control_answer<E: std::fmt::Display>(
+    reply: impl std::future::Future<
+        Output = Result<GatedQuery<dot_agent_deck::fleet_view_store::FleetControlResult>, E>,
+    >,
+) -> Result<String, String> {
+    match crate::daemon_bridge::bounded_reply("FleetControl", reply).await? {
         GatedQuery::Answered(result) => Ok(crate::dto::fleet_reply_message_id(result.message_id)),
         GatedQuery::Unsupported => Err(FLEET_VIEW_UNSUPPORTED.to_string()),
     }
@@ -13311,5 +13319,45 @@ command = "configured-planner"
         connected.connection.status = ConnectionStatus::Connected;
         connected.connection.error = None;
         assert!(ensure_explicit_start_connected(true, &connected).is_ok());
+    }
+
+    /// PRD #2557, round 10 of the 2026-11-28 review: a control press against a
+    /// daemon that took the connection and never answers settles as a refusal
+    /// naming the bound, rather than a press the webview waits on forever.
+    #[tokio::test(start_paused = true)]
+    async fn fleet_control_press_is_bounded_by_the_deck_reply_timeout() {
+        let stalled = std::future::pending::<
+            Result<GatedQuery<dot_agent_deck::fleet_view_store::FleetControlResult>, String>,
+        >();
+        let outcome = tokio::time::timeout(Duration::from_secs(600), fleet_control_answer(stalled))
+            .await
+            .expect("a control press must bound its own wait for the daemon");
+        let error = outcome.expect_err("a press the daemon never answered is not sent");
+        assert!(error.contains("FleetControl"), "names the verb: {error}");
+        assert!(
+            error.contains(
+                &crate::daemon_bridge::DECK_REPLY_TIMEOUT
+                    .as_secs()
+                    .to_string()
+            ),
+            "names the bound it exceeded: {error}"
+        );
+
+        let answered = fleet_control_answer(async {
+            Ok::<_, String>(GatedQuery::Answered(
+                dot_agent_deck::fleet_view_store::FleetControlResult {
+                    message_id: "m-1".to_string(),
+                },
+            ))
+        })
+        .await;
+        assert_eq!(answered.as_deref(), Ok("m-1"));
+        let unsupported = fleet_control_answer(async {
+            Ok::<GatedQuery<dot_agent_deck::fleet_view_store::FleetControlResult>, String>(
+                GatedQuery::Unsupported,
+            )
+        })
+        .await;
+        assert_eq!(unsupported.unwrap_err(), FLEET_VIEW_UNSUPPORTED);
     }
 }

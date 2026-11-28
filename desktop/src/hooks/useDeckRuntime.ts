@@ -698,12 +698,25 @@ export function useDeckRuntime(): DeckRuntimeState {
       return kept.length === Object.keys(current).length ? current : Object.fromEntries(kept);
     });
   }, [fleet]);
+  /* Each deck's listings in the order they were asked for (round 10 of the
+     2026-11-28 review): every list call and every push takes the next number
+     for its deck, and a list answer is applied only while its number is still
+     that deck's latest. A call answered after a later call started, or after a
+     push arrived, is dropped rather than putting older views back. */
+  const fleetListingSeq = useRef({ next: 0, latest: new Map<string, number>() });
+  const nextFleetListing = useCallback((deckId: string): number => {
+    const seq = ++fleetListingSeq.current.next;
+    fleetListingSeq.current.latest.set(deckId, seq);
+    return seq;
+  }, []);
   useEffect(() => {
     if (typeof bridge.subscribeFleetViews !== "function") return;
     let active = true;
     let unsubscribe: (() => void) | undefined;
     void bridge.subscribeFleetViews((views) => {
-      if (active && views.deckId !== undefined) takeFleetViews(views.deckId, views);
+      if (!active || views.deckId === undefined) return;
+      nextFleetListing(views.deckId);
+      takeFleetViews(views.deckId, views);
     }).then((stop) => {
       if (active) unsubscribe = stop;
       else stop();
@@ -712,11 +725,17 @@ export function useDeckRuntime(): DeckRuntimeState {
       active = false;
       unsubscribe?.();
     };
-  }, [bridge, takeFleetViews]);
+  }, [bridge, nextFleetListing, takeFleetViews]);
   const listFleetViews = useCallback(async () => {
     if (typeof bridge.listFleetViews !== "function") return;
-    await Promise.all([...fleetDecks.current].map((deckId) => bridge.listFleetViews!(deckId).then((views) => takeFleetViews(deckId, views), () => takeFleetViews(deckId, null))));
-  }, [bridge, takeFleetViews]);
+    await Promise.all([...fleetDecks.current].map((deckId) => {
+      const seq = nextFleetListing(deckId);
+      const take = (views: FleetViews | null) => {
+        if (fleetListingSeq.current.latest.get(deckId) === seq) takeFleetViews(deckId, views);
+      };
+      return bridge.listFleetViews!(deckId).then(take, () => take(null));
+    }));
+  }, [bridge, nextFleetListing, takeFleetViews]);
   const fleetViewOpen = useMemo(() => (typeof bridge.fleetViewOpen === "function"
     ? (open: boolean) => void bridge.fleetViewOpen!(open).catch(() => undefined)
     : undefined), [bridge]);

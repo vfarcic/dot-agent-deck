@@ -618,3 +618,59 @@ describe("useDeckRuntime agent cards (PRD #2374)", () => {
     expect(result.current.agentCards?.[FIXTURE_DAEMON_ID]).toBeUndefined();
   });
 });
+
+describe("useDeckRuntime — fleet listings apply in the order they were asked for (round 10 of the 2026-11-28 review)", () => {
+  const views = (unowned: string) => ({ dispatchers: [], unownedAgents: [unowned] });
+  const stub = bridge as unknown as Record<string, unknown>;
+  afterEach(() => {
+    delete stub.listFleetViews;
+    delete stub.subscribeFleetViews;
+  });
+  beforeEach(() => {
+    vi.clearAllMocks();
+    const snapshot = createFixtureSnapshot("connected");
+    snapshot.connection = { ...snapshot.connection, fleetView: true };
+    bridge.connect.mockResolvedValue([snapshot]);
+    bridge.subscribe.mockResolvedValue(() => {});
+    bridge.onTerminalGeometry.mockReturnValue(() => {});
+  });
+
+  /** Scenario: two fleet listings of one deck are asked for, and the later one answers first. The later answer stays; the earlier one, arriving after it, is dropped rather than putting older views back. */
+  it("drops a listing answered after a later one", async () => {
+    const answers: Array<(value: unknown) => void> = [];
+    stub.listFleetViews = vi.fn(() => new Promise((resolve) => { answers.push(resolve); }));
+    const { result } = renderHook(() => useDeckRuntime());
+    await waitFor(() => expect(result.current.snapshot.connection.status).toBe("connected"));
+    let older: Promise<void> | undefined;
+    let newer: Promise<void> | undefined;
+    act(() => { older = result.current.listFleetViews!(); });
+    act(() => { newer = result.current.listFleetViews!(); });
+    await waitFor(() => expect(answers).toHaveLength(2));
+    await act(async () => { answers[1](views("newer")); await newer; });
+    expect(result.current.fleetViews?.[FIXTURE_DAEMON_ID]?.unownedAgents).toEqual(["newer"]);
+    await act(async () => { answers[0](views("older")); await older; });
+    expect(result.current.fleetViews?.[FIXTURE_DAEMON_ID]?.unownedAgents).toEqual(["newer"]);
+  });
+
+  /** Scenario: a listing is asked for, then the deck pushes a fresher one before the listing answers. The push stays; the listing that started before it is dropped. A listing asked after the push applies as usual. */
+  it("drops a listing answered after a push that arrived while it was in flight", async () => {
+    const answers: Array<(value: unknown) => void> = [];
+    let push: ((views: unknown) => void) | undefined;
+    stub.listFleetViews = vi.fn(() => new Promise((resolve) => { answers.push(resolve); }));
+    stub.subscribeFleetViews = vi.fn(async (listener: (views: unknown) => void) => { push = listener; return () => {}; });
+    const { result } = renderHook(() => useDeckRuntime());
+    await waitFor(() => expect(result.current.snapshot.connection.status).toBe("connected"));
+    await waitFor(() => expect(push).toBeDefined());
+    let listing: Promise<void> | undefined;
+    act(() => { listing = result.current.listFleetViews!(); });
+    await waitFor(() => expect(answers).toHaveLength(1));
+    act(() => push!({ ...views("pushed"), deckId: FIXTURE_DAEMON_ID }));
+    expect(result.current.fleetViews?.[FIXTURE_DAEMON_ID]?.unownedAgents).toEqual(["pushed"]);
+    await act(async () => { answers[0](views("stale")); await listing; });
+    expect(result.current.fleetViews?.[FIXTURE_DAEMON_ID]?.unownedAgents).toEqual(["pushed"]);
+    act(() => { listing = result.current.listFleetViews!(); });
+    await waitFor(() => expect(answers).toHaveLength(2));
+    await act(async () => { answers[1](views("later")); await listing; });
+    expect(result.current.fleetViews?.[FIXTURE_DAEMON_ID]?.unownedAgents).toEqual(["later"]);
+  });
+});

@@ -335,3 +335,37 @@ describe("desktop/fleet-view — the backend is told whether Fleet is open (roun
     expect(fleetViewOpen.mock.calls.every(([open]) => open === false)).toBe(true);
   });
 });
+
+describe("desktop/fleet-view — options and literal braces are drawn and sent whole (round 10 of the 2026-11-28 review)", () => {
+  /// Scenario: a ChoicePicker offers two options at the catalog's longest (200 characters) that differ only in their last character, shown as chips, beside a button "Ship {/pick}". Both chips show their whole text; picking the second makes the button show and send exactly it.
+  it("an option at the catalog's maximum length is drawn whole, picks and sends exactly", async () => {
+    const stem = "o".repeat(199);
+    const [first, second] = [`${stem}1`, `${stem}2`];
+    expect(second.length).toBe(200);
+    const runtime = fleetRuntime(fleetViews(messagesWith([
+      { id: "pick", component: "ChoicePicker", path: "/pick", options: [first, second], display: "chips", label: "Pick" },
+      { id: "ship", component: "PromptButton", agent: "dispatcher", text: "Ship {/pick}" },
+    ])) as never);
+    render(<AgentOverview runtime={runtime} onNavigate={() => undefined} />);
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    const view = within(screen.getByTestId(`fleet-view-dispatcher-${PANE}`));
+    expect(view.getByRole("button", { name: first }).textContent).toBe(first);
+    fireEvent.click(view.getByRole("button", { name: second }));
+    const ship = view.getByRole<HTMLButtonElement>("button", { name: `Ship ${second}` });
+    expect(ship.disabled).toBe(false);
+    await act(async () => { fireEvent.click(ship); });
+    expect(runtime.sendFleetControl).toHaveBeenCalledWith(expect.objectContaining({ sourceComponentId: "ship", text: `Ship ${second}`, values: { "/pick": second } }));
+  });
+
+  /// Scenario: a PromptButton's text holds `{/tmp/a.log}`, brace text the daemon keeps as literal because it is not a placeholder path. The button is enabled, shows the text as it is, and a click sends exactly it with no values.
+  it("brace text the daemon treats as literal leaves the button enabled and is sent exactly", async () => {
+    const text = "Tail {/tmp/a.log} and {/x y}";
+    const runtime = fleetRuntime(fleetViews(messagesWith([{ id: "tail", component: "PromptButton", agent: "dispatcher", text }])) as never);
+    render(<AgentOverview runtime={runtime} onNavigate={() => undefined} />);
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    const button = within(screen.getByTestId(`fleet-view-dispatcher-${PANE}`)).getByRole<HTMLButtonElement>("button", { name: text });
+    expect(button.disabled).toBe(false);
+    await act(async () => { fireEvent.click(button); });
+    expect(runtime.sendFleetControl).toHaveBeenCalledWith(expect.objectContaining({ sourceComponentId: "tail", text, values: {} }));
+  });
+});

@@ -308,3 +308,39 @@ describe("desktop/fleet-view — prose keeps its tabs and its joined text (round
     expect(runtime.sendFleetControl).toHaveBeenCalledWith(expect.objectContaining({ sourceComponentId: "go", text: `Ship ${family}` }));
   });
 });
+
+describe("desktop/fleet-view — Refresh's notice names only what was skipped (round 10 of the 2026-11-28 review)", () => {
+  /// Scenario: two dispatchers are on Fleet. Refresh on the first is refused, then Refresh on the second asks it; the first's notice stays. Refresh on the first again is skipped by the deck (an earlier request is unanswered) and says so; a later Refresh that asks it clears the notice.
+  it("a Refresh clears the notice only for the dispatcher it asked, and says when one was skipped", async () => {
+    const views = fleetViews();
+    const second = "pane-second-dispatcher";
+    views.dispatchers.push({ ...structuredClone(views.dispatchers[0]), dispatcherPaneId: second, agentId: "second", name: "Second dispatcher" });
+    const runtime = fleetRuntime(views);
+    const answers: Array<() => Promise<{ asked: boolean; askedAt: string }>> = [
+      async () => { throw new Error("the deck is gone"); },
+      async () => ({ asked: true, askedAt: SENT_AT }),
+      async () => ({ asked: false, askedAt: SENT_AT }),
+      async () => ({ asked: true, askedAt: SENT_AT }),
+    ];
+    runtime.requestFleetView.mockImplementation(async (_pane: string, force: boolean) => (force ? answers.shift()!() : { asked: true, askedAt: SENT_AT }));
+    draw(runtime);
+    openFleet();
+    await waitFor(() => expect(runtime.requestFleetView).toHaveBeenCalledTimes(2));
+    const refresh = (pane: string) => fireEvent.click(within(screen.getByTestId(`fleet-view-dispatcher-${pane}`)).getByRole("button", { name: "Refresh" }));
+    const notice = () => screen.queryByTestId("overview-fleet-notice")?.textContent ?? "";
+
+    refresh(PANE);
+    await waitFor(() => expect(notice()).toContain("the deck is gone"));
+    refresh(second);
+    await waitFor(() => expect(runtime.requestFleetView).toHaveBeenLastCalledWith(second, true));
+    await act(async () => { await Promise.resolve(); });
+    expect(notice(), "asking another dispatcher keeps the refused one's notice").toContain("the deck is gone");
+
+    refresh(PANE);
+    await waitFor(() => expect(notice()).toContain("not asked again"));
+
+    refresh(PANE);
+    await waitFor(() => expect(screen.queryByTestId("overview-fleet-notice")).toBeNull());
+    expect(runtime.requestFleetView.mock.calls.filter(([, force]) => force).map(([pane]) => pane)).toEqual([PANE, second, PANE, PANE]);
+  });
+});

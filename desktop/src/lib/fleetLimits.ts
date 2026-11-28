@@ -23,6 +23,8 @@ export const FLEET_LIMITS = {
   children: 200,
   /** Options one ChoicePicker offers (`MAX_OPTIONS`). */
   options: 50,
+  /** One ChoicePicker option's text (`MAX_SHORT_CHARS`): an option the daemon accepts is drawn whole. */
+  option: 200,
   /** Points one Chart draws (`MAX_CHART_POINTS`). */
   chartPoints: 50,
   /** Items one Timeline lists (`MAX_TIMELINE_ITEMS`). */

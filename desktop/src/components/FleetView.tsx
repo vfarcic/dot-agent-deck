@@ -169,8 +169,41 @@ function joined(value: unknown): string {
   return list.length <= 1 ? (list[0] ?? "") : `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}`;
 }
 
-/** A PromptButton's `{/path}` placeholder. */
-const PLACEHOLDER = /\{(\/[^}]*)\}/g;
+/** The longest placeholder path, the daemon's `MAX_PATH_CHARS` (`src/fleet_view.rs`). */
+const MAX_PATH_CHARS = 64;
+
+/** Whether `path` is a placeholder path as the daemon's `valid_path` reads one: `/` then letters, digits, `-`, `_` and single `/`s, at most {@link MAX_PATH_CHARS}. */
+function validPath(path: string): boolean {
+  return path.length > 1 && path.length <= MAX_PATH_CHARS && path.startsWith("/") && !path.endsWith("/") && !path.includes("//") && /^[A-Za-z0-9_/-]+$/.test(path.slice(1));
+}
+
+/**
+ * A PromptButton's `{/path}` placeholders, in order, read exactly as the
+ * daemon's `template_segments` reads them (`src/fleet_view.rs`): from each
+ * `{/` to the first `}` after it, a placeholder only when the path between
+ * is valid, and literal text otherwise — so `{/tmp/a.log}` is text the
+ * button sends as it is, not a placeholder nothing can fill (round 10 of the
+ * 2026-11-28 review). Both sides are checked against
+ * `tests/fixtures/fleet_view/placeholders.json`.
+ */
+function placeholderRuns(template: string): { index: number; end: number; path: string }[] {
+  const runs: { index: number; end: number; path: string }[] = [];
+  for (let from = 0; ;) {
+    const open = template.indexOf("{/", from);
+    if (open < 0) break;
+    const close = template.indexOf("}", open);
+    if (close < 0) break;
+    const path = template.slice(open + 1, close);
+    if (validPath(path)) runs.push({ index: open, end: close + 1, path });
+    from = close + 1;
+  }
+  return runs;
+}
+
+/** The paths of a PromptButton's placeholders, in order, as the daemon's `placeholders` lists them. */
+export function fleetPlaceholders(template: string): string[] {
+  return placeholderRuns(template).map((run) => run.path);
+}
 
 /** Code points in `value`, counted no further than `cap + 1`: a multi-megabyte value costs its cap. */
 function codePointsUpTo(value: string, cap: number): number {
@@ -204,10 +237,10 @@ function fillTemplate(template: string, values: ReadonlyMap<string, unknown>, em
     pieces.push(piece);
     length = Math.min(length + piece.length, limit + 1);
   };
-  for (const match of template.matchAll(PLACEHOLDER)) {
-    const literal = template.slice(last, match.index);
+  for (const run of placeholderRuns(template)) {
+    const literal = template.slice(last, run.index);
     add({ value: literal, length: codePointsUpTo(literal, limit) });
-    const path = match[1];
+    const path = run.path;
     let piece = filled.get(path);
     if (piece === undefined) {
       const value = joined(values.get(path));
@@ -216,7 +249,7 @@ function fillTemplate(template: string, values: ReadonlyMap<string, unknown>, em
     }
     if (piece.empty) missing = true;
     add(piece);
-    last = match.index + match[0].length;
+    last = run.end;
   }
   const tail = template.slice(last);
   add({ value: tail, length: codePointsUpTo(tail, limit) });
@@ -259,7 +292,7 @@ export function fleetPromptText(template: string, values: ReadonlyMap<string, un
 /** The value at each of a PromptButton's placeholder paths, as the deck checks the text against them. */
 export function fleetPromptValues(template: string, values: ReadonlyMap<string, unknown>): FleetControlValues {
   const out: FleetControlValues = {};
-  for (const [, path] of template.matchAll(PLACEHOLDER)) {
+  for (const path of fleetPlaceholders(template)) {
     const value = values.get(path);
     if (Array.isArray(value)) out[path] = bounded(value, FLEET_LIMITS.options).map(str).filter((entry) => entry !== "");
     else if (str(value) !== "") out[path] = str(value);
@@ -800,6 +833,14 @@ function PromptButton({ node, ctx }: { node: Component; ctx: DrawContext }) {
   );
 }
 
+/*
+ * A ChoicePicker. Each option is drawn whole up to the catalog's bound for an
+ * option (`FLEET_LIMITS.option`, the daemon's `MAX_SHORT_CHARS`), so two
+ * options the daemon accepts never look alike (round 10 of the 2026-11-28
+ * review); only text past that bound, from a daemon that let it through, is
+ * clamped on screen. What a pick sets, and so what a button sends, is always
+ * the option itself.
+ */
 function ChoicePicker({ node, ctx }: { node: Component; ctx: DrawContext }) {
   const path = str(node.path);
   const options = ids(node.options, FLEET_LIMITS.options);
@@ -821,7 +862,7 @@ function ChoicePicker({ node, ctx }: { node: Component; ctx: DrawContext }) {
         {label !== undefined && <span className="fleet-input-label">{label}</span>}
         <select className="fleet-select" value={[...chosen][0] ?? ""} onChange={(event) => VOICE_ACTIONS.pickFleetChoice.run({ pickFleetChoice: () => ctx.setValue(path, event.target.value) }, { text: event.target.value })}>
           <option value="" disabled>Choose…</option>
-          {options.map((option) => <option key={option} value={option}>{words(option, DISPLAY_LIMITS.name)}</option>)}
+          {options.map((option) => <option key={option} value={option}>{words(option, FLEET_LIMITS.option)}</option>)}
         </select>
       </label>
     );
@@ -832,7 +873,7 @@ function ChoicePicker({ node, ctx }: { node: Component; ctx: DrawContext }) {
         {label !== undefined && <span className="fleet-input-label" aria-hidden="true">{label}</span>}
         {options.map((option) => (
           <button key={option} type="button" className={`fleet-choice-chip${chosen.has(option) ? " is-chosen" : ""}`} aria-pressed={chosen.has(option)} onClick={() => VOICE_ACTIONS.pickFleetChoice.run({ pickFleetChoice: () => ctx.setValue(path, pick(option)) }, { text: option })}>
-            {chosen.has(option) && <Check size={11} aria-hidden="true" />}<span>{words(option, DISPLAY_LIMITS.name)}</span>
+            {chosen.has(option) && <Check size={11} aria-hidden="true" />}<span>{words(option, FLEET_LIMITS.option)}</span>
           </button>
         ))}
       </div>
@@ -844,7 +885,7 @@ function ChoicePicker({ node, ctx }: { node: Component; ctx: DrawContext }) {
       {options.map((option) => (
         <label key={option} className="fleet-check">
           <input type={multiple ? "checkbox" : "radio"} name={`${ctx.group}:${path}`} checked={chosen.has(option)} onChange={() => VOICE_ACTIONS.pickFleetChoice.run({ pickFleetChoice: () => ctx.setValue(path, pick(option)) }, { text: option })} />
-          <span>{words(option, DISPLAY_LIMITS.name)}</span>
+          <span>{words(option, FLEET_LIMITS.option)}</span>
         </label>
       ))}
     </fieldset>

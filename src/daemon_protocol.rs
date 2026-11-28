@@ -8747,10 +8747,12 @@ async fn handle_connection(
             write_resp(&mut stream, &AttachResponse::ok()).await?
         }
         AttachRequest::ListFleetViews => {
-            let list = crate::fleet_view_store::list(&registry, &state).await;
-            let resp = AttachResponse {
-                fleet_views: Some(list),
-                ..AttachResponse::ok()
+            let resp = match crate::fleet_view_store::list(&registry, &state).await {
+                Ok(list) => AttachResponse {
+                    fleet_views: Some(list),
+                    ..AttachResponse::ok()
+                },
+                Err(stalled) => AttachResponse::err(format!("list-fleet-views: {stalled}")),
             };
             write_resp(&mut stream, &resp).await?
         }
