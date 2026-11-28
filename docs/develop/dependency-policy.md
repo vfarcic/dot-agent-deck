@@ -77,7 +77,7 @@ This sample is biased toward success: it holds only merged PRs. The declared dep
 | eliminate in-flight work; cluster duplicates; dispatch coupled issues as one unit | `/issue-queue` steps 3–4, carried into `/prd-queue` | 2026-08-11 | C14, plus the duplicate pairs #470/#489 and #452/#490 |
 | fast-forward the dispatch base | `/dispatch-base` (then inside the queues) | 2026-08-31 | C12 |
 | simulate merge order with `git merge-tree`; spot duplicated fixes; land a sweep last; build `main` after a batch | `/land-prs` step 3 | 2026-09-27 | C4, C8, C13, C15 |
-| bug-fix units merge their own PR so later units start from an updated base | `/issue-queue` step 8 | 2026-10-03 | maintainer decision |
+| bug-fix units merge their own PR so later units start from an updated base; widened to every non-feature issue unit on 2026-11-28 | `/issue-queue` step 8 | 2026-10-03 | maintainer decision |
 | overlap check before every merge | `/merge-pr`, CLAUDE.md rule 8 | 2026-10-07 | C6, C7 (#1610) |
 | one base step for every dispatch; read the `cut from` clause | `/dispatch-base` | 2026-10-11 | C11 (#1638) |
 | disjoint file sets per cleanup mode; off-limits list | `/code-cleanup` | 2026-10-04, 2026-10-22 | C17 |
