@@ -2081,28 +2081,35 @@ fn decide(picked: &Picked<'_>, judged: &Judged<'_>) -> VoiceOutcome {
             // when there is a value to forgive, so a start with none never
             // waits on it.
             let alone = judged.alone(target);
-            // Only the pick's DECLARED params: one it does not declare is
-            // dropped by every dispatch ([`settle`]'s param loop), so it names
-            // nothing a redirect could lose. "Start the orchestration" over
-            // the form came back as `open_new_agent` with `mode` = "Orch:
-            // build" or "the orchestration" — a param that row does not have —
-            // in 3 of 18 replays on `gpt-6-luna` and was refused, although the
-            // meaning check listed the start in both votes (issue #2138).
-            let carries_a_value = answer
-                .params
-                .iter()
-                .filter(|(name, _)| row.params.iter().any(|spec| &spec.name == *name))
-                .map(|(_, value)| value)
-                .any(|value| {
-                    !value.trim().is_empty()
-                        && !restates_the_forms_deck(
+            // A value for a param the pick does NOT declare is dropped by
+            // every dispatch ([`settle`]'s param loop), so on its own it
+            // names no deck the start would drop — but it may still be what
+            // the user named: "start the billing orchestration" answered with
+            // `mode` = "billing" asks for an orchestration the form may not
+            // hold. So it is forgiven on the same terms a restated deck is:
+            // a start the meaning check reads as the request alone, naming no
+            // target, with no daemon the app knows said. "Start the
+            // orchestration" over the form came back as `open_new_agent` with
+            // `mode` = "Orch: build" or "the orchestration" in 3 of 18 replays
+            // on `gpt-6-luna` and was refused, although both votes listed the
+            // start (issue #2138; PR #2598 review, Greptile P1 and Qodo).
+            let declares = |name: &str| row.params.iter().any(|spec| spec.name == name);
+            let carries_a_value = answer.params.iter().any(|(name, value)| {
+                !value.trim().is_empty()
+                    && if declares(name) {
+                        !restates_the_forms_deck(
                             value,
                             alone && judged.names_no_target(),
                             transcript.text(),
                             decks,
                             new_agent,
                         )
-                });
+                    } else {
+                        !(alone
+                            && judged.names_no_target()
+                            && !names_a_known_deck(transcript.text(), decks))
+                    }
+            });
             if carries_a_value {
                 return VoiceOutcome::unavailable(transcript, row);
             }
@@ -2801,8 +2808,8 @@ fn said(spoken: &str, transcript: &str) -> bool {
 
 /// Whether `value`, answered with a pick that `unavailable_redirects` hands to
 /// the New agent dialog's start, only restates the form: it is the deck the
-/// form already describes, or no daemon at all, the meaning check found the utterance to be a
-/// request for the start and nothing else that names no target (`bare`:
+/// form already describes, or no daemon and no word that names anything, the
+/// meaning check found the utterance to be a request for the start and nothing else that names no target (`bare`:
 /// [`Judged::alone`] and [`Judged::names_no_target`], each from both votes),
 /// and the transcript names no daemon the app knows
 /// ([`names_a_known_deck`]). "Start agent" read over an open dialog came back
@@ -2833,17 +2840,18 @@ fn restates_the_forms_deck(
     let Some(form) = new_agent.and_then(|dialog| dialog.form.as_ref()) else {
         return false;
     };
-    // A value that is no daemon at all — the model's own words, such as the
-    // utterance itself ("Start orchestration") — names nothing the start
-    // could drop either (issue #2138: fixture `start-orchestration-button-label`,
-    // answered `open_new_agent` with `deck` = "Start orchestration" and
-    // refused in 2 of 3 full runs on `gpt-6-luna`). The same `bare` and
-    // known-deck refusals hold it, so a start on a daemon the user named or
-    // described is refused whatever the value.
+    // A value that is no daemon and made only of words that name nothing
+    // ([`content_words`]: "Start orchestration", "the run" — the start's own
+    // words echoed) names nothing the start could drop either (issue #2138:
+    // fixture `start-orchestration-button-label`, answered `open_new_agent`
+    // with `deck` = "Start orchestration" and refused in 2 of 3 full runs on
+    // `gpt-6-luna`). A value with a word of its own — a daemon misheard as
+    // "built box" — still refuses, whatever the classifier said (PR #2598
+    // review, Qodo).
     bare && !names_a_known_deck(transcript, decks)
         && match resolve_new_agent_deck_ref(value, decks) {
             DeckRefMatch::One { id, .. } => id == form.deck_id,
-            DeckRefMatch::None => true,
+            DeckRefMatch::None => content_words(value).is_empty(),
             DeckRefMatch::Ambiguous(_) => false,
         }
 }
@@ -20005,28 +20013,64 @@ mod tests {
             matches!(named, VoiceOutcome::Unavailable { .. }),
             "a daemon the user named, known or not, must not start the form: {named:?}"
         );
+        // A deck value with a word of its own — a daemon misheard — refuses
+        // even when the classifier read the start as naming no target (PR
+        // #2598 review, Qodo).
+        let misheard = start(
+            "start the agent on built box",
+            IntentAnswer::new("open_new_agent").with_param("deck", "built box"),
+            form.clone(),
+            decks(),
+            true,
+            bare,
+        )
+        .await;
+        assert!(
+            matches!(misheard, VoiceOutcome::Unavailable { .. }),
+            "a misheard daemon must not start the form's: {misheard:?}"
+        );
         // Issue #2138: a value for a param the pick does not declare is
-        // dropped by every dispatch, so it names nothing the start could lose:
+        // forgiven for a start that is the request alone and names no target:
         // "Start the orchestration" answered as `open_new_agent` with a
-        // `mode` (a param that row does not have) presses Start. Even one that
-        // names no form chip, and with `only` and `names_target` unanswered.
-        for (said, mode) in [
-            ("Start the orchestration", "Orch: build"),
-            ("Start the orchestration", "the orchestration"),
-        ] {
+        // `mode` (a param that row does not have) presses Start.
+        for mode in ["Orch: build", "the orchestration"] {
             let undeclared = start(
-                said,
+                "Start the orchestration",
                 IntentAnswer::new("open_new_agent").with_param("mode", mode),
                 form.clone(),
                 decks(),
-                false,
-                [None, None],
+                true,
+                bare,
             )
             .await;
             let VoiceOutcome::Dispatch { invoke, .. } = &undeclared else {
-                panic!("{said} with mode {mode:?}: expected a dispatch, got {undeclared:?}");
+                panic!("mode {mode:?}: expected a dispatch, got {undeclared:?}");
             };
-            assert_eq!(invoke, "startNewAgent", "{said} with mode {mode:?}");
+            assert_eq!(invoke, "startNewAgent", "mode {mode:?}");
+        }
+        // PR #2598 review (Greptile P1, Qodo): it is still what the user may
+        // have named, so a start that names a target, or that is not the
+        // request alone, is refused — the form's own chip is not started in
+        // place of the orchestration the user named.
+        for (alone, names_target) in [
+            (true, [Some(true), Some(false)]),
+            (false, bare),
+            (true, [None, None]),
+        ] {
+            let named = start(
+                "start the billing orchestration",
+                IntentAnswer::new("open_new_agent").with_param("mode", "billing"),
+                form.clone(),
+                decks(),
+                alone,
+                names_target,
+            )
+            .await;
+            assert!(
+                matches!(named, VoiceOutcome::Unavailable { .. }),
+                "an orchestration the user named must not start the form's \
+                 (only: {alone}, names_target: {names_target:?}): {named:?}"
+            );
         }
         // The echo is forgiven only for a start that names no target (final
         // review FR-1; PR #1788 review: Greptile P1, Qodo twice): a user who
