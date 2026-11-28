@@ -134,6 +134,7 @@ finally:
             "session.prompt" => EventType::Thinking,
             "session.idle" => EventType::Idle,
             "session.status" if payload["status"] == "idle" => EventType::Idle,
+            "session.status" if payload["status"] == "busy" => EventType::Thinking,
             "tool.execute.before" => EventType::ToolStart,
             "subagent.start" => EventType::SubagentStart,
             "subagent.stop" => EventType::SubagentStop,
