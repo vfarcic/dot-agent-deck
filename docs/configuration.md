@@ -365,6 +365,9 @@ level = 1.0
 | `voice.reading` | string | `"off"` | `"off"`, `"on"` (turns [reading](desktop/voice.md#reading) on: the app reads your agents' turns aloud); an unrecognised value means `"off"` |
 | `voice.reading_notice` | string | `"pending"` | `"pending"`, `"shown"`: whether the app has said where replies go, which it does the first time reading is turned on; an unrecognised value means `"pending"` |
 | `voice.speech` | string | `"auto"` | `"auto"`, `"provider"`, `"system"`: where reading's voice comes from; an unrecognised value means `"auto"` |
+| `voice.read_aloud.route` | string | `"auto"` | `"auto"`, `"chat_audio"`, `"audio_speech"`: how the Commands server is asked for reading's voice ([Where the voice comes from](desktop/voice.md#where-the-voice-comes-from)); an unrecognised value means `"auto"` |
+| `voice.read_aloud.model` | string | absent: `gpt-audio-1.5` on chat audio, `gpt-4o-mini-tts` on the speech endpoint | `gpt-4o-mini-tts`, `tts-1` and `tts-1-hd` while Commands is OpenAI's are read as absent ([why](desktop/voice.md#where-the-voice-comes-from)) |
+| `voice.read_aloud.voice` | string | absent: `alloy` | any voice the server offers |
 | `voice.transcription.backend` | string | `"local"` | `"local"` (no key; the endpoint must be on this machine), `"remote"` |
 | `voice.transcription.endpoint` | URL | `http://127.0.0.1:18000/v1/audio/transcriptions` for `local`, `https://api.openai.com/v1/audio/transcriptions` for `remote` | any URL; a `local` backend refuses one that is not a loopback address |
 | `voice.transcription.model` | string | `Systran/faster-whisper-tiny.en` for `local`, `gpt-transcribe` for `remote` | `whisper-1` at OpenAI's endpoint is read as `gpt-transcribe` ([why](desktop/voice.md#settings--voice)) |

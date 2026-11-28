@@ -73,6 +73,7 @@ const BOTH_KEYED = {
     transcription: { ...VOICE_STAGE_PRESETS.transcription.remote, language: "en" },
     labels: "shared",
     speech: "auto",
+    read_aloud: { route: "auto", model: null, voice: null },
     reading: "off",
     reading_notice: "pending",
   },
@@ -199,6 +200,7 @@ describe("VoicePanel", () => {
           transcription: { ...VOICE_STAGE_PRESETS.transcription.remote, language: "en" },
           labels: "shared",
           speech: "auto",
+          read_aloud: { route: "auto", model: null, voice: null },
           reading: "off",
           reading_notice: "pending",
         },
@@ -763,5 +765,80 @@ describe("VoicePanel reading settings (PRD #1497 D4, D9)", () => {
     expect(within(group).getByRole("radio", { name: "Auto" })).toBeChecked();
     fireEvent.click(within(group).getByRole("radio", { name: "System" }));
     expect(onSave).toHaveBeenCalledWith(expect.objectContaining({ voice: { ...DEFAULT_VOICE_SETTINGS, speech: "system" } }));
+  });
+
+  /**
+   * Scenario (issue #2538): on the OpenAI defaults the panel shows a
+   * Read-aloud route select on Auto and empty Read-aloud model and voice
+   * fields naming `gpt-audio-1.5` and `alloy`. Choosing Speech endpoint, typing
+   * a model and a voice, and then emptying the model each save
+   * `[voice.read_aloud]`, the emptied model as `null` (the default).
+   */
+  it("offers the read-aloud route, model and voice, empty meaning the default", () => {
+    const { onSave } = renderPanel();
+    const route = screen.getByLabelText("Read-aloud route");
+    expect(route).toHaveValue("auto");
+    expect(Array.from((route as HTMLSelectElement).options).map((option) => option.value))
+      .toEqual(["auto", "chat_audio", "audio_speech"]);
+    const model = screen.getByLabelText("Read-aloud model");
+    const voice = screen.getByLabelText("Read-aloud voice");
+    expect(model).toHaveValue("");
+    expect(model).toHaveAttribute("placeholder", "gpt-audio-1.5");
+    expect(screen.getByTestId("voice-read-aloud-model-hint")).toHaveTextContent("Empty uses gpt-audio-1.5.");
+    expect(voice).toHaveAttribute("placeholder", "alloy");
+
+    fireEvent.change(route, { target: { value: "audio_speech" } });
+    expect(onSave).toHaveBeenLastCalledWith(expect.objectContaining({
+      voice: { ...DEFAULT_VOICE_SETTINGS, read_aloud: { route: "audio_speech", model: null, voice: null } },
+    }));
+
+    fireEvent.change(model, { target: { value: "  gpt-audio  " } });
+    fireEvent.blur(model);
+    expect(onSave).toHaveBeenLastCalledWith(expect.objectContaining({
+      voice: { ...DEFAULT_VOICE_SETTINGS, read_aloud: { route: "auto", model: "gpt-audio", voice: null } },
+    }));
+    fireEvent.change(voice, { target: { value: "marin" } });
+    fireEvent.keyDown(voice, { key: "Enter" });
+    expect(onSave).toHaveBeenLastCalledWith(expect.objectContaining({
+      voice: { ...DEFAULT_VOICE_SETTINGS, read_aloud: { route: "auto", model: null, voice: "marin" } },
+    }));
+  });
+
+  /** Scenario (issue #2538): emptying a model the user set saves `null`, so the route's default is used again. */
+  it("saves an emptied read-aloud model as the default", () => {
+    const { onSave } = renderPanel({
+      voice: { ...DEFAULT_VOICE_SETTINGS, read_aloud: { route: "auto", model: "gpt-audio", voice: "marin" } },
+    });
+    const model = screen.getByLabelText("Read-aloud model");
+    expect(model).toHaveValue("gpt-audio");
+    fireEvent.change(model, { target: { value: "" } });
+    fireEvent.blur(model);
+    expect(onSave).toHaveBeenCalledWith(expect.objectContaining({
+      voice: { ...DEFAULT_VOICE_SETTINGS, read_aloud: { route: "auto", model: null, voice: "marin" } },
+    }));
+  });
+
+  /**
+   * Scenario (issue #2538): at a server that is not OpenAI's, Auto asks the
+   * speech endpoint, so an empty model names `gpt-4o-mini-tts`; overridden to
+   * Chat audio it names `gpt-audio-1.5`. Anthropic's Commands connection has
+   * no voice, so the rows are not shown.
+   */
+  it("names the read-aloud default for the route the address and override pick", () => {
+    const local = { ...VOICE_STAGE_PRESETS.intent.openai_compatible, endpoint: "http://127.0.0.1:8880/v1/chat/completions" };
+    renderPanel({ voice: { ...DEFAULT_VOICE_SETTINGS, intent: local } });
+    expect(screen.getByLabelText("Read-aloud model")).toHaveAttribute("placeholder", "gpt-4o-mini-tts");
+    expect(screen.getByTestId("voice-read-aloud-route-hint")).toHaveTextContent(/speech endpoint at any other server/);
+    document.body.innerHTML = "";
+
+    renderPanel({
+      voice: { ...DEFAULT_VOICE_SETTINGS, intent: local, read_aloud: { route: "chat_audio", model: null, voice: null } },
+    });
+    expect(screen.getByLabelText("Read-aloud model")).toHaveAttribute("placeholder", "gpt-audio-1.5");
+    document.body.innerHTML = "";
+
+    renderPanel(KEYED);
+    expect(screen.queryByLabelText("Read-aloud route")).toBeNull();
+    expect(screen.queryByLabelText("Read-aloud model")).toBeNull();
   });
 });

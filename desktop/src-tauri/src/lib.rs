@@ -5533,11 +5533,14 @@ async fn desktop_voice_speech_audio(
     let ticket = voice_state.speech.register(&text);
     let settings = voice_settings_now().await.map_err(SpeechError::failed)?;
     voice::speech::speech_permitted(&settings, &text).map_err(SpeechError::refused)?;
-    let intent = settings.intent;
+    let crate::settings::VoiceSettings {
+        intent, read_aloud, ..
+    } = settings;
     let revoked = voice_state.speech.prepared_for(ticket, intent.clone());
     let audio = voice::speech::unless_revoked(
         voice::speech::synthesise(
             &intent,
+            &read_aloud,
             Arc::new(KeychainSecretStore::new()),
             &text,
             || async { voice::speech::permitted_on(&voice_settings_now().await?, &intent, &text) },
