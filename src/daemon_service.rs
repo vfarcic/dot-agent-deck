@@ -345,6 +345,31 @@ pub fn plan_install(observed: InstallObservation) -> InstallPlan {
     }
 }
 
+/// How `install` starts a launchd job that has no process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LaunchdStart {
+    /// Not loaded: `bootstrap` loads the plist just written and starts it.
+    Bootstrap,
+    /// Loaded and the plist is unchanged: `kickstart` starts the loaded job
+    /// (`bootstrap` refuses a loaded one).
+    Kickstart,
+    /// Loaded, and the plist changed: `bootout`, then `bootstrap`. launchd
+    /// runs the definition it loaded, not the file, so a `kickstart` here
+    /// would start the old plist: with changed socket overrides the daemon
+    /// binds where this shell no longer looks (issue #1176, measured on
+    /// GitHub's macOS runners). The job has no process, so unloading it
+    /// stops nothing.
+    Reload,
+}
+
+pub fn launchd_start(loaded: bool, changed: bool) -> LaunchdStart {
+    match (loaded, changed) {
+        (false, _) => LaunchdStart::Bootstrap,
+        (true, false) => LaunchdStart::Kickstart,
+        (true, true) => LaunchdStart::Reload,
+    }
+}
+
 /// What `uninstall` does with the launchd job. (systemd needs no decision:
 /// `disable` without `--now` never stops the unit.)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -543,6 +568,19 @@ fn launchd_job(target: &str) -> Result<Option<Option<u32>>, String> {
         .then(|| launchd_job_pid(&String::from_utf8_lossy(&output.stdout))))
 }
 
+/// `bootout` can return before launchd has finished removing the job, and a
+/// `bootstrap` in that window fails. Wait a few seconds at most for
+/// `launchctl print` to stop finding it; a job still there afterwards is left
+/// to the `bootstrap` to report.
+async fn wait_until_unloaded(target: &str) {
+    for _ in 0..20 {
+        if matches!(launchd_job(target), Ok(None)) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+}
+
 /// The unit file systemd reports loading `SYSTEMD_UNIT` from, or empty.
 fn systemd_fragment_path() -> Result<String, String> {
     let output = run_tool(
@@ -680,11 +718,19 @@ async fn install_launchd(file: &Path, changed: bool) -> Result<(), String> {
     }) {
         InstallPlan::EnableAndStart => {
             // A loaded job whose daemon was stopped stays loaded, and
-            // `bootstrap` refuses a loaded job; `kickstart` starts it.
-            if loaded {
-                run_tool_ok("launchctl", &["kickstart", &target])?;
-            } else {
-                run_tool_ok("launchctl", &["bootstrap", &launchd_domain(), &file])?;
+            // `bootstrap` refuses a loaded job; see [`LaunchdStart`].
+            match launchd_start(loaded, changed) {
+                LaunchdStart::Bootstrap => {
+                    run_tool_ok("launchctl", &["bootstrap", &launchd_domain(), &file])?;
+                }
+                LaunchdStart::Kickstart => {
+                    run_tool_ok("launchctl", &["kickstart", &target])?;
+                }
+                LaunchdStart::Reload => {
+                    run_tool_ok("launchctl", &["bootout", &target])?;
+                    wait_until_unloaded(&target).await;
+                    run_tool_ok("launchctl", &["bootstrap", &launchd_domain(), &file])?;
+                }
             }
             if !wait_for_daemon().await {
                 return Err(format!(
@@ -694,9 +740,6 @@ async fn install_launchd(file: &Path, changed: bool) -> Result<(), String> {
                 ));
             }
             println!("the daemon is running as LaunchAgent {LAUNCHD_LABEL}");
-            if loaded && changed {
-                println!("the new plist applies from your next login");
-            }
         }
         InstallPlan::EnableKeepRunning => {
             if changed {
@@ -709,10 +752,15 @@ async fn install_launchd(file: &Path, changed: bool) -> Result<(), String> {
             }
         }
         InstallPlan::EnableOnly => {
-            let start = if loaded {
-                format!("launchctl kickstart {target}")
-            } else {
-                format!("launchctl bootstrap {} {file}", launchd_domain())
+            let start = match launchd_start(loaded, changed) {
+                LaunchdStart::Bootstrap => {
+                    format!("launchctl bootstrap {} {file}", launchd_domain())
+                }
+                LaunchdStart::Kickstart => format!("launchctl kickstart {target}"),
+                LaunchdStart::Reload => format!(
+                    "launchctl bootout {target}`, then `launchctl bootstrap {} {file}",
+                    launchd_domain()
+                ),
             };
             println!(
                 "a daemon not started by launchd is running, so the LaunchAgent was not \
@@ -1006,6 +1054,16 @@ mod tests {
         assert_eq!(plan(false, true), InstallPlan::EnableOnly);
         assert_eq!(plan(true, true), InstallPlan::EnableKeepRunning);
         assert_eq!(plan(true, false), InstallPlan::EnableKeepRunning);
+    }
+
+    /// Issue #1176: a reinstall that changed the plist must not `kickstart`
+    /// the job launchd already loaded, which would run the old definition.
+    #[test]
+    fn a_changed_plist_reloads_a_loaded_job_instead_of_kickstarting_it() {
+        assert_eq!(launchd_start(false, false), LaunchdStart::Bootstrap);
+        assert_eq!(launchd_start(false, true), LaunchdStart::Bootstrap);
+        assert_eq!(launchd_start(true, false), LaunchdStart::Kickstart);
+        assert_eq!(launchd_start(true, true), LaunchdStart::Reload);
     }
 
     #[test]

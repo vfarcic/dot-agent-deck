@@ -23,7 +23,7 @@ Everything under [Required](#required) must hold before `remote add` succeeds an
 | Linux on x86_64 | Yes | `linux-amd64` |
 | Linux on aarch64 / arm64 | Yes | `linux-arm64` |
 | macOS on Apple Silicon | Yes; see [macOS as a remote host](#macos-as-a-remote-host) | `darwin-arm64` |
-| macOS on Intel | Not tested. `remote add` installs the Intel build the release publishes, but no Intel Mac has been run as a host. | `darwin-amd64` |
+| macOS on Intel | Yes; see [macOS as a remote host](#macos-as-a-remote-host) | `darwin-amd64` |
 | Windows | No. `remote add` refuses it (`Remote arch is …`), and there is no Windows daemon build. Windows works as the laptop. | none |
 
 #### Which Linux distribution
@@ -154,13 +154,13 @@ export DOT_AGENT_DECK_ATTACH_SOCKET="$HOME/.local/state/dot-agent-deck/attach.so
 ```
 
 - **In a startup file that a plain ssh command reads.** `connect`, and the desktop app when it connects to the host, run the deck there as a command over ssh, not in a login shell, and such a command reads fewer of your startup files: with zsh, the default shell on macOS, only `~/.zshenv`, not `~/.zprofile` or `~/.zshrc`. Check from your laptop: `ssh <target> 'echo $DOT_AGENT_DECK_ATTACH_SOCKET'` prints the path. If it prints nothing, `connect` looks for the daemon at the default socket instead, and starts another daemon there when none answers.
-- **In the service**, if you run one: run `daemon install` again from a shell that has them set. It copies them into the systemd unit or the LaunchAgent ([What the service changes](daemon-service.md#what-the-service-changes)), and the service uses them from its next start (on macOS, from your next login).
+- **In the service**, if you run one: run `daemon install` again from a shell that has them set. It copies them into the systemd unit or the LaunchAgent ([What the service changes](daemon-service.md#what-the-service-changes)), and the service uses them from its next start. If the service's daemon is running, stop it first with `dot-agent-deck daemon stop`, once no agents need it: a running daemon keeps the sockets it started on, and `connect`, looking at the new ones, would start a second daemon there.
 
 A restrictive `umask 077` in the unit or login profile is a sound default on a shared host: it does not change the sockets' mode, but it does apply to other files the daemon and agents write.
 
 ## macOS as a remote host
 
-A Mac on Apple Silicon works as a host: `remote add`, `connect`, a Claude Code agent working in a pane, disconnecting and reconnecting have been run end to end. An Intel Mac has not been tested as a host. Four things differ from Linux.
+A Mac on Apple Silicon works as a host: `remote add`, `connect`, a Claude Code agent working in a pane, disconnecting and reconnecting have been run end to end. On an Intel Mac, `remote add`, `connect`, the service and agents' status reports and `work-done` have been run; a Claude Code agent has not. Four things differ from Linux.
 
 **Enable Remote Login.** In System Settings → General → Sharing, turn on **Remote Login** so the Mac accepts ssh.
 
@@ -174,9 +174,9 @@ sudo pmset -a displaysleep 15  # screen off after 15 minutes
 sudo pmset -a disksleep 0
 ```
 
-**Sockets are in the temp directory.** macOS does not set `XDG_RUNTIME_DIR`, so the sockets use the temp-directory fallback in [Where the deck puts its files](#where-the-deck-puts-its-files) unless you set `DOT_AGENT_DECK_SOCKET` and `DOT_AGENT_DECK_ATTACH_SOCKET`, in `~/.zshenv` ([Daemon socket security](#daemon-socket-security)). Those overrides have not been exercised on macOS.
+**Sockets are in the temp directory.** macOS does not set `XDG_RUNTIME_DIR`, so the sockets use the temp-directory fallback in [Where the deck puts its files](#where-the-deck-puts-its-files) unless you set `DOT_AGENT_DECK_SOCKET` and `DOT_AGENT_DECK_ATTACH_SOCKET`, in `~/.zshenv` ([Daemon socket security](#daemon-socket-security)).
 
-**Restarting after a reboot** needs a LaunchAgent. `~/.local/bin/dot-agent-deck daemon install`, run on the Mac, writes and loads one; this has not been tested on a Mac yet. Two constraints apply to any LaunchAgent:
+**Restarting after a reboot** needs a LaunchAgent. `~/.local/bin/dot-agent-deck daemon install`, run on the Mac, writes and loads one, and launchd starts the daemon again after a crash; coming back after a reboot has not been tested on a Mac yet. Two constraints apply to any LaunchAgent:
 
 - **It starts at GUI login, not at boot.** An unattended Mac needs automatic login to come back after a reboot, and FileVault asks for a password at startup before any automatic login. Decide that trade-off deliberately.
 - **It does not read your shell profile** except for the `PATH` the daemon captures itself. Anything else the agents need, such as an `ANTHROPIC_API_KEY`, goes in the LaunchAgent's `EnvironmentVariables`.
