@@ -18501,6 +18501,15 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** desktop input interpolation, stale-revision refusal or a live dispatcher acting on the text.
 - **Platform coverage:** mac+linux.
 
+#### fleet-view/live
+
+##### fleet-view/live/001 — A real dispatcher composes the fleet view it is asked for and acts on a pressed control.
+- **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_fleet_view_live.rs`, `#![cfg(all(feature = "e2e", feature = "e2e-live"))]`): a real interactive dispatcher opened through the new-pane form's dispatcher mode, so it runs with the deck's real seed and its fleet line; the test sends what the desktop sends (`request-fleet-view {force:false}`, `fleet-control`) over the sandbox daemon's attach socket.
+- **Agent:** Claude Code on Haiku, through a launcher with `--allowedTools Bash Read Write`; imported credentials and per-folder trust seeded for the fixture directory.
+- **Asserts:** five ListFleetViews reads of an idle dispatcher add nothing to its inbox and set no request; an ordinary open asks the dispatcher with no view, and the deck's compose request bound to its agent is acknowledged; the dispatcher's own `fleet send` stores a view (revision 1 or more, so validated) with a PromptButton; pressing the view's `Delete <sentinel>` button with its exact text reads delivered in the listing's deliveries; the dispatcher then deletes the uniquely named sentinel file, which it was told to leave alone until the user decides.
+- **Does not assert:** the view's layout beyond its buttons; desktop drawing (desktop tests); deck-checked reference facts; that the first send was accepted (a refused send fixed and resent is the designed loop, and the test reports whether a refusal appeared on the dispatcher's screen).
+- **Platform coverage:** mac+linux, on a developer's machine only (lane 2 runs nowhere in CI).
+
 ## Test Case Catalog — Failed tool calls (issue #1835)
 
 ##### hooks/install/024 — Claude Code's `PostToolUseFailure` hook is installed for a Claude Code that accepts it, and only then.
