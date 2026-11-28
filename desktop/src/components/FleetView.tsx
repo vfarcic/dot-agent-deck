@@ -462,7 +462,8 @@ export type FleetPick = { picker: FleetPickerOnScreen; options: string[] } | { r
  * for all of them. The words are read two ways, as one whole option and,
  * where they hold "and" or a comma, as several options; when both readings
  * name options the words are refused, naming both, rather than one reading
- * silently winning (round-3 verification, 2026-11-28). Refused, with what to
+ * silently winning (round-3 verification, 2026-11-28). The split reading
+ * names options only where one picker offers every part of it. Refused, with what to
  * say, when no picker offers them, more than one does, or a single-choice
  * picker is given several.
  */
@@ -476,24 +477,29 @@ export function resolveFleetPick(pickers: readonly FleetPickerOnScreen[], spoken
      and "merge") are an ambiguity, not an absence (review of 2026-11-28). */
   const matchIn = (picker: FleetPickerOnScreen, words: string): string[] => picker.options.filter((option) => comparableWords(option) === words);
   const quoted = (option: string) => `“${displayText(option, DISPLAY_LIMITS.name)}”`;
-  /* One reading of the words: `undefined` where it names no option at all. */
+  /* One reading of the words: `undefined` where it names no option at all. A
+     reading is complete in a picker only when that picker offers every named
+     part; a picker that lacks one of them is not this reading, so an
+     ambiguity there is not a competing reading either (round 7 of the
+     2026-11-28 review, item 1). */
   const read = (named: readonly string[]): FleetPick | undefined => {
-    /* Any picker where the words fit more than one option refuses the whole
-       pick: falling through to another picker, or to reading "and" as two
-       options, would pick something the user may not have meant. */
-    for (const picker of pickers) {
-      for (const words of named) {
-        const fits = matchIn(picker, words);
-        if (fits.length > 1) {
-          const listed = fits.slice(0, 3).map(quoted).join(fits.length === 2 ? " and " : ", ");
-          return { refused: `“${displayText(words, DISPLAY_LIMITS.name)}” fits ${fits.length} options of one choice on the Fleet view (${listed}${fits.length > 3 ? ", …" : ""}), so nothing was picked. Pick it with the mouse or keyboard.` };
-        }
+    const complete = pickers.flatMap((picker) => {
+      const fits = named.map((words) => matchIn(picker, words));
+      return fits.every((fit) => fit.length > 0) ? [{ picker, fits }] : [];
+    });
+    /* Any complete reading where a part fits more than one option of its
+       picker refuses the whole pick: falling through to another picker, or to
+       reading "and" as two options, would pick something the user may not
+       have meant. */
+    for (const { fits } of complete) {
+      const at = fits.findIndex((fit) => fit.length > 1);
+      if (at >= 0) {
+        const fit = fits[at];
+        const listed = fit.slice(0, 3).map(quoted).join(fit.length === 2 ? " and " : ", ");
+        return { refused: `“${displayText(named[at], DISPLAY_LIMITS.name)}” fits ${fit.length} options of one choice on the Fleet view (${listed}${fit.length > 3 ? ", …" : ""}), so nothing was picked. Pick it with the mouse or keyboard.` };
       }
     }
-    const found = pickers.flatMap((picker) => {
-      const options = named.map((words) => matchIn(picker, words)[0]);
-      return options.every((option): option is string => option !== undefined) ? [{ picker, options: [...new Set(options)] }] : [];
-    });
+    const found = complete.map(({ picker, fits }) => ({ picker, options: [...new Set(fits.map((fit) => fit[0]))] }));
     if (found.length > 1) return { refused: `${found.length} choices on the Fleet view offer “${shown}”, so nothing was picked. Pick it with the mouse or keyboard.` };
     const [match] = found;
     if (!match) return undefined;

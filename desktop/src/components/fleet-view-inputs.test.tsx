@@ -281,6 +281,27 @@ describe("desktop/fleet-view — unpick and clear are separate verbs (round-3 ve
     expect(resolveFleetPick([picker("a", ["hold"], true), picker("b", ["alpha", "beta"], true)], "alpha and beta")).toMatchObject({ picker: { componentId: "b" }, options: ["alpha", "beta"] });
     expect(resolveFleetPick([picker("a", ["alpha and beta", "hold"], true), picker("b", ["gamma"], true)], "alpha and beta")).toMatchObject({ picker: { componentId: "a" }, options: ["alpha and beta"] });
   });
+
+  /// Scenario: choice A offers an option "alpha and beta"; choice B offers "alpha", "Alpha" and "gamma" but no beta. No choice offers both alpha and beta, so the split reading is incomplete and B's two alphas are no competing reading: "pick alpha and beta" picks A's one option, and "unpick alpha and beta" then takes it out again.
+  it("a split reading that no one choice completes is not a competing reading, even where a part is ambiguous", () => {
+    expect(resolveFleetPick([picker("a", ["alpha and beta", "hold"]), picker("b", ["alpha", "Alpha", "gamma"])], "alpha and beta")).toMatchObject({ picker: { componentId: "a" }, options: ["alpha and beta"] });
+    const views = fleetViews(messagesWith([
+      { id: "a", component: "ChoicePicker", path: "/a", options: ["alpha and beta", "hold"], multiple: true, label: "First" },
+      { id: "b", component: "ChoicePicker", path: "/b", options: ["alpha", "Alpha", "gamma"], multiple: true, label: "Second" },
+    ], { "/a": [], "/b": ["gamma"] })) as unknown as FleetViews;
+    const { result } = mount(views);
+    act(() => { expect(result.current.voice.pickFleetChoice?.("alpha and beta")).toBeUndefined(); });
+    expect(result.current.valuesFor(DECK)(PANE).get("/a")).toEqual(["alpha and beta"]);
+    act(() => { expect(result.current.voice.unpickFleetChoice?.("alpha and beta")).toBeUndefined(); });
+    expect(result.current.valuesFor(DECK)(PANE).get("/a")).toEqual([]);
+    expect(result.current.valuesFor(DECK)(PANE).has("/b")).toBe(false);
+  });
+
+  /// Scenario: choice B offers "alpha", "Alpha" and "beta", so it completes the split reading of "alpha and beta" with an ambiguous part. That ambiguity is still refused, rather than A's whole option being picked.
+  it("an ambiguous part inside a split reading one choice completes is still refused", () => {
+    expect(resolveFleetPick([picker("a", ["alpha and beta", "hold"], true), picker("b", ["alpha", "Alpha", "beta"], true)], "alpha and beta")).toEqual({ refused: expect.stringContaining("could be the option “alpha and beta”") });
+    expect(resolveFleetPick([picker("b", ["alpha", "Alpha", "beta"], true)], "alpha and beta")).toEqual({ refused: expect.stringMatching(/“alpha” fits 2 options/) });
+  });
 });
 
 describe("desktop/fleet-view — a button's tooltip names its real recipient (review of 2026-11-28)", () => {
