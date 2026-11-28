@@ -815,6 +815,8 @@ pub(crate) mod tests {
                 "retry_inbox_message".to_string(),
                 "cancel_inbox_message".to_string(),
                 "set_overview_mode".to_string(),
+                "refresh_fleet_view".to_string(),
+                "press_fleet_control".to_string(),
                 "show_agent_card".to_string(),
                 "next_agent_card".to_string(),
                 "previous_agent_card".to_string(),

@@ -263,6 +263,12 @@ reason = "`TextRow` forwards a text input's edits to its `onChange` prop: field 
 [[site]]
 file = "desktop/src/components/AgentOverview.tsx"
 handler = "onClick"
+code = "fleetView.dismissNotice"
+reason = "Dismisses the Fleet view's notice that a Refresh was not sent; a notification dismissal, not a capability. The Refresh itself dispatches through `refreshFleetView`."
+
+[[site]]
+file = "desktop/src/components/AgentOverview.tsx"
+handler = "onClick"
 code = "onAddDaemon"
 reason = "The empty-agents note's Add a daemon button forwards a prop the overview builds as one `VOICE_ACTIONS.addDaemon.run(…)` call (PRD #2274); voice reaches the same dialog through `add_daemon`."
 
@@ -855,6 +861,38 @@ file = "desktop/src/components/EndpointsPanel.tsx"
 handler = "onClick"
 code = "onRemove"
 reason = "Settings → Daemons Remove: deletes a saved endpoint; kept off voice so a misheard utterance cannot delete configuration."
+
+# --- desktop/src/components/FleetView.tsx ---
+
+[[site]]
+file = "desktop/src/components/FleetView.tsx"
+handler = "onChange"
+code = "(event) => ctx.setValue(path, event.target.value)"
+reason = "PRD #2557: a keystroke or choice into a field of a dispatcher's Fleet view (its TextField, or a dropdown ChoicePicker), which only fills the text a PromptButton shows; nothing is sent until that button is pressed, which dispatches through `pressFleetControl` (voice presses it by its text)."
+
+[[site]]
+file = "desktop/src/components/FleetView.tsx"
+handler = "onChange"
+code = "(event) => ctx.setValue(path, event.target.value)"
+reason = "PRD #2557: a keystroke or choice into a field of a dispatcher's Fleet view (its TextField, or a dropdown ChoicePicker), which only fills the text a PromptButton shows; nothing is sent until that button is pressed, which dispatches through `pressFleetControl` (voice presses it by its text)."
+
+[[site]]
+file = "desktop/src/components/FleetView.tsx"
+handler = "onChange"
+code = "(event) => ctx.setValue(path, event.target.value)"
+reason = "PRD #2557: a keystroke or choice into a field of a dispatcher's Fleet view (its TextField, or a dropdown ChoicePicker), which only fills the text a PromptButton shows; nothing is sent until that button is pressed, which dispatches through `pressFleetControl` (voice presses it by its text)."
+
+[[site]]
+file = "desktop/src/components/FleetView.tsx"
+handler = "onChange"
+code = "() => ctx.setValue(path, pick(option))"
+reason = "Gap: PRD #2557: ticks or picks one option of a dispatcher's Fleet view ChoicePicker (checkbox, radio or chip), which fills the text a PromptButton shows; nothing is sent until that button is pressed through `pressFleetControl`. Voice presses a button by its text but cannot pick an option yet, so a button whose text needs a pick is not voice-reachable."
+
+[[site]]
+file = "desktop/src/components/FleetView.tsx"
+handler = "onClick"
+code = "() => ctx.setValue(path, pick(option))"
+reason = "Gap: PRD #2557: ticks or picks one option of a dispatcher's Fleet view ChoicePicker (checkbox, radio or chip), which fills the text a PromptButton shows; nothing is sent until that button is pressed through `pressFleetControl`. Voice presses a button by its text but cannot pick an option yet, so a button whose text needs a pick is not voice-reachable."
 
 # --- desktop/src/components/GitHubPanel.tsx ---
 

@@ -233,6 +233,9 @@ pub(crate) struct AgentView {
     /// PRD #2374: the agent cards must be re-read — the subscription is new,
     /// a card's doorbell rang, or the reconciliation tick fired.
     cards_due: bool,
+    /// PRD #2557: the fleet views must be re-read — the subscription is new
+    /// or a fleet-view doorbell rang.
+    fleet_views_due: bool,
 }
 
 impl Default for AgentView {
@@ -250,6 +253,7 @@ impl Default for AgentView {
             folded: 0,
             host_metrics: None,
             cards_due: true,
+            fleet_views_due: true,
         }
     }
 }
@@ -280,11 +284,17 @@ impl AgentView {
         self.host_metrics = None;
         self.due = Some(FetchReason::Resubscribed);
         self.cards_due = true;
+        self.fleet_views_due = true;
     }
 
     /// PRD #2374: whether the agent cards must be re-read, clearing it.
     pub(crate) fn take_cards_due(&mut self) -> bool {
         std::mem::take(&mut self.cards_due)
+    }
+
+    /// PRD #2557: whether the fleet views must be re-read, clearing it.
+    pub(crate) fn take_fleet_views_due(&mut self) -> bool {
+        std::mem::take(&mut self.fleet_views_due)
     }
 
     /// PRD #1258 M4: keep the host-metrics answer that came with the last fetch.
@@ -322,6 +332,15 @@ impl AgentView {
                     EventType::SessionStart => self.mark(FetchReason::SessionStart),
                     EventType::SessionEnd => self.mark(FetchReason::SessionEnd),
                     // PRD #2374: a doorbell, not a payload — re-read the cards.
+                    // PRD #2557: a fleet-view doorbell rides the same event
+                    // type, marked by its metadata; it re-reads the fleet
+                    // views, not the cards.
+                    EventType::AgentCard
+                        if dot_agent_deck::fleet_view_store::doorbell_dispatcher(event)
+                            .is_some() =>
+                    {
+                        self.fleet_views_due = true
+                    }
                     EventType::AgentCard => self.cards_due = true,
                     _ => {}
                 }
@@ -1471,5 +1490,40 @@ mod tests {
         let rendered = legacy.records();
         assert_eq!(status_of(&rendered, "8"), Some(SessionStatus::Working));
         assert_eq!(background_of(&rendered, "8"), None);
+    }
+
+    /// PRD #2557: a fleet-view doorbell rides `EventType::AgentCard` with its
+    /// dispatcher in the metadata. It re-reads the fleet views and leaves the
+    /// cards alone; a card's own doorbell does the reverse.
+    #[test]
+    fn a_fleet_view_doorbell_re_reads_the_fleet_views_not_the_cards() {
+        let mut view = AgentView::default();
+        // A new view owes both reads once.
+        assert!(view.take_cards_due());
+        assert!(view.take_fleet_views_due());
+        view.apply(&BroadcastMsg::Event(
+            dot_agent_deck::fleet_view_store::doorbell_event(
+                "p-dispatcher",
+                Some("a1"),
+                dot_agent_deck::fleet_view_store::CHANGE_VIEW,
+            ),
+        ));
+        assert!(view.take_fleet_views_due(), "the fleet views are re-read");
+        assert!(!view.take_cards_due(), "the cards are not");
+        view.apply(&BroadcastMsg::Event(event(
+            "p1",
+            "a1",
+            EventType::AgentCard,
+        )));
+        assert!(
+            view.take_cards_due(),
+            "a card's doorbell re-reads the cards"
+        );
+        assert!(!view.take_fleet_views_due(), "and not the fleet views");
+        view.resubscribed();
+        assert!(
+            view.take_fleet_views_due(),
+            "a new subscription re-reads them"
+        );
     }
 }

@@ -494,6 +494,12 @@ pub struct DesktopConnection {
     /// the wire, like [`Self::build_stamp_mismatch_only`]: the dialog branches
     /// on it to decide whether a control EXISTS.
     pub listing_options: bool,
+    /// PRD #2557: whether the deck's daemon advertises `fleet-view`, so the
+    /// dashboard may offer its Fleet mode (behind the experimental flag) and
+    /// the webview may list, request and act on fleet views. `false` for an
+    /// older daemon and a deck that is not answering. Always on the wire, like
+    /// [`Self::listing_options`].
+    pub fleet_view: bool,
     /// Whether to offer **Upgrade** for this deck (PRD #1487 D8), from
     /// `daemon_upgrade::upgrade_offer` over the handshake's daemon version —
     /// the one place the newer-only rule lives, so the webview never compares
@@ -2929,6 +2935,246 @@ impl Default for AppliedSelection {
 static APPLIED_SELECTION: std::sync::RwLock<Option<AppliedSelection>> =
     std::sync::RwLock::new(None);
 
+/// PRD #2557: one deck's fleet views, as the webview reads them
+/// (`fleet_views_list` and the `desktop://fleet-views` push). Everything is
+/// the daemon's: the dispatchers it lists, each one's latest view exactly as
+/// the dispatcher sent it, the deck's own facts for the references the view
+/// names, and the controls the user pressed. The desktop decides nothing
+/// about any of it (CLAUDE.md rule 18).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FleetViewsDto {
+    pub deck_id: String,
+    pub dispatchers: Vec<FleetDispatcherDto>,
+    /// The panes of the live agents that belong to no dispatcher.
+    pub unowned_agents: Vec<String>,
+}
+
+/// PRD #2557: one dispatcher's row of a [`FleetViewsDto`].
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FleetDispatcherDto {
+    pub dispatcher_pane_id: String,
+    pub agent_id: String,
+    pub name: String,
+    pub status: String,
+    pub view: Option<FleetViewSnapshotDto>,
+    /// The deck's facts for every DeckRef and AgentRef the view names, keyed
+    /// by component id ([`fleet_checked_ref`]).
+    pub checked_refs: std::collections::BTreeMap<String, serde_json::Value>,
+    pub asked_at: Option<String>,
+    pub not_answering: bool,
+    pub deliveries: Vec<FleetDeliveryDto>,
+}
+
+/// PRD #2557: a stored view: its revision, when the deck accepted it, and the
+/// A2UI messages exactly as the dispatcher sent them.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FleetViewSnapshotDto {
+    pub revision: u64,
+    pub composed_at: String,
+    pub messages: serde_json::Value,
+}
+
+/// PRD #2557: one control the user pressed, and where its text is now.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FleetDeliveryDto {
+    pub request_id: String,
+    pub source_component_id: String,
+    pub text: String,
+    pub sent_at: String,
+    /// `queued`, `delivered`, `uncertain` or `not_delivered`.
+    pub state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    pub message_id: String,
+    pub revision: u64,
+}
+
+/// PRD #2557: the daemon's answer to `request_fleet_view`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FleetViewRequestDto {
+    pub asked: bool,
+    pub asked_at: Option<String>,
+}
+
+/// A daemon timestamp as the RFC 3339 text its own serializer writes, so this
+/// crate needs no date library of its own.
+fn rfc3339<T: Serialize>(at: &T) -> String {
+    serde_json::to_value(at)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+impl FleetViewsDto {
+    pub(crate) fn new(
+        endpoint: &Endpoint,
+        list: dot_agent_deck::fleet_view_store::FleetViewList,
+    ) -> Self {
+        Self {
+            deck_id: deck_wire_id(endpoint),
+            dispatchers: list
+                .dispatchers
+                .into_iter()
+                .map(FleetDispatcherDto::from)
+                .collect(),
+            unowned_agents: list.unowned_agents,
+        }
+    }
+}
+
+impl From<dot_agent_deck::fleet_view_store::FleetDispatcher> for FleetDispatcherDto {
+    fn from(row: dot_agent_deck::fleet_view_store::FleetDispatcher) -> Self {
+        Self {
+            dispatcher_pane_id: row.dispatcher_pane_id,
+            agent_id: row.agent_id,
+            name: row.name,
+            status: row.status,
+            view: row.view.map(|view| FleetViewSnapshotDto {
+                revision: view.revision,
+                composed_at: rfc3339(&view.composed_at),
+                messages: view.messages,
+            }),
+            checked_refs: row
+                .checked_refs
+                .into_iter()
+                .map(|(id, fact)| (id, fleet_checked_ref(fact)))
+                .collect(),
+            asked_at: row.asked_at.as_ref().map(rfc3339),
+            not_answering: row.not_answering,
+            deliveries: row
+                .deliveries
+                .into_iter()
+                .map(|delivery| FleetDeliveryDto {
+                    request_id: delivery.request_id,
+                    source_component_id: delivery.source_component_id,
+                    text: delivery.text,
+                    sent_at: rfc3339(&delivery.sent_at),
+                    state: delivery.state,
+                    detail: delivery.detail,
+                    message_id: delivery.message_id,
+                    revision: delivery.revision,
+                })
+                .collect(),
+        }
+    }
+}
+
+impl From<dot_agent_deck::fleet_view_store::FleetViewRequestResult> for FleetViewRequestDto {
+    fn from(answer: dot_agent_deck::fleet_view_store::FleetViewRequestResult) -> Self {
+        Self {
+            asked: answer.asked,
+            asked_at: answer.asked_at.as_ref().map(rfc3339),
+        }
+    }
+}
+
+/// PRD #2557: one deck-checked fact as the webview reads it, from the
+/// daemon's tagged `{type: reference | main_ci | agent, …}`:
+///
+/// - a pull request or issue: `{kind, repo, number, url, claim, result}`,
+///   `result` being `{status: "checked", state, verdict, review, ci, title,
+///   checkedAt, stale, labels, mergeState}`, `{status: "pending"}` or
+///   `{status: "unavailable", reason, detail}`. A pull request's labels and
+///   an issue's arrive in one `labels` list.
+/// - `main`'s CI: `{kind: "main_ci", repo, result}`, `result` being
+///   `{status: "checked", state, branch, commit, url, checkedAt, stale}` or
+///   pending or unavailable as above.
+/// - an agent: `{kind: "agent", agent, paneId, agentId, status}`.
+///
+/// A result this build does not know reads `{status: "unknown"}`.
+pub(crate) fn fleet_checked_ref(
+    fact: dot_agent_deck::fleet_view_store::FleetCheckedRef,
+) -> serde_json::Value {
+    use dot_agent_deck::agent_cards::CheckResult;
+    use dot_agent_deck::fleet_view_store::FleetCheckedRef;
+    use dot_agent_deck::pull_request_info::MainCiResult;
+    use serde_json::json;
+    let unavailable = |reason: String, detail: Option<String>| json!({ "status": "unavailable", "reason": reason, "detail": detail });
+    match fact {
+        FleetCheckedRef::Reference(reference) => {
+            let result = match reference.result {
+                CheckResult::Pending => json!({ "status": "pending" }),
+                CheckResult::Checked {
+                    state,
+                    ci,
+                    review,
+                    title,
+                    checked_at,
+                    stale,
+                    labels,
+                    merge_state,
+                    verdict,
+                    pull_request_labels,
+                } => json!({
+                    "status": "checked",
+                    "state": state,
+                    "ci": ci,
+                    "review": review,
+                    "title": title,
+                    "checkedAt": rfc3339(&checked_at),
+                    "stale": stale,
+                    "labels": labels.into_iter().chain(pull_request_labels).collect::<Vec<_>>(),
+                    "mergeState": merge_state,
+                    "verdict": verdict,
+                }),
+                CheckResult::Unavailable { reason, detail } => unavailable(reason, detail),
+                CheckResult::Unknown => json!({ "status": "unknown" }),
+            };
+            json!({
+                "kind": reference.kind,
+                "repo": reference.repo,
+                "number": reference.number,
+                "url": reference.url,
+                "claim": reference.claim,
+                "result": result,
+            })
+        }
+        FleetCheckedRef::MainCi { repo, result } => {
+            let result = match result {
+                MainCiResult::Pending => json!({ "status": "pending" }),
+                MainCiResult::Checked {
+                    branch,
+                    commit,
+                    state,
+                    url,
+                    committed_at,
+                    checked_at,
+                    stale,
+                } => json!({
+                    "status": "checked",
+                    "branch": branch,
+                    "commit": commit,
+                    "state": state,
+                    "url": url,
+                    "committedAt": committed_at.as_ref().map(rfc3339),
+                    "checkedAt": rfc3339(&checked_at),
+                    "stale": stale,
+                }),
+                MainCiResult::Unavailable { reason, detail } => unavailable(reason, detail),
+                MainCiResult::Unknown => json!({ "status": "unknown" }),
+            };
+            json!({ "kind": "main_ci", "repo": repo, "result": result })
+        }
+        FleetCheckedRef::Agent {
+            agent,
+            pane_id,
+            agent_id,
+            status,
+        } => json!({
+            "kind": "agent",
+            "agent": agent,
+            "paneId": pane_id,
+            "agentId": agent_id,
+            "status": status,
+        }),
+    }
+}
+
 /// Serializes the TESTS that write [`APPLIED_SELECTION`], or read it back and
 /// depend on the answer, wherever they live.
 ///
@@ -3572,6 +3818,7 @@ pub(crate) fn disconnected_snapshot(
             project_actions_reason: None,
             new_agent_reason: None,
             listing_options: false,
+            fleet_view: false,
             upgrade_offer: dot_agent_deck::daemon_upgrade::UpgradeOffer::Unknown,
             disconnected_reason: None,
             hook_binary_notices: Vec::new(),
@@ -6533,4 +6780,117 @@ pub enum InterruptedWorkReply<T> {
         answer: T,
     },
     Unsupported,
+}
+
+#[cfg(test)]
+mod fleet_view_dto_tests {
+    use super::*;
+    use dot_agent_deck::fleet_view_store::FleetCheckedRef;
+    use serde_json::json;
+
+    /// PRD #2557: each deck-checked fact reaches the webview in the shape
+    /// the Fleet view reads: a pull request with its verdict, labels and
+    /// `checkedAt`, `main`'s CI, and an agent's live status.
+    #[test]
+    fn fleet_checked_refs_reach_the_webview_in_the_fleet_views_shape() {
+        let reference: FleetCheckedRef = serde_json::from_value(json!({
+            "type": "reference",
+            "field": "pr",
+            "kind": "pull_request",
+            "claim": "#7",
+            "repo": "o/r",
+            "number": 7,
+            "url": "https://github.com/o/r/pull/7",
+            "result": {
+                "status": "checked",
+                "state": "open",
+                "review": "approved",
+                "checked_at": "2026-11-28T13:17:00Z",
+                "stale": false,
+                "verdict": "needs_person",
+                "merge_state": "dirty",
+                "pull_request_labels": [{"name": "needs-human-eye", "color": "d73a4a"}]
+            }
+        }))
+        .expect("a daemon reference");
+        let fact = fleet_checked_ref(reference);
+        assert_eq!(fact["kind"], "pull_request");
+        assert_eq!(fact["number"], 7);
+        assert_eq!(fact["result"]["status"], "checked");
+        assert_eq!(fact["result"]["verdict"], "needs_person");
+        assert_eq!(fact["result"]["checkedAt"], "2026-11-28T13:17:00Z");
+        assert_eq!(fact["result"]["labels"][0]["name"], "needs-human-eye");
+
+        let main_ci: FleetCheckedRef = serde_json::from_value(json!({
+            "type": "main_ci",
+            "repo": "o/r",
+            "result": {
+                "status": "checked",
+                "branch": "main",
+                "commit": "abc",
+                "state": "failing",
+                "url": "https://github.com/o/r/commit/abc",
+                "checked_at": "2026-11-28T13:17:00Z"
+            }
+        }))
+        .expect("a daemon main CI fact");
+        let fact = fleet_checked_ref(main_ci);
+        assert_eq!(fact["kind"], "main_ci");
+        assert_eq!(fact["result"]["state"], "failing");
+        assert_eq!(fact["result"]["branch"], "main");
+
+        let agent = fleet_checked_ref(FleetCheckedRef::Agent {
+            agent: "coder".into(),
+            pane_id: Some("p2".into()),
+            agent_id: Some("a2".into()),
+            status: "working".into(),
+        });
+        assert_eq!(
+            agent,
+            json!({"kind": "agent", "agent": "coder", "paneId": "p2", "agentId": "a2", "status": "working"})
+        );
+    }
+
+    /// PRD #2557: a listing serialises in camelCase with each view's
+    /// messages exactly as the dispatcher sent them.
+    #[test]
+    fn a_fleet_views_listing_serialises_for_the_webview() {
+        let list: dot_agent_deck::fleet_view_store::FleetViewList = serde_json::from_value(json!({
+            "dispatchers": [{
+                "dispatcher_pane_id": "p1",
+                "agent_id": "a1",
+                "name": "dispatcher",
+                "status": "idle",
+                "view": {"revision": 3, "composed_at": "2026-11-28T13:17:00Z", "messages": [{"version": "1.0"}]},
+                "asked_at": "2026-11-28T13:19:00Z",
+                "not_answering": true,
+                "deliveries": [{
+                    "request_id": "r1", "source_component_id": "go", "text": "Hold #1",
+                    "sent_at": "2026-11-28T13:20:00Z", "state": "queued", "message_id": "m1", "revision": 3
+                }]
+            }],
+            "unowned_agents": ["p9"]
+        }))
+        .expect("a daemon listing");
+        let dto = FleetViewsDto {
+            deck_id: "deck".into(),
+            dispatchers: list
+                .dispatchers
+                .into_iter()
+                .map(FleetDispatcherDto::from)
+                .collect(),
+            unowned_agents: list.unowned_agents,
+        };
+        let wire = serde_json::to_value(&dto).unwrap();
+        let row = &wire["dispatchers"][0];
+        assert_eq!(row["dispatcherPaneId"], "p1");
+        assert_eq!(row["view"]["revision"], 3);
+        assert_eq!(row["view"]["composedAt"], "2026-11-28T13:17:00Z");
+        assert_eq!(row["view"]["messages"], json!([{"version": "1.0"}]));
+        assert_eq!(row["askedAt"], "2026-11-28T13:19:00Z");
+        assert_eq!(row["notAnswering"], true);
+        assert_eq!(row["deliveries"][0]["sourceComponentId"], "go");
+        assert_eq!(row["deliveries"][0]["sentAt"], "2026-11-28T13:20:00Z");
+        assert_eq!(wire["unownedAgents"], json!(["p9"]));
+    }
 }

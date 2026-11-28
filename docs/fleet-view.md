@@ -86,8 +86,11 @@ With [voice control](desktop/voice.md) on, on the Dashboard:
 
 | Say | What happens |
 | --- | --- |
-| "show fleet" | Switches the Dashboard to the Fleet view. |
-| "refresh fleet view" | Asks the dispatcher for a fresh view, as **Refresh** does. |
+| "show fleet" or "show the fleet view" | Switches the Dashboard to the Fleet view. |
+| "refresh fleet view" | Asks every dispatcher on the Fleet view for a fresh view, as each one's **Refresh** does. |
+| "press" and a button's text, such as "press hold 2523" | Presses the Fleet view's button with that text, which sends exactly its text to its dispatcher. When more than one button matches, nothing is sent and the app asks you to say more of the text. |
+
+Choices and checkboxes in a view are picked with the mouse or keyboard: voice presses a button whose text is complete, and a button that needs a pick first stays disabled until you make it.
 
 ## In the TUI
 

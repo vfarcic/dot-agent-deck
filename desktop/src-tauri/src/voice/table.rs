@@ -1530,6 +1530,9 @@ mod tests {
                     vec!["deck"]
                 ), // PRD #2374: the agent cards, on the dashboard and, since PR #2491, the agent pane.
                 ("set_overview_mode", "setOverviewMode", vec!["overview"]),
+                // PRD #2557: the Fleet view's Refresh and its buttons.
+                ("refresh_fleet_view", "refreshFleetView", vec!["overview"]),
+                ("press_fleet_control", "pressFleetControl", vec!["overview"]),
                 (
                     "show_agent_card",
                     "showAgentCard",
@@ -2635,6 +2638,8 @@ mod tests {
                 // decision 2026-11-25: moving between agents and the Card
                 // panel are the agent pane's, below.
                 "set_overview_mode",
+                "refresh_fleet_view",
+                "press_fleet_control",
                 "show_agent_card",
                 "next_needs_you_card",
                 "filter_needs_you_cards",

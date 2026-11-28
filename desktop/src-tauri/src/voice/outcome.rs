@@ -4829,7 +4829,9 @@ impl ParamKind {
             }
             ParamKind::AgentKind => "I could not tell which kind of agent you meant",
             ParamKind::AgentStatus => "I could not tell which status you meant",
-            ParamKind::OverviewMode => "I could not tell whether you wanted the table or the cards",
+            ParamKind::OverviewMode => {
+                "I could not tell whether you wanted the table, the cards or the fleet"
+            }
             ParamKind::NeedsYouFilter => {
                 "I could not tell whether to show only the cards that need you or every card"
             }
@@ -6880,7 +6882,7 @@ pub(super) fn agent_type_names(choice: &VoiceChoice) -> Vec<String> {
 /// PRD #2374 — the agent dashboard's two views: the id the webview's
 /// `overviewMode` holds, the label a report names it by ("Showing the
 /// cards."), and the names a user calls each by.
-const OVERVIEW_MODES: [(&str, &str, &[&str]); 2] = [
+const OVERVIEW_MODES: [(&str, &str, &[&str]); 3] = [
     (
         "table",
         "the table",
@@ -6890,6 +6892,12 @@ const OVERVIEW_MODES: [(&str, &str, &[&str]); 2] = [
         "cards",
         "the cards",
         &["cards", "card", "card view", "cards view", "grid"],
+    ),
+    // PRD #2557: the dispatchers' Fleet view.
+    (
+        "fleet",
+        "the fleet",
+        &["fleet", "fleet view", "the fleet", "dispatcher view"],
     ),
 ];
 

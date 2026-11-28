@@ -2793,10 +2793,12 @@ must_name   = ["message", "messages"]
 # it did not ship.
 [[commands]]
 id          = "set_overview_mode"
-description = """Switch the agent dashboard between its two views: the table (one row per agent)
-and the cards (one card per agent, the agents each one started in a tree under it, showing what
-each agent is doing and what it needs). Use when the user asks to show cards, the card view, switch to
-cards, show the table, the list view, or back to the table. Set `view` to "table" or "cards".
+description = """Switch the agent dashboard between its views: the table (one row per agent),
+the cards (one card per agent, the agents each one started in a tree under it, showing what
+each agent is doing and what it needs) and, where the dashboard offers it, the fleet (each
+dispatcher's own view of the work it runs, with the buttons it offers). Use when the user asks to show
+cards, the card view, switch to cards, show the table, the list view, back to the table, show the
+fleet or the fleet view. Set `view` to "table", "cards" or "fleet".
 Showing the dashboard itself is `open_overview`; filtering its rows is `filter_dashboard`. Read
 `dashboard` beside this table: while `dashboard.needs_you_only` is true, "show all cards", "show
 every card" and "show all" are NOT this one: they turn Needs you only off,
@@ -2806,12 +2808,49 @@ invoke      = "setOverviewMode"
 screens     = ["overview"]
 unavailable_hint = "the dashboard's view changes on the agent dashboard"
 report      = "Showing {view}."
-asks_to     = "switch the agent dashboard between the table and the cards"
+asks_to     = "switch the agent dashboard between the table, the cards and the fleet"
 try_saying  = "show cards"
 
   [[commands.params]]
   name = "view"
   kind = "overview_mode"
+
+# PRD #2557 — the Fleet view's Refresh, by voice: every dispatcher Fleet shows
+# is asked for a fresh view, as each one's Refresh asks.
+[[commands]]
+id          = "refresh_fleet_view"
+description = """Ask the dispatchers on the agent dashboard's Fleet view for a fresh view now, as the
+Refresh beside each one does. Use when the user says "refresh fleet view", "refresh the fleet",
+"update the fleet view" or "ask the dispatcher for a new view". Switching the dashboard to the Fleet
+view is `set_overview_mode`; the dashboard's own Refresh, which reconnects to the daemons, is not
+this one."""
+invoke      = "refreshFleetView"
+screens     = ["overview"]
+unavailable_hint = "the Fleet view is refreshed from the agent dashboard"
+report      = "Asked for a fresh fleet view."
+asks_to     = "ask the dispatchers for a fresh fleet view"
+try_saying  = "refresh fleet view"
+
+# PRD #2557 — a button a dispatcher composed in its Fleet view, pressed by its
+# text: the button sends exactly the text it shows to that dispatcher.
+[[commands]]
+id          = "press_fleet_control"
+description = """Press one button of a dispatcher's view on the agent dashboard's Fleet view. Every such
+button shows exactly the text it sends to the dispatcher, such as "Hold #2523" or "Merge it". Use
+when the user says "press <the button's text>", "click <text>" or "send <text>" while the Fleet view
+is shown. Set `text` to the words of the button's text exactly as the user said them, without
+punctuation such as `#` ("hold 2523" for "Hold #2523"). A button on an agent's card is
+`run_card_action`; typing a reply to an agent is not this one."""
+invoke      = "pressFleetControl"
+screens     = ["overview"]
+unavailable_hint = "a Fleet view's buttons are pressed on the agent dashboard's Fleet view"
+report      = "Sent {text}."
+asks_to     = "press one button of a dispatcher's Fleet view"
+try_saying  = "press {text}"
+
+  [[commands.params]]
+  name = "text"
+  kind = "card_action"
 
 [[commands]]
 id          = "show_agent_card"

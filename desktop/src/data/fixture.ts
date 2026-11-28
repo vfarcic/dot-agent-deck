@@ -1,5 +1,5 @@
 import type { VoiceCommandDto, VoiceReadingStateDto, VoiceResolvedParamDto, VoiceResultDto, VoiceScreen, VoiceStatusDto, VoiceTranscriptionDto } from "../lib/bridge";
-import type { AgentCardAction, AgentCardEntry, AgentCardsSnapshot, CardActionInput, CardCatalogEdit, EditableCardAction, EditableCardCatalog, AgentProfile, AgentSession, AuthoringKind, AgentStatus, AgentTab, AgentTypeId, DaemonOrchestration, DeckDirectoryEntry, DeckSnapshot, EvidenceItem, HostLevel, HostMetricsReport, NewAgentOption, PromptKeys, WorkflowStage } from "../types";
+import type { AgentCardAction, AgentCardEntry, AgentCardsSnapshot, CardActionInput, CardCatalogEdit, EditableCardAction, EditableCardCatalog, AgentProfile, AgentSession, AuthoringKind, AgentStatus, AgentTab, AgentTypeId, DaemonOrchestration, DeckDirectoryEntry, DeckSnapshot, EvidenceItem, FleetViews, HostLevel, HostMetricsReport, NewAgentOption, PromptKeys, WorkflowStage } from "../types";
 import type { PendingQuestionDto, QuestionResultDto } from "../lib/voiceQuestion";
 import type { ProjectTrustRole } from "../lib/projectTrust";
 import type { SelfCopy, SelfUpgradeApi, SelfUpgradeCheck, SelfUpgradePlan, SelfUpgradeResult } from "../lib/selfUpgrade";
@@ -808,6 +808,52 @@ const docsAgents: AgentSession[] = [
   crowdedAgent({ id: "3", displayName: "Contract review", role: "Claude code", cli: "claude", status: "running", cwd: DOCS_CWD, toolCount: 0, upForMinutes: DOCS_UP_MINUTES.review, quietForMinutes: DOCS_QUIET_MINUTES, activeTool: "Bash", activeToolDetail: "cargo test checkout_retry", lastUserPrompt: "Check the payment API for breaking changes.", tab: { kind: "dashboard" } }),
   crowdedAgent({ id: "4", displayName: "User-path verification", role: "Open code", cli: "opencode", status: "needs_input", cwd: DOCS_CWD, toolCount: 0, upForMinutes: DOCS_UP_MINUTES.verify, quietForMinutes: DOCS_QUIET_MINUTES, lastUserPrompt: "Walk the checkout path and report failures.", tab: { kind: "dashboard" } }),
 ];
+
+/** PRD #2557 — whether the `docs` scene is Fleet's (`fleet-view=1` in the URL). */
+export function fleetViewScene(): boolean {
+  return typeof window !== "undefined" && new URLSearchParams(window.location.search).get("fleet-view") === "1";
+}
+
+/** PRD #2557 — the Fleet scene's dispatcher pane, and the pane of the agent that belongs to no dispatcher. */
+export const FIXTURE_FLEET_DISPATCHER_PANE = "docs-pane-1";
+export const FIXTURE_FLEET_UNOWNED_PANE = "docs-pane-4";
+
+/**
+ * PRD #2557 — the `docs` agents as the Fleet scene's deck runs them: the
+ * first is a dispatcher, the next two its units, and the last an agent the
+ * user started on their own. Each carries its pane, which is how the deck's
+ * fleet listing names the agents that belong to no dispatcher.
+ */
+function fleetViewAgents(): AgentSession[] {
+  return docsAgents.map((agent) => ({
+    ...agent,
+    paneId: `docs-pane-${agent.id}`,
+    ...(agent.id === "1" ? { displayName: "dispatcher", authoringKind: "dispatcher" as const } : {}),
+  }));
+}
+
+/**
+ * PRD #2557 — the Fleet scene's listing: the dispatcher with the round-three
+ * view a real dispatcher composed (`fleet-view.dispatcher.json`), revision 3,
+ * and the agent that belongs to no dispatcher.
+ */
+export function fixtureFleetViews(messages: unknown[]): FleetViews {
+  return {
+    deckId: FIXTURE_DAEMON_ID,
+    dispatchers: [{
+      dispatcherPaneId: FIXTURE_FLEET_DISPATCHER_PANE,
+      agentId: "1",
+      name: "dispatcher",
+      status: "idle",
+      view: { revision: 3, composedAt: "2026-11-27T20:40:00Z", messages },
+      checkedRefs: {},
+      askedAt: null,
+      notAnswering: false,
+      deliveries: [],
+    }],
+    unownedAgents: [FIXTURE_FLEET_UNOWNED_PANE],
+  };
+}
 
 /**
  * PRD #1666 part 2: the two agents the `restart-notice` scenario's deck runs
@@ -1649,7 +1695,9 @@ export function createFixtureSnapshot(state: FixtureState = "connected"): DeckSn
      Contract review its terminal, so the pane is not read as a failed one. */
   const docsInScene = treeScene !== null
     ? [...docsAgents, ...treeAgents].map((agent) => ({ ...agent, worktree: "storefront", ...(agent.displayName === "Contract review" ? { transcript: DOCS_REVIEW_TRANSCRIPT } : {}) }))
-    : docsAgents;
+    : state === "docs" && fleetViewScene()
+      ? fleetViewAgents()
+      : docsAgents;
   const fleet = messagingParam === "attention" ? docsAttentionAgents : messaging ? docsMessagingAgents : state === "empty" ? [] : state === "crowded" ? crowdedAgents : state === "docs" ? docsInScene : state === "docs-question" ? docsQuestionAgents : state === "docs-restart" ? docsRestartAgents : agents;
   // The docs scenario carries only what its screenshots show, so nothing from
   // the demo run (its worktree, stages, handoffs, evidence) leaks into one.

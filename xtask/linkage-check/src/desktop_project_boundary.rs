@@ -269,6 +269,17 @@ const ALLOWED_ROOT_MODULES: &[&str] = &[
     // "root-crate wrapper with an innocuous name" residual this file's header
     // already admits: nothing here would catch it.
     "features",
+    // PRD #2557, argued rather than added quietly. The desktop's Fleet view
+    // reads the shapes the shared client answers `list-fleet-views`,
+    // `request-fleet-view` and `fleet-control` with (`FleetViewList`,
+    // `FleetDispatcher`, `FleetCheckedRef`, …) and calls `doorbell_dispatcher`
+    // to tell a fleet-view doorbell from a card's, so it never keeps a second
+    // definition of the daemon's wire or of its doorbell marker. The module
+    // also holds the daemon's in-memory store and verbs, which the desktop
+    // does not call. Checked against this rule's lines: it resolves no
+    // project, reads no file, names no FORBIDDEN_SYMBOL or project-state
+    // literal, and contains no `std::env::current_dir` — all zero for it.
+    "fleet_view_store",
     // PRD #1666 part 3 (Q15-2), argued rather than added quietly. This rule
     // allows a MODULE, so the entry admits every `pub` item in
     // `inbox_display`, not only the one the desktop names today:

@@ -54,6 +54,8 @@ import { AgentCardBatchDialog } from "./AgentCardBatchDialog";
 import { AgentCardActionsEditor } from "./AgentCardActionsEditor";
 import { useCardActionsEditor, type CardActionsDaemon } from "../hooks/useCardActionsEditor";
 import { OverviewRowCard } from "./OverviewRowMenu";
+import { FleetDeckBody } from "./FleetView";
+import { useFleetView } from "../hooks/useFleetView";
 
 /**
  * The honest subset of `AgentSession`: every field a daemon genuinely reports
@@ -1755,6 +1757,8 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
       /* PRD #2374 — the cards' members, only while the runtime offers cards;
          `closeCardReview` only while a review is open. */
       ...(cards.shown ? cards.voice : {}),
+      /* PRD #2557 — Fleet's Refresh and its controls, while Fleet is offered. */
+      ...(cards.shown ? fleetView.voice : {}),
       /* PRD #2374 decision 2026-11-24 — the Card actions editor's members,
          while the cards are shown and a daemon on screen has them. */
       ...(cards.shown && cardActionsEditor.shown ? cardActionsEditor.controls : {}),
@@ -1923,10 +1927,24 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
     ? <InterruptedWorkDialog key={`${interruptedOpen.deckId}:${interruptedOpen.instance}`} deckLabel={interruptedDeckName ? deckName(interruptedDeckName.snapshot.connection) : ""} deck={interruptedDeck} target={interruptedOpen} runtime={interrupted} controlsRef={interruptedControls} />
     : undefined;
   const cardsBodyFor = (deck: (typeof decks)[number]): ReactNode | undefined => {
+    if (cards.mode === "fleet") return fleetBodyFor(deck);
     const shown = cardsOnScreen(deck);
     const deckId = deck.snapshot.connection.deckId;
     if (shown === undefined || deckId === undefined) return undefined;
     return <AgentCardsDeckBody deckId={deckId} cards={shown} tree={cards.treeFor(deckId)} openCards={cards.openCards} needsYouOnly={cards.needsYouOnly} controls={cardControls} results={cards.resultsFor} endedRoles={deck.snapshot.endedRoles} selection={cards.batchFor(deckId) ? cards.selection : undefined} />;
+  };
+  /* PRD #2557 — in the Fleet view, a deck whose daemon has fleet views shows
+     each dispatcher's view and, below them, its agents that belong to no
+     dispatcher, with the Table view's rows (after the dashboard filter). A
+     deck without fleet views keeps its usual body. */
+  const fleetBodyFor = (deck: (typeof decks)[number]): ReactNode | undefined => {
+    const deckId = deck.snapshot.connection.deckId;
+    const views = deck.connected ? fleetView.viewsOf(deckId) : undefined;
+    if (views === undefined || deckId === undefined) return undefined;
+    const unownedPanes = new Set(views.unownedAgents);
+    const unowned = (filtering ? deck.matchingAgents : deck.agents).filter((agent) => agent.paneId !== undefined && unownedPanes.has(agent.paneId));
+    const rows = unowned.length > 0 ? groupAgents(unowned).map((group) => <OverviewGroupCard key={group.key} group={group} now={now} columns={columns} />) : null;
+    return <FleetDeckBody views={views} unowned={rows} controls={fleetView.controlsFor(deckId)} values={fleetView.valuesFor(deckId)} setValue={fleetView.setValueFor(deckId)} />;
   };
   const openCardReference = useContext(OpenCardReference);
   /* Issue #2418 — whether the dashboard filter keeps a card off the Cards
@@ -1938,7 +1956,12 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
       return deck !== undefined && !cardMatchesFilter(card, deck.matchingAgents);
     };
   }, [decks, filtering]);
-  const cards = useAgentCardsView({ runtime, decks: cardDeckList, openAgent: openCardAgent, pane: agentPane, openReference: openCardReference, hiddenByFilter: cardHiddenByFilter });
+  /* PRD #2557 — the Fleet segment's one gate (CLAUDE.md rule 9): the
+     experimental flag, read here at the seam, and a daemon on screen that has
+     fleet views. Off, a remembered Fleet shows the table. */
+  const fleetShown = desktopFeaturesOf(runtime).showFleetView && runtime.fleetViews !== undefined && decks.some((deck) => deck.connected && deck.snapshot.connection.fleetView === true);
+  const cards = useAgentCardsView({ runtime, decks: cardDeckList, openAgent: openCardAgent, pane: agentPane, openReference: openCardReference, hiddenByFilter: cardHiddenByFilter, fleetShown });
+  const fleetView = useFleetView({ runtime, shown: fleetShown, open: cards.mode === "fleet" });
   /* The cards on screen across the daemons, whichever view shows: the top
      bar's needs-you count and the "nothing needs you" note read them. */
   /* `cardsOfDeck` reads the cards, the decks and the filter, which are the memo's inputs. */
@@ -2482,7 +2505,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
             {runtime.upgradeAll && runtime.decideUpgrade && upgradeAllOffered(decks.map((deck) => deck.snapshot.connection)) && <button type="button" className="button secondary compact" data-testid="overview-upgrade-all" aria-label="Upgrade all daemons" title="Upgrade every remote daemon older than this app" onClick={() => setUpgradeAllOpen(true)}><CircleArrowUp size={14} /><span>Upgrade all</span></button>}
             {/* Icon-only (issue #1308): with its label the top bar ran past 1440px on CI's font. The rail's Daemons entry is the labelled door. */}
             {openDeck && <button className="button secondary compact" data-testid="overview-open-deck" aria-label="Open daemons" title="Open daemons" onClick={openDeck}><SquareTerminal size={14} /></button>}
-            {cards.shown && <OverviewModeSwitch mode={cards.mode} controls={cards.controls} consumeCards={runtime.consumeAgentCards} />}
+            {cards.shown && <OverviewModeSwitch mode={cards.mode} controls={cards.controls} consumeCards={runtime.consumeAgentCards} fleet={fleetView.shown} />}
             <DashboardFilterControls filter={filter} daemons={filterDaemons} />
             {/* PR #2491 decision 2026-11-25 — while Needs you only is on, a chip beside Filter says so, and one press anywhere on it turns it off. */}
             {cards.shown && cards.needsYouOnly && (
@@ -2570,6 +2593,12 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
             <div className="overview-banner" role="status" data-testid="overview-config-notice">
               <span>{displayText(generationNotice, DISPLAY_LIMITS.message)}</span>
               <button type="button" aria-label="Dismiss" onClick={() => setGenerationNotice(undefined)}><X size={13} /></button>
+            </div>
+          )}
+          {fleetView.notice && (
+            <div className="overview-banner" role="status" data-testid="overview-fleet-notice">
+              <span>{displayText(fleetView.notice, DISPLAY_LIMITS.message)}</span>
+              <button type="button" aria-label="Dismiss" onClick={fleetView.dismissNotice}><X size={13} /></button>
             </div>
           )}
           {cards.notice && (

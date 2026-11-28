@@ -1833,6 +1833,14 @@ async fn watch_one_subscription(
         if view.take_cards_due() && with_cards {
             emit_agent_cards(app, endpoint, links).await;
         }
+        // PRD #2557: a fleet-view doorbell (a view stored, a request sent or
+        // gone unanswered, a delivery that changed) re-reads the deck's fleet
+        // views, as a card's doorbell re-reads its cards. The doorbells ride
+        // the card subscription, so nothing is read before the webview asked
+        // for cards; a daemon without fleet views emits nothing.
+        if view.take_fleet_views_due() && with_cards {
+            emit_fleet_views(app, endpoint, links).await;
+        }
         last_refresh = Some(tokio::time::Instant::now());
     }
 }
@@ -1949,6 +1957,122 @@ async fn agent_cards_list_on(
     {
         GatedQuery::Answered(answer) => Ok(Some(DesktopAgentCards::new(scope.endpoint(), answer))),
         GatedQuery::Unsupported => Ok(None),
+    }
+}
+
+/// PRD #2557: deck `deck_id`'s fleet views — every live dispatcher's latest
+/// view and the agents that belong to no dispatcher — or `None` when its
+/// daemon does not advertise `fleet-view`. Read-only: the daemon sends
+/// nothing to any agent for it.
+#[tauri::command]
+async fn fleet_views_list(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+) -> Result<Option<crate::dto::FleetViewsDto>, String> {
+    ensure_main_webview(&webview)?;
+    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    match crate::daemon_bridge::bounded_reply("ListFleetViews", daemon.client.list_fleet_views())
+        .await?
+    {
+        GatedQuery::Answered(list) => {
+            Ok(Some(crate::dto::FleetViewsDto::new(scope.endpoint(), list)))
+        }
+        GatedQuery::Unsupported => Ok(None),
+    }
+}
+
+/// PRD #2557: read `endpoint`'s fleet views and emit them
+/// (`desktop://fleet-views`); nothing for a deck whose daemon does not
+/// advertise `fleet-view`, or that did not answer.
+async fn emit_fleet_views(app: &AppHandle, endpoint: &Endpoint, links: &DaemonLinks) {
+    let Ok(daemon) = links.trusted(endpoint).await else {
+        return;
+    };
+    if daemon.require_compatible().is_err() {
+        return;
+    }
+    if let Ok(GatedQuery::Answered(list)) =
+        crate::daemon_bridge::bounded_reply("ListFleetViews", daemon.client.list_fleet_views())
+            .await
+    {
+        let _ = app.emit(
+            "desktop://fleet-views",
+            crate::dto::FleetViewsDto::new(endpoint, list),
+        );
+    }
+}
+
+/// PRD #2557: ask the dispatcher in `dispatcher_pane_id` on deck `deck_id`
+/// for a fresh fleet view: `force` for the user's Refresh; without it the
+/// daemon asks only when there is no view or the view is older than its
+/// limit, and never while a request is unanswered. Refused when the daemon
+/// does not advertise `fleet-view`.
+#[tauri::command]
+async fn fleet_view_request(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+    dispatcher_pane_id: String,
+    force: bool,
+) -> Result<crate::dto::FleetViewRequestDto, String> {
+    ensure_main_webview(&webview)?;
+    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    match crate::daemon_bridge::bounded_reply(
+        "RequestFleetView",
+        daemon.client.request_fleet_view(&dispatcher_pane_id, force),
+    )
+    .await?
+    {
+        GatedQuery::Answered(answer) => Ok(answer.into()),
+        GatedQuery::Unsupported => Err(FLEET_VIEW_UNSUPPORTED.to_string()),
+    }
+}
+
+/// PRD #2557: what a fleet-view verb answers when the deck's daemon predates
+/// fleet views.
+const FLEET_VIEW_UNSUPPORTED: &str =
+    "this deck's daemon does not support fleet views; upgrade it to use Fleet";
+
+/// PRD #2557: send exactly `text` to the dispatcher in `dispatcher_pane_id`
+/// on deck `deck_id`, as the user's press of control `source_component_id`
+/// in revision `revision` of its view. Answers the inbox message's id; a
+/// repeat of `request_id` sends nothing again. A refusal is the daemon's
+/// reason.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn fleet_view_control(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+    dispatcher_pane_id: String,
+    revision: u64,
+    source_component_id: String,
+    text: String,
+    request_id: String,
+) -> Result<String, String> {
+    ensure_main_webview(&webview)?;
+    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    let answer = daemon
+        .client
+        .fleet_control(
+            &dispatcher_pane_id,
+            revision,
+            &source_component_id,
+            &text,
+            &request_id,
+        )
+        .await
+        .map_err(|error| safe_message(error.to_string()))?;
+    match answer {
+        GatedQuery::Answered(result) => Ok(result.message_id),
+        GatedQuery::Unsupported => Err(FLEET_VIEW_UNSUPPORTED.to_string()),
     }
 }
 
@@ -8385,6 +8509,9 @@ pub fn run() {
             agent_card_invoke,
             agent_card_invoke_batch,
             agent_card_catalog_edit,
+            fleet_views_list,
+            fleet_view_request,
+            fleet_view_control,
             interrupted_work_list,
             interrupted_work_show,
             interrupted_work_reclaim,

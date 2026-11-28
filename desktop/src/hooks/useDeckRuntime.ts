@@ -19,7 +19,7 @@ import type { QuestionSelectionDto, QuestionTextSlotDto, VoiceQuestionTarget } f
 const EMPTY_TERMINAL_DATA: Record<string, TerminalBuffer> = {};
 import { acceptCardsSnapshot, reconcileCards, type CardsConnection } from "../lib/agentCards";
 import { useInterruptedWork } from "./useInterruptedWork";
-import { type AgentCardsSnapshot, type AgentCardTarget, type AgentTarget, type CardActionOptions, type CardBatchOptions, type CardCatalogEdit, type CleanupWarningEntry, type DeckAction, type DeckFleet, type DeckListingOptions, type DeckRuntimeState, type DeckSnapshot, type DesktopFeatures, type InboxActionVerb, type RuntimeMode, type TerminalBuffer } from "../types";
+import { type AgentCardsSnapshot, type AgentCardTarget, type FleetControlRequest, type FleetViewRequestAnswer, type FleetViews, type AgentTarget, type CardActionOptions, type CardBatchOptions, type CardCatalogEdit, type CleanupWarningEntry, type DeckAction, type DeckFleet, type DeckListingOptions, type DeckRuntimeState, type DeckSnapshot, type DesktopFeatures, type InboxActionVerb, type RuntimeMode, type TerminalBuffer } from "../types";
 
 /**
  * The snapshot a runtime starts with, before any deck has answered. Lifted out
@@ -671,6 +671,67 @@ export function useDeckRuntime(): DeckRuntimeState {
       }, () => undefined);
     }
   }, [bridge, cardsConsumed, fleet, offerCards]);
+  /*
+    PRD #2557 — each deck's fleet views, by deck id, as its daemon listed them.
+    Read when Fleet opens (`listFleetViews`, which reads every connected deck
+    whose daemon advertises `fleet-view`) and pushed on a fleet-view doorbell.
+    Listing asks no agent anything; only `requestFleetView` and
+    `sendFleetControl` reach a dispatcher, and only when the user opened Fleet,
+    pressed Refresh or pressed a control. A deck that stops answering or no
+    longer advertises fleet views keeps no listing.
+  */
+  const fleetViewsOffered = typeof bridge.listFleetViews === "function";
+  const [fleetViews, setFleetViews] = useState<Readonly<Record<string, FleetViews>>>({});
+  const fleetDecks = useRef(new Set<string>());
+  fleetDecks.current = new Set(fleet.flatMap((deck) => (deck.connection.status === "connected" && deck.connection.fleetView === true && deck.connection.deckId !== undefined ? [deck.connection.deckId] : [])));
+  const takeFleetViews = useCallback((deckId: string, views: FleetViews | null) => {
+    setFleetViews((current) => {
+      if (views && fleetDecks.current.has(deckId)) return { ...current, [deckId]: { ...views, deckId } };
+      if (!(deckId in current)) return current;
+      const { [deckId]: _gone, ...rest } = current;
+      return rest;
+    });
+  }, []);
+  useEffect(() => {
+    setFleetViews((current) => {
+      const kept = Object.entries(current).filter(([deckId]) => fleetDecks.current.has(deckId));
+      return kept.length === Object.keys(current).length ? current : Object.fromEntries(kept);
+    });
+  }, [fleet]);
+  useEffect(() => {
+    if (typeof bridge.subscribeFleetViews !== "function") return;
+    let active = true;
+    let unsubscribe: (() => void) | undefined;
+    void bridge.subscribeFleetViews((views) => {
+      if (active && views.deckId !== undefined) takeFleetViews(views.deckId, views);
+    }).then((stop) => {
+      if (active) unsubscribe = stop;
+      else stop();
+    }, () => undefined);
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
+  }, [bridge, takeFleetViews]);
+  const listFleetViews = useCallback(async () => {
+    if (typeof bridge.listFleetViews !== "function") return;
+    await Promise.all([...fleetDecks.current].map((deckId) => bridge.listFleetViews!(deckId).then((views) => takeFleetViews(deckId, views), () => takeFleetViews(deckId, null))));
+  }, [bridge, takeFleetViews]);
+  /* The deck a dispatcher's pane names: the one given, or the one deck whose listing has it. */
+  const latestFleetViews = useRef(fleetViews);
+  latestFleetViews.current = fleetViews;
+  const fleetDeckOf = useCallback((dispatcherPaneId: string, deckId: string | undefined): string => {
+    if (deckId !== undefined) return deckId;
+    const listing = Object.entries(latestFleetViews.current).filter(([, views]) => views.dispatchers.some((row) => row.dispatcherPaneId === dispatcherPaneId));
+    if (listing.length === 1) return listing[0][0];
+    throw new Error(listing.length === 0 ? "That dispatcher is not on any daemon's fleet any more." : "More than one daemon has a dispatcher in that pane, so nothing was sent.");
+  }, []);
+  const requestFleetView = useMemo(() => (typeof bridge.requestFleetView === "function"
+    ? async (dispatcherPaneId: string, force: boolean, deckId?: string): Promise<FleetViewRequestAnswer> => bridge.requestFleetView!(dispatcherPaneId, force, fleetDeckOf(dispatcherPaneId, deckId))
+    : undefined), [bridge, fleetDeckOf]);
+  const sendFleetControl = useMemo(() => (typeof bridge.sendFleetControl === "function"
+    ? async (request: FleetControlRequest, deckId?: string) => bridge.sendFleetControl!(request, fleetDeckOf(request.dispatcherPaneId, deckId))
+    : undefined), [bridge, fleetDeckOf]);
   /* PRD #1790 stage 2 — each deck's interrupted work, asked for once per daemon process. */
   const interruptedWork = useInterruptedWork(bridge, fleet);
   const invokeCardAction = useMemo(() => (typeof bridge.invokeCardAction === "function"
@@ -711,6 +772,9 @@ export function useDeckRuntime(): DeckRuntimeState {
     ...(generateConfig ? { generateConfig } : {}),
     ...(agentOpened ? { agentOpened } : {}),
     ...(cardsOffered ? { agentCards, consumeAgentCards } : {}),
+    ...(fleetViewsOffered ? { fleetViews, listFleetViews } : {}),
+    ...(requestFleetView ? { requestFleetView } : {}),
+    ...(sendFleetControl ? { sendFleetControl } : {}),
     ...(invokeCardAction ? { invokeCardAction } : {}),
     ...(invokeCardActionBatch ? { invokeCardActionBatch } : {}),
     ...(readCardCatalog ? { readCardCatalog } : {}),

@@ -899,6 +899,8 @@ mod tests {
                 "retry_inbox_message",
                 "cancel_inbox_message",
                 "set_overview_mode",
+                "refresh_fleet_view",
+                "press_fleet_control",
                 "show_agent_card",
                 "next_agent_card",
                 "previous_agent_card",

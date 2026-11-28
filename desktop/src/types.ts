@@ -351,6 +351,12 @@ export interface ConnectionView {
    * entry cap. Absent or false browses the deck exactly as PRD #1223 did.
    */
   listingOptions?: boolean;
+  /**
+   * PRD #2557 — the deck's daemon advertises `fleet-view`: the dashboard may
+   * offer Fleet (behind the experimental flag), and list, request and act on
+   * its dispatchers' views. Absent or false for an older daemon.
+   */
+  fleetView?: boolean;
   /** True when a daemon answered Hello but failed protocol/build compatibility. */
   daemonDetected?: boolean;
   /** Honest count reported by Hello; undefined when the daemon could not report it. */
@@ -699,6 +705,70 @@ export interface DesktopFeatures {
   showFleetView: boolean;
 }
 
+/*
+ * PRD #2557 — the Fleet view: per dispatcher, the view it composed (A2UI v1.0
+ * messages, exactly as it sent them), the deck's own facts for the
+ * references it names, and the controls the user pressed. The desktop draws
+ * the messages with its own components and decides nothing about them.
+ */
+
+/** One control the user pressed, and where its text is now. */
+export interface FleetDelivery {
+  requestId: string;
+  sourceComponentId: string;
+  /** Exactly the text sent. */
+  text: string;
+  sentAt: string;
+  state: "queued" | "delivered" | "uncertain" | "not_delivered";
+  detail?: string;
+  messageId?: string;
+  revision?: number;
+}
+
+/** A dispatcher's latest view: its revision, when the deck took it, and its messages. */
+export interface FleetViewSnapshot {
+  revision: number;
+  composedAt: string;
+  messages: unknown[];
+}
+
+/** One dispatcher on a deck, with its latest view. */
+export interface FleetDispatcher {
+  dispatcherPaneId: string;
+  agentId: string;
+  name: string;
+  status: string;
+  view: FleetViewSnapshot | null;
+  /** The deck's facts for each DeckRef and AgentRef in the view, by component id. */
+  checkedRefs: Record<string, unknown>;
+  /** When the deck last asked it for a view it has not answered. */
+  askedAt: string | null;
+  notAnswering: boolean;
+  deliveries: FleetDelivery[];
+}
+
+/** One deck's fleet views: its dispatchers, and the panes of the agents that belong to none. */
+export interface FleetViews {
+  deckId?: string;
+  dispatchers: FleetDispatcher[];
+  unownedAgents: string[];
+}
+
+/** A pressed control, as it goes to the deck. */
+export interface FleetControlRequest {
+  dispatcherPaneId: string;
+  revision: number;
+  sourceComponentId: string;
+  text: string;
+  requestId: string;
+}
+
+/** The deck's answer to a request for a fresh view. */
+export interface FleetViewRequestAnswer {
+  asked: boolean;
+  askedAt: string | null;
+}
+
 /** Every experimental surface hidden — the shipped default, and what fixture mode answers unless `?experimental=1`. */
 export const DEFAULT_DESKTOP_FEATURES: DesktopFeatures = {
   showDeck: false,
@@ -762,7 +832,7 @@ interface AgentCardQuestion {
 /** The latest delivery of one prompt action to the agent's inbox. */
 interface AgentCardDelivery {
   message_id: string;
-  state: "queued" | "delivered" | "uncertain" | "not_delivered" | string;
+  state: "queued" | "delivered" | "uncertain" | "not_delivered";
   detail: string | null;
   at: string;
 }
@@ -811,7 +881,7 @@ interface AgentCardDeliveryRecord {
   token: string;
   outcome: "sent" | string;
   message_id: string;
-  state: "queued" | "delivered" | "uncertain" | "not_delivered" | string;
+  state: "queued" | "delivered" | "uncertain" | "not_delivered";
   detail: string | null;
   at: string;
 }
@@ -2151,6 +2221,23 @@ export interface DeckRuntimeState {
    * bridge offers no cards (a render-only test runtime).
    */
   agentCards?: Readonly<Record<string, AgentCardsSnapshot>>;
+  /**
+   * PRD #2557 — each deck's fleet views, by deck id, exactly as its daemon
+   * listed them: read when Fleet opens and pushed on a fleet-view doorbell.
+   * Absent while the bridge offers none.
+   */
+  fleetViews?: Readonly<Record<string, FleetViews>>;
+  /** PRD #2557 — re-read every fleet-view-capable deck's fleet views. Sends nothing to any agent. */
+  listFleetViews?: () => Promise<void>;
+  /**
+   * PRD #2557 — ask the dispatcher in `dispatcherPaneId` for a fresh view;
+   * `force` is the user's Refresh. `deckId` is needed only when more than one
+   * deck lists a dispatcher in that pane; without it the deck that lists it
+   * is asked.
+   */
+  requestFleetView?: (dispatcherPaneId: string, force: boolean, deckId?: string) => Promise<FleetViewRequestAnswer>;
+  /** PRD #2557 — send a pressed control's exact text to its dispatcher; `deckId` as for `requestFleetView`. */
+  sendFleetControl?: (request: FleetControlRequest, deckId?: string) => Promise<{ messageId: string }>;
   /**
    * PRD #2374 — start consuming agent cards: the first call asks the backend
    * for them, after which `agentCards` is pushed and read; later calls do
