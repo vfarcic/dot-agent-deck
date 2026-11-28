@@ -106,9 +106,14 @@ Catching it here costs one stopped unit, before the unit has spent any time work
 ```bash
 mkdir -p .dot-agent-deck/verify-pr
 git worktree list --porcelain | sed -n 's/^worktree //p' | while read -r w; do
-  cp -n "$w"/target/verify-pr/*.md .dot-agent-deck/verify-pr/ 2>/dev/null || true
+  for f in "$w"/target/verify-pr/*.md; do
+    [ -e "$f" ] || continue   # no report in this tree
+    cp "$f" ".dot-agent-deck/verify-pr/$(basename "$w")-$(basename "$f")"
+  done
 done
 ```
+
+Each copy is named after its worktree and overwritten on every run, so a re-verified PR's newer report replaces the older one, and a failed copy prints its error rather than passing silently.
 
 **Sweep idle build trees: `cargo xtask clean-targets --apply --min-idle 120 --min-size 60`** (issue #2107), from the checkout you dispatch from, locally even when `DAD_REMOTE_EXEC=rwx` is set, since it acts on this machine's disk. It deletes the `target/` of any worktree of this repository that is at least 60 GiB and that nothing has written to for two hours, and keeps any tree a process holds or a build is running in; the worktree, its branch and its uncommitted work are untouched, so it needs no confirmation. Say in your progress what it deleted. It runs whether or not the disk is short, because a tree grows without bound otherwise: one reached 319 GB on the box while no filesystem was near full. [`docs/develop/target-cleanup.md`](../../../docs/develop/target-cleanup.md) has its checks and why these thresholds.
 
@@ -117,7 +122,7 @@ done
 **The threshold is one unit's worth of headroom, and on this repo that is ~90G** — the largest `target/` observed in that loop was 108G and the median around 70G. So:
 
 - **Below ~100G free: do not dispatch.** Reclaim first, starting with `cargo xtask clean-targets --apply`, which deletes every idle tree whatever its size (default `--min-idle` 30 minutes), then `df -h /` again; it needs no confirmation for the same reason as the sweep above. Starting a build into that is what produces CLAUDE.md rule 14's misleading `linking with 'cc' failed` or `SIGKILL` on `rustc`, and the unit blames its own issue rather than the disk.
-- **If that is not enough, reclaim by removing FINISHED units' worktrees**, which is safe and reversible: `git worktree remove` keeps the branch, so an open PR is untouched. Verify first, per worktree, that `git rev-list --count origin/<branch>..<branch>` is `0` and `git status --porcelain --untracked-files=no` is empty — then nothing exists locally that is not already pushed — and that a review unit's report has been read (it is in `.dot-agent-deck/verify-pr/` after the copy above).
+- **If that is not enough, reclaim by removing FINISHED units' worktrees**, which is safe and reversible: `git worktree remove` keeps the branch, so an open PR is untouched. Verify first, per worktree, that `git rev-list --count origin/<branch>..<branch>` is `0` and `git status --porcelain` is empty, untracked files included — then nothing exists locally that is not already pushed. `git worktree remove` also deletes ignored files, so check that nothing ignored outside `target/` is still needed (`git status --porcelain --ignored`, a unit's `.dot-agent-deck/` notes above all), and that a review unit's report has been read (it is in `.dot-agent-deck/verify-pr/` after the copy above).
 - **It is the runner's call.** Removing a worktree is a deletion on their box; show them the list with sizes and the verification above, and ask. If they decline, **pause the dispatching rather than dispatching into the pressure**, and say that is what you are doing.
 - `cargo xtask clean-e2e-tmp --apply` reclaims e2e temp roots too, but that is typically single-digit GB and will not by itself clear a unit's worth.
 
