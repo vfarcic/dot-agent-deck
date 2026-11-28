@@ -557,6 +557,7 @@ mod tests {
     /// A deck that answers every `Hello` as process `a` with this build's
     /// capabilities, and reads an `invoke-card-action` and closes the
     /// connection without answering it. Answers how many it read.
+    #[cfg(unix)]
     async fn deck_that_drops_card_actions(
         socket: std::path::PathBuf,
     ) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
@@ -595,6 +596,7 @@ mod tests {
         read
     }
 
+    #[cfg(unix)]
     fn act_args(text: Option<String>) -> ActArgs {
         ActArgs {
             entry: "pane-1/1".into(),
@@ -609,6 +611,7 @@ mod tests {
     /// Issue #2490 review (Qodo 2): `card act` whose request the daemon read
     /// and never answered says the action may have been carried out, with
     /// the stable `unconfirmed` code rather than `failed`, and sends it once.
+    #[cfg(unix)]
     #[tokio::test]
     async fn card_act_whose_answer_is_lost_is_unconfirmed_not_failed() {
         let dir = tempfile::tempdir().expect("tempdir");
@@ -633,6 +636,7 @@ mod tests {
     /// Issue #2490 review (Qodo 1): a `card act` whose text is too large to
     /// be framed is refused as not sent, not as unconfirmed, and the deck
     /// reads no `invoke-card-action`.
+    #[cfg(unix)]
     #[tokio::test]
     async fn card_act_too_large_to_frame_is_not_sent() {
         let dir = tempfile::tempdir().expect("tempdir");
