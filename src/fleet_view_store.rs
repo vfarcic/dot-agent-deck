@@ -459,6 +459,11 @@ pub struct FleetViewStore {
     /// One turn at a time for what reads the deck, sends, and records what
     /// it sent: a request, a control, a store.
     serial: tokio::sync::Mutex<()>,
+    /// Held by the one read of the deck on the blocking pool, from before it
+    /// starts until it returns, including a read its operation stopped
+    /// waiting for. A read waits for it, so a registry lock that stays
+    /// contended parks at most one blocking thread, not one per operation.
+    reader: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl std::fmt::Debug for FleetViewStore {
@@ -489,7 +494,9 @@ impl FleetViewStore {
     /// operation queued behind others, or whose read stalls, fails with
     /// [`DeckReadStalled`] and changes nothing, so it neither holds every
     /// other Fleet operation behind it nor acts after its caller stopped
-    /// waiting (rounds 10 and 11 of the 2026-11-28 review).
+    /// waiting (rounds 10 and 11 of the 2026-11-28 review). The deadline can
+    /// fire only while `gather` yields, which is why the deck's own read
+    /// ([`gather`]) takes its blocking locks off the runtime (round 12).
     async fn turn<D, R>(
         &self,
         gather: impl std::future::Future<Output = D>,
@@ -616,7 +623,61 @@ impl Deck {
     }
 }
 
+/// What the deck looks like now, read off the async runtime.
+///
+/// The read takes the registry's and the session state's locks, which are
+/// blocking (`std::sync`) locks in the registry's case. Taken inside a
+/// future's `poll`, a contended one never lets the future yield, so the
+/// deadline around it could not fire and the serial turn stayed held (review
+/// finding of 2026-11-28 on `bounded_gather`). So the read runs on the
+/// blocking pool, and its operation waits for the result as an ordinary
+/// future that its deadline can drop. A read nobody waits for any more runs
+/// to the end and its result is dropped: it changes nothing.
 async fn gather(registry: &Arc<AgentPtyRegistry>, state: &crate::state::SharedState) -> Deck {
+    let state = Arc::clone(state);
+    off_runtime(registry, move |registry| gather_blocking(registry, &state)).await
+}
+
+/// [`gather`], plus the states of the deliveries the store shows, read in
+/// the same trip off the runtime ([`delivery_states`] reads the inbox).
+async fn gather_with_deliveries(
+    registry: &Arc<AgentPtyRegistry>,
+    state: &crate::state::SharedState,
+) -> (Deck, HashMap<String, (String, Option<String>)>) {
+    let state = Arc::clone(state);
+    off_runtime(registry, move |registry| {
+        (
+            gather_blocking(registry, &state),
+            delivery_states(registry, registry.fleet_views()),
+        )
+    })
+    .await
+}
+
+/// Run `read` on the blocking pool, one at a time per store (see
+/// [`FleetViewStore::reader`]). Waiting for it yields, so a deadline around
+/// this future fires whatever locks `read` waits on.
+async fn off_runtime<T: Send + 'static>(
+    registry: &Arc<AgentPtyRegistry>,
+    read: impl FnOnce(&Arc<AgentPtyRegistry>) -> T + Send + 'static,
+) -> T {
+    let reading = Arc::clone(&registry.fleet_views().reader)
+        .lock_owned()
+        .await;
+    let registry = Arc::clone(registry);
+    let join = tokio::task::spawn_blocking(move || {
+        let _reading = reading;
+        read(&registry)
+    });
+    match join.await {
+        Ok(read) => read,
+        Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
+        // Cancelled only as the runtime shuts down; the deadline answers.
+        Err(_) => std::future::pending().await,
+    }
+}
+
+fn gather_blocking(registry: &Arc<AgentPtyRegistry>, state: &crate::state::SharedState) -> Deck {
     let mut records: Vec<_> = registry
         .agent_records()
         .into_iter()
@@ -625,7 +686,7 @@ async fn gather(registry: &Arc<AgentPtyRegistry>, state: &crate::state::SharedSt
     records.sort_by_key(|r| r.id.parse::<u64>().unwrap_or(u64::MAX));
     let mut agents = Vec::with_capacity(records.len());
     {
-        let guard = state.read().await;
+        let guard = state.blocking_read();
         for mut record in records {
             let pane_id = record.pane_id_env.clone().unwrap_or_default();
             // The pane's current generation only.
@@ -966,12 +1027,7 @@ pub async fn list(
     let store = registry.fleet_views();
     store
         .turn(
-            async {
-                (
-                    gather(registry, state).await,
-                    delivery_states(registry, store),
-                )
-            },
+            gather_with_deliveries(registry, state),
             |(deck, states), inner| compute(registry, &deck, inner, &states),
         )
         .await
@@ -990,12 +1046,7 @@ pub async fn tick(registry: &Arc<AgentPtyRegistry>, state: &crate::state::Shared
     // A tick whose read stalled is skipped; the next one reads again.
     let Ok(changed) = store
         .turn(
-            async {
-                (
-                    gather(registry, state).await,
-                    delivery_states(registry, store),
-                )
-            },
+            gather_with_deliveries(registry, state),
             |(deck, states), inner| {
                 let mut changed = Vec::new();
                 let before: HashSet<String> = inner.slots.keys().cloned().collect();
@@ -1286,12 +1337,7 @@ pub async fn store(
     let store = registry.fleet_views();
     let outcome = store
         .turn(
-            async {
-                (
-                    gather(registry, state).await,
-                    delivery_states(registry, store),
-                )
-            },
+            gather_with_deliveries(registry, state),
             |(deck, states), inner| {
                 let not_dispatcher = || {
                     crate::event::FleetViewSendReply::refused(
@@ -1731,6 +1777,83 @@ mod tests {
                 .to_string()
                 .contains("nothing was changed or sent"),
             "the refusal says the operation did nothing"
+        );
+    }
+
+    /// Round 12 of the 2026-11-28 review: the read of the deck takes the
+    /// registry's blocking locks. With one of them held elsewhere, a listing
+    /// still fails at [`TURN_DEADLINE`] instead of stalling the runtime it
+    /// polls on, the turn is released to the next operation while the lock
+    /// is still held, a second listing waits for the abandoned read rather
+    /// than starting another, and once the lock is free the deck reads again.
+    #[tokio::test(start_paused = true)]
+    async fn a_read_blocked_on_a_registry_lock_still_meets_the_deadline() {
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let state: crate::state::SharedState =
+            Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
+        let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+        let holder = std::thread::spawn({
+            let registry = Arc::clone(&registry);
+            move || {
+                let _units = registry.dispatched_units();
+                held_tx.send(()).unwrap();
+                // Bounded in real time: without the fix the read blocks the
+                // test's runtime thread until this lets go, and the listing
+                // then succeeds late instead of hanging the test.
+                let _ = release_rx.recv_timeout(Duration::from_secs(10));
+            }
+        });
+        held_rx.recv().unwrap();
+
+        /// Advance paused time a second at a time until `task` finishes,
+        /// at most `TURN_DEADLINE` plus two seconds from now.
+        async fn finish<T>(task: tokio::task::JoinHandle<T>) -> T {
+            for _ in 0..TURN_DEADLINE.as_secs() + 2 {
+                if task.is_finished() {
+                    break;
+                }
+                tokio::time::advance(Duration::from_secs(1)).await;
+                tokio::task::yield_now().await;
+            }
+            assert!(task.is_finished(), "the operation outlived its deadline");
+            task.await.unwrap()
+        }
+        let list_now = || {
+            let (registry, state) = (Arc::clone(&registry), Arc::clone(&state));
+            tokio::spawn(async move { list(&registry, &state).await.map(|_| ()) })
+        };
+
+        let blocked = list_now();
+        tokio::task::yield_now().await;
+        assert_eq!(finish(blocked).await, Err(DeckReadStalled));
+
+        // The turn is free although the lock and the abandoned read are not.
+        let store = registry.fleet_views();
+        let deck = Deck {
+            agents: vec![dispatcher_agent("p", "D")],
+            units: Vec::new(),
+        };
+        let published = store
+            .turn(async move { deck }, |deck, inner| {
+                inner.publish(&deck, "p", "D", view(DISPATCHER_VIEW))
+            })
+            .await;
+        assert_eq!(published, Ok(Some(1)));
+
+        // A second listing waits for the abandoned read and stalls in turn.
+        let second = list_now();
+        tokio::task::yield_now().await;
+        assert_eq!(finish(second).await, Err(DeckReadStalled));
+
+        release_tx.send(()).unwrap();
+        holder.join().unwrap();
+        // The abandoned read finishes on its own once the lock is free.
+        drop(Arc::clone(&store.reader).lock_owned().await);
+        assert_eq!(
+            list(&registry, &state).await.map(|_| ()),
+            Ok(()),
+            "the deck reads once the lock is free"
         );
     }
 

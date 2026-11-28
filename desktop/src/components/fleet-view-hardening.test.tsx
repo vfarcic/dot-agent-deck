@@ -408,3 +408,24 @@ describe("desktop/fleet-view — a press the deck did not answer is uncertain (r
     expect({ ...later, requestId: first.requestId }).toEqual(first);
   });
 });
+
+describe("desktop/fleet-view — a listing the deck did not refresh stays shown (round 12 of the 2026-11-28 review)", () => {
+  /// Scenario: the deck's last listing failed because it was busy, so the runtime keeps the one before it, marked stale. Fleet draws the dispatcher's view and its sent press as before, with a note above them saying the view may be out of date and why.
+  it("a stale listing keeps the dispatcher's view and deliveries, with a note", () => {
+    const views = fleetViews() as FleetViews;
+    views.dispatchers[0].deliveries = [{ requestId: "r1", sourceComponentId: "send-control", text: CONTROL_TEXT, sentAt: SENT_AT, state: "delivered" }];
+    views.stale = "deck_busy: the deck was too busy to take this within 5s";
+    draw(fleetRuntime(views as never));
+    openFleet();
+    expect(screen.getByTestId("fleet-view-stale").textContent).toMatch(/may be out of date.*deck_busy/);
+    expect(within(dispatcher()).getByRole("button", { name: CONTROL_TEXT })).toBeTruthy();
+    expect(within(dispatcher()).getByTestId("fleet-view-delivery-send-control").textContent).toContain(CONTROL_TEXT);
+  });
+
+  /// Scenario: a current listing carries no stale mark, and Fleet draws no out-of-date note.
+  it("a current listing shows no stale note", () => {
+    draw();
+    openFleet();
+    expect(screen.queryByTestId("fleet-view-stale")).toBeNull();
+  });
+});

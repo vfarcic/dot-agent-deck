@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createFixtureSnapshot } from "../data/fixture";
-import { createDeckBridge, selectRuntimeMode } from "../lib/bridge";
+import { FLEET_VIEWS_UNSUPPORTED, createDeckBridge, selectRuntimeMode } from "../lib/bridge";
 import type { DesktopSettingsDto, EndpointSettingsDto, RemoteEndpointDto, VoiceDictationTargetDto, VoiceDirectoriesDto, VoiceReadingStateDto, VoiceDashboardDto, VoiceNewAgentDto, VoiceResolvedParamDto, VoiceScreen, VoiceSecretId } from "../lib/bridge";
 import type { ReadingSentenceDto, ReadingTarget } from "../lib/reading";
 import { voiceDeckStep } from "../lib/newAgent";
@@ -677,8 +677,11 @@ export function useDeckRuntime(): DeckRuntimeState {
     whose daemon advertises `fleet-view`) and pushed on a fleet-view doorbell.
     Listing asks no agent anything; only `requestFleetView` and
     `sendFleetControl` reach a dispatcher, and only when the user opened Fleet,
-    pressed Refresh or pressed a control. A deck that stops answering or no
-    longer advertises fleet views keeps no listing.
+    pressed Refresh or pressed a control. A deck that disconnects or no
+    longer advertises fleet views keeps no listing; a listing that fails
+    otherwise (the deck was busy, or its answer timed out) keeps the one shown,
+    marked `stale` with why, until the deck next answers (round 12 of the
+    2026-11-28 review).
   */
   const fleetViewsOffered = typeof bridge.listFleetViews === "function";
   const [fleetViews, setFleetViews] = useState<Readonly<Record<string, FleetViews>>>({});
@@ -686,7 +689,10 @@ export function useDeckRuntime(): DeckRuntimeState {
   fleetDecks.current = new Set(fleet.flatMap((deck) => (deck.connection.status === "connected" && deck.connection.fleetView === true && deck.connection.deckId !== undefined ? [deck.connection.deckId] : [])));
   const takeFleetViews = useCallback((deckId: string, views: FleetViews | null) => {
     setFleetViews((current) => {
-      if (views && fleetDecks.current.has(deckId)) return { ...current, [deckId]: { ...views, deckId } };
+      if (views && fleetDecks.current.has(deckId)) {
+        const { stale: _notCurrent, ...fresh } = views;
+        return { ...current, [deckId]: { ...fresh, deckId } };
+      }
       if (!(deckId in current)) return current;
       const { [deckId]: _gone, ...rest } = current;
       return rest;
@@ -726,16 +732,31 @@ export function useDeckRuntime(): DeckRuntimeState {
       unsubscribe?.();
     };
   }, [bridge, nextFleetListing, takeFleetViews]);
+  /* A listing that failed for any reason but the deck no longer offering fleet views: the listing shown stays, marked stale with why. */
+  const markFleetViewsStale = useCallback((deckId: string, why: string) => {
+    setFleetViews((current) => {
+      const shown = current[deckId];
+      if (!shown || !fleetDecks.current.has(deckId) || shown.stale === why) return current;
+      return { ...current, [deckId]: { ...shown, stale: why } };
+    });
+  }, []);
   const listFleetViews = useCallback(async () => {
     if (typeof bridge.listFleetViews !== "function") return;
     await Promise.all([...fleetDecks.current].map((deckId) => {
       const seq = nextFleetListing(deckId);
-      const take = (views: FleetViews | null) => {
-        if (fleetListingSeq.current.latest.get(deckId) === seq) takeFleetViews(deckId, views);
-      };
-      return bridge.listFleetViews!(deckId).then(take, () => take(null));
+      const latest = () => fleetListingSeq.current.latest.get(deckId) === seq;
+      return bridge.listFleetViews!(deckId).then(
+        (views) => { if (latest()) takeFleetViews(deckId, views); },
+        (error: unknown) => {
+          if (!latest()) return;
+          const why = error instanceof Error ? error.message : String(error);
+          /* Only a deck that no longer offers fleet views loses its listing; a busy or slow one keeps what it last listed. */
+          if (why === FLEET_VIEWS_UNSUPPORTED) takeFleetViews(deckId, null);
+          else markFleetViewsStale(deckId, why);
+        },
+      );
     }));
-  }, [bridge, nextFleetListing, takeFleetViews]);
+  }, [bridge, markFleetViewsStale, nextFleetListing, takeFleetViews]);
   const fleetViewOpen = useMemo(() => (typeof bridge.fleetViewOpen === "function"
     ? (open: boolean) => void bridge.fleetViewOpen!(open).catch(() => undefined)
     : undefined), [bridge]);

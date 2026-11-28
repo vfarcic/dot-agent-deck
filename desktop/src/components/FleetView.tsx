@@ -1163,6 +1163,9 @@ export function FleetDeckBody({ views, unowned, controls, values, setValue }: {
 }) {
   return (
     <div className="fleet-view" data-testid="fleet-view">
+      {views.stale !== undefined && (
+        <p className="overview-banner fleet-notice" role="status" data-testid="fleet-view-stale">This may be out of date: the deck did not answer the last update ({displayText(views.stale, DISPLAY_LIMITS.message)}). It updates when the deck next answers.</p>
+      )}
       {views.dispatchers.length === 0 && (
         <p className="fleet-empty" data-testid="fleet-view-no-dispatcher">Nothing composes a view on this daemon: no dispatcher runs here. Start a dispatcher pane to get one.</p>
       )}

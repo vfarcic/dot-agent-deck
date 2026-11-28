@@ -42,6 +42,8 @@ A pull request, an issue or an agent that the dispatcher names in its view is dr
 
 The deck keeps these current from the time a dispatcher's view arrives until the dispatcher sends a new one or stops, with the same checks [Agent Cards](desktop/agent-cards.md#pull-requests-and-issues-on-a-card) uses.
 
+If a deck is too busy to answer when Fleet updates, Fleet keeps showing what that deck last listed, with a note above it that it may be out of date, until the deck answers again. A deck that disconnects, or whose daemon no longer offers Fleet, leaves Fleet.
+
 ## Act on it
 
 Every control in a view sends text to the dispatcher that composed it, and nothing else: no control runs a command, and none reaches another agent. The dispatcher picks the control that fits each decision: a button for an answer it can predict (merge it, hold it), choices or checkboxes when you can pick several things, and a text box for anything it cannot predict.

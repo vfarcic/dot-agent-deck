@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFixtureFleet, createFixtureSnapshot, FIXTURE_DAEMON_ID, FIXTURE_REMOTE_DAEMON_ID, FIXTURE_UNREACHABLE_DAEMON_ID, restartedFixtureSnapshot } from "../data/fixture";
 import { agentKey, boundAgentKey } from "../lib/agentKey";
 import { deckName } from "../lib/displayText";
-import type { DeckBridge } from "../lib/bridge";
+import { FLEET_VIEWS_UNSUPPORTED, type DeckBridge } from "../lib/bridge";
 import { LaunchCleanupError } from "../lib/actionError";
 import type { AgentCardsSnapshot, DeckFleet, TerminalChunk } from "../types";
 
@@ -672,5 +672,69 @@ describe("useDeckRuntime — fleet listings apply in the order they were asked f
     await waitFor(() => expect(answers).toHaveLength(2));
     await act(async () => { answers[1](views("later")); await listing; });
     expect(result.current.fleetViews?.[FIXTURE_DAEMON_ID]?.unownedAgents).toEqual(["later"]);
+  });
+});
+
+describe("useDeckRuntime — a listing the deck refuses keeps the one shown (round 12 of the 2026-11-28 review)", () => {
+  const dispatcher = (pane: string, text: string) => ({
+    dispatcherPaneId: pane, agentId: `agent-${pane}`, name: pane, status: "working",
+    view: { revision: 3, viewId: `view-${pane}`, composedAt: "2026-11-28T13:17:00Z", messages: [] },
+    checkedRefs: {}, askedAt: null, notAnswering: false, refused: null,
+    deliveries: [{ requestId: `r-${pane}`, sourceComponentId: "go", text, sentAt: "2026-11-28T13:20:00Z", state: "delivered" }],
+  });
+  const listed = { dispatchers: [dispatcher("pane-a", "Merge it."), dispatcher("pane-b", "Hold it.")], unownedAgents: ["pane-free"] };
+  const busy = "list-fleet-views: deck_busy: the deck was too busy to take this within 5s; nothing was changed or sent, try again";
+  const stub = bridge as unknown as Record<string, unknown>;
+  afterEach(() => { delete stub.listFleetViews; });
+  beforeEach(() => {
+    vi.clearAllMocks();
+    const snapshot = createFixtureSnapshot("connected");
+    snapshot.connection = { ...snapshot.connection, fleetView: true };
+    bridge.connect.mockResolvedValue([snapshot]);
+    bridge.subscribe.mockResolvedValue(() => {});
+    bridge.onTerminalGeometry.mockReturnValue(() => {});
+  });
+
+  /** Scenario: Fleet lists a deck with two dispatchers, each with its view and a delivered press, then the next listing is refused because the deck is busy. Both dispatchers, their views and their deliveries stay, marked stale with the deck's reason; the next listing the deck answers clears the mark. */
+  it("a busy refusal after a good listing keeps every dispatcher's view and deliveries", async () => {
+    const list = vi.fn(async (): Promise<unknown> => structuredClone(listed));
+    stub.listFleetViews = list;
+    const { result } = renderHook(() => useDeckRuntime());
+    await waitFor(() => expect(result.current.snapshot.connection.status).toBe("connected"));
+    await act(async () => { await result.current.listFleetViews!(); });
+    const shown = () => result.current.fleetViews?.[FIXTURE_DAEMON_ID];
+    expect(shown()?.dispatchers).toHaveLength(2);
+    expect(shown()?.stale).toBeUndefined();
+
+    list.mockRejectedValueOnce(busy);
+    await act(async () => { await result.current.listFleetViews!(); });
+    expect(shown()?.dispatchers.map((row) => [row.dispatcherPaneId, row.view?.viewId, row.deliveries.map((d) => d.text)])).toEqual([
+      ["pane-a", "view-pane-a", ["Merge it."]],
+      ["pane-b", "view-pane-b", ["Hold it."]],
+    ]);
+    expect(shown()?.unownedAgents).toEqual(["pane-free"]);
+    expect(shown()?.stale).toBe(busy);
+
+    list.mockRejectedValueOnce(new Error("ListFleetViews did not answer within 15s"));
+    await act(async () => { await result.current.listFleetViews!(); });
+    expect(shown()?.dispatchers).toHaveLength(2);
+    expect(shown()?.stale).toBe("ListFleetViews did not answer within 15s");
+
+    await act(async () => { await result.current.listFleetViews!(); });
+    expect(shown()?.dispatchers).toHaveLength(2);
+    expect(shown()?.stale).toBeUndefined();
+  });
+
+  /** Scenario: Fleet lists a deck, then the deck's daemon answers that it no longer offers fleet views. That deck's listing is cleared, since there is nothing for it to show any more. */
+  it("a deck that no longer offers fleet views loses its listing", async () => {
+    const list = vi.fn(async (): Promise<unknown> => structuredClone(listed));
+    stub.listFleetViews = list;
+    const { result } = renderHook(() => useDeckRuntime());
+    await waitFor(() => expect(result.current.snapshot.connection.status).toBe("connected"));
+    await act(async () => { await result.current.listFleetViews!(); });
+    expect(result.current.fleetViews?.[FIXTURE_DAEMON_ID]).toBeDefined();
+    list.mockRejectedValueOnce(new Error(FLEET_VIEWS_UNSUPPORTED));
+    await act(async () => { await result.current.listFleetViews!(); });
+    expect(result.current.fleetViews?.[FIXTURE_DAEMON_ID]).toBeUndefined();
   });
 });

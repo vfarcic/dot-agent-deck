@@ -2625,7 +2625,6 @@ export interface DeckBridge {
 /** PRD #2557 — why a deck's fleet views cannot be listed: its daemon predates them. */
 export const FLEET_VIEWS_UNSUPPORTED = "this deck's daemon does not support fleet views; upgrade it to use Fleet";
 
-/** PRD #2557 — a fresh id for one press of a fleet view's control. */
 /**
  * PRD #2557 — what a control press's error starts with when the deck did not
  * answer it in time (`FLEET_CONTROL_UNANSWERED` in
@@ -2650,6 +2649,7 @@ export function isFleetControlUnanswered(error: unknown): boolean {
   return text.startsWith(`${FLEET_CONTROL_UNANSWERED}:`);
 }
 
+/** PRD #2557 — a fresh id for one press of a fleet view's control. */
 export function newFleetRequestId(): string {
   const bytes = new Uint8Array(16);
   globalThis.crypto.getRandomValues(bytes);

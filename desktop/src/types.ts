@@ -760,6 +760,8 @@ export interface FleetViews {
   deckId?: string;
   dispatchers: FleetDispatcher[];
   unownedAgents: string[];
+  /** Set by the desktop, never by the deck: why the listing shown is not current — the last listing of this deck failed, so this is the one before it. Cleared by the next listing the deck answers. */
+  stale?: string;
 }
 
 /** A pressed control, as it goes to the deck. */
