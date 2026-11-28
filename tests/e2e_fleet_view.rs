@@ -1,0 +1,618 @@
+#![cfg(feature = "e2e")]
+
+//! Fleet's daemon contract through the real binary, attach and hook sockets.
+//! Raw JSON keeps these RED tests buildable before the additive verbs exist.
+//! Agents and gh are recording stand-ins; this target needs no credentials.
+
+dot_agent_deck_test_harness::link!();
+#[path = "support/inbox_doorbell.rs"]
+mod inbox;
+#[path = "support/inbox_route.rs"]
+mod route;
+
+use inbox::{Endpoint, Pane};
+use serde_json::{Value, json};
+use spec::spec;
+use std::cell::{Cell, RefCell};
+use std::os::unix::fs::PermissionsExt;
+use std::path::PathBuf;
+use std::process::{Command, Output};
+use std::time::{Duration, Instant};
+
+const WAIT: Duration = Duration::from_secs(15);
+const ROUND_THREE: &str = include_str!("fixtures/fleet_view/dispatcher_view.json");
+const CONTROL_TEXT: &str =
+    "Keep the user's words: café, $HOME, `main`.\nDo not merge; ask me first.";
+
+struct FleetDeck {
+    daemon: common::DaemonProc,
+    scratch: tempfile::TempDir,
+    worktrees: Vec<PathBuf>,
+}
+
+impl Drop for FleetDeck {
+    fn drop(&mut self) {
+        // Units' Pane guards stop their agents before this removes their worktrees.
+        for path in &self.worktrees {
+            let _ = std::fs::remove_dir_all(path);
+        }
+    }
+}
+
+impl FleetDeck {
+    fn new(extra: &[(&str, &str)]) -> Self {
+        let scratch = common::harness_tempdir().unwrap();
+        let command = route::command(scratch.path());
+        let config = scratch.path().join("config.toml");
+        std::fs::write(
+            &config,
+            format!(
+                "default_command = {}\n",
+                serde_json::to_string(&command).unwrap()
+            ),
+        )
+        .unwrap();
+        let bin = scratch.path().join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let gh = bin.join("gh");
+        std::fs::write(
+            &gh,
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$FLEET_TEST_GH_CALLS\"\nexit 1\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path = format!(
+            "{}:{}",
+            bin.display(),
+            std::env::var("PATH").unwrap_or_default()
+        );
+        let calls = scratch.path().join("gh-calls");
+        let mut env = vec![
+            ("DOT_AGENT_DECK_CONFIG", config.to_str().unwrap()),
+            ("PATH", path.as_str()),
+            ("FLEET_TEST_GH_CALLS", calls.to_str().unwrap()),
+            // Test the daemon without the desktop's presentation gate.
+            ("DOT_AGENT_DECK_EXPERIMENTAL", "0"),
+        ];
+        env.extend_from_slice(extra);
+        let daemon = inbox::daemon_unbound(&env);
+        let init = common::fixture_git(daemon.cwd(), daemon.home())
+            .args(["init", "-b", "main"])
+            .output()
+            .unwrap();
+        assert!(init.status.success(), "fixture git init: {init:?}");
+        std::fs::write(
+            daemon.cwd().join(".dot-agent-deck.toml"),
+            "# Fleet fixture\n",
+        )
+        .unwrap();
+        common::commit_fixture_repo(daemon.cwd());
+        Self {
+            daemon,
+            scratch,
+            worktrees: Vec::new(),
+        }
+    }
+
+    fn dispatcher(&self, name: &str) -> Pane {
+        // The client's seeded start records AuthoringKind::Dispatcher without
+        // posting a seed. This isolates fleet messages from setup's seed mail.
+        let pane = route::start(
+            &self.daemon,
+            name,
+            json!({"client_seeded_kind":"dispatcher"}),
+        );
+        inbox::status(&self.daemon, &pane, "session_start", "codex");
+        inbox::status(&self.daemon, &pane, "thinking", "codex");
+        pane
+    }
+
+    fn unit(&mut self, dispatcher: &Pane) -> Pane {
+        let cwd = self.daemon.cwd();
+        let worktree = cwd.parent().unwrap().join(format!(
+            "{}-dispatch-fleet-unit",
+            cwd.file_name().unwrap().to_string_lossy()
+        ));
+        self.worktrees.push(worktree.clone());
+        route::cli(
+            &self.daemon,
+            dispatcher,
+            cwd,
+            &[
+                "dispatch",
+                "fleet-unit",
+                "--single",
+                "--task",
+                "Wait for the fleet test; do not report.",
+            ],
+        );
+        let agent = RefCell::new(None);
+        assert!(
+            common::wait_until(common::load_scaled(WAIT), || {
+                *agent.borrow_mut() = common::agent_records_on(self.daemon.attach_socket())
+                    .into_iter()
+                    .find(|r| {
+                        r.cwd
+                            .as_deref()
+                            .is_some_and(|p| std::path::Path::new(p) == worktree)
+                    })
+                    .map(|r| r.id);
+                agent.borrow().is_some()
+            }),
+            "dispatched unit must start"
+        );
+        let unit = route::observe(&self.daemon, &agent.into_inner().unwrap());
+        // Settle the dispatch task before measuring fleet's marginal traffic.
+        inbox::fetch(&self.daemon, &unit, true);
+        inbox::fetch(&self.daemon, dispatcher, true);
+        unit
+    }
+
+    fn gh_calls(&self) -> Vec<u8> {
+        std::fs::read(self.scratch.path().join("gh-calls")).unwrap_or_default()
+    }
+}
+
+fn describe(out: &Output) -> String {
+    format!(
+        "exit {:?}; stdout={}; stderr={}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+fn view() -> Value {
+    let fixture: Value = serde_json::from_str(ROUND_THREE).unwrap();
+    json!([
+        fixture[0],
+        {"version":"1.0", "updateComponents":{"surfaceId":"fleet", "components":[
+            {"id":"root", "component":"Column", "children":["send-control"]},
+            {"id":"send-control", "component":"PromptButton", "agent":"dispatcher", "text":CONTROL_TEXT}
+        ]}},
+        {"version":"1.0", "updateDataModel":{"surfaceId":"fleet", "path":"/composedAt", "value":chrono::Utc::now().to_rfc3339()}}
+    ])
+}
+
+fn send(test: &FleetDeck, pane: &Pane, messages: &Value) -> Output {
+    let path = test.scratch.path().join(format!("view-{}.json", pane.id));
+    std::fs::write(&path, messages.to_string()).unwrap();
+    route::cli_output(
+        &test.daemon,
+        pane,
+        test.daemon.cwd(),
+        &["fleet", "send", "--file", path.to_str().unwrap()],
+    )
+}
+
+fn accepted(test: &FleetDeck, pane: &Pane, messages: &Value, revision: u64) {
+    let out = send(test, pane, messages);
+    assert_eq!(out.status.code(), Some(0), "fleet send: {}", describe(&out));
+    assert!(
+        String::from_utf8_lossy(&out.stdout)
+            .contains(&format!("Fleet view accepted (revision {revision})")),
+        "fleet send must acknowledge its revision: {}",
+        describe(&out)
+    );
+}
+
+fn list(test: &FleetDeck) -> Value {
+    let reply = inbox::attach(&test.daemon, json!({"op":"list-fleet-views"}));
+    assert_eq!(reply["ok"], true, "ListFleetViews: {reply}");
+    assert!(
+        reply["fleet_views"]["dispatchers"].is_array(),
+        "ListFleetViews dispatchers: {reply}"
+    );
+    assert!(
+        reply["fleet_views"]["unowned_agents"].is_array(),
+        "ListFleetViews unowned_agents: {reply}"
+    );
+    reply["fleet_views"].clone()
+}
+
+fn entry(test: &FleetDeck, pane: &Pane) -> Value {
+    let listing = list(test);
+    listing["dispatchers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["dispatcher_pane_id"] == pane.id)
+        .unwrap_or_else(|| panic!("dispatcher {} absent: {listing}", pane.id))
+        .clone()
+}
+
+fn request(test: &FleetDeck, dispatcher: &Pane, force: bool) -> Value {
+    let reply = inbox::attach(
+        &test.daemon,
+        json!({"op":"request-fleet-view", "dispatcher_pane_id":dispatcher.id, "force":force}),
+    );
+    assert_eq!(reply["ok"], true, "RequestFleetView: {reply}");
+    assert!(
+        reply["fleet_view_request"]["asked"].is_boolean(),
+        "RequestFleetView result: {reply}"
+    );
+    reply["fleet_view_request"].clone()
+}
+
+fn messages(test: &FleetDeck, pane: &Pane) -> Vec<Value> {
+    let reply = inbox::attach(
+        &test.daemon,
+        json!({"op":"list-inbox", "pane_id":pane.id, "bodies":true}),
+    );
+    assert_eq!(reply["ok"], true, "ListInbox: {reply}");
+    reply["inbox_messages"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+}
+
+fn ids(test: &FleetDeck, pane: &Pane) -> Vec<String> {
+    messages(test, pane)
+        .iter()
+        .map(|m| m["id"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// Remove the deck's envelope without trimming or normalising the body.
+fn message_body(message: &Value) -> &str {
+    let text = message["text"]
+        .as_str()
+        .expect("ListInbox bodies requested");
+    let id = message["id"].as_str().unwrap();
+    let (header, rest) = text.split_once('\n').expect("message envelope header");
+    assert!(header.starts_with(&format!("[dot-agent-deck message {id} from ")));
+    let (sender, rest) = rest.split_once('\n').expect("message sender line");
+    assert!(sender.starts_with("Sent by: "));
+    rest.strip_suffix(&format!("\n[end of dot-agent-deck message {id}]"))
+        .expect("message envelope footer")
+}
+
+fn timestamp(value: &Value) -> chrono::DateTime<chrono::FixedOffset> {
+    chrono::DateTime::parse_from_rfc3339(value.as_str().expect("timestamp is a string"))
+        .expect("timestamp is RFC3339")
+}
+
+/// Scenario: Run fleet catalog in an isolated home with neither socket present. It exits successfully and prints the input, reference and board components without starting a daemon.
+#[test]
+#[spec("fleet-view/cli/001")]
+fn fleet_view_cli_001_catalog_needs_no_daemon() {
+    let dir = common::harness_tempdir().unwrap();
+    let hook = dir.path().join("absent-hook.sock");
+    let attach = dir.path().join("absent-attach.sock");
+    let out = Command::new(common::contained_deck_binary())
+        .args(["fleet", "catalog"])
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", dir.path())
+        .env("DOT_AGENT_DECK_STATE_DIR", dir.path().join("state"))
+        .env("DOT_AGENT_DECK_SOCKET", &hook)
+        .env("DOT_AGENT_DECK_ATTACH_SOCKET", &attach)
+        .current_dir(dir.path())
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "catalog: {}", describe(&out));
+    let text = String::from_utf8_lossy(&out.stdout);
+    for name in [
+        "PromptButton",
+        "DeckRef",
+        "ChoicePicker",
+        "TextField",
+        "Board",
+    ] {
+        assert!(text.contains(name), "catalog lacks {name}: {text}");
+    }
+    assert!(
+        !hook.exists() && !attach.exists(),
+        "catalog must not spawn a daemon"
+    );
+}
+
+/// Scenario: A dispatcher submits the real round-three composition through fleet send --file. The CLI acknowledges revision one and the attach listing returns the original messages, author and publication time.
+#[test]
+#[spec("fleet-view/send/001")]
+fn fleet_view_send_001_round_three_is_stored_with_author_and_time() {
+    let test = FleetDeck::new(&[]);
+    let dispatcher = test.dispatcher("fleet-dispatcher");
+    let fixture: Value = serde_json::from_str(ROUND_THREE).unwrap();
+    accepted(&test, &dispatcher, &fixture, 1);
+    let stored = entry(&test, &dispatcher);
+    assert_eq!(stored["agent_id"], dispatcher.agent);
+    assert_eq!(stored["name"], "fleet-dispatcher");
+    assert_eq!(stored["view"]["revision"], 1);
+    assert_eq!(stored["view"]["messages"], fixture);
+    timestamp(&stored["view"]["composed_at"]);
+}
+
+/// Scenario: A dispatcher submits a Script component and a root with a missing child. The CLI refuses both with component-specific explanations and stores no view.
+#[test]
+#[spec("fleet-view/send/002")]
+fn fleet_view_send_002_invalid_components_are_explained_and_not_stored() {
+    let test = FleetDeck::new(&[]);
+    let dispatcher = test.dispatcher("fleet-dispatcher");
+    let mut invalid = view();
+    invalid[1]["updateComponents"]["components"][0]["children"] =
+        json!(["send-control", "missing-child-2557", "forbidden-script"]);
+    invalid[1]["updateComponents"]["components"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"forbidden-script", "component":"Script"}));
+    let out = send(&test, &dispatcher, &invalid);
+    assert_eq!(out.status.code(), Some(1), "refusal: {}", describe(&out));
+    let reason = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        reason
+            .lines()
+            .any(|line| line.contains("forbidden-script") && line.contains("Script")),
+        "unknown component needs its id and reason: {reason}"
+    );
+    assert!(
+        reason
+            .lines()
+            .any(|line| line.contains("root") && line.contains("missing-child-2557")),
+        "missing child needs parent id and reason: {reason}"
+    );
+    assert!(entry(&test, &dispatcher)["view"].is_null());
+}
+
+/// Scenario: An ordinary pane tries to compose a fleet view. The CLI refuses it as dispatcher-only and the daemon keeps no composed views.
+#[test]
+#[spec("fleet-view/send/003")]
+fn fleet_view_send_003_only_dispatchers_can_compose() {
+    let test = FleetDeck::new(&[]);
+    let plain = inbox::pane(&test.daemon, "hand-started");
+    let out = send(&test, &plain, &view());
+    assert_eq!(out.status.code(), Some(1), "refusal: {}", describe(&out));
+    let reason = describe(&out).to_lowercase();
+    assert!(
+        reason.contains("only dispatchers") && reason.contains("fleet view"),
+        "explain the restriction: {reason}"
+    );
+    assert!(list(&test)["dispatchers"].as_array().unwrap().is_empty());
+}
+
+/// Scenario: Start a dispatcher, its dispatched unit, a hand-started pane and a hand-started orchestration. ListFleetViews puts the hand-started agents below the fleet but excludes the dispatcher and its unit.
+#[test]
+#[spec("fleet-view/send/004")]
+fn fleet_view_send_004_unowned_agents_exclude_dispatchers_and_units() {
+    let mut test = FleetDeck::new(&[]);
+    let dispatcher = test.dispatcher("fleet-dispatcher");
+    let unit = test.unit(&dispatcher);
+    let plain = inbox::pane(&test.daemon, "hand-started");
+    let (orch, worker) = route::team(&test.daemon, false);
+    let listing = list(&test);
+    let unowned = listing["unowned_agents"].as_array().unwrap();
+    for pane in [&plain, &orch, &worker] {
+        assert!(
+            unowned.contains(&json!(pane.id)),
+            "hand-started {} must be unowned: {listing}",
+            pane.id
+        );
+    }
+    for pane in [&dispatcher, &unit] {
+        assert!(
+            !unowned.contains(&json!(pane.id)),
+            "owned {} must not be unowned: {listing}",
+            pane.id
+        );
+    }
+}
+
+/// Scenario: Leave a dispatcher and its unit running without opening Fleet, polling only ListFleetViews for three seconds. Their inbox histories and captured input bytes stay unchanged and the daemon runs no additional gh lookups.
+#[test]
+#[spec("fleet-view/cost/001")]
+fn fleet_view_cost_001_listing_without_opening_sends_nothing() {
+    let mut test = FleetDeck::new(&[]);
+    let dispatcher = test.dispatcher("fleet-dispatcher");
+    let unit = test.unit(&dispatcher);
+    let before_ids = [ids(&test, &dispatcher), ids(&test, &unit)];
+    let initial = messages(&test, &dispatcher);
+    assert_eq!(
+        initial.len(),
+        1,
+        "dispatcher starts with just its dispatch notice: {initial:?}"
+    );
+    assert_eq!(initial[0]["provenance"]["phase"], "started");
+    assert_eq!(initial[0]["state"], "acknowledged");
+    assert_eq!(
+        before_ids[1].len(),
+        1,
+        "unit starts with just its dispatch task"
+    );
+    assert!(
+        messages(&test, &unit)[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Wait for the fleet test; do not report.")
+    );
+    let before_bytes = [inbox::bytes(&dispatcher), inbox::bytes(&unit)];
+    assert!(
+        before_bytes.iter().all(Vec::is_empty),
+        "setup must not type into either stand-in"
+    );
+    let before_calls = test.gh_calls();
+    let start = Instant::now();
+    let polls = Cell::new(0);
+    assert!(
+        common::wait_until(common::load_scaled(WAIT), || {
+            let _ = list(&test);
+            for (index, pane) in [&dispatcher, &unit].iter().enumerate() {
+                assert_eq!(
+                    ids(&test, pane),
+                    before_ids[index],
+                    "Fleet must not create mail without a request"
+                );
+                assert_eq!(
+                    inbox::bytes(pane),
+                    before_bytes[index],
+                    "Fleet must not type into a pane without a request"
+                );
+            }
+            assert_eq!(
+                test.gh_calls(),
+                before_calls,
+                "reading an unopened fleet must not start reference lookups"
+            );
+            polls.set(polls.get() + 1);
+            start.elapsed() >= Duration::from_secs(3) && polls.get() >= 6
+        }),
+        "read-only observation window must finish"
+    );
+    assert_eq!(inbox::bytes(&dispatcher), before_bytes[0]);
+    assert_eq!(inbox::bytes(&unit), before_bytes[1]);
+}
+
+/// Scenario: Open Fleet with no saved view, then immediately open it again. Exactly one short request naming the catalog and send commands reaches only the selected dispatcher, not its unit or another dispatcher.
+#[test]
+#[spec("fleet-view/request/001")]
+fn fleet_view_request_001_only_target_dispatcher_is_asked_and_requests_dedupe() {
+    let mut test = FleetDeck::new(&[]);
+    let dispatcher = test.dispatcher("fleet-dispatcher");
+    let other = test.dispatcher("other-dispatcher");
+    let unit = test.unit(&dispatcher);
+    let before = ids(&test, &dispatcher);
+    let unit_before = ids(&test, &unit);
+    let other_before = ids(&test, &other);
+    let first = request(&test, &dispatcher, false);
+    assert_eq!(first["asked"], true);
+    timestamp(&first["asked_at"]);
+    let again = request(&test, &dispatcher, false);
+    assert_eq!(again["asked"], false, "unanswered request must dedupe");
+    assert_eq!(again["asked_at"], first["asked_at"]);
+    let added: Vec<_> = messages(&test, &dispatcher)
+        .into_iter()
+        .filter(|m| !before.contains(&m["id"].as_str().unwrap().to_owned()))
+        .collect();
+    assert_eq!(added.len(), 1, "exactly one compose request: {added:?}");
+    let message = &added[0];
+    assert_eq!(message["from"]["type"], "deck");
+    assert_eq!(message["bind_agent"], dispatcher.agent);
+    let text = message_body(message);
+    assert!(
+        text.contains("dot-agent-deck fleet catalog"),
+        "request: {text}"
+    );
+    assert!(
+        text.contains("dot-agent-deck fleet send"),
+        "request: {text}"
+    );
+    assert!(
+        text.len() < 1024,
+        "request is short, not an embedded catalog: {text}"
+    );
+    assert_eq!(ids(&test, &unit), unit_before);
+    assert_eq!(ids(&test, &other), other_before);
+}
+
+/// Scenario: A recently submitted view does not trigger another compose request, but Refresh does. After the dispatcher answers Refresh, the small configured maximum age elapses and an ordinary open asks once again.
+#[test]
+#[spec("fleet-view/request/002")]
+fn fleet_view_request_002_fresh_force_and_age_rules() {
+    let test = FleetDeck::new(&[("DOT_AGENT_DECK_FLEET_VIEW_MAX_AGE_SECS", "3")]);
+    let dispatcher = test.dispatcher("fleet-dispatcher");
+    accepted(&test, &dispatcher, &view(), 1);
+    let before = ids(&test, &dispatcher);
+    assert_eq!(request(&test, &dispatcher, false)["asked"], false);
+    assert_eq!(ids(&test, &dispatcher), before);
+    assert_eq!(request(&test, &dispatcher, true)["asked"], true);
+    assert_eq!(ids(&test, &dispatcher).len(), before.len() + 1);
+    accepted(&test, &dispatcher, &view(), 2);
+    let answered_at = Instant::now();
+    assert_eq!(request(&test, &dispatcher, false)["asked"], false);
+    // Wait beyond the configured age from the acknowledged send, rather than
+    // assuming a daemon tick will have run after a fixed subsecond sleep.
+    assert!(
+        common::wait_until(common::load_scaled(WAIT), || {
+            answered_at.elapsed() >= Duration::from_millis(3200)
+        }),
+        "saved view must reach the configured maximum age"
+    );
+    assert_eq!(request(&test, &dispatcher, false)["asked"], true);
+    assert_eq!(request(&test, &dispatcher, false)["asked"], false);
+    assert_eq!(ids(&test, &dispatcher).len(), before.len() + 2);
+}
+
+/// Scenario: Ask a dispatcher that does not answer and wait for the configured answer timeout. Its listing becomes not answering without another message, and publishing a view clears that state.
+#[test]
+#[spec("fleet-view/request/003")]
+fn fleet_view_request_003_unanswered_marker_clears_on_publication() {
+    let test = FleetDeck::new(&[("DOT_AGENT_DECK_FLEET_VIEW_ANSWER_SECS", "1")]);
+    let dispatcher = test.dispatcher("fleet-dispatcher");
+    assert_eq!(request(&test, &dispatcher, false)["asked"], true);
+    let after_request = ids(&test, &dispatcher);
+    assert!(
+        common::wait_until(
+            common::load_scaled(WAIT),
+            || entry(&test, &dispatcher)["not_answering"] == true
+        ),
+        "unanswered compose request must time out"
+    );
+    assert_eq!(
+        ids(&test, &dispatcher),
+        after_request,
+        "timeout must not itself ask again"
+    );
+    accepted(&test, &dispatcher, &view(), 1);
+    assert_eq!(entry(&test, &dispatcher)["not_answering"], false);
+    assert_eq!(ids(&test, &dispatcher), after_request);
+}
+
+/// Scenario: Press a PromptButton containing punctuation, Unicode and a newline, then retry the same request id. The dispatcher's inbox receives the exact text once and the fleet listing tracks that delivery through acknowledgement.
+#[test]
+#[spec("fleet-view/control/001")]
+fn fleet_view_control_001_exact_text_delivery_and_request_id_dedupe() {
+    let test = FleetDeck::new(&[]);
+    let dispatcher = test.dispatcher("fleet-dispatcher");
+    let other = test.dispatcher("other-dispatcher");
+    accepted(&test, &dispatcher, &view(), 1);
+    let before = ids(&test, &dispatcher);
+    let other_before = ids(&test, &other);
+    let control = json!({"op":"fleet-control", "dispatcher_pane_id":dispatcher.id,
+        "revision":1, "source_component_id":"send-control", "text":CONTROL_TEXT,
+        "request_id":"fleet-control-2557-dedupe"});
+    let first = inbox::attach(&test.daemon, control.clone());
+    assert_eq!(first["ok"], true, "FleetControl: {first}");
+    let id = first["fleet_control"]["message_id"]
+        .as_str()
+        .expect("FleetControl message id");
+    let again = inbox::attach(&test.daemon, control);
+    assert_eq!(again["ok"], true, "repeated FleetControl: {again}");
+    assert_eq!(again["fleet_control"]["message_id"], id);
+    let added: Vec<_> = messages(&test, &dispatcher)
+        .into_iter()
+        .filter(|m| !before.contains(&m["id"].as_str().unwrap().to_owned()))
+        .collect();
+    assert_eq!(
+        added.len(),
+        1,
+        "one control delivery despite retry: {added:?}"
+    );
+    assert_eq!(added[0]["id"], id);
+    assert_eq!(message_body(&added[0]), CONTROL_TEXT);
+    assert_eq!(added[0]["bind_agent"], dispatcher.agent);
+    assert_eq!(ids(&test, &other), other_before);
+    let current = entry(&test, &dispatcher);
+    let deliveries = current["deliveries"].as_array().expect("delivery ledger");
+    assert_eq!(deliveries.len(), 1);
+    assert_eq!(deliveries[0]["request_id"], "fleet-control-2557-dedupe");
+    assert_eq!(deliveries[0]["source_component_id"], "send-control");
+    assert_eq!(deliveries[0]["text"], CONTROL_TEXT);
+    timestamp(&deliveries[0]["sent_at"]);
+    assert!(matches!(
+        deliveries[0]["state"].as_str(),
+        Some("queued" | "delivered" | "uncertain" | "not_delivered")
+    ));
+    inbox::fetch(&test.daemon, &dispatcher, true);
+    assert!(
+        common::wait_until(common::load_scaled(WAIT), || {
+            let current = entry(&test, &dispatcher);
+            current["deliveries"].as_array().unwrap().iter().any(|d| {
+                d["request_id"] == "fleet-control-2557-dedupe" && d["state"] == "delivered"
+            })
+        }),
+        "acknowledged control must read delivered"
+    );
+}

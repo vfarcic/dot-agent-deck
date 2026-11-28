@@ -18419,6 +18419,88 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** ERROR records, the dropped-record count under load (unit-tested in `telemetry::logs`), OTLP/protobuf logs, the logs-specific endpoint variables, or delivery when the backend refuses a batch.
 - **Platform coverage:** mac+linux.
 
+## Test Case Catalog — Fleet view (PRD #2557)
+
+#### fleet-view/cli
+
+##### fleet-view/cli/001 — The binary prints the fleet catalog without a daemon.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_fleet_view.rs`).
+- **Agent:** none.
+- **Asserts:** exit 0; PromptButton, DeckRef, ChoicePicker, TextField and Board appear; neither isolated socket is created.
+- **Does not assert:** desktop rendering or a live dispatcher reading the catalog.
+- **Platform coverage:** mac+linux.
+
+#### fleet-view/send
+
+##### fleet-view/send/001 — A dispatcher's round-three composition is stored with its author and time.
+- **Layer:** L2 headless daemon and CLI, lane 1 (`tests/e2e_fleet_view.rs`).
+- **Agent:** recording stand-in dispatcher; failing stand-in gh prevents network access.
+- **Asserts:** fleet send --file exits 0 with revision 1; ListFleetViews returns the unchanged fixture, dispatcher identity and a parseable composition time; daemon functionality works with experimental off.
+- **Does not assert:** deck-checked reference facts or desktop drawing.
+- **Platform coverage:** mac+linux.
+
+##### fleet-view/send/002 — Invalid compositions are refused with component-specific reasons.
+- **Layer:** L2 headless daemon and CLI, lane 1 (`tests/e2e_fleet_view.rs`).
+- **Agent:** recording stand-in dispatcher.
+- **Asserts:** exit 1 for a Script and a missing child; both offending component ids and reasons appear; no view is stored.
+- **Does not assert:** the remaining validator limits, which belong to catalog unit tests.
+- **Platform coverage:** mac+linux.
+
+##### fleet-view/send/003 — An ordinary pane cannot compose a fleet view.
+- **Layer:** L2 headless daemon and CLI, lane 1 (`tests/e2e_fleet_view.rs`).
+- **Agent:** recording stand-in without dispatcher authoring kind.
+- **Asserts:** exit 1 and a dispatcher-only fleet-view explanation; no dispatcher view is stored.
+- **Does not assert:** hook-token forgery or a real agent's choice to send.
+- **Platform coverage:** mac+linux.
+
+##### fleet-view/send/004 — Unowned agents exclude a dispatcher and its dispatched unit.
+- **Layer:** L2 headless daemon and real dispatch CLI, lane 1 (`tests/e2e_fleet_view.rs`).
+- **Agent:** recording dispatcher, single unit, hand-started pane and hand-started orchestration roles.
+- **Asserts:** ListFleetViews.unowned_agents contains the hand-started pane and roles but not the dispatcher or its unit.
+- **Does not assert:** desktop Table rows or nested dispatched teams.
+- **Platform coverage:** mac+linux.
+
+#### fleet-view/cost
+
+##### fleet-view/cost/001 — Reading fleet state without opening Fleet sends nothing to agents.
+- **Layer:** L2 headless daemon and real dispatch CLI, lane 1 (`tests/e2e_fleet_view.rs`).
+- **Agent:** recording stand-in dispatcher and dispatched single unit.
+- **Asserts:** at least six ListFleetViews reads over three seconds leave both inbox histories and captured input unchanged and cause no additional gh calls; the initial dispatch task and dispatch-start notice are acknowledged before measurement.
+- **Does not assert:** an unlimited observation interval or real-agent token billing.
+- **Platform coverage:** mac+linux.
+
+#### fleet-view/request
+
+##### fleet-view/request/001 — Only the selected dispatcher gets one short, deduplicated compose request.
+- **Layer:** L2 headless daemon and attach, lane 1 (`tests/e2e_fleet_view.rs`).
+- **Agent:** two recording dispatchers and one dispatched unit.
+- **Asserts:** RequestFleetView(force:false) with no view sends one deck message bound to the selected dispatcher, naming fleet catalog and fleet send; repeating it preserves asked_at without another message; the unit and other dispatcher receive nothing.
+- **Does not assert:** an agent composing the requested view.
+- **Platform coverage:** mac+linux.
+
+##### fleet-view/request/002 — Fresh views stay cheap, Refresh asks, and old views are requested again.
+- **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`).
+- **Agent:** recording dispatcher.
+- **Asserts:** force:false does not ask for a fresh view; force:true does; an answered revision ages beyond DOT_AGENT_DECK_FLEET_VIEW_MAX_AGE_SECS=3 and an ordinary request sends once, deduplicating its retry.
+- **Does not assert:** the production 600-second default in wall-clock time.
+- **Platform coverage:** mac+linux.
+
+##### fleet-view/request/003 — An unanswered request is marked and publication clears the marker.
+- **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`).
+- **Agent:** recording dispatcher.
+- **Asserts:** DOT_AGENT_DECK_FLEET_VIEW_ANSWER_SECS=1 makes not_answering true without sending another message; publishing a view clears it without new inbox traffic.
+- **Does not assert:** the production 300-second default in wall-clock time or desktop amber styling.
+- **Platform coverage:** mac+linux.
+
+#### fleet-view/control
+
+##### fleet-view/control/001 — A PromptButton sends its exact text once and tracks acknowledgement.
+- **Layer:** L2 headless daemon, CLI, attach and inbox receipt, lane 1 (`tests/e2e_fleet_view.rs`).
+- **Agent:** two recording dispatchers.
+- **Asserts:** FleetControl preserves Unicode, punctuation and a newline; repeating request_id returns the same message id without another message; only the selected dispatcher receives it; deliveries records source, text, time and state, and becomes delivered after acknowledgement.
+- **Does not assert:** desktop input interpolation, stale-revision refusal or a live dispatcher acting on the text.
+- **Platform coverage:** mac+linux.
+
 ## Test Case Catalog — Failed tool calls (issue #1835)
 
 ##### hooks/install/024 — Claude Code's `PostToolUseFailure` hook is installed for a Claude Code that accepts it, and only then.
