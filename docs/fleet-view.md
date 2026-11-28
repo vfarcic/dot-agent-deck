@@ -1,0 +1,92 @@
+# Fleet View
+
+Fleet is a view of the desktop app's Dashboard in which your [dispatcher](dispatcher-mode.md) shows you its picture of the work it is running and of what needs you, and you act on it in place. A dispatcher with many units, some of them whole orchestrations, would otherwise have you open each agent in turn to read what it did, answer its question or approve its next step. In Fleet the dispatcher puts all of that on one page: an overview you can take in quickly, with pictures where they say it faster than words (a board, a chart, chips, progress, a timeline), and a control wherever something waits on you.
+
+Fleet is in the desktop app only, and is **experimental**: it is hidden until you turn the experimental flag on. The TUI has no Fleet view yet; see [In the TUI](#in-the-tui).
+
+## Turn it on
+
+Fleet is shown when the desktop app's experimental flag is on. Start the app with `DOT_AGENT_DECK_EXPERIMENTAL=1` in its environment, or point it at a `.dot-agent-deck.toml` that holds:
+
+```toml
+[features]
+experimental = true
+```
+
+with `DOT_AGENT_DECK_FEATURES_CONFIG=/full/path/to/.dot-agent-deck.toml`. The app reads the flag once, when it starts, so restart it after changing either. [Configuration → Turn on experimental features](configuration.md#turn-on-experimental-features) covers the flag and the variables.
+
+The Dashboard's top bar then has a **Table | Cards | Fleet** switch. A daemon from a release without Fleet offers no Fleet view; its agents stay in Table and Cards as before.
+
+## What you see
+
+Choose **Fleet** in the switch. For each dispatcher on the daemon you see its view, one below the other when there are two or more. Each view has, above it, a line the deck writes, not the dispatcher:
+
+- **Who composed it**: the dispatcher's name and its status.
+- **When**: the time the dispatcher composed the view you are looking at.
+- **Asked at**: the time the deck last asked the dispatcher for a fresh view, while that request is unanswered.
+- **Not answering**, in amber, when the dispatcher was asked and has not sent a view within 5 minutes.
+- **Refresh**, which asks the dispatcher for a fresh view now.
+
+Under that line is the dispatcher's view, drawn with the app's own components. Everything inside it is the dispatcher's choice: what it shows, how it groups it, and which controls it offers. The view need not be organised by agent; it covers whatever the dispatcher can see and do, including work it does itself.
+
+Below the views, the deck lists the agents that belong to no dispatcher, with the same rows as the Table view: an agent you started on its own, and every role of an orchestration you started yourself. The deck draws that list, not the dispatcher. On a daemon with no dispatcher, Fleet shows only that list, with a line saying that nothing composes a view there. To get a view, [start a dispatcher pane](dispatcher-mode.md#start-a-dispatcher-pane).
+
+## What the deck checks itself
+
+A pull request, an issue or an agent that the dispatcher names in its view is drawn from the deck's own checks, not from the dispatcher's words. Where the two disagree, the deck's badge is the one you see, and the dispatcher's words are left as it wrote them.
+
+- **A pull request** shows its state and the deck's word for it: merged, closed, draft, conflicts with `main`, CI failing, changes requested, CI running, needs a person, needs review, or ready to merge. "Needs a person" comes from a label such as `needs-human-eye`, and the pull request's labels are shown with it.
+- **An issue** shows whether it is open or closed, and its labels.
+- **`main`'s CI** shows whether the checks on the newest commit of the repository's default branch are passing, failing or running.
+- **An agent** shows its live status, as in the Table view.
+
+The deck keeps these current while Fleet is open, with the same checks [Agent Cards](desktop/agent-cards.md#pull-requests-and-issues-on-a-card) uses.
+
+## Act on it
+
+Every control in a view sends text to the dispatcher that composed it, and nothing else: no control runs a command, and none reaches another agent. The dispatcher picks the control that fits each decision: a button for an answer it can predict (merge it, hold it), choices or checkboxes when you can pick several things, and a text box for anything it cannot predict.
+
+**A button shows exactly the text it sends.** Its label is the text. When it includes what you picked in the view's choices or typed in its text box, the app shows the finished text before it goes. After you press it, the item shows the text that was sent, when, and whether it was delivered to the dispatcher or is waiting in its inbox.
+
+Work that is going well usually offers no controls, since nothing waits on you there.
+
+## What it costs
+
+Nothing, unless you open Fleet. The deck asks no agent anything, and spends no tokens and no extra lookups, while no one has Fleet open.
+
+When you open Fleet, the last view shows at once, with its time. The deck asks the dispatcher for a fresh one only when you press **Refresh**, or when the view you would see is more than 10 minutes old. Composing a view takes the dispatcher a turn, in which it may ask its units how they are doing first, so a fresh view can take a while to arrive; it replaces the old one when it does.
+
+A dispatcher that has not answered within 5 minutes is marked **not answering**. Its last view stays, and its controls stay usable: what you press waits in the dispatcher's inbox until it next takes a message.
+
+## How a dispatcher composes its view
+
+You do not have to tell the dispatcher how. A dispatcher is told when it starts that the deck may ask it for a fleet view, and each request the deck sends it names the two commands it needs, run in its own pane:
+
+```bash
+dot-agent-deck fleet catalog
+dot-agent-deck fleet send --file view.json
+```
+
+`fleet catalog` prints the components a view can use and what each one draws, with an example; it matches the installed version of the deck. `fleet send` sends the view, from a file or from standard input with `--file -`, and checks it first: a view that uses anything outside the catalog is refused with the reasons, so the dispatcher can fix it and send it again.
+
+| `fleet send` exits with | Meaning |
+| --- | --- |
+| `0` | The view was accepted: `Fleet view accepted (revision N)`. |
+| `1` | The view was refused, with the reasons printed, or it was sent from a pane that is not a dispatcher. Only a dispatcher composes a fleet view. |
+| `2` | The daemon is from a release without Fleet. |
+| `3` | No daemon is running for this pane. |
+
+A dispatcher on any agent the deck supports (Claude Code, Codex, OpenCode, Pi, Devin or Antigravity) can compose a view: the request arrives as a deck message, and composing takes only those two commands. An agent kept by its own sandbox from running `dot-agent-deck` cannot send one, and its Fleet keeps showing the last view it sent, if any.
+
+## By voice
+
+With [voice control](desktop/voice.md) on, on the Dashboard:
+
+| Say | What happens |
+| --- | --- |
+| "show fleet" | Switches the Dashboard to the Fleet view. |
+| "refresh fleet view" | Asks the dispatcher for a fresh view, as **Refresh** does. |
+
+## In the TUI
+
+The TUI has no Fleet view yet. It follows once Fleet has proved itself in the desktop app. In the TUI, open the dispatcher's pane and ask it what its units did and what needs you; it answers in its own words, and you reply by typing.

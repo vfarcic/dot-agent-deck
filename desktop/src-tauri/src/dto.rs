@@ -2288,6 +2288,8 @@ pub struct DesktopFeatures {
     pub show_orchestrations: bool,
     pub show_agent_profiles: bool,
     pub show_agent_details: bool,
+    /// PRD #2557 — the overview's Fleet mode, the dispatcher's composed view.
+    pub show_fleet_view: bool,
 }
 
 impl DesktopFeatures {
@@ -2301,6 +2303,7 @@ impl DesktopFeatures {
             show_orchestrations: features::show_desktop_orchestrations(),
             show_agent_profiles: features::show_desktop_agent_profiles(),
             show_agent_details: features::show_desktop_agent_details(),
+            show_fleet_view: features::show_desktop_fleet_view(),
         }
     }
 }
@@ -6394,6 +6397,7 @@ mod tests {
                 show_orchestrations: false,
                 show_agent_profiles: false,
                 show_agent_details: false,
+                show_fleet_view: false,
             }
         );
 
@@ -6406,6 +6410,7 @@ mod tests {
                 show_orchestrations: true,
                 show_agent_profiles: true,
                 show_agent_details: true,
+                show_fleet_view: true,
             }
         );
     }
@@ -6420,6 +6425,7 @@ mod tests {
             show_orchestrations: false,
             show_agent_profiles: true,
             show_agent_details: false,
+            show_fleet_view: true,
         })
         .expect("serialises");
         assert_eq!(
@@ -6430,6 +6436,7 @@ mod tests {
                 "showOrchestrations": false,
                 "showAgentProfiles": true,
                 "showAgentDetails": false,
+                "showFleetView": true,
             })
         );
     }
