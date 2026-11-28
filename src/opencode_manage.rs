@@ -271,7 +271,7 @@ fn existing_plugin_artifacts() -> Vec<PathBuf> {
 /// file at its pin, so it writes its own template. Only a daemon built with
 /// this check keeps from downgrading: one built before it writes its own
 /// template as it always did.
-const PLUGIN_TEMPLATE_REVISION: u32 = 4;
+const PLUGIN_TEMPLATE_REVISION: u32 = 5;
 
 /// Render the plugin JavaScript with `BINARY_PATH` pinned to `binary_path`.
 ///
@@ -787,6 +787,8 @@ const sessionPayload = (event, directory) => {{
     status: status.type,
     cwd,
     ...(event?.type === "session.error" ? errorFields(props.error) : {{}}),
+    // Issue #2542: a turn OpenCode 2.x started by itself (v2StartedItself).
+    ...(props.turnOrigin === "harness" ? {{ turn_origin: "harness" }} : {{}}),
   }};
 }};
 
@@ -1825,6 +1827,38 @@ const v2RecordStepEnded = (data, failed) => {
 // ended again, so a real idle event and an execution end cannot both end it.
 const v2Busy = new Set();
 
+// Issue #2542: per session, the inbox items OpenCode queued and has not yet
+// delivered into a turn, inbox id → item type. Measured on 2.2.7: a typed
+// prompt is queued as `user`, and the report of a background command that
+// finished as `synthetic` (`<shell id=… state="completed" …>`, which OpenCode
+// writes itself); each is queued before the `session.execution.started` of
+// the turn it opens and delivered after it. A turn that starts while every
+// item queued for it is `synthetic` is one OpenCode started by itself, and its
+// busy report says so (`turn_origin`), so the deck keeps it in the chain of
+// turns that started the command rather than counting a new turn. A turn
+// opened with no item queued, or with any other kind among them, is reported
+// as before.
+const v2Queued = new Map();
+const MAX_V2_QUEUED_ITEMS = 32;
+const v2NoteQueued = (data) => {
+  const key = sessionKey(data?.sessionID);
+  if (key === undefined || !idFits(data?.inboxID)) return;
+  const items = v2Queued.get(key) ?? new Map();
+  rememberBounded(items, data.inboxID, typeof data.item?.type === "string" ? data.item.type : "", MAX_V2_QUEUED_ITEMS);
+  rememberBounded(v2Queued, key, items);
+};
+const v2ForgetQueued = (data) => {
+  const key = sessionKey(data?.sessionID);
+  const items = key === undefined ? undefined : v2Queued.get(key);
+  if (!items) return;
+  items.delete(data?.inboxID);
+  if (!items.size) v2Queued.delete(key);
+};
+const v2StartedItself = (sessionID) => {
+  const items = v2Queued.get(sessionKey(sessionID));
+  return !!items && items.size > 0 && Array.from(items.values()).every((type) => type === "synthetic");
+};
+
 // Measured on 2.2.5: no `session.created` reaches the plugin, so whether a
 // session is a subagent's child is asked of OpenCode (`session.get`, at most
 // V2_ANCESTRY_MS) the first time it reports, before its report is made.
@@ -1896,7 +1930,14 @@ const v2TranslateOne = (event, directory) => {
     case "session.execution.started":
       return v2Busy.has(sessionID)
         ? undefined
-        : { type: "session.status", properties: { sessionID, status: { type: "busy" } } };
+        : {
+            type: "session.status",
+            properties: {
+              sessionID,
+              status: { type: "busy" },
+              ...(v2StartedItself(sessionID) ? { turnOrigin: "harness" } : {}),
+            },
+          };
     case "session.execution.failed": {
       // Issue #714: the same error fields 1.x's `session.error` carried, so
       // the deck classifies a quota or credit refusal the same way. 2.x
@@ -2007,6 +2048,11 @@ const v2HandleEvent = async (event, ctx, replier) => {
     else if (data.sessionID) rememberBounded(v2Busy, data.sessionID);
   } else if (type === "session.idle" || type === "session.deleted") {
     v2Busy.delete(data.sessionID);
+    if (type === "session.deleted") v2Queued.delete(sessionKey(data.sessionID));
+  } else if (type === "session.inbox.enqueued") {
+    v2NoteQueued(data);
+  } else if (type === "session.inbox.delivered" || type === "session.inbox.cancelled") {
+    v2ForgetQueued(data);
   } else if (type === "session.step.started") {
     v2RecordStepStarted(data);
   } else if (type === "session.step.ended") {
@@ -11001,8 +11047,8 @@ await wait(1500);
     fn the_template_revision_is_bumped_with_the_template() {
         use sha2::Digest;
         const RECORDED: (u32, &str) = (
-            4,
-            "ac67f367b4351adcd47456191f5d7196eb883ba6948b7826030681310eb4abd6",
+            5,
+            "cd1099842b9857090c6bb194787f3212cced7698a09e1454065b66218b2ab25b",
         );
         let digest = sha2::Sha256::digest(plugin_template("/opt/dot-agent-deck").as_bytes());
         let digest: String = digest.iter().map(|b| format!("{b:02x}")).collect();
@@ -12966,6 +13012,59 @@ await emit("location.shutdown", {});"#,
         assert!(
             matches!((busy, start, idle), (Some(b), Some(c), Some(i)) if b < c && c < i),
             "busy, then compacting, then idle: {seq:?}"
+        );
+    }
+
+    /// Scenario: OpenCode 2.x runs a typed turn that starts two background
+    /// commands, then starts a turn by itself when one of them finishes (the
+    /// sequence measured on 2.2.7: the command's report queued as a
+    /// `synthetic` inbox item before the turn starts, delivered after). Only
+    /// that turn's busy report carries `turn_origin: "harness"`; a typed turn,
+    /// a turn whose queue also holds a typed prompt, a compaction and a
+    /// subagent's own turn do not (issue #2542).
+    #[cfg(unix)]
+    #[test]
+    fn opencode_v2_marks_a_turn_it_started_itself() {
+        let Some((payloads, _)) = run_v2_driver(
+            r#"parents.c9 = "s1";
+await sleep(50);
+const turn = async (items) => {
+  for (const [id, type] of items) await emit("session.inbox.enqueued", { sessionID: "s1", inboxID: id, item: { type, payload: { text: "x" } } });
+  await emit("session.execution.started", { sessionID: "s1" });
+  for (const [id] of items) await emit("session.inbox.delivered", { sessionID: "s1", inboxID: id });
+  await emit("session.execution.succeeded", { sessionID: "s1" });
+};
+await turn([["typed", "user"]]);
+await emit("shell.exited", { id: "sh1", exit: 0, status: "exited" });
+await turn([["wake", "synthetic"]]);
+await turn([["typed2", "user"]]);
+await turn([["wake2", "synthetic"], ["typed3", "user"]]);
+await turn([["compact", "compaction"]]);
+await emit("session.execution.started", { sessionID: "s1" });
+await emit("session.execution.succeeded", { sessionID: "s1" });
+await emit("session.inbox.enqueued", { sessionID: "c9", inboxID: "child", item: { type: "synthetic" } });
+await emit("session.execution.started", { sessionID: "c9" });
+await emit("session.execution.succeeded", { sessionID: "c9" });
+await emit("location.shutdown", {});"#,
+        ) else {
+            return;
+        };
+        let busy: Vec<Option<&str>> = payloads
+            .iter()
+            .filter(|p| p["event"] == "session.status" && p["status"] == "busy")
+            .map(|p| p["turn_origin"].as_str())
+            .collect();
+        assert_eq!(
+            busy,
+            [None, Some("harness"), None, None, None, None],
+            "only the turn OpenCode started itself is marked: {payloads:#?}"
+        );
+        assert!(
+            payloads
+                .iter()
+                .filter(|p| p["event"] != "session.status")
+                .all(|p| p.get("turn_origin").is_none()),
+            "{payloads:#?}"
         );
     }
 
