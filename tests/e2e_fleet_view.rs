@@ -41,6 +41,13 @@ impl Drop for FleetDeck {
 
 impl FleetDeck {
     fn new(extra: &[(&str, &str)]) -> Self {
+        Self::with_gh(
+            extra,
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$FLEET_TEST_GH_CALLS\"\nexit 1\n",
+        )
+    }
+
+    fn with_gh(extra: &[(&str, &str)], gh_script: &str) -> Self {
         let scratch = common::harness_tempdir().unwrap();
         let command = route::command(scratch.path());
         let config = scratch.path().join("config.toml");
@@ -55,11 +62,7 @@ impl FleetDeck {
         let bin = scratch.path().join("bin");
         std::fs::create_dir(&bin).unwrap();
         let gh = bin.join("gh");
-        std::fs::write(
-            &gh,
-            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$FLEET_TEST_GH_CALLS\"\nexit 1\n",
-        )
-        .unwrap();
+        std::fs::write(&gh, gh_script).unwrap();
         std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
         let path = format!(
             "{}:{}",
@@ -463,6 +466,201 @@ fn fleet_view_cost_001_listing_without_opening_sends_nothing() {
     );
     assert_eq!(inbox::bytes(&dispatcher), before_bytes[0]);
     assert_eq!(inbox::bytes(&unit), before_bytes[1]);
+}
+
+/// Scenario: A dispatcher submits two PR references, a closed issue and main CI, while its own text claims everything is ready. The daemon's stand-in gh reports conflicts, a needs-human-eye label and failing main CI; ListFleetViews keeps those deck facts separate from the unchanged composition and runs no gh before publication. Replacing the view without references removes the checked facts and stops their refresh lookups.
+#[test]
+#[spec("fleet-view/refs/001")]
+fn fleet_view_refs_001_deck_facts_stay_separate_and_retire_with_the_view() {
+    // Refuse unexpected kinds, repositories, numbers and field selections:
+    // a wrong lookup must not accidentally receive a usable answer.
+    const GH: &str = r#"#!/bin/sh
+printf '%s\n' "$*" >> "$FLEET_TEST_GH_CALLS"
+case "$1 $2" in
+    "pr view"|"issue view")
+        [ "$4" = --repo ] && [ "$5" = fleet-tests/checked-refs ] && [ "$6" = --json ] && [ "$#" -eq 7 ] || exit 91
+        case "$1 $3" in
+            "pr 101"|"pr 102")
+                [ "$7" = number,state,isDraft,reviewDecision,url,headRefName,statusCheckRollup,title,mergeable,mergeStateStatus,labels ] || exit 92 ;;
+            "issue 103")
+                [ "$7" = number,state,title,url,labels ] || exit 93 ;;
+            *) exit 94 ;;
+        esac
+        answer="$1-$3" ;;
+    "api graphql")
+        [ "$#" -eq 8 ] && [ "$3" = -f ] && [ "$5" = -f ] && [ "$6" = owner=fleet-tests ] && [ "$7" = -f ] && [ "$8" = name=checked-refs ] || exit 95
+        [ "$4" = 'query=query($owner:String!,$name:String!){repository(owner:$owner,name:$name){defaultBranchRef{name target{... on Commit{oid committedDate statusCheckRollup{state}}}}}}' ] || exit 96
+        answer=main-ci ;;
+    *) exit 97 ;;
+esac
+exec cat "${FLEET_TEST_GH_CALLS%/*}/$answer.json"
+"#;
+    const REPO: &str = "fleet-tests/checked-refs";
+    let test = FleetDeck::with_gh(&[("DOT_AGENT_DECK_PR_REFRESH_SECS", "1")], GH);
+    for (number, merge, labels) in [
+        (101, "DIRTY", json!([])),
+        (
+            102,
+            "CLEAN",
+            json!([{"name":"needs-human-eye", "color":"c0ffee"}]),
+        ),
+    ] {
+        let answer = json!({
+            "number":number, "state":"OPEN", "isDraft":false,
+            "reviewDecision":"APPROVED", "headRefName":"feature",
+            "url":format!("https://github.com/{REPO}/pull/{number}"),
+            "title":format!("Fleet reference {number}"),
+            "statusCheckRollup":[{"status":"COMPLETED", "conclusion":"SUCCESS", "name":"build"}],
+            "mergeable":if merge == "DIRTY" { "CONFLICTING" } else { "MERGEABLE" },
+            "mergeStateStatus":merge, "labels":labels
+        });
+        std::fs::write(
+            test.scratch.path().join(format!("pr-{number}.json")),
+            answer.to_string(),
+        )
+        .unwrap();
+    }
+    std::fs::write(
+        test.scratch.path().join("issue-103.json"),
+        json!({
+            "number":103, "state":"CLOSED", "title":"Finished fleet issue", "labels":[],
+            "url":format!("https://github.com/{REPO}/issues/103")
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::write(
+        test.scratch.path().join("main-ci.json"),
+        json!({
+            "data":{"repository":{"defaultBranchRef":{"name":"main", "target":{
+                "oid":"abcdef0123456789abcdef0123456789abcdef01",
+                "committedDate":"2026-01-01T00:00:00Z", "statusCheckRollup":{"state":"FAILURE"}
+            }}}}
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let dispatcher = test.dispatcher("fleet-dispatcher");
+    // Poll before sending, across two refresh intervals, to expose an eager
+    // lookup even when the reference monitor has not had its first tick yet.
+    let premature = common::wait_until(common::load_scaled(Duration::from_secs(2)), || {
+        assert!(
+            entry(&test, &dispatcher)["checked_refs"]
+                .as_object()
+                .unwrap()
+                .is_empty()
+        );
+        !test.gh_calls().is_empty()
+    });
+    assert!(
+        !premature,
+        "gh ran before the view was sent: {}",
+        String::from_utf8_lossy(&test.gh_calls())
+    );
+    let mut composition = view();
+    composition[1]["updateComponents"]["components"] = json!([
+        {"id":"root", "component":"Column", "children":["claim", "conflicted", "human", "issue", "main"]},
+        {"id":"claim", "component":"Text", "text":"Both PRs are ready to merge; main is green. Leave my words as written."},
+        {"id":"conflicted", "component":"DeckRef", "kind":"pull_request", "number":101, "repo":REPO},
+        {"id":"human", "component":"DeckRef", "kind":"pull_request", "number":102, "repo":REPO},
+        {"id":"issue", "component":"DeckRef", "kind":"issue", "number":103, "repo":REPO},
+        {"id":"main", "component":"DeckRef", "kind":"main-ci", "repo":REPO}
+    ]);
+    accepted(&test, &dispatcher, &composition, 1);
+    let last = RefCell::new(Value::Null);
+    let checked = common::wait_until(common::load_scaled(WAIT), || {
+        let row = entry(&test, &dispatcher);
+        assert_eq!(
+            row["view"]["messages"], composition,
+            "the deck must not rewrite the dispatcher's claims"
+        );
+        let refs = &row["checked_refs"];
+        let done = refs["conflicted"]["result"]["verdict"] == "conflicts"
+            && refs["human"]["result"]["verdict"] == "needs_person"
+            && refs["human"]["result"]["pull_request_labels"]
+                == json!([{"name":"needs-human-eye", "color":"c0ffee"}])
+            && refs["issue"]["result"]["state"] == "closed"
+            && refs["main"]["result"]["state"] == "failing";
+        *last.borrow_mut() = row;
+        done
+    });
+    assert!(
+        checked,
+        "deck-checked facts never arrived: {}; gh calls: {}",
+        last.borrow(),
+        String::from_utf8_lossy(&test.gh_calls())
+    );
+    let row = last.into_inner();
+    let refs = &row["checked_refs"];
+    assert_eq!(refs.as_object().unwrap().len(), 4);
+    for (id, number, kind) in [
+        ("conflicted", 101, "pull_request"),
+        ("human", 102, "pull_request"),
+        ("issue", 103, "issue"),
+    ] {
+        assert_eq!(refs[id]["type"], "reference");
+        assert_eq!(refs[id]["field"], id);
+        assert_eq!(refs[id]["kind"], kind);
+        assert_eq!(refs[id]["repo"], REPO);
+        assert_eq!(refs[id]["number"], number);
+        assert_eq!(refs[id]["result"]["status"], "checked");
+        timestamp(&refs[id]["result"]["checked_at"]);
+    }
+    for (id, merge) in [("conflicted", "dirty"), ("human", "clean")] {
+        assert_eq!(refs[id]["result"]["state"], "open");
+        assert_eq!(refs[id]["result"]["merge_state"], merge);
+        assert_eq!(refs[id]["result"]["review"], "approved");
+        assert_eq!(refs[id]["result"]["ci"]["state"], "passing");
+    }
+    assert_eq!(refs["main"]["type"], "main_ci");
+    assert_eq!(refs["main"]["repo"], REPO);
+    assert_eq!(refs["main"]["result"]["status"], "checked");
+    assert_eq!(refs["main"]["result"]["branch"], "main");
+    timestamp(&refs["main"]["result"]["checked_at"]);
+
+    // Prove periodic refresh is active before testing that replacement stops it.
+    assert!(
+        common::wait_until(common::load_scaled(WAIT), || {
+            let calls = String::from_utf8(test.gh_calls()).unwrap();
+            ["pr view 101 ", "pr view 102 ", "api graphql "]
+                .iter()
+                .all(|prefix| {
+                    calls
+                        .lines()
+                        .filter(|line| line.starts_with(prefix))
+                        .count()
+                        >= 2
+                })
+        }),
+        "open PRs and main CI must refresh: {}",
+        String::from_utf8_lossy(&test.gh_calls())
+    );
+    accepted(&test, &dispatcher, &view(), 2);
+    assert!(
+        entry(&test, &dispatcher)["checked_refs"]
+            .as_object()
+            .unwrap()
+            .is_empty()
+    );
+    // An admitted lookup may still start while replacement is being stored.
+    // Let those short stand-in calls drain before measuring the quiet window.
+    let replaced = Instant::now();
+    assert!(common::wait_until(common::load_scaled(WAIT), || {
+        replaced.elapsed() >= Duration::from_millis(1200)
+    }));
+    let baseline = test.gh_calls();
+    let refreshed = common::wait_until(common::load_scaled(Duration::from_secs(3)), || {
+        let row = entry(&test, &dispatcher);
+        assert_eq!(row["view"]["revision"], 2);
+        assert!(row["checked_refs"].as_object().unwrap().is_empty());
+        test.gh_calls() != baseline
+    });
+    assert!(
+        !refreshed,
+        "references removed from the view were looked up again: {}",
+        String::from_utf8_lossy(&test.gh_calls())
+    );
 }
 
 /// Scenario: Open Fleet with no saved view, then immediately open it again. Exactly one short request naming the catalog and send commands reaches only the selected dispatcher, not its unit or another dispatcher.

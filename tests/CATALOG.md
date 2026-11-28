@@ -18460,6 +18460,15 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** desktop Table rows or nested dispatched teams.
 - **Platform coverage:** mac+linux.
 
+#### fleet-view/refs
+
+##### fleet-view/refs/001 — Deck-checked references stay separate from the dispatcher's words and retire with the view.
+- **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`).
+- **Agent:** recording stand-in dispatcher; stand-in gh answers PR, issue and default-branch GraphQL lookups without credentials.
+- **Asserts:** no gh calls during two refresh intervals before publication; component-keyed checked_refs report conflicts despite approval and green CI, needs_person with needs-human-eye, a closed issue and failing main CI; the original composition stays unchanged; open PR and main-CI lookups refresh, then a replacement without refs empties checked_refs and stops lookups over three refresh intervals after in-flight calls drain.
+- **Does not assert:** Cards/Fleet wanted-set union, reference failures/backoff, real GitHub access or desktop rendering.
+- **Platform coverage:** mac+linux.
+
 #### fleet-view/cost
 
 ##### fleet-view/cost/001 — Reading fleet state without opening Fleet sends nothing to agents.
