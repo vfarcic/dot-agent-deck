@@ -287,26 +287,46 @@ test.describe("agent terminal input", () => {
     });
   }
 
+  // The application cursor mode keys are split over two tests of about 30
+  // keys each. As one test of about 60 keys it took 3.5 s alone on GitHub's
+  // 3-CPU macOS runner, but 16-23 s of its 30 s with the 4 workers `CI` starts
+  // there, and twice ran out of them in one run; the halves took 12-20 s each
+  // (issue #2277).
+  const ordinary = [...sharedShortcuts.translated, ...sharedShortcuts.standard];
+  const overridden = (row: SharedShortcut) =>
+    sharedShortcuts.application_cursor.some((other) => chordFor(other) === chordFor(row));
+
   /**
    * Scenario: with the webview reporting macOS, then Windows, then Linux, have
    * the writable agent's program turn on application cursor mode (`ESC[?1h`,
    * as a full-screen editor or pager does) and press every key of the table
    * the TUI uses. The arrows, Home and End reach the agent in that mode's
    * form, every other key unchanged, which is what the TUI sends in the same
-   * mode; once the program turns the mode off (`ESC[?1l`), the ordinary form
-   * again (issue #1477).
+   * mode (issue #1477).
    */
   for (const platform of ["MacIntel", "Win32", "Linux x86_64"] as const) {
     test(`follows the program's application cursor mode on ${platform}`, async ({ page }) => {
       await reportPlatform(page, platform);
       const { press, programWrites } = await openWritableTerminalAndOutput(page);
-      const ordinary = [...sharedShortcuts.translated, ...sharedShortcuts.standard];
-      const overridden = (row: SharedShortcut) =>
-        sharedShortcuts.application_cursor.some((other) => chordFor(other) === chordFor(row));
       await programWrites("\x1b[?1h");
       for (const row of [...sharedShortcuts.application_cursor, ...ordinary.filter((row) => !overridden(row))]) {
         expect(await press(chordFor(row)), `${chordFor(row)} in application cursor mode`).toEqual([row.bytes]);
       }
+    });
+  }
+
+  /**
+   * Scenario: with the webview reporting macOS, then Windows, then Linux, have
+   * the writable agent's program turn application cursor mode on (`ESC[?1h`)
+   * and off again (`ESC[?1l`), then press every key of the table the TUI
+   * uses. Each reaches the agent in its ordinary form again (issue #1477).
+   */
+  for (const platform of ["MacIntel", "Win32", "Linux x86_64"] as const) {
+    test(`returns to the ordinary keys after application cursor mode on ${platform}`, async ({ page }) => {
+      await reportPlatform(page, platform);
+      const { press, programWrites } = await openWritableTerminalAndOutput(page);
+      await programWrites("\x1b[?1h");
+      expect(await press("ArrowUp"), "ArrowUp in application cursor mode").toEqual(["\x1bOA"]);
       await programWrites("\x1b[?1l");
       for (const row of ordinary) {
         expect(await press(chordFor(row)), `${chordFor(row)} after application cursor mode`).toEqual([row.bytes]);

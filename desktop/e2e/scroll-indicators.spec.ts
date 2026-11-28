@@ -107,8 +107,13 @@ test.describe("scroll indicators", () => {
     await expect.poll(top).toBe(0);
 
     await region.focus();
-    await page.keyboard.press("ArrowDown");
-    await expect.poll(top).toBeGreaterThan(0);
+    // Held until the dashboard moves, as a person's key press is held, rather
+    // than Playwright's tap of about a millisecond. In WebKit on a macOS host
+    // the focused region scrolls while an arrow key is down, and a tap pressed
+    // just after focus moved scrolled it in 4 of 10 runs (issue #2277).
+    await page.keyboard.down("ArrowDown");
+    await expect.poll(top, { intervals: [20] }).toBeGreaterThan(0);
+    await page.keyboard.up("ArrowDown");
 
     // Settings leaves the dashboard's rows mounted, so this is the stand-down
     // for an open dialog rather than the handler being absent. First with
@@ -120,6 +125,8 @@ test.describe("scroll indicators", () => {
     await expect(page.getByTestId("open-settings")).toBeFocused();
     await page.waitForTimeout(500);
     const fromRail = await top();
+    // Otherwise End below could not move it, stood down or not.
+    expect(fromRail).toBeLessThan(room - 1);
     await page.keyboard.press("End");
     await page.keyboard.press("PageDown");
     await page.waitForTimeout(500);
