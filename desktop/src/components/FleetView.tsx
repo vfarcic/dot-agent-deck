@@ -55,6 +55,12 @@ export interface FleetControlOnScreen {
   text: string | undefined;
   /** The values that text was filled with, by path. */
   values: FleetControlValues;
+  /**
+   * The button's text was longer than Fleet draws, so `text` is its start
+   * (round 7 of the 2026-11-28 review, S2): voice never presses it, whatever
+   * the start's words read as. A view the deck accepts never has one.
+   */
+  cut: boolean;
 }
 
 /** A ChoicePicker a view shows: what voice picks options in. */
@@ -138,8 +144,17 @@ const words = (value: unknown, limit: number = DISPLAY_LIMITS.message): string =
  * a text cut before the pass still ends in the elision marker.
  */
 const prose = (value: unknown, limit: number): string => clampAfter(str(value), limit, fleetProse, FLEET_PREPROCESS_MARGIN);
-/** A PromptButton's text as the view gives it, to the catalog's bound: what the button draws and what voice presses are filled from this one copy. */
-const promptTemplate = (node: Component): string => clampText(str(node.text), FLEET_LIMITS.text);
+/**
+ * A PromptButton's text as the view gives it, to the catalog's bound: what
+ * the button draws and what voice presses are filled from this one copy.
+ * `cut` says the text was longer, as a flag rather than only the drawn `…`,
+ * which voice's word comparison would drop (round 7 of the 2026-11-28
+ * review, S2).
+ */
+const promptTemplate = (node: Component): { template: string; cut: boolean } => {
+  const { head, cut } = codePointPrefix(str(node.text), FLEET_LIMITS.text);
+  return { template: cut ? `${head}…` : head, cut };
+};
 
 /** `HH:MM` on this machine's clock, 24-hour; empty for a time that cannot be read. */
 export function fleetClock(iso: string | null | undefined): string {
@@ -358,8 +373,8 @@ export function fleetControlsOnScreen(dispatchers: readonly FleetDispatcher[], v
     const picked = new Map(view.data);
     for (const [path, value] of values(dispatcher.dispatcherPaneId) ?? []) picked.set(path, value);
     return promptButtons(view).map((button) => {
-      const template = promptTemplate(button);
-      return { dispatcher, sourceComponentId: button.id, text: fleetPromptText(template, picked), values: fleetPromptValues(template, picked) };
+      const { template, cut } = promptTemplate(button);
+      return { dispatcher, sourceComponentId: button.id, text: fleetPromptText(template, picked), values: fleetPromptValues(template, picked), cut };
     });
   });
 }
@@ -385,9 +400,53 @@ export function fleetPickersOnScreen(dispatchers: readonly FleetDispatcher[]): F
  * or presses the rest unheard.
  */
 export function comparableWords(text: string): string {
-  const { head, cut } = codePointPrefix(text, FLEET_LIMITS.sentText);
-  const words = head.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  const { words, cut } = comparableText(text);
   return cut ? `${words} …` : words;
+}
+
+/**
+ * {@link comparableWords} with the cut as a flag (round 7 of the 2026-11-28
+ * review, S2): `words` are those of the text's first `FLEET_LIMITS.sentText`
+ * characters, and `cut` says more followed. A `…` inside a text is ordinary
+ * punctuation and drops out of `words`, so only the flag tells a cut text
+ * from a whole one.
+ */
+export function comparableText(text: string): { words: string; cut: boolean } {
+  const { head, cut } = codePointPrefix(text, FLEET_LIMITS.sentText);
+  return { words: head.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim(), cut };
+}
+
+/**
+ * Whether spoken words are `text`'s whole words. A cut text is never matched
+ * whole, by any words, so two cut texts never compare equal (round 7 of the
+ * 2026-11-28 review, S2).
+ */
+export function sameWords(spoken: string, text: string): boolean {
+  const compared = comparableText(text);
+  return !compared.cut && compared.words === spoken;
+}
+
+/**
+ * Whether spoken words fit a text voice cannot match because it was cut:
+ * they are its start's whole words, or whole words within it. Such a text
+ * is read back with {@link cutRefusal} instead.
+ */
+export function fitsCutText(spoken: string, text: string, cut: boolean): boolean {
+  const compared = comparableText(text);
+  if (!cut && !compared.cut) return false;
+  return compared.words === spoken || wholeWordsWithin(spoken, compared.words);
+}
+
+/**
+ * What voice says when the words fit a button or option whose text Fleet cut
+ * short: voice does not press or pick a text it could not compare whole, and
+ * says to use the mouse or keyboard (round 7 of the 2026-11-28 review, S2).
+ */
+export function cutRefusal(full: string, what: "button" | "option"): string {
+  const shown = exactTextString(clampText(full, DISPLAY_LIMITS.name));
+  return what === "button"
+    ? `The button “${shown}” is longer than voice can compare, so nothing was sent. Press it with the mouse or keyboard.`
+    : `The option “${shown}” is longer than voice can compare, so nothing was picked. Pick it with the mouse or keyboard.`;
 }
 
 /** Symbols that change what a text means when voice leaves them out: math and signs, currency, other symbols and emoji, enclosing marks (a keycap), and the percent and per-mille signs. A backtick only quotes. */
@@ -469,13 +528,16 @@ export type FleetPick = { picker: FleetPickerOnScreen; options: string[] } | { r
  */
 export function resolveFleetPick(pickers: readonly FleetPickerOnScreen[], spoken: string): FleetPick {
   const shown = displayText(spoken, DISPLAY_LIMITS.name);
-  const whole = comparableWords(spoken);
+  const heard = comparableText(spoken);
+  const whole = heard.words;
   if (whole === "") return { refused: "Say which option to pick, such as “pick merge”.", absent: true };
+  /* Words longer than voice compares are never one option's whole text (round 7, S2). */
+  if (heard.cut) return { refused: `No choice on the Fleet view offers “${shown}”, so nothing was picked.`, absent: true };
   /* Only an option's whole words pick it (review finding 7): a part of an
      option never picks the rest of it. Every option the words fit is kept,
      so two of one picker that read the same ("merge!" and "merge?", "Merge"
      and "merge") are an ambiguity, not an absence (review of 2026-11-28). */
-  const matchIn = (picker: FleetPickerOnScreen, words: string): string[] => picker.options.filter((option) => comparableWords(option) === words);
+  const matchIn = (picker: FleetPickerOnScreen, words: string): string[] => picker.options.filter((option) => sameWords(words, option));
   const quoted = (option: string) => `“${displayText(option, DISPLAY_LIMITS.name)}”`;
   /* One reading of the words: `undefined` where it names no option at all. A
      reading is complete in a picker only when that picker offers every named
@@ -522,6 +584,9 @@ export function resolveFleetPick(pickers: readonly FleetPickerOnScreen[], spoken
   }
   const resolved = asWhole ?? asParts;
   if (resolved) return resolved;
+  /* An option cut short is never picked by voice, by its start or a part (round 7, S2). */
+  const cut = pickers.flatMap((picker) => picker.options.filter((option) => fitsCutText(whole, option, false)));
+  if (cut.length > 0) return { refused: cutRefusal(cut[0], "option"), absent: true };
   const partial = pickers.flatMap((picker) => picker.options.filter((option) => wholeWordsWithin(whole, comparableWords(option))));
   if (partial.length === 1) return { refused: partialMatchRefusal(spoken, partial[0], "option"), absent: true };
   return { refused: `No choice on the Fleet view offers “${shown}”, so nothing was picked.`, absent: true };
@@ -646,7 +711,7 @@ function DeliveryLine({ delivery }: { delivery: FleetDelivery }) {
  * button stays sendable.
  */
 function PromptButton({ node, ctx }: { node: Component; ctx: DrawContext }) {
-  const template = promptTemplate(node);
+  const { template } = promptTemplate(node);
   const text = fleetPromptText(template, ctx.values);
   const problem = text === undefined ? fleetPromptProblem(template, ctx.values) : undefined;
   const shown = clampText(text ?? pendingText(template, ctx.values), FLEET_LIMITS.sentText);
@@ -950,7 +1015,9 @@ function DispatcherView({ dispatcher, controls, values, setValue }: { dispatcher
   return (
     <article className="fleet-dispatcher" data-testid={`fleet-view-dispatcher-${dispatcher.dispatcherPaneId}`} aria-label={`Fleet view of ${displayText(dispatcher.name, DISPLAY_LIMITS.name) || "the dispatcher"}`}>
       <DeckLine dispatcher={dispatcher} controls={controls} />
-      {dispatcher.view
+      {typeof dispatcher.refused === "string" && dispatcher.view === null
+        ? <p className="fleet-empty" role="note" data-testid="fleet-view-refused">The deck could not draw this dispatcher's view: {displayText(dispatcher.refused, DISPLAY_LIMITS.message)}. Press Refresh to ask it for a new one.</p>
+        : dispatcher.view
         ? <div className="fleet-surface"><Node id="root" ctx={ctx} />{view.cut && <p className="fleet-empty" role="note" data-testid="fleet-view-cut">Part of this view is not drawn: it is larger or deeper than Fleet draws. Ask the dispatcher for a smaller view.</p>}</div>
         : <p className="fleet-empty">This dispatcher has not sent a view yet. Opening Fleet asked it for one; it shows here when it arrives.</p>}
       {orphaned.length > 0 && <div className="fleet-sent">{orphaned.map((delivery) => <DeliveryLine key={delivery.requestId} delivery={delivery} />)}</div>}

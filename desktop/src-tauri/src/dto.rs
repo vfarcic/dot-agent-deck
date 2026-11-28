@@ -2940,7 +2940,9 @@ static APPLIED_SELECTION: std::sync::RwLock<Option<AppliedSelection>> =
 /// the daemon's: the dispatchers it lists, each one's latest view exactly as
 /// the dispatcher sent it, the deck's own facts for the references the view
 /// names, and the controls the user pressed. The desktop decides nothing
-/// about any of it (CLAUDE.md rule 18).
+/// about any of it (CLAUDE.md rule 18), but it admits only what the deck's
+/// own rules allow ([`FleetViewsDto::admit`]): a daemon that is buggy, older
+/// or hostile cannot hand the webview what the daemon itself would refuse.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FleetViewsDto {
@@ -2959,6 +2961,10 @@ pub struct FleetDispatcherDto {
     pub name: String,
     pub status: String,
     pub view: Option<FleetViewSnapshotDto>,
+    /// Why the desktop did not pass this dispatcher's view on: its messages
+    /// fail the deck's own validator here, so `view` is `null`. Short and
+    /// bounded; the webview shows it on the dispatcher's line.
+    pub refused: Option<String>,
     /// The deck's facts for every DeckRef and AgentRef the view names, keyed
     /// by component id ([`fleet_checked_ref`]).
     pub checked_refs: std::collections::BTreeMap<String, serde_json::Value>,
@@ -3013,58 +3019,251 @@ fn rfc3339<T: Serialize>(at: &T) -> String {
         .unwrap_or_default()
 }
 
+/// PRD #2557 (review of 2026-11-28, round 6, B1/S1): the most dispatchers
+/// one listing passes to the webview (`FLEET_LIMITS.dispatchers`).
+const FLEET_MAX_DISPATCHERS: usize = 64;
+/// The most agents with no dispatcher one listing names
+/// (`FLEET_LIMITS.unownedAgents`).
+const FLEET_MAX_UNOWNED_AGENTS: usize = 1000;
+/// A view id's length: the daemon mints `<agent id>-<revision>-<16 hex>`.
+const FLEET_MAX_VIEW_ID_CHARS: usize = 128;
+/// A dispatcher's name, as the webview's `DISPLAY_LIMITS.name` draws it.
+const FLEET_MAX_NAME_CHARS: usize = 128;
+/// The refusal note on a dispatcher's line.
+const FLEET_MAX_REFUSED_CHARS: usize = 300;
+/// A delivery's `detail`, and any text inside a deck-checked fact.
+const FLEET_MAX_FACT_TEXT_CHARS: usize = dot_agent_deck::fleet_view::MAX_TEXT_CHARS;
+/// The items of a list inside a deck-checked fact (a reference's labels).
+const FLEET_MAX_FACT_LIST: usize = 100;
+/// The delivery states the daemon names; any other reads `unknown`.
+const FLEET_DELIVERY_STATES: &[&str] = &["queued", "delivered", "uncertain", "not_delivered"];
+
+/// `text` cut to `max` characters, the last of them `…` when it was cut.
+fn fleet_clamp(text: &str, max: usize) -> String {
+    let mut chars = text.chars();
+    let head: String = chars.by_ref().take(max).collect();
+    if chars.next().is_none() {
+        return head;
+    }
+    let mut cut: String = head.chars().take(max.saturating_sub(1)).collect();
+    cut.push('…');
+    cut
+}
+
+/// A daemon id the webview keys rows by or sends back: 1 to `max` letters,
+/// digits, `-`, `_`, `.` or `:` — the request-id rule the daemon applies to
+/// a control's `request_id`.
+fn fleet_token(id: &str, max: usize) -> bool {
+    !id.is_empty()
+        && id.len() <= max
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+}
+
+/// Every string in `value` cut to [`FLEET_MAX_FACT_TEXT_CHARS`], every list
+/// to [`FLEET_MAX_FACT_LIST`] items, every object to as many keys; nested no
+/// deeper than a checked fact is.
+fn fleet_bound_fact(value: serde_json::Value, depth: usize) -> serde_json::Value {
+    use serde_json::Value;
+    if depth > 6 {
+        return Value::Null;
+    }
+    match value {
+        Value::String(text) => Value::String(fleet_clamp(&text, FLEET_MAX_FACT_TEXT_CHARS)),
+        Value::Array(items) => Value::Array(
+            items
+                .into_iter()
+                .take(FLEET_MAX_FACT_LIST)
+                .map(|item| fleet_bound_fact(item, depth + 1))
+                .collect(),
+        ),
+        Value::Object(fields) => Value::Object(
+            fields
+                .into_iter()
+                .take(FLEET_MAX_FACT_LIST)
+                .map(|(key, item)| {
+                    (
+                        fleet_clamp(&key, dot_agent_deck::fleet_view::MAX_ID_CHARS),
+                        fleet_bound_fact(item, depth + 1),
+                    )
+                })
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+/// A writer that holds at most `cap` bytes and fails past them, so a view
+/// that cannot be a valid one costs no more than the bound to find out.
+struct CappedBytes {
+    bytes: Vec<u8>,
+    cap: usize,
+}
+
+impl std::io::Write for CappedBytes {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.bytes.len() + buf.len() > self.cap {
+            return Err(std::io::Error::other("past the view bound"));
+        }
+        self.bytes.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Why `messages` is not a view the deck accepts, by the deck's own
+/// validator ([`dot_agent_deck::fleet_view::validate_view`]): the first
+/// reason, bounded; `None` when it passes.
+fn fleet_view_refusal(messages: &serde_json::Value) -> Option<String> {
+    use dot_agent_deck::fleet_view::{MAX_VIEW_BYTES, validate_view};
+    let mut bytes = CappedBytes {
+        bytes: Vec::new(),
+        cap: MAX_VIEW_BYTES,
+    };
+    if serde_json::to_writer(&mut bytes, messages).is_err() {
+        return Some(format!(
+            "the view is larger than {} KiB",
+            MAX_VIEW_BYTES / 1024
+        ));
+    }
+    match validate_view(&bytes.bytes) {
+        Ok(_) => None,
+        Err(refusals) => Some(fleet_clamp(
+            &refusals
+                .first()
+                .map(ToString::to_string)
+                .unwrap_or_else(|| "it is not a view the deck accepts".into()),
+            FLEET_MAX_REFUSED_CHARS,
+        )),
+    }
+}
+
 impl FleetViewsDto {
     pub(crate) fn new(
         endpoint: &Endpoint,
         list: dot_agent_deck::fleet_view_store::FleetViewList,
     ) -> Self {
+        Self::admit(deck_wire_id(endpoint), list)
+    }
+
+    /// PRD #2557 (review of 2026-11-28, round 6, B1/S1): the one boundary a
+    /// listing crosses into the webview. Each view is checked again by the
+    /// daemon's own validator and passed on only when it passes; every other
+    /// string is held to the bound the daemon mints or stores it within, or
+    /// mapped to a known word. A dispatcher or delivery whose identity is
+    /// not one the deck mints is left out, since the webview keys and sends
+    /// by it.
+    pub(crate) fn admit(
+        deck_id: String,
+        list: dot_agent_deck::fleet_view_store::FleetViewList,
+    ) -> Self {
         Self {
-            deck_id: deck_wire_id(endpoint),
+            deck_id,
             dispatchers: list
                 .dispatchers
                 .into_iter()
-                .map(FleetDispatcherDto::from)
+                .filter_map(FleetDispatcherDto::admit)
+                .take(FLEET_MAX_DISPATCHERS)
                 .collect(),
-            unowned_agents: list.unowned_agents,
+            unowned_agents: list
+                .unowned_agents
+                .into_iter()
+                .filter(|pane| dot_agent_deck::agent_pty::is_valid_pane_id_env(pane))
+                .take(FLEET_MAX_UNOWNED_AGENTS)
+                .collect(),
         }
     }
 }
 
-impl From<dot_agent_deck::fleet_view_store::FleetDispatcher> for FleetDispatcherDto {
-    fn from(row: dot_agent_deck::fleet_view_store::FleetDispatcher) -> Self {
-        Self {
+impl FleetDispatcherDto {
+    /// One dispatcher's row as [`FleetViewsDto::admit`] passes it on, or
+    /// `None` when its pane or agent id is not one the deck mints.
+    fn admit(row: dot_agent_deck::fleet_view_store::FleetDispatcher) -> Option<Self> {
+        use dot_agent_deck::fleet_view::{MAX_COMPONENTS, MAX_SENT_TEXT_CHARS, valid_id};
+        use dot_agent_deck::fleet_view_store::{MAX_DELIVERIES, MAX_REQUEST_ID_BYTES};
+        if !dot_agent_deck::agent_pty::is_valid_pane_id_env(&row.dispatcher_pane_id)
+            || !fleet_token(&row.agent_id, MAX_REQUEST_ID_BYTES)
+        {
+            return None;
+        }
+        let (view, refused) = match row.view {
+            None => (None, None),
+            Some(view) if !fleet_token(&view.view_id, FLEET_MAX_VIEW_ID_CHARS) => (
+                None,
+                Some("its identity is not one the deck gives a view".to_string()),
+            ),
+            Some(view) => match fleet_view_refusal(&view.messages) {
+                Some(reason) => (None, Some(reason)),
+                None => (
+                    Some(FleetViewSnapshotDto {
+                        revision: view.revision,
+                        view_id: view.view_id,
+                        composed_at: rfc3339(&view.composed_at),
+                        messages: view.messages,
+                    }),
+                    None,
+                ),
+            },
+        };
+        let checked_refs = if view.is_some() {
+            row.checked_refs
+                .into_iter()
+                .filter(|(id, _)| valid_id(id))
+                .take(MAX_COMPONENTS)
+                .map(|(id, fact)| (id, fleet_bound_fact(fleet_checked_ref(fact), 0)))
+                .collect()
+        } else {
+            std::collections::BTreeMap::new()
+        };
+        let skip = row.deliveries.len().saturating_sub(MAX_DELIVERIES);
+        Some(Self {
             dispatcher_pane_id: row.dispatcher_pane_id,
             agent_id: row.agent_id,
-            name: row.name,
-            status: row.status,
-            view: row.view.map(|view| FleetViewSnapshotDto {
-                revision: view.revision,
-                view_id: view.view_id,
-                composed_at: rfc3339(&view.composed_at),
-                messages: view.messages,
-            }),
-            checked_refs: row
-                .checked_refs
-                .into_iter()
-                .map(|(id, fact)| (id, fleet_checked_ref(fact)))
-                .collect(),
+            name: fleet_clamp(&row.name, FLEET_MAX_NAME_CHARS),
+            status: if dot_agent_deck::agent_cards::status_severity(&row.status) < 10 {
+                row.status
+            } else {
+                "unknown".to_string()
+            },
+            view,
+            refused,
+            checked_refs,
             asked_at: row.asked_at.as_ref().map(rfc3339),
             not_answering: row.not_answering,
             deliveries: row
                 .deliveries
                 .into_iter()
+                .skip(skip)
+                .filter(|delivery| {
+                    fleet_token(&delivery.request_id, MAX_REQUEST_ID_BYTES)
+                        && valid_id(&delivery.source_component_id)
+                })
                 .map(|delivery| FleetDeliveryDto {
                     request_id: delivery.request_id,
                     source_component_id: delivery.source_component_id,
-                    text: delivery.text,
+                    text: fleet_clamp(&delivery.text, MAX_SENT_TEXT_CHARS),
                     sent_at: rfc3339(&delivery.sent_at),
-                    state: delivery.state,
-                    detail: delivery.detail,
-                    message_id: delivery.message_id,
+                    state: if FLEET_DELIVERY_STATES.contains(&delivery.state.as_str()) {
+                        delivery.state
+                    } else {
+                        "unknown".to_string()
+                    },
+                    detail: delivery
+                        .detail
+                        .map(|detail| fleet_clamp(&detail, FLEET_MAX_FACT_TEXT_CHARS)),
+                    message_id: if fleet_token(&delivery.message_id, MAX_REQUEST_ID_BYTES) {
+                        delivery.message_id
+                    } else {
+                        String::new()
+                    },
                     revision: delivery.revision,
                 })
                 .collect(),
-        }
+        })
     }
 }
 
@@ -6865,7 +7064,7 @@ mod fleet_view_dto_tests {
                 "agent_id": "a1",
                 "name": "dispatcher",
                 "status": "idle",
-                "view": {"revision": 3, "view_id": "a1-3-00ff", "composed_at": "2026-11-28T13:17:00Z", "messages": [{"version": "1.0"}]},
+                "view": {"revision": 3, "view_id": "a1-3-00ff", "composed_at": "2026-11-28T13:17:00Z", "messages": example_view()},
                 "asked_at": "2026-11-28T13:19:00Z",
                 "not_answering": true,
                 "deliveries": [{
@@ -6876,26 +7075,193 @@ mod fleet_view_dto_tests {
             "unowned_agents": ["p9"]
         }))
         .expect("a daemon listing");
-        let dto = FleetViewsDto {
-            deck_id: "deck".into(),
-            dispatchers: list
-                .dispatchers
-                .into_iter()
-                .map(FleetDispatcherDto::from)
-                .collect(),
-            unowned_agents: list.unowned_agents,
-        };
+        let dto = FleetViewsDto::admit("deck".into(), list);
         let wire = serde_json::to_value(&dto).unwrap();
         let row = &wire["dispatchers"][0];
         assert_eq!(row["dispatcherPaneId"], "p1");
         assert_eq!(row["view"]["revision"], 3);
         assert_eq!(row["view"]["viewId"], "a1-3-00ff");
         assert_eq!(row["view"]["composedAt"], "2026-11-28T13:17:00Z");
-        assert_eq!(row["view"]["messages"], json!([{"version": "1.0"}]));
+        assert_eq!(row["view"]["messages"], example_view());
+        assert_eq!(row["refused"], serde_json::Value::Null);
         assert_eq!(row["askedAt"], "2026-11-28T13:19:00Z");
         assert_eq!(row["notAnswering"], true);
         assert_eq!(row["deliveries"][0]["sourceComponentId"], "go");
         assert_eq!(row["deliveries"][0]["sentAt"], "2026-11-28T13:20:00Z");
         assert_eq!(wire["unownedAgents"], json!(["p9"]));
+    }
+
+    /// The catalog's own example view, which the deck's validator accepts.
+    fn example_view() -> serde_json::Value {
+        serde_json::from_str(dot_agent_deck::fleet_view::EXAMPLE_VIEW).unwrap()
+    }
+
+    /// One dispatcher's listing, with `view` and `deliveries` as given.
+    fn listing(
+        view: serde_json::Value,
+        deliveries: serde_json::Value,
+    ) -> dot_agent_deck::fleet_view_store::FleetViewList {
+        serde_json::from_value(json!({
+            "dispatchers": [{
+                "dispatcher_pane_id": "p1",
+                "agent_id": "1",
+                "name": "dispatcher",
+                "status": "idle",
+                "view": view,
+                "asked_at": null,
+                "deliveries": deliveries
+            }],
+            "unowned_agents": []
+        }))
+        .expect("a daemon listing")
+    }
+
+    /// The webview's payload for `list`, and its length in bytes.
+    fn admitted(
+        list: dot_agent_deck::fleet_view_store::FleetViewList,
+    ) -> (serde_json::Value, usize) {
+        let dto = FleetViewsDto::admit("deck".into(), list);
+        let text = serde_json::to_string(&dto).unwrap();
+        (serde_json::from_str(&text).unwrap(), text.len())
+    }
+
+    /// Review of 2026-11-28, round 6, S1: a daemon that names a view by a
+    /// 2 MiB identity has that view refused at the desktop; the identity
+    /// never reaches the webview.
+    #[test]
+    fn a_two_mebibyte_view_id_is_refused_before_the_webview() {
+        let huge = "a".repeat(2 * 1024 * 1024);
+        let (wire, len) = admitted(listing(
+            json!({"revision": 1, "view_id": huge, "composed_at": "2026-11-28T13:17:00Z", "messages": example_view()}),
+            json!([]),
+        ));
+        let row = &wire["dispatchers"][0];
+        assert_eq!(row["view"], serde_json::Value::Null);
+        assert!(row["refused"].as_str().unwrap().contains("identity"));
+        assert!(len < 4096, "the payload is {len} bytes");
+    }
+
+    /// Review of 2026-11-28, round 6, S1: a delivery whose state is 2 MiB of
+    /// text reads `unknown`, and its text, detail and a dispatcher name past
+    /// their bounds are cut; a delivery naming a malformed control is left out.
+    #[test]
+    fn a_giant_delivery_state_is_admitted_as_unknown_and_its_text_bounded() {
+        let huge = "x".repeat(2 * 1024 * 1024);
+        let mut list = listing(
+            serde_json::Value::Null,
+            json!([
+                {"request_id": "r1", "source_component_id": "go", "text": huge, "detail": huge,
+                 "sent_at": "2026-11-28T13:20:00Z", "state": huge, "message_id": huge, "revision": 1},
+                {"request_id": "r2", "source_component_id": huge, "text": "t",
+                 "sent_at": "2026-11-28T13:20:00Z", "state": "queued", "message_id": "m2", "revision": 1}
+            ]),
+        );
+        list.dispatchers[0].name = huge.clone();
+        list.dispatchers[0].status = huge.clone();
+        list.unowned_agents = vec![huge.clone(), "p9".into()];
+        let (wire, len) = admitted(list);
+        let row = &wire["dispatchers"][0];
+        assert_eq!(row["status"], "unknown");
+        assert_eq!(
+            row["name"].as_str().unwrap().chars().count(),
+            FLEET_MAX_NAME_CHARS
+        );
+        let deliveries = row["deliveries"].as_array().unwrap();
+        assert_eq!(
+            deliveries.len(),
+            1,
+            "the malformed control's delivery is left out"
+        );
+        let delivery = &deliveries[0];
+        assert_eq!(delivery["state"], "unknown");
+        assert_eq!(delivery["messageId"], "");
+        let text = delivery["text"].as_str().unwrap();
+        assert_eq!(
+            text.chars().count(),
+            dot_agent_deck::fleet_view::MAX_SENT_TEXT_CHARS
+        );
+        assert!(text.ends_with('…'));
+        assert!(delivery["detail"].as_str().unwrap().chars().count() <= FLEET_MAX_FACT_TEXT_CHARS);
+        assert_eq!(wire["unownedAgents"], json!(["p9"]));
+        assert!(len < 16 * 1024, "the payload is {len} bytes");
+    }
+
+    /// Review of 2026-11-28, round 6, B1: a button naming `{/x}` 500 times
+    /// with a 2 MiB value at `/x` is refused by the desktop's run of the
+    /// deck's validator, so the webview never expands it.
+    #[test]
+    fn an_amplifying_template_with_a_two_mebibyte_value_is_refused() {
+        let template = "{/x}".repeat(500);
+        let messages = json!([
+            {"version": "1.0", "createSurface": {"surfaceId": "fleet", "catalogId": dot_agent_deck::fleet_view::CATALOG_ID}},
+            {"version": "1.0", "updateComponents": {"surfaceId": "fleet", "components": [
+                {"id": "root", "component": "Column", "children": ["x", "go"]},
+                {"id": "x", "component": "TextField", "path": "/x"},
+                {"id": "go", "component": "PromptButton", "agent": "dispatcher", "text": template}
+            ]}},
+            {"version": "1.0", "updateDataModel": {"surfaceId": "fleet", "path": "/x", "value": "a".repeat(2 * 1024 * 1024)}},
+            {"version": "1.0", "updateDataModel": {"surfaceId": "fleet", "path": "/composedAt", "value": "2026-11-28T10:00:00Z"}}
+        ]);
+        let (wire, len) = admitted(listing(
+            json!({"revision": 1, "view_id": "1-1-00ff", "composed_at": "2026-11-28T13:17:00Z", "messages": messages}),
+            json!([]),
+        ));
+        let row = &wire["dispatchers"][0];
+        assert_eq!(row["view"], serde_json::Value::Null);
+        assert!(
+            row["refused"]
+                .as_str()
+                .unwrap()
+                .contains("larger than 256 KiB"),
+            "{}",
+            row["refused"]
+        );
+        assert!(len < 4096, "the payload is {len} bytes");
+
+        // Within the byte bound, the 2000-character value the validator
+        // allows still fills the template to a million characters: refused
+        // by the expansion rule, naming the button.
+        let mut messages = messages;
+        messages[2]["updateDataModel"]["value"] = json!("a".repeat(2000));
+        let (wire, _) = admitted(listing(
+            json!({"revision": 1, "view_id": "1-1-00ff", "composed_at": "2026-11-28T13:17:00Z", "messages": messages}),
+            json!([]),
+        ));
+        let refused = wire["dispatchers"][0]["refused"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(
+            refused.contains("`go`") && refused.contains("could be 1000000 characters"),
+            "{refused}"
+        );
+        assert!(refused.chars().count() <= FLEET_MAX_REFUSED_CHARS);
+    }
+
+    /// Review of 2026-11-28, round 6, B1/S1: a component the catalog does
+    /// not have refuses the view with the validator's reason, and the
+    /// view's deck-checked facts go with it.
+    #[test]
+    fn a_view_with_an_unknown_component_is_refused() {
+        let mut messages = example_view();
+        messages[1]["updateComponents"]["components"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id": "odd", "component": "Script", "src": "x"}));
+        let (wire, _) = admitted(listing(
+            json!({"revision": 1, "view_id": "1-1-00ff", "composed_at": "2026-11-28T13:17:00Z", "messages": messages}),
+            json!([]),
+        ));
+        let row = &wire["dispatchers"][0];
+        assert_eq!(row["view"], serde_json::Value::Null);
+        assert!(
+            row["refused"]
+                .as_str()
+                .unwrap()
+                .contains("`Script` is not in the catalog"),
+            "{}",
+            row["refused"]
+        );
+        assert_eq!(row["checkedRefs"], json!({}));
     }
 }

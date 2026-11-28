@@ -23,7 +23,8 @@ export interface FleetViews {
     checkedRefs: Record<string, unknown>;
     askedAt: string | null;
     notAnswering: boolean;
-    deliveries: { requestId: string; sourceComponentId: string; text: string; sentAt: string; state: "queued" | "delivered" | "uncertain" | "not_delivered" }[];
+    deliveries: { requestId: string; sourceComponentId: string; text: string; sentAt: string; state: "queued" | "delivered" | "uncertain" | "not_delivered" | "unknown" }[];
+    refused?: string | null;
   }[];
   unownedAgents: string[];
 }

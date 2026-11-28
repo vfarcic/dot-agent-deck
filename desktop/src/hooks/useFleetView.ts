@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { comparableWords, fleetControlsOnScreen, fleetPickersOnScreen, parseFleetView, partialMatchRefusal, resolveFleetPick, symbolRefusal, voiceUnsaidSymbol, wholeWordsWithin, type FleetControlValues, type FleetDeckControls, type FleetPickerOnScreen } from "../components/FleetView";
+import { comparableText, comparableWords, cutRefusal, fitsCutText, fleetControlsOnScreen, fleetPickersOnScreen, parseFleetView, partialMatchRefusal, resolveFleetPick, sameWords, symbolRefusal, voiceUnsaidSymbol, wholeWordsWithin, type FleetControlValues, type FleetDeckControls, type FleetPickerOnScreen } from "../components/FleetView";
 import { newFleetRequestId } from "../lib/bridge";
 import { DISPLAY_LIMITS, displayText } from "../lib/displayText";
 import type { VoiceActionContext } from "../lib/voiceActions";
@@ -206,13 +206,16 @@ export function useFleetView({ runtime, shown, open }: {
       if (!latest.current.open) return FLEET_NOT_OPEN;
       const decks = Object.entries(latest.current.fleetViews ?? {});
       const onScreen = decks.flatMap(([deckId, views]) => fleetControlsOnScreen(views.dispatchers, (pane) => heldFor(latest.current.picked, deckId, pane)).map((control) => ({ ...control, deckId })));
-      const spoken = comparable(text);
-      if (spoken === "") return noSuchButton(text);
+      const heard = comparableText(text);
+      const spoken = heard.words;
+      /* Words longer than voice compares are never a button's whole text (round 7 of the 2026-11-28 review, S2). */
+      if (spoken === "" || heard.cut) return noSuchButton(text);
       /* Only the button's whole text presses it (review of 2026-11-28,
          finding 7): the words heard are what the user authorised, so a part
          of a label never sends the rest of it. A part made of whole words is
-         read back in full, so the user can say all of it. */
-      const exact = onScreen.filter((control) => control.text !== undefined && comparable(control.text) === spoken);
+         read back in full, so the user can say all of it. A button whose
+         text was cut short is never pressed by voice (round 7, S2). */
+      const exact = onScreen.filter((control) => control.text !== undefined && !control.cut && sameWords(spoken, control.text));
       if (exact.length > 1) return ambiguousButton(text, exact.length);
       const [match] = exact;
       if (match && match.text !== undefined) {
@@ -223,6 +226,8 @@ export function useFleetView({ runtime, shown, open }: {
         if (symbol !== undefined) return symbolRefusal(match.text, symbol, "button");
         return press(match.deckId, match.dispatcher, match.sourceComponentId, match.text, match.values);
       }
+      const cut = onScreen.find((control) => control.text !== undefined && fitsCutText(spoken, control.text, control.cut));
+      if (cut?.text !== undefined) return cutRefusal(cut.text, "button");
       const partial = onScreen.filter((control) => control.text !== undefined && wholeWordsWithin(spoken, comparable(control.text)));
       if (partial.length > 1) return ambiguousButton(text, partial.length);
       if (partial.length === 1 && partial[0].text !== undefined) return partialMatchRefusal(text, partial[0].text, "button");
@@ -332,7 +337,9 @@ function labelSymbolRefusal(picker: FleetPickerOnScreen): string | undefined {
 
 /** The readings of spoken words: the pickers labelled with them, what they name as options, and the words compared. */
 function readingsOf(pickers: readonly (FleetPickerOnScreen & { deckId: string })[], text: string) {
-  const spoken = comparable(text);
-  const labelled = spoken === "" ? [] : pickers.filter((picker) => picker.label !== undefined && comparable(picker.label) === spoken);
+  const heard = comparableText(text);
+  /* Words longer than voice compares name no label (round 7 of the 2026-11-28 review, S2). */
+  const spoken = heard.cut ? "" : heard.words;
+  const labelled = spoken === "" ? [] : pickers.filter((picker) => picker.label !== undefined && sameWords(spoken, picker.label));
   return { spoken, labelled, resolved: resolveFleetPick(pickers, text) };
 }

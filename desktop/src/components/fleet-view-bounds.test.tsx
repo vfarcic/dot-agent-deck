@@ -6,6 +6,7 @@ import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter
 import { clampAfter, clampText } from "../lib/displayText";
 import * as limits from "../lib/fleetLimits";
 import { PANE, fleetRuntime, fleetViews, messagesWith } from "../test/fleetView";
+import { normalizeFleetViews } from "../lib/bridge";
 
 /* Every call FleetView makes to the policy pass is recorded, with what it was given. */
 vi.mock("../lib/fleetLimits", async (original) => {
@@ -74,5 +75,18 @@ describe("desktop/fleet-view — view text is bounded before it is preprocessed 
     render(<AgentOverview runtime={fleetRuntime(views)} onNavigate={() => undefined} />);
     fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
     expect(within(screen.getByTestId(`fleet-view-dispatcher-${PANE}`)).getByRole("button", { name: control.text }).textContent).toBe(control.text);
+  });
+
+  /// Scenario: the desktop's admission refused a dispatcher's view, so the listing carries no view and a short reason. Fleet shows that the deck could not draw the view and why, on that dispatcher's row, and draws nothing of the refused messages.
+  it("a view the desktop refused is shown as a note with its reason", () => {
+    const listed = fleetViews();
+    const normalized = normalizeFleetViews({ ...listed, dispatchers: [{ ...listed.dispatchers[0], view: null, refused: "component `odd`: `Script` is not in the catalog" }] });
+    expect(normalized?.dispatchers[0].refused).toBe("component `odd`: `Script` is not in the catalog");
+    render(<AgentOverview runtime={fleetRuntime(normalized as never)} onNavigate={() => undefined} />);
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    const dispatcher = screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
+    const note = within(dispatcher).getByTestId("fleet-view-refused");
+    expect(note.textContent).toContain("The deck could not draw this dispatcher's view: component `odd`: `Script` is not in the catalog");
+    expect(within(dispatcher).queryByRole("button", { name: /Merge|Hold/ })).toBeNull();
   });
 });

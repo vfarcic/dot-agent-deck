@@ -974,7 +974,11 @@ fn shown_id(id: &str) -> String {
     shown
 }
 
-fn valid_id(id: &str) -> bool {
+/// Whether `id` is an id a view may give a component or a surface: 1 to
+/// [`MAX_ID_CHARS`] letters, digits, `-`, `_`, `.` or `:`. A client that
+/// re-checks what a daemon sent (the desktop's admission of a listing) holds
+/// a delivery's control id to the same rule.
+pub fn valid_id(id: &str) -> bool {
     !id.is_empty()
         && id.chars().count() <= MAX_ID_CHARS
         && id
@@ -1907,6 +1911,9 @@ fn check_messages(messages: &Value, problems: &mut Problems) -> Option<Validated
 
     // The data model.
     let mut composed_at = None;
+    // The starting text of each TextField path, in characters: what its
+    // placeholders are first drawn with.
+    let mut starting_chars: HashMap<&str, usize> = HashMap::new();
     for (at, path, value) in data {
         if path == COMPOSED_AT_PATH {
             match value.as_str().and_then(|s| DateTime::parse_from_rfc3339(s).ok()) {
@@ -1938,11 +1945,29 @@ fn check_messages(messages: &Value, problems: &mut Problems) -> Option<Validated
                 _ => Ok(()),
             }
         };
+        if options.is_none()
+            && let Value::String(s) = value
+        {
+            starting_chars.insert(path, s.chars().count());
+        }
         let result = match value {
             Value::String(s) => check(s),
-            Value::Array(items) if options.is_some() && *multiple => items
-                .iter()
-                .try_for_each(|i| i.as_str().ok_or("must be text".to_string()).and_then(check)),
+            Value::Array(items) if options.is_some() && *multiple => {
+                // Each option at most once: a starting list is what the user
+                // could have picked, and a repeated option would let a short
+                // view fill a placeholder with a list far longer than its
+                // options (review of 2026-11-28, round 6, B1).
+                let mut seen = BTreeSet::new();
+                items.iter().try_for_each(|i| {
+                    let s = i.as_str().ok_or("must be text".to_string())?;
+                    check(s)?;
+                    if seen.insert(s) {
+                        Ok(())
+                    } else {
+                        Err(format!("lists `{}` twice", shown_value(s)))
+                    }
+                })
+            }
             _ => Err(format!(
                 "must be {}, not {}",
                 if options.is_some() && *multiple {
@@ -1966,6 +1991,45 @@ fn check_messages(messages: &Value, problems: &mut Problems) -> Option<Validated
         problems.view(format!(
             "no `updateDataModel` sets `{COMPOSED_AT_PATH}` to when the view was composed"
         ));
+    }
+
+    // A PromptButton's text at its longest: every placeholder filled with
+    // the longest value bound to its path (a ChoicePicker's longest option,
+    // or all of a `multiple` one's options joined; a TextField's starting
+    // text). A short template that names a placeholder many times would
+    // otherwise multiply a long value into far more text than any control
+    // may send, and a client drawing the button builds that text first
+    // (review of 2026-11-28, round 6, B1).
+    for button in &prompt_buttons {
+        let longest = |path: &str| -> usize {
+            match input_paths.get(path) {
+                Some((_, Some(options), true)) => {
+                    join_choices(&options.iter().map(|o| o.to_string()).collect::<Vec<_>>())
+                        .chars()
+                        .count()
+                }
+                Some((_, Some(options), false)) => {
+                    options.iter().map(|o| o.chars().count()).max().unwrap_or(0)
+                }
+                Some((_, None, _)) => starting_chars.get(path).copied().unwrap_or(0),
+                None => 0,
+            }
+        };
+        let filled: usize = template_segments(&button.text)
+            .iter()
+            .map(|segment| match segment {
+                Segment::Literal(literal) => literal.chars().count(),
+                Segment::Placeholder(path) => longest(path),
+            })
+            .fold(0usize, usize::saturating_add);
+        if filled > MAX_SENT_TEXT_CHARS {
+            problems.component(
+                &button.component_id,
+                format!(
+                    "`text` could be {filled} characters once its placeholders are filled with the longest option or starting text bound to them; a control sends at most {MAX_SENT_TEXT_CHARS}, so name a placeholder fewer times or offer shorter values"
+                ),
+            );
+        }
     }
 
     // Home directories (the view may be shown beyond this machine).
@@ -2442,6 +2506,92 @@ mod tests {
         assert!(validate_view(chain_of(MAX_DEPTH + 1).as_bytes()).is_err());
         assert!(catalog_text().contains("32 levels below `root`"));
         assert_eq!(catalog_json()["limits"]["max_depth"], MAX_DEPTH);
+    }
+
+    /// `view_of(components)` with `data` (`(path, JSON value)`) set in the
+    /// data model as well.
+    fn view_with_data(components: &str, data: &[(&str, Value)]) -> String {
+        let mut messages: Vec<Value> = serde_json::from_str(&view_of(components)).unwrap();
+        for (path, value) in data {
+            messages.push(serde_json::json!({
+                "version": "1.0",
+                "updateDataModel": {"surfaceId": "fleet", "path": path, "value": value}
+            }));
+        }
+        Value::Array(messages).to_string()
+    }
+
+    /// Scenario: a view whose PromptButton names one placeholder 500 times,
+    /// with a 2000-character TextField starting text, would fill to a million
+    /// characters; the deck refuses it naming the button, and accepts the
+    /// same button once its template fits what a control may send (review of
+    /// 2026-11-28, round 6, B1).
+    #[test]
+    fn a_prompt_button_that_fills_past_what_a_control_sends_is_refused() {
+        let template = "{/x}".repeat(500);
+        let components = format!(
+            r#"{{"id": "root", "component": "Column", "children": ["x", "go"]}},
+               {{"id": "x", "component": "TextField", "path": "/x"}},
+               {{"id": "go", "component": "PromptButton", "agent": "dispatcher", "text": "{template}"}}"#
+        );
+        let json = view_with_data(
+            &components,
+            &[("/x", Value::from("a".repeat(MAX_TEXT_CHARS)))],
+        );
+        assert_refused_naming(&json, "go", "could be 1000000 characters");
+        // A two-character starting text fills the same template to 1000.
+        let json = view_with_data(&components, &[("/x", Value::from("ab"))]);
+        assert!(
+            validate_view(json.as_bytes()).is_ok(),
+            "{}",
+            reasons_or_ok(&json)
+        );
+        // A picker counts its longest option, a `multiple` one all of them joined.
+        let options: Vec<String> = (0..MAX_OPTIONS).map(|n| format!("{n:0>150}")).collect();
+        let picker = |multiple: bool, text: &str| {
+            format!(
+                r#"{{"id": "root", "component": "Column", "children": ["x", "go"]}},
+                   {{"id": "x", "component": "ChoicePicker", "path": "/x", "multiple": {multiple}, "options": {}}},
+                   {{"id": "go", "component": "PromptButton", "agent": "dispatcher", "text": "{text}"}}"#,
+                serde_json::to_string(&options).unwrap()
+            )
+        };
+        assert!(validate_view(view_of(&picker(false, "Take {/x}")).as_bytes()).is_ok());
+        assert_refused_naming(
+            &view_of(&picker(false, &"{/x}".repeat(30))),
+            "go",
+            "could be 4500 characters",
+        );
+        assert_refused_naming(
+            &view_of(&picker(true, "Take {/x}")),
+            "go",
+            "once its placeholders are filled",
+        );
+    }
+
+    fn reasons_or_ok(json: &str) -> String {
+        match validate_view(json.as_bytes()) {
+            Ok(_) => "accepted".into(),
+            Err(_) => reasons(json),
+        }
+    }
+
+    /// Scenario: a `multiple` ChoicePicker's starting list names one option
+    /// twice; the deck refuses the view, since the user could never have
+    /// picked that list.
+    #[test]
+    fn a_starting_list_that_repeats_an_option_is_refused() {
+        let components = r#"{"id": "root", "component": "Column", "children": ["x", "go"]},
+               {"id": "x", "component": "ChoicePicker", "path": "/x", "multiple": true, "options": ["a", "b"]},
+               {"id": "go", "component": "PromptButton", "agent": "dispatcher", "text": "Take {/x}"}"#;
+        let json = view_with_data(components, &[("/x", serde_json::json!(["a", "a"]))]);
+        assert!(
+            reasons(&json).contains("lists `a` twice"),
+            "{}",
+            reasons(&json)
+        );
+        let json = view_with_data(components, &[("/x", serde_json::json!(["a", "b"]))]);
+        assert!(validate_view(json.as_bytes()).is_ok());
     }
 
     #[test]

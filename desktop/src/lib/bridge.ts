@@ -2652,6 +2652,7 @@ export function normalizeFleetViews(value: unknown): FleetViews | null {
   }).map((row) => ({
     ...row,
     view: row.view && Array.isArray(row.view.messages) ? { ...row.view, messages: row.view.messages.slice(0, FLEET_LIMITS.messages) } : null,
+    refused: typeof row.refused === "string" ? row.refused : null,
     checkedRefs: typeof row.checkedRefs === "object" && row.checkedRefs !== null ? row.checkedRefs : {},
     askedAt: typeof row.askedAt === "string" ? row.askedAt : null,
     notAnswering: row.notAnswering === true,

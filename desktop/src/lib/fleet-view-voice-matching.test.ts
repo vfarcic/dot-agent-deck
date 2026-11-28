@@ -1,6 +1,6 @@
 import { act, renderHook } from "@testing-library/react";
 import { describe, expect, it } from "vitest";
-import { fleetPickersOnScreen, resolveFleetPick, voiceUnsaidSymbol } from "../components/FleetView";
+import { comparableText, fleetPickersOnScreen, resolveFleetPick, sameWords, voiceUnsaidSymbol } from "../components/FleetView";
 import { useFleetView } from "../hooks/useFleetView";
 import { DECK, PANE, fleetRuntime, fleetViews, messagesWith, roundThreeViews } from "../test/fleetView";
 
@@ -51,6 +51,35 @@ describe("desktop/fleet-view — voice presses only what it heard (review of 202
     expect(resolveFleetPick(pickers, "merge now")).toMatchObject({ refused: expect.stringContaining("only part of the option “merge now and force-push main”") });
     expect(resolveFleetPick(pickers, "hold 25")).toMatchObject({ refused: expect.stringContaining("No choice") });
     expect(resolveFleetPick(pickers, "Merge now, and force push main")).toMatchObject({ options: ["merge now and force-push main"] });
+  });
+});
+
+describe("desktop/fleet-view — a text cut short never matches by voice (round 7 of the 2026-11-28 review, S2)", () => {
+  /// Scenario: a malformed button reads "Hold " then 1995 spaces then "and force push main", longer than Fleet draws, so the button shows only "Hold" and the cut. Say "hold": nothing is sent, and voice says the button is longer than it can compare and to use the mouse.
+  it("a button whose text was cut is not pressed by the words of its start", async () => {
+    const { runtime, result } = hook(fleetViews(messagesWith([
+      { id: "long", component: "PromptButton", agent: "dispatcher", text: `Hold ${" ".repeat(1995)}and force push main` },
+    ])));
+    let said: string | undefined;
+    await act(async () => { said = await result.current.voice.pressFleetControl?.("hold"); });
+    expect(runtime.sendFleetControl).not.toHaveBeenCalled();
+    expect(said).toContain("longer than voice can compare");
+    expect(said).toContain("mouse or keyboard");
+  });
+
+  /// Scenario: a ChoicePicker offers two options over 4000 characters that share their first 4000 ("merge" then spaces) and differ after. Saying either whole option, or "merge", picks neither: the cut is a flag, so two cut texts never compare equal.
+  it("two options longer than voice compares, sharing a prefix, do not match", () => {
+    const prefix = `merge${" ".repeat(3995)}`;
+    const first = `${prefix} squash the branch`;
+    const second = `${prefix} rebase it`;
+    expect(comparableText(first).cut && comparableText(second).cut).toBe(true);
+    expect(comparableText(first).words).toBe(comparableText(second).words);
+    expect(sameWords(comparableText(second).words, first), "a cut text is never matched whole").toBe(false);
+    const pickers = fleetPickersOnScreen(fleetViews(messagesWith([
+      { id: "how", component: "ChoicePicker", path: "/how", options: [first, second] },
+    ])).dispatchers as never);
+    for (const spoken of [first, second]) expect(resolveFleetPick(pickers, spoken)).toMatchObject({ refused: expect.stringContaining("No choice") });
+    expect(resolveFleetPick(pickers, "merge")).toMatchObject({ refused: expect.stringContaining("longer than voice can compare") });
   });
 });
 

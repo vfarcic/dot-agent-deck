@@ -269,6 +269,17 @@ const ALLOWED_ROOT_MODULES: &[&str] = &[
     // "root-crate wrapper with an innocuous name" residual this file's header
     // already admits: nothing here would catch it.
     "features",
+    // PRD #2557 (review of 2026-11-28, round 6, B1/S1), argued rather than
+    // added quietly. The desktop runs the daemon's own `validate_view` on each
+    // listed view before the webview sees it, and holds the listing's other
+    // fields to the catalog's bounds (`MAX_*`, `valid_id`), so a buggy, older
+    // or hostile daemon cannot hand the webview what the daemon itself would
+    // refuse — and the desktop keeps no second copy of the catalog's rules.
+    // Checked against this rule's lines: the module is the catalog, its
+    // validator and its text policy; it reads no file, resolves no project,
+    // names no FORBIDDEN_SYMBOL or project-state literal, and contains no
+    // `std::env::current_dir` — all zero for it.
+    "fleet_view",
     // PRD #2557, argued rather than added quietly. The desktop's Fleet view
     // reads the shapes the shared client answers `list-fleet-views`,
     // `request-fleet-view` and `fleet-control` with (`FleetViewList`,

@@ -719,7 +719,8 @@ export interface FleetDelivery {
   /** Exactly the text sent. */
   text: string;
   sentAt: string;
-  state: "queued" | "delivered" | "uncertain" | "not_delivered";
+  /** `unknown` when the daemon named a state this build does not know. */
+  state: "queued" | "delivered" | "uncertain" | "not_delivered" | "unknown";
   detail?: string;
   messageId?: string;
   revision?: number;
@@ -741,6 +742,11 @@ export interface FleetDispatcher {
   name: string;
   status: string;
   view: FleetViewSnapshot | null;
+  /**
+   * Why the desktop did not draw this dispatcher's view: its messages fail
+   * the deck's own validator, so `view` is `null`. Short and bounded.
+   */
+  refused?: string | null;
   /** The deck's facts for each DeckRef and AgentRef in the view, by component id. */
   checkedRefs: Record<string, unknown>;
   /** When the deck last asked it for a view it has not answered. */
