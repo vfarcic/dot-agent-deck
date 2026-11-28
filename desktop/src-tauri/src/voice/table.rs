@@ -1533,6 +1533,11 @@ mod tests {
                 // PRD #2557: the Fleet view's Refresh and its buttons.
                 ("refresh_fleet_view", "refreshFleetView", vec!["overview"]),
                 ("press_fleet_control", "pressFleetControl", vec!["overview"]),
+                (
+                    "send_fleet_control_again",
+                    "sendFleetControlAgain",
+                    vec!["overview"]
+                ),
                 ("pick_fleet_choice", "pickFleetChoice", vec!["overview"]),
                 ("unpick_fleet_choice", "unpickFleetChoice", vec!["overview"]),
                 ("clear_fleet_choice", "clearFleetChoice", vec!["overview"]),
@@ -2643,6 +2648,7 @@ mod tests {
                 "set_overview_mode",
                 "refresh_fleet_view",
                 "press_fleet_control",
+                "send_fleet_control_again",
                 "pick_fleet_choice",
                 "unpick_fleet_choice",
                 "clear_fleet_choice",

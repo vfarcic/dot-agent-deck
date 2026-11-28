@@ -2630,21 +2630,11 @@ export const FLEET_VIEWS_UNSUPPORTED = "this deck's daemon does not support flee
  * not read: none came in time, or the connection broke or the reply was cut
  * off after the press was sent (`FLEET_CONTROL_UNANSWERED` in
  * `desktop/src-tauri/src/lib.rs`). Such a press is not refused: the deck may
- * have sent it, so it is shown as uncertain and a retry within
- * {@link FLEET_CONTROL_RETRY_WINDOW_MS} reuses its request id (rounds 11 and
- * 13 of the 2026-11-28 review).
+ * have sent it, so it is shown as uncertain and its button waits for a
+ * listing that shows it sent, or for an explicit Send again, which is a new
+ * press with a new request id (rounds 11, 13 and 14 of the 2026-11-28 review).
  */
 export const FLEET_CONTROL_UNANSWERED = "fleet_control_unanswered";
-
-/**
- * PRD #2557 — how long after its first send an unconfirmed press keeps its
- * request id for a retry: the daemon's `CONTROL_RETRY_WINDOW` in
- * `src/fleet_view_store.rs` (whose test reads this value), two minutes
- * inside the ten minutes the deck remembers an id. A retry within it is sent
- * at most once; past it the id is dropped, and the press says to check the
- * dispatcher's pane first (round 13 of the 2026-11-28 review).
- */
-export const FLEET_CONTROL_RETRY_WINDOW_MS = 480_000;
 
 /** A control press whose answer was not read: it may still be sent. */
 export class FleetControlUnanswered extends Error {

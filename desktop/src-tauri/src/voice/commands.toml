@@ -2852,6 +2852,29 @@ try_saying  = "press {text}"
   name = "text"
   kind = "card_action"
 
+# PRD #2557 — a Fleet button whose last press was not confirmed (its answer
+# did not arrive, so it may have been sent) waits until a listing shows that
+# press sent; this sends its text again as a new press, which the dispatcher
+# may then get twice. Pressing it with `press_fleet_control` is refused.
+[[commands]]
+id          = "send_fleet_control_again"
+description = """Send the text of one button of a dispatcher's view on the agent dashboard's Fleet view again,
+after its last press was not confirmed and the button says it may have been sent. It is sent as a
+new press, so the dispatcher may get the text twice. Use only when the user says "send <the
+button's text> again", "press <text> again" or "resend <text>" while the Fleet view is shown. Set
+`text` to the words of the button's text exactly as the user said them, without punctuation such as
+`#`. A first press of a button, "press <text>" or "send <text>", is `press_fleet_control`."""
+invoke      = "sendFleetControlAgain"
+screens     = ["overview"]
+unavailable_hint = "a Fleet view's buttons are sent again on the agent dashboard's Fleet view"
+report      = "Sent {text} again."
+asks_to     = "send a Fleet view button's text again, possibly twice"
+try_saying  = "send {text} again"
+
+  [[commands.params]]
+  name = "text"
+  kind = "card_action"
+
 # PRD #2557 — an option of a ChoicePicker a dispatcher composed in its Fleet
 # view, picked by its words. A pick sends nothing: it fills the text a button
 # shows, which is then pressed with `press_fleet_control`.

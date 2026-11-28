@@ -817,6 +817,7 @@ pub(crate) mod tests {
                 "set_overview_mode".to_string(),
                 "refresh_fleet_view".to_string(),
                 "press_fleet_control".to_string(),
+                "send_fleet_control_again".to_string(),
                 "pick_fleet_choice".to_string(),
                 "unpick_fleet_choice".to_string(),
                 "clear_fleet_choice".to_string(),

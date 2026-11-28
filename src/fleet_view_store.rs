@@ -64,20 +64,10 @@ pub const MAX_DELIVERIES: usize = 16;
 /// first press and sends nothing again; the cards' window.
 pub const REQUEST_ID_MEMORY: Duration = crate::agent_cards::REQUEST_ID_MEMORY;
 
-/// How long after a press its client may retry it with the same request id
-/// and have it sent at most once: [`REQUEST_ID_MEMORY`] less two minutes, so
-/// a retry made just inside the window still finds the id here after its
-/// queueing and reply time (PRD #2557, round 13 of the 2026-11-28 review).
-/// The desktop drops a held id at this age (`FLEET_CONTROL_RETRY_WINDOW_MS`
-/// in `desktop/src/lib/bridge.ts`, whose test reads this line), and an id
-/// this young is never evicted for capacity ([`Inner::remember_control`]).
-/// The client starts its count at its first send, before the daemon records
-/// the id, so the daemon's age of an id is never older than the client's.
-pub const CONTROL_RETRY_WINDOW: Duration = Duration::from_secs(480);
-const _: () = assert!(CONTROL_RETRY_WINDOW.as_secs() + 2 * 60 <= REQUEST_ID_MEMORY.as_secs());
-
-/// The control request ids remembered at once before an id past
-/// [`CONTROL_RETRY_WINDOW`] is evicted to make room.
+/// The most control request ids remembered at once. The desktop gives every
+/// press a new request id and never reuses one for another press, so a
+/// remembered id answers a literal duplicate transmission of one press (PRD
+/// #2557, round 14 of the 2026-11-28 review).
 const MAX_REMEMBERED_CONTROLS: usize = 1024;
 
 /// The longest control request id accepted, in bytes.
@@ -376,11 +366,6 @@ struct Remembered {
     at: Instant,
 }
 
-/// Whether a client no longer retries `remembered`'s id at `now`.
-fn past_retry_window(remembered: &Remembered, now: Instant) -> bool {
-    now.saturating_duration_since(remembered.at) >= CONTROL_RETRY_WINDOW
-}
-
 #[derive(Default)]
 struct Inner {
     /// By dispatcher pane id.
@@ -414,30 +399,14 @@ impl Inner {
             .retain(|_, r| now.saturating_duration_since(r.at) < REQUEST_ID_MEMORY);
     }
 
-    /// Whether a new control id can be remembered at `now` without evicting
-    /// one younger than [`CONTROL_RETRY_WINDOW`]: fewer than
-    /// [`MAX_REMEMBERED_CONTROLS`] are held, or one of them is older.
-    fn has_room_for_control(&self, now: Instant) -> bool {
-        self.controls.len() < MAX_REMEMBERED_CONTROLS
-            || self.controls.values().any(|r| past_retry_window(r, now))
-    }
-
-    /// Remember what `request_id` sent. A new id at [`MAX_REMEMBERED_CONTROLS`]
-    /// makes room by age first: it evicts the oldest ids past
-    /// [`CONTROL_RETRY_WINDOW`], which no client retries any more, and never
-    /// one younger, which a client may still retry and must find here or
-    /// send its control twice. Past capacity, with every held id younger than
-    /// the window, nothing is evicted: [`control`] refuses a new press before
-    /// sending it ([`Self::has_room_for_control`]), so the map outgrows the
-    /// capacity only for a caller that skipped that check.
+    /// Remember what `request_id` sent, evicting the oldest remembered ids
+    /// only when `request_id` is new and [`MAX_REMEMBERED_CONTROLS`] are held.
     fn remember_control(&mut self, request_id: String, remembered: Remembered) {
         if !self.controls.contains_key(&request_id) {
-            let now = remembered.at;
             while self.controls.len() >= MAX_REMEMBERED_CONTROLS {
                 let Some(oldest) = self
                     .controls
                     .iter()
-                    .filter(|(_, r)| past_retry_window(r, now))
                     .min_by_key(|(_, r)| r.at)
                     .map(|(id, _)| id.clone())
                 else {
@@ -1256,16 +1225,6 @@ pub async fn control(
                 )
             };
         }
-        // A press is sent only once its id can be remembered for its whole
-        // retry window: sending it and then evicting a younger id would let
-        // that id's retry send twice. The turn is held from here to
-        // `remember_control`, so no other press takes the room meanwhile.
-        if !inner.has_room_for_control(Instant::now()) {
-            return Err(format!(
-                "the deck is holding {MAX_REMEMBERED_CONTROLS} presses from the last {} minutes that may still be retried; nothing was sent, try again in a few minutes",
-                CONTROL_RETRY_WINDOW.as_secs() / 60
-            ));
-        }
     }
     if !sendable(&request.text) {
         let why = crate::fleet_view::first_forbidden_char(&request.text)
@@ -1566,16 +1525,13 @@ mod tests {
         );
         assert_eq!(inner.controls.len(), MAX_REMEMBERED_CONTROLS);
         assert!(inner.controls.contains_key("r-0"));
-        // Once the oldest ids are past the retry window, admitting a new id
-        // makes room by evicting the oldest one only.
-        let later = t0 + CONTROL_RETRY_WINDOW + Duration::from_millis(1);
-        assert!(inner.has_room_for_control(later));
+        // Admitting a new id makes room by evicting the oldest one only.
         inner.remember_control(
             "r-new".into(),
             Remembered {
                 key: control_key("new"),
                 message_id: "m-new".into(),
-                at: later,
+                at: t0 + Duration::from_secs(4),
             },
         );
         assert_eq!(inner.controls.len(), MAX_REMEMBERED_CONTROLS);
@@ -1584,50 +1540,56 @@ mod tests {
         assert!(inner.controls.contains_key("r-new"));
     }
 
-    /// Round 13 of the 2026-11-28 review: the desktop retries a held id for
-    /// up to [`CONTROL_RETRY_WINDOW`], so capacity never evicts an id that
-    /// young. At capacity with every id inside the window, remembering a new
-    /// one evicts none of them, and the deck has no room for another press,
-    /// so `control` refuses it before sending it.
-    #[test]
-    fn remember_control_keeps_every_id_younger_than_the_retry_window_at_capacity() {
-        let mut inner = Inner::default();
-        let t0 = Instant::now();
-        for n in 0..MAX_REMEMBERED_CONTROLS {
-            inner.remember_control(
-                format!("r-{n}"),
-                Remembered {
-                    key: control_key(&format!("t{n}")),
-                    message_id: format!("m-{n}"),
-                    at: t0 + Duration::from_millis(n as u64),
-                },
-            );
+    /// Round 14 of the 2026-11-28 review: with no retry window, a request id
+    /// is reused only by a literal duplicate transmission of one press. The
+    /// daemon answers that duplicate with the first press's message id and
+    /// sends nothing, even with every remembered slot taken, and refuses the
+    /// id for a different control; neither changes what is remembered.
+    #[tokio::test]
+    async fn a_duplicated_request_id_answers_the_first_message_id() {
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let state: crate::state::SharedState =
+            Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
+        {
+            let mut inner = registry.fleet_views().lock();
+            let t0 = Instant::now();
+            for n in 0..MAX_REMEMBERED_CONTROLS {
+                inner.remember_control(
+                    format!("r-{n}"),
+                    Remembered {
+                        key: control_key(&format!("t{n}")),
+                        message_id: format!("m-{n}"),
+                        at: t0 + Duration::from_millis(n as u64),
+                    },
+                );
+            }
         }
-        // Just inside the oldest id's window.
-        let now = t0 + CONTROL_RETRY_WINDOW - Duration::from_millis(1);
+        let request = |text: &str| FleetControlRequest {
+            dispatcher_pane_id: "p".into(),
+            revision: 1,
+            view_id: Some("1-1-00".into()),
+            source_component_id: "b".into(),
+            text: text.into(),
+            values: BTreeMap::new(),
+            request_id: "r-0".into(),
+        };
+        let again = control(&registry, &state, request("t0"))
+            .await
+            .expect("a duplicate of a remembered press is answered, not refused");
+        assert_eq!(again.message_id, "m-0", "the first press's message id");
+        let other = control(&registry, &state, request("something else"))
+            .await
+            .expect_err("the id of another press is refused");
         assert!(
-            !inner.has_room_for_control(now),
-            "a new press at capacity inside the window is refused before it is sent"
+            other.contains("already used for a different control"),
+            "{other}"
         );
-        inner.remember_control(
-            "r-new".into(),
-            Remembered {
-                key: control_key("new"),
-                message_id: "m-new".into(),
-                at: now,
-            },
-        );
-        for n in 0..MAX_REMEMBERED_CONTROLS {
-            assert!(
-                inner.controls.contains_key(&format!("r-{n}")),
-                "r-{n} is younger than the retry window and must stay"
-            );
-        }
-        assert!(inner.controls.contains_key("r-new"));
-        // The window is the desktop's: two minutes inside the deck's memory.
-        assert_eq!(
-            CONTROL_RETRY_WINDOW,
-            REQUEST_ID_MEMORY - Duration::from_secs(120)
+        let inner = registry.fleet_views().lock();
+        assert_eq!(inner.controls.len(), MAX_REMEMBERED_CONTROLS);
+        assert_eq!(inner.controls["r-0"].message_id, "m-0");
+        assert!(
+            inner.slots.values().all(|slot| slot.deliveries.is_empty()),
+            "nothing was posted for either"
         );
     }
 
