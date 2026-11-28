@@ -92,7 +92,9 @@ an `allow_once` option; \"no\", \"don't\", \"stop\" pick a `deny` option; \"alwa
 `screen_numbers` may be drawn under any of them, so never choose it by a number or an \
 ordinal. One utterance may answer several \
 questions (\"red for colour and large for size\"), and a question with `multi_select` \
-true takes several options at once. Every selection carries `evidence`: the words \
+true takes several options at once, in ONE selection: \"small and large\" is one selection \
+listing both, since a second selection of the same question replaces the first. Every selection \
+carries `evidence`: the words \
 of the utterance that chose it, copied EXACTLY as the user said them — never \
 paraphrased, never words from the question; make no selection the utterance has no \
 words for. For a `free_text` option, `text` is only the content the user wants \
