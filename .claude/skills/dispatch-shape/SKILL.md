@@ -98,9 +98,8 @@ If the user has no preference, say which one you are taking and why (`mixed` is 
 
 ## Where this skill does not decide the shape
 
-Two dispatching skills in this repo carry a shape step of their own, and **inside them their own steps govern — the shape and which orchestration to name — not this skill**, so neither the criteria nor the `mixed` default above applies there:
+One dispatching skill in this repo carries a shape step of its own, and **inside it its own step governs — the shape and which orchestration to name — not this skill**, so neither the criteria nor the `mixed` default above applies there:
 
-- **`/pr-review-queue`** asks the shape once per PR (its step 2b), showing the `--list-targets` output, so the answer names the orchestration too. Issue #1425 did not revisit it.
 - **`/code-cleanup`** dispatches every unit `--single`, by the maintainer's decision (its step 4). One bounded area and one small PR is confined work, so the criteria above would choose the same; that skill fixes it rather than re-deciding it per unit.
 
-Everywhere else in this repo — an ad-hoc dispatch, `/issue-queue`, `/prd-queue`, or a skill written later without a shape step of its own — this skill decides.
+Everywhere else in this repo — an ad-hoc dispatch, `/issue-queue`, `/prd-queue`, `/pr-review-queue` (since #2114), or a skill written later without a shape step of its own — this skill decides.
