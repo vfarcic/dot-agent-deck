@@ -413,8 +413,14 @@ impl Default for QuestionSettings {
 /// [`crate::secrets::SecretStore::status`] instead, so the answer comes from
 /// the keychain itself and cannot go stale against it. That also keeps `bool`
 /// off `ALLOWED_FIELD_TYPES`, which is a small win worth having.
+///
+/// **Read through [`VoiceDocument`]**, which is this struct's fields as the
+/// document spells them, so that a read-aloud model OpenAI retires can be
+/// folded against the Commands connection it is spoken on
+/// ([`fold_retired_read_aloud`]): the read-aloud section has no endpoint of
+/// its own.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(default, from = "VoiceDocument")]
 pub struct VoiceSettings {
     pub activation: ActivationMode,
     pub intent: IntentSettings,
@@ -425,12 +431,141 @@ pub struct VoiceSettings {
     /// Where reading mode's voice comes from (PRD #1497 D9). See
     /// [`SpeechSource`].
     pub speech: SpeechSource,
+    /// Which model reads aloud, in which voice, on which route (issue #2538).
+    /// See [`ReadAloudSettings`].
+    pub read_aloud: ReadAloudSettings,
     /// Whether reading is on (PRD #1497 D4; decision 1 of 2026-10-09: the
     /// only reading state). See [`ReadingConsent`].
     pub reading: ReadingConsent,
     /// Whether the one-time notice of where reading sends replies has been
     /// shown (decision 5 of 2026-10-09). See [`ReadingNotice`].
     pub reading_notice: ReadingNotice,
+}
+
+/// [`VoiceSettings`] as the document spells it, before
+/// [`fold_retired_read_aloud`]. The same fields with the same defaults; it
+/// exists only so the fold can see the Commands connection.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct VoiceDocument {
+    activation: ActivationMode,
+    intent: IntentSettings,
+    transcription: TranscriptionSettings,
+    labels: LabelSharing,
+    speech: SpeechSource,
+    read_aloud: ReadAloudSettings,
+    reading: ReadingConsent,
+    reading_notice: ReadingNotice,
+}
+
+impl From<VoiceDocument> for VoiceSettings {
+    fn from(doc: VoiceDocument) -> Self {
+        Self {
+            read_aloud: fold_retired_read_aloud(&doc.intent, doc.read_aloud),
+            activation: doc.activation,
+            intent: doc.intent,
+            transcription: doc.transcription,
+            labels: doc.labels,
+            speech: doc.speech,
+            reading: doc.reading,
+            reading_notice: doc.reading_notice,
+        }
+    }
+}
+
+/// Which model reads reading mode's sentences aloud, in which voice, and on
+/// which of the two routes the app speaks (issue #2538): Settings → Voice →
+/// **Read-aloud route**, **Read-aloud model** and **Read-aloud voice**.
+///
+/// The server and the key are the Commands connection's ([`IntentSettings`]):
+/// both routes sit beside its `…/chat/completions` endpoint
+/// ([`ReadAloudRoute`]). Anthropic's connection has no text-to-speech, so
+/// nothing here is used with it.
+///
+/// **No model means this build's default for the route**, which is why the
+/// two are `Option`s rather than presets written into the document: the
+/// default moves with the Commands address (an OpenAI key and a speech server
+/// on this machine want different models), and a preset written into the
+/// document would stay behind when the user changed that address. The
+/// defaults are [`crate::voice::speech::OPENAI_READING_MODEL`] on chat audio,
+/// [`crate::voice::speech::AUDIO_SPEECH_MODEL`] on the speech endpoint, and
+/// [`crate::voice::speech::DEFAULT_SPEECH_VOICE`] on both.
+///
+/// The voice is a [`ModelId`] because a voice name is the same kind of value
+/// a model name is: a short identifier the server defines, such as `alloy`,
+/// `af_sky` or `en_US-amy-medium`, which that type's charset and bound admit
+/// and in which no credential fits.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReadAloudSettings {
+    pub route: ReadAloudRoute,
+    pub model: Option<ModelId>,
+    pub voice: Option<ModelId>,
+}
+
+/// Read-aloud models OpenAI retires (issue #2538): every model its
+/// `/v1/audio/speech` endpoint serves, all shut down on 2027-01-06, the dated
+/// snapshots of `gpt-4o-mini-tts` included ([`is_retired_read_aloud_model`]).
+const RETIRED_OPENAI_READ_ALOUD_MODELS: &[&str] = &["gpt-4o-mini-tts", "tts-1", "tts-1-hd"];
+
+/// Whether `model` is one of [`RETIRED_OPENAI_READ_ALOUD_MODELS`], or a dated
+/// snapshot of one: the id, a `-` and digits and dashes, which is how OpenAI's
+/// model list named every snapshot of them on 2026-11-28
+/// (`gpt-4o-mini-tts-2025-03-20`, `gpt-4o-mini-tts-2025-12-15`, `tts-1-1106`,
+/// `tts-1-hd-1106`).
+fn is_retired_read_aloud_model(model: &ModelId) -> bool {
+    let model = model.as_str();
+    RETIRED_OPENAI_READ_ALOUD_MODELS.iter().any(|retired| {
+        model == *retired
+            || model
+                .strip_prefix(retired)
+                .and_then(|rest| rest.strip_prefix('-'))
+                .is_some_and(|date| {
+                    date.starts_with(|ch: char| ch.is_ascii_digit())
+                        && date.chars().all(|ch| ch.is_ascii_digit() || ch == '-')
+                })
+    })
+}
+
+/// A read-aloud section as this build reads it for the Commands connection
+/// `intent`: at OpenAI's address, a section that would ask for a retired model
+/// loads as the current default there, which is no model on chat audio. That
+/// is #2539's `whisper-1` fold ([`RETIRED_OPENAI_SPEECH_MODELS`]) for the
+/// third model the app asks OpenAI for, and [`merged_document`] keeps it
+/// through an edit of the Commands endpoint the same way. Two sections ask for
+/// one:
+///
+/// - a retired model ([`is_retired_read_aloud_model`]) on any route, and
+/// - a **Speech endpoint** route with no model, whose default there is the
+///   retired [`crate::voice::speech::AUDIO_SPEECH_MODEL`] (PR #2583's review).
+///
+/// Either way a **Speech endpoint** route goes back to **Auto**: OpenAI's
+/// speech endpoint serves nothing after 2027-01-06, so folding the model alone
+/// would leave the same request. The voice is the user's and is kept, and so
+/// is a Speech endpoint route with a model OpenAI does not retire.
+///
+/// At any other address the section is the user's and is kept as written:
+/// what a gateway or a speech server on this machine serves is its own, not
+/// OpenAI's retirement list.
+fn fold_retired_read_aloud(
+    intent: &IntentSettings,
+    read_aloud: ReadAloudSettings,
+) -> ReadAloudSettings {
+    let retired = match &read_aloud.model {
+        Some(model) => is_retired_read_aloud_model(model),
+        None => read_aloud.route == ReadAloudRoute::AudioSpeech,
+    };
+    if !(retired && crate::voice::speech::at_openai(intent)) {
+        return read_aloud;
+    }
+    ReadAloudSettings {
+        model: None,
+        route: match read_aloud.route {
+            ReadAloudRoute::AudioSpeech => ReadAloudRoute::Auto,
+            route => route,
+        },
+        voice: read_aloud.voice,
+    }
 }
 
 impl VoiceSettings {
@@ -546,6 +681,19 @@ pub const HOSTED_COMMAND_MODEL: &str = "claude-haiku-4-5";
 /// `filter-directories-dialog-closed`, `close-orchestration-by-category`,
 /// `close-orchestration-the-whole-run`, `start-orchestration-button-label`,
 /// `choose-mode-orch-chip-label` and `choose-mode-dispatcher-chip-label`.
+///
+/// Issue #2138 (2026-11-28) reworded the command table, the two models'
+/// instructions and the meaning check's description of the screen for those
+/// and the others that missed in most full runs: none of them missed in the
+/// last three full `_001` runs, 12 to 19 misses in each full run before became
+/// 1 to 4 in each of six after, and `_002` was green on its last three full
+/// runs, which un-ignored it. `filter-directories-dialog-closed`
+/// was a stale fixture rather than a misread, and now expects the dashboard's
+/// filter. Still missed in 1 or 2 of those six `_001` runs, which keep it
+/// quarantined: `go-ahead-and-close-it-is-not-a-submit`,
+/// `card-tab-close-the-card-unavailable-on-dashboard`,
+/// `chain-three-form-choices`, `start-new-agent-go-ahead` and
+/// `choose-deck-over-a-live-form`.
 ///
 /// The 2026-09-20 measurement that made `gpt-5-mini` the default, on the 24
 /// fixtures of the day: 24/24 at an 818 ms median with `minimal`, and 24/24
@@ -1421,6 +1569,54 @@ impl VoiceToken for SpeechSource {
     }
 }
 
+/// How the provider's voice is asked for (issue #2538): Settings → Voice →
+/// **Read-aloud route**. [`crate::voice::speech::speech_route`] applies it.
+///
+/// Both routes are beside the Commands connection's `…/chat/completions`
+/// endpoint, and the key is that connection's:
+///
+/// - **Chat audio** sends the sentence to that chat endpoint and asks for an
+///   audio reply, the way OpenAI's `gpt-audio-1.5` speaks.
+/// - **Speech endpoint** sends it to `…/audio/speech` beside it, the
+///   text-to-speech endpoint OpenAI's older models and the servers that
+///   imitate OpenAI offer.
+///
+/// **Auto** picks from the address: chat audio at OpenAI's own service
+/// ([`crate::voice::speech::OPENAI_HOST`]), which retires every model its
+/// speech endpoint serves on 2027-01-06, and the speech endpoint at any other
+/// server. The two others are for a server that offers both.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum ReadAloudRoute {
+    /// Chat audio at OpenAI's address, the speech endpoint elsewhere.
+    #[default]
+    Auto,
+    /// The chat endpoint, with an audio reply.
+    ChatAudio,
+    /// `…/audio/speech` beside the chat endpoint.
+    AudioSpeech,
+}
+
+impl VoiceToken for ReadAloudRoute {
+    const TOKENS: &'static [&'static str] = &["auto", "chat_audio", "audio_speech"];
+    const LABEL: &'static str = "a read-aloud route";
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::ChatAudio => "chat_audio",
+            Self::AudioSpeech => "audio_speech",
+        }
+    }
+
+    fn from_str_lossy(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "chat_audio" => Self::ChatAudio,
+            "audio_speech" => Self::AudioSpeech,
+            _ => Self::default(),
+        }
+    }
+}
+
 /// Whether reading is on (PRD #1497 D4) — Settings → Voice → **Reading**, and
 /// since decision 1 of 2026-10-09 the only reading state: "reading on" and
 /// "reading off" flip this same switch.
@@ -1592,7 +1788,7 @@ macro_rules! voice_token_serde {
     )+};
 }
 
-// Eight identical serde impls, written once. The macro generates NO struct and
+// Nine identical serde impls, written once. The macro generates NO struct and
 // NO field — see [`VoiceToken`] for why that boundary matters to the
 // linkage-check scanner that reads this file as text.
 voice_token_serde!(
@@ -1601,6 +1797,7 @@ voice_token_serde!(
     TranscriptionBackend,
     LabelSharing,
     SpeechSource,
+    ReadAloudRoute,
     ReadingConsent,
     ReadingNotice,
     SpeechLanguage
@@ -4398,64 +4595,96 @@ fn merged_document(
         false,
     );
     if let (Some(ancestor), Some(current)) = (&ancestor, &current) {
+        let merge = FoldMerge {
+            incoming: &incoming,
+            ancestor,
+            current,
+        };
         for stage in ["transcription", "intent"] {
-            write_folded_model_with_its_endpoint(
-                &mut document,
-                &incoming,
-                ancestor,
-                current,
-                stage,
-            );
+            merge.write_folded_with_their_endpoint(&mut document, stage, stage, &["model"]);
         }
+        // The read-aloud section folds against the Commands endpoint
+        // ([`fold_retired_read_aloud`]), and its route folds with its model.
+        merge.write_folded_with_their_endpoint(
+            &mut document,
+            "read_aloud",
+            "intent",
+            &["model", "route"],
+        );
     }
     Ok(document.to_string())
 }
 
-/// Write a voice stage's model when the file holds one this build folds on
-/// load and the caller moved that stage's endpoint (issue #2539 review).
-///
-/// A retired preset model is folded only at the preset's own endpoint
-/// ([`is_retired_preset_model`], [`is_retired_speech_preset_model`]), so the
-/// panel shows the current preset while the file still holds the retired id.
-/// An endpoint edit leaves the model's data the same in `ancestor` and
-/// `incoming`, so [`merge_tables`] keeps the file's retired id, and at the new
-/// endpoint the next load would no longer fold it: the user would see the
-/// model change back to one they never chose. So the model the user saw is
-/// written with the endpoint.
-///
-/// Only a **folded** value is replaced, told apart by the file's text
-/// differing from this build's reading of it (`current`). A model another
-/// writer set since the caller loaded reads as written, so it stands, as
-/// [`merge_tables`] would keep it.
-fn write_folded_model_with_its_endpoint(
-    document: &mut toml_edit::DocumentMut,
-    incoming: &toml_edit::DocumentMut,
-    ancestor: &toml_edit::DocumentMut,
-    current: &toml_edit::DocumentMut,
-    stage: &str,
-) {
-    let field = |doc: &toml_edit::DocumentMut, key: &str| {
-        doc.get("voice")
-            .and_then(|voice| voice.get(stage))
-            .and_then(|stage| stage.get(key))
-            .and_then(toml_edit::Item::as_str)
-            .map(str::to_owned)
-    };
-    let endpoint_moved = field(ancestor, "endpoint") != field(incoming, "endpoint");
-    let on_disk = field(document, "model");
-    let folded = on_disk.is_some() && on_disk != field(current, "model");
-    let Some(model) = field(incoming, "model") else {
-        return;
-    };
-    if !(endpoint_moved && folded) {
-        return;
-    }
-    if let Some(table) = document
-        .get_mut("voice")
-        .and_then(|voice| voice.get_mut(stage))
-        .and_then(toml_edit::Item::as_table_like_mut)
-    {
-        table.insert("model", toml_edit::value(model));
+/// The three readings of a save that [`FoldMerge::write_folded_with_their_endpoint`]
+/// compares: what the caller sent, what it loaded, and this build's reading of
+/// the file as it is now.
+struct FoldMerge<'a> {
+    incoming: &'a toml_edit::DocumentMut,
+    ancestor: &'a toml_edit::DocumentMut,
+    current: &'a toml_edit::DocumentMut,
+}
+
+impl FoldMerge<'_> {
+    /// Write a voice section's folded keys when the file holds values this
+    /// build folds on load and the caller moved the endpoint they are folded
+    /// against (issue #2539 review; issue #2538 for the read-aloud section).
+    ///
+    /// A retired model is folded only at OpenAI's endpoint
+    /// ([`is_retired_preset_model`], [`is_retired_speech_preset_model`],
+    /// [`fold_retired_read_aloud`]), so the panel shows the current default
+    /// while the file still holds the retired id. An endpoint edit leaves those
+    /// keys' data the same in `ancestor` and `incoming`, so [`merge_tables`]
+    /// keeps the file's retired values, and at the new endpoint the next load
+    /// would no longer fold them: the user would see the model change back to
+    /// one they never chose. So what the user saw is written with the endpoint,
+    /// and a key the user saw as absent (a read-aloud model folded to the
+    /// default) is removed.
+    ///
+    /// Only a **folded** value is replaced, told apart by the file's text
+    /// differing from this build's reading of it (`current`). A value another
+    /// writer set since the caller loaded reads as written, so it stands, as
+    /// [`merge_tables`] would keep it.
+    fn write_folded_with_their_endpoint(
+        &self,
+        document: &mut toml_edit::DocumentMut,
+        section: &str,
+        endpoint_section: &str,
+        keys: &[&str],
+    ) {
+        let field = |doc: &toml_edit::DocumentMut, section: &str, key: &str| {
+            doc.get("voice")
+                .and_then(|voice| voice.get(section))
+                .and_then(|section| section.get(key))
+                .and_then(toml_edit::Item::as_str)
+                .map(str::to_owned)
+        };
+        let endpoint_moved = field(self.ancestor, endpoint_section, "endpoint")
+            != field(self.incoming, endpoint_section, "endpoint");
+        if !endpoint_moved {
+            return;
+        }
+        for key in keys {
+            let on_disk = field(document, section, key);
+            let folded = on_disk.is_some() && on_disk != field(self.current, section, key);
+            if !folded {
+                continue;
+            }
+            let Some(table) = document
+                .get_mut("voice")
+                .and_then(|voice| voice.get_mut(section))
+                .and_then(toml_edit::Item::as_table_like_mut)
+            else {
+                return;
+            };
+            match field(self.incoming, section, key) {
+                Some(seen) => {
+                    table.insert(key, toml_edit::value(seen));
+                }
+                None => {
+                    table.remove(key);
+                }
+            }
+        }
     }
 }
 
@@ -5364,6 +5593,9 @@ mod tests {
                 // Absent too, so Auto: the connection's speech when it has
                 // one, else the system voice (PRD #1497 D9).
                 "speech": "auto",
+                // Absent too, so the route's default model and voice on Auto
+                // (issue #2538); `null` is what the webview reads as default.
+                "read_aloud": { "route": "auto", "model": null, "voice": null },
                 // Absent too, so Off: reading is opt-in (PRD #1497 D4).
                 "reading": "off",
                 // Absent too, so the notice of where replies go is still due.
@@ -6177,6 +6409,13 @@ mod tests {
         assert_eq!(SpeechSource::default(), SpeechSource::Auto);
         round_trips::<SpeechSource>();
         assert_eq!(
+            <ReadAloudRoute as VoiceToken>::TOKENS,
+            ["auto", "chat_audio", "audio_speech"],
+            "keep this identical to VOICE_READ_ALOUD_ROUTES in desktop/src/lib/bridge.ts"
+        );
+        assert_eq!(ReadAloudRoute::default(), ReadAloudRoute::Auto);
+        round_trips::<ReadAloudRoute>();
+        assert_eq!(
             <ReadingConsent as VoiceToken>::TOKENS,
             ["off", "on"],
             "keep this identical to VOICE_READING_CONSENT in desktop/src/lib/bridge.ts"
@@ -6313,6 +6552,19 @@ mod tests {
             assert_eq!(
                 constant, value,
                 "keep this identical to VOICE_STAGE_PRESETS in desktop/src/lib/bridge.ts"
+            );
+        }
+        // The read-aloud defaults the panel shows in an empty model or voice
+        // field, so a user sees what an empty one asks for.
+        for (constant, value) in [
+            (crate::voice::speech::OPENAI_READING_MODEL, "gpt-audio-1.5"),
+            (crate::voice::speech::AUDIO_SPEECH_MODEL, "gpt-4o-mini-tts"),
+            (crate::voice::speech::DEFAULT_SPEECH_VOICE, "alloy"),
+            (crate::voice::speech::OPENAI_HOST, "api.openai.com"),
+        ] {
+            assert_eq!(
+                constant, value,
+                "keep this identical to READ_ALOUD_DEFAULTS in desktop/src/lib/bridge.ts"
             );
         }
         // The answer ceiling's bounds and default, which the panel writes and
@@ -7546,6 +7798,237 @@ mod tests {
             load_from(&path).voice.unwrap().transcription.model.as_str(),
             "gpt-4o-transcribe"
         );
+    }
+
+    /// Scenario (issue #2538): the read-aloud route, model and voice the user
+    /// set under Settings → Voice are written to `[voice.read_aloud]` and read
+    /// back as set, in the document and in the JSON the panel reads. A document
+    /// without the section reads as no model and no voice on **Auto**, which is
+    /// what every earlier version's settings are.
+    #[test]
+    fn the_read_aloud_settings_round_trip() {
+        let dir = tempdir();
+        let path = dir.path().join(SETTINGS_FILE_NAME);
+        std::fs::write(&path, "version = 1\n\n[voice]\nspeech = \"provider\"\n").unwrap();
+        let loaded = load_from(&path);
+        let voice = loaded.voice.clone().expect("the section is present");
+        assert_eq!(voice.read_aloud, ReadAloudSettings::default());
+        assert_eq!(
+            serde_json::to_value(&voice.read_aloud).unwrap(),
+            serde_json::json!({ "route": "auto", "model": null, "voice": null })
+        );
+
+        let mut edited = loaded.clone();
+        edited.voice.as_mut().unwrap().read_aloud = ReadAloudSettings {
+            route: ReadAloudRoute::AudioSpeech,
+            model: Some(ModelId::parse("kokoro").unwrap()),
+            voice: Some(ModelId::parse("af_sky").unwrap()),
+        };
+        save_to(&path, Some(&loaded), &edited).unwrap();
+        let written = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            written.contains(
+                "[voice.read_aloud]\nroute = \"audio_speech\"\nmodel = \"kokoro\"\nvoice = \"af_sky\"\n"
+            ),
+            "{written}"
+        );
+        assert_eq!(load_from(&path), edited);
+
+        // The JSON the webview sends, with a model cleared back to the default.
+        let from_webview = serde_json::from_value::<VoiceSettings>(serde_json::json!({
+            "read_aloud": { "route": "chat_audio", "model": null, "voice": "marin" },
+        }))
+        .unwrap();
+        assert_eq!(
+            from_webview.read_aloud,
+            ReadAloudSettings {
+                route: ReadAloudRoute::ChatAudio,
+                model: None,
+                voice: Some(ModelId::parse("marin").unwrap()),
+            }
+        );
+        // A model the identifier rule refuses is an error, as a Commands one is.
+        assert!(
+            serde_json::from_value::<VoiceSettings>(serde_json::json!({
+                "read_aloud": { "model": "two words" },
+            }))
+            .is_err()
+        );
+    }
+
+    /// Scenario (issue #2538): a document holds a read-aloud model OpenAI
+    /// retires on 2027-01-06 while the Commands connection is OpenAI's. It
+    /// loads as the current default there (no model, on chat audio), keeping
+    /// the voice; the same model at another server, and a model OpenAI does
+    /// not retire, are kept as written.
+    #[test]
+    fn a_stored_retired_openai_read_aloud_model_loads_as_the_current_default() {
+        let dir = tempdir();
+        let path = dir.path().join(SETTINGS_FILE_NAME);
+        let load = |intent_endpoint: &str, read_aloud: &str| {
+            std::fs::write(
+                &path,
+                format!(
+                    "version = 1\n\n[voice.intent]\nbackend = \"openai_compatible\"\n\
+                     endpoint = \"{intent_endpoint}\"\n\n[voice.read_aloud]\n{read_aloud}"
+                ),
+            )
+            .unwrap();
+            load_from(&path)
+                .voice
+                .expect("the section is present")
+                .read_aloud
+        };
+        let openai_chat = "https://api.openai.com/v1/chat/completions";
+        for model in [
+            "gpt-4o-mini-tts",
+            "tts-1",
+            "tts-1-hd",
+            "gpt-4o-mini-tts-2025-03-20",
+            "gpt-4o-mini-tts-2025-12-15",
+            "tts-1-1106",
+            "tts-1-hd-1106",
+        ] {
+            for (endpoint, route) in [
+                (openai_chat, "audio_speech"),
+                (openai_chat, "auto"),
+                ("https://API.OpenAI.com/v1/chat/completions", "audio_speech"),
+            ] {
+                let read_aloud = load(
+                    endpoint,
+                    &format!("route = \"{route}\"\nmodel = \"{model}\"\nvoice = \"coral\"\n"),
+                );
+                assert_eq!(
+                    read_aloud,
+                    ReadAloudSettings {
+                        route: ReadAloudRoute::Auto,
+                        model: None,
+                        voice: Some(ModelId::parse("coral").unwrap()),
+                    },
+                    "{model} on {route} at {endpoint}"
+                );
+            }
+        }
+        // A Speech endpoint route with no model asks OpenAI for the retiring
+        // default (PR #2583's review), so it folds to Auto too; elsewhere it
+        // is kept.
+        assert_eq!(
+            load(openai_chat, "route = \"audio_speech\"\nvoice = \"coral\"\n"),
+            ReadAloudSettings {
+                route: ReadAloudRoute::Auto,
+                model: None,
+                voice: Some(ModelId::parse("coral").unwrap()),
+            }
+        );
+        assert_eq!(
+            load(
+                "http://127.0.0.1:8880/v1/chat/completions",
+                "route = \"audio_speech\"\n"
+            ),
+            ReadAloudSettings {
+                route: ReadAloudRoute::AudioSpeech,
+                ..ReadAloudSettings::default()
+            }
+        );
+        // An explicit chat-audio route is already the default's, and stays.
+        assert_eq!(
+            load(openai_chat, "route = \"chat_audio\"\nmodel = \"tts-1\"\n"),
+            ReadAloudSettings {
+                route: ReadAloudRoute::ChatAudio,
+                ..ReadAloudSettings::default()
+            }
+        );
+
+        // Kept as written: the retired ids at another server, and models
+        // OpenAI does not retire at OpenAI.
+        for (endpoint, model) in [
+            (
+                "http://127.0.0.1:8880/v1/chat/completions",
+                "gpt-4o-mini-tts",
+            ),
+            ("https://gateway.example.com/v1/chat/completions", "tts-1"),
+            (openai_chat, "gpt-audio"),
+            (openai_chat, "gpt-4o-mini-tts-hd"),
+        ] {
+            let read_aloud = load(
+                endpoint,
+                &format!("route = \"audio_speech\"\nmodel = \"{model}\"\n"),
+            );
+            assert_eq!(
+                read_aloud,
+                ReadAloudSettings {
+                    route: ReadAloudRoute::AudioSpeech,
+                    model: Some(ModelId::parse(model).unwrap()),
+                    voice: None,
+                },
+                "{model} at {endpoint}"
+            );
+        }
+    }
+
+    /// Scenario (issue #2538, #2539's review for the read-aloud section): a
+    /// document holds a retired read-aloud model and route at OpenAI, which
+    /// this build shows as the default. The user moves the Commands endpoint
+    /// to a gateway. The reload must show what the user saw, not the retired
+    /// values, which at a gateway would no longer be folded; another window's
+    /// read-aloud edit must still stand.
+    #[test]
+    fn a_commands_endpoint_edit_keeps_the_read_aloud_default_a_retired_model_was_shown_as() {
+        let dir = tempdir();
+        let path = dir.path().join(SETTINGS_FILE_NAME);
+        let retired = "version = 1\n\n\
+             [voice.intent]\nbackend = \"openai_compatible\"\n\
+             endpoint = \"https://api.openai.com/v1/chat/completions\"\n\n\
+             [voice.read_aloud]\nroute = \"audio_speech\"\nmodel = \"tts-1\"\nvoice = \"nova\"\n";
+        let gateway = ServiceUrl::parse("https://gateway.example.com/v1/chat/completions").unwrap();
+        std::fs::write(&path, retired).unwrap();
+
+        let loaded = load_from(&path);
+        let mut edited = loaded.clone();
+        edited.voice.as_mut().unwrap().intent.endpoint = gateway.clone();
+        save_to(&path, Some(&loaded), &edited).unwrap();
+        let reloaded = load_from(&path).voice.unwrap();
+        assert_eq!(
+            reloaded.read_aloud,
+            ReadAloudSettings {
+                route: ReadAloudRoute::Auto,
+                model: None,
+                voice: Some(ModelId::parse("nova").unwrap()),
+            }
+        );
+        assert_eq!(reloaded, edited.voice.clone().unwrap(), "what the user saw");
+
+        // The control: another window chose a model this build does not fold
+        // after this one loaded. An endpoint edit from the stale copy is not a
+        // read-aloud edit, so the other window's choice stands.
+        std::fs::write(&path, retired).unwrap();
+        let loaded = load_from(&path);
+        std::fs::write(
+            &path,
+            retired.replace("model = \"tts-1\"", "model = \"kokoro\""),
+        )
+        .unwrap();
+        let mut edited = loaded.clone();
+        edited.voice.as_mut().unwrap().intent.endpoint = gateway;
+        save_to(&path, Some(&loaded), &edited).unwrap();
+        let read_aloud = load_from(&path).voice.unwrap().read_aloud;
+        assert_eq!(read_aloud.model, Some(ModelId::parse("kokoro").unwrap()));
+        assert_eq!(read_aloud.route, ReadAloudRoute::AudioSpeech);
+
+        // A Speech endpoint route with no model, folded on its own (PR #2583's
+        // review): the route the user saw, Auto, is what the gateway keeps.
+        let empty_model = retired.replace("model = \"tts-1\"\n", "");
+        std::fs::write(&path, &empty_model).unwrap();
+        let loaded = load_from(&path);
+        assert_eq!(
+            loaded.voice.as_ref().unwrap().read_aloud.route,
+            ReadAloudRoute::Auto
+        );
+        let mut edited = loaded.clone();
+        edited.voice.as_mut().unwrap().intent.endpoint =
+            ServiceUrl::parse("https://gateway.example.com/v1/chat/completions").unwrap();
+        save_to(&path, Some(&loaded), &edited).unwrap();
+        assert_eq!(load_from(&path), edited);
     }
 
     /// Scenario (issue #828, and PRD #803's container promise): a hand-written
@@ -8893,6 +9376,11 @@ forms it is.";
                 },
                 labels: LabelSharing::Withheld,
                 speech: SpeechSource::Provider,
+                read_aloud: ReadAloudSettings {
+                    route: ReadAloudRoute::ChatAudio,
+                    model: Some(ModelId::parse("gpt-audio").unwrap()),
+                    voice: Some(ModelId::parse("marin").unwrap()),
+                },
                 reading: ReadingConsent::On,
                 reading_notice: ReadingNotice::Shown,
             }),
@@ -9800,6 +10288,11 @@ backend = \"remote\"
 endpoint = \"https://api.openai.com/v1/audio/transcriptions\"
 model = \"gpt-transcribe\"
 language = \"sr\"
+
+[voice.read_aloud]
+route = \"chat_audio\"
+model = \"gpt-audio\"
+voice = \"marin\"
 
 [zoom]
 level = 1.0

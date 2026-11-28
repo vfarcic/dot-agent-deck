@@ -713,7 +713,7 @@ fn deck_binary_for_wrap() -> String {
 /// ([`crate::platform::paths::durable_binary_file_name`], `.exe` on Windows),
 /// because that is what cargo names the bin target it builds next to its tests.
 fn resolve_deck_binary_for_wrap(current_exe: std::io::Result<std::path::PathBuf>) -> String {
-    use crate::platform::paths::{DEFAULT_BINARY_NAME, durable_binary_file_name};
+    use crate::platform::paths::{DEFAULT_BINARY_NAME, durable_binary_file_name, in_deps_dir};
     fn usable(path: &std::path::Path) -> Option<String> {
         let text = path.to_str()?;
         let name = path.file_name()?.to_str()?;
@@ -724,17 +724,6 @@ fn resolve_deck_binary_for_wrap(current_exe: std::io::Result<std::path::PathBuf>
             && path.is_file())
         .then(|| text.to_string())
     }
-    fn in_deps_dir(dir: &std::path::Path) -> bool {
-        dir.file_name() == Some(std::ffi::OsStr::new("deps"))
-    }
-    fn has_cargo_hash_suffix(exe: &std::path::Path) -> bool {
-        exe.file_stem()
-            .and_then(|stem| stem.to_str())
-            .and_then(|stem| stem.rsplit_once('-'))
-            .is_some_and(|(_, hash)| {
-                hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit())
-            })
-    }
 
     let Ok(exe) = current_exe else {
         return DEFAULT_BINARY_NAME.to_string();
@@ -742,7 +731,7 @@ fn resolve_deck_binary_for_wrap(current_exe: std::io::Result<std::path::PathBuf>
     let Some(dir) = exe.parent() else {
         return DEFAULT_BINARY_NAME.to_string();
     };
-    let is_test_harness = in_deps_dir(dir) && has_cargo_hash_suffix(&exe);
+    let is_test_harness = crate::platform::paths::is_cargo_test_harness(&exe);
     if !is_test_harness && let Some(found) = usable(&exe) {
         return found;
     }
