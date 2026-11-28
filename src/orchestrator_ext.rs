@@ -285,10 +285,10 @@ pub enum ChildDir<'a> {
     /// The pathname the child enters.
     Path(&'a Path),
     /// A prepared start's verified directory object, held open, which the
-    /// refresh writes beneath whatever its pathname `path` names by then. On
-    /// Linux the child enters that object too; on other Unix it enters `path`
-    /// after an identity check, with the window [`crate::agent_pty::spawn_in`]
-    /// documents.
+    /// refresh writes beneath whatever its pathname `path` names by then. The
+    /// child enters that object too or does not run: on Linux through the
+    /// descriptor, on other Unix through `path` and a trampoline that checks
+    /// where it arrived ([`crate::agent_pty::spawn_in`]).
     #[cfg(unix)]
     Held {
         dir: std::os::fd::BorrowedFd<'a>,
