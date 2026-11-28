@@ -259,6 +259,9 @@ export function useFleetView({ runtime, shown, open }: {
       const optionReading = !("absent" in resolved);
       if (labelled.length > 0 && optionReading) return labelAndOption(text);
       if (!optionReading) {
+        /* A label voice cannot say exactly is not offered back as something to "clear" either (round 6, item 2). */
+        const unsaid = labelled.length === 1 ? labelSymbolRefusal(labelled[0]) : undefined;
+        if (unsaid !== undefined) return unsaid;
         if (labelled.length > 0) return `“${displayText(text, DISPLAY_LIMITS.name)}” is a choice's label, not an option, so nothing changed. To empty that choice, say “clear ${displayText(text, DISPLAY_LIMITS.name)}”.`;
         if (ALL_PICKS.has(spoken)) return `No option on the Fleet view is called “${displayText(text, DISPLAY_LIMITS.name)}”, so nothing changed. To empty a choice, say “clear picks” or “clear” and its label.`;
         return resolved.refused;
@@ -289,7 +292,8 @@ export function useFleetView({ runtime, shown, open }: {
       if (labelled.length === 1) {
         /* A choice labelled "picks" and "clear picks" agree only when that choice is the one holding picks (or none does). */
         if (withPicks.length > 1 || (withPicks.length === 1 && withPicks[0] !== labelled[0])) return `“${shownText}” is a choice's label and also every pick of another choice, so nothing changed. Clear it with the mouse or keyboard.`;
-        return clearPicker(labelled[0]);
+        /* The words match the label only once what they leave out is ordinary punctuation and spacing (round 6, item 2): "clear amount 1" never clears `Amount −1`. */
+        return labelSymbolRefusal(labelled[0]) ?? clearPicker(labelled[0]);
       }
       if (optionReading) return `“${shownText}” is an option, not a choice's label, so nothing changed. To take it out, say “unpick ${shownText}”.`;
       if (ALL_PICKS.has(spoken)) {
@@ -318,6 +322,12 @@ const EMPTY: ReadonlyMap<string, unknown> = new Map();
 /** Every ChoicePicker the Fleet view shows, on every deck. */
 function pickersOnScreen(fleetViews: Readonly<Record<string, FleetViews>> | undefined): (FleetPickerOnScreen & { deckId: string })[] {
   return Object.entries(fleetViews ?? {}).flatMap(([deckId, views]) => fleetPickersOnScreen(views.dispatchers).map((picker) => ({ ...picker, deckId })));
+}
+
+/** The refusal for a choice matched by a label holding a symbol voice cannot say ({@link voiceUnsaidSymbol}), or `undefined`. */
+function labelSymbolRefusal(picker: FleetPickerOnScreen): string | undefined {
+  const symbol = picker.label === undefined ? undefined : voiceUnsaidSymbol(picker.label);
+  return symbol === undefined || picker.label === undefined ? undefined : symbolRefusal(picker.label, symbol, "choice");
 }
 
 /** The readings of spoken words: the pickers labelled with them, what they name as options, and the words compared. */

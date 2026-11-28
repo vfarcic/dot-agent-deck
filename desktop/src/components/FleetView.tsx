@@ -4,8 +4,8 @@ import { GitMergeIcon, IssueClosedIcon, IssueOpenedIcon, QuestionIcon, type Icon
 
 import { cardStatusClass, cardStatusLabel, exactTextString } from "../lib/agentCards";
 import { checkedRefLabels, referenceView } from "../lib/agentCardsTree";
-import { DISPLAY_LIMITS, clampText, displayText, displayTitle, domIdentity } from "../lib/displayText";
-import { FLEET_LIMITS, fleetProse, fleetTypedProblem } from "../lib/fleetLimits";
+import { DISPLAY_LIMITS, clampAfter, clampText, codePointPrefix, displayText, displayTitle, domIdentity, sanitizeText } from "../lib/displayText";
+import { FLEET_LIMITS, FLEET_PREPROCESS_MARGIN, fleetProse, fleetTypedProblem } from "../lib/fleetLimits";
 import { VOICE_ACTIONS } from "../lib/voiceActions";
 import type { AgentCardCheckedRef, FleetDelivery, FleetDispatcher, FleetViews } from "../types";
 import { ExactText, ExactTextNote, IssueLabelChip } from "./AgentCard";
@@ -118,16 +118,28 @@ const bounded = (value: unknown, max: number): unknown[] => (Array.isArray(value
 const ids = (value: unknown, max: number = FLEET_LIMITS.children): string[] => bounded(value, max).filter((child): child is string => typeof child === "string");
 const tone = (value: unknown): string => `tone-${TONES.has(str(value)) ? str(value) : "default"}`;
 const oneOf = (value: unknown, allowed: readonly string[], fallback: string): string => (allowed.includes(str(value)) ? str(value) : fallback);
-/** A bounded run of the dispatcher's text, on one line. */
-const words = (value: unknown, limit: number = DISPLAY_LIMITS.message): string => displayText(str(value), limit);
+/**
+ * A bounded run of the dispatcher's text, on one line: sanitised as
+ * {@link displayText} does, but the sanitiser reads only the first `limit`
+ * characters and a margin ({@link clampAfter}; round 6 of the 2026-11-28
+ * review, item 1), so a malformed multi-megabyte label costs its bound.
+ */
+const words = (value: unknown, limit: number = DISPLAY_LIMITS.message): string => clampAfter(str(value), limit, sanitizeText, FLEET_PREPROCESS_MARGIN);
 /**
  * The dispatcher's prose as the catalog allows it (review finding 6): up to
  * `limit` characters — the catalog's own bound, so a valid view is never cut
  * — with its line breaks and tabs kept (round 4: `git\tstatus` is not
  * `gitstatus`) and the joiners of an emoji or a word drawn as themselves;
  * only what the fleet character policy refuses is dropped ({@link fleetProse}).
+ * The policy pass reads only the first `limit` characters and
+ * {@link FLEET_PREPROCESS_MARGIN} more (round 6 of the 2026-11-28 review,
+ * item 1): its one-character lookaround still sees past every character that
+ * can be drawn, a malformed 2 MiB Text costs no more than a valid one, and
+ * a text cut before the pass still ends in the elision marker.
  */
-const prose = (value: unknown, limit: number): string => clampText(fleetProse(str(value)), limit);
+const prose = (value: unknown, limit: number): string => clampAfter(str(value), limit, fleetProse, FLEET_PREPROCESS_MARGIN);
+/** A PromptButton's text as the view gives it, to the catalog's bound: what the button draws and what voice presses are filled from this one copy. */
+const promptTemplate = (node: Component): string => clampText(str(node.text), FLEET_LIMITS.text);
 
 /** `HH:MM` on this machine's clock, 24-hour; empty for a time that cannot be read. */
 export function fleetClock(iso: string | null | undefined): string {
@@ -345,7 +357,10 @@ export function fleetControlsOnScreen(dispatchers: readonly FleetDispatcher[], v
     const view = parseFleetView(dispatcher.view?.messages);
     const picked = new Map(view.data);
     for (const [path, value] of values(dispatcher.dispatcherPaneId) ?? []) picked.set(path, value);
-    return promptButtons(view).map((button) => ({ dispatcher, sourceComponentId: button.id, text: fleetPromptText(str(button.text), picked), values: fleetPromptValues(str(button.text), picked) }));
+    return promptButtons(view).map((button) => {
+      const template = promptTemplate(button);
+      return { dispatcher, sourceComponentId: button.id, text: fleetPromptText(template, picked), values: fleetPromptValues(template, picked) };
+    });
   });
 }
 
@@ -361,9 +376,18 @@ export function fleetPickersOnScreen(dispatchers: readonly FleetDispatcher[]): F
   })));
 }
 
-/** Words as voice compares them: case, punctuation and spacing aside. */
+/**
+ * Words as voice compares them: case, punctuation and spacing aside. Only the
+ * first `FLEET_LIMITS.sentText` characters are read (round 6 of the
+ * 2026-11-28 review, item 1: a view's option or label can be megabytes from
+ * a daemon that let it through); a longer text ends in `…`, which no spoken
+ * words compare as, so its start can be read back as a part but never picks
+ * or presses the rest unheard.
+ */
 export function comparableWords(text: string): string {
-  return text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  const { head, cut } = codePointPrefix(text, FLEET_LIMITS.sentText);
+  const words = head.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  return cut ? `${words} …` : words;
 }
 
 /** Symbols that change what a text means when voice leaves them out: math and signs, currency, other symbols and emoji, enclosing marks (a keycap), and the percent and per-mille signs. A backtick only quotes. */
@@ -386,12 +410,18 @@ export function voiceUnsaidSymbol(text: string): string | undefined {
   return chars.find((char, at) => (char !== "`" && MEANINGFUL_SYMBOL.test(char)) || (DASH.test(char) && (DIGIT.test(chars[at - 1] ?? "") || DIGIT.test(chars[at + 1] ?? ""))));
 }
 
-/** What voice says when the text it matched has a symbol it cannot say ({@link voiceUnsaidSymbol}): the whole text read back, and to click it. */
-export function symbolRefusal(full: string, symbol: string, what: "button" | "option"): string {
+/**
+ * What voice says when the text it matched has a symbol it cannot say
+ * ({@link voiceUnsaidSymbol}): the whole text read back, and to use the mouse
+ * or keyboard. `choice` is a ChoicePicker matched by its label, as "clear"
+ * names one (round 6 of the 2026-11-28 review, item 2).
+ */
+export function symbolRefusal(full: string, symbol: string, what: "button" | "option" | "choice"): string {
   const shown = exactTextString(clampText(full, FLEET_LIMITS.sentText));
-  return what === "button"
-    ? `The button “${shown}” has “${exactTextString(symbol)}” in it, which voice cannot say exactly, so nothing was sent. Press it with the mouse or keyboard.`
-    : `The option “${shown}” has “${exactTextString(symbol)}” in it, which voice cannot say exactly, so nothing was picked. Pick it with the mouse or keyboard.`;
+  const said = exactTextString(symbol);
+  if (what === "button") return `The button “${shown}” has “${said}” in it, which voice cannot say exactly, so nothing was sent. Press it with the mouse or keyboard.`;
+  if (what === "option") return `The option “${shown}” has “${said}” in it, which voice cannot say exactly, so nothing was picked. Pick it with the mouse or keyboard.`;
+  return `The choice labelled “${shown}” has “${said}” in it, which voice cannot say exactly, so nothing changed. Clear it with the mouse or keyboard.`;
 }
 
 /**
@@ -603,11 +633,14 @@ function DeliveryLine({ delivery }: { delivery: FleetDelivery }) {
  * with {@link ExactText}, as Cards draws a prompt, so a character that shows
  * nothing or reorders the text (a Unicode tag, a zero-width character, a bidi
  * override) is a visible marker rather than nothing, and the accessible name
- * reads the same markers (review of 2026-11-28, blocker 1). A text that has
- * one cannot be sent: the button stays disabled and says why.
+ * reads the same markers (review of 2026-11-28, blocker 1). A text holding
+ * a character the fleet character policy refuses ({@link fleetTypedProblem})
+ * cannot be sent: the button stays disabled and says why. A joiner the
+ * policy accepts (the ZWJ of `👨‍👩‍👧`) is drawn as a marker too, but the
+ * button stays sendable.
  */
 function PromptButton({ node, ctx }: { node: Component; ctx: DrawContext }) {
-  const template = clampText(str(node.text), FLEET_LIMITS.text);
+  const template = promptTemplate(node);
   const text = fleetPromptText(template, ctx.values);
   const problem = text === undefined ? fleetPromptProblem(template, ctx.values) : undefined;
   const shown = clampText(text ?? pendingText(template, ctx.values), FLEET_LIMITS.sentText);

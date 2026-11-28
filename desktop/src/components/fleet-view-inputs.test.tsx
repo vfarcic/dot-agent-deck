@@ -191,6 +191,23 @@ describe("desktop/fleet-view — unpicking by voice (review of 2026-11-28)", () 
     expect(result.current.voice.unpickFleetChoice?.("hold")).toMatch(/both a choice's label and an option/);
     expect(result.current.valuesFor(DECK)(PANE).size).toBe(0);
   });
+
+  /// Scenario: a ChoicePicker is labelled `Amount −1` (a minus sign) and has `ten` picked; say "clear amount 1", then "unpick amount 1". Neither changes anything: voice reads the whole label back, names the minus sign it cannot say, and says to clear it with the mouse or keyboard rather than to say "clear".
+  it("a choice whose label has a symbol voice cannot say is not cleared by its words", () => {
+    const views = fleetViews(messagesWith([
+      { id: "amount", component: "ChoicePicker", path: "/amount", options: ["ten", "twenty"], multiple: true, label: "Amount −1" },
+    ], { "/amount": ["ten"] })) as unknown as FleetViews;
+    const runtime = fleetRuntime(views as never);
+    const { result } = renderHook(() => useFleetView({ runtime: { ...runtime, fleetViews: { [DECK]: views } } as never, shown: true, open: true }));
+    let said: string | void | undefined;
+    act(() => { said = result.current.voice.clearFleetChoice?.("amount 1"); });
+    expect(said).toBe("The choice labelled “Amount −1” has “−” in it, which voice cannot say exactly, so nothing changed. Clear it with the mouse or keyboard.");
+    expect(result.current.valuesFor(DECK)(PANE).size, "nothing was cleared").toBe(0);
+    act(() => { said = result.current.voice.unpickFleetChoice?.("amount 1"); });
+    expect(said).toMatch(/^The choice labelled “Amount −1” has “−” in it/);
+    expect(said).not.toMatch(/say “clear/);
+    expect(result.current.valuesFor(DECK)(PANE).size).toBe(0);
+  });
 });
 
 describe("desktop/fleet-view — unpick and clear are separate verbs (round-3 verification, 2026-11-28)", () => {

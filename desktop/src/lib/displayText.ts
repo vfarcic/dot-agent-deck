@@ -155,8 +155,40 @@ export function sanitizeText(value: string): string {
  * so a truncated value never passes itself off as complete.
  */
 export function clampText(value: string, max: number): string {
-  const chars = Array.from(value);
-  return chars.length <= max ? value : `${chars.slice(0, max).join("")}…`;
+  const { head, cut } = codePointPrefix(value, max);
+  return cut ? `${head}…` : value;
+}
+
+/**
+ * The first `max` code points of `value`, and whether anything followed them.
+ * Only the prefix is walked and copied, so the cost is bounded by `max`
+ * whatever the length of `value` (a malformed view can carry megabytes).
+ */
+export function codePointPrefix(value: string, max: number): { head: string; cut: boolean } {
+  /* At most `value.length` code points: no longer than `max` UTF-16 units means nothing to cut. */
+  if (value.length <= max) return { head: value, cut: false };
+  let count = 0;
+  let end = 0;
+  for (const char of value) {
+    if (count === max) return { head: value.slice(0, end), cut: true };
+    count += 1;
+    end += char.length;
+  }
+  return { head: value, cut: false };
+}
+
+/**
+ * `process`, then clamp to `max` code points, with `process` given only the
+ * first `max + margin` code points of `value`: a whole-string pass (a filter,
+ * a sanitiser) never runs over more than that, however long `value` is. The
+ * margin leaves room for what `process` drops and for a lookaround at the
+ * cut. When anything was cut, before or after `process`, the elision marker
+ * is appended, so a bounded value never passes itself off as complete.
+ */
+export function clampAfter(value: string, max: number, process: (head: string) => string, margin: number): string {
+  const { head, cut } = codePointPrefix(value, max + margin);
+  const kept = codePointPrefix(process(head), max);
+  return cut || kept.cut ? `${kept.head}…` : kept.head;
 }
 
 /** Sanitise, then clamp. The display copy of any daemon-supplied string. */

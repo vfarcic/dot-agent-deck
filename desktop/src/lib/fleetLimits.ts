@@ -1,3 +1,5 @@
+import { codePointPrefix } from "./displayText";
+
 /*
  * PRD #2557 — the bounds the desktop holds a fleet view to, whatever daemon
  * sent it. The daemon refuses a view past its catalog's bounds
@@ -34,6 +36,15 @@ export const FLEET_LIMITS = {
   /** What a control may send, and so what may be typed in a TextField (`MAX_SENT_TEXT_CHARS`). */
   sentText: 4000,
 } as const;
+
+/**
+ * How many code points past its bound a piece of view text is read before a
+ * whole-string pass over it (the character policy, the sanitiser): enough for
+ * the policy's one-character lookaround at the cut and for what the pass
+ * drops, while a malformed multi-megabyte string costs no more than its
+ * bound plus this (round 6 of the 2026-11-28 review, item 1).
+ */
+export const FLEET_PREPROCESS_MARGIN = 64;
 
 /**
  * The code points refused wherever they appear in fleet-view text, the
@@ -129,8 +140,10 @@ function codePoint(char: string): string {
  * and edits the text.
  */
 export function fleetTypedProblem(value: string, multiline: boolean): string | undefined {
-  const chars = Array.from(value);
-  if (chars.length > FLEET_LIMITS.sentText) return `This is longer than ${FLEET_LIMITS.sentText} characters, so it cannot be sent. Shorten it.`;
+  /* The length first, reading no further than the bound: a multi-megabyte value is never split into characters. */
+  const { head, cut } = codePointPrefix(value, FLEET_LIMITS.sentText);
+  const chars = Array.from(head);
+  if (cut) return `This is longer than ${FLEET_LIMITS.sentText} characters, so it cannot be sent. Shorten it.`;
   const cps = chars.map((char) => char.codePointAt(0) ?? 0);
   for (let at = 0; at < chars.length; at++) {
     const char = chars[at];
