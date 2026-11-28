@@ -43,4 +43,16 @@ describe("desktop/fleet-view — voice contract", () => {
     expect(refreshFleetView).toHaveBeenCalledWith(PANE);
     expect(pressFleetControl).toHaveBeenCalledWith(CONTROL_TEXT);
   });
+
+  /// Scenario: the view switch is dispatched with no view heard. Without the Fleet view's members (the experimental flag off, so the dashboard publishes none) the refusal names only the table and the cards, as before Fleet existed; with them it names the fleet as the third view.
+  it("the view switch's unheard refusal names the fleet only while the Fleet view is shown", () => {
+    const refusal = (context: Record<string, unknown>) => {
+      const reportRefused = vi.fn();
+      registry.setOverviewMode.run({ setOverviewMode: vi.fn(), reportRefused, ...context }, {});
+      return reportRefused.mock.calls[0]?.[0] as string;
+    };
+    expect(refusal({})).toBe("Say whether you want the table or the cards.");
+    expect(refusal({})).not.toMatch(/fleet/i);
+    expect(refusal({ refreshFleetView: vi.fn() })).toBe("Say whether you want the table, the cards or the fleet.");
+  });
 });

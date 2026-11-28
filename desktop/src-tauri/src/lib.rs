@@ -4771,6 +4771,9 @@ async fn desktop_voice_resolve(
         // Issue #1198: the deck is an experimental surface, so voice neither
         // offers nor dispatches the way there while it is hidden.
         dot_agent_deck::features::show_desktop_deck(),
+        // PRD #2557: so is the dashboard's Fleet view, so voice neither sends
+        // its rows to the Commands backend nor resolves to it while hidden.
+        dot_agent_deck::features::show_desktop_fleet_view(),
     )
     .await
 }
@@ -4798,7 +4801,7 @@ struct VoiceDeclaration<'a> {
 /// [`desktop_voice_resolve`] once the live state is read: the decks voice
 /// resolves against, the utterance's outcome, and a switch addressed to the
 /// Deck selector's token. Separate so it runs without a webview or a daemon.
-// Eight: each piece `desktop_voice_resolve` reads or is sent, as `handle_utterance_with_dictation` takes them.
+// Ten: each piece `desktop_voice_resolve` reads or is sent, as `handle_utterance_with_dictation` takes them.
 #[allow(clippy::too_many_arguments)]
 async fn resolve_declared_utterance(
     resolver: &dyn voice::IntentResolver,
@@ -4810,6 +4813,7 @@ async fn resolve_declared_utterance(
     transcript: voice::Transcript,
     labels: crate::settings::LabelSharing,
     show_deck: bool,
+    show_fleet_view: bool,
 ) -> Result<voice::VoiceResult, String> {
     let mut decks = voice_decks(observed, declared.deck_step, agents_deck);
     with_other_agents(&mut decks, declared.other_agents);
@@ -4820,7 +4824,7 @@ async fn resolve_declared_utterance(
     let selections = selector_voice_decks(declared.endpoints, &mut decks, declared.deck_step);
     let mut result = voice::handle_utterance_with_modes(
         resolver,
-        voice::table(),
+        voice::table_for(show_fleet_view),
         screen,
         agents,
         &decks,
@@ -6196,8 +6200,7 @@ async fn desktop_voice_commands(
     if let Some(new_agent) = &new_agent {
         validate_voice_new_agent(new_agent)?;
     }
-    Ok(voice::annotate_for(
-        voice::table(),
+    Ok(voice_discovery(
         screen,
         directories.as_ref(),
         new_agent.as_ref(),
@@ -6210,7 +6213,31 @@ async fn desktop_voice_commands(
         // Issue #1198: the list marks the deck's row unavailable while the deck
         // is hidden, for the same reason the resolver refuses it.
         dot_agent_deck::features::show_desktop_deck(),
+        // PRD #2557: and lists no Fleet view row while that view is hidden,
+        // as the resolver sends none to the Commands backend.
+        dot_agent_deck::features::show_desktop_fleet_view(),
     ))
+}
+
+/// [`desktop_voice_commands`]'s list once the flags and settings are read:
+/// the table for whether the Fleet view shows ([`voice::table_for`]),
+/// annotated for the screen. Separate so it runs without a webview.
+fn voice_discovery(
+    screen: voice::Screen,
+    directories: Option<&voice::VoiceDirectories>,
+    new_agent: Option<&voice::VoiceNewAgent>,
+    labels: crate::settings::LabelSharing,
+    show_deck: bool,
+    show_fleet_view: bool,
+) -> Vec<voice::AnnotatedCommand> {
+    voice::annotate_for(
+        voice::table_for(show_fleet_view),
+        screen,
+        directories,
+        new_agent,
+        labels,
+        show_deck,
+    )
 }
 
 /// Put the newest saved document's deck selection into force (PRD #741 M7,
@@ -9415,8 +9442,238 @@ mod tests {
             voice::Transcript::new(said),
             crate::settings::LabelSharing::Shared,
             true,
+            true,
         )
         .await
+    }
+
+    /// A [`voice::StubResolver`] that also keeps what each command call was
+    /// SENT — the trusted half of the request, as the Commands backend reads
+    /// it ([`voice::prompt::commands_state`]) — so a test can assert on what
+    /// would leave the machine. Meaning votes go to the stub, which records
+    /// their bodies itself.
+    struct RecordingCommands {
+        stub: voice::StubResolver,
+        sent: std::sync::Mutex<Vec<serde_json::Value>>,
+    }
+
+    impl voice::IntentResolver for RecordingCommands {
+        fn resolve<'a>(
+            &'a self,
+            request: voice::IntentRequest<'a>,
+        ) -> voice::resolver::ResolveFuture<'a> {
+            self.sent
+                .lock()
+                .expect("unpoisoned")
+                .push(voice::prompt::commands_state(&request));
+            self.stub.resolve(request)
+        }
+
+        fn judge_meaning<'a>(
+            &'a self,
+            request: voice::MeaningRequest<'a>,
+        ) -> voice::resolver::MeaningFuture<'a> {
+            self.stub.judge_meaning(request)
+        }
+
+        fn backend_name(&self) -> &'static str {
+            "stub"
+        }
+    }
+
+    /// One utterance said on the agent dashboard, through the seam
+    /// `desktop_voice_resolve` answers with, in a window that does or does not
+    /// show the Fleet view; with the outcome, every command call's trusted
+    /// request and every meaning vote's body, serialized.
+    async fn resolve_on_dashboard(
+        said: &str,
+        answer: voice::IntentAnswer,
+        show_fleet_view: bool,
+    ) -> (voice::VoiceOutcome, Vec<String>) {
+        let resolver = RecordingCommands {
+            stub: voice::StubResolver::new().answering(said, answer),
+            sent: std::sync::Mutex::new(Vec::new()),
+        };
+        let result = resolve_declared_utterance(
+            &resolver,
+            voice::Screen::Overview,
+            &[],
+            None,
+            &[],
+            VoiceDeclaration {
+                directories: None,
+                new_agent: None,
+                deck_step: None,
+                endpoints: None,
+                dictation: None,
+                reading: voice::VoiceReadingState::default(),
+                dashboard: None,
+                other_agents: &[],
+            },
+            voice::Transcript::new(said),
+            crate::settings::LabelSharing::Shared,
+            true,
+            show_fleet_view,
+        )
+        .await
+        .expect("resolves");
+        let mut sent: Vec<String> = resolver
+            .sent
+            .lock()
+            .expect("unpoisoned")
+            .iter()
+            .map(serde_json::Value::to_string)
+            .collect();
+        assert!(!sent.is_empty(), "the Commands backend was asked");
+        sent.extend(
+            resolver
+                .stub
+                .meaning_requests()
+                .into_iter()
+                .flat_map(|recorded| recorded.bodies),
+        );
+        (result.outcome, sent)
+    }
+
+    /// Scenario (PRD #2557, round 18): with the experimental flag off, the
+    /// voice discovery overlay on the agent dashboard lists none of the Fleet
+    /// view's seven commands, and the view switch's description names only the
+    /// table and the cards. The control: with the flag on, all seven are listed
+    /// and callable there, and the view switch names the fleet.
+    #[test]
+    fn voice_discovery_offers_the_fleet_view_only_while_it_is_shown() {
+        let discovered = |show_fleet_view: bool| {
+            voice_discovery(
+                voice::Screen::Overview,
+                None,
+                None,
+                crate::settings::LabelSharing::Shared,
+                false,
+                show_fleet_view,
+            )
+        };
+        let overview_mode = |commands: &[voice::AnnotatedCommand]| {
+            commands
+                .iter()
+                .find(|command| command.id == "set_overview_mode")
+                .expect("the view switch is listed")
+                .description
+                .clone()
+        };
+
+        let hidden = discovered(false);
+        let listed: Vec<&str> = hidden.iter().map(|command| command.id.as_str()).collect();
+        for id in voice::FLEET_VIEW_ROWS {
+            assert!(!listed.contains(&id), "{id} is listed with the flag off");
+        }
+        assert!(
+            !overview_mode(&hidden).to_lowercase().contains("fleet"),
+            "{}",
+            overview_mode(&hidden)
+        );
+
+        let shown = discovered(true);
+        for id in voice::FLEET_VIEW_ROWS {
+            let command = shown
+                .iter()
+                .find(|command| command.id == id)
+                .unwrap_or_else(|| panic!("{id} is listed with the flag on"));
+            assert!(command.callable, "{id} is callable on the dashboard");
+        }
+        assert!(overview_mode(&shown).contains("the fleet"));
+    }
+
+    /// Scenario (PRD #2557, round 18): with the experimental flag off, an
+    /// utterance on the agent dashboard sends the Commands backend and the
+    /// meaning check none of the Fleet view's commands and no word of the
+    /// fleet. The control: with the flag on, all seven are sent, callable.
+    #[tokio::test]
+    async fn voice_resolve_sends_the_fleet_view_only_while_it_is_shown() {
+        let said = "please do the usual thing";
+        let answer = || voice::IntentAnswer::new("filter_needs_you_cards");
+
+        // Not "no `fleet` anywhere": `open_overview` has said "the whole
+        // fleet" (every agent) since before the Fleet view existed.
+        let (_, hidden) = resolve_on_dashboard(said, answer(), false).await;
+        for body in &hidden {
+            for id in voice::FLEET_VIEW_ROWS {
+                assert!(!body.contains(id), "the flag-off request sends {id}");
+            }
+            for words in ["Fleet view", "the fleet (", "\"fleet\""] {
+                assert!(!body.contains(words), "the flag-off request says {words}");
+            }
+        }
+        let commands: serde_json::Value =
+            serde_json::from_str(&hidden[0]).expect("the trusted half is JSON");
+        let switch = commands["commands"]
+            .as_array()
+            .expect("a command list")
+            .iter()
+            .find(|command| command["id"] == "set_overview_mode")
+            .expect("the view switch is sent");
+        let description = switch["description"].as_str().expect("a description");
+        assert!(
+            !description.to_lowercase().contains("fleet"),
+            "{description}"
+        );
+
+        let (_, shown) = resolve_on_dashboard(said, answer(), true).await;
+        let commands: serde_json::Value =
+            serde_json::from_str(&shown[0]).expect("the trusted half is JSON");
+        let commands = commands["commands"].as_array().expect("a command list");
+        for id in voice::FLEET_VIEW_ROWS {
+            let command = commands
+                .iter()
+                .find(|command| command["id"] == id)
+                .unwrap_or_else(|| panic!("{id} is sent with the flag on"));
+            assert_eq!(command["callable"], true, "{id}");
+        }
+    }
+
+    /// Scenario (PRD #2557, round 18): the Commands backend picks the
+    /// dashboard's view switch without a view. With the flag off the
+    /// clarification asks "the table or the cards", naming no fleet; with it on
+    /// it asks "the table, the cards or the fleet". And "show the fleet view"
+    /// resolved to the fleet switches nothing with the flag off — no view of
+    /// the dashboard matches — while with it on it dispatches the switch.
+    #[tokio::test]
+    async fn voice_overview_mode_names_the_fleet_only_while_it_is_shown() {
+        let said = "change how the dashboard looks";
+        let unsaid = || voice::IntentAnswer::new("set_overview_mode");
+        let (hidden, _) = resolve_on_dashboard(said, unsaid(), false).await;
+        assert!(
+            matches!(hidden, voice::VoiceOutcome::ParamMissing { .. }),
+            "{hidden:?}"
+        );
+        assert!(
+            hidden
+                .sentence()
+                .contains("I could not tell whether you wanted the table or the cards"),
+            "{}",
+            hidden.sentence()
+        );
+        assert!(!hidden.sentence().to_lowercase().contains("fleet"));
+        let (shown, _) = resolve_on_dashboard(said, unsaid(), true).await;
+        assert!(
+            shown
+                .sentence()
+                .contains("I could not tell whether you wanted the table, the cards or the fleet"),
+            "{}",
+            shown.sentence()
+        );
+
+        let said = "show the fleet view";
+        let fleet = || voice::IntentAnswer::new("set_overview_mode").with_param("view", "fleet");
+        let (hidden, _) = resolve_on_dashboard(said, fleet(), false).await;
+        assert!(
+            matches!(hidden, voice::VoiceOutcome::ParamUnresolved { .. }),
+            "{hidden:?}"
+        );
+        let (shown, _) = resolve_on_dashboard(said, fleet(), true).await;
+        assert!(
+            matches!(shown, voice::VoiceOutcome::Dispatch { .. }),
+            "{shown:?}"
+        );
     }
 
     /// Scenario (issue #1491): the Daemon selector is on This machine with two

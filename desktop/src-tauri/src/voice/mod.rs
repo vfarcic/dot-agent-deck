@@ -479,7 +479,8 @@ pub use schema::{
     annotate_for, annotate_with, needs_labels, tool_schema,
 };
 pub use table::{
-    CommandRow, CommandTable, NO_MATCH_ACTION, ParamKind, ParamSpec, Requirement, Screen, table,
+    CommandRow, CommandTable, FLEET_VIEW_ROWS, NO_MATCH_ACTION, ParamKind, ParamSpec, Requirement,
+    Screen, table, table_for,
 };
 pub use transcribe::{
     HttpTranscriber, StubTranscriber, TRANSCRIBE_TIMEOUT, Transcriber, TranscriptionError,

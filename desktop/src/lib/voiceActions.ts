@@ -900,7 +900,9 @@ export const PULL_REQUEST_CLOSING = "Closing the pull request…";
 export const PULL_REQUEST_CLOSED = "Closed.";
 
 /** PRD #2374 — what a card row says when the words named no mode, filter, action or reply it can use. */
-const CARD_MODE_UNHEARD = "Say whether you want the table, the cards or the fleet.";
+const CARD_MODE_UNHEARD = "Say whether you want the table or the cards.";
+/** PRD #2557 — the same while the Fleet view is shown, which makes it a third view. */
+const CARD_MODE_UNHEARD_WITH_FLEET = "Say whether you want the table, the cards or the fleet.";
 /** PRD #2557 — what pressing a Fleet control by voice says when no words for its text were heard. */
 const FLEET_CONTROL_UNHEARD = "Say the text of the button to press.";
 const FLEET_CONTROL_AGAIN_UNHEARD = "Say the text of the button to send again.";
@@ -1646,8 +1648,11 @@ export const VOICE_ACTIONS = {
     label: "Show the agent dashboard as a table, as cards or as the fleet",
     voice: true,
     needs: ["setOverviewMode"],
-    run: (context: Pick<VoiceActionContext, "setOverviewMode"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "overviewMode">) => {
-      const refused = target?.overviewMode ? context.setOverviewMode(target.overviewMode) : CARD_MODE_UNHEARD;
+    /* PRD #2557: the Fleet view's members are published only while it is
+       shown (`useFleetView`, behind `showFleetView`), so the fleet is named
+       as a view only then. */
+    run: (context: Pick<VoiceActionContext, "setOverviewMode"> & Partial<Pick<VoiceActionContext, "reportRefused" | "refreshFleetView">>, target?: Pick<VoiceDispatchTarget, "overviewMode">) => {
+      const refused = target?.overviewMode ? context.setOverviewMode(target.overviewMode) : context.refreshFleetView ? CARD_MODE_UNHEARD_WITH_FLEET : CARD_MODE_UNHEARD;
       if (refused !== undefined) context.reportRefused?.(refused);
     },
   },
