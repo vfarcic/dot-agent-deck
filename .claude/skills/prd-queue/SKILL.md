@@ -431,7 +431,7 @@ GATES — CLAUDE.md is the authority, this is the summary:
 - Per task: the helper's plan, PLUS the tests covering what the task touched —
   any tier, credentialed included. Find them via tests/CATALOG.md, the `#[spec]`
   annotations, or `cargo xtask list-tests`, and NAME them in the report.
-- Before the PR: NOTHING extra in full. Issue #502 removed the full
+- Before the PR: NOTHING extra in full. There is no full
   `cargo test-e2e` obligation — lane 1 runs in CI on every PR, so read that run
   rather than reproducing it. Say this explicitly in the unit, because an agent
   reading an older PRD will otherwise run the full tier for tens of minutes on
@@ -497,7 +497,7 @@ GATES — CLAUDE.md is the authority, this is the summary:
   hooks, answer the PROTOCOL_VERSION-versus-.breaking.md question explicitly
   rather than silently, and run the cross-version check.
 - CLAUDE.md rule 10: do not hard-wrap Markdown prose.
-- A changelog fragment via the dot-ai-changelog-fragment skill.
+- A changelog fragment via the dot-ai-changelog-fragment skill, only when a user can observe the change (CLAUDE.md rule 19; a semantic contract break gets its .breaking.md regardless, rule 12).
 
 NOTIFY WHEN YOU STOP — NOBODY MAY BE WATCHING. Your completion report goes to
 the pane that dispatched you, which may be unattended, so a run that ends "PR
