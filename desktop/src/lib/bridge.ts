@@ -2535,6 +2535,16 @@ export interface DeckBridge {
   /** PRD #2557 — every deck's fleet views as each changes (`desktop://fleet-views`), pushed on a fleet-view doorbell. */
   subscribeFleetViews?(listener: (views: FleetViews) => void): Promise<Unsubscribe>;
   /**
+   * PRD #2557 — tell the app's backend whether the dashboard shows Fleet
+   * (`fleet_view_open`). While it does not, the backend re-reads a deck's
+   * fleet views only on a fleet-view doorbell, never when an agent starts or
+   * ends or on its reconciliation tick. Asks no daemon anything. Optional: a
+   * bridge without it (the browser preview) has no such reads.
+   */
+  fleetViewOpen?(open: boolean): Promise<void>;
+  /** @internal placeholder replaced below */
+  __fleetSubscribePlaceholder?(listener: (views: FleetViews) => void): Promise<Unsubscribe>;
+  /**
    * PRD #2557 — ask the dispatcher in `dispatcherPaneId` for a fresh view
    * (`fleet_view_request`); `force` is the user's Refresh. The daemon asks it
    * only when forced, when there is no view or the view is old, and never
@@ -6617,6 +6627,11 @@ export class TauriDeckBridge implements DeckBridge {
     const views = normalizeFleetViews(await invoke<unknown>("fleet_views_list", { deckId: target }));
     if (!views) throw new Error(FLEET_VIEWS_UNSUPPORTED);
     return views;
+  }
+
+  async fleetViewOpen(open: boolean): Promise<void> {
+    const invoke = await this.getInvoke();
+    await invoke<null>("fleet_view_open", { open });
   }
 
   async subscribeFleetViews(listener: (views: FleetViews) => void): Promise<Unsubscribe> {

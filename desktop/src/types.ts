@@ -2236,6 +2236,12 @@ export interface DeckRuntimeState {
   /** PRD #2557 — re-read every fleet-view-capable deck's fleet views. Sends nothing to any agent. */
   listFleetViews?: () => Promise<void>;
   /**
+   * PRD #2557 — say whether Fleet is on screen. While it is not, the backend
+   * re-reads fleet views only on a fleet-view doorbell (not when an agent
+   * starts or ends, nor on its reconciliation tick). Asks no agent anything.
+   */
+  fleetViewOpen?: (open: boolean) => void;
+  /**
    * PRD #2557 — ask the dispatcher in `dispatcherPaneId` for a fresh view;
    * `force` is the user's Refresh. `deckId` is needed only when more than one
    * deck lists a dispatcher in that pane; without it the deck that lists it

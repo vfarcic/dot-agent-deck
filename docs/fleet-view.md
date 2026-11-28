@@ -91,9 +91,11 @@ With [voice control](desktop/voice.md) on, on the Dashboard:
 | "show fleet" or "show the fleet view" | Switches the Dashboard to the Fleet view. |
 | "refresh fleet view" | Asks every dispatcher on the Fleet view for a fresh view, as each one's **Refresh** does. It works while the Fleet view is on screen; from Table or Cards nothing is asked and the app says to open Fleet first. |
 | "press" and a button's whole text, such as "press hold 2523" | Presses the Fleet view's button with that text, which sends exactly its text to its dispatcher. Say all of it: saying only part of a button's text, such as "merge 2523" for "Merge #2523 and force-push main", sends nothing, and the app reads the whole text back so you can say it. When more than one button matches, nothing is sent and the app says so. |
-| "pick" and an option's whole text, such as "pick merge" or "pick alpha and beta" | Picks that option (or, in a choice that takes several, those options) in the Fleet view's choice that offers it. A pick sends nothing: the buttons that use the choice show their new text, and you press one to send it. When no choice offers the option, more than one does, or you said only part of one, nothing is picked and the app says so. |
+| "pick" and an option's whole text, such as "pick merge" or "pick alpha and beta" | Picks that option (or, in a choice that takes several, those options) in the Fleet view's choice that offers it. A pick sends nothing: the buttons that use the choice show their new text, and you press one to send it. When no choice offers the option, more than one does, one choice has two options that sound the same (such as "Merge" and "merge"), or you said only part of one, nothing is picked and the app says so. |
+| "unpick" and an option's whole text, such as "unpick gamma" | Takes that option back out of the choice that offers it, including one the dispatcher picked for you. Like a pick it sends nothing, and the same rules apply: nothing changes when the option is not picked, not offered, offered by more than one choice, or sounds like another option of its choice. |
+| "clear" and a choice's label, such as "clear which", or "clear picks" | Takes everything out of that choice. "Clear picks" works when only one choice on the Fleet view has anything picked; otherwise say the choice's label. |
 
-Text boxes in a view are typed into with the keyboard; voice picks choices and presses buttons.
+Text boxes in a view are typed into with the keyboard; voice picks and unpicks choices and presses buttons.
 
 ## In the TUI
 

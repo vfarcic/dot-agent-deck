@@ -64,6 +64,8 @@ export interface FleetPickerOnScreen {
   path: string;
   options: string[];
   multiple: boolean;
+  /** The choice's label, as voice clears it ("clear which"); `undefined` when it has none. */
+  label?: string;
 }
 
 type Component = Record<string, unknown> & { id: string; component: string };
@@ -98,6 +100,17 @@ const DELIVERY_WORDS: Record<string, string> = {
   uncertain: "delivery uncertain",
   not_delivered: "not delivered",
 };
+
+/**
+ * A record's own entry at `key`, or `undefined` (review of 2026-11-28,
+ * finding 1): a view's ids and the deck's words are untrusted text, and a
+ * plain object answers `__proto__`, `constructor` or `toString` with what
+ * every object inherits rather than "absent". Every keyed lookup of such
+ * text goes through this or a `Map`.
+ */
+function own<T>(record: Readonly<Record<string, T>> | undefined, key: string): T | undefined {
+  return record !== undefined && record !== null && Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined;
+}
 
 const str = (value: unknown): string => (typeof value === "string" ? value : typeof value === "number" || typeof value === "boolean" ? String(value) : "");
 /** The first `max` entries of a list the view gives, or none when it is not a list (review finding 8: every list the renderer walks is bounded). */
@@ -309,6 +322,7 @@ export function fleetPickersOnScreen(dispatchers: readonly FleetDispatcher[]): F
     path: str(node.path),
     options: ids(node.options, FLEET_LIMITS.options),
     multiple: node.multiple === true,
+    ...(typeof node.label === "string" && node.label !== "" ? { label: node.label } : {}),
   })));
 }
 
@@ -357,16 +371,27 @@ export function resolveFleetPick(pickers: readonly FleetPickerOnScreen[], spoken
   const whole = comparableWords(spoken);
   if (whole === "") return { refused: "Say which option to pick, such as “pick merge”." };
   /* Only an option's whole words pick it (review finding 7): a part of an
-     option never picks the rest of it. */
-  const matchIn = (picker: FleetPickerOnScreen, words: string): string | undefined => {
-    const exact = picker.options.filter((option) => comparableWords(option) === words);
-    return exact.length === 1 ? exact[0] : undefined;
-  };
+     option never picks the rest of it. Every option the words fit is kept,
+     so two of one picker that read the same ("merge!" and "merge?", "Merge"
+     and "merge") are an ambiguity, not an absence (review of 2026-11-28). */
+  const matchIn = (picker: FleetPickerOnScreen, words: string): string[] => picker.options.filter((option) => comparableWords(option) === words);
   const parts = whole.split(/\s*(?:\band\b|,)\s*/).map((part) => part.trim()).filter((part) => part !== "");
   const tries = [[whole], ...(parts.length > 1 ? [parts] : [])];
   for (const named of tries) {
+    /* Any picker where the words fit more than one option refuses the whole
+       pick: falling through to another picker, or to reading "and" as two
+       options, would pick something the user may not have meant. */
+    for (const picker of pickers) {
+      for (const words of named) {
+        const fits = matchIn(picker, words);
+        if (fits.length > 1) {
+          const listed = fits.slice(0, 3).map((option) => `“${displayText(option, DISPLAY_LIMITS.name)}”`).join(fits.length === 2 ? " and " : ", ");
+          return { refused: `“${displayText(words, DISPLAY_LIMITS.name)}” fits ${fits.length} options of one choice on the Fleet view (${listed}${fits.length > 3 ? ", …" : ""}), so nothing was picked. Pick it with the mouse or keyboard.` };
+        }
+      }
+    }
     const found = pickers.flatMap((picker) => {
-      const options = named.map((words) => matchIn(picker, words));
+      const options = named.map((words) => matchIn(picker, words)[0]);
       return options.every((option): option is string => option !== undefined) ? [{ picker, options: [...new Set(options)] }] : [];
     });
     if (found.length > 1) return { refused: `${found.length} choices on the Fleet view offer “${shown}”, so nothing was picked. Pick it with the mouse or keyboard.` };
@@ -413,12 +438,12 @@ function ReferenceFact({ id, node, fact }: { id: string; node: Component; fact: 
   if ((view.status === "checked" || view.status === "stale") && "pullRequest" in view) {
     badge = <PullRequestBadge pullRequest={view.pullRequest} />;
   } else if ((view.status === "checked" || view.status === "stale") && "number" in view) {
-    const StateIcon = ISSUE_ICON[view.state] ?? QuestionIcon;
+    const StateIcon = own(ISSUE_ICON, view.state) ?? QuestionIcon;
     badge = <span className={`pr-badge issue-badge issue-state-${domIdentity(view.state)}`} role="img" aria-label={`Issue #${view.number}: ${view.state}`}><StateIcon className="pr-badge-state" size={11} aria-hidden="true" /><span className="pr-badge-number">#{view.number}</span></span>;
   } else {
     return <span className="fleet-ref-text" title={displayTitle(view.title)}>{"text" in view ? displayText(view.text, DISPLAY_LIMITS.name) : ""}</span>;
   }
-  const verdict = kind === "pull_request" ? VERDICT_WORDS[str(result.verdict)] : { text: str(result.state), tone: str(result.state) === "open" ? "info" : "muted" };
+  const verdict = kind === "pull_request" ? own(VERDICT_WORDS, str(result.verdict)) : { text: str(result.state), tone: str(result.state) === "open" ? "info" : "muted" };
   const labels = detail === "badge" ? [] : checkedRefLabels(ref);
   const review = str(result.review).replace(/_/g, " ");
   return (
@@ -440,7 +465,7 @@ function MainCiFact({ fact }: { fact: Record<string, unknown> | undefined }) {
     const why = str(result.status) === "unavailable" ? str(result.reason).replace(/_/g, " ") || "not checked" : "checking…";
     return <span className="fleet-ref-text">main CI{repo ? ` (${displayText(repo, DISPLAY_LIMITS.name)})` : ""} · {why}</span>;
   }
-  const state = MAIN_CI_WORDS[str(result.state)] ?? { text: str(result.state) || "unknown", tone: "muted" };
+  const state = own(MAIN_CI_WORDS, str(result.state)) ?? { text: str(result.state) || "unknown", tone: "muted" };
   return (
     <>
       <span className="fleet-ref-text">{displayText(str(result.branch) || "main", DISPLAY_LIMITS.name)} CI</span>
@@ -464,7 +489,8 @@ interface DrawContext {
   values: ReadonlyMap<string, unknown>;
   setValue: (path: string, value: unknown) => void;
   controls: FleetDeckControls;
-  pressed: Readonly<Record<string, string>>;
+  /** A refused press's reason, by component id: a `Map`, since ids are the view's text (review of 2026-11-28, finding 1). */
+  pressed: ReadonlyMap<string, string>;
   onPressed: (sourceComponentId: string, refusal: string | undefined) => void;
 }
 
@@ -475,7 +501,7 @@ function latestDelivery(deliveries: readonly FleetDelivery[], sourceComponentId:
 
 /** The receipt of a sent text: the text exactly as sent, every invisible or reordering character as a marker (review of 2026-11-28, blocker 1). */
 function DeliveryLine({ delivery }: { delivery: FleetDelivery }) {
-  const state = DELIVERY_WORDS[delivery.state] ?? delivery.state.replace(/_/g, " ");
+  const state = own(DELIVERY_WORDS, delivery.state) ?? delivery.state.replace(/_/g, " ");
   const text = clampText(delivery.text, FLEET_LIMITS.sentText);
   return (
     <div className={`fleet-delivery is-${domIdentity(delivery.state)}`} role="status" data-testid={`fleet-view-delivery-${domIdentity(delivery.sourceComponentId)}`} title={delivery.detail ? displayTitle(delivery.detail) : undefined}>
@@ -500,7 +526,7 @@ function PromptButton({ node, ctx }: { node: Component; ctx: DrawContext }) {
   const problem = text === undefined ? fleetPromptProblem(template, ctx.values) : undefined;
   const shown = clampText(text ?? pendingText(template, ctx.values), FLEET_LIMITS.sentText);
   const delivery = latestDelivery(ctx.dispatcher.deliveries, node.id);
-  const refusal = ctx.pressed[node.id];
+  const refusal = ctx.pressed.get(node.id);
   const press = async () => {
     const why = await ctx.controls.press(ctx.dispatcher, node.id, text ?? "", fleetPromptValues(template, ctx.values));
     ctx.onPressed(node.id, why);
@@ -514,7 +540,7 @@ function PromptButton({ node, ctx }: { node: Component; ctx: DrawContext }) {
         disabled={text === undefined}
         /* The text as the button shows it, markers included, whitespace collapsed as a browser computes a name; the button itself shows the text exactly, line breaks included. */
         aria-label={exactTextString(shown).replace(/\s+/g, " ").trim()}
-        title={problem !== undefined ? problem : text === undefined ? "Choose or type what this needs first; the button then shows exactly the text it sends." : `Sends exactly this text to ${words(node.agent, DISPLAY_LIMITS.name) || "the dispatcher"}`}
+        title={problem !== undefined ? problem : text === undefined ? "Choose or type what this needs first; the button then shows exactly the text it sends." : `Sends exactly this text to ${displayText(ctx.dispatcher.name, DISPLAY_LIMITS.name) || "the dispatcher"}, the dispatcher that composed this view`}
         onClick={() => VOICE_ACTIONS.pressFleetControl.run({ pressFleetControl: press }, { text })}
       ><ExactText text={shown} /></button>
       <ExactTextNote text={shown} />
@@ -624,7 +650,7 @@ function Node({ id, ctx }: { id: string; ctx: DrawContext }): ReactNode {
   /* Only the children this node is the drawn parent of (`ParsedView.parentOf`). */
   const kids = drawnChildren(ctx.view, node);
   const gap = `gap-${oneOf(node.gap, ["s", "m", "l"], "m")}`;
-  const facts = ctx.dispatcher.checkedRefs as Record<string, Record<string, unknown> | undefined>;
+  const facts = ctx.dispatcher.checkedRefs as Readonly<Record<string, Record<string, unknown> | undefined>>;
   switch (node.component) {
     case "Text": {
       const variant = oneOf(node.variant, ["h1", "h2", "h3", "body", "caption", "quote"], "body");
@@ -648,8 +674,8 @@ function Node({ id, ctx }: { id: string; ctx: DrawContext }): ReactNode {
     case "Icon": {
       /* The class names the icon the catalog drew, or `unknown`: never the view's own word (review finding 9). */
       const name = str(node.name);
-      const known = Object.prototype.hasOwnProperty.call(ICONS, name) ? name : undefined;
-      const Glyph = known !== undefined ? ICONS[known] : CircleHelp;
+      const known = own(ICONS, name) !== undefined ? name : undefined;
+      const Glyph = (known !== undefined ? own(ICONS, known) : undefined) ?? CircleHelp;
       return <Glyph size={14} className={`fleet-icon icon-${known ?? "unknown"}`} aria-hidden="true" />;
     }
     case "Stat": return <div className={`fleet-stat ${tone(node.tone)}`}><strong>{words(node.value, DISPLAY_LIMITS.name)}</strong><span>{words(node.label, DISPLAY_LIMITS.name)}</span></div>;
@@ -720,11 +746,11 @@ function Node({ id, ctx }: { id: string; ctx: DrawContext }): ReactNode {
     case "DeckRef":
       return (
         <span className="fleet-ref" data-testid={`fleet-view-ref-${node.id}`}>
-          {str(node.kind) === "main-ci" ? <MainCiFact fact={facts[node.id]} /> : <ReferenceFact id={node.id} node={node} fact={facts[node.id]} />}
+          {str(node.kind) === "main-ci" ? <MainCiFact fact={own(facts, node.id)} /> : <ReferenceFact id={node.id} node={node} fact={own(facts, node.id)} />}
         </span>
       );
     case "AgentRef": {
-      const fact = facts[node.id];
+      const fact = own(facts, node.id);
       const status = str(fact?.status);
       return (
         <span className="fleet-agent" data-testid={`fleet-view-ref-${node.id}`}>
@@ -771,7 +797,7 @@ function DeckLine({ dispatcher, controls }: { dispatcher: FleetDispatcher; contr
 function DispatcherView({ dispatcher, controls, values, setValue }: { dispatcher: FleetDispatcher; controls: FleetDeckControls; values: ReadonlyMap<string, unknown>; setValue: (path: string, value: unknown) => void }) {
   const view = useMemo(() => parseFleetView(dispatcher.view?.messages), [dispatcher.view?.messages]);
   const instance = useId();
-  const [pressed, setPressed] = useState<Readonly<Record<string, string>>>({});
+  const [pressed, setPressed] = useState<ReadonlyMap<string, string>>(() => new Map());
   const merged = useMemo(() => {
     const next = new Map(view.data);
     for (const [path, value] of values) next.set(path, value);
@@ -786,8 +812,10 @@ function DispatcherView({ dispatcher, controls, values, setValue }: { dispatcher
     controls,
     pressed,
     onPressed: (sourceComponentId, refusal) => setPressed((current) => {
-      const { [sourceComponentId]: _previous, ...rest } = current;
-      return refusal === undefined ? rest : { ...rest, [sourceComponentId]: refusal };
+      const next = new Map(current);
+      if (refusal === undefined) next.delete(sourceComponentId);
+      else next.set(sourceComponentId, refusal);
+      return next;
     }),
   };
   /* A control's delivery is drawn under its button; one whose button the
@@ -826,7 +854,7 @@ export function FleetDeckBody({ views, unowned, controls, values, setValue }: {
       )}
       {views.dispatchers.map((dispatcher) => (
         <DispatcherView
-          key={`${dispatcher.dispatcherPaneId}\u0000${dispatcher.agentId}\u0000${dispatcher.view?.revision ?? 0}`}
+          key={`${dispatcher.dispatcherPaneId}\u0000${dispatcher.agentId}\u0000${dispatcher.view?.viewId ?? ""}\u0000${dispatcher.view?.revision ?? 0}`}
           dispatcher={dispatcher}
           controls={controls}
           values={values(dispatcher.dispatcherPaneId)}

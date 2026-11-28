@@ -2875,6 +2875,28 @@ try_saying  = "pick {text}"
   name = "text"
   kind = "card_action"
 
+# PRD #2557 — the other half of a pick: an option taken back out of a Fleet
+# view's ChoicePicker, or a whole choice cleared. Sends nothing either.
+[[commands]]
+id          = "unpick_fleet_choice"
+description = """Take an option back out of a choice (checkboxes, chips or a dropdown) in a dispatcher's view on
+the agent dashboard's Fleet view, or clear the choice. Use when the user says "unpick <option>",
+"untick <option>", "deselect <option>" or "remove <option>" while the Fleet view is shown, or
+"clear <choice's label>" or "clear picks" to take everything out of one choice. Set `text` to the
+option's words exactly as the user said them (several joined with "and"), or to the choice's label,
+or to "picks" for "clear picks". It sends nothing to the dispatcher: it changes the text a button
+shows. Picking an option is `pick_fleet_choice`; clearing the dashboard's needs-you filter is not this one."""
+invoke      = "unpickFleetChoice"
+screens     = ["overview"]
+unavailable_hint = "a Fleet view's choices are changed on the agent dashboard's Fleet view"
+report      = "Unpicked {text}."
+asks_to     = "unpick an option of a dispatcher's Fleet view, or clear a choice"
+try_saying  = "unpick {text}"
+
+  [[commands.params]]
+  name = "text"
+  kind = "card_action"
+
 [[commands]]
 id          = "show_agent_card"
 description = """Open one agent's CARD: that agent's pane on its Card tab, showing what the agent

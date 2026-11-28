@@ -233,16 +233,21 @@ pub(crate) struct AgentView {
     /// PRD #2374: the agent cards must be re-read — the subscription is new,
     /// a card's doorbell rang, or the reconciliation tick fired.
     cards_due: bool,
-    /// PRD #2557: the fleet views must be re-read — the subscription is new,
-    /// a fleet-view doorbell rang, the deck's membership may have moved (an
-    /// agent started or ended, a role ended, an orchestration changed), or
-    /// the reconciliation tick fired. The listing names every dispatcher and
-    /// every agent that belongs to none, and the daemon's doorbells only cover
-    /// dispatchers it already holds a slot for, so without the last two a
-    /// dispatcher or unowned agent started while Fleet is open would never be
-    /// listed (review of 2026-11-28, finding 2). Reading the listing asks no
-    /// dispatcher for anything.
+    /// PRD #2557: a fleet-view doorbell rang (a view stored, a request sent
+    /// or gone unanswered, a delivery that changed), so the fleet views must
+    /// be re-read whichever view the dashboard shows.
     fleet_views_due: bool,
+    /// PRD #2557: the deck's fleet membership may have moved — the
+    /// subscription is new, an agent started or ended, a role ended, an
+    /// orchestration changed, or the reconciliation tick fired. The listing
+    /// names every dispatcher and every agent that belongs to none, and the
+    /// daemon's doorbells only cover dispatchers it already holds a slot for,
+    /// so without these a dispatcher or unowned agent started while Fleet is
+    /// open would never be listed (review of 2026-11-28, finding 2). Acted on
+    /// only while Fleet is open ([`Self::take_fleet_views_due`]): on Table or
+    /// Cards the daemon is not asked to recompute a listing nobody shows, and
+    /// opening Fleet lists the views afresh anyway.
+    fleet_membership_due: bool,
 }
 
 impl Default for AgentView {
@@ -260,7 +265,8 @@ impl Default for AgentView {
             folded: 0,
             host_metrics: None,
             cards_due: true,
-            fleet_views_due: true,
+            fleet_views_due: false,
+            fleet_membership_due: true,
         }
     }
 }
@@ -291,7 +297,7 @@ impl AgentView {
         self.host_metrics = None;
         self.due = Some(FetchReason::Resubscribed);
         self.cards_due = true;
-        self.fleet_views_due = true;
+        self.fleet_membership_due = true;
     }
 
     /// PRD #2374: whether the agent cards must be re-read, clearing it.
@@ -299,9 +305,16 @@ impl AgentView {
         std::mem::take(&mut self.cards_due)
     }
 
-    /// PRD #2557: whether the fleet views must be re-read, clearing it.
-    pub(crate) fn take_fleet_views_due(&mut self) -> bool {
-        std::mem::take(&mut self.fleet_views_due)
+    /// PRD #2557: whether the fleet views must be re-read, clearing both
+    /// demands. A doorbell re-reads them whatever is on screen; a membership
+    /// change or the reconciliation tick only while `fleet_open` (the webview
+    /// says when Fleet opens and closes, `fleet_view_open`). A membership
+    /// demand met while Fleet is closed is dropped, not kept for later:
+    /// opening Fleet lists every deck's views itself.
+    pub(crate) fn take_fleet_views_due(&mut self, fleet_open: bool) -> bool {
+        let doorbell = std::mem::take(&mut self.fleet_views_due);
+        let membership = std::mem::take(&mut self.fleet_membership_due);
+        doorbell || (fleet_open && membership)
     }
 
     /// PRD #1258 M4: keep the host-metrics answer that came with the last fetch.
@@ -338,11 +351,11 @@ impl AgentView {
                 match event.event_type {
                     EventType::SessionStart => {
                         self.mark(FetchReason::SessionStart);
-                        self.fleet_views_due = true;
+                        self.fleet_membership_due = true;
                     }
                     EventType::SessionEnd => {
                         self.mark(FetchReason::SessionEnd);
-                        self.fleet_views_due = true;
+                        self.fleet_membership_due = true;
                     }
                     // PRD #2374: a doorbell, not a payload — re-read the cards.
                     // PRD #2557: a fleet-view doorbell rides the same event
@@ -362,7 +375,7 @@ impl AgentView {
             }
             BroadcastMsg::OrchestrationSurface(_) => {
                 self.mark(FetchReason::OrchestrationSurface);
-                self.fleet_views_due = true;
+                self.fleet_membership_due = true;
             }
             BroadcastMsg::WorktreeKept(_) => self.mark(FetchReason::WorktreeKept),
             // PRD #1666 §2.8: an inbox message changed state, and the counts
@@ -402,7 +415,7 @@ impl AgentView {
             // Issue #1965: see `FetchReason::RoleEnded`.
             BroadcastMsg::RoleEnded(_) => {
                 self.mark(FetchReason::RoleEnded);
-                self.fleet_views_due = true;
+                self.fleet_membership_due = true;
             }
             BroadcastMsg::Unknown => self.mark(FetchReason::UnknownBroadcast),
         }
@@ -436,8 +449,8 @@ impl AgentView {
         self.mark(FetchReason::Reconcile);
         self.cards_due = true;
         // PRD #2557: the fleet listing's membership is reconciled on the same
-        // tick (see `fleet_views_due`).
-        self.fleet_views_due = true;
+        // tick while Fleet is open (see `fleet_membership_due`).
+        self.fleet_membership_due = true;
     }
 
     /// A full `ListAgents` reply landed: it becomes the truth, and the fold is
@@ -1522,7 +1535,7 @@ mod tests {
         let mut view = AgentView::default();
         // A new view owes both reads once.
         assert!(view.take_cards_due());
-        assert!(view.take_fleet_views_due());
+        assert!(view.take_fleet_views_due(true));
         view.apply(&BroadcastMsg::Event(
             dot_agent_deck::fleet_view_store::doorbell_event(
                 "p-dispatcher",
@@ -1530,7 +1543,10 @@ mod tests {
                 dot_agent_deck::fleet_view_store::CHANGE_VIEW,
             ),
         ));
-        assert!(view.take_fleet_views_due(), "the fleet views are re-read");
+        assert!(
+            view.take_fleet_views_due(true),
+            "the fleet views are re-read"
+        );
         assert!(!view.take_cards_due(), "the cards are not");
         view.apply(&BroadcastMsg::Event(event(
             "p1",
@@ -1541,10 +1557,10 @@ mod tests {
             view.take_cards_due(),
             "a card's doorbell re-reads the cards"
         );
-        assert!(!view.take_fleet_views_due(), "and not the fleet views");
+        assert!(!view.take_fleet_views_due(true), "and not the fleet views");
         view.resubscribed();
         assert!(
-            view.take_fleet_views_due(),
+            view.take_fleet_views_due(true),
             "a new subscription re-reads them"
         );
     }
@@ -1557,14 +1573,14 @@ mod tests {
     #[test]
     fn membership_changes_and_the_reconciliation_tick_re_read_the_fleet_views() {
         let mut view = AgentView::default();
-        assert!(view.take_fleet_views_due());
+        assert!(view.take_fleet_views_due(true));
         for (pane, kind) in [
             ("p-new-dispatcher", EventType::SessionStart),
             ("p-unowned", EventType::SessionEnd),
         ] {
             view.apply(&BroadcastMsg::Event(event(pane, "a9", kind.clone())));
             assert!(
-                view.take_fleet_views_due(),
+                view.take_fleet_views_due(true),
                 "{kind:?} re-reads the fleet listing"
             );
         }
@@ -1573,8 +1589,73 @@ mod tests {
             "a1",
             EventType::ToolStart,
         )));
-        assert!(!view.take_fleet_views_due(), "an ordinary event does not");
+        assert!(
+            !view.take_fleet_views_due(true),
+            "an ordinary event does not"
+        );
         view.mark_reconcile_due();
-        assert!(view.take_fleet_views_due(), "the reconciliation tick does");
+        assert!(
+            view.take_fleet_views_due(true),
+            "the reconciliation tick does"
+        );
+    }
+
+    /// Round-2 report, item 7: on Table or Cards (Fleet closed) the deck's
+    /// membership moving and the reconciliation tick re-read no fleet
+    /// listing — the PRD's "no cost for users who do not open Fleet" — while
+    /// a fleet-view doorbell still does; with Fleet open they all do.
+    #[test]
+    fn membership_and_ticks_re_read_the_fleet_views_only_while_fleet_is_open() {
+        let mut view = AgentView::default();
+        assert!(
+            !view.take_fleet_views_due(false),
+            "a new subscription lists nothing while Fleet is closed"
+        );
+        let membership: [&dyn Fn(&mut AgentView); 5] = [
+            &|v| {
+                v.apply(&BroadcastMsg::Event(event(
+                    "p-new",
+                    "a9",
+                    EventType::SessionStart,
+                )))
+            },
+            &|v| {
+                v.apply(&BroadcastMsg::Event(event(
+                    "p-old",
+                    "a8",
+                    EventType::SessionEnd,
+                )))
+            },
+            &|v| v.mark_reconcile_due(),
+            &|v| v.mark_reconcile_due(),
+            &|v| v.resubscribed(),
+        ];
+        for change in membership {
+            change(&mut view);
+            assert!(
+                !view.take_fleet_views_due(false),
+                "closed: no fleet listing is read"
+            );
+            // Dropped, not parked: opening Fleet lists on its own.
+            assert!(!view.take_fleet_views_due(true));
+        }
+        for change in membership {
+            change(&mut view);
+            assert!(
+                view.take_fleet_views_due(true),
+                "open: the listing is re-read"
+            );
+        }
+        view.apply(&BroadcastMsg::Event(
+            dot_agent_deck::fleet_view_store::doorbell_event(
+                "p-dispatcher",
+                Some("a1"),
+                dot_agent_deck::fleet_view_store::CHANGE_VIEW,
+            ),
+        ));
+        assert!(
+            view.take_fleet_views_due(false),
+            "a doorbell re-reads the views whatever is on screen"
+        );
     }
 }

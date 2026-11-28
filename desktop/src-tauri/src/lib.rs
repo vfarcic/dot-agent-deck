@@ -1837,8 +1837,11 @@ async fn watch_one_subscription(
         // gone unanswered, a delivery that changed) re-reads the deck's fleet
         // views, as a card's doorbell re-reads its cards. The doorbells ride
         // the card subscription, so nothing is read before the webview asked
-        // for cards; a daemon without fleet views emits nothing.
-        if view.take_fleet_views_due() && with_cards {
+        // for cards; a daemon without fleet views emits nothing. A membership
+        // change or the reconciliation tick re-reads them only while Fleet is
+        // on screen (`fleet_view_open`).
+        let fleet_open = app.state::<DesktopState>().fleet_open();
+        if view.take_fleet_views_due(fleet_open) && with_cards {
             emit_fleet_views(app, endpoint, links).await;
         }
         last_refresh = Some(tokio::time::Instant::now());
@@ -1958,6 +1961,20 @@ async fn agent_cards_list_on(
         GatedQuery::Answered(answer) => Ok(Some(DesktopAgentCards::new(scope.endpoint(), answer))),
         GatedQuery::Unsupported => Ok(None),
     }
+}
+
+/// PRD #2557: the dashboard opened (`open`) or closed Fleet. While it is
+/// closed the deck watchers re-read fleet views only on a fleet-view
+/// doorbell; asks no daemon anything itself.
+#[tauri::command]
+async fn fleet_view_open(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    open: bool,
+) -> Result<(), String> {
+    ensure_main_webview(&webview)?;
+    state.set_fleet_open(open);
+    Ok(())
 }
 
 /// PRD #2557: deck `deck_id`'s fleet views — every live dispatcher's latest
@@ -8515,6 +8532,7 @@ pub fn run() {
             agent_card_invoke_batch,
             agent_card_catalog_edit,
             fleet_views_list,
+            fleet_view_open,
             fleet_view_request,
             fleet_view_control,
             interrupted_work_list,

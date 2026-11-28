@@ -688,6 +688,14 @@ export type VoiceActionContext = {
    */
   pickFleetChoice: (text: string) => string | undefined | void;
   /**
+   * PRD #2557 — take the option(s) `text` names out of the Fleet view
+   * ChoicePicker that offers them ("unpick gamma"), or, when `text` is a
+   * choice's label or "picks" with one choice holding any, everything picked
+   * in it. Refused when what `text` names is ambiguous, not offered or not
+   * picked.
+   */
+  unpickFleetChoice: (text: string) => string | undefined | void;
+  /**
    * PR #2491 decision 2026-11-26 — open one agent's pane from its card: on
    * Terminal (`"terminal"`, a click on the card or the table's Show card), on
    * its Card tab (`"card"`, voice's "show the coder's card"), or on its Card
@@ -873,6 +881,7 @@ const CARD_MODE_UNHEARD = "Say whether you want the table, the cards or the flee
 /** PRD #2557 — what pressing a Fleet control by voice says when no words for its text were heard. */
 const FLEET_CONTROL_UNHEARD = "Say the text of the button to press.";
 const FLEET_PICK_UNHEARD = "Say which option to pick, such as “pick merge”.";
+const FLEET_UNPICK_UNHEARD = "Say which option to unpick, such as “unpick gamma”, or which choice to clear.";
 const CARD_FILTER_UNHEARD = "Say whether you want only the cards that need you, or every card.";
 const CARD_ACTION_UNHEARD = "Say which of the card's actions to press, by the label on its button.";
 const CARD_BATCH_UNHEARD = "Say which action to send to the card and every card under it, by the label on its button.";
@@ -1648,6 +1657,18 @@ export const VOICE_ACTIONS = {
     needs: ["pickFleetChoice"],
     run: (context: Pick<VoiceActionContext, "pickFleetChoice"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "text">) => {
       const refused = target?.text ? context.pickFleetChoice(target.text) : FLEET_PICK_UNHEARD;
+      if (typeof refused === "string") context.reportRefused?.(refused);
+    },
+  },
+  /* The other half of a pick: a spoken "unpick gamma" or "clear which"
+     changes the text a PromptButton shows and sends nothing. The mouse and
+     keyboard unpick through `pickFleetChoice`'s click, which toggles. */
+  unpickFleetChoice: {
+    label: "Unpick an option of a dispatcher's Fleet view, or clear a choice",
+    voice: true,
+    needs: ["unpickFleetChoice"],
+    run: (context: Pick<VoiceActionContext, "unpickFleetChoice"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "text">) => {
+      const refused = target?.text ? context.unpickFleetChoice(target.text) : FLEET_UNPICK_UNHEARD;
       if (typeof refused === "string") context.reportRefused?.(refused);
     },
   },
@@ -2806,7 +2827,7 @@ export type PullRequestContext = Pick<VoiceActionContext, "openPullRequest" | "o
 export type VoiceOverviewContext = Pick<VoiceActionContext, "openNewAgent" | "closeNewAgent" | "openDirectory" | "goToParentDirectory" | "useThisDirectory" | "filterDirectories" | "clearDirectoryFilter" | NewAgentFormMember | "confirmStopAgent" | "confirmCloseOrchestration" | "confirmGenerateConfig" | "scrollDashboard" | "revealAgent" | "showHostMetrics" | "closeHostMetrics" | "showDashboardCounters" | "closeDashboardCounters" | "showInterruptedWork" | "hideInterruptedWork" | "interruptedDialog" | AgentCardMember>;
 
 /** PRD #2374 — the agent cards' members, served by the overview. */
-type AgentCardMember = "setOverviewMode" | "refreshFleetView" | "pressFleetControl" | "pickFleetChoice" | "showAgentCard" | "stepAgentCard" | "setNeedsYouFilter" | "closeCardReview" | "runCardAction" | "confirmCardAction" | "toggleOverviewRowMenu" | "setCardTree" | "openCardReference" | "runCardActionBatch" | "clearCardSelection" | "toggleCardSelected" | "runSelectionBatch" | "sendCardBatch" | "closeCardBatch" | CardActionsEditorMember;
+type AgentCardMember = "setOverviewMode" | "refreshFleetView" | "pressFleetControl" | "pickFleetChoice" | "unpickFleetChoice" | "showAgentCard" | "stepAgentCard" | "setNeedsYouFilter" | "closeCardReview" | "runCardAction" | "confirmCardAction" | "toggleOverviewRowMenu" | "setCardTree" | "openCardReference" | "runCardActionBatch" | "clearCardSelection" | "toggleCardSelected" | "runSelectionBatch" | "sendCardBatch" | "closeCardBatch" | CardActionsEditorMember;
 
 /** PRD #2374 decision 2026-11-24 — the card actions editor's members, served by the overview. */
 /** PR #2491 decision 2026-11-25 — "open card actions" with several daemons and none named: the sentence, and the daemons to choose from. */

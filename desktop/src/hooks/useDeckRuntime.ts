@@ -717,6 +717,9 @@ export function useDeckRuntime(): DeckRuntimeState {
     if (typeof bridge.listFleetViews !== "function") return;
     await Promise.all([...fleetDecks.current].map((deckId) => bridge.listFleetViews!(deckId).then((views) => takeFleetViews(deckId, views), () => takeFleetViews(deckId, null))));
   }, [bridge, takeFleetViews]);
+  const fleetViewOpen = useMemo(() => (typeof bridge.fleetViewOpen === "function"
+    ? (open: boolean) => void bridge.fleetViewOpen!(open).catch(() => undefined)
+    : undefined), [bridge]);
   /* The deck a dispatcher's pane names: the one given, or the one deck whose listing has it. */
   const latestFleetViews = useRef(fleetViews);
   latestFleetViews.current = fleetViews;
@@ -773,6 +776,7 @@ export function useDeckRuntime(): DeckRuntimeState {
     ...(agentOpened ? { agentOpened } : {}),
     ...(cardsOffered ? { agentCards, consumeAgentCards } : {}),
     ...(fleetViewsOffered ? { fleetViews, listFleetViews } : {}),
+    ...(fleetViewOpen ? { fleetViewOpen } : {}),
     ...(requestFleetView ? { requestFleetView } : {}),
     ...(sendFleetControl ? { sendFleetControl } : {}),
     ...(invokeCardAction ? { invokeCardAction } : {}),

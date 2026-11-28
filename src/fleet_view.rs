@@ -568,7 +568,7 @@ pub fn catalog_text() -> String {
     }
     out.push_str("\n## Not here\n\nNo colours, fonts or sizes, no HTML, no images, no links other than through DeckRef, no home-directory paths. A component type or property outside this catalog is refused.\n\n");
     out.push_str(&format!(
-        "## Limits\n\nAt most {} KiB of JSON, {MAX_COMPONENTS} components and {MAX_MESSAGES} messages; ids up to {MAX_ID_CHARS} characters (letters, digits, `-`, `_`, `.`, `:`); a PromptButton's text up to {MAX_SENT_TEXT_CHARS} characters once its placeholders are filled.\n\n",
+        "## Limits\n\nAt most {} KiB of JSON, {MAX_COMPONENTS} components and {MAX_MESSAGES} messages; ids up to {MAX_ID_CHARS} characters (letters, digits, `-`, `_`, `.`, `:`), and not a name every JavaScript object already has (`__proto__`, `constructor`, `prototype`, `toString` and the like); a PromptButton's text up to {MAX_SENT_TEXT_CHARS} characters once its placeholders are filled.\n\n",
         MAX_VIEW_BYTES / 1024
     ));
     out.push_str("## Example\n\n```json\n");
@@ -972,6 +972,33 @@ fn valid_id(id: &str) -> bool {
         && id
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+}
+
+/// The names every JavaScript object already answers to: `Object.prototype`'s
+/// own keys. A client that looks a component up by id in a plain object
+/// reads the prototype's member for one of these, not "absent", and the
+/// desktop's renderer threw on a `__proto__` PromptButton (review of
+/// 2026-11-28). The desktop no longer indexes plain objects by a view's ids,
+/// and the deck refuses these ids too, so no other client meets them.
+const PROTOTYPE_NAMES: &[&str] = &[
+    "__proto__",
+    "constructor",
+    "prototype",
+    "hasOwnProperty",
+    "isPrototypeOf",
+    "propertyIsEnumerable",
+    "toLocaleString",
+    "toString",
+    "valueOf",
+    "__defineGetter__",
+    "__defineSetter__",
+    "__lookupGetter__",
+    "__lookupSetter__",
+];
+
+/// Whether `id` is one of [`PROTOTYPE_NAMES`].
+fn prototype_name(id: &str) -> bool {
+    PROTOTYPE_NAMES.contains(&id)
 }
 
 fn valid_path(path: &str) -> bool {
@@ -1422,6 +1449,12 @@ fn check_messages(messages: &Value, problems: &mut Problems) -> Option<Validated
             }
         }
         match body.get("surfaceId").and_then(Value::as_str) {
+            Some(id) if prototype_name(id) => problems.message(
+                at,
+                format!(
+                    "`surfaceId` may not be `{id}`: it is a name every JavaScript object already has"
+                ),
+            ),
             Some(id) if valid_id(id) => match &surface {
                 None => surface = Some(id.to_string()),
                 Some(first) if first == id => {}
@@ -1483,6 +1516,13 @@ fn check_messages(messages: &Value, problems: &mut Problems) -> Option<Validated
     let mut inputs: BTreeMap<String, InputSpec> = BTreeMap::new();
     for c in &components {
         let id = match c.get("id") {
+            Some(Value::String(id)) if prototype_name(id) => {
+                problems.component(
+                    id,
+                    "this id is a name every JavaScript object already has (`__proto__`, `constructor`, `prototype`, `toString` and the like); choose another",
+                );
+                continue;
+            }
             Some(Value::String(id)) if valid_id(id) => id.as_str(),
             Some(Value::String(id)) => {
                 problems.component(
@@ -2441,6 +2481,60 @@ mod tests {
             view.check_control("line", "anything", &values(&[("/line", one("else"))]))
                 .is_err()
         );
+    }
+
+    /// Review of 2026-11-28, nit 6: the TextField reply path holds a reply to
+    /// the field's own `multiline`, as a placeholder fill does.
+    #[test]
+    fn a_direct_text_field_reply_keeps_to_the_fields_lines() {
+        let json = view_of(
+            r#"{"id": "root", "component": "Column", "children": ["line", "note"]},
+               {"id": "line", "component": "TextField", "path": "/line"},
+               {"id": "note", "component": "TextField", "path": "/note", "multiline": true}"#,
+        );
+        let view = validate_view(json.as_bytes()).unwrap();
+        assert!(
+            view.check_control("line", "a\nb", &BTreeMap::new())
+                .is_err()
+        );
+        assert!(
+            view.check_control("line", "a\nb", &values(&[("/line", one("a\nb"))]))
+                .is_err()
+        );
+        assert_eq!(view.check_control("line", "a\tb", &BTreeMap::new()), Ok(()));
+        assert_eq!(view.check_control("note", "a\nb", &BTreeMap::new()), Ok(()));
+        assert_eq!(
+            view.check_control("note", "a\nb", &values(&[("/note", one("a\nb"))])),
+            Ok(())
+        );
+    }
+
+    /// Review of 2026-11-28, finding 1: an id that is a member of every
+    /// JavaScript object is refused with a reason, as a component's id and
+    /// as the surface's.
+    #[test]
+    fn a_prototype_named_id_is_refused() {
+        for name in PROTOTYPE_NAMES {
+            let json = view_of(&format!(
+                r#"{{"id": "root", "component": "Column", "children": ["{name}"]}},
+                   {{"id": "{name}", "component": "PromptButton", "agent": "dispatcher", "text": "Merge"}}"#
+            ));
+            assert_refused_naming(&json, name, "every JavaScript object already has");
+        }
+        let surface = view_of(r#"{"id": "root", "component": "Text", "text": "x"}"#)
+            .replace(r#""surfaceId": "fleet""#, r#""surfaceId": "__proto__""#);
+        assert!(
+            surface.contains("__proto__"),
+            "the fixture names the surface"
+        );
+        assert!(reasons(&surface).contains("every JavaScript object already has"));
+        // Ids that only contain such a name stay valid.
+        let fine = view_of(
+            r#"{"id": "root", "component": "Column", "children": ["my-constructor", "proto"]},
+               {"id": "my-constructor", "component": "Text", "text": "x"},
+               {"id": "proto", "component": "Text", "text": "y"}"#,
+        );
+        assert!(validate_view(fine.as_bytes()).is_ok());
     }
 
     /// The blocker of the 2026-11-28 review: twelve adjacent placeholders and
