@@ -738,3 +738,47 @@ describe("useDeckRuntime — a listing the deck refuses keeps the one shown (rou
     expect(result.current.fleetViews?.[FIXTURE_DAEMON_ID]).toBeUndefined();
   });
 });
+
+describe("useDeckRuntime — a removed deck's Fleet presses go, a disconnected deck's stay (round 16 of the 2026-11-28 review)", () => {
+  const control = (deckId: string, sourceComponentId: string) => ({ deckId, pane: "pane-d", agentId: "agent-d", viewId: "view-d", revision: 1, sourceComponentId });
+  const deck = (deckId: string) => {
+    const snapshot = createFixtureSnapshot("connected");
+    snapshot.connection = { ...snapshot.connection, deckId, fleetView: true };
+    return snapshot;
+  };
+  const stub = bridge as unknown as Record<string, unknown>;
+  afterEach(() => {
+    delete stub.sendFleetControl;
+    bridge.subscribe.mockImplementation(async () => () => {});
+  });
+  beforeEach(() => {
+    vi.clearAllMocks();
+    stub.sendFleetControl = vi.fn(async () => ({ messageId: "m" }));
+    bridge.connect.mockResolvedValue([deck("deck-kept"), deck("deck-removed")]);
+    bridge.onTerminalGeometry.mockReturnValue(() => {});
+  });
+
+  /** Scenario: two decks each hold an unconfirmed Fleet press and a Not sent line, and neither has a listing. The user removes one deck while the other only disconnects: the removed deck's press and line go, the disconnected deck's stay. */
+  it("a removed deck's presses and lines are dropped while a disconnected deck's are kept", async () => {
+    let onFleet: ((fleet: unknown) => void) | undefined;
+    bridge.subscribe.mockImplementation(async (listener: (fleet: unknown) => void) => { onFleet = listener; return () => {}; });
+    const { result } = renderHook(() => useDeckRuntime());
+    await waitFor(() => expect(result.current.fleet.map((item) => item.connection.deckId)).toEqual(["deck-kept", "deck-removed"]));
+    const store = result.current.fleetPresses!;
+    act(() => {
+      for (const deckId of ["deck-kept", "deck-removed"]) {
+        store.unanswered(store.start(control(deckId, "go"), `r-${deckId}`, "Go.", {}));
+        const turn = store.lineStarted(control(deckId, "hold"), "Hold.");
+        store.lineAnswered(control(deckId, "hold"), turn, "Not sent: deck_busy");
+      }
+    });
+    expect(store.all().map((press) => press.deckId)).toEqual(["deck-kept", "deck-removed"]);
+
+    const disconnected = deck("deck-kept");
+    disconnected.connection = { ...disconnected.connection, status: "error", message: "the daemon stopped answering", fleetView: false };
+    act(() => onFleet!([disconnected]));
+    await waitFor(() => expect(store.all().map((press) => press.deckId)).toEqual(["deck-kept"]));
+    expect(store.lineOf(control("deck-kept", "hold"))).toBe("Not sent: deck_busy");
+    expect(store.lineOf(control("deck-removed", "hold"))).toBeUndefined();
+  });
+});

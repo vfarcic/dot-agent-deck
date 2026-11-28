@@ -856,7 +856,7 @@ function PromptButton({ node, ctx }: { node: Component; ctx: DrawContext }) {
   const problem = text === undefined ? fleetPromptProblem(template, ctx.values) : undefined;
   const shown = clampText(text ?? pendingText(template, ctx.values), FLEET_LIMITS.sentText);
   const delivery = latestDelivery(ctx.dispatcher.deliveries, node.id);
-  /* Why the latest press of this control, by click or by voice, was not sent (round 15: a new press clears it). */
+  /* The deck's answer to the latest send of this control, by click or by voice, when it was not sent (round 16: a new send clears it, and so do a settled press of its text and a dismissal). */
   const refusal = ctx.controls.lineFor?.(ctx.dispatcher, node.id);
   const state = ctx.controls.pressStateFor?.(ctx.dispatcher, node.id);
   const press = () => ctx.controls.press(ctx.dispatcher, node.id, text ?? "", fleetPromptValues(template, ctx.values));

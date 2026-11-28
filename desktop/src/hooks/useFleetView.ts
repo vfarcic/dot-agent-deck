@@ -199,21 +199,26 @@ export function useFleetView({ runtime, shown, open }: {
   }, [deckArg, store]);
 
   /* A press of a control by click or voice, or (`again`) its Send again.
-     Its start clears the control's previous line, and its answer is the
-     line only while no later press of the control started (round 15). */
+     The control's line is only the deck's answer to an actual send (round
+     16): a request refused here because of a passing state (a press still
+     in flight, one not confirmed, nothing to send again) answers its caller
+     and leaves the line and its turn alone, so the in-flight press's own
+     answer still lands. A send's start clears the previous line, and its
+     answer is the line only while no later send of the control started. */
   const press = useCallback(async (deckId: string, dispatcher: FleetDispatcher, sourceComponentId: string, text: string, values: FleetControlValues, again = false): Promise<string | undefined> => {
     const control = controlOf(deckId, dispatcher, sourceComponentId);
     if (!control) return "This dispatcher has no view to act on.";
-    const turn = store.lineStarted(control);
-    const why = await (async () => {
-      const earlier = store.ofControl(control);
-      if (earlier.some((entry) => entry.state === "sending")) return STILL_SENDING;
-      const uncertain = earlier.filter((entry) => entry.state === "uncertain");
-      const last = uncertain[uncertain.length - 1];
-      if (!again) return last ? fleetPressUncertain(last.text) : sendPress(control, dispatcher, text, values);
-      /* Send again sends exactly what the unconfirmed press sent, stored with it, never the inputs as they are now (round 15). */
-      return last ? sendPress(control, dispatcher, last.text, last.values) : nothingToSendAgain(text);
-    })();
+    const earlier = store.ofControl(control);
+    if (earlier.some((entry) => entry.state === "sending")) return STILL_SENDING;
+    const uncertain = earlier.filter((entry) => entry.state === "uncertain");
+    const last = uncertain[uncertain.length - 1];
+    if (!again && last) return fleetPressUncertain(last.text);
+    if (again && !last) return nothingToSendAgain(text);
+    if (!latest.current.runtime.sendFleetControl) return NO_SENDING;
+    /* Send again sends exactly what the unconfirmed press sent, stored with it, never the inputs as they are now (round 15). */
+    const [sentText, sentValues] = last ? [last.text, last.values] : [text, values];
+    const turn = store.lineStarted(control, sentText);
+    const why = await sendPress(control, dispatcher, sentText, sentValues);
     store.lineAnswered(control, turn, why === FLEET_CONTROL_UNCERTAIN ? undefined : why);
     return why;
   }, [controlOf, sendPress, store]);

@@ -781,7 +781,19 @@ export function useDeckRuntime(): DeckRuntimeState {
      when the overview is left and opened again. Every listing settles what
      it shows delivered, whether or not the overview is mounted. */
   const [fleetPresses] = useState(createFleetPressStore);
-  useEffect(() => fleetPresses.reconcile(fleetViews), [fleetPresses, fleetViews]);
+  /* The decks the user still has, connected or not (round 16): a deck
+     removed from the fleet loses its presses and lines, while one that is
+     only disconnected, or whose listing is unavailable, keeps them for when
+     it is listed again. A deck in the fleet with no id yet (a loading or
+     failed placeholder) makes the membership unknown, and nothing is
+     dropped for it. */
+  const fleetDeckIds = useMemo(() => {
+    const ids = fleet.map((deck) => deck.connection.deckId);
+    return ids.every((id): id is string => id !== undefined) ? [...ids].sort().join("\u0000") : undefined;
+  }, [fleet]);
+  useEffect(() => {
+    fleetPresses.reconcile(fleetViews, fleetDeckIds === undefined ? undefined : new Set(fleetDeckIds.split("\u0000")));
+  }, [fleetPresses, fleetViews, fleetDeckIds]);
   /* PRD #1790 stage 2 — each deck's interrupted work, asked for once per daemon process. */
   const interruptedWork = useInterruptedWork(bridge, fleet);
   const invokeCardAction = useMemo(() => (typeof bridge.invokeCardAction === "function"

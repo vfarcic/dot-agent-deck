@@ -652,6 +652,103 @@ describe("desktop/fleet-view — Send again resends the original press; confirme
   });
 });
 
+describe("desktop/fleet-view — a control's line shows only a send's answer; one unconfirmed press per text (round 16 of the 2026-11-28 review)", () => {
+  const unanswered = () => new FleetControlUnanswered("the deck took the press but its answer was not read (connection reset)");
+  const button = () => within(dispatcher()).getByRole<HTMLButtonElement>("button", { name: CONTROL_TEXT });
+  const uncertainLine = () => within(dispatcher()).queryByTestId("fleet-view-uncertain-send-control");
+  const notSentLine = () => within(dispatcher()).queryByTestId("fleet-view-not-sent-send-control");
+  /** The overview with its voice channel, and what voice reported back. */
+  const drawWithVoice = (runtime: ReturnType<typeof fleetRuntime>) => {
+    const channel: { current: Record<string, unknown> | undefined } = { current: undefined };
+    const drawn = render(<AgentOverview runtime={runtime} onNavigate={() => undefined} voiceChannel={channel as never} />);
+    const reported: string[] = [];
+    const voice = () => ({ ...(channel.current as Record<string, unknown>), reportRefused: (why: string) => { reported.push(why); } }) as never;
+    return { drawn, reported, voice };
+  };
+
+  /// Scenario: a press's answer is lost, so the button is disabled with the unconfirmed item. Saying the button's text by voice sends nothing and reads back that the last press may have been sent, without writing that under the button. Choosing "I checked, clear this" re-enables the button and leaves no warning under it.
+  it("a voice press of an unconfirmed button, then I checked, leaves no warning under the re-enabled button", async () => {
+    const runtime = fleetRuntime();
+    runtime.sendFleetControl.mockRejectedValueOnce(unanswered());
+    const { reported, voice } = drawWithVoice(runtime);
+    openFleet();
+    await act(async () => { fireEvent.click(button()); });
+    const line = await within(dispatcher()).findByTestId("fleet-view-uncertain-send-control");
+
+    await act(async () => { await VOICE_ACTIONS.pressFleetControl.run(voice(), { text: CONTROL_TEXT }); });
+    expect(reported).toEqual([expect.stringMatching(/Nothing was sent: the last press .* was not confirmed/)]);
+    expect(notSentLine(), "the voice read-back goes to the voice caller, not under the button").toBeNull();
+
+    await act(async () => { fireEvent.click(within(line).getByRole("button", { name: "I checked, clear this" })); });
+    expect(uncertainLine()).toBeNull();
+    expect(button().disabled).toBe(false);
+    expect(within(dispatcher()).queryByRole("alert"), "no warning is left under the re-enabled button").toBeNull();
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
+  });
+
+  /// Scenario: a click's press waits for the deck's answer. Saying the button's text by voice meanwhile sends nothing and says the last press is still waiting. The deck then refuses the click's press because it is busy: "Not sent" and the deck's reason show under the button.
+  it("a voice press while a press is in flight leaves that press's refusal to show as Not sent", async () => {
+    const runtime = fleetRuntime();
+    let refuse: (error: Error) => void = () => undefined;
+    runtime.sendFleetControl.mockImplementationOnce(() => new Promise((_resolve, reject) => { refuse = reject; }));
+    const { reported, voice } = drawWithVoice(runtime);
+    openFleet();
+    let clicked: Promise<unknown> = Promise.resolve();
+    await act(async () => { fireEvent.click(button()); await Promise.resolve(); });
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
+
+    await act(async () => { clicked = VOICE_ACTIONS.pressFleetControl.run(voice(), { text: CONTROL_TEXT }) as Promise<unknown>; await clicked; });
+    expect(reported).toEqual([expect.stringMatching(/still waiting for the deck's answer/)]);
+    expect(notSentLine(), "a press still in flight is not written under the button").toBeNull();
+    expect(runtime.sendFleetControl, "voice sends nothing while a press is in flight").toHaveBeenCalledTimes(1);
+
+    await act(async () => { refuse(new Error("deck_busy: the deck was too busy to take this within 5s")); await Promise.resolve(); });
+    await waitFor(() => expect(notSentLine()?.textContent).toBe("Not sent: deck_busy: the deck was too busy to take this within 5s"));
+    expect(button().disabled).toBe(false);
+  });
+
+  /// Scenario: a press's answer is lost, and its Send again is refused because the deck is busy, so "Not sent" and the reason show under the button beside the unconfirmed item. The next listing shows the first press delivered: the unconfirmed item and the Not sent line both go, and the button works again.
+  it("a Not sent line about a text goes when a press of that text is settled", async () => {
+    const runtime = fleetRuntime();
+    runtime.sendFleetControl.mockRejectedValueOnce(unanswered()).mockRejectedValueOnce(new Error("deck_busy: the deck was too busy"));
+    const drawn = draw(runtime);
+    openFleet();
+    await act(async () => { fireEvent.click(button()); });
+    const line = await within(dispatcher()).findByTestId("fleet-view-uncertain-send-control");
+    await act(async () => { fireEvent.click(within(line).getByRole("button", { name: /Send again/ })); });
+    await waitFor(() => expect(notSentLine()?.textContent).toBe("Not sent: deck_busy: the deck was too busy"));
+    const [first] = runtime.sendFleetControl.mock.calls[0];
+
+    const delivered = fleetViews() as FleetViews;
+    delivered.dispatchers[0].deliveries = [{ requestId: first.requestId, sourceComponentId: "send-control", text: CONTROL_TEXT, sentAt: SENT_AT, state: "delivered" }];
+    drawn.rerender(<AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: delivered } } as never} onNavigate={() => undefined} />);
+    await waitFor(() => expect(uncertainLine()).toBeNull());
+    expect(notSentLine(), "the text reached the deck, so the failed resend's line goes").toBeNull();
+    expect(button().disabled).toBe(false);
+  });
+
+  /// Scenario: a press's answer is lost, and three Send agains of the same text lose their answers too. The store keeps one unconfirmed press for that button and text, and a listing showing the very first press delivered still settles it.
+  it("repeated unanswered Send again of the same text keeps one entry", async () => {
+    const runtime = fleetRuntime();
+    runtime.sendFleetControl.mockRejectedValue(unanswered());
+    const rendered = renderHook(({ views }) => useFleetView({ runtime: { ...runtime, fleetViews: { [DECK]: views } } as never, shown: true, open: true }), { initialProps: { views: runtime.fleetViews[DECK] as FleetViews } });
+    const row = runtime.fleetViews[DECK].dispatchers[0] as never;
+    await act(async () => { await rendered.result.current.controlsFor(DECK).press(row, "send-control", CONTROL_TEXT, {}); });
+    for (let at = 0; at < 3; at += 1) {
+      await act(async () => { await rendered.result.current.controlsFor(DECK).sendAgain!(row, "send-control"); });
+    }
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(4);
+    const held = runtime.fleetPresses!.all();
+    expect(held, "one unconfirmed press per control and text").toHaveLength(1);
+    expect(held[0]).toEqual(expect.objectContaining({ text: CONTROL_TEXT, state: "uncertain", requestId: runtime.sendFleetControl.mock.calls[3][0].requestId }));
+
+    const delivered = fleetViews() as FleetViews;
+    delivered.dispatchers[0].deliveries = [{ requestId: runtime.sendFleetControl.mock.calls[0][0].requestId, sourceComponentId: "send-control", text: CONTROL_TEXT, sentAt: SENT_AT, state: "delivered" }];
+    rendered.rerender({ views: delivered });
+    await waitFor(() => expect(runtime.fleetPresses!.all()).toEqual([]));
+  });
+});
+
 describe("desktop/fleet-view — a listing the deck did not refresh stays shown (round 12 of the 2026-11-28 review)", () => {
   /// Scenario: the deck's last listing failed because it was busy, so the runtime keeps the one before it, marked stale. Fleet draws the dispatcher's view and its sent press as before, with a note above them saying the view may be out of date and why.
   it("a stale listing keeps the dispatcher's view and deliveries, with a note", () => {
