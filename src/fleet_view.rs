@@ -119,7 +119,7 @@ impl Section {
                 "Put pull request, issue, CI and agent state here rather than in your own words: the deck checks it itself and the user trusts the deck's check."
             }
             Section::AskingTheUser => {
-                "Every control ends in text sent to an agent. The user sees exactly that text before it goes."
+                "Every control ends in text sent back to you, the dispatcher that composed the view, whatever its `agent` says. The user sees exactly that text before it goes."
             }
         }
     }
@@ -454,12 +454,12 @@ pub const COMPONENTS: &[ComponentDef] = &[
             required(
                 "agent",
                 PropType::Text(MAX_SHORT_CHARS),
-                "the agent's name; normally yourself",
+                "informational only: the button always sends to you, the dispatcher that composed the view; to reach a unit, word the text as an instruction to yourself",
             ),
             required("text", PropType::Text(MAX_TEXT_CHARS), ""),
             prop("primary", PropType::Bool, ""),
         ],
-        draws: "A button that sends `text` to that agent; `text` is both its label and what it sends. `text` may contain `{/path}` placeholders, filled with what the user chose or typed at that path (a list is joined as \"a, b and c\"). The button always shows the text it will send, placeholders filled in, and stays disabled while a placeholder it needs is empty.",
+        draws: "A button that sends `text` back to you, the dispatcher that composed the view; `text` is both its label and what it sends. `text` may contain `{/path}` placeholders, filled with what the user chose or typed at that path (a list is joined as \"a, b and c\"). The button always shows the text it will send, placeholders filled in, and stays disabled while a placeholder it needs is empty.",
     },
 ];
 
@@ -545,7 +545,7 @@ pub fn catalog_text() -> String {
     out.push_str(&format!(
         "A JSON array of A2UI messages: one `createSurface` naming `catalogId` `{CATALOG_ID}`, `updateComponents` with the components, and an `updateDataModel` setting `{COMPOSED_AT_PATH}` to when you composed it (ISO 8601 UTC). Every message carries `\"version\": \"{A2UI_VERSION}\"` and the same `surfaceId`.\n\n"
     ));
-    out.push_str("`components` is one flat list. Each component is an object with a unique `id` and a `component` type; containers name their children by id; the component with id `root` is drawn first, and every component must be reachable from it. Any component may carry `weight` (a number): inside a Row it sets that child's share of the width. More `updateDataModel` messages may set the starting value of an input. Every property is a literal value.\n\n");
+    out.push_str("`components` is one flat list. Each component is an object with a unique `id` and a `component` type; containers name their children by id; the component with id `root` is drawn first, and every component must be reachable from it. The view is a tree: `root` is nobody's child and every other component is the child of exactly one container, so a component shown in two places needs two ids. Any component may carry `weight` (a number): inside a Row it sets that child's share of the width. More `updateDataModel` messages may set the starting value of an input. Every property is a literal value.\n\n");
     out.push_str(&format!(
         "`tone`, wherever it appears, is one of {}. The desktop picks the colours.\n",
         or_list(TONES)
@@ -661,22 +661,111 @@ pub struct AgentRefSpec {
     pub agent: String,
 }
 
-/// A `PromptButton` of a view: the text template it sends, and to whom.
+/// A `PromptButton` of a view: the text template it sends.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PromptButtonSpec {
     pub component_id: String,
+    /// The button's `agent` property, as the view gave it. Informational
+    /// only: a control always goes to the dispatcher that composed the view
+    /// (decision of 2026-11-28), whatever this names.
     pub agent: String,
     pub text: String,
 }
 
-impl PromptButtonSpec {
-    /// Whether `sent` is this button's text with each `{/path}` placeholder
-    /// filled by something non-empty, and within [`MAX_SENT_TEXT_CHARS`].
-    /// The daemon checks a control's text against the button it names with
-    /// this, so a client can only send what the button showed.
-    pub fn accepts(&self, sent: &str) -> bool {
-        sent.chars().count() <= MAX_SENT_TEXT_CHARS
-            && matches_template(&template_segments(&self.text), sent)
+/// What an input of a view lets the user give.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InputKind {
+    /// A `ChoicePicker`: one of `options`, or several when `multiple`.
+    Choice {
+        options: Vec<String>,
+        multiple: bool,
+    },
+    /// A `TextField`: free text, on one line unless `multiline`.
+    Text { multiline: bool },
+}
+
+/// A `ChoicePicker` or `TextField` of a view, and the path it binds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InputSpec {
+    pub component_id: String,
+    pub kind: InputKind,
+}
+
+/// What a client says the user chose or typed at one path when it sends a
+/// control: one text, or (for a `multiple` ChoicePicker) a list of options.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+pub enum ControlValue {
+    One(String),
+    Many(Vec<String>),
+}
+
+/// Whether `text` could be typed in a TextField: not blank, within
+/// [`MAX_SENT_TEXT_CHARS`], and no control character but a tab, or a newline
+/// when the field is `multiline`.
+fn typeable(text: &str, multiline: bool) -> bool {
+    !text.trim().is_empty()
+        && text.chars().count() <= MAX_SENT_TEXT_CHARS
+        && text
+            .chars()
+            .all(|c| !c.is_control() || c == '\t' || (multiline && c == '\n'))
+}
+
+impl InputSpec {
+    /// The text `value` fills a placeholder bound to this input with, or why
+    /// this input could not have produced it.
+    fn fill(&self, path: &str, value: &ControlValue) -> Result<String, String> {
+        let shown = |s: &str| shown_value(s);
+        match (&self.kind, value) {
+            (InputKind::Choice { options, multiple }, value) => {
+                let picked: Vec<&String> = match value {
+                    ControlValue::One(one) => vec![one],
+                    ControlValue::Many(many) if *multiple => many.iter().collect(),
+                    ControlValue::Many(_) => {
+                        return Err(format!(
+                            "`{path}` is a single-choice picker; it takes one option"
+                        ));
+                    }
+                };
+                if picked.is_empty() {
+                    return Err(format!("nothing is chosen at `{path}`"));
+                }
+                let mut seen = BTreeSet::new();
+                for option in &picked {
+                    if !options.iter().any(|o| o == *option) {
+                        return Err(format!(
+                            "`{}` is not one of the options at `{path}`",
+                            shown(option)
+                        ));
+                    }
+                    if !seen.insert(option.as_str()) {
+                        return Err(format!("`{}` is chosen twice at `{path}`", shown(option)));
+                    }
+                }
+                let filled = join_choices(&picked.into_iter().cloned().collect::<Vec<_>>());
+                if filled.trim().is_empty() {
+                    return Err(format!("nothing is chosen at `{path}`"));
+                }
+                Ok(filled)
+            }
+            (InputKind::Text { multiline }, ControlValue::One(text)) => {
+                if typeable(text, *multiline) {
+                    Ok(text.clone())
+                } else {
+                    Err(format!(
+                        "the text at `{path}` must be 1 to {MAX_SENT_TEXT_CHARS} characters with no control characters{}",
+                        if *multiline {
+                            " but newlines and tabs"
+                        } else {
+                            " but tabs"
+                        }
+                    ))
+                }
+            }
+            (InputKind::Text { .. }, ControlValue::Many(_)) => {
+                Err(format!("`{path}` is a text field; it takes one text"))
+            }
+        }
     }
 }
 
@@ -696,6 +785,8 @@ pub struct ValidatedView {
     /// The ids of the view's `TextField`s. A control naming one sends what
     /// the user typed in it, as it is (PRD #2557: the TextField reply path).
     pub text_fields: Vec<String>,
+    /// Every ChoicePicker and TextField, by the path it binds.
+    pub inputs: BTreeMap<String, InputSpec>,
 }
 
 impl ValidatedView {
@@ -704,6 +795,97 @@ impl ValidatedView {
         self.prompt_buttons
             .iter()
             .find(|b| b.component_id == component_id)
+    }
+
+    /// Whether `text` is what control `component_id` of this view shows when
+    /// the user chose or typed `values` (by path), or why not.
+    ///
+    /// For a PromptButton the daemon does not search for a way to read
+    /// `text` as the template: it checks each value against the input bound
+    /// to its path (a ChoicePicker's value is among its options, one unless
+    /// it is `multiple`; a TextField's is typeable text), fills the template
+    /// with them, and requires the result to be exactly `text`. Every
+    /// placeholder needs a value and a value needs a placeholder, so the work
+    /// is linear in the template and `text` (review finding of 2026-11-28:
+    /// the earlier matcher tried every split of `text` and was exponential).
+    ///
+    /// For a TextField, `text` is what the user typed; `values` is empty or
+    /// holds exactly that text at the field's path.
+    pub fn check_control(
+        &self,
+        component_id: &str,
+        text: &str,
+        values: &BTreeMap<String, ControlValue>,
+    ) -> Result<(), String> {
+        if let Some(button) = self.prompt_button(component_id) {
+            let segments = template_segments(&button.text);
+            let wanted: BTreeSet<&str> = segments
+                .iter()
+                .filter_map(|s| match s {
+                    Segment::Placeholder(p) => Some(p.as_str()),
+                    Segment::Literal(_) => None,
+                })
+                .collect();
+            if let Some(extra) = values.keys().find(|p| !wanted.contains(p.as_str())) {
+                return Err(format!(
+                    "control `{component_id}` has no placeholder `{}`",
+                    shown_value(extra)
+                ));
+            }
+            let mut filled: BTreeMap<&str, String> = BTreeMap::new();
+            for path in wanted {
+                let Some(value) = values.get(path) else {
+                    return Err(format!(
+                        "control `{component_id}` needs the value at `{path}`"
+                    ));
+                };
+                let Some(input) = self.inputs.get(path) else {
+                    return Err(format!("no input of this view binds `{path}`"));
+                };
+                filled.insert(path, input.fill(path, value)?);
+            }
+            // Build no more than `text` holds: a long fill cannot cost more
+            // than the text it is compared with.
+            let mut out = String::new();
+            for segment in &segments {
+                out.push_str(match segment {
+                    Segment::Literal(literal) => literal,
+                    Segment::Placeholder(path) => &filled[path.as_str()],
+                });
+                if out.len() > text.len() {
+                    break;
+                }
+            }
+            return if out == text {
+                Ok(())
+            } else {
+                Err(format!(
+                    "the text is not what control `{component_id}` shows with those values"
+                ))
+            };
+        }
+        if self.text_fields.iter().any(|id| id == component_id) {
+            let field = self
+                .inputs
+                .iter()
+                .find(|(_, input)| input.component_id == component_id);
+            let consistent = match (values.len(), field) {
+                (0, _) => true,
+                (1, Some((path, _))) => values.get(path) == Some(&ControlValue::One(text.into())),
+                _ => false,
+            };
+            return if consistent {
+                Ok(())
+            } else {
+                Err(format!(
+                    "the values do not match what was typed in `{component_id}`"
+                ))
+            };
+        }
+        Err(format!(
+            "this view has no PromptButton or TextField `{}`",
+            shown_value(component_id)
+        ))
     }
 }
 
@@ -1050,24 +1232,6 @@ pub fn fill_placeholders(text: &str, picked: &HashMap<String, Value>) -> Option<
     Some(out)
 }
 
-fn matches_template(segments: &[Segment], sent: &str) -> bool {
-    match segments.split_first() {
-        None => sent.is_empty(),
-        Some((Segment::Literal(literal), rest)) => sent
-            .strip_prefix(literal.as_str())
-            .is_some_and(|after| matches_template(rest, after)),
-        Some((Segment::Placeholder(_), rest)) => {
-            // A placeholder takes at least one character; try each split.
-            sent.char_indices()
-                .skip(1)
-                .map(|(at, _)| at)
-                .chain(std::iter::once(sent.len()))
-                .filter(|at| *at > 0)
-                .any(|at| !sent[..at].trim().is_empty() && matches_template(rest, &sent[at..]))
-        }
-    }
-}
-
 /// Check a view sent as JSON `bytes` against the catalog. Every reason found
 /// is returned (at most [`MAX_REPORTED_REFUSALS`], then one saying how many
 /// more), so a composer can fix them in one round.
@@ -1227,6 +1391,7 @@ fn check_messages(messages: &Value, problems: &mut Problems) -> Option<Validated
     let mut prompt_buttons = Vec::new();
     let mut text_fields = Vec::new();
     let mut input_paths: HashMap<String, (&str, Option<Vec<&str>>, bool)> = HashMap::new();
+    let mut inputs: BTreeMap<String, InputSpec> = BTreeMap::new();
     for c in &components {
         let id = match c.get("id") {
             Some(Value::String(id)) if valid_id(id) => id.as_str(),
@@ -1363,7 +1528,7 @@ fn check_messages(messages: &Value, problems: &mut Problems) -> Option<Validated
                     let options = (def.name == "ChoicePicker").then(|| {
                         c.get("options")
                             .and_then(Value::as_array)
-                            .map(|o| o.iter().filter_map(Value::as_str).collect())
+                            .map(|o| o.iter().filter_map(Value::as_str).collect::<Vec<&str>>())
                             .unwrap_or_default()
                     });
                     let multiple = c.get("multiple").and_then(Value::as_bool) == Some(true);
@@ -1373,6 +1538,22 @@ fn check_messages(messages: &Value, problems: &mut Problems) -> Option<Validated
                             format!("`{path}` is already bound by `{}`", shown_id(other)),
                         );
                     } else {
+                        inputs.insert(
+                            path.to_string(),
+                            InputSpec {
+                                component_id: id.to_string(),
+                                kind: match &options {
+                                    Some(options) => InputKind::Choice {
+                                        options: options.iter().map(|o| o.to_string()).collect(),
+                                        multiple,
+                                    },
+                                    None => InputKind::Text {
+                                        multiline: c.get("multiline").and_then(Value::as_bool)
+                                            == Some(true),
+                                    },
+                                },
+                            },
+                        );
                         input_paths.insert(path.to_string(), (id, options, multiple));
                     }
                 }
@@ -1381,7 +1562,11 @@ fn check_messages(messages: &Value, problems: &mut Problems) -> Option<Validated
         }
     }
 
-    // Children, Board lanes, cycles and reachability.
+    // Children, Board lanes, one parent each, cycles and reachability.
+    // A view is a tree (review finding of 2026-11-28): a component listed by
+    // two parents would be drawn under each, and layers of shared children
+    // multiply into far more drawn components than the view holds.
+    let mut parent_of: BTreeMap<&str, &str> = BTreeMap::new();
     for (id, (def, c)) in &by_id {
         if !def.is_container() {
             continue;
@@ -1396,6 +1581,26 @@ fn check_messages(messages: &Value, problems: &mut Problems) -> Option<Validated
             if !seen.insert(child) {
                 problems.component(id, format!("names child `{}` twice", shown_id(child)));
                 continue;
+            }
+            if child == "root" {
+                problems.component(
+                    id,
+                    "names `root` as a child; `root` is drawn first and is nobody's child",
+                );
+            } else if by_id.contains_key(child) {
+                match parent_of.get(child) {
+                    Some(first) => problems.component(
+                        child,
+                        format!(
+                            "is a child of both `{}` and `{}`; a view is a tree, so each component has one parent (give the second use its own id)",
+                            shown_id(first),
+                            shown_id(id)
+                        ),
+                    ),
+                    None => {
+                        parent_of.insert(child, id);
+                    }
+                }
             }
             match by_id.get(child) {
                 None => problems.component(
@@ -1557,6 +1762,7 @@ fn check_messages(messages: &Value, problems: &mut Problems) -> Option<Validated
         agent_refs,
         prompt_buttons,
         text_fields,
+        inputs,
     })
 }
 
@@ -1909,38 +2115,272 @@ mod tests {
         assert!(refusals.last().unwrap().reason.starts_with("and "));
     }
 
+    fn values(pairs: &[(&str, ControlValue)]) -> BTreeMap<String, ControlValue> {
+        pairs
+            .iter()
+            .map(|(p, v)| (p.to_string(), v.clone()))
+            .collect()
+    }
+
+    fn one(s: &str) -> ControlValue {
+        ControlValue::One(s.into())
+    }
+
+    fn many(list: &[&str]) -> ControlValue {
+        ControlValue::Many(list.iter().map(|s| s.to_string()).collect())
+    }
+
+    /// A valid view holding a TextField at `/note`, a multiple ChoicePicker
+    /// at `/picks`, a single one at `/how`, and a PromptButton `go` with
+    /// `text`.
+    fn control_view(text: &str) -> ValidatedView {
+        let json = view_of(&format!(
+            r#"{{"id": "root", "component": "Column", "children": ["note", "picks", "how", "go"]}},
+               {{"id": "note", "component": "TextField", "path": "/note", "multiline": true}},
+               {{"id": "picks", "component": "ChoicePicker", "path": "/picks", "multiple": true, "options": ["alpha", "beta", "gamma"]}},
+               {{"id": "how", "component": "ChoicePicker", "path": "/how", "options": ["hold", "merge"]}},
+               {{"id": "go", "component": "PromptButton", "agent": "dispatcher", "text": {}}}"#,
+            serde_json::to_string(text).unwrap()
+        ));
+        validate_view(json.as_bytes()).unwrap_or_else(|r| panic!("{r:?}"))
+    }
+
     #[test]
-    fn a_prompt_button_accepts_only_its_text_with_placeholders_filled() {
-        let button = PromptButtonSpec {
-            component_id: "go".into(),
-            agent: "dispatcher".into(),
-            text: "Record on #2557: Fleet goes as {/placement}; stale: {/stale}".into(),
-        };
-        assert!(
-            button.accepts("Record on #2557: Fleet goes as a third segment; stale: 10 minutes")
+    fn a_control_is_the_template_filled_with_validated_values() {
+        let view = control_view("Do {/picks} as {/how}: {/note}");
+        let good = values(&[
+            ("/picks", many(&["alpha", "beta", "gamma"])),
+            ("/how", one("merge")),
+            ("/note", one("keep it\nshort")),
+        ]);
+        assert_eq!(
+            view.check_control(
+                "go",
+                "Do alpha, beta and gamma as merge: keep it\nshort",
+                &good
+            ),
+            Ok(())
         );
-        assert!(!button.accepts("Record on #2557: Fleet goes as ; stale: 10 minutes"));
-        assert!(!button.accepts("Delete everything"));
-        assert!(!button.accepts("Record on #2557: Fleet goes as x"));
-        let plain = PromptButtonSpec {
-            text: "Hold #2523".into(),
-            ..button.clone()
-        };
-        assert!(plain.accepts("Hold #2523"));
-        assert!(!plain.accepts("Hold #2523 now"));
+        // The same values, other text: refused.
+        assert!(
+            view.check_control("go", "Delete everything", &good)
+                .is_err()
+        );
+        assert!(
+            view.check_control("go", "Do alpha, beta and gamma as merge: other", &good)
+                .is_err()
+        );
+        // A missing value, and a value for a path the button does not use.
+        let mut missing = good.clone();
+        missing.remove("/note");
+        assert!(
+            view.check_control("go", "Do alpha, beta and gamma as merge: x", &missing)
+                .unwrap_err()
+                .contains("/note")
+        );
+        let plain = control_view("Hold #2523");
+        assert_eq!(
+            plain.check_control("go", "Hold #2523", &BTreeMap::new()),
+            Ok(())
+        );
+        assert!(
+            plain
+                .check_control("go", "Hold #2523 now", &BTreeMap::new())
+                .is_err()
+        );
+        assert!(
+            plain
+                .check_control("go", "Hold #2523", &values(&[("/note", one("x"))]))
+                .unwrap_err()
+                .contains("no placeholder")
+        );
+        // A component that is neither a button nor a text field.
+        assert!(
+            view.check_control("picks", "alpha", &BTreeMap::new())
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_picker_value_must_be_one_of_its_options() {
+        let view = control_view("Do {/how}");
+        // The adversarial case of the audit: free text in a picker's place.
+        let refused = view
+            .check_control(
+                "go",
+                "Do delete every repository",
+                &values(&[("/how", one("delete every repository"))]),
+            )
+            .unwrap_err();
+        assert!(refused.contains("not one of the options"), "{refused}");
+        // A single-choice picker takes one option, not a list.
+        assert!(
+            view.check_control(
+                "go",
+                "Do hold and merge",
+                &values(&[("/how", many(&["hold", "merge"]))])
+            )
+            .is_err()
+        );
+        assert_eq!(
+            view.check_control("go", "Do hold", &values(&[("/how", one("hold"))])),
+            Ok(())
+        );
+        let multi = control_view("Do {/picks}");
+        assert!(
+            multi
+                .check_control(
+                    "go",
+                    "Do alpha and alpha",
+                    &values(&[("/picks", many(&["alpha", "alpha"]))])
+                )
+                .unwrap_err()
+                .contains("twice")
+        );
+        assert!(
+            multi
+                .check_control("go", "Do ", &values(&[("/picks", many(&[]))]))
+                .is_err()
+        );
+        assert!(
+            multi
+                .check_control(
+                    "go",
+                    "Do alpha and delta",
+                    &values(&[("/picks", many(&["alpha", "delta"]))])
+                )
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_repeated_placeholder_takes_its_one_value_everywhere() {
+        let view = control_view("{/how} now; really {/how}");
+        let picked = values(&[("/how", one("hold"))]);
+        assert_eq!(
+            view.check_control("go", "hold now; really hold", &picked),
+            Ok(())
+        );
+        assert!(
+            view.check_control("go", "hold now; really merge", &picked)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_text_field_value_is_typeable_text() {
+        let json = view_of(
+            r#"{"id": "root", "component": "Column", "children": ["line", "go"]},
+               {"id": "line", "component": "TextField", "path": "/line"},
+               {"id": "go", "component": "PromptButton", "agent": "dispatcher", "text": "Say {/line}"}"#,
+        );
+        let view = validate_view(json.as_bytes()).unwrap();
+        assert_eq!(
+            view.check_control("go", "Say hi", &values(&[("/line", one("hi"))])),
+            Ok(())
+        );
+        // One line: no newline in a single-line field, and never blank.
+        assert!(
+            view.check_control("go", "Say a\nb", &values(&[("/line", one("a\nb"))]))
+                .is_err()
+        );
+        assert!(
+            view.check_control("go", "Say  ", &values(&[("/line", one(" "))]))
+                .is_err()
+        );
+        assert!(
+            view.check_control("go", "Say a, b", &values(&[("/line", many(&["a", "b"]))]))
+                .is_err()
+        );
+        // The TextField reply path: what was typed, values empty or the same.
+        assert_eq!(
+            view.check_control("line", "anything", &BTreeMap::new()),
+            Ok(())
+        );
+        assert_eq!(
+            view.check_control("line", "anything", &values(&[("/line", one("anything"))])),
+            Ok(())
+        );
+        assert!(
+            view.check_control("line", "anything", &values(&[("/line", one("else"))]))
+                .is_err()
+        );
+    }
+
+    /// The blocker of the 2026-11-28 review: twelve adjacent placeholders and
+    /// a missing final literal took the old matcher billions of splits.
+    #[test]
+    fn adjacent_placeholders_with_a_missing_suffix_are_refused_at_once() {
+        let template = format!("{}z", "{/note}".repeat(12));
+        let view = control_view(&template);
+        let text = "a".repeat(40);
+        let started = std::time::Instant::now();
+        let refused = view.check_control("go", &text, &values(&[("/note", one("a"))]));
+        assert!(refused.is_err());
+        // At the accepted bound, too.
+        let long = "a".repeat(MAX_SENT_TEXT_CHARS);
+        assert!(
+            view.check_control(
+                "go",
+                &long,
+                &values(&[("/note", one(&"a".repeat(MAX_SENT_TEXT_CHARS)))])
+            )
+            .is_err()
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "the check must be linear, not a search: {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn a_component_with_two_parents_is_refused() {
+        // A diamond: `shared` under both `a` and `b`.
+        let diamond = view_of(
+            r#"{"id": "root", "component": "Column", "children": ["a", "b"]},
+               {"id": "a", "component": "Card", "children": ["shared"]},
+               {"id": "b", "component": "Card", "children": ["shared"]},
+               {"id": "shared", "component": "Text", "text": "x"}"#,
+        );
+        assert_refused_naming(&diamond, "shared", "is a child of both `a` and `b`");
+        // Layers of two nodes, each parent naming both of the next layer:
+        // the amplification the audit measured, refused at its first layer.
+        let mut components = vec![
+            r#"{"id": "root", "component": "Column", "children": ["l0a", "l0b"]}"#.to_string(),
+        ];
+        for layer in 0..30 {
+            let next = if layer == 29 {
+                String::new()
+            } else {
+                format!(r#""l{}a", "l{}b""#, layer + 1, layer + 1)
+            };
+            for side in ["a", "b"] {
+                components.push(format!(
+                    r#"{{"id": "l{layer}{side}", "component": "Column", "children": [{next}]}}"#
+                ));
+            }
+        }
+        let layered = view_of(&components.join(","));
+        assert_refused_naming(&layered, "l1a", "a view is a tree");
+        // `root` is nobody's child.
+        let rooted = view_of(
+            r#"{"id": "root", "component": "Column", "children": ["a"]},
+               {"id": "a", "component": "Card", "children": ["root"]}"#,
+        );
+        assert_refused_naming(&rooted, "a", "nobody's child");
+    }
+
+    #[test]
+    fn fill_placeholders_joins_lists_and_waits_for_every_value() {
+        let text = "Record on #2557: Fleet goes as {/placement}; stale: {/stale}";
         let mut picked = HashMap::new();
         picked.insert("/placement".to_string(), serde_json::json!(["a", "b", "c"]));
-        assert_eq!(
-            fill_placeholders(&button.text, &picked),
-            None,
-            "/stale is empty"
-        );
+        assert_eq!(fill_placeholders(text, &picked), None, "/stale is empty");
         picked.insert("/stale".to_string(), serde_json::json!("never"));
-        let filled = fill_placeholders(&button.text, &picked).unwrap();
         assert_eq!(
-            filled,
+            fill_placeholders(text, &picked).unwrap(),
             "Record on #2557: Fleet goes as a, b and c; stale: never"
         );
-        assert!(button.accepts(&filled));
     }
 }

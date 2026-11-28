@@ -77,12 +77,12 @@ test("desktop/fleet-view/016 — a PromptButton sends its label exactly and show
   const label = await button.textContent();
   const before = await page.evaluate(() => {
     const row = (window as Window & { __dadFixtureFleetView: FleetHook }).__dadFixtureFleetView.snapshot().dispatchers[0];
-    return { pane: row.dispatcherPaneId, revision: row.view!.revision };
+    return { pane: row.dispatcherPaneId, revision: row.view!.revision, viewId: row.view!.viewId };
   });
   await button.click();
   await expect.poll(async () => (await calls(page)).controls.length).toBe(1);
   const request = (await calls(page)).controls[0];
-  expect(request).toEqual({ dispatcherPaneId: before.pane, revision: before.revision, sourceComponentId: "d-ren-2523-hold", text: label, requestId: expect.any(String) });
+  expect(request).toEqual({ dispatcherPaneId: before.pane, revision: before.revision, viewId: before.viewId, sourceComponentId: "d-ren-2523-hold", text: label, values: {}, requestId: expect.any(String) });
   expect(request.requestId.length).toBeGreaterThan(0);
   const delivery = page.getByTestId("fleet-view-delivery-d-ren-2523-hold");
   await expect(delivery).toContainText(/queued/i);

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { fleetControlsOnScreen, type FleetDeckControls } from "../components/FleetView";
+import { fleetControlsOnScreen, fleetPickersOnScreen, parseFleetView, resolveFleetPick, type FleetControlValues, type FleetDeckControls, type FleetPickerOnScreen } from "../components/FleetView";
 import { newFleetRequestId } from "../lib/bridge";
 import { DISPLAY_LIMITS, displayText } from "../lib/displayText";
 import type { VoiceActionContext } from "../lib/voiceActions";
@@ -8,6 +8,7 @@ import type { DeckRuntimeState, FleetDispatcher, FleetViews } from "../types";
 
 /** What Fleet's voice members say where no Fleet is on screen. */
 const FLEET_NOT_OPEN = "Open the Fleet view first: its buttons are there.";
+const FLEET_NOT_OPEN_PICK = "Open the Fleet view first: its choices are there.";
 const NO_DISPATCHER = "No dispatcher on the Fleet view composes a view, so nothing was asked.";
 const NO_SENDING = "This window cannot send text to a dispatcher.";
 const noSuchButton = (text: string) => `No button on the Fleet view says “${displayText(text, DISPLAY_LIMITS.name)}”, so nothing was sent.`;
@@ -34,7 +35,7 @@ export interface FleetViewState {
   notice: string | undefined;
   dismissNotice: () => void;
   /** The members published to voice while Fleet is offered. */
-  voice: Partial<Pick<VoiceActionContext, "refreshFleetView" | "pressFleetControl">>;
+  voice: Partial<Pick<VoiceActionContext, "refreshFleetView" | "pressFleetControl" | "pickFleetChoice">>;
 }
 
 type FleetRuntime = Pick<DeckRuntimeState, "fleetViews" | "listFleetViews" | "requestFleetView" | "sendFleetControl" | "desktopFeatures">;
@@ -101,12 +102,13 @@ export function useFleetView({ runtime, shown, open }: {
     return undefined;
   }, [deckArg]);
 
-  const press = useCallback(async (deckId: string, dispatcher: FleetDispatcher, sourceComponentId: string, text: string): Promise<string | undefined> => {
+  const press = useCallback(async (deckId: string, dispatcher: FleetDispatcher, sourceComponentId: string, text: string, values: FleetControlValues): Promise<string | undefined> => {
     const send = latest.current.runtime.sendFleetControl;
     if (!send) return NO_SENDING;
     if (!dispatcher.view) return "This dispatcher has no view to act on.";
     try {
-      await send({ dispatcherPaneId: dispatcher.dispatcherPaneId, revision: dispatcher.view.revision, sourceComponentId, text, requestId: newFleetRequestId() }, ...deckArg(deckId, dispatcher.dispatcherPaneId));
+      /* The view the press was made in (`viewId`), and the values its text was filled with: the deck sends only when they give exactly this text, in that view. */
+      await send({ dispatcherPaneId: dispatcher.dispatcherPaneId, revision: dispatcher.view.revision, viewId: dispatcher.view.viewId, sourceComponentId, text, values, requestId: newFleetRequestId() }, ...deckArg(deckId, dispatcher.dispatcherPaneId));
     } catch (error) {
       return `Not sent: ${error instanceof Error ? error.message : String(error)}`;
     }
@@ -117,7 +119,7 @@ export function useFleetView({ runtime, shown, open }: {
 
   const controlsFor = useCallback((deckId: string): FleetDeckControls => ({
     refresh: (dispatcherPaneId) => refresh(deckId, dispatcherPaneId),
-    press: (dispatcher, sourceComponentId, text) => press(deckId, dispatcher, sourceComponentId, text),
+    press: (dispatcher, sourceComponentId, text, values) => press(deckId, dispatcher, sourceComponentId, text, values),
   }), [press, refresh]);
 
   const revisionOf = useCallback((deckId: string, dispatcherPaneId: string) => (
@@ -169,9 +171,31 @@ export function useFleetView({ runtime, shown, open }: {
         const incomplete = onScreen.some((control) => control.text === undefined);
         return incomplete ? NEEDS_INPUT : noSuchButton(text);
       }
-      return press(match.deckId, match.dispatcher, match.sourceComponentId, match.text);
+      return press(match.deckId, match.dispatcher, match.sourceComponentId, match.text, match.values);
     },
-  } : {}), [press, refresh, revisionOf, shown]);
+    pickFleetChoice: (text) => {
+      if (!latest.current.open) return FLEET_NOT_OPEN_PICK;
+      const decks = Object.entries(latest.current.fleetViews ?? {});
+      const pickers: (FleetPickerOnScreen & { deckId: string })[] = decks.flatMap(([deckId, views]) => fleetPickersOnScreen(views.dispatchers).map((picker) => ({ ...picker, deckId })));
+      const resolved = resolveFleetPick(pickers, text);
+      if ("refused" in resolved) return resolved.refused;
+      const picker = resolved.picker as FleetPickerOnScreen & { deckId: string };
+      const pane = picker.dispatcher.dispatcherPaneId;
+      if (!picker.multiple) {
+        setValueFor(picker.deckId)(pane, picker.path, resolved.options[0]);
+        return undefined;
+      }
+      /* A spoken pick chooses: what is already chosen stays chosen, in the picker's own order. */
+      const held = latest.current.picked[`${picker.deckId}\u0000${pane}`];
+      const current = held && held.revision === revisionOf(picker.deckId, pane) && held.values.has(picker.path)
+        ? held.values.get(picker.path)
+        : parseFleetView(picker.dispatcher.view?.messages).data.get(picker.path);
+      const chosen = new Set(Array.isArray(current) ? current.filter((entry): entry is string => typeof entry === "string") : typeof current === "string" && current !== "" ? [current] : []);
+      for (const option of resolved.options) chosen.add(option);
+      setValueFor(picker.deckId)(pane, picker.path, picker.options.filter((option) => chosen.has(option)));
+      return undefined;
+    },
+  } : {}), [press, refresh, revisionOf, setValueFor, shown]);
 
   return {
     shown,

@@ -2040,9 +2040,10 @@ const FLEET_VIEW_UNSUPPORTED: &str =
 
 /// PRD #2557: send exactly `text` to the dispatcher in `dispatcher_pane_id`
 /// on deck `deck_id`, as the user's press of control `source_component_id`
-/// in revision `revision` of its view. Answers the inbox message's id; a
-/// repeat of `request_id` sends nothing again. A refusal is the daemon's
-/// reason.
+/// in the view `view_id` (revision `revision`), with what the user chose or
+/// typed at each of its placeholders' paths (`values`: a text, or a list of
+/// a multiple picker's options). Answers the inbox message's id; a repeat of
+/// `request_id` sends nothing again. A refusal is the daemon's reason.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn fleet_view_control(
@@ -2051,8 +2052,10 @@ async fn fleet_view_control(
     deck_id: String,
     dispatcher_pane_id: String,
     revision: u64,
+    view_id: String,
     source_component_id: String,
     text: String,
+    values: std::collections::BTreeMap<String, dot_agent_deck::fleet_view_store::ControlValue>,
     request_id: String,
 ) -> Result<String, String> {
     ensure_main_webview(&webview)?;
@@ -2061,13 +2064,15 @@ async fn fleet_view_control(
     daemon.require_compatible()?;
     let answer = daemon
         .client
-        .fleet_control(
-            &dispatcher_pane_id,
+        .fleet_control(&dot_agent_deck::fleet_view_store::FleetControlRequest {
+            dispatcher_pane_id,
             revision,
-            &source_component_id,
-            &text,
-            &request_id,
-        )
+            view_id: Some(view_id),
+            source_component_id,
+            text,
+            values,
+            request_id,
+        })
         .await
         .map_err(|error| safe_message(error.to_string()))?;
     match answer {

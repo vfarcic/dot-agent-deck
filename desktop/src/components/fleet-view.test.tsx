@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AgentOverview } from "./AgentOverview";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
 import { OVERVIEW_MODE_STORAGE_KEY, readOverviewMode } from "../lib/agentCards";
-import { ASKED_AT, COMPOSED_AT, CONTROL_TEXT, DECK, PANE, SENT_AT, clockAt, fleetRuntime, fleetViews, messagesWith, roundThreeViews } from "../test/fleetView";
+import { ASKED_AT, COMPOSED_AT, CONTROL_TEXT, DECK, PANE, SENT_AT, VIEW_ID, clockAt, fleetRuntime, fleetViews, messagesWith, roundThreeViews } from "../test/fleetView";
 
 beforeEach(() => {
   window.localStorage.clear();
@@ -144,7 +144,7 @@ describe("desktop/fleet-view — the dispatcher's view on the dashboard", () => 
     expect(button.textContent).toBe(text);
     await act(async () => { fireEvent.click(button); });
     expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
-    expect(runtime.sendFleetControl).toHaveBeenCalledWith({ dispatcherPaneId: PANE, revision: 7, sourceComponentId: "send-control", text, requestId: expect.any(String) });
+    expect(runtime.sendFleetControl).toHaveBeenCalledWith({ dispatcherPaneId: PANE, revision: 7, viewId: VIEW_ID, sourceComponentId: "send-control", text, values: { "/picks": ["alpha", "beta", "gamma"], "/note": answer }, requestId: expect.any(String) });
     const request = runtime.sendFleetControl.mock.calls[0][0];
     expect(request.requestId.length).toBeGreaterThan(0);
     for (const state of ["queued", "delivered"] as const) {

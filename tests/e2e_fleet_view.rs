@@ -768,8 +768,10 @@ fn fleet_view_control_001_exact_text_delivery_and_request_id_dedupe() {
     accepted(&test, &dispatcher, &view(), 1);
     let before = ids(&test, &dispatcher);
     let other_before = ids(&test, &other);
+    // Since the 2026-11-28 review a control names the view it was pressed in.
+    let view_id = view_id_of(&test, &dispatcher);
     let control = json!({"op":"fleet-control", "dispatcher_pane_id":dispatcher.id,
-        "revision":1, "source_component_id":"send-control", "text":CONTROL_TEXT,
+        "revision":1, "view_id":view_id, "source_component_id":"send-control", "text":CONTROL_TEXT,
         "request_id":"fleet-control-2557-dedupe"});
     let first = inbox::attach(&test.daemon, control.clone());
     assert_eq!(first["ok"], true, "FleetControl: {first}");
@@ -813,4 +815,156 @@ fn fleet_view_control_001_exact_text_delivery_and_request_id_dedupe() {
         }),
         "acknowledged control must read delivered"
     );
+}
+
+/// The `view_id` the listing gives `pane`'s stored view.
+fn view_id_of(test: &FleetDeck, pane: &Pane) -> String {
+    let row = entry(test, pane);
+    row["view"]["view_id"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .unwrap_or_else(|| panic!("a stored view has a view_id: {row}"))
+        .to_owned()
+}
+
+/// Scenario: A dispatcher publishes a view; it is stopped and a new dispatcher starts in the same pane and publishes the same view, again as revision one. Pressing the old view's button, with the same revision, component id and text, is refused and sends nothing, as is a press naming no view; the new view's press is delivered.
+#[test]
+#[spec("fleet-view/control/002")]
+fn fleet_view_control_002_a_press_in_a_replaced_dispatchers_view_is_refused() {
+    let test = FleetDeck::new(&[]);
+    let first = test.dispatcher("fleet-restart");
+    accepted(&test, &first, &view(), 1);
+    let old_view_id = view_id_of(&test, &first);
+    let pane_id = first.id.clone();
+    let old_agent = first.agent.clone();
+    // Stop the first generation; the pane leaves the listing once it is gone.
+    drop(first);
+    assert!(
+        common::wait_until(common::load_scaled(WAIT), || {
+            list(&test)["dispatchers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|row| row["dispatcher_pane_id"] != pane_id.as_str())
+        }),
+        "the stopped dispatcher must leave the listing: {}",
+        list(&test)
+    );
+    let second = test.dispatcher("fleet-restart");
+    assert_eq!(second.id, pane_id, "the same pane");
+    assert_ne!(second.agent, old_agent, "a new generation");
+    accepted(&test, &second, &view(), 1);
+    let new_view_id = view_id_of(&test, &second);
+    assert_ne!(new_view_id, old_view_id, "a view id is never reused");
+    let before = ids(&test, &second);
+    let press = |view_id: Option<&str>, request_id: &str| {
+        let mut control = json!({"op":"fleet-control", "dispatcher_pane_id":pane_id,
+            "revision":1, "source_component_id":"send-control", "text":CONTROL_TEXT,
+            "request_id":request_id});
+        if let Some(view_id) = view_id {
+            control["view_id"] = json!(view_id);
+        }
+        inbox::attach(&test.daemon, control)
+    };
+    let stale = press(Some(&old_view_id), "fleet-control-2557-stale");
+    assert_eq!(stale["ok"], false, "a press in the old view: {stale}");
+    assert!(
+        stale["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("no longer shown") && e.contains("nothing was sent")),
+        "the refusal says the view is gone: {stale}"
+    );
+    let unnamed = press(None, "fleet-control-2557-unnamed");
+    assert_eq!(unnamed["ok"], false, "a press naming no view: {unnamed}");
+    assert!(
+        unnamed["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("view_id")),
+        "{unnamed}"
+    );
+    assert_eq!(
+        ids(&test, &second),
+        before,
+        "nothing reached the new dispatcher"
+    );
+    let fresh = press(Some(&new_view_id), "fleet-control-2557-fresh");
+    assert_eq!(fresh["ok"], true, "a press in the new view: {fresh}");
+    let added: Vec<_> = messages(&test, &second)
+        .into_iter()
+        .filter(|m| !before.contains(&m["id"].as_str().unwrap().to_owned()))
+        .collect();
+    assert_eq!(added.len(), 1, "{added:?}");
+    assert_eq!(message_body(&added[0]), CONTROL_TEXT);
+}
+
+/// Scenario: A dispatcher publishes a view with a hold-or-merge picker, a text field and buttons using them. A press whose picker value is not one of the offered options, and a press of twelve adjacent text placeholders whose final letter is missing, are both refused at once and send nothing; the picker's button with an offered option is delivered with exactly its filled text.
+#[test]
+#[spec("fleet-view/control/003")]
+fn fleet_view_control_003_values_are_checked_against_the_views_inputs() {
+    let test = FleetDeck::new(&[]);
+    let dispatcher = test.dispatcher("fleet-values");
+    let fixture: Value = serde_json::from_str(ROUND_THREE).unwrap();
+    let adjacent = format!("{}z", "{/note}".repeat(12));
+    let messages_sent = json!([
+        fixture[0],
+        {"version":"1.0", "updateComponents":{"surfaceId":"fleet", "components":[
+            {"id":"root", "component":"Column", "children":["how", "note", "pick-go", "many-go"]},
+            {"id":"how", "component":"ChoicePicker", "path":"/how", "options":["hold", "merge"]},
+            {"id":"note", "component":"TextField", "path":"/note"},
+            {"id":"pick-go", "component":"PromptButton", "agent":"dispatcher", "text":"Do {/how} now"},
+            {"id":"many-go", "component":"PromptButton", "agent":"dispatcher", "text":adjacent}
+        ]}},
+        {"version":"1.0", "updateDataModel":{"surfaceId":"fleet", "path":"/composedAt", "value":chrono::Utc::now().to_rfc3339()}}
+    ]);
+    accepted(&test, &dispatcher, &messages_sent, 1);
+    let view_id = view_id_of(&test, &dispatcher);
+    let before = ids(&test, &dispatcher);
+    let press = |component: &str, text: &str, values: Value, request_id: &str| {
+        inbox::attach(
+            &test.daemon,
+            json!({"op":"fleet-control", "dispatcher_pane_id":dispatcher.id, "revision":1,
+                "view_id":view_id, "source_component_id":component, "text":text,
+                "values":values, "request_id":request_id}),
+        )
+    };
+    let offered = press(
+        "pick-go",
+        "Do delete every repository now",
+        json!({"/how":"delete every repository"}),
+        "fleet-control-2557-offered",
+    );
+    assert_eq!(offered["ok"], false, "{offered}");
+    assert!(
+        offered["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("not one of the options")),
+        "{offered}"
+    );
+    let started = Instant::now();
+    let adversarial = press(
+        "many-go",
+        &"a".repeat(40),
+        json!({"/note":"a"}),
+        "fleet-control-2557-adjacent",
+    );
+    let took = started.elapsed();
+    assert_eq!(adversarial["ok"], false, "{adversarial}");
+    assert!(
+        took < common::load_scaled(Duration::from_secs(5)),
+        "the refusal is immediate, not a search: {took:?}"
+    );
+    assert_eq!(ids(&test, &dispatcher), before, "nothing was sent");
+    let chosen = press(
+        "pick-go",
+        "Do merge now",
+        json!({"/how":"merge"}),
+        "fleet-control-2557-chosen",
+    );
+    assert_eq!(chosen["ok"], true, "{chosen}");
+    let added: Vec<_> = messages(&test, &dispatcher)
+        .into_iter()
+        .filter(|m| !before.contains(&m["id"].as_str().unwrap().to_owned()))
+        .collect();
+    assert_eq!(added.len(), 1, "{added:?}");
+    assert_eq!(message_body(&added[0]), "Do merge now");
 }

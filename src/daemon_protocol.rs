@@ -3782,8 +3782,19 @@ pub enum AttachRequest {
     FleetControl {
         dispatcher_pane_id: String,
         revision: u64,
+        /// The listing's `view_id` of the view the control was pressed in;
+        /// the daemon refuses a control without it, or naming a view it no
+        /// longer shows. Optional on the wire only so the field is additive.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        view_id: Option<String>,
         source_component_id: String,
         text: String,
+        /// What the user chose or typed, by input path, for every
+        /// placeholder of a PromptButton's text; the daemon fills the
+        /// template with them and requires exactly `text`
+        /// ([`crate::fleet_view::ValidatedView::check_control`]).
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        values: std::collections::BTreeMap<String, crate::fleet_view::ControlValue>,
         request_id: String,
     },
     /// PRD #1666 part 3 (Q35-14b, OQ10): the `e2e` build's control of an
@@ -8766,15 +8777,19 @@ async fn handle_connection(
         AttachRequest::FleetControl {
             dispatcher_pane_id,
             revision,
+            view_id,
             source_component_id,
             text,
+            values,
             request_id,
         } => {
             let request = crate::fleet_view_store::FleetControlRequest {
                 dispatcher_pane_id,
                 revision,
+                view_id,
                 source_component_id,
                 text,
+                values,
                 request_id,
             };
             let resp = match crate::fleet_view_store::control(&registry, &state, request).await {

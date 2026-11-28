@@ -260,6 +260,8 @@ const RUN_CARD_ACTION_BATCH_INVOKE: keyof typeof VOICE_ACTIONS = "runCardActionB
 const RUN_SELECTION_BATCH_INVOKE: keyof typeof VOICE_ACTIONS = "runSelectionBatch";
 /** PRD #2557 — the Fleet view's button press, which takes its `card_action` param as the button's text. */
 const PRESS_FLEET_CONTROL_INVOKE: keyof typeof VOICE_ACTIONS = "pressFleetControl";
+/** PRD #2557 — a Fleet ChoicePicker's pick, which takes its `card_action` param as the option's words. */
+const PICK_FLEET_CHOICE_INVOKE: keyof typeof VOICE_ACTIONS = "pickFleetChoice";
 /* PRD #2374 decision 2026-11-24 — the card actions editor's rows that name an action by its label. */
 const CARD_ACTION_EDITOR_INVOKES: readonly (keyof typeof VOICE_ACTIONS)[] = ["editCardAction", "removeCardAction"];
 /*
@@ -1565,6 +1567,8 @@ export function DeckShell({ runtime, orchestrationPlatformIssue, initialView = {
          own slice), each for its own row only. */
       /* PRD #2557 — a Fleet button's text as the user said it, held to the transcript like a card action's label. */
       ...(outcome.invoke === PRESS_FLEET_CONTROL_INVOKE && namedCardAction ? { text: namedCardAction.value } : {}),
+      /* PRD #2557 — the words of a Fleet picker's option(s), held to the transcript the same way. */
+      ...(outcome.invoke === PICK_FLEET_CHOICE_INVOKE && namedCardAction ? { text: namedCardAction.value } : {}),
       ...((outcome.invoke === RUN_CARD_ACTION_INVOKE || outcome.invoke === RUN_CARD_ACTION_BATCH_INVOKE || outcome.invoke === RUN_SELECTION_BATCH_INVOKE || CARD_ACTION_EDITOR_INVOKES.includes(outcome.invoke as keyof typeof VOICE_ACTIONS)) && namedCardAction ? { cardActionLabel: namedCardAction.value } : {}),
     };
     let moved = false;

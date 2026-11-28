@@ -373,8 +373,12 @@ fn fleet_view_live_001_real_dispatcher_composes_the_view_and_acts_on_a_pressed_c
         &AttachRequest::FleetControl {
             dispatcher_pane_id: pane.clone(),
             revision: view.revision,
+            // The view the press was made in; the button has no placeholder,
+            // so it sends no values.
+            view_id: Some(view.view_id.clone()),
             source_component_id: button_id.clone(),
             text: text.clone(),
+            values: Default::default(),
             request_id: request_id.clone(),
         },
     )

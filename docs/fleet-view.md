@@ -46,7 +46,7 @@ The deck keeps these current from the time a dispatcher's view arrives until the
 
 Every control in a view sends text to the dispatcher that composed it, and nothing else: no control runs a command, and none reaches another agent. The dispatcher picks the control that fits each decision: a button for an answer it can predict (merge it, hold it), choices or checkboxes when you can pick several things, and a text box for anything it cannot predict.
 
-**A button shows exactly the text it sends.** Its label is the text. When it includes what you picked in the view's choices or typed in its text box, the app shows the finished text before it goes. After you press it, the item shows the text that was sent, when, and whether it was delivered to the dispatcher or is waiting in its inbox.
+**A button shows exactly the text it sends.** Its label is the text. When it includes what you picked in the view's choices or typed in its text box, the app shows the finished text before it goes. After you press it, the item shows the text that was sent, when, and whether it was delivered to the dispatcher or is waiting in its inbox. A press acts only on the view you made it in: if the dispatcher has sent a newer view or was restarted in the meantime, nothing is sent and the button says so; press again in the view now shown.
 
 Work that is going well usually offers no controls, since nothing waits on you there.
 
@@ -89,8 +89,9 @@ With [voice control](desktop/voice.md) on, on the Dashboard:
 | "show fleet" or "show the fleet view" | Switches the Dashboard to the Fleet view. |
 | "refresh fleet view" | Asks every dispatcher on the Fleet view for a fresh view, as each one's **Refresh** does. |
 | "press" and a button's text, such as "press hold 2523" | Presses the Fleet view's button with that text, which sends exactly its text to its dispatcher. When more than one button matches, nothing is sent and the app asks you to say more of the text. |
+| "pick" and an option, such as "pick merge" or "pick alpha and beta" | Picks that option (or, in a choice that takes several, those options) in the Fleet view's choice that offers it. A pick sends nothing: the buttons that use the choice show their new text, and you press one to send it. When no choice offers the option, or more than one does, nothing is picked and the app says so. |
 
-Choices and checkboxes in a view are picked with the mouse or keyboard: voice presses a button whose text is complete, and a button that needs a pick first stays disabled until you make it.
+Text boxes in a view are typed into with the keyboard; voice picks choices and presses buttons.
 
 ## In the TUI
 

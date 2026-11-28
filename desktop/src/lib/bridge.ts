@@ -3562,6 +3562,8 @@ class FixtureDeckBridge implements DeckBridge {
     const views = this.fleetViews();
     const row = views?.dispatchers.find((candidate) => candidate.dispatcherPaneId === request.dispatcherPaneId);
     if (!views || !row) throw new Error(`no dispatcher is listed in pane ${request.dispatcherPaneId}`);
+    /* As the deck does: a press names the view it was made in. */
+    if (row.view?.viewId !== request.viewId) throw new Error("the view this control was pressed in is no longer shown; nothing was sent");
     const repeat = row.deliveries.find((delivery) => delivery.requestId === request.requestId);
     if (repeat) return { messageId: repeat.messageId ?? "m-fixture-fleet" };
     this.fleetCalls.controls.push({ ...request });
@@ -6632,7 +6634,7 @@ export class TauriDeckBridge implements DeckBridge {
     const invoke = await this.getInvoke();
     const target = deckId ?? this.selectedFleetDeck();
     if (target === undefined) throw new Error("no daemon is selected to send the control to");
-    const messageId = await invoke<string>("fleet_view_control", { deckId: target, dispatcherPaneId: request.dispatcherPaneId, revision: request.revision, sourceComponentId: request.sourceComponentId, text: request.text, requestId: request.requestId });
+    const messageId = await invoke<string>("fleet_view_control", { deckId: target, dispatcherPaneId: request.dispatcherPaneId, revision: request.revision, viewId: request.viewId, sourceComponentId: request.sourceComponentId, text: request.text, values: request.values, requestId: request.requestId });
     return { messageId };
   }
 

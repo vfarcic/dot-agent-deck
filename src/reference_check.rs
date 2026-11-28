@@ -169,6 +169,13 @@ fn label_color(value: Option<&serde_json::Value>) -> Option<String> {
 /// dropped while its label stays. A `labels` value that is not a list reads
 /// as none rather than failing the lookup.
 pub fn labels_of(json: &str) -> Vec<IssueLabel> {
+    let mut labels = every_label_of(json);
+    labels.truncate(MAX_LABELS);
+    labels
+}
+
+/// Every label [`labels_of`] reads, before it keeps at most [`MAX_LABELS`].
+fn every_label_of(json: &str) -> Vec<IssueLabel> {
     let Ok(Labelled { labels }) = serde_json::from_str::<Labelled>(json) else {
         return Vec::new();
     };
@@ -188,8 +195,25 @@ pub fn labels_of(json: &str) -> Vec<IssueLabel> {
                 color: label_color(label.get("color")),
             })
         })
-        .take(MAX_LABELS)
         .collect()
+}
+
+/// Whether `label` is one of [`NEEDS_PERSON_LABELS`].
+fn needs_person_label(label: &IssueLabel) -> bool {
+    NEEDS_PERSON_LABELS
+        .iter()
+        .any(|wanted| label.name.eq_ignore_ascii_case(wanted))
+}
+
+/// A pull request's labels as its answer keeps them: at most [`MAX_LABELS`],
+/// the [`NEEDS_PERSON_LABELS`] first so the cap never hides the label its
+/// verdict reads, the rest in `gh`'s order.
+fn pull_request_labels_kept(all: &[IssueLabel]) -> Vec<IssueLabel> {
+    let (mut kept, rest): (Vec<IssueLabel>, Vec<IssueLabel>) =
+        all.iter().cloned().partition(needs_person_label);
+    kept.extend(rest);
+    kept.truncate(MAX_LABELS);
+    kept
 }
 
 /// The page a lookup of `asked` answered with `url`, as its canonical
@@ -298,12 +322,7 @@ pub fn verdict(
     if ci_state == Some(PullRequestChecksState::Pending) || ci.is_some_and(|c| c.pending > 0) {
         return V::CiRunning;
     }
-    let needs_person = labels.iter().any(|label| {
-        NEEDS_PERSON_LABELS
-            .iter()
-            .any(|wanted| label.name.eq_ignore_ascii_case(wanted))
-    });
-    if needs_person {
+    if labels.iter().any(needs_person_label) {
         return V::NeedsPerson;
     }
     if matches!(
@@ -335,14 +354,18 @@ pub fn parse_pr_reference(
     }
     let url = answered_page(&pr.url, asked, true)?;
     let merge_state = merge_state_of(json);
-    let pull_request_labels = labels_of(json);
+    // The verdict reads every label gh returned; only the kept list is
+    // bounded (review finding of 2026-11-28: a `needs-human-eye` past the
+    // twentieth label read as ready to merge).
+    let every_label = every_label_of(json);
     let verdict = verdict(
         pr.state,
         merge_state,
         pr.checks.as_ref(),
         pr.review,
-        &pull_request_labels,
+        &every_label,
     );
+    let pull_request_labels = pull_request_labels_kept(&every_label);
     Ok(RefAnswer {
         state: pr.state,
         ci: pr.checks,
@@ -2426,6 +2449,41 @@ mod tests {
         .unwrap();
         assert_eq!(issue.verdict, None);
         assert!(issue.pull_request_labels.is_empty());
+    }
+
+    /// Review finding of 2026-11-28: the verdict read the labels after the
+    /// display cap, so `needs-human-eye` as the twenty-first label of a
+    /// clean, approved, green pull request read as ready to merge.
+    #[test]
+    fn a_needs_person_label_past_the_cap_still_decides_the_verdict() {
+        let asked = resolved("o/r", ReferenceKind::PullRequest, 7);
+        let mut labels: Vec<serde_json::Value> = (0..MAX_LABELS)
+            .map(|n| serde_json::json!({"name": format!("l{n}")}))
+            .collect();
+        labels.push(serde_json::json!({"name": "needs-human-eye", "color": "d73a4a"}));
+        labels.push(serde_json::json!({"name": "after"}));
+        let answer = parse_pr_reference(
+            &pr_json_with(serde_json::json!({"labels": labels})),
+            &asked,
+            at(),
+        )
+        .unwrap();
+        assert_eq!(answer.verdict, Some(PullRequestVerdict::NeedsPerson));
+        // The kept list shows the label the verdict read, within the cap.
+        assert_eq!(answer.pull_request_labels.len(), MAX_LABELS);
+        assert_eq!(answer.pull_request_labels[0].name, "needs-human-eye");
+        assert_eq!(answer.pull_request_labels[1].name, "l0");
+        // The same labels without it: the verdict the rest of the reply gives.
+        let without: Vec<serde_json::Value> = (0..MAX_LABELS + 2)
+            .map(|n| serde_json::json!({"name": format!("l{n}")}))
+            .collect();
+        let clean = parse_pr_reference(
+            &pr_json_with(serde_json::json!({"labels": without})),
+            &asked,
+            at(),
+        )
+        .unwrap();
+        assert_eq!(clean.verdict, Some(PullRequestVerdict::ReadyToMerge));
     }
 
     /// One verdict case: what it shows, the verdict wanted, and the state,

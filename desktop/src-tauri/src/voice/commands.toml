@@ -2852,6 +2852,29 @@ try_saying  = "press {text}"
   name = "text"
   kind = "card_action"
 
+# PRD #2557 — an option of a ChoicePicker a dispatcher composed in its Fleet
+# view, picked by its words. A pick sends nothing: it fills the text a button
+# shows, which is then pressed with `press_fleet_control`.
+[[commands]]
+id          = "pick_fleet_choice"
+description = """Pick an option of a choice (checkboxes, chips or a dropdown) in a dispatcher's view on the
+agent dashboard's Fleet view, such as "merge" or "a third segment". Use when the user says
+"pick <option>", "choose <option>", "select <option>" or "tick <option>" while the Fleet view is
+shown; several options of one choice are said together, "pick alpha and beta". Set `text` to the
+option's words exactly as the user said them, the options joined with "and" when there are several.
+A pick sends nothing to the dispatcher: it fills the text a button shows, and pressing that button
+is `press_fleet_control`. Switching the dashboard's view is `set_overview_mode`."""
+invoke      = "pickFleetChoice"
+screens     = ["overview"]
+unavailable_hint = "a Fleet view's choices are picked on the agent dashboard's Fleet view"
+report      = "Picked {text}."
+asks_to     = "pick an option of a dispatcher's Fleet view"
+try_saying  = "pick {text}"
+
+  [[commands.params]]
+  name = "text"
+  kind = "card_action"
+
 [[commands]]
 id          = "show_agent_card"
 description = """Open one agent's CARD: that agent's pane on its Card tab, showing what the agent

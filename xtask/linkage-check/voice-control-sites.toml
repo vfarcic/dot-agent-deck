@@ -868,31 +868,13 @@ reason = "Settings → Daemons Remove: deletes a saved endpoint; kept off voice 
 file = "desktop/src/components/FleetView.tsx"
 handler = "onChange"
 code = "(event) => ctx.setValue(path, event.target.value)"
-reason = "PRD #2557: a keystroke or choice into a field of a dispatcher's Fleet view (its TextField, or a dropdown ChoicePicker), which only fills the text a PromptButton shows; nothing is sent until that button is pressed, which dispatches through `pressFleetControl` (voice presses it by its text)."
+reason = "PRD #2557: a keystroke into a TextField of a dispatcher's Fleet view (single- or multi-line), which only fills the text a PromptButton shows; nothing is sent until that button is pressed, which dispatches through `pressFleetControl` (voice presses it by its text). A field is typed into, not spoken; the view's ChoicePickers dispatch through `pickFleetChoice`."
 
 [[site]]
 file = "desktop/src/components/FleetView.tsx"
 handler = "onChange"
 code = "(event) => ctx.setValue(path, event.target.value)"
-reason = "PRD #2557: a keystroke or choice into a field of a dispatcher's Fleet view (its TextField, or a dropdown ChoicePicker), which only fills the text a PromptButton shows; nothing is sent until that button is pressed, which dispatches through `pressFleetControl` (voice presses it by its text)."
-
-[[site]]
-file = "desktop/src/components/FleetView.tsx"
-handler = "onChange"
-code = "(event) => ctx.setValue(path, event.target.value)"
-reason = "PRD #2557: a keystroke or choice into a field of a dispatcher's Fleet view (its TextField, or a dropdown ChoicePicker), which only fills the text a PromptButton shows; nothing is sent until that button is pressed, which dispatches through `pressFleetControl` (voice presses it by its text)."
-
-[[site]]
-file = "desktop/src/components/FleetView.tsx"
-handler = "onChange"
-code = "() => ctx.setValue(path, pick(option))"
-reason = "Gap: PRD #2557: ticks or picks one option of a dispatcher's Fleet view ChoicePicker (checkbox, radio or chip), which fills the text a PromptButton shows; nothing is sent until that button is pressed through `pressFleetControl`. Voice presses a button by its text but cannot pick an option yet, so a button whose text needs a pick is not voice-reachable."
-
-[[site]]
-file = "desktop/src/components/FleetView.tsx"
-handler = "onClick"
-code = "() => ctx.setValue(path, pick(option))"
-reason = "Gap: PRD #2557: ticks or picks one option of a dispatcher's Fleet view ChoicePicker (checkbox, radio or chip), which fills the text a PromptButton shows; nothing is sent until that button is pressed through `pressFleetControl`. Voice presses a button by its text but cannot pick an option yet, so a button whose text needs a pick is not voice-reachable."
+reason = "PRD #2557: a keystroke into a TextField of a dispatcher's Fleet view (single- or multi-line), which only fills the text a PromptButton shows; nothing is sent until that button is pressed, which dispatches through `pressFleetControl` (voice presses it by its text). A field is typed into, not spoken; the view's ChoicePickers dispatch through `pickFleetChoice`."
 
 # --- desktop/src/components/GitHubPanel.tsx ---
 

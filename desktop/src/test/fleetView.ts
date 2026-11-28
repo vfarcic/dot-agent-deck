@@ -7,8 +7,10 @@ import { DEFAULT_DESKTOP_FEATURES, type DeckRuntimeState } from "../types";
 export interface FleetControlRequest {
   dispatcherPaneId: string;
   revision: number;
+  viewId: string;
   sourceComponentId: string;
   text: string;
+  values: Record<string, string | string[]>;
   requestId: string;
 }
 export interface FleetViews {
@@ -17,7 +19,7 @@ export interface FleetViews {
     agentId: string;
     name: string;
     status: string;
-    view: { revision: number; composedAt: string; messages: unknown[] } | null;
+    view: { revision: number; viewId: string; composedAt: string; messages: unknown[] } | null;
     checkedRefs: Record<string, unknown>;
     askedAt: string | null;
     notAnswering: boolean;
@@ -38,6 +40,7 @@ export const CONTROL_TEXT = "Merge #2557 only after the checks pass — do not m
 export const PANE = "pane-fleet-dispatcher";
 export const UNOWNED = "pane-fleet-unowned";
 export const DECK = FIXTURE_DAEMON_ID;
+export const VIEW_ID = "fleet-dispatcher-7-0011223344556677";
 
 export function messagesWith(components: Record<string, unknown>[], data: Record<string, unknown> = {}): unknown[] {
   return [
@@ -52,7 +55,7 @@ export function fleetViews(messages: unknown[] = messagesWith([
   { id: "send-control", component: "PromptButton", agent: "dispatcher", text: CONTROL_TEXT },
 ])): FleetViews {
   return {
-    dispatchers: [{ dispatcherPaneId: PANE, agentId: "fleet-dispatcher", name: "Fleet dispatcher", status: "working", view: { revision: 7, composedAt: COMPOSED_AT, messages }, checkedRefs: {}, askedAt: ASKED_AT, notAnswering: false, deliveries: [] }],
+    dispatchers: [{ dispatcherPaneId: PANE, agentId: "fleet-dispatcher", name: "Fleet dispatcher", status: "working", view: { revision: 7, viewId: VIEW_ID, composedAt: COMPOSED_AT, messages }, checkedRefs: {}, askedAt: ASKED_AT, notAnswering: false, deliveries: [] }],
     unownedAgents: [UNOWNED],
   };
 }

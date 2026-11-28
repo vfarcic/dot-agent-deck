@@ -845,7 +845,7 @@ export function fixtureFleetViews(messages: unknown[]): FleetViews {
       agentId: "1",
       name: "dispatcher",
       status: "idle",
-      view: { revision: 3, composedAt: "2026-11-27T20:40:00Z", messages },
+      view: { revision: 3, viewId: "fixture-dispatcher-3-0123456789abcdef", composedAt: "2026-11-27T20:40:00Z", messages },
       checkedRefs: {},
       askedAt: null,
       notAnswering: false,

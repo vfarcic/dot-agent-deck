@@ -4677,19 +4677,16 @@ impl DaemonClient {
             .ok_or_else(|| ClientError::Malformed("request-fleet-view answered no result".into()))
     }
 
-    /// PRD #2557: send exactly `text` to the dispatcher in
-    /// `dispatcher_pane_id`, as the user's press of control
-    /// `source_component_id` in revision `revision` of its view. A repeat of
-    /// `request_id` answers the first press's message id and sends nothing
-    /// again. A refusal is [`ClientError::Server`] with the daemon's reason.
-    /// Withheld like [`Self::list_fleet_views`].
+    /// PRD #2557: send exactly `request.text` to the dispatcher in
+    /// `request.dispatcher_pane_id`, as the user's press of control
+    /// `source_component_id` in the view `view_id` (revision `revision`),
+    /// with the values the user chose or typed. A repeat of `request_id`
+    /// answers the first press's message id and sends nothing again. A
+    /// refusal is [`ClientError::Server`] with the daemon's reason. Withheld
+    /// like [`Self::list_fleet_views`].
     pub async fn fleet_control(
         &self,
-        dispatcher_pane_id: &str,
-        revision: u64,
-        source_component_id: &str,
-        text: &str,
-        request_id: &str,
+        request: &crate::fleet_view_store::FleetControlRequest,
     ) -> Result<GatedQuery<crate::fleet_view_store::FleetControlResult>, ClientError> {
         let Some((mut rd, mut wr, _)) = self
             .follow_on_connection(crate::daemon_protocol::CAP_FLEET_VIEW)
@@ -4701,11 +4698,13 @@ impl DaemonClient {
             &mut rd,
             &mut wr,
             &AttachRequest::FleetControl {
-                dispatcher_pane_id: dispatcher_pane_id.to_string(),
-                revision,
-                source_component_id: source_component_id.to_string(),
-                text: text.to_string(),
-                request_id: request_id.to_string(),
+                dispatcher_pane_id: request.dispatcher_pane_id.clone(),
+                revision: request.revision,
+                view_id: request.view_id.clone(),
+                source_component_id: request.source_component_id.clone(),
+                text: request.text.clone(),
+                values: request.values.clone(),
+                request_id: request.request_id.clone(),
             },
         )
         .await?;
@@ -8240,7 +8239,17 @@ mod tests {
                 Ok(GatedQuery::Answered(_))
             ),
             22 => matches!(
-                client.fleet_control("p", 1, "go", "Merge it", "r-1").await,
+                client
+                    .fleet_control(&crate::fleet_view_store::FleetControlRequest {
+                        dispatcher_pane_id: "p".into(),
+                        revision: 1,
+                        view_id: Some("1-1-00".into()),
+                        source_component_id: "go".into(),
+                        text: "Merge it".into(),
+                        values: Default::default(),
+                        request_id: "r-1".into(),
+                    })
+                    .await,
                 Ok(GatedQuery::Answered(r)) if r.message_id == "m-1"
             ),
             _ => matches!(

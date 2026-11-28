@@ -2973,6 +2973,9 @@ pub struct FleetDispatcherDto {
 #[serde(rename_all = "camelCase")]
 pub struct FleetViewSnapshotDto {
     pub revision: u64,
+    /// The view's identity: a control names it, so a press acts only on
+    /// the view it was made in.
+    pub view_id: String,
     pub composed_at: String,
     pub messages: serde_json::Value,
 }
@@ -3036,6 +3039,7 @@ impl From<dot_agent_deck::fleet_view_store::FleetDispatcher> for FleetDispatcher
             status: row.status,
             view: row.view.map(|view| FleetViewSnapshotDto {
                 revision: view.revision,
+                view_id: view.view_id,
                 composed_at: rfc3339(&view.composed_at),
                 messages: view.messages,
             }),
@@ -6861,7 +6865,7 @@ mod fleet_view_dto_tests {
                 "agent_id": "a1",
                 "name": "dispatcher",
                 "status": "idle",
-                "view": {"revision": 3, "composed_at": "2026-11-28T13:17:00Z", "messages": [{"version": "1.0"}]},
+                "view": {"revision": 3, "view_id": "a1-3-00ff", "composed_at": "2026-11-28T13:17:00Z", "messages": [{"version": "1.0"}]},
                 "asked_at": "2026-11-28T13:19:00Z",
                 "not_answering": true,
                 "deliveries": [{
@@ -6885,6 +6889,7 @@ mod fleet_view_dto_tests {
         let row = &wire["dispatchers"][0];
         assert_eq!(row["dispatcherPaneId"], "p1");
         assert_eq!(row["view"]["revision"], 3);
+        assert_eq!(row["view"]["viewId"], "a1-3-00ff");
         assert_eq!(row["view"]["composedAt"], "2026-11-28T13:17:00Z");
         assert_eq!(row["view"]["messages"], json!([{"version": "1.0"}]));
         assert_eq!(row["askedAt"], "2026-11-28T13:19:00Z");

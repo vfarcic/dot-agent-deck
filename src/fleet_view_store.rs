@@ -28,6 +28,9 @@ use crate::agent_cards::CheckedReference;
 use crate::agent_pty::AgentPtyRegistry;
 use crate::authoring_seeds::AuthoringKind;
 use crate::event::BroadcastMsg;
+/// Re-exported for the desktop, which reads the fleet view's wire from this
+/// module only (linkage-check rule 12's allowlist names this module).
+pub use crate::fleet_view::ControlValue;
 use crate::fleet_view::{DeckRefKind, ValidatedView};
 use crate::github_refs::ReferenceKind;
 use crate::pull_request_info::MainCiResult;
@@ -168,6 +171,13 @@ pub struct FleetDispatcher {
 pub struct FleetViewSnapshot {
     /// 1 for the dispatcher generation's first view, one more for each after.
     pub revision: u64,
+    /// This stored view's identity, never reused: not by the next revision,
+    /// not by another generation in the same pane (whose revisions start at
+    /// 1 again), not after a daemon restart. A control names it, so a press
+    /// in a view the user saw can only act on that view (review finding of
+    /// 2026-11-28).
+    #[serde(default)]
+    pub view_id: String,
     /// When the deck accepted it, by the deck's clock (the view's own
     /// `/composedAt` is in `messages`).
     pub composed_at: DateTime<Utc>,
@@ -244,8 +254,15 @@ pub struct FleetControlResult {
 pub struct FleetControlRequest {
     pub dispatcher_pane_id: String,
     pub revision: u64,
+    /// The [`FleetViewSnapshot::view_id`] of the view the control was pressed
+    /// in. Required: a control without it is refused.
+    pub view_id: Option<String>,
     pub source_component_id: String,
     pub text: String,
+    /// What the user chose or typed, by input path: every placeholder of a
+    /// PromptButton's text, and nothing else
+    /// ([`crate::fleet_view::ValidatedView::check_control`]).
+    pub values: BTreeMap<String, ControlValue>,
     pub request_id: String,
 }
 
@@ -255,9 +272,27 @@ pub struct FleetControlRequest {
 
 struct StoredView {
     revision: u64,
+    view_id: String,
     accepted_at: DateTime<Utc>,
     accepted: Instant,
-    view: ValidatedView,
+    /// Shared, so a control is checked against it outside the store's lock.
+    view: Arc<ValidatedView>,
+}
+
+/// A [`FleetViewSnapshot::view_id`]: the composing agent, the revision, and
+/// a random part, so neither another generation in the pane nor a restarted
+/// daemon (whose agent ids and revisions start again) mints the same one.
+fn new_view_id(agent_id: &str, revision: u64) -> String {
+    let mut nonce = [0u8; 8];
+    if getrandom::fill(&mut nonce).is_err() {
+        // No OS randomness: the clock still differs between daemon runs.
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as u64);
+        nonce = now.to_le_bytes();
+    }
+    let hex: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
+    format!("{agent_id}-{revision}-{hex}")
 }
 
 #[derive(Clone, Copy)]
@@ -316,8 +351,10 @@ impl Slot {
 struct ControlKey {
     pane_id: String,
     revision: u64,
+    view_id: Option<String>,
     source_component_id: String,
     text: String,
+    values: BTreeMap<String, ControlValue>,
 }
 
 struct Remembered {
@@ -349,20 +386,69 @@ impl Inner {
         slot
     }
 
+    /// Forget the control request ids older than [`REQUEST_ID_MEMORY`]. Only
+    /// age: capacity is made by [`Self::remember_control`], when a new id is
+    /// admitted, so looking up a remembered id never evicts it (review
+    /// finding of 2026-11-28: evicting first let a retry at capacity post
+    /// its control twice).
     fn forget_old_controls(&mut self, now: Instant) {
         self.controls
             .retain(|_, r| now.saturating_duration_since(r.at) < REQUEST_ID_MEMORY);
-        while self.controls.len() >= MAX_REMEMBERED_CONTROLS {
-            let Some(oldest) = self
-                .controls
-                .iter()
-                .min_by_key(|(_, r)| r.at)
-                .map(|(id, _)| id.clone())
-            else {
-                break;
-            };
-            self.controls.remove(&oldest);
+    }
+
+    /// Remember what `request_id` sent, evicting the oldest remembered ids
+    /// only when `request_id` is new and [`MAX_REMEMBERED_CONTROLS`] are held.
+    fn remember_control(&mut self, request_id: String, remembered: Remembered) {
+        if !self.controls.contains_key(&request_id) {
+            while self.controls.len() >= MAX_REMEMBERED_CONTROLS {
+                let Some(oldest) = self
+                    .controls
+                    .iter()
+                    .min_by_key(|(_, r)| r.at)
+                    .map(|(id, _)| id.clone())
+                else {
+                    break;
+                };
+                self.controls.remove(&oldest);
+            }
         }
+        self.controls.insert(request_id, remembered);
+    }
+
+    /// Drop the slots of dispatchers `deck` does not show live.
+    fn prune(&mut self, deck: &Deck) {
+        self.slots
+            .retain(|pane, slot| deck.is_live_dispatcher(pane, &slot.agent_id));
+        let slots = &self.slots;
+        self.rung.retain(|pane, _| slots.contains_key(pane));
+    }
+
+    /// Keep `view` as the latest of `agent_id` in `pane_id`, when `deck`
+    /// shows that agent as the pane's live dispatcher; its revision, or
+    /// `None` when it is not (it was replaced or stopped).
+    fn publish(
+        &mut self,
+        deck: &Deck,
+        pane_id: &str,
+        agent_id: &str,
+        view: ValidatedView,
+    ) -> Option<u64> {
+        if !deck.is_live_dispatcher(pane_id, agent_id) {
+            return None;
+        }
+        let slot = self.slot(pane_id, agent_id);
+        slot.revision += 1;
+        let revision = slot.revision;
+        slot.view = Some(StoredView {
+            revision,
+            view_id: new_view_id(agent_id, revision),
+            accepted_at: Utc::now(),
+            accepted: Instant::now(),
+            view: Arc::new(view),
+        });
+        // Answered: the dispatcher is no longer not answering.
+        slot.asked = None;
+        Some(revision)
     }
 }
 
@@ -388,6 +474,24 @@ impl FleetViewStore {
 
     fn is_empty(&self) -> bool {
         self.lock().slots.is_empty()
+    }
+
+    /// One turn of reading the deck and then changing the store: wait for
+    /// the [`Self::serial`] turn, only then `gather` (what the deck looks like
+    /// now), then apply `then` under the store's lock. A listing, the
+    /// watcher's tick and a publication each take one, so none of them
+    /// applies a snapshot of the deck that is older than another's change
+    /// (review finding of 2026-11-28: a listing gathered before a dispatcher
+    /// published, then pruned the view it had just stored).
+    async fn turn<D, R>(
+        &self,
+        gather: impl std::future::Future<Output = D>,
+        then: impl FnOnce(D, &mut Inner) -> R,
+    ) -> R {
+        let _turn = self.serial.lock().await;
+        let gathered = gather.await;
+        let mut inner = self.lock();
+        then(gathered, &mut inner)
     }
 }
 
@@ -425,6 +529,7 @@ impl Unit {
     }
 }
 
+#[derive(Clone)]
 struct Deck {
     agents: Vec<LiveAgent>,
     units: Vec<Unit>,
@@ -614,10 +719,7 @@ fn compute(
     inner: &mut Inner,
     states: &HashMap<String, (String, Option<String>)>,
 ) -> FleetViewList {
-    inner
-        .slots
-        .retain(|pane, slot| deck.is_live_dispatcher(pane, &slot.agent_id));
-    inner.rung.retain(|pane, _| inner.slots.contains_key(pane));
+    inner.prune(deck);
     let refs = registry.agent_cards().references().view();
     let mut wanted = WantedRefs::default();
     let now = Instant::now();
@@ -644,6 +746,7 @@ fn compute(
             if let Some(stored) = &slot.view {
                 row.view = Some(FleetViewSnapshot {
                     revision: stored.revision,
+                    view_id: stored.view_id.clone(),
                     composed_at: stored.accepted_at,
                     messages: stored.view.messages.clone(),
                 });
@@ -792,11 +895,18 @@ pub async fn list(
     registry: &Arc<AgentPtyRegistry>,
     state: &crate::state::SharedState,
 ) -> FleetViewList {
-    let deck = gather(registry, state).await;
     let store = registry.fleet_views();
-    let states = delivery_states(registry, store);
-    let mut inner = store.lock();
-    compute(registry, &deck, &mut inner, &states)
+    store
+        .turn(
+            async {
+                (
+                    gather(registry, state).await,
+                    delivery_states(registry, store),
+                )
+            },
+            |(deck, states), inner| compute(registry, &deck, inner, &states),
+        )
+        .await
 }
 
 /// The watcher's turn, every [`crate::agent_cards::WATCH_INTERVAL`]: while
@@ -809,26 +919,34 @@ pub async fn tick(registry: &Arc<AgentPtyRegistry>, state: &crate::state::Shared
     if store.is_empty() {
         return;
     }
-    let deck = gather(registry, state).await;
-    let states = delivery_states(registry, store);
-    let mut changed = Vec::new();
-    {
-        let mut inner = store.lock();
-        let before: HashSet<String> = inner.slots.keys().cloned().collect();
-        let list = compute(registry, &deck, &mut inner, &states);
-        for gone in before.iter().filter(|p| !inner.slots.contains_key(*p)) {
-            changed.push((gone.clone(), None));
-        }
-        for row in &list.dispatchers {
-            if !inner.slots.contains_key(&row.dispatcher_pane_id) {
-                continue;
-            }
-            let hash = row_hash(row);
-            if inner.rung.insert(row.dispatcher_pane_id.clone(), hash) != Some(hash) {
-                changed.push((row.dispatcher_pane_id.clone(), Some(row.agent_id.clone())));
-            }
-        }
-    }
+    let changed = store
+        .turn(
+            async {
+                (
+                    gather(registry, state).await,
+                    delivery_states(registry, store),
+                )
+            },
+            |(deck, states), inner| {
+                let mut changed = Vec::new();
+                let before: HashSet<String> = inner.slots.keys().cloned().collect();
+                let list = compute(registry, &deck, inner, &states);
+                for gone in before.iter().filter(|p| !inner.slots.contains_key(*p)) {
+                    changed.push((gone.clone(), None));
+                }
+                for row in &list.dispatchers {
+                    if !inner.slots.contains_key(&row.dispatcher_pane_id) {
+                        continue;
+                    }
+                    let hash = row_hash(row);
+                    if inner.rung.insert(row.dispatcher_pane_id.clone(), hash) != Some(hash) {
+                        changed.push((row.dispatcher_pane_id.clone(), Some(row.agent_id.clone())));
+                    }
+                }
+                changed
+            },
+        )
+        .await;
     for (pane, agent) in changed {
         ring(registry, &pane, agent.as_deref(), CHANGE_STATE);
     }
@@ -919,12 +1037,12 @@ fn sendable(text: &str) -> bool {
 }
 
 /// `fleet-control`: send exactly `text` to the dispatcher's inbox, bound to
-/// its live agent, as the press of control `source_component_id` in
-/// revision `revision` of its view. The text must be what that control shows:
-/// a PromptButton's text with its placeholders filled
-/// ([`crate::fleet_view::PromptButtonSpec::accepts`]), or what the user typed
-/// in a TextField. A repeat of `request_id` answers the first press's message
-/// id and sends nothing again.
+/// its live agent, as the press of control `source_component_id` in the view
+/// `view_id` (revision `revision`). The text must be what that control shows:
+/// a PromptButton's text filled with `values`, each checked against the
+/// input bound to its path, or what the user typed in a TextField
+/// ([`crate::fleet_view::ValidatedView::check_control`]). A repeat of
+/// `request_id` answers the first press's message id and sends nothing again.
 pub async fn control(
     registry: &Arc<AgentPtyRegistry>,
     state: &crate::state::SharedState,
@@ -946,8 +1064,10 @@ pub async fn control(
     let key = ControlKey {
         pane_id: request.dispatcher_pane_id.clone(),
         revision: request.revision,
+        view_id: request.view_id.clone(),
         source_component_id: request.source_component_id.clone(),
         text: request.text.clone(),
+        values: request.values.clone(),
     };
     {
         let mut inner = store.lock();
@@ -971,13 +1091,20 @@ pub async fn control(
             crate::fleet_view::MAX_SENT_TEXT_CHARS
         ));
     }
+    let Some(view_id) = request.view_id.as_deref().filter(|v| !v.is_empty()) else {
+        return Err(
+            "a control must name the view it was pressed in (view_id, from list-fleet-views); nothing was sent"
+                .to_string(),
+        );
+    };
     let deck = gather(registry, state).await;
     let pane_id = request.dispatcher_pane_id.as_str();
     let Some(dispatcher) = deck.dispatcher(pane_id) else {
         return Err(not_a_dispatcher(pane_id));
     };
     let agent_id = dispatcher.agent_id.clone();
-    {
+    // Read what the check needs, then check outside the store's lock.
+    let (stored_view_id, stored_revision, view) = {
         let inner = store.lock();
         let Some(stored) = inner
             .slots
@@ -989,28 +1116,20 @@ pub async fn control(
                 "the dispatcher in pane {pane_id} has no fleet view; nothing was sent"
             ));
         };
-        if stored.revision != request.revision {
-            return Err(format!(
-                "revision {} of this fleet view is no longer shown (it is at revision {}); nothing was sent",
-                request.revision, stored.revision
-            ));
-        }
-        let component = request.source_component_id.as_str();
-        let shown = match stored.view.prompt_button(component) {
-            Some(button) => button.accepts(&request.text),
-            None => stored.view.text_fields.iter().any(|id| id == component),
-        };
-        if !shown {
-            return Err(if stored.view.prompt_button(component).is_some() {
-                format!("the text is not what control `{component}` shows; nothing was sent")
-            } else {
-                format!(
-                    "revision {} of this fleet view has no PromptButton or TextField `{component}`; nothing was sent",
-                    request.revision
-                )
-            });
-        }
+        (
+            stored.view_id.clone(),
+            stored.revision,
+            Arc::clone(&stored.view),
+        )
+    };
+    if stored_view_id != view_id || stored_revision != request.revision {
+        return Err(format!(
+            "the view this control was pressed in (revision {}) is no longer shown: the dispatcher in pane {pane_id} composed another view or was restarted (it is at revision {stored_revision}); nothing was sent",
+            request.revision
+        ));
     }
+    view.check_control(&request.source_component_id, &request.text, &request.values)
+        .map_err(|why| format!("{why}; nothing was sent"))?;
     let message_id = crate::agent_cards::post_card_message(
         registry,
         pane_id,
@@ -1034,7 +1153,7 @@ pub async fn control(
         while slot.deliveries.len() > MAX_DELIVERIES {
             slot.deliveries.pop_front();
         }
-        inner.controls.insert(
+        inner.remember_control(
             request.request_id.clone(),
             Remembered {
                 key,
@@ -1059,6 +1178,11 @@ pub const NOT_DISPATCHER_MESSAGE: &str = "only dispatchers compose a fleet view;
 /// `fleet send`, admitted by the hook socket for `agent_id` in `pane_id`:
 /// validate the view and keep it as that dispatcher's latest. Sends nothing
 /// to any agent; answers the stored revision, or every refusal.
+///
+/// The view is validated before the turn; whether `agent_id` is still the
+/// pane's live dispatcher is read inside it, after any listing or
+/// publication ahead of it, so a publication by a generation replaced while
+/// it waited is refused rather than stored over its successor's slot.
 pub async fn store(
     registry: &Arc<AgentPtyRegistry>,
     state: &crate::state::SharedState,
@@ -1066,48 +1190,52 @@ pub async fn store(
     agent_id: &str,
     view: &str,
 ) -> crate::event::FleetViewSendReply {
-    let deck = gather(registry, state).await;
-    if !deck.is_live_dispatcher(pane_id, agent_id) {
-        return crate::event::FleetViewSendReply::refused(
-            CODE_NOT_DISPATCHER,
-            NOT_DISPATCHER_MESSAGE,
-            Vec::new(),
-        );
-    }
-    let validated = match crate::fleet_view::validate_view(view.as_bytes()) {
-        Ok(v) => v,
-        Err(refusals) => {
-            return crate::event::FleetViewSendReply::refused(
-                CODE_VIEW_INVALID,
-                "the fleet view was not accepted; fix every reason and send it again",
-                refusals.iter().map(ToString::to_string).collect(),
-            );
-        }
-    };
+    let validated = crate::fleet_view::validate_view(view.as_bytes());
     let store = registry.fleet_views();
-    let _turn = store.serial.lock().await;
-    let states = delivery_states(registry, store);
-    let revision = {
-        let mut inner = store.lock();
-        let slot = inner.slot(pane_id, agent_id);
-        slot.revision += 1;
-        let revision = slot.revision;
-        slot.view = Some(StoredView {
-            revision,
-            accepted_at: Utc::now(),
-            accepted: Instant::now(),
-            view: validated,
-        });
-        // Answered: the dispatcher is no longer not answering.
-        slot.asked = None;
-        compute(registry, &deck, &mut inner, &states);
-        revision
-    };
-    ring(registry, pane_id, Some(agent_id), CHANGE_VIEW);
-    crate::event::FleetViewSendReply {
-        accepted: true,
-        revision: Some(revision),
-        ..Default::default()
+    let outcome = store
+        .turn(
+            async {
+                (
+                    gather(registry, state).await,
+                    delivery_states(registry, store),
+                )
+            },
+            |(deck, states), inner| {
+                let not_dispatcher = || {
+                    crate::event::FleetViewSendReply::refused(
+                        CODE_NOT_DISPATCHER,
+                        NOT_DISPATCHER_MESSAGE,
+                        Vec::new(),
+                    )
+                };
+                if !deck.is_live_dispatcher(pane_id, agent_id) {
+                    return Err(not_dispatcher());
+                }
+                let validated = validated.map_err(|refusals| {
+                    crate::event::FleetViewSendReply::refused(
+                        CODE_VIEW_INVALID,
+                        "the fleet view was not accepted; fix every reason and send it again",
+                        refusals.iter().map(ToString::to_string).collect(),
+                    )
+                })?;
+                let revision = inner
+                    .publish(&deck, pane_id, agent_id, validated)
+                    .ok_or_else(not_dispatcher)?;
+                compute(registry, &deck, inner, &states);
+                Ok(revision)
+            },
+        )
+        .await;
+    match outcome {
+        Ok(revision) => {
+            ring(registry, pane_id, Some(agent_id), CHANGE_VIEW);
+            crate::event::FleetViewSendReply {
+                accepted: true,
+                revision: Some(revision),
+                ..Default::default()
+            }
+        }
+        Err(reply) => reply,
     }
 }
 
@@ -1182,12 +1310,7 @@ mod tests {
     fn controls_are_forgotten_after_the_memory_window() {
         let mut inner = Inner::default();
         let t0 = Instant::now();
-        let key = || ControlKey {
-            pane_id: "p".into(),
-            revision: 1,
-            source_component_id: "b".into(),
-            text: "t".into(),
-        };
+        let key = || control_key("t");
         for (id, at) in [("old", t0), ("new", t0 + REQUEST_ID_MEMORY)] {
             inner.controls.insert(
                 id.into(),
@@ -1203,6 +1326,254 @@ mod tests {
         inner.forget_old_controls(t0 + REQUEST_ID_MEMORY);
         assert!(!inner.controls.contains_key("old"));
         assert!(inner.controls.contains_key("new"));
+    }
+
+    fn control_key(text: &str) -> ControlKey {
+        ControlKey {
+            pane_id: "p".into(),
+            revision: 1,
+            view_id: Some("1-1-00".into()),
+            source_component_id: "b".into(),
+            text: text.into(),
+            values: BTreeMap::new(),
+        }
+    }
+
+    /// Review finding of 2026-11-28: with every remembered slot taken, a
+    /// retry of the oldest id evicted that very id before looking it up, and
+    /// posted its control again.
+    #[test]
+    fn a_retry_at_capacity_answers_the_first_press() {
+        let mut inner = Inner::default();
+        let t0 = Instant::now();
+        for n in 0..MAX_REMEMBERED_CONTROLS {
+            inner.remember_control(
+                format!("r-{n}"),
+                Remembered {
+                    key: control_key(&format!("t{n}")),
+                    message_id: format!("m-{n}"),
+                    at: t0 + Duration::from_millis(n as u64),
+                },
+            );
+        }
+        assert_eq!(inner.controls.len(), MAX_REMEMBERED_CONTROLS);
+        // The lookup a retry of the oldest id makes, exactly at capacity.
+        inner.forget_old_controls(t0 + Duration::from_secs(2));
+        let seen = inner
+            .controls
+            .get("r-0")
+            .expect("the oldest id is still remembered");
+        assert!(seen.key == control_key("t0"));
+        assert_eq!(seen.message_id, "m-0");
+        assert_eq!(inner.controls.len(), MAX_REMEMBERED_CONTROLS);
+        // Remembering a known id again evicts nothing.
+        inner.remember_control(
+            "r-5".into(),
+            Remembered {
+                key: control_key("t5"),
+                message_id: "m-5".into(),
+                at: t0 + Duration::from_secs(3),
+            },
+        );
+        assert_eq!(inner.controls.len(), MAX_REMEMBERED_CONTROLS);
+        assert!(inner.controls.contains_key("r-0"));
+        // Admitting a new id makes room by evicting the oldest one only.
+        inner.remember_control(
+            "r-new".into(),
+            Remembered {
+                key: control_key("new"),
+                message_id: "m-new".into(),
+                at: t0 + Duration::from_secs(4),
+            },
+        );
+        assert_eq!(inner.controls.len(), MAX_REMEMBERED_CONTROLS);
+        assert!(!inner.controls.contains_key("r-0"));
+        assert!(inner.controls.contains_key("r-1"));
+        assert!(inner.controls.contains_key("r-new"));
+    }
+
+    #[test]
+    fn a_view_id_is_never_reused() {
+        // The same agent id and revision (a restarted daemon, or a pane whose
+        // new generation got the same id) still mint different ids.
+        let a = new_view_id("1", 1);
+        let b = new_view_id("1", 1);
+        assert_ne!(a, b);
+        assert!(a.starts_with("1-1-"), "{a}");
+        // A new generation in the pane starts at revision 1 with a new id.
+        let deck_a = Deck {
+            agents: vec![dispatcher_agent("p", "A")],
+            units: Vec::new(),
+        };
+        let deck_b = Deck {
+            agents: vec![dispatcher_agent("p", "B")],
+            units: Vec::new(),
+        };
+        let mut inner = Inner::default();
+        assert_eq!(
+            inner.publish(&deck_a, "p", "A", view(DISPATCHER_VIEW)),
+            Some(1)
+        );
+        let first = inner.slots["p"].view.as_ref().unwrap().view_id.clone();
+        assert_eq!(
+            inner.publish(&deck_b, "p", "B", view(DISPATCHER_VIEW)),
+            Some(1)
+        );
+        let second = inner.slots["p"].view.as_ref().unwrap().view_id.clone();
+        assert_ne!(first, second);
+        // A generation the deck no longer shows publishes nothing.
+        assert_eq!(
+            inner.publish(&deck_b, "p", "A", view(DISPATCHER_VIEW)),
+            None
+        );
+        assert_eq!(inner.slots["p"].agent_id, "B");
+    }
+
+    fn dispatcher_agent(pane: &str, agent_id: &str) -> LiveAgent {
+        LiveAgent {
+            agent_id: agent_id.into(),
+            ..agent(pane, "dispatcher", "thinking", true)
+        }
+    }
+
+    fn empty_deck() -> Deck {
+        Deck {
+            agents: Vec::new(),
+            units: Vec::new(),
+        }
+    }
+
+    /// Review finding of 2026-11-28: a listing that read the deck before a
+    /// dispatcher's first publication pruned the view that publication had
+    /// just stored. A listing's turn now covers its read, so the publication
+    /// waits for it and lands after its prune.
+    #[tokio::test]
+    async fn a_listing_straddling_a_first_publication_keeps_the_view() {
+        let store = Arc::new(FleetViewStore::default());
+        let (gathering, gathered) = tokio::sync::oneshot::channel::<()>();
+        let (release, released) = tokio::sync::oneshot::channel::<()>();
+        // The listing reads the deck while the dispatcher does not exist yet.
+        let listing = tokio::spawn({
+            let store = Arc::clone(&store);
+            async move {
+                store
+                    .turn(
+                        async move {
+                            let _ = gathering.send(());
+                            let _ = released.await;
+                            empty_deck()
+                        },
+                        |deck, inner| inner.prune(&deck),
+                    )
+                    .await
+            }
+        });
+        gathered.await.unwrap();
+        // The dispatcher starts and publishes while the listing is gathering.
+        let publishing = tokio::spawn({
+            let store = Arc::clone(&store);
+            async move {
+                let deck = Deck {
+                    agents: vec![dispatcher_agent("p", "D")],
+                    units: Vec::new(),
+                };
+                store
+                    .turn(async move { deck }, |deck, inner| {
+                        inner.publish(&deck, "p", "D", view(DISPATCHER_VIEW))
+                    })
+                    .await
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(
+            !publishing.is_finished(),
+            "the publication waits for the listing's turn"
+        );
+        release.send(()).unwrap();
+        listing.await.unwrap();
+        assert_eq!(publishing.await.unwrap(), Some(1));
+        let inner = store.lock();
+        let slot = inner.slots.get("p").expect("the published slot survives");
+        assert_eq!(slot.agent_id, "D");
+        assert!(slot.view.is_some(), "the published view survives");
+    }
+
+    /// Review finding of 2026-11-28: a publication that read the deck, then
+    /// waited for its turn while its dispatcher was replaced, stored over the
+    /// successor's slot. It now reads the deck inside its turn and is refused.
+    #[tokio::test]
+    async fn an_old_generation_publication_straddling_a_replacement_is_refused() {
+        let store = Arc::new(FleetViewStore::default());
+        let live = Arc::new(std::sync::Mutex::new(Deck {
+            agents: vec![dispatcher_agent("p", "A")],
+            units: Vec::new(),
+        }));
+        let read = |live: &Arc<std::sync::Mutex<Deck>>| {
+            let live = Arc::clone(live);
+            async move { live.lock().unwrap().clone() }
+        };
+        // Something ahead holds the turn (a listing gathering).
+        let (gathering, gathered) = tokio::sync::oneshot::channel::<()>();
+        let (release, released) = tokio::sync::oneshot::channel::<()>();
+        let ahead = tokio::spawn({
+            let store = Arc::clone(&store);
+            let live = Arc::clone(&live);
+            async move {
+                store
+                    .turn(
+                        async move {
+                            let _ = gathering.send(());
+                            let _ = released.await;
+                            live.lock().unwrap().clone()
+                        },
+                        |deck, inner| inner.prune(&deck),
+                    )
+                    .await
+            }
+        });
+        gathered.await.unwrap();
+        // A's publication arrives while A is still the pane's dispatcher.
+        let old = tokio::spawn({
+            let store = Arc::clone(&store);
+            let gather = read(&live);
+            async move {
+                store
+                    .turn(gather, |deck, inner| {
+                        inner.publish(&deck, "p", "A", view(DISPATCHER_VIEW))
+                    })
+                    .await
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        // A is replaced by B, which publishes too.
+        *live.lock().unwrap() = Deck {
+            agents: vec![dispatcher_agent("p", "B")],
+            units: Vec::new(),
+        };
+        let new = tokio::spawn({
+            let store = Arc::clone(&store);
+            let gather = read(&live);
+            async move {
+                store
+                    .turn(gather, |deck, inner| {
+                        inner.publish(&deck, "p", "B", view(DISPATCHER_VIEW))
+                    })
+                    .await
+            }
+        });
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        release.send(()).unwrap();
+        ahead.await.unwrap();
+        assert_eq!(
+            old.await.unwrap(),
+            None,
+            "the replaced generation's view is refused"
+        );
+        assert_eq!(new.await.unwrap(), Some(1));
+        let inner = store.lock();
+        let slot = &inner.slots["p"];
+        assert_eq!(slot.agent_id, "B");
+        assert_eq!(slot.view.as_ref().unwrap().revision, 1);
     }
 
     #[test]
