@@ -1,9 +1,13 @@
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
+import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFixtureFleet, createFixtureSnapshot, FIXTURE_DAEMON_ID, FIXTURE_REMOTE_DAEMON_ID, FIXTURE_UNREACHABLE_DAEMON_ID, restartedFixtureSnapshot } from "../data/fixture";
 import { agentKey, boundAgentKey } from "../lib/agentKey";
 import { deckName } from "../lib/displayText";
-import { FLEET_VIEWS_UNSUPPORTED, type DeckBridge } from "../lib/bridge";
+import { FLEET_VIEWS_UNSUPPORTED, FleetControlUnanswered, type DeckBridge } from "../lib/bridge";
+import { FleetDeckBody } from "../components/FleetView";
+import { useFleetView } from "./useFleetView";
+import { ASKED_AT, CONTROL_TEXT, PANE, fleetViews } from "../test/fleetView";
 import { LaunchCleanupError } from "../lib/actionError";
 import type { AgentCardsSnapshot, DeckFleet, TerminalChunk } from "../types";
 
@@ -744,7 +748,8 @@ describe("useDeckRuntime — a removed deck's Fleet presses go, a disconnected d
   const deck = (deckId: string) => {
     const snapshot = createFixtureSnapshot("connected");
     snapshot.connection = { ...snapshot.connection, deckId, fleetView: true };
-    return snapshot;
+    /* All daemons is selected, so the fleet is the user's daemons (round 17). */
+    return { ...snapshot, allDecks: true };
   };
   const stub = bridge as unknown as Record<string, unknown>;
   afterEach(() => {
@@ -780,5 +785,83 @@ describe("useDeckRuntime — a removed deck's Fleet presses go, a disconnected d
     await waitFor(() => expect(store.all().map((press) => press.deckId)).toEqual(["deck-kept"]));
     expect(store.lineOf(control("deck-kept", "hold"))).toBe("Not sent: deck_busy");
     expect(store.lineOf(control("deck-removed", "hold"))).toBeUndefined();
+  });
+});
+
+describe("useDeckRuntime — a deck only deselected keeps its Fleet presses (round 17 of the 2026-11-28 review)", () => {
+  const stub = bridge as unknown as Record<string, unknown>;
+  const remoteViews = () => ({ ...fleetViews(), deckId: FIXTURE_REMOTE_DAEMON_ID });
+  const deck = (deckId: string, allDecks: boolean) => {
+    const snapshot = createFixtureSnapshot("connected");
+    snapshot.connection = { ...snapshot.connection, deckId, fleetView: true };
+    return { ...snapshot, allDecks };
+  };
+  const allDaemons = () => [deck(FIXTURE_DAEMON_ID, true), deck(FIXTURE_REMOTE_DAEMON_ID, true)];
+  let onFleet: ((fleet: unknown) => void) | undefined;
+  const shown: { runtime?: ReturnType<typeof useDeckRuntime> } = {};
+  /* The real runtime, the real Fleet controls and the real renderer, drawing the remote deck's views. */
+  function RemoteFleet() {
+    const runtime = useDeckRuntime();
+    shown.runtime = runtime;
+    const fleet = useFleetView({ runtime, shown: true, open: true });
+    const views = fleet.viewsOf(FIXTURE_REMOTE_DAEMON_ID);
+    if (!views) return null;
+    return createElement(FleetDeckBody, { views, unowned: null, controls: fleet.controlsFor(FIXTURE_REMOTE_DAEMON_ID), values: fleet.valuesFor(FIXTURE_REMOTE_DAEMON_ID), setValue: fleet.setValueFor(FIXTURE_REMOTE_DAEMON_ID) });
+  }
+  const button = () => within(screen.getByTestId(`fleet-view-dispatcher-${PANE}`)).getByRole<HTMLButtonElement>("button", { name: CONTROL_TEXT });
+  const uncertainLine = () => screen.queryByTestId("fleet-view-uncertain-send-control");
+  const remotePresses = () => shown.runtime!.fleetPresses!.all().filter((press) => press.deckId === FIXTURE_REMOTE_DAEMON_ID);
+
+  afterEach(() => {
+    cleanup();
+    for (const name of ["listFleetViews", "requestFleetView", "sendFleetControl"]) delete stub[name];
+    bridge.subscribe.mockImplementation(async () => () => {});
+  });
+  beforeEach(() => {
+    vi.clearAllMocks();
+    onFleet = undefined;
+    stub.listFleetViews = vi.fn(async (deckId: string) => (deckId === FIXTURE_REMOTE_DAEMON_ID ? remoteViews() : { dispatchers: [], unownedAgents: [], deckId }));
+    stub.requestFleetView = vi.fn(async () => ({ asked: false, askedAt: ASKED_AT }));
+    stub.sendFleetControl = vi.fn(async () => { throw new FleetControlUnanswered("the deck took the press but its answer was not read (connection reset)"); });
+    bridge.connect.mockResolvedValue(allDaemons());
+    bridge.subscribe.mockImplementation(async (listener: (fleet: unknown) => void) => { onFleet = listener; return () => {}; });
+    bridge.onTerminalGeometry.mockReturnValue(() => {});
+  });
+
+  /** Opens All daemons, presses the remote dispatcher's button and loses the answer, so the button is disabled beside an unconfirmed item. */
+  const pressUnanswered = async () => {
+    render(createElement(RemoteFleet));
+    await waitFor(() => expect(shown.runtime?.fleet.map((item) => item.connection.deckId)).toEqual([FIXTURE_DAEMON_ID, FIXTURE_REMOTE_DAEMON_ID]));
+    await act(async () => { await shown.runtime!.listFleetViews!(); });
+    await waitFor(() => expect(button()).toBeTruthy());
+    await act(async () => { fireEvent.click(button()); });
+    await waitFor(() => expect(uncertainLine()).not.toBeNull());
+    expect(button().disabled).toBe(true);
+    expect(remotePresses()).toHaveLength(1);
+  };
+
+  /** Scenario: with All daemons selected, a remote dispatcher's button is pressed and the answer is lost, so the button is disabled beside an unconfirmed item. The user selects the local daemon and then All daemons again: the remote deck's unconfirmed press and its disabled button are still there, and the remote deck was sent the text once. */
+  it("selecting one daemon and then All daemons again keeps a remote deck's unconfirmed press", async () => {
+    await pressUnanswered();
+
+    act(() => onFleet!([deck(FIXTURE_DAEMON_ID, false)]));
+    await waitFor(() => expect(shown.runtime!.fleet.map((item) => item.connection.deckId)).toEqual([FIXTURE_DAEMON_ID]));
+    expect(remotePresses(), "selecting the local daemon removes no configured daemon").toHaveLength(1);
+
+    act(() => onFleet!(allDaemons()));
+    await act(async () => { await shown.runtime!.listFleetViews!(); });
+    await waitFor(() => expect(button()).toBeTruthy());
+    expect(remotePresses()).toHaveLength(1);
+    expect(uncertainLine()).not.toBeNull();
+    expect(button().disabled, "an ordinary press cannot send the text again without Send again").toBe(true);
+    expect(stub.sendFleetControl).toHaveBeenCalledTimes(1);
+  });
+
+  /** Scenario: with All daemons selected, a remote dispatcher's button is pressed and the answer is lost. The user removes the remote daemon from their daemons, so All daemons now lists the local daemon alone: the remote deck's unconfirmed press goes. */
+  it("removing a daemon from the user's daemons drops its unconfirmed press", async () => {
+    await pressUnanswered();
+
+    act(() => onFleet!([deck(FIXTURE_DAEMON_ID, true)]));
+    await waitFor(() => expect(remotePresses()).toEqual([]));
   });
 });

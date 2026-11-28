@@ -782,12 +782,17 @@ export function useDeckRuntime(): DeckRuntimeState {
      it shows delivered, whether or not the overview is mounted. */
   const [fleetPresses] = useState(createFleetPressStore);
   /* The decks the user still has, connected or not (round 16): a deck
-     removed from the fleet loses its presses and lines, while one that is
-     only disconnected, or whose listing is unavailable, keeps them for when
-     it is listed again. A deck in the fleet with no id yet (a loading or
-     failed placeholder) makes the membership unknown, and nothing is
-     dropped for it. */
+     removed from the user's daemons loses its presses and lines, while one
+     that is only disconnected, or whose listing is unavailable, keeps them
+     for when it is listed again. The fleet is the configured daemons only
+     while All daemons is selected (round 17): selecting one daemon shrinks
+     it to that daemon without removing the others, so under any other
+     selection the membership is unknown and nothing is dropped; a daemon
+     removed meanwhile goes the next time All daemons is shown. A deck in the
+     fleet with no id yet (a loading or failed placeholder) also makes the
+     membership unknown. */
   const fleetDeckIds = useMemo(() => {
+    if (fleet[0]?.allDecks !== true) return undefined;
     const ids = fleet.map((deck) => deck.connection.deckId);
     return ids.every((id): id is string => id !== undefined) ? [...ids].sort().join("\u0000") : undefined;
   }, [fleet]);
