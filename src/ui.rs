@@ -1780,9 +1780,9 @@ fn orchestrator_remit_pane_latest_compacting<'a>(
 /// SessionStatus::Idle` regardless of cause, so `status` alone can't
 /// distinguish "just cleared" from any other route to `Idle`. The caller
 /// edge-detects by comparing this timestamp against the last one it already
-/// reacted to (`UiState::orchestration_remit_clear_reasserted_at`), exactly
-/// the way `orchestration_remit_compacting`'s membership check edge-detects
-/// the boolean level above.
+/// reacted to (`OrchestrationTabUi::remit_clear_reasserted_at`), exactly
+/// the way `OrchestrationTabUi::remit_compacting` edge-detects the boolean
+/// level above.
 ///
 /// Scoped to Claude Code only: the check is on the EVENT's own `agent_type`,
 /// not the session's — a session's `agent_type` is set once from its first
@@ -1850,8 +1850,9 @@ fn submit_debounce_duration(
 }
 
 /// The minimum interval between successive `prepare_orchestrator_prompt`
-/// attempts for the SAME unreacted `/clear` edge
-/// (`UiState::orchestration_remit_clear_retry_at`). Only needs to be large
+/// attempts for the SAME unanswered compaction or `/clear`
+/// (`OrchestrationTabUi::remit_compacting_retry_at`,
+/// `OrchestrationTabUi::remit_clear_retry_at`). Only needs to be large
 /// enough to turn a ~62 Hz render-loop hot spin into an occasional retry —
 /// this is not meant to add real user-visible latency to the re-arm, just to
 /// bound a persistent-failure retry rate.
@@ -1947,6 +1948,92 @@ impl TrustPromptState {
 struct PendingTrustRestore {
     saved_pane: config::SavedPane,
     view: crate::project_trust::ProjectTrustView,
+}
+
+/// Issue #797: what the deck keeps for one orchestration tab, in
+/// [`UiState::orchestration_tabs`]. Closing the tab removes the whole entry
+/// ([`UiState::forget_closed_orchestration_tabs`]), so a field added here is
+/// forgotten with the tab without its author doing anything.
+#[derive(Debug, Default)]
+struct OrchestrationTabUi {
+    /// The start-role prompt in the tab's `orchestrator_prompt` has been
+    /// handed to the start role's inbox (`finalize_orchestrator_prompt`); a
+    /// re-arm clears it so the prompt it puts back is posted.
+    prompted: bool,
+    /// Issue #554: the tab was rebuilt from a daemon whose role metadata no
+    /// longer matches the project config (see
+    /// [`orchestration_config_drift_warning`]). Its tab-strip label carries
+    /// [`CONFIG_DRIFT_TAB_MARKER`] for as long as the tab lives.
+    config_drift: bool,
+    /// The start-role pane's current compaction has been answered: re-armed,
+    /// refused by the trust gate, or left to the daemon or to Pi. The render
+    /// loop runs at ~62 Hz and may see the same `Compacting` status for many
+    /// consecutive frames, so this edge-triggers the re-arm: once per
+    /// compaction rather than once per frame. Cleared the moment the status
+    /// is next observed as anything else, which re-arms detection for a later
+    /// compaction. Left unset while the re-arm is only blocked for now (a
+    /// prompt not yet posted, a role file that could not be written, the
+    /// retry floor), so a later frame retries it (issue #797).
+    remit_compacting: bool,
+    /// Issue #797: a compaction was seen and not answered yet. Kept so the
+    /// re-arm retries it after the pane's status has left `Compacting` and its
+    /// event has left `recent_events` (50 later events push it out while a
+    /// re-arm stays blocked), until it is answered.
+    remit_compaction_pending: bool,
+    /// PRD #82: the timestamp of the newest `Compacting` event on the start
+    /// role's pane that the compaction re-arm has already answered. The status
+    /// can be `Compacting` for less than a frame — OpenCode 1.x reports the
+    /// session busy within milliseconds of the compaction starting (measured
+    /// on 1.19.5) — so the loop also reads the event itself, and this keeps
+    /// one event from counting twice.
+    remit_compacting_event_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Issue #797: the last `Instant` the compaction re-arm tried to publish a
+    /// role file for a compaction it has not answered yet, which bounds the
+    /// RATE of retrying a persistently failing write to once per
+    /// [`CLEAR_REASSERT_RETRY_FLOOR`], as [`Self::remit_clear_retry_at`] does
+    /// for `/clear`. Cleared once the compaction is answered.
+    remit_compacting_retry_at: Option<std::time::Instant>,
+    /// The timestamp of the most recent clear-originated `SessionStart` the
+    /// re-arm has already answered on the start-role pane. A `SessionStart` is
+    /// a point-in-time event, not a persisted status like `Compacting`, so
+    /// there is no level to track the way [`Self::remit_compacting`] does —
+    /// this instead records the IDENTITY of the last answered event
+    /// (`orchestrator_remit_pane_latest_clear_session_start`'s return value),
+    /// so the render loop fires the re-arm once per observed `/clear`, not once
+    /// per frame the same event stays within `SessionState::recent_events`'s
+    /// retained window.
+    remit_clear_reasserted_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Issue #797: the newest `/clear` seen and not answered yet, as
+    /// [`Self::remit_compaction_pending`] is for a compaction: the re-arm
+    /// retries it after its event has left `recent_events`.
+    remit_clear_pending: Option<chrono::DateTime<chrono::Utc>>,
+    /// The wall-clock moment a re-arm loop FIRST evaluated this tab — set
+    /// once, lazily, and never advanced afterward. Guards against a compaction
+    /// or `/clear` that predates the tab's own lifetime: not reachable today
+    /// (reconnect hydration seeds empty `recent_events`, and `SessionSnapshot`
+    /// carries no event history), but forecloses the risk for if
+    /// `SessionSnapshot` ever grows one.
+    remit_tab_anchor_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// The last `Instant` the `/clear` re-arm tried to publish a role file for
+    /// a `/clear` it has not answered yet. Deliberately separate from
+    /// [`Self::remit_clear_reasserted_at`], which records only an ANSWERED
+    /// `/clear`: this one bounds the RATE of a persistently failing attempt
+    /// (deleted/unmounted cwd, read-only fs, disk full), which would otherwise
+    /// retry the write on the render thread every frame for as long as the
+    /// triggering event stays inside the pane's `recent_events` window. It
+    /// floors the rate of retrying, not the duration, so a transient failure
+    /// still recovers once the floor next elapses. Cleared once the `/clear`
+    /// is answered.
+    remit_clear_retry_at: Option<std::time::Instant>,
+}
+
+impl OrchestrationTabUi {
+    /// The `/clear` at `at` is answered: never re-armed for again.
+    fn settle_clear(&mut self, at: chrono::DateTime<chrono::Utc>) {
+        self.remit_clear_reasserted_at = Some(at);
+        self.remit_clear_pending = None;
+        self.remit_clear_retry_at = None;
+    }
 }
 
 struct UiState {
@@ -2216,13 +2303,6 @@ struct UiState {
     command_entry_locked: bool,
     /// Warnings collected during session save/restore, flushed after terminal restore.
     session_warnings: Vec<String>,
-    /// Issue #554: orchestration tabs rebuilt from a daemon whose role metadata
-    /// no longer matches the project config (see
-    /// [`orchestration_config_drift_warning`]). Their tab-strip label carries
-    /// [`CONFIG_DRIFT_TAB_MARKER`] for as long as the tab lives. Keyed by
-    /// [`TabId`], which `TabManager` allocates monotonically and never reuses,
-    /// so an entry left behind by a closed tab can never mark a later one.
-    config_drift_tabs: HashSet<TabId>,
     /// Issue #1199: project directories whose leftover `[[modes]]` block the
     /// user has already been warned about this session, so reopening the New
     /// Agent form in the same directory does not repeat the warning.
@@ -2372,79 +2452,12 @@ struct UiState {
     /// managed agent(s) will be terminated..."); the daemon's own
     /// registry is authoritative for the actual termination.
     stop_confirm_agent_count: usize,
-    /// Orchestration tab IDs whose start-role prompt has already been injected.
-    orchestration_prompted: HashSet<TabId>,
-    /// Orchestration tab IDs whose start-role pane is currently (as of the
-    /// last frame checked) observed `Compacting`. Edge-triggers the remit
-    /// re-assertion — present means "already re-armed for this compaction
-    /// streak", so the render loop, which runs at ~62 Hz and may see the
-    /// same `Compacting` status for many consecutive frames, fires the
-    /// re-arm exactly once per streak rather than once per frame. Removed
-    /// the moment the status is next observed as anything else, which
-    /// re-arms detection for a possible later compaction.
-    orchestration_remit_compacting: HashSet<TabId>,
-    /// PRD #82: for each orchestration tab, the timestamp of the newest
-    /// `Compacting` event on its start-role pane that the compaction re-arm
-    /// has already counted. The status can be `Compacting` for less than a
-    /// frame — OpenCode 1.x reports the session busy within milliseconds of
-    /// the compaction starting (measured on 1.19.5) — so the loop also reads
-    /// the event itself, and this keeps one event from counting twice.
-    orchestration_remit_compacting_event_at: HashMap<TabId, chrono::DateTime<chrono::Utc>>,
-    /// For each orchestration tab, the timestamp of the most recent
-    /// clear-originated `SessionStart` the remit re-arm loop has already
-    /// reacted to on the start-role pane, if any. A `SessionStart` is a
-    /// point-in-time event, not a persisted status like `Compacting`, so
-    /// there is no boolean level to track here the way
-    /// `orchestration_remit_compacting` does — this instead records the
-    /// IDENTITY of the last reacted-to event
-    /// (`orchestrator_remit_pane_latest_clear_session_start`'s return
-    /// value) so the render loop, running at ~62 Hz, fires the re-arm
-    /// exactly once per observed `/clear`, not once per frame the same
-    /// event remains within `SessionState::recent_events`'s retained
-    /// window. A missing entry means "never reacted for this tab"; an
-    /// entry is only ever inserted, never removed (`TabId` is never reused).
-    orchestration_remit_clear_reasserted_at: HashMap<TabId, chrono::DateTime<chrono::Utc>>,
-    /// The wall-clock moment the `/clear` re-arm loop FIRST evaluated this
-    /// tab — set once, lazily, the first time the loop sees a given
-    /// `TabId`, and never advanced afterward. Guards against a
-    /// `latest_clear` that predates this tab's own lifetime: not reachable
-    /// today (reconnect hydration seeds empty `recent_events`, and
-    /// `SessionSnapshot` carries no event history), but forecloses the risk
-    /// pre-emptively for if `SessionSnapshot` ever grows one. Append-only:
-    /// it never moves once set, so a re-arm cannot shift it forward.
-    orchestration_remit_clear_tab_anchor_at: HashMap<TabId, chrono::DateTime<chrono::Utc>>,
-    /// The last `Instant` the `/clear` re-arm loop attempted
-    /// `prepare_orchestrator_prompt` for a `latest_clear` edge it has not
-    /// yet reacted to. Deliberately separate from
-    /// `orchestration_remit_clear_reasserted_at` (which only ever records a
-    /// SUCCESSFUL reaction, or a permanent exclusion) — this one exists
-    /// purely to bound the RATE of a persistently failing attempt
-    /// (deleted/unmounted cwd, read-only fs, disk full), which would
-    /// otherwise retry `create_dir_all` + `fs::write` on the render thread
-    /// every frame (~62 Hz) for as long as the triggering event stays
-    /// inside the pane's `recent_events` window. The "don't silently drop
-    /// it forever" property is preserved — this floors the RATE of
-    /// retrying, not the DURATION, so a transient failure still recovers
-    /// once the floor next elapses. Removed once the edge is reacted to
-    /// (success or permanent exclusion), so a later `/clear` isn't
-    /// gratuitously throttled by a stale entry — but that cleanup only
-    /// runs while `latest_clear` is still `Some`. If the triggering event
-    /// ages out of `recent_events` (or is filtered by the tab anchor)
-    /// while a retry entry is outstanding, `latest_clear` goes `None`, the
-    /// whole gate stops running for that tab, and the entry is simply left
-    /// behind. Harmless: the next edge's floor check compares against that
-    /// long-past `Instant` and passes immediately, so the stale entry never
-    /// throttles anything — it just isn't removed.
-    orchestration_remit_clear_retry_at: HashMap<TabId, std::time::Instant>,
-    /// Orchestration tab IDs whose start-role prompt was permanently
-    /// abandoned — the daemon refused its post (`abandon_orchestrator_prompt`).
-    /// Once a tab is in this set the remit re-arm gate below must never fire
-    /// for it again: `orchestrator_prompt.is_none()` alone can't tell
-    /// "delivered" and "gave up" apart, and re-arming it would turn a refusal
-    /// into a post repeated on every compaction or `/clear`. Never
-    /// removed — bounded the same way as `orchestration_prompted` and its
-    /// siblings: `TabId` is a monotonic, never-reused `u32`.
-    orchestration_remit_abandoned: HashSet<TabId>,
+    /// Issue #797: what the deck keeps for each orchestration tab, keyed by
+    /// [`TabId`]. Everything kept per tab lives in [`OrchestrationTabUi`], so
+    /// closing a tab forgets all of it in one removal
+    /// ([`UiState::forget_closed_orchestration_tabs`]), and a field added there
+    /// later is forgotten with the rest.
+    orchestration_tabs: HashMap<TabId, OrchestrationTabUi>,
     /// PRD #127 M3.3: schedules listed in the "Schedules" manager dialog,
     /// loaded from the global config when the dialog opens.
     scheduled_tasks: Vec<config::ScheduledTask>,
@@ -2741,6 +2754,47 @@ struct TextSelection {
 }
 
 impl UiState {
+    #[cfg(test)]
+    fn has_orchestration_tab_state(&self, id: TabId) -> bool {
+        self.orchestration_tabs.contains_key(&id)
+    }
+
+    /// Issue #797: what the deck keeps for orchestration tab `id`, created
+    /// empty the first time it is asked for. Ask only for a tab that is open:
+    /// an entry for a closed tab lives until the next
+    /// [`Self::forget_closed_orchestration_tabs`].
+    fn orch_tab(&mut self, id: TabId) -> &mut OrchestrationTabUi {
+        self.orchestration_tabs.entry(id).or_default()
+    }
+
+    /// Issue #554: whether orchestration tab `id` was rebuilt from a daemon
+    /// whose role metadata no longer matches the project config.
+    fn is_config_drift_tab(&self, id: TabId) -> bool {
+        self.orchestration_tabs
+            .get(&id)
+            .is_some_and(|tab| tab.config_drift)
+    }
+
+    /// Issue #797: forget what the deck keeps for every orchestration tab that
+    /// `tab_manager` no longer holds. Called wherever a tab can close: a close
+    /// the user asked for ([`close_tab_by_index`]) and one the daemon caused
+    /// (the panes it reported gone took the tab with them). `TabId` is never
+    /// reused, so nothing kept for a closed tab could ever apply to another.
+    fn forget_closed_orchestration_tabs(&mut self, tab_manager: &TabManager) {
+        if self.orchestration_tabs.is_empty() {
+            return;
+        }
+        let open: HashSet<TabId> = tab_manager
+            .tabs()
+            .iter()
+            .filter_map(|tab| match tab {
+                Tab::Orchestration { id, .. } => Some(*id),
+                Tab::Dashboard { .. } => None,
+            })
+            .collect();
+        self.orchestration_tabs.retain(|id, _| open.contains(id));
+    }
+
     fn new(config: DashboardConfig, keybindings: KeybindingConfig) -> Self {
         Self {
             mode: UiMode::Normal,
@@ -2804,7 +2858,6 @@ impl UiState {
             upgrade_recheck: false,
             command_entry_locked: true,
             session_warnings: Vec::new(),
-            config_drift_tabs: HashSet::new(),
             legacy_modes_warned_dirs: HashSet::new(),
             session_snapshot_write_failed: false,
             selection: None,
@@ -2830,13 +2883,7 @@ impl UiState {
             close_confirm_target: None,
             stop_confirm_selected: 0,
             stop_confirm_agent_count: 0,
-            orchestration_prompted: HashSet::new(),
-            orchestration_remit_compacting: HashSet::new(),
-            orchestration_remit_compacting_event_at: HashMap::new(),
-            orchestration_remit_clear_reasserted_at: HashMap::new(),
-            orchestration_remit_clear_tab_anchor_at: HashMap::new(),
-            orchestration_remit_clear_retry_at: HashMap::new(),
-            orchestration_remit_abandoned: HashSet::new(),
+            orchestration_tabs: HashMap::new(),
             // next_delivery_seq removed (PRD #20 finding #3): delivery ids are now
             // minted globally unique via `mint_delivery_id`.
             scheduled_tasks: Vec::new(),
@@ -3427,7 +3474,7 @@ fn surface_orchestration_config_drift(ui: &mut UiState, tab: Option<&Tab>, warni
     let file = crate::project_config::CONFIG_FILE_NAME;
     let marked_this_tab = match tab {
         Some(Tab::Orchestration { id, .. }) => {
-            ui.config_drift_tabs.insert(*id);
+            ui.orch_tab(*id).config_drift = true;
             true
         }
         _ => false,
@@ -4327,22 +4374,19 @@ fn replace_orchestration_context_path(
 /// Abandon an orchestrator role prompt the daemon refused to post — clear its
 /// prompt (so the render-loop gate stops re-entering) and surface `msg`.
 ///
-/// Inserting `tab_id` into `orchestration_remit_abandoned` here is
-/// load-bearing — it's what makes an abandoned delivery PERMANENTLY
-/// ineligible for the remit re-arm gate in the main render loop, rather than
-/// posted again on the next compaction or `/clear`. Do not remove this insert as a "symmetry
-/// cleanup": once a tab id is in this set it is meant to stay there for the
-/// tab's whole lifetime, by design — that permanence is what bounds the
-/// retry chain.
+/// It abandons this delivery and nothing more (issue #797): the next
+/// compaction or `/clear` on the start role re-arms the role as it would after
+/// a delivery that succeeded. That cannot become a retry loop: each re-arm
+/// answers one compaction or one `/clear`, and the edge state that records it
+/// is set before the post is attempted, so a refused post is retried only by a
+/// later trigger.
 fn abandon_orchestrator_prompt(
     ui: &mut UiState,
-    tab_id: TabId,
     orchestrator_prompt: &mut Option<String>,
     now: std::time::Instant,
     msg: String,
 ) {
     *orchestrator_prompt = None;
-    ui.orchestration_remit_abandoned.insert(tab_id);
     ui.status_message = Some((msg, now));
 }
 
@@ -4359,7 +4403,381 @@ fn finalize_orchestrator_prompt(
     *orchestrator_prompt = None;
     role_statuses[start_role_index] =
         next_start_role_status_after_delivery(role_statuses[start_role_index]);
-    ui.orchestration_prompted.insert(tab_id);
+    ui.orch_tab(tab_id).prompted = true;
+}
+
+/// Re-arm each orchestration tab's start-role prompt after a compaction or a
+/// `/clear` on its start role, then post every prompt not yet handed over to
+/// that role's inbox (`post_orchestrator_prompt`). Called once per frame from
+/// the render loop; a function of its own so the re-arm rules can be driven
+/// frame by frame from unit tests (issue #797).
+fn drive_orchestrator_remits(
+    ui: &mut UiState,
+    pane: &dyn PaneController,
+    tab_manager: &mut TabManager,
+    snapshot: &AppState,
+    orch_now: std::time::Instant,
+) {
+    // The orchestrator's remit is delivered once at spawn and never
+    // re-asserted, so role adherence decays across a long, compacted
+    // session — worst exactly when the roles matter most. On the frame
+    // the START ROLE's own pane is FIRST observed `Compacting` (an
+    // edge, not a level — see `OrchestrationTabUi::remit_compacting`'s doc
+    // comment, since this loop runs every frame at ~62 Hz and the
+    // status can stay `Compacting` for many consecutive frames), re-arm
+    // exactly the gate the spawn-time seed uses: put the pointer text
+    // back into `orchestrator_prompt` and clear the tab's `prompted`
+    // so the delivery loop directly below
+    // posts it again through `post_orchestrator_prompt` — never a second
+    // delivery path. Scoped to the start role only: only
+    // `role_pane_ids[start_role_index]` is ever consulted, so a
+    // non-start role's compaction is invisible here.
+    for tab in tab_manager.tabs_mut() {
+        if let Tab::Orchestration {
+            id,
+            role_pane_ids,
+            start_role_index,
+            orchestrator_prompt,
+            config,
+            cwd,
+            context_path,
+            context_recorded_by_daemon,
+            ..
+        } = tab
+        {
+            let start_pane_id = role_pane_ids[*start_role_index].clone();
+            // Order-independent lookup — see
+            // `orchestrator_remit_pane_is_compacting`'s doc comment for
+            // why `.find()` over `snapshot.sessions.values()` was wrong.
+            let compacting_now =
+                orchestrator_remit_pane_is_compacting(snapshot.sessions.values(), &start_pane_id);
+            // PRD #82: or a `Compacting` event this tab has not counted
+            // yet, whose status the pane may already have left. Events
+            // older than the tab (the anchor the `/clear` loop below uses)
+            // are not this tab's to answer.
+            let tab_anchor = *ui
+                .orch_tab(*id)
+                .remit_tab_anchor_at
+                .get_or_insert_with(Utc::now);
+            let compacting_event = orchestrator_remit_pane_latest_compacting(
+                snapshot.sessions.values(),
+                &start_pane_id,
+            )
+            .filter(|at| *at >= tab_anchor);
+            let unseen_event = compacting_event
+                .filter(|at| ui.orch_tab(*id).remit_compacting_event_at != Some(*at));
+            let is_compacting = compacting_now || unseen_event.is_some();
+            let tab_ui = ui.orch_tab(*id);
+            let record_event = |tab_ui: &mut OrchestrationTabUi| {
+                if let Some(at) = compacting_event {
+                    tab_ui.remit_compacting_event_at = Some(at);
+                }
+            };
+            if !is_compacting {
+                tab_ui.remit_compacting = false;
+                record_event(tab_ui);
+                // Issue #797: a compaction still unanswered is retried after
+                // its status and its event are gone (the event can leave
+                // `recent_events` while the re-arm is blocked).
+                if !tab_ui.remit_compaction_pending {
+                    continue;
+                }
+            } else if tab_ui.remit_compacting {
+                // This compaction is answered already.
+                record_event(tab_ui);
+                continue;
+            }
+            // Eligibility does not require the tab to be marked prompted: only
+            // this function's own delivery path marks it, which a warm-daemon
+            // reattach (`TabManager::open_orchestration_tab_with_existing_role_panes`,
+            // `orchestrator_prompt: None` from construction — never replay on
+            // reconnect) never reaches, so the re-arm could never pass for the
+            // long-lived, detach/reattach sessions this feature targets.
+            //
+            // A prompt still set is one `post_orchestrator_prompt` has not
+            // handed over yet, so a re-arm waits for it.
+            let no_delivery_pending = orchestrator_prompt.is_none();
+
+            // Pi start roles are excluded on purpose: a Pi start role's
+            // context is seeded at spawn (`AgentSpawnOptions::seed`, PRD
+            // #201) rather than posted from this loop, and is not reasserted
+            // here.
+            let start_role_is_pi = config
+                .roles
+                .get(*start_role_index)
+                .map(|r| AgentType::from_command(Some(&r.command)) == Some(AgentType::Pi))
+                .unwrap_or(false);
+
+            // Issue #797: a re-arm that failed to publish (the project
+            // cannot take the role file: a deleted or unmounted cwd, a
+            // read-only filesystem, a full disk) is retried, but at most once
+            // per floor, so a persistent failure does not retry the write on
+            // every frame (~62 Hz). The `/clear` loop below bounds its retries
+            // the same way.
+            let retry_floor_ok = tab_ui.remit_compacting_retry_at.is_none_or(|last| {
+                orch_now.saturating_duration_since(last) >= CLEAR_REASSERT_RETRY_FLOOR
+            });
+
+            // PRD #82: the daemon re-arms an orchestration whose context file
+            // it records, attached client or not; re-arming it here as well
+            // would send the coordinator its role twice. Asked once nothing
+            // else holds this compaction back, and never waited on.
+            let owner = if no_delivery_pending && retry_floor_ok && !start_role_is_pi {
+                orchestrator_rearm_owner(*context_recorded_by_daemon, pane, &start_pane_id)
+            } else {
+                RearmOwner::Tui
+            };
+            let settled = if owner == RearmOwner::Asking {
+                // The daemon has not said yet; the compaction stays
+                // unanswered (pending) until it has.
+                false
+            } else if start_role_is_pi || owner == RearmOwner::Daemon {
+                // Not this TUI's to answer, now or later.
+                true
+            } else if !no_delivery_pending || !retry_floor_ok {
+                // Issue #797: blocked for now, so a later frame retries this
+                // same compaction instead of dropping its re-assertion until
+                // the next one.
+                false
+            } else if !rearm_trust_gate(ui, pane, config, cwd) {
+                // PRD #1885: not the approved text (a warm reattach adopted
+                // `config` from the file without a trust check), and the gate
+                // said why. This compaction is settled — retrying it every
+                // frame would only repeat the refusal.
+                true
+            } else {
+                ui.orch_tab(*id).remit_compacting_retry_at = Some(orch_now);
+                // Re-run the spawn-time write-then-point pair instead of
+                // injecting the bare pointer constant, so a re-assertion (a)
+                // verifies the context file exists before claiming delivery,
+                // and (b) refreshes it from the tab's own `cwd`/`config`
+                // rather than trusting a file some other process may have
+                // pruned or a relative path the agent will resolve from
+                // wherever it has since `cd`'d to.
+                //
+                // `reassert_orchestrator_prompt`, not
+                // `prepare_orchestrator_prompt(config, cwd, None)` directly:
+                // the latter unconditionally wipes any `## Your task` section
+                // already on disk, which for a `dispatch --task` orchestration
+                // (`src/spawn.rs`) deleted an in-progress task on every
+                // compaction and told the orchestrator to wait rather than
+                // continue. The former reads that section back off the
+                // existing file first and carries it forward, falling back to
+                // the no-task behavior when there is none.
+                match reassert_orchestrator_prompt(config, cwd, context_path.as_deref()) {
+                    Some(published) => {
+                        report_rearm_without_brief(
+                            ui,
+                            &config.name,
+                            published.without_brief.as_ref(),
+                        );
+                        *orchestrator_prompt = Some(published.prompt);
+                        // Issue #1445: tell the daemon, so a TUI attaching
+                        // later re-arms from this file and the end of the
+                        // orchestration removes it.
+                        pane.report_orchestrator_context(&start_pane_id, &published.context_path);
+                        replace_orchestration_context_path(context_path, published.context_path);
+                        ui.orch_tab(*id).prompted = false;
+                        true
+                    }
+                    None => false,
+                }
+            };
+            // The event is counted either way: an unanswered compaction is
+            // carried by `remit_compaction_pending` from here on.
+            let tab_ui = ui.orch_tab(*id);
+            record_event(tab_ui);
+            if settled {
+                tab_ui.remit_compacting = is_compacting;
+                tab_ui.remit_compaction_pending = false;
+                tab_ui.remit_compacting_retry_at = None;
+            } else {
+                tab_ui.remit_compaction_pending = true;
+            }
+        }
+    }
+
+    // A second, INDEPENDENT re-arm trigger — a `/clear`-shaped
+    // `SessionStart` on the start role's own pane. Kept as its own loop
+    // and its own edge-detection state
+    // (`OrchestrationTabUi::remit_clear_reasserted_at`), deliberately not
+    // merged into the `Compacting` loop above: `Compacting` is a
+    // persisted STATUS the daemon holds until something else changes it,
+    // so `OrchestrationTabUi::remit_compacting` tracks a genuine
+    // level; a `/clear`-originated `SessionStart` is a
+    // POINT-IN-TIME event — `AppState::apply_event`'s `SessionStart` arm
+    // unconditionally sets `status = SessionStatus::Idle` regardless of
+    // cause, so there is no status value here to gate on the way
+    // `should_reassert_orchestrator_remit` does above. Reuses the exact
+    // same reset-and-redeliver sequence and eligibility rules as the
+    // compaction path (no_delivery_pending / Pi exclusion / the daemon's
+    // own re-arm / the retry floor) so both triggers feed the SAME
+    // `post_orchestrator_prompt` below — a second trigger, not a second
+    // delivery path.
+    // Wall-clock "now", captured once per frame like `orch_now` just
+    // above but on the `chrono` axis: this seeds
+    // `OrchestrationTabUi::remit_tab_anchor_at` the first frame a given
+    // `TabId` is seen, and is compared directly against `latest_clear`
+    // (both `chrono::DateTime<Utc>`) below.
+    let clear_guard_now = Utc::now();
+    for tab in tab_manager.tabs_mut() {
+        if let Tab::Orchestration {
+            id,
+            role_pane_ids,
+            start_role_index,
+            orchestrator_prompt,
+            config,
+            cwd,
+            context_path,
+            context_recorded_by_daemon,
+            ..
+        } = tab
+        {
+            let start_pane_id = role_pane_ids[*start_role_index].clone();
+            let latest_clear = orchestrator_remit_pane_latest_clear_session_start(
+                snapshot.sessions.values(),
+                &start_pane_id,
+            );
+
+            // A `latest_clear` older than this tab's own anchor moment
+            // cannot legitimately belong to it — `TabId` is fresh on
+            // every rebuild, so an event that predates the anchor can
+            // only have reached `recent_events` via daemon-side history
+            // the tab itself never produced (not reachable today:
+            // reconnect hydration seeds empty `recent_events`, and
+            // `SessionSnapshot` carries no event history — this
+            // forecloses the risk pre-emptively for if that ever
+            // changes, per the never-replay-on-reconnect design). The
+            // anchor is seeded lazily HERE, on first observation.
+            let tab_anchor = *ui
+                .orch_tab(*id)
+                .remit_tab_anchor_at
+                .get_or_insert(clear_guard_now);
+            let latest_clear = latest_clear.filter(|latest_clear| *latest_clear >= tab_anchor);
+            // Issue #797: or a `/clear` still unanswered whose event has left
+            // `recent_events` while the re-arm was blocked; the newer of the
+            // two, since one re-assertion answers both.
+            let latest_clear = latest_clear.max(ui.orch_tab(*id).remit_clear_pending);
+
+            if let Some(latest_clear) = latest_clear
+                && ui.orch_tab(*id).remit_clear_reasserted_at != Some(latest_clear)
+            {
+                // As in the compaction path: a prompt not yet posted
+                // blocks a re-arm.
+                let no_delivery_pending = orchestrator_prompt.is_none();
+
+                // Pi start roles are excluded on purpose, same reason as
+                // the compaction path: their context is seeded at spawn.
+                let start_role_is_pi = config
+                    .roles
+                    .get(*start_role_index)
+                    .map(|r| AgentType::from_command(Some(&r.command)) == Some(AgentType::Pi))
+                    .unwrap_or(false);
+
+                // A persistently failing `prepare_orchestrator_prompt`
+                // (deleted/unmounted cwd, read-only fs, disk full) must
+                // not be retried every frame at the render loop's ~62 Hz
+                // rate — bound the RATE, not the duration, of the
+                // retry. `retry_floor_ok` gates the attempt itself, so a
+                // throttled frame never touches the filesystem at all.
+                let retry_floor_ok = ui.orch_tab(*id).remit_clear_retry_at.is_none_or(|last| {
+                    orch_now.saturating_duration_since(last) >= CLEAR_REASSERT_RETRY_FLOOR
+                });
+
+                // Permanently excluded tabs are marked SEEN regardless of
+                // outcome this frame — neither condition can ever
+                // change, so there is nothing to gain by re-evaluating
+                // them on every subsequent frame this same event
+                // remains the latest one.
+                // PRD #82: as in the compaction loop above. Asked only
+                // once nothing else holds this `/clear` back, so a frame
+                // waiting on a pending prompt or the retry floor does
+                // not ask again; while the daemon has not answered, the
+                // `/clear` waits, neither answered nor marked seen.
+                let owner = if no_delivery_pending && retry_floor_ok && !start_role_is_pi {
+                    orchestrator_rearm_owner(*context_recorded_by_daemon, pane, &start_pane_id)
+                } else {
+                    RearmOwner::Tui
+                };
+                let permanently_excluded = start_role_is_pi || owner == RearmOwner::Daemon;
+                if owner == RearmOwner::Asking {
+                    // Wait for the daemon's answer.
+                } else if no_delivery_pending
+                    && !permanently_excluded
+                    && retry_floor_ok
+                    && !rearm_trust_gate(ui, pane, config, cwd)
+                {
+                    // PRD #1885: not the approved text, and the gate said
+                    // why. This `/clear` is settled — retrying it every
+                    // frame would only repeat the refusal.
+                    ui.orch_tab(*id).settle_clear(latest_clear);
+                } else if no_delivery_pending && !permanently_excluded && retry_floor_ok {
+                    ui.orch_tab(*id).remit_clear_retry_at = Some(orch_now);
+                    // See the compaction re-arm's identical comment above:
+                    // `reassert_orchestrator_prompt` reads any existing
+                    // `## Your task` section back off disk before
+                    // rewriting, so a dispatched orchestration's task
+                    // survives a `/clear` re-assertion instead of being
+                    // silently replaced with the no-task pointer.
+                    if let Some(published) =
+                        reassert_orchestrator_prompt(config, cwd, context_path.as_deref())
+                    {
+                        report_rearm_without_brief(
+                            ui,
+                            &config.name,
+                            published.without_brief.as_ref(),
+                        );
+                        *orchestrator_prompt = Some(published.prompt);
+                        // Issue #1445: as the compaction re-arm above.
+                        pane.report_orchestrator_context(&start_pane_id, &published.context_path);
+                        replace_orchestration_context_path(context_path, published.context_path);
+                        let tab_ui = ui.orch_tab(*id);
+                        tab_ui.prompted = false;
+                        tab_ui.settle_clear(latest_clear);
+                    }
+                } else if permanently_excluded {
+                    ui.orch_tab(*id).settle_clear(latest_clear);
+                }
+                // Else: blocked only by a TRANSIENT condition this frame
+                // (a prompt not yet posted, `prepare_orchestrator_prompt` failing to
+                // read the context file, or the retry floor above not
+                // having elapsed yet) — deliberately left unmarked, so a
+                // later frame retries against the SAME `latest_clear`
+                // event rather than silently dropping the re-assertion
+                // the way marking it seen here would. Kept as pending, so the
+                // retry outlives the event's stay in `recent_events`.
+                let tab_ui = ui.orch_tab(*id);
+                if tab_ui.remit_clear_reasserted_at != Some(latest_clear) {
+                    tab_ui.remit_clear_pending = Some(latest_clear);
+                }
+            }
+        }
+    }
+
+    for tab in tab_manager.tabs_mut() {
+        if let Tab::Orchestration {
+            id,
+            role_pane_ids,
+            start_role_index,
+            role_statuses,
+            orchestrator_prompt,
+            ..
+        } = tab
+            && orchestrator_prompt.is_some()
+            && !ui.orch_tab(*id).prompted
+        {
+            post_orchestrator_prompt(
+                ui,
+                pane,
+                orch_now,
+                *id,
+                role_pane_ids.as_slice(),
+                *start_role_index,
+                role_statuses.as_mut_slice(),
+                orchestrator_prompt,
+            );
+        }
+    }
 }
 
 /// PRD #1666 S5: hand an orchestration tab's start-role prompt — its role
@@ -4407,7 +4825,6 @@ fn post_orchestrator_prompt(
         }
         Err(e) => abandon_orchestrator_prompt(
             ui,
-            tab_id,
             orchestrator_prompt,
             now,
             format!("Orchestrator prompt not delivered ({e}); abandoned"),
@@ -4536,6 +4953,12 @@ fn apply_pane_closure(
     let was_focused = pane.focused_pane_id().as_deref() == Some(pane_id);
     let forgot_attachment = pane.forget_pane(pane_id);
     let tab_outcome = tab_manager.forget_externally_closed_pane(pane_id);
+    if tab_outcome
+        .as_ref()
+        .is_some_and(|outcome| outcome.tab_removed)
+    {
+        ui.forget_closed_orchestration_tabs(tab_manager);
+    }
     let known = forgot_attachment
         || tab_outcome.is_some()
         || ui.pane_metadata.contains_key(pane_id)
@@ -4772,6 +5195,7 @@ fn process_restart_drops(
         if let Some(outcome) = tab_manager.forget_externally_closed_pane(pane_id) {
             left_active_tab |= outcome.tab_removed && outcome.was_active;
             if outcome.tab_removed {
+                ui.forget_closed_orchestration_tabs(tab_manager);
                 let mut st = state.blocking_write();
                 for dead in &outcome.dead_slot_pane_ids {
                     st.remove_sessions_for_pane(dead);
@@ -4945,6 +5369,7 @@ fn retire_slots_a_restart_left(
             continue;
         };
         if outcome.tab_removed {
+            ui.forget_closed_orchestration_tabs(tab_manager);
             let mut st = state.blocking_write();
             for dead in &outcome.dead_slot_pane_ids {
                 st.remove_sessions_for_pane(dead);
@@ -5355,7 +5780,7 @@ fn surface_one_orchestration(
             let tab = tab_manager.tabs().get(existing_tab_index);
             let already_marked = matches!(
                 tab,
-                Some(Tab::Orchestration { id, .. }) if ui.config_drift_tabs.contains(id)
+                Some(Tab::Orchestration { id, .. }) if ui.is_config_drift_tab(*id)
             );
             if !already_marked {
                 tracing::warn!(
@@ -11832,6 +12257,7 @@ fn close_tab_by_index(
                 ui.pane_metadata.remove(id);
                 ui.pane_declared_agent.remove(id);
             }
+            ui.forget_closed_orchestration_tabs(tab_manager);
             if outcome.is_clean() {
                 ui.status_message = Some(("Closed tab".to_string(), std::time::Instant::now()));
             } else if outcome.closed.is_empty()
@@ -16674,7 +17100,7 @@ pub fn run_tui(
                 Tab::Dashboard { .. } => "Dashboard".to_string(),
                 Tab::Orchestration {
                     id, name, status, ..
-                } => orchestration_tab_label(name, status, ui.config_drift_tabs.contains(id)),
+                } => orchestration_tab_label(name, status, ui.is_config_drift_tab(*id)),
             })
             .collect();
         // PRD #333: join each Orchestration tab's role panes to their live
@@ -16795,373 +17221,13 @@ pub fn run_tui(
         // (`post_orchestrator_prompt`), first sent or re-armed below.
         let orch_now = std::time::Instant::now();
 
-        // The orchestrator's remit is delivered once at spawn and never
-        // re-asserted, so role adherence decays across a long, compacted
-        // session — worst exactly when the roles matter most. On the frame
-        // the START ROLE's own pane is FIRST observed `Compacting` (an
-        // edge, not a level — see `orchestration_remit_compacting`'s doc
-        // comment, since this loop runs every frame at ~62 Hz and the
-        // status can stay `Compacting` for many consecutive frames), re-arm
-        // exactly the gate the spawn-time seed uses: put the pointer text
-        // back into `orchestrator_prompt` and drop the tab from
-        // `orchestration_prompted` so the delivery loop directly below
-        // posts it again through `post_orchestrator_prompt` — never a second
-        // delivery path. Scoped to the start role only: only
-        // `role_pane_ids[start_role_index]` is ever consulted, so a
-        // non-start role's compaction is invisible here.
-        for tab in tab_manager.tabs_mut() {
-            if let Tab::Orchestration {
-                id,
-                role_pane_ids,
-                start_role_index,
-                orchestrator_prompt,
-                config,
-                cwd,
-                context_path,
-                context_recorded_by_daemon,
-                ..
-            } = tab
-            {
-                let start_pane_id = role_pane_ids[*start_role_index].clone();
-                // Order-independent lookup — see
-                // `orchestrator_remit_pane_is_compacting`'s doc comment for
-                // why `.find()` over `snapshot.sessions.values()` was wrong.
-                let compacting_now = orchestrator_remit_pane_is_compacting(
-                    snapshot.sessions.values(),
-                    &start_pane_id,
-                );
-                // PRD #82: or a `Compacting` event this tab has not counted
-                // yet, whose status the pane may already have left. Events
-                // older than the tab (the anchor the `/clear` loop below uses)
-                // are not this tab's to answer.
-                let tab_anchor = *ui
-                    .orchestration_remit_clear_tab_anchor_at
-                    .entry(*id)
-                    .or_insert_with(Utc::now);
-                let compacting_event = orchestrator_remit_pane_latest_compacting(
-                    snapshot.sessions.values(),
-                    &start_pane_id,
-                )
-                .filter(|at| *at >= tab_anchor);
-                let unseen_event = compacting_event
-                    .filter(|at| ui.orchestration_remit_compacting_event_at.get(id) != Some(at));
-                let is_compacting = compacting_now || unseen_event.is_some();
-                // PRD #82: set while the daemon has not yet said whether it
-                // re-arms this coordinator; the compaction stays unanswered
-                // and uncounted until it has.
-                let mut asking_daemon = false;
-                if is_compacting {
-                    // Eligibility no longer requires
-                    // `orchestration_prompted.contains(id)`. That condition
-                    // is true only after THIS loop's own delivery path has
-                    // completed a delivery, which a warm-daemon reattach
-                    // (`TabManager::open_orchestration_tab_with_existing_role_panes`,
-                    // `orchestrator_prompt: None` from construction — never
-                    // replay on reconnect) never reaches — so the re-arm
-                    // gate could never pass for the exact long-lived,
-                    // detach/reattach sessions this feature is meant to
-                    // target.
-                    //
-                    // A prompt still set is one `post_orchestrator_prompt`
-                    // has not handed over yet, so a re-arm waits for it.
-                    let no_delivery_pending = orchestrator_prompt.is_none();
-
-                    // Pi start roles are excluded on purpose (not by
-                    // accident of `orchestration_prompted` never being set
-                    // for them either): a Pi start role's context is seeded
-                    // at spawn (`AgentSpawnOptions::seed`, PRD #201) rather
-                    // than posted from this loop, and is not reasserted here.
-                    let start_role_is_pi = config
-                        .roles
-                        .get(*start_role_index)
-                        .map(|r| AgentType::from_command(Some(&r.command)) == Some(AgentType::Pi))
-                        .unwrap_or(false);
-
-                    let edge_open = !ui.orchestration_remit_compacting.contains(id)
-                        && no_delivery_pending
-                        && !ui.orchestration_remit_abandoned.contains(id)
-                        && !start_role_is_pi;
-                    // PRD #82: the daemon re-arms an orchestration whose
-                    // context file it records, attached client or not;
-                    // re-arming it here as well would send the coordinator its
-                    // role twice. Asked only on the compaction's edge, after
-                    // the cheap checks, and never waited on.
-                    let owner = if edge_open {
-                        orchestrator_rearm_owner(
-                            *context_recorded_by_daemon,
-                            &*pane,
-                            &start_pane_id,
-                        )
-                    } else {
-                        RearmOwner::Tui
-                    };
-                    asking_daemon = owner == RearmOwner::Asking;
-                    if edge_open
-                        && owner == RearmOwner::Tui
-                        // Re-run the spawn-time write-then-point pair
-                        // instead of injecting the bare pointer constant, so
-                        // a re-assertion (a) verifies the context file
-                        // exists before claiming delivery, and (b) refreshes
-                        // it from the tab's own `cwd`/`config` rather than
-                        // trusting a file some other process may have
-                        // pruned or a relative path the agent will resolve
-                        // from wherever it has since `cd`'d to.
-                        //
-                        // `reassert_orchestrator_prompt`, not
-                        // `prepare_orchestrator_prompt(config, cwd, None)`
-                        // directly: the latter unconditionally wipes any `##
-                        // Your task` section already on disk, which for a
-                        // `dispatch --task` orchestration (`src/spawn.rs`)
-                        // deleted an in-progress task on every compaction and
-                        // told the orchestrator to wait rather than continue.
-                        // The former reads that section back off the existing
-                        // file first and carries it forward, falling back to
-                        // today's no-task behavior when there is none.
-                        //
-                        // PRD #1885: and only the approved text. A warm
-                        // reattach adopted `config` from the file without a
-                        // trust check, so it is checked here, before anything
-                        // is published from it.
-                        && rearm_trust_gate(&mut ui, &*pane, config, cwd)
-                        && let Some(published) =
-                            reassert_orchestrator_prompt(config, cwd, context_path.as_deref())
-                    {
-                        // This re-arm may be SUPERSEDING a still-open cycle
-                        // that already landed a write and is only waiting on
-                        // confirmation — possibly holding a spent
-                        // payload-submission budget, a captured delivery
-                        // identity, or a scheduled backoff for it. None of
-                        // that belongs to the NEW cycle this re-arm starts,
-                        // so clear it explicitly rather than let it leak in:
-                        // an inherited `attempts` count would make the new
-                        // cycle's own first write compute as attempt 2+ and
-                        // fall straight to a submit-only probe instead of
-                        // actually retyping the pointer. This is
-                        // deliberately a fresh cycle, not a retry of the old
-                        // one.
-
-                        report_rearm_without_brief(
-                            &mut ui,
-                            &config.name,
-                            published.without_brief.as_ref(),
-                        );
-                        *orchestrator_prompt = Some(published.prompt);
-                        // Issue #1445: tell the daemon, so a TUI attaching
-                        // later re-arms from this file and the end of the
-                        // orchestration removes it.
-                        pane.report_orchestrator_context(&start_pane_id, &published.context_path);
-                        replace_orchestration_context_path(context_path, published.context_path);
-                        ui.orchestration_prompted.remove(id);
-                    }
-                    if !asking_daemon {
-                        ui.orchestration_remit_compacting.insert(*id);
-                    }
-                } else {
-                    ui.orchestration_remit_compacting.remove(id);
-                }
-                if !asking_daemon && let Some(at) = compacting_event {
-                    ui.orchestration_remit_compacting_event_at.insert(*id, at);
-                }
-            }
-        }
-
-        // A second, INDEPENDENT re-arm trigger — a `/clear`-shaped
-        // `SessionStart` on the start role's own pane. Kept as its own loop
-        // and its own edge-detection state
-        // (`orchestration_remit_clear_reasserted_at`), deliberately not
-        // merged into the `Compacting` loop above: `Compacting` is a
-        // persisted STATUS the daemon holds until something else changes it,
-        // so membership in `orchestration_remit_compacting` is a genuine
-        // level to poll; a `/clear`-originated `SessionStart` is a
-        // POINT-IN-TIME event — `AppState::apply_event`'s `SessionStart` arm
-        // unconditionally sets `status = SessionStatus::Idle` regardless of
-        // cause, so there is no status value here to gate on the way
-        // `should_reassert_orchestrator_remit` does above. Reuses the exact
-        // same reset-and-redeliver sequence and eligibility rules as the
-        // compaction path (no_delivery_pending / Pi exclusion /
-        // `orchestration_remit_abandoned`) so both triggers feed the SAME
-        // `post_orchestrator_prompt` below — a second trigger, not a second
-        // delivery path.
-        // Wall-clock "now", captured once per frame like `orch_now` just
-        // above but on the `chrono` axis: this seeds
-        // `orchestration_remit_clear_tab_anchor_at` the first frame a given
-        // `TabId` is seen, and is compared directly against `latest_clear`
-        // (both `chrono::DateTime<Utc>`) below.
-        let clear_guard_now = Utc::now();
-        for tab in tab_manager.tabs_mut() {
-            if let Tab::Orchestration {
-                id,
-                role_pane_ids,
-                start_role_index,
-                orchestrator_prompt,
-                config,
-                cwd,
-                context_path,
-                context_recorded_by_daemon,
-                ..
-            } = tab
-            {
-                let start_pane_id = role_pane_ids[*start_role_index].clone();
-                let latest_clear = orchestrator_remit_pane_latest_clear_session_start(
-                    snapshot.sessions.values(),
-                    &start_pane_id,
-                );
-
-                // A `latest_clear` older than this tab's own anchor moment
-                // cannot legitimately belong to it — `TabId` is fresh on
-                // every rebuild, so an event that predates the anchor can
-                // only have reached `recent_events` via daemon-side history
-                // the tab itself never produced (not reachable today:
-                // reconnect hydration seeds empty `recent_events`, and
-                // `SessionSnapshot` carries no event history — this
-                // forecloses the risk pre-emptively for if that ever
-                // changes, per the never-replay-on-reconnect design). The
-                // anchor is seeded lazily HERE, on first observation.
-                let tab_anchor = *ui
-                    .orchestration_remit_clear_tab_anchor_at
-                    .entry(*id)
-                    .or_insert(clear_guard_now);
-                let latest_clear = latest_clear.filter(|latest_clear| *latest_clear >= tab_anchor);
-
-                if let Some(latest_clear) = latest_clear
-                    && ui.orchestration_remit_clear_reasserted_at.get(id) != Some(&latest_clear)
-                {
-                    // As in the compaction path: a prompt not yet posted
-                    // blocks a re-arm.
-                    let no_delivery_pending = orchestrator_prompt.is_none();
-
-                    // Pi start roles are excluded on purpose, same reason as
-                    // the compaction path: their context is seeded at spawn.
-                    let start_role_is_pi = config
-                        .roles
-                        .get(*start_role_index)
-                        .map(|r| AgentType::from_command(Some(&r.command)) == Some(AgentType::Pi))
-                        .unwrap_or(false);
-
-                    // A persistently failing `prepare_orchestrator_prompt`
-                    // (deleted/unmounted cwd, read-only fs, disk full) must
-                    // not be retried every frame at the render loop's ~62 Hz
-                    // rate — bound the RATE, not the duration, of the
-                    // retry. `retry_floor_ok` gates the attempt itself, so a
-                    // throttled frame never touches the filesystem at all.
-                    let retry_floor_ok =
-                        ui.orchestration_remit_clear_retry_at
-                            .get(id)
-                            .is_none_or(|last| {
-                                orch_now.saturating_duration_since(*last)
-                                    >= CLEAR_REASSERT_RETRY_FLOOR
-                            });
-
-                    // Permanently excluded tabs are marked SEEN regardless of
-                    // outcome this frame — neither condition can ever
-                    // change, so there is nothing to gain by re-evaluating
-                    // them on every subsequent frame this same event
-                    // remains the latest one.
-                    // PRD #82: as in the compaction loop above. Asked only
-                    // once nothing else holds this `/clear` back, so a frame
-                    // waiting on a pending prompt or the retry floor does
-                    // not ask again; while the daemon has not answered, the
-                    // `/clear` waits, neither answered nor marked seen.
-                    let owner = if no_delivery_pending
-                        && retry_floor_ok
-                        && !ui.orchestration_remit_abandoned.contains(id)
-                        && !start_role_is_pi
-                    {
-                        orchestrator_rearm_owner(
-                            *context_recorded_by_daemon,
-                            &*pane,
-                            &start_pane_id,
-                        )
-                    } else {
-                        RearmOwner::Tui
-                    };
-                    let permanently_excluded = ui.orchestration_remit_abandoned.contains(id)
-                        || start_role_is_pi
-                        || owner == RearmOwner::Daemon;
-                    if owner == RearmOwner::Asking {
-                        // Wait for the daemon's answer.
-                    } else if no_delivery_pending
-                        && !permanently_excluded
-                        && retry_floor_ok
-                        && !rearm_trust_gate(&mut ui, &*pane, config, cwd)
-                    {
-                        // PRD #1885: not the approved text, and the gate said
-                        // why. This `/clear` is settled — retrying it every
-                        // frame would only repeat the refusal.
-                        ui.orchestration_remit_clear_reasserted_at
-                            .insert(*id, latest_clear);
-                        ui.orchestration_remit_clear_retry_at.remove(id);
-                    } else if no_delivery_pending && !permanently_excluded && retry_floor_ok {
-                        ui.orchestration_remit_clear_retry_at.insert(*id, orch_now);
-                        // See the compaction re-arm's identical comment above:
-                        // `reassert_orchestrator_prompt` reads any existing
-                        // `## Your task` section back off disk before
-                        // rewriting, so a dispatched orchestration's task
-                        // survives a `/clear` re-assertion instead of being
-                        // silently replaced with the no-task pointer.
-                        if let Some(published) =
-                            reassert_orchestrator_prompt(config, cwd, context_path.as_deref())
-                        {
-                            report_rearm_without_brief(
-                                &mut ui,
-                                &config.name,
-                                published.without_brief.as_ref(),
-                            );
-                            *orchestrator_prompt = Some(published.prompt);
-                            // Issue #1445: as the compaction re-arm above.
-                            pane.report_orchestrator_context(
-                                &start_pane_id,
-                                &published.context_path,
-                            );
-                            replace_orchestration_context_path(
-                                context_path,
-                                published.context_path,
-                            );
-                            ui.orchestration_prompted.remove(id);
-                            ui.orchestration_remit_clear_reasserted_at
-                                .insert(*id, latest_clear);
-                            ui.orchestration_remit_clear_retry_at.remove(id);
-                        }
-                    } else if permanently_excluded {
-                        ui.orchestration_remit_clear_reasserted_at
-                            .insert(*id, latest_clear);
-                        ui.orchestration_remit_clear_retry_at.remove(id);
-                    }
-                    // Else: blocked only by a TRANSIENT condition this frame
-                    // (a prompt not yet posted, `prepare_orchestrator_prompt` failing to
-                    // read the context file, or the retry floor above not
-                    // having elapsed yet) — deliberately left unmarked, so a
-                    // later frame retries against the SAME `latest_clear`
-                    // event rather than silently dropping the re-assertion
-                    // the way marking it seen here would.
-                }
-            }
-        }
-
-        for tab in tab_manager.tabs_mut() {
-            if let Tab::Orchestration {
-                id,
-                role_pane_ids,
-                start_role_index,
-                role_statuses,
-                orchestrator_prompt,
-                ..
-            } = tab
-                && orchestrator_prompt.is_some()
-                && !ui.orchestration_prompted.contains(id)
-            {
-                post_orchestrator_prompt(
-                    &mut ui,
-                    &*pane,
-                    orch_now,
-                    *id,
-                    role_pane_ids.as_slice(),
-                    *start_role_index,
-                    role_statuses.as_mut_slice(),
-                    orchestrator_prompt,
-                );
-            }
-        }
+        drive_orchestrator_remits(
+            &mut ui,
+            pane.as_ref(),
+            &mut tab_manager,
+            &snapshot,
+            orch_now,
+        );
 
         // PRD #93 round-5: dispatch_delegate_events / feedback_worker_results
         // ran here in earlier rounds — they drained delegate/work-done
@@ -54274,9 +54340,9 @@ mod config_drift_tests {
             Tab::Orchestration { id, .. } => *id,
             _ => panic!("tab {index} is not an orchestration tab"),
         };
-        assert!(ui.config_drift_tabs.contains(&id_of(drifted)));
+        assert!(ui.is_config_drift_tab(id_of(drifted)));
         assert!(
-            !ui.config_drift_tabs.contains(&id_of(clean)),
+            !ui.is_config_drift_tab(id_of(clean)),
             "only the rebuilt tab may carry the marker"
         );
         let (status, _) = ui.status_message.as_ref().expect("status line set");
@@ -54299,7 +54365,7 @@ mod config_drift_tests {
                 } => Some(orchestration_tab_label(
                     name,
                     status,
-                    ui.config_drift_tabs.contains(id),
+                    ui.is_config_drift_tab(*id),
                 )),
                 _ => None,
             })
@@ -54313,7 +54379,7 @@ mod config_drift_tests {
     fn surfacing_without_an_orchestration_tab_records_the_warning_unmarked() {
         let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
         surface_orchestration_config_drift(&mut ui, None, "w".to_string());
-        assert!(ui.config_drift_tabs.is_empty());
+        assert!(ui.orchestration_tabs.values().all(|tab| !tab.config_drift));
         let (status, _) = ui.status_message.as_ref().expect("status line set");
         assert!(!status.contains(CONFIG_DRIFT_TAB_MARKER), "{status}");
         assert_eq!(ui.session_warnings, vec!["w".to_string()]);
@@ -54766,3 +54832,8 @@ mod restart_surface_tests;
 #[cfg(all(test, unix))]
 #[path = "ui_restart_keystroke_tests.rs"]
 mod restart_keystroke_tests;
+
+/// Issue #797: the orchestrator remit re-arm and the per-tab state it keeps.
+#[cfg(test)]
+#[path = "ui_remit_rearm_tests.rs"]
+mod remit_rearm_tests;
