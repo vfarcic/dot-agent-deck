@@ -78,7 +78,7 @@ dot-agent-deck fleet send --file view.json
 | `2` | The daemon is from a release without Fleet. |
 | `3` | No daemon is running for this pane. |
 
-A dispatcher on any agent the deck supports (Claude Code, Codex, OpenCode, Pi, Devin or Antigravity) can compose a view: the request arrives as a deck message, and composing takes only those two commands. An agent kept by its own sandbox from running `dot-agent-deck` cannot send one, and its Fleet keeps showing the last view it sent, if any.
+A dispatcher on any agent the deck supports (Claude Code, Codex, OpenCode, Pi, Devin or Antigravity) can compose a view: the request arrives as a deck message, and composing takes only those two commands. An agent kept by its own sandbox from running `dot-agent-deck` cannot send one, and its Fleet keeps showing the last view it sent, if any. **A Codex dispatcher** in Codex's `workspace-write` sandbox needs network access allowed for `fleet send` to reach the deck: start it with `-c "sandbox_workspace_write.network_access=true"`, as [Codex as a role or worker: allow sandbox network access](troubleshooting.md#codex-as-a-role-or-worker-allow-sandbox-network-access) shows. Without it, `fleet send` cannot reach the deck, and the Fleet view keeps showing the dispatcher's last view, if any.
 
 ## By voice
 

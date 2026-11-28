@@ -251,14 +251,20 @@ fn fleet_view_live_001_real_dispatcher_composes_the_view_and_acts_on_a_pressed_c
     // The cost property with a real agent: reading the fleet while it is idle
     // sends the dispatcher nothing.
     let before = inbox_ids(&deck, &pane);
-    for _ in 0..5 {
-        let listed = dispatcher_entry(&deck, &pane).expect("still listed");
-        assert!(
-            listed.asked_at.is_none(),
-            "a listing must not ask: {listed:?}"
-        );
-        std::thread::sleep(Duration::from_millis(300));
-    }
+    let listing_started = Instant::now();
+    let listings = std::cell::Cell::new(0);
+    assert!(
+        common::wait_until(Duration::from_secs(30), || {
+            let listed = dispatcher_entry(&deck, &pane).expect("still listed");
+            assert!(
+                listed.asked_at.is_none(),
+                "a listing must not ask: {listed:?}"
+            );
+            listings.set(listings.get() + 1);
+            listings.get() >= 5 && listing_started.elapsed() >= Duration::from_millis(1500)
+        }),
+        "the read-only listing window must finish"
+    );
     assert_eq!(
         inbox_ids(&deck, &pane),
         before,
