@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { FLEET_CONTROL_UNCERTAIN, comparableText, comparableWords, cutRefusal, fitsCutText, fleetControlsOnScreen, fleetPickersOnScreen, parseFleetView, partialMatchRefusal, resolveFleetPick, sameWords, symbolRefusal, voiceUnsaidSymbol, wholeWordsWithin, type FleetControlValues, type FleetDeckControls, type FleetPickerOnScreen } from "../components/FleetView";
-import { isFleetControlUnanswered, newFleetRequestId } from "../lib/bridge";
+import { FLEET_CONTROL_UNCERTAIN, FLEET_CONTROL_UNCONFIRMABLE, comparableText, comparableWords, cutRefusal, fitsCutText, fleetControlsOnScreen, fleetPickersOnScreen, parseFleetView, partialMatchRefusal, resolveFleetPick, sameWords, symbolRefusal, voiceUnsaidSymbol, wholeWordsWithin, type FleetControlValues, type FleetDeckControls, type FleetPickerOnScreen } from "../components/FleetView";
+import { FLEET_CONTROL_RETRY_WINDOW_MS, isFleetControlUnanswered, newFleetRequestId } from "../lib/bridge";
 import { DISPLAY_LIMITS, displayText } from "../lib/displayText";
 import type { VoiceActionContext } from "../lib/voiceActions";
 import type { DeckRuntimeState, FleetDispatcher, FleetViews } from "../types";
@@ -81,12 +81,62 @@ export function useFleetView({ runtime, shown, open }: {
     return next;
   }), []);
   /* The request id of each press whose answer did not confirm it was sent,
-     by everything the deck dedupes on: pressing the same control again with
-     the same text and values in the same view reuses it, so the deck sends
-     it at most once even when the first press arrives after all (round 11
-     of the 2026-11-28 review). A sent press forgets its id: pressing again
-     after that is a new press. */
-  const unconfirmed = useRef(new Map<string, string>());
+     by everything the deck dedupes on, from its first send until it is
+     settled (rounds 11 and 13 of the 2026-11-28 review). Pressing the same
+     control again with the same text and values in the same view within
+     FLEET_CONTROL_RETRY_WINDOW_MS reuses it, so the deck sends it at most
+     once; the deck remembers an id longer than that. A press is settled by
+     its answer, or by a listing that shows its request id delivered, and a
+     later press is then a new one. Past the window with neither, the id is
+     dropped and the item says to check the dispatcher's pane first: a retry
+     then could be sent twice, so a press after that is a new press. */
+  const unconfirmed = useRef(new Map<string, Unconfirmed>());
+  const lapses = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+  /* What an unconfirmed press's item says, by deck, dispatcher and control:
+     uncertain, or past its window could not be confirmed. A listing that
+     shows its request id delivered clears it; the delivery line says the rest. */
+  const [pressLines, setPressLines] = useState<ReadonlyMap<string, PressLine>>(() => new Map());
+  const pressLineAt = useCallback((item: string, line: PressLine | undefined) => setPressLines((current) => {
+    if (line === undefined ? !current.has(item) : current.get(item)?.text === line.text && current.get(item)?.requestId === line.requestId) return current;
+    const next = new Map(current);
+    if (line === undefined) next.delete(item);
+    else next.set(item, line);
+    return next;
+  }), []);
+  /* Forget a held id: its press was answered, delivered or dropped. */
+  const settle = useCallback((key: string) => {
+    unconfirmed.current.delete(key);
+    const timer = lapses.current.get(key);
+    if (timer !== undefined) clearTimeout(timer);
+    lapses.current.delete(key);
+  }, []);
+  /* Past its window with no answer and no delivery: drop the id, and say to check first. */
+  const lapse = useCallback((key: string) => {
+    const held = unconfirmed.current.get(key);
+    settle(key);
+    if (held) pressLineAt(held.item, { text: FLEET_CONTROL_UNCONFIRMABLE, requestId: held.requestId });
+  }, [pressLineAt, settle]);
+  useEffect(() => () => {
+    for (const timer of lapses.current.values()) clearTimeout(timer);
+    lapses.current.clear();
+  }, []);
+  /* A listing that shows a held or lapsed press's request id delivered settles it. */
+  useEffect(() => {
+    const delivered = (deckId: string, pane: string, requestId: string) => fleetViews?.[deckId]?.dispatchers.some((row) => row.dispatcherPaneId === pane && row.deliveries.some((delivery) => delivery.requestId === requestId)) === true;
+    for (const [key, held] of [...unconfirmed.current]) {
+      if (delivered(held.deckId, held.pane, held.requestId)) settle(key);
+    }
+    setPressLines((current) => {
+      const settled = [...current].filter(([item, line]) => {
+        const [deckId, pane] = item.split("\u0000");
+        return delivered(deckId, pane, line.requestId);
+      });
+      if (settled.length === 0) return current;
+      const next = new Map(current);
+      for (const [item] of settled) next.delete(item);
+      return next;
+    });
+  }, [fleetViews, settle]);
   /* What the user picked or typed, by deck and dispatcher, for the view it
      was done in: the view's identity (`viewId`) as well as its revision, so a
      dispatcher replaced in the same pane at the same revision starts from its
@@ -153,34 +203,51 @@ export function useFleetView({ runtime, shown, open }: {
     if (!dispatcher.view) return "This dispatcher has no view to act on.";
     const { revision, viewId } = dispatcher.view;
     const key = JSON.stringify([deckId, dispatcher.dispatcherPaneId, dispatcher.agentId, viewId, revision, sourceComponentId, text, Object.entries(values).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))]);
-    const requestId = unconfirmed.current.get(key) ?? newFleetRequestId();
-    unconfirmed.current.delete(key);
-    unconfirmed.current.set(key, requestId);
-    /* Bounded: the deck remembers an id for ten minutes, and the oldest unconfirmed press goes first. */
-    while (unconfirmed.current.size > MAX_UNCONFIRMED) unconfirmed.current.delete(unconfirmed.current.keys().next().value!);
+    const item = itemKey(deckId, dispatcher.dispatcherPaneId, sourceComponentId);
+    const now = Date.now();
+    const prior = unconfirmed.current.get(key);
+    /* Past its window the deck may have forgotten the id: a retry could be sent twice, so it is not sent. */
+    if (prior && now - prior.sentAt >= FLEET_CONTROL_RETRY_WINDOW_MS) {
+      lapse(key);
+      return FLEET_CONTROL_UNCONFIRMABLE;
+    }
+    /* Held from the first send, so a second press while the first is unanswered reuses its id too. */
+    const held: Unconfirmed = prior ?? { requestId: newFleetRequestId(), sentAt: now, deckId, pane: dispatcher.dispatcherPaneId, item };
+    if (!prior) {
+      unconfirmed.current.set(key, held);
+      lapses.current.set(key, setTimeout(() => lapse(key), FLEET_CONTROL_RETRY_WINDOW_MS));
+      /* Bounded: the oldest unconfirmed press goes first, and says to check first like one past its window. */
+      while (unconfirmed.current.size > MAX_UNCONFIRMED) lapse(unconfirmed.current.keys().next().value!);
+    }
     try {
       /* The view the press was made in (`viewId`), and the values its text was filled with: the deck sends only when they give exactly this text, in that view. */
-      await send({ dispatcherPaneId: dispatcher.dispatcherPaneId, revision, viewId, sourceComponentId, text, values, requestId }, ...deckArg(deckId, dispatcher.dispatcherPaneId));
+      await send({ dispatcherPaneId: dispatcher.dispatcherPaneId, revision, viewId, sourceComponentId, text, values, requestId: held.requestId }, ...deckArg(deckId, dispatcher.dispatcherPaneId));
     } catch (error) {
-      /* No answer in time is not a refusal: the deck may still send it, and it then shows as sent. */
+      /* An answer not read is not a refusal: the deck may have sent it, and it then shows as sent. */
       if (isFleetControlUnanswered(error)) {
+        if (unconfirmed.current.get(key) === held) pressLineAt(item, { text: FLEET_CONTROL_UNCERTAIN, requestId: held.requestId });
         void latest.current.runtime.listFleetViews?.();
         return FLEET_CONTROL_UNCERTAIN;
       }
+      /* The deck refused this send. A first press is settled by that; a
+         retry is not, since the earlier send's outcome is still unknown. */
+      if (!prior && unconfirmed.current.get(key) === held) settle(key);
       return `Not sent: ${error instanceof Error ? error.message : String(error)}`;
     }
-    unconfirmed.current.delete(key);
+    if (unconfirmed.current.get(key) === held) settle(key);
+    pressLineAt(item, undefined);
     /* The delivery shows from the next listing; ask for it now rather than wait for the doorbell. */
     void latest.current.runtime.listFleetViews?.();
     return undefined;
-  }, [deckArg]);
+  }, [deckArg, lapse, pressLineAt, settle]);
 
   const controlsFor = useCallback((deckId: string): FleetDeckControls => ({
     refresh: (dispatcherPaneId) => refresh(deckId, dispatcherPaneId),
     press: (dispatcher, sourceComponentId, text, values) => press(deckId, dispatcher, sourceComponentId, text, values),
     noticeFor: (dispatcherPaneId) => notices.get(`${deckId}\u0000${dispatcherPaneId}`),
     dismissNotice: (dispatcherPaneId) => noticeAt(`${deckId}\u0000${dispatcherPaneId}`, undefined),
-  }), [noticeAt, notices, press, refresh]);
+    pressLineFor: (dispatcherPaneId, sourceComponentId) => pressLines.get(itemKey(deckId, dispatcherPaneId, sourceComponentId))?.text,
+  }), [noticeAt, notices, press, pressLines, refresh]);
 
   /* The view a dispatcher shows now, as held input is keyed: its identity and revision. */
   const viewOf = useCallback((deckId: string, dispatcherPaneId: string): string => {
@@ -359,6 +426,26 @@ const EMPTY: ReadonlyMap<string, unknown> = new Map();
 
 /** How many unconfirmed presses keep their request id for a retry. */
 const MAX_UNCONFIRMED = 256;
+
+/** A press whose answer did not confirm it: its request id, when it was first sent, and where it shows. */
+interface Unconfirmed {
+  requestId: string;
+  sentAt: number;
+  deckId: string;
+  pane: string;
+  item: string;
+}
+
+/** What an unconfirmed press's item says, and the request id it says it of. */
+interface PressLine {
+  text: string;
+  requestId: string;
+}
+
+/** One control of one dispatcher on one deck. */
+function itemKey(deckId: string, dispatcherPaneId: string, sourceComponentId: string): string {
+  return `${deckId}\u0000${dispatcherPaneId}\u0000${sourceComponentId}`;
+}
 
 /** Every ChoicePicker the Fleet view shows, on every deck. */
 function pickersOnScreen(fleetViews: Readonly<Record<string, FleetViews>> | undefined): (FleetPickerOnScreen & { deckId: string })[] {

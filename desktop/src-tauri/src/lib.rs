@@ -2094,13 +2094,18 @@ async fn fleet_view_control(
 /// PRD #2557: a control press's answer, bounded at the deck reply timeout
 /// the other daemon calls use, so a daemon that took the connection and
 /// stalls settles the press rather than leaving it pending forever (round 10
-/// of the 2026-11-28 review). A press whose answer did not arrive in time is
-/// not a refusal: the daemon may still send it, so its error starts with
-/// [`FLEET_CONTROL_UNANSWERED`] and the webview shows it as uncertain and
-/// keeps its request id for a retry (round 11).
-async fn fleet_control_answer<E: std::fmt::Display>(
+/// of the 2026-11-28 review). Only a refusal the daemon answered is not
+/// sent. Every other failure after the press was handed to the connection —
+/// no answer in time, a connection that broke, a reply cut off or malformed
+/// ([`ClientError::Unanswered`]) — may still have sent it, so its error
+/// starts with [`FLEET_CONTROL_UNANSWERED`] and the webview shows it as
+/// uncertain and keeps its request id for a retry (rounds 11 and 13).
+async fn fleet_control_answer(
     reply: impl std::future::Future<
-        Output = Result<GatedQuery<dot_agent_deck::fleet_view_store::FleetControlResult>, E>,
+        Output = Result<
+            GatedQuery<dot_agent_deck::fleet_view_store::FleetControlResult>,
+            ClientError,
+        >,
     >,
 ) -> Result<String, String> {
     let timeout = crate::daemon_bridge::DECK_REPLY_TIMEOUT;
@@ -2110,9 +2115,18 @@ async fn fleet_control_answer<E: std::fmt::Display>(
             timeout.as_secs()
         ));
     };
-    match answer.map_err(|error| crate::dto::safe_message(error.to_string()))? {
-        GatedQuery::Answered(result) => Ok(crate::dto::fleet_reply_message_id(result.message_id)),
-        GatedQuery::Unsupported => Err(FLEET_VIEW_UNSUPPORTED.to_string()),
+    match answer {
+        Ok(GatedQuery::Answered(result)) => {
+            Ok(crate::dto::fleet_reply_message_id(result.message_id))
+        }
+        Ok(GatedQuery::Unsupported) => Err(FLEET_VIEW_UNSUPPORTED.to_string()),
+        Err(ClientError::Unanswered(detail)) => Err(format!(
+            "{FLEET_CONTROL_UNANSWERED}: {}",
+            crate::dto::safe_message(format!(
+                "the deck took the press but its answer was not read ({detail})"
+            ))
+        )),
+        Err(error) => Err(crate::dto::safe_message(error.to_string())),
     }
 }
 
@@ -13345,7 +13359,7 @@ command = "configured-planner"
     #[tokio::test(start_paused = true)]
     async fn fleet_control_press_is_bounded_by_the_deck_reply_timeout() {
         let stalled = std::future::pending::<
-            Result<GatedQuery<dot_agent_deck::fleet_view_store::FleetControlResult>, String>,
+            Result<GatedQuery<dot_agent_deck::fleet_view_store::FleetControlResult>, ClientError>,
         >();
         let outcome = tokio::time::timeout(Duration::from_secs(600), fleet_control_answer(stalled))
             .await
@@ -13366,7 +13380,7 @@ command = "configured-planner"
         );
 
         let answered = fleet_control_answer(async {
-            Ok::<_, String>(GatedQuery::Answered(
+            Ok::<_, ClientError>(GatedQuery::Answered(
                 dot_agent_deck::fleet_view_store::FleetControlResult {
                     message_id: "m-1".to_string(),
                 },
@@ -13375,7 +13389,7 @@ command = "configured-planner"
         .await;
         assert_eq!(answered.as_deref(), Ok("m-1"));
         let unsupported = fleet_control_answer(async {
-            Ok::<GatedQuery<dot_agent_deck::fleet_view_store::FleetControlResult>, String>(
+            Ok::<GatedQuery<dot_agent_deck::fleet_view_store::FleetControlResult>, ClientError>(
                 GatedQuery::Unsupported,
             )
         })
@@ -13383,7 +13397,7 @@ command = "configured-planner"
         assert_eq!(unsupported.unwrap_err(), FLEET_VIEW_UNSUPPORTED);
         let refused = fleet_control_answer(async {
             Err::<GatedQuery<dot_agent_deck::fleet_view_store::FleetControlResult>, _>(
-                "fleet-control: deck_busy: the deck was too busy".to_string(),
+                ClientError::Server("fleet-control: deck_busy: the deck was too busy".to_string()),
             )
         })
         .await
@@ -13391,6 +13405,58 @@ command = "configured-planner"
         assert!(
             !refused.starts_with(FLEET_CONTROL_UNANSWERED),
             "a refusal the deck answered is not uncertain: {refused}"
+        );
+    }
+
+    /// PRD #2557, round 13 of the 2026-11-28 review: a press whose reply was
+    /// lost after it was sent — the connection broke, or the reply was cut
+    /// off or malformed — is marked unanswered like one that timed out, since
+    /// the daemon may have sent it. A refusal the daemon answered, and a
+    /// failure to connect before anything was sent, are not.
+    #[tokio::test]
+    async fn fleet_control_press_lost_after_the_send_is_unanswered_and_a_refusal_is_not() {
+        type Reply =
+            Result<GatedQuery<dot_agent_deck::fleet_view_store::FleetControlResult>, ClientError>;
+        let lost = fleet_control_answer(async {
+            Err::<_, ClientError>(ClientError::Unanswered(
+                "malformed daemon response: daemon closed connection before sending RESP".into(),
+            )) as Reply
+        })
+        .await
+        .unwrap_err();
+        assert!(
+            lost.starts_with(&format!("{FLEET_CONTROL_UNANSWERED}: ")),
+            "a reply lost after the send is uncertain, not refused: {lost}"
+        );
+        assert!(
+            lost.contains("closed connection"),
+            "keeps the transport's words: {lost}"
+        );
+
+        let refused = fleet_control_answer(async {
+            Err::<_, ClientError>(ClientError::Server(
+                "the view this control was pressed in is no longer shown; nothing was sent".into(),
+            )) as Reply
+        })
+        .await
+        .unwrap_err();
+        assert!(
+            !refused.starts_with(FLEET_CONTROL_UNANSWERED),
+            "an answered refusal is not sent, not uncertain: {refused}"
+        );
+        assert!(refused.contains("no longer shown"), "{refused}");
+
+        let unreachable = fleet_control_answer(async {
+            Err::<_, ClientError>(ClientError::Io(std::io::Error::new(
+                std::io::ErrorKind::ConnectionRefused,
+                "connection refused",
+            ))) as Reply
+        })
+        .await
+        .unwrap_err();
+        assert!(
+            !unreachable.starts_with(FLEET_CONTROL_UNANSWERED),
+            "a press that never left is not uncertain: {unreachable}"
         );
     }
 }

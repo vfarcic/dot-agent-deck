@@ -21,6 +21,14 @@ const REQUEST = { dispatcherPaneId: "pane-1", revision: 3, viewId: "view-3", sou
 describe("desktop/fleet-view — the bridge marks an unanswered press", () => {
   beforeEach(() => invoke.mockReset());
 
+  /** Scenario: the desktop's retry window for an unconfirmed press is the daemon's `CONTROL_RETRY_WINDOW`, two minutes inside the ten minutes the deck remembers a request id. */
+  it("holds a press's id for the daemon's retry window", async () => {
+    const { FLEET_CONTROL_RETRY_WINDOW_MS } = await import("./bridge");
+    const daemon = readFileSync(resolve("../src/fleet_view_store.rs"), "utf8");
+    expect(daemon).toContain(`pub const CONTROL_RETRY_WINDOW: Duration = Duration::from_secs(${FLEET_CONTROL_RETRY_WINDOW_MS / 1000});`);
+    expect(FLEET_CONTROL_RETRY_WINDOW_MS).toBe(10 * 60_000 - 2 * 60_000);
+  });
+
   /** Scenario: the backend answers a press with the unanswered code, then with an ordinary refusal. The first rejects as `FleetControlUnanswered` with the code taken out of its words; the second rejects with the refusal unchanged. The backend's constant is the same word. */
   it("turns the backend's unanswered code into FleetControlUnanswered and leaves a refusal alone", async () => {
     const { TauriDeckBridge, FLEET_CONTROL_UNANSWERED, FleetControlUnanswered, isFleetControlUnanswered } = await import("./bridge");

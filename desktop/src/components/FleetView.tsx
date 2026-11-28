@@ -45,15 +45,27 @@ export interface FleetDeckControls {
   /** Why the last Refresh of this dispatcher did not ask it, until dismissed or a Refresh asks it. */
   noticeFor?: (dispatcherPaneId: string) => string | undefined;
   dismissNotice?: (dispatcherPaneId: string) => void;
+  /** What a control's last unconfirmed press says ({@link FLEET_CONTROL_UNCERTAIN} or {@link FLEET_CONTROL_UNCONFIRMABLE}) until a listing shows it sent or a press is confirmed. */
+  pressLineFor?: (dispatcherPaneId: string, sourceComponentId: string) => string | undefined;
 }
 
 /**
- * What a press answers when the deck did not answer it in time: it was not
- * refused, and the deck may still send it (round 11 of the 2026-11-28
- * review). Pressing the same control again reuses the press's request id, so
- * the deck sends it at most once.
+ * What a press answers when its answer was not read — none came in time, or
+ * the connection broke after it was sent: it was not refused, and the deck
+ * may have sent it (rounds 11 and 13 of the 2026-11-28 review). Pressing the
+ * same control again soon after (within `FLEET_CONTROL_RETRY_WINDOW_MS`)
+ * reuses the press's request id, so the deck sends it at most once. A
+ * listing that shows it sent replaces this line with its delivery.
  */
-export const FLEET_CONTROL_UNCERTAIN = "Not confirmed: the deck did not answer in time, so this may still be sent. If it is, it shows below as sent. Pressing again sends it at most once.";
+export const FLEET_CONTROL_UNCERTAIN = "Not confirmed: the deck's answer did not arrive, so this may have been sent. If it was, it shows below as sent. Pressing again soon after sends it at most once.";
+
+/**
+ * What an unconfirmed press says once its retry window has passed with no
+ * answer and no delivery: the deck may no longer recognise a retry, so a
+ * press now is a new one and could send the text twice (round 13 of the
+ * 2026-11-28 review). Much later, check first.
+ */
+export const FLEET_CONTROL_UNCONFIRMABLE = "Could not be confirmed: no answer and no sent receipt arrived for this press. Check the dispatcher's pane before pressing again: a press now is sent as a new one.";
 
 /** What a control sends besides its text: the value at each placeholder's path. */
 export type FleetControlValues = Record<string, string | string[]>;
@@ -820,6 +832,7 @@ function PromptButton({ node, ctx }: { node: Component; ctx: DrawContext }) {
   const shown = clampText(text ?? pendingText(template, ctx.values), FLEET_LIMITS.sentText);
   const delivery = latestDelivery(ctx.dispatcher.deliveries, node.id);
   const refusal = ctx.pressed.get(node.id);
+  const uncertain = ctx.controls.pressLineFor?.(ctx.dispatcher.dispatcherPaneId, node.id);
   const press = async () => {
     const why = await ctx.controls.press(ctx.dispatcher, node.id, text ?? "", fleetPromptValues(template, ctx.values));
     ctx.onPressed(node.id, why);
@@ -838,9 +851,8 @@ function PromptButton({ node, ctx }: { node: Component; ctx: DrawContext }) {
       ><ExactText text={shown} /></button>
       <ExactTextNote text={shown} />
       {problem !== undefined && <div className="fleet-delivery is-not_delivered" role="alert" data-testid={`fleet-view-unsendable-${domIdentity(node.id)}`}>{problem}</div>}
-      {refusal !== undefined && (refusal === FLEET_CONTROL_UNCERTAIN
-        ? <div className="fleet-delivery is-uncertain" role="status" data-testid={`fleet-view-uncertain-${domIdentity(node.id)}`}>{refusal}</div>
-        : <div className="fleet-delivery is-not_delivered" role="alert">{refusal}</div>)}
+      {refusal !== undefined && <div className="fleet-delivery is-not_delivered" role="alert">{refusal}</div>}
+      {uncertain !== undefined && <div className="fleet-delivery is-uncertain" role="status" data-testid={`fleet-view-uncertain-${domIdentity(node.id)}`}>{uncertain}</div>}
       {delivery && <DeliveryLine delivery={delivery} />}
     </div>
   );
@@ -1123,9 +1135,11 @@ function DispatcherView({ dispatcher, controls, values, setValue }: { dispatcher
     setValue,
     controls,
     pressed,
+    /* A refusal is shown here; an unconfirmed press's line is the hook's
+       (`pressLineFor`), which a listing showing it sent clears (round 13). */
     onPressed: (sourceComponentId, refusal) => setPressed((current) => {
       const next = new Map(current);
-      if (refusal === undefined) next.delete(sourceComponentId);
+      if (refusal === undefined || refusal === FLEET_CONTROL_UNCERTAIN || refusal === FLEET_CONTROL_UNCONFIRMABLE) next.delete(sourceComponentId);
       else next.set(sourceComponentId, refusal);
       return next;
     }),

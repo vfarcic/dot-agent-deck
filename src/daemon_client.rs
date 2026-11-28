@@ -4682,8 +4682,13 @@ impl DaemonClient {
     /// `source_component_id` in the view `view_id` (revision `revision`),
     /// with the values the user chose or typed. A repeat of `request_id`
     /// answers the first press's message id and sends nothing again. A
-    /// refusal is [`ClientError::Server`] with the daemon's reason. Withheld
-    /// like [`Self::list_fleet_views`].
+    /// refusal the daemon answered is [`ClientError::Server`] with its reason,
+    /// nothing sent; every other failure from the request's first byte on (a
+    /// broken connection, a reply cut off, malformed or carrying no result)
+    /// is [`ClientError::Unanswered`]: the daemon may have sent it whatever
+    /// became of the reply (round 13 of the 2026-11-28 review). A failure
+    /// before that, connecting or checking the capability, sent nothing.
+    /// Withheld like [`Self::list_fleet_views`].
     pub async fn fleet_control(
         &self,
         request: &crate::fleet_view_store::FleetControlRequest,
@@ -4707,7 +4712,8 @@ impl DaemonClient {
                 request_id: request.request_id.clone(),
             },
         )
-        .await?;
+        .await
+        .map_err(|error| ClientError::Unanswered(error.to_string()))?;
         if !resp.ok {
             return Err(ClientError::Server(
                 resp.error.unwrap_or_else(|| "fleet-control failed".into()),
@@ -4715,7 +4721,7 @@ impl DaemonClient {
         }
         resp.fleet_control
             .map(GatedQuery::Answered)
-            .ok_or_else(|| ClientError::Malformed("fleet-control answered no result".into()))
+            .ok_or_else(|| ClientError::Unanswered("fleet-control answered no result".into()))
     }
 
     /// PRD #2374: the resolved agent-card catalog. Withheld like
@@ -10543,6 +10549,110 @@ start = true
                 matches!(result, Err(ClientError::Unanswered(_))),
                 "hold={hold}: a lost reply after the send is unanswered, got {result:?}"
             );
+        }
+    }
+
+    /// PRD #2557, round 13 of the 2026-11-28 review: once a fleet control
+    /// press has gone out, the daemon may have sent its text whatever becomes
+    /// of the reply. A daemon that reads the press and then closes the
+    /// connection, answers a frame that is not JSON, or answers `ok` with no
+    /// result is `Unanswered`; one that answers a refusal is `Server`, which
+    /// the desktop shows as not sent.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fleet_control_is_unanswered_when_the_reply_is_lost_after_the_send() {
+        #[derive(Clone, Copy, Debug)]
+        enum Reply {
+            Close,
+            NotJson,
+            NoResult,
+            Refuse,
+        }
+        for reply in [Reply::Close, Reply::NotJson, Reply::NoResult, Reply::Refuse] {
+            let (dir, path, listener) = {
+                let _g = BIND_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("fleet.sock");
+                let listener = bind_attach_listener(&path).expect("bind fleet daemon");
+                (dir, path, listener)
+            };
+            let press_seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let seen = press_seen.clone();
+            let server = tokio::spawn(async move {
+                while let Ok(mut stream) = listener.accept().await {
+                    while let Ok(Some((KIND_REQ, payload))) = read_frame(&mut stream).await {
+                        let request: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+                        if request["op"] == "hello" {
+                            let hello = hello_advertising(&[
+                                crate::daemon_protocol::CAP_FLEET_VIEW,
+                                crate::daemon_protocol::CAP_HELLO_FOLLOW_ON,
+                            ]);
+                            crate::daemon_protocol::write_resp(&mut stream, &hello)
+                                .await
+                                .expect("write hello");
+                            continue;
+                        }
+                        assert_eq!(request["op"], "fleet-control");
+                        seen.store(true, Ordering::SeqCst);
+                        match reply {
+                            Reply::Close => {}
+                            Reply::NotJson => {
+                                write_frame(&mut stream, KIND_RESP, b"not json")
+                                    .await
+                                    .expect("write garbage");
+                            }
+                            Reply::NoResult => {
+                                crate::daemon_protocol::write_resp(
+                                    &mut stream,
+                                    &AttachResponse::ok(),
+                                )
+                                .await
+                                .expect("write empty ok");
+                            }
+                            Reply::Refuse => {
+                                crate::daemon_protocol::write_resp(
+                                    &mut stream,
+                                    &AttachResponse::err("the view is no longer shown"),
+                                )
+                                .await
+                                .expect("write refusal");
+                            }
+                        }
+                        break;
+                    }
+                }
+            });
+            let client = DaemonClient::new(path);
+            let result = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                client.fleet_control(&crate::fleet_view_store::FleetControlRequest {
+                    dispatcher_pane_id: "p".into(),
+                    revision: 1,
+                    view_id: Some("1-1-00".into()),
+                    source_component_id: "go".into(),
+                    text: "Merge it".into(),
+                    values: Default::default(),
+                    request_id: "r-1".into(),
+                }),
+            )
+            .await
+            .expect("fleet_control must not hang on a closed connection");
+            server.abort();
+            drop(dir);
+            assert!(
+                press_seen.load(Ordering::SeqCst),
+                "{reply:?}: the press reached the daemon"
+            );
+            match reply {
+                Reply::Refuse => assert!(
+                    matches!(&result, Err(ClientError::Server(why)) if why.contains("no longer shown")),
+                    "an answered refusal stays a refusal, got {result:?}"
+                ),
+                _ => assert!(
+                    matches!(result, Err(ClientError::Unanswered(_))),
+                    "{reply:?}: a reply not read after the send is unanswered, got {result:?}"
+                ),
+            }
         }
     }
 
