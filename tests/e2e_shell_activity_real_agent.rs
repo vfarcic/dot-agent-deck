@@ -1387,30 +1387,26 @@ fn status_waiting_008_real_claude_task_notification_turn_keeps_waiting() {
     );
 }
 
-/// Scenario: Start real interactive OpenCode on the harness's cheap test model through Ctrl+N and ask it to run one shell command with the shell tool's background option — a minute of pings, then touching a uniquely named sentinel — and to end its turn at once. After OpenCode's idle report the rendered card reads Waiting with `Background: 1 command` while the sentinel is still absent; once the command exits on its own and writes the sentinel, the card settles on Idle with the background line gone (after any turn OpenCode starts to report the finished command). On OpenCode 2.3 or later the command must have run under OpenCode's process daemon (`opencode-pty daemon`), which is still running when the card settles on Idle.
-#[spec("status/waiting/009")]
-#[test]
-fn status_waiting_009_real_opencode_background_command_reads_waiting_until_it_exits() {
-    use dot_agent_deck::event::AgentType;
-
-    skip_unless!(common::check_opencode_available());
-    // The shell tool's `background` option exists only from OpenCode 2.
-    skip_unless!(common::require_opencode_major(2));
-    const NAME: &str = "waiting-009-opencode";
-    const SENTINEL: &str = "waiting-009-done-8c4d2a91.txt";
+/// Launch real interactive OpenCode on the harness's cheap test model through
+/// Ctrl+N under the agent name `name`, and wait until its composer takes a
+/// prompt. Returns the deck, its event subscription and the agent's id.
+fn opencode_background_fixture(name: &str) -> (TuiDeck, common::EventSub, String) {
     let deck = TuiDeck::builder()
         .with_pty_size(180, 45)
+        // Above the harness's 300s default and the self-wake case's 480s
+        // nextest window (`.config/nextest.toml`), so a slow run reaches its
+        // own assertions instead of losing its daemon (PR #2580 review).
+        .with_env("DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS", "600")
         .with_imported_opencode_credentials()
         .launch_with_fixture("minimal");
     assert!(deck.wait_for_grid_string_within("No active agents", Duration::from_secs(30)));
-    let sentinel_path = deck.workdir().join(SENTINEL);
     let events = deck.subscribe_events();
     deck.send_keys(b"\x0e");
     deck.wait_for_string("Select Directory");
     deck.send_keys(b" ");
     deck.wait_for_string("┌ New Agent");
     deck.send_keys(b"\t");
-    deck.send_keys(NAME.as_bytes());
+    deck.send_keys(name.as_bytes());
     deck.send_keys(b"\t");
     deck.send_keys(common::opencode_interactive_command(false, false, "").as_bytes());
     let (col, row) = deck.wait_for_in_grid("[Submit]");
@@ -1426,18 +1422,31 @@ fn status_waiting_009_real_opencode_background_command_reads_waiting_until_it_ex
     );
     let agent_id = common::agent_records_on(deck.attach_socket_path())
         .into_iter()
-        .find(|r| r.display_name.as_deref().is_some_and(|n| n.ends_with(NAME)))
+        .find(|r| r.display_name.as_deref().is_some_and(|n| n.ends_with(name)))
         .expect("the OpenCode agent's record")
         .id;
-    // A relative path: the command runs in the fixture directory, and a path
-    // outside it would make OpenCode ask an external-directory question first.
-    let prompt = format!(
-        "Use your shell tool exactly once as your first action, with background set to true, to run exactly: ping -c 60 127.0.0.1 > /dev/null && touch {SENTINEL} . Do not wait for it, poll it, read its output or stop it. As soon as the tool returns, finish your turn by replying with the single word STARTED."
-    );
+    (deck, events, agent_id)
+}
+
+/// Type `prompt` into OpenCode's composer, wait until `marker` renders there,
+/// submit it, and wait for the turn's first tool call. Returns when the prompt
+/// was typed and that tool call's event.
+fn submit_opencode_prompt(
+    deck: &TuiDeck,
+    events: &common::EventSub,
+    agent_id: &str,
+    prompt: &str,
+    marker: &str,
+) -> (
+    chrono::DateTime<chrono::Utc>,
+    dot_agent_deck::event::AgentEvent,
+) {
+    use dot_agent_deck::event::AgentType;
+
     let typed_at = chrono::Utc::now();
     deck.send_keys(prompt.as_bytes());
     assert!(
-        deck.wait_for_grid_string_within(SENTINEL, Duration::from_secs(20)),
+        deck.wait_for_grid_string_within(marker, Duration::from_secs(20)),
         "the prompt never rendered in OpenCode's composer:\n{}",
         deck.snapshot_grid()
     );
@@ -1445,7 +1454,7 @@ fn status_waiting_009_real_opencode_background_command_reads_waiting_until_it_ex
     let started = events
         .try_wait_for(
             |event| {
-                event.agent_id.as_deref() == Some(&agent_id)
+                event.agent_id.as_deref() == Some(agent_id)
                     && event.agent_type == AgentType::OpenCode
                     && event.event_type == EventType::ToolStart
                     && event.timestamp >= typed_at
@@ -1455,10 +1464,29 @@ fn status_waiting_009_real_opencode_background_command_reads_waiting_until_it_ex
         .unwrap_or_else(|| {
             panic!(
                 "PROMPT NOT DELIVERED or no tool call: OpenCode made no tool call; events: {:#?}\n{}",
-                describe_events_since(&events, &agent_id, typed_at),
+                describe_events_since(events, agent_id, typed_at),
                 deck.snapshot_grid()
             )
         });
+    (typed_at, started)
+}
+
+/// Scenario: Start real interactive OpenCode on the harness's cheap test model through Ctrl+N and ask it to run one shell command with the shell tool's background option — a minute of pings, then touching a uniquely named sentinel — and to end its turn at once. After OpenCode's idle report the rendered card reads Waiting with `Background: 1 command` while the sentinel is still absent; once the command exits on its own and writes the sentinel, the card settles on Idle with the background line gone (after any turn OpenCode starts to report the finished command). On OpenCode 2.3 or later the command must have run under OpenCode's process daemon (`opencode-pty daemon`), which is still running when the card settles on Idle.
+#[spec("status/waiting/009")]
+#[test]
+fn status_waiting_009_real_opencode_background_command_reads_waiting_until_it_exits() {
+    skip_unless!(common::check_opencode_available());
+    // The shell tool's `background` option exists only from OpenCode 2.
+    skip_unless!(common::require_opencode_major(2));
+    const SENTINEL: &str = "waiting-009-done-8c4d2a91.txt";
+    let (deck, events, agent_id) = opencode_background_fixture("waiting-009-opencode");
+    let sentinel_path = deck.workdir().join(SENTINEL);
+    // A relative path: the command runs in the fixture directory, and a path
+    // outside it would make OpenCode ask an external-directory question first.
+    let prompt = format!(
+        "Use your shell tool exactly once as your first action, with background set to true, to run exactly: ping -c 60 127.0.0.1 > /dev/null && touch {SENTINEL} . Do not wait for it, poll it, read its output or stop it. As soon as the tool returns, finish your turn by replying with the single word STARTED."
+    );
+    let (typed_at, started) = submit_opencode_prompt(&deck, &events, &agent_id, &prompt, SENTINEL);
     events.wait_for(
         |event| {
             event.agent_id.as_deref() == Some(&agent_id)
@@ -1526,6 +1554,121 @@ fn status_waiting_009_real_opencode_background_command_reads_waiting_until_it_ex
              run proves nothing about the daemon being exempt; detached sessions: {sessions:#?}"
         );
     }
+}
+
+/// Scenario: Start real interactive OpenCode on the harness's cheap test model through Ctrl+N and ask it to start two shell commands with the shell tool's background option in one turn — a short ping that touches one uniquely named sentinel and a long one that touches another — and to end its turn at once. After OpenCode's idle report the card reads Waiting with `Background: 2 commands`; when the short one finishes, OpenCode starts a turn of its own to report it and ends it, and the card still reads Waiting with `Background: 1 command` while the long command runs; once the long one exits the card settles on Idle (issue #2542).
+#[spec("status/waiting/009")]
+#[test]
+fn status_waiting_009_real_opencode_self_wake_turn_keeps_waiting() {
+    skip_unless!(common::check_opencode_available());
+    // The shell tool's `background` option exists only from OpenCode 2.
+    skip_unless!(common::require_opencode_major(2));
+    const SHORT: &str = "waiting-009-short-6d2f8b13.txt";
+    const LONG: &str = "waiting-009-long-e41c97a5.txt";
+    let (deck, events, agent_id) = opencode_background_fixture("waiting-009-wake");
+    let (short_path, long_path) = (deck.workdir().join(SHORT), deck.workdir().join(LONG));
+    // Twenty pings leave the turn's end and the first Waiting check room
+    // before the short command ends; 150 leave the wake turn room before the
+    // long one does. Relative paths, for the reason
+    // `status_waiting_009_real_opencode_background_command_reads_waiting_until_it_exits`
+    // gives.
+    let prompt = format!(
+        "Use your shell tool exactly twice, as your first two actions, each with background set to true. First run exactly: ping -c 20 127.0.0.1 > /dev/null && touch {SHORT} . Then run exactly: ping -c 150 127.0.0.1 > /dev/null && touch {LONG} . Do not wait for them, poll them, read their output or stop them. As soon as both tools return, finish your turn by replying with the single word STARTED. Later, when you are told a background command finished, reply only with the word NOTED and use no tools."
+    );
+    let (typed_at, started) = submit_opencode_prompt(&deck, &events, &agent_id, &prompt, SHORT);
+    events.wait_for(
+        |event| {
+            event.agent_id.as_deref() == Some(&agent_id)
+                && event.event_type == EventType::Idle
+                && event.timestamp >= started.timestamp
+        },
+        Duration::from_secs(120),
+    );
+    let first_idle = chrono::Utc::now();
+    deck.send_keys(b"\x04");
+    deck.wait_for_string("Dir:");
+    assert!(
+        deck.wait_for_grid_predicate_within(Duration::from_secs(20), |grid| grid
+            .contains("Waiting")
+            && grid.contains("Background: 2 commands")),
+        "the turn that started both commands ended while they run, so the card must read \
+         Waiting with both counted; detached sessions: {:#?}; events: {:#?}\n{}",
+        detached_sessions_report(),
+        describe_events_since(&events, &agent_id, typed_at),
+        deck.snapshot_grid()
+    );
+    assert!(
+        !short_path.exists(),
+        "the short command finished before the first Waiting check; the run proves nothing"
+    );
+
+    // The short command ends; OpenCode starts a turn by itself to report it,
+    // which the deck sees as a `Thinking` with no prompt (measured on 2.2.7).
+    assert!(
+        common::wait_for_path(&short_path, Duration::from_secs(90)),
+        "the short background command never finished:\n{}",
+        deck.snapshot_grid()
+    );
+    let wake = events
+        .try_wait_for(
+            |event| {
+                event.agent_id.as_deref() == Some(&agent_id)
+                    && event.event_type == EventType::Thinking
+                    && event.timestamp >= first_idle
+                    && event.user_prompt.is_none()
+            },
+            Duration::from_secs(60),
+        )
+        .unwrap_or_else(|| {
+            panic!(
+                "PRECONDITION NOT MET: OpenCode started no turn of its own after the short \
+                 command finished; events: {:#?}\n{}",
+                describe_events_since(&events, &agent_id, first_idle),
+                deck.snapshot_grid()
+            )
+        });
+    events.wait_for(
+        |event| {
+            event.agent_id.as_deref() == Some(&agent_id)
+                && event.event_type == EventType::Idle
+                && event.timestamp >= wake.timestamp
+        },
+        Duration::from_secs(90),
+    );
+    let wake_ended = chrono::Utc::now();
+    assert!(
+        deck.wait_for_grid_predicate_within(Duration::from_secs(20), |grid| grid
+            .contains("Waiting")
+            && grid.contains("Background: 1 command")),
+        "OpenCode's own turn ended while the long command started earlier in its chain still \
+         runs, so the card must still read Waiting; events: {:#?}\n{}",
+        describe_events_since(&events, &agent_id, first_idle),
+        deck.snapshot_grid()
+    );
+    // Held, not a passing glimpse: asserted on every redraw for three
+    // seconds, past the sampling grace after the turn's end.
+    deck.wait_until_grid_then_hold(
+        "Waiting held after OpenCode's own turn, while the long command still runs",
+        Duration::from_secs(3),
+        |grid| grid.contains("Waiting") && grid.contains("Background: 1 command"),
+    );
+    assert!(
+        !long_path.exists(),
+        "the long command finished before the post-wake Waiting check; the run proves nothing"
+    );
+
+    assert!(
+        common::wait_for_path(&long_path, Duration::from_secs(240)),
+        "the long background command never finished:\n{}",
+        deck.snapshot_grid()
+    );
+    settle_after_exit(
+        &deck,
+        &events,
+        &agent_id,
+        "status-waiting-009-wake",
+        wake_ended,
+    );
 }
 
 /// Codex's empty-composer placeholder — see `CODEX_COMPOSER_READY` in
