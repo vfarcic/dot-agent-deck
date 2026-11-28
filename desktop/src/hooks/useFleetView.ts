@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { fleetControlsOnScreen, fleetPickersOnScreen, parseFleetView, resolveFleetPick, type FleetControlValues, type FleetDeckControls, type FleetPickerOnScreen } from "../components/FleetView";
+import { comparableWords, fleetControlsOnScreen, fleetPickersOnScreen, parseFleetView, partialMatchRefusal, resolveFleetPick, wholeWordsWithin, type FleetControlValues, type FleetDeckControls, type FleetPickerOnScreen } from "../components/FleetView";
 import { newFleetRequestId } from "../lib/bridge";
 import { DISPLAY_LIMITS, displayText } from "../lib/displayText";
 import type { VoiceActionContext } from "../lib/voiceActions";
@@ -9,16 +9,15 @@ import type { DeckRuntimeState, FleetDispatcher, FleetViews } from "../types";
 /** What Fleet's voice members say where no Fleet is on screen. */
 const FLEET_NOT_OPEN = "Open the Fleet view first: its buttons are there.";
 const FLEET_NOT_OPEN_PICK = "Open the Fleet view first: its choices are there.";
+const FLEET_NOT_OPEN_REFRESH = "Open the Fleet view first: its Refresh is there, so no dispatcher was asked.";
 const NO_DISPATCHER = "No dispatcher on the Fleet view composes a view, so nothing was asked.";
 const NO_SENDING = "This window cannot send text to a dispatcher.";
 const noSuchButton = (text: string) => `No button on the Fleet view says “${displayText(text, DISPLAY_LIMITS.name)}”, so nothing was sent.`;
-const ambiguousButton = (text: string, count: number) => `${count} buttons on the Fleet view match “${displayText(text, DISPLAY_LIMITS.name)}”, so nothing was sent. Say more of the button's text.`;
+const ambiguousButton = (text: string, count: number) => `${count} buttons on the Fleet view match “${displayText(text, DISPLAY_LIMITS.name)}”, so nothing was sent. Say the whole text of the one you mean.`;
 const NEEDS_INPUT = "That button needs a choice or some text first; it sends nothing until it shows its whole text.";
 
 /** Words as voice compares them: case, punctuation and spacing aside. */
-function comparable(text: string): string {
-  return text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
-}
+const comparable = comparableWords;
 
 /** The overview's Fleet: what is on screen per deck, and every control and voice member that acts on it. */
 export interface FleetViewState {
@@ -144,7 +143,10 @@ export function useFleetView({ runtime, shown, open }: {
   const viewsOf = useCallback((deckId: string | undefined) => (open && shown && deckId !== undefined ? fleetViews?.[deckId] : undefined), [fleetViews, open, shown]);
 
   const voice = useMemo<FleetViewState["voice"]>(() => (shown ? {
+    /* Refresh asks a dispatcher, which spends its turn: only from the Fleet
+       view, where its button is (review of 2026-11-28, finding 4). */
     refreshFleetView: (dispatcherPaneId) => {
+      if (!latest.current.open) return FLEET_NOT_OPEN_REFRESH;
       const decks = Object.entries(latest.current.fleetViews ?? {});
       const targets = decks.flatMap(([deckId, views]) => views.dispatchers.filter((row) => dispatcherPaneId === undefined || row.dispatcherPaneId === dispatcherPaneId).map((row) => [deckId, row.dispatcherPaneId] as const));
       if (targets.length === 0) return NO_DISPATCHER;
@@ -163,15 +165,19 @@ export function useFleetView({ runtime, shown, open }: {
       }).map((control) => ({ ...control, deckId })));
       const spoken = comparable(text);
       if (spoken === "") return noSuchButton(text);
+      /* Only the button's whole text presses it (review of 2026-11-28,
+         finding 7): the words heard are what the user authorised, so a part
+         of a label never sends the rest of it. A part made of whole words is
+         read back in full, so the user can say all of it. */
       const exact = onScreen.filter((control) => control.text !== undefined && comparable(control.text) === spoken);
-      const matches = exact.length > 0 ? exact : onScreen.filter((control) => control.text !== undefined && comparable(control.text).includes(spoken));
-      if (matches.length > 1) return ambiguousButton(text, matches.length);
-      const [match] = matches;
-      if (!match || match.text === undefined) {
-        const incomplete = onScreen.some((control) => control.text === undefined);
-        return incomplete ? NEEDS_INPUT : noSuchButton(text);
-      }
-      return press(match.deckId, match.dispatcher, match.sourceComponentId, match.text, match.values);
+      if (exact.length > 1) return ambiguousButton(text, exact.length);
+      const [match] = exact;
+      if (match && match.text !== undefined) return press(match.deckId, match.dispatcher, match.sourceComponentId, match.text, match.values);
+      const partial = onScreen.filter((control) => control.text !== undefined && wholeWordsWithin(spoken, comparable(control.text)));
+      if (partial.length > 1) return ambiguousButton(text, partial.length);
+      if (partial.length === 1 && partial[0].text !== undefined) return partialMatchRefusal(text, partial[0].text, "button");
+      const incomplete = onScreen.some((control) => control.text === undefined);
+      return incomplete ? NEEDS_INPUT : noSuchButton(text);
     },
     pickFleetChoice: (text) => {
       if (!latest.current.open) return FLEET_NOT_OPEN_PICK;

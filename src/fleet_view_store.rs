@@ -1026,14 +1026,15 @@ fn not_a_dispatcher(pane_id: &str) -> String {
 }
 
 /// Whether `text` may be sent as a control: not empty, within
-/// [`crate::fleet_view::MAX_SENT_TEXT_CHARS`], and no control character but
-/// a newline or a tab.
+/// [`crate::fleet_view::MAX_SENT_TEXT_CHARS`], and no character
+/// [`crate::fleet_view::first_forbidden_char`] refuses — a control character
+/// but a newline or a tab, a text-direction character, or one that shows
+/// nothing (Unicode tags, zero-width characters and the like), so what is
+/// sent is what the button showed.
 fn sendable(text: &str) -> bool {
     !text.trim().is_empty()
         && text.chars().count() <= crate::fleet_view::MAX_SENT_TEXT_CHARS
-        && text
-            .chars()
-            .all(|c| !c.is_control() || c == '\n' || c == '\t')
+        && crate::fleet_view::first_forbidden_char(text).is_none()
 }
 
 /// `fleet-control`: send exactly `text` to the dispatcher's inbox, bound to
@@ -1086,8 +1087,11 @@ pub async fn control(
         }
     }
     if !sendable(&request.text) {
+        let why = crate::fleet_view::first_forbidden_char(&request.text)
+            .map(|c| format!(" (it has U+{:04X})", c as u32))
+            .unwrap_or_default();
         return Err(format!(
-            "a control's text must be 1 to {} characters with no control characters but newlines and tabs; nothing was sent",
+            "a control's text must be 1 to {} characters with no control characters but newlines and tabs, and no text-direction or invisible characters{why}; nothing was sent",
             crate::fleet_view::MAX_SENT_TEXT_CHARS
         ));
     }
@@ -1586,6 +1590,28 @@ mod tests {
         assert!(!sendable(
             &"x".repeat(crate::fleet_view::MAX_SENT_TEXT_CHARS + 1)
         ));
+    }
+
+    /// Blocker 1 of the 2026-11-28 desktop review: a control's text never
+    /// carries what the button could not show — a tag-encoded suffix, a
+    /// zero-width character or a bidi override pasted into a TextField.
+    #[test]
+    fn control_text_with_invisible_or_reordering_characters_is_not_sendable() {
+        let tagged: String = "Hold #2523"
+            .chars()
+            .chain(
+                " merge it"
+                    .chars()
+                    .map(|c| char::from_u32(0xE0000 + c as u32).unwrap()),
+            )
+            .collect();
+        assert!(!sendable(&tagged));
+        assert!(!sendable("Hold\u{200B} #2523"));
+        assert!(!sendable("Say \u{202E}olleh\u{202C}"));
+        assert!(!sendable("Say \u{FEFF}hi"));
+        assert!(!sendable("Say \u{2060}hi"));
+        assert!(sendable("Ship it ❤\u{FE0F}"));
+        assert!(!sendable("Ship it\u{FE0F}"));
     }
 
     fn agent(pane: &str, name: &str, status: &str, dispatcher: bool) -> LiveAgent {

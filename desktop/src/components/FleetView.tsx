@@ -1,13 +1,14 @@
-import { useMemo, useState, type ReactNode } from "react";
+import { useId, useMemo, useState, type ReactNode } from "react";
 import { BellRing, Check, CircleHelp, Clock, Eye, FlaskConical, GitMerge, Package, Pause, Pin, Play, RefreshCw, Send, SquareTerminal, TriangleAlert, X, type LucideIcon } from "lucide-react";
 import { GitMergeIcon, IssueClosedIcon, IssueOpenedIcon, QuestionIcon, type Icon } from "@primer/octicons-react";
 
-import { cardStatusClass, cardStatusLabel } from "../lib/agentCards";
-import { issueLabels, referenceView } from "../lib/agentCardsTree";
-import { DISPLAY_LIMITS, displayText, displayTitle, domIdentity } from "../lib/displayText";
+import { cardStatusClass, cardStatusLabel, exactTextString, multilineText } from "../lib/agentCards";
+import { checkedRefLabels, referenceView } from "../lib/agentCardsTree";
+import { DISPLAY_LIMITS, clampText, displayText, displayTitle, domIdentity } from "../lib/displayText";
+import { FLEET_LIMITS, fleetTypedProblem } from "../lib/fleetLimits";
 import { VOICE_ACTIONS } from "../lib/voiceActions";
 import type { AgentCardCheckedRef, FleetDelivery, FleetDispatcher, FleetViews } from "../types";
-import { IssueLabelChip } from "./AgentCard";
+import { ExactText, ExactTextNote, IssueLabelChip } from "./AgentCard";
 import { PullRequestBadge } from "./PullRequestBadge";
 
 /*
@@ -99,11 +100,19 @@ const DELIVERY_WORDS: Record<string, string> = {
 };
 
 const str = (value: unknown): string => (typeof value === "string" ? value : typeof value === "number" || typeof value === "boolean" ? String(value) : "");
-const ids = (value: unknown): string[] => (Array.isArray(value) ? value.filter((child): child is string => typeof child === "string") : []);
+/** The first `max` entries of a list the view gives, or none when it is not a list (review finding 8: every list the renderer walks is bounded). */
+const bounded = (value: unknown, max: number): unknown[] => (Array.isArray(value) ? value.slice(0, max) : []);
+const ids = (value: unknown, max: number = FLEET_LIMITS.children): string[] => bounded(value, max).filter((child): child is string => typeof child === "string");
 const tone = (value: unknown): string => `tone-${TONES.has(str(value)) ? str(value) : "default"}`;
 const oneOf = (value: unknown, allowed: readonly string[], fallback: string): string => (allowed.includes(str(value)) ? str(value) : fallback);
-/** A bounded run of the dispatcher's text. */
+/** A bounded run of the dispatcher's text, on one line. */
 const words = (value: unknown, limit: number = DISPLAY_LIMITS.message): string => displayText(str(value), limit);
+/**
+ * The dispatcher's prose as the catalog allows it (review finding 6): up to
+ * `limit` characters — the catalog's own bound, so a valid view is never cut
+ * — with its line breaks kept, each line sanitised like any daemon string.
+ */
+const prose = (value: unknown, limit: number): string => clampText(multilineText(str(value)), limit);
 
 /** `HH:MM` on this machine's clock, 24-hour; empty for a time that cannot be read. */
 export function fleetClock(iso: string | null | undefined): string {
@@ -114,11 +123,28 @@ export function fleetClock(iso: string | null | undefined): string {
 
 /** "a, b and c", as a PromptButton fills a list into its text. */
 function joined(value: unknown): string {
-  const list = Array.isArray(value) ? value.map(str).filter((entry) => entry !== "") : str(value) === "" ? [] : [str(value)];
+  const list = Array.isArray(value) ? bounded(value, FLEET_LIMITS.options).map(str).filter((entry) => entry !== "") : str(value) === "" ? [] : [str(value)];
   return list.length <= 1 ? (list[0] ?? "") : `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}`;
 }
 
-/** A PromptButton's text with its `{/path}` placeholders filled, or `undefined` while one it needs is empty. */
+/**
+ * Why a PromptButton's finished text cannot be sent, or `undefined` when it
+ * can (review of 2026-11-28, blocker 1): it has a character that shows
+ * nothing or reorders the text — typed or pasted into a TextField, or in the
+ * label of a view from a daemon that let one through — or is longer than a
+ * control may send. The button then stays disabled and shows the text with
+ * every such character as a marker; nothing is stripped from what it sends.
+ */
+export function fleetPromptProblem(template: string, values: ReadonlyMap<string, unknown>): string | undefined {
+  const text = template.replace(/\{(\/[^}]*)\}/g, (_, path: string) => joined(values.get(path)));
+  return fleetTypedProblem(text, true);
+}
+
+/**
+ * A PromptButton's text with its `{/path}` placeholders filled, or
+ * `undefined` while one it needs is empty or the text cannot be sent as it
+ * shows ({@link fleetPromptProblem}).
+ */
 export function fleetPromptText(template: string, values: ReadonlyMap<string, unknown>): string | undefined {
   let missing = false;
   const text = template.replace(/\{(\/[^}]*)\}/g, (_, path: string) => {
@@ -126,7 +152,7 @@ export function fleetPromptText(template: string, values: ReadonlyMap<string, un
     if (filled === "") missing = true;
     return filled;
   });
-  return missing ? undefined : text;
+  return missing || fleetTypedProblem(text, true) !== undefined ? undefined : text;
 }
 
 /** The value at each of a PromptButton's placeholder paths, as the deck checks the text against them. */
@@ -134,7 +160,7 @@ export function fleetPromptValues(template: string, values: ReadonlyMap<string, 
   const out: FleetControlValues = {};
   for (const [, path] of template.matchAll(/\{(\/[^}]*)\}/g)) {
     const value = values.get(path);
-    if (Array.isArray(value)) out[path] = value.map(str).filter((entry) => entry !== "");
+    if (Array.isArray(value)) out[path] = bounded(value, FLEET_LIMITS.options).map(str).filter((entry) => entry !== "");
     else if (str(value) !== "") out[path] = str(value);
   }
   return out;
@@ -147,9 +173,10 @@ function pendingText(template: string, values: ReadonlyMap<string, unknown>): st
 
 /**
  * The parsed view: its components by id, its data model's starting values,
- * and the one parent each component is drawn under.
+ * the one parent each component is drawn under, and the components drawn, in
+ * the order they are drawn.
  */
-interface ParsedView {
+export interface ParsedView {
   byId: Map<string, Component>;
   data: Map<string, unknown>;
   /**
@@ -160,18 +187,42 @@ interface ParsedView {
    * drawn components than the view holds.
    */
   parentOf: Map<string, string>;
+  /**
+   * Every component drawn, `root` first, in the order the view draws them (a
+   * depth-first walk of the drawn tree). Computed once, iteratively, before
+   * anything is drawn, and bounded (review finding 8): at most
+   * `FLEET_LIMITS.components` components, none deeper than
+   * `FLEET_LIMITS.depth` below `root`. Voice finds controls in this list, so
+   * it reaches exactly what is drawn.
+   */
+  drawn: string[];
+  /** Whether part of the view was left out to stay within those bounds; Fleet says so under the view. */
+  cut: boolean;
 }
 
-/** Read a dispatcher's messages; a message or component this build does not know adds nothing. */
+/**
+ * Read a dispatcher's messages; a message or component this build does not
+ * know adds nothing. Bounded whatever it is given (review finding 8): at most
+ * `FLEET_LIMITS.messages` messages and `FLEET_LIMITS.components` components
+ * are read, and the drawn tree is walked once, without recursion, within the
+ * same component budget and `FLEET_LIMITS.depth`.
+ */
 export function parseFleetView(messages: readonly unknown[] | undefined): ParsedView {
   const byId = new Map<string, Component>();
   const data = new Map<string, unknown>();
-  for (const message of messages ?? []) {
+  let cut = (messages?.length ?? 0) > FLEET_LIMITS.messages;
+  let read = 0;
+  for (const message of bounded(messages, FLEET_LIMITS.messages)) {
     if (typeof message !== "object" || message === null) continue;
     const record = message as Record<string, unknown>;
     const update = record.updateComponents as { components?: unknown } | undefined;
     if (update && Array.isArray(update.components)) {
       for (const component of update.components) {
+        if (read >= FLEET_LIMITS.components) {
+          cut = true;
+          break;
+        }
+        read += 1;
         if (typeof component !== "object" || component === null) continue;
         const node = component as Record<string, unknown>;
         if (typeof node.id === "string" && typeof node.component === "string" && KNOWN.has(node.component)) byId.set(node.id, node as Component);
@@ -180,17 +231,37 @@ export function parseFleetView(messages: readonly unknown[] | undefined): Parsed
     const model = record.updateDataModel as { path?: unknown; value?: unknown } | undefined;
     if (model && typeof model.path === "string") data.set(model.path, model.value);
   }
+  /* Who is drawn where: breadth first, so each component is drawn under the
+     first parent that reaches it, at the shallowest depth. */
   const parentOf = new Map<string, string>();
+  const depthOf = new Map<string, number>();
   const queue = byId.has("root") ? ["root"] : [];
+  depthOf.set("root", 0);
   for (let at = 0; at < queue.length; at++) {
     const id = queue[at];
+    const depth = depthOf.get(id) ?? 0;
     for (const child of ids(byId.get(id)?.children)) {
       if (child === "root" || parentOf.has(child) || !byId.has(child)) continue;
+      if (depth + 1 > FLEET_LIMITS.depth || queue.length >= FLEET_LIMITS.components) {
+        cut = true;
+        continue;
+      }
       parentOf.set(child, id);
+      depthOf.set(child, depth + 1);
       queue.push(child);
     }
   }
-  return { byId, data, parentOf };
+  /* The order they are drawn in: depth first over that tree, with an explicit stack. */
+  const drawn: string[] = [];
+  const stack = queue.length > 0 ? ["root"] : [];
+  while (stack.length > 0) {
+    const id = stack.pop() as string;
+    drawn.push(id);
+    const node = byId.get(id);
+    const kids = node ? ids(node.children).filter((child) => parentOf.get(child) === id) : [];
+    for (let at = kids.length - 1; at >= 0; at--) stack.push(kids[at]);
+  }
+  return { byId, data, parentOf, drawn, cut };
 }
 
 /** The children `node` draws: those whose one drawn parent it is. */
@@ -198,32 +269,22 @@ function drawnChildren(view: ParsedView, node: Component): string[] {
   return ids(node.children).filter((child) => view.parentOf.get(child) === node.id);
 }
 
+/** Every component of type `kind` a parsed view draws, in the order it draws them. */
+function drawnOf(view: ParsedView, kind: string): Component[] {
+  return view.drawn.flatMap((id) => {
+    const node = view.byId.get(id);
+    return node && node.component === kind ? [node] : [];
+  });
+}
+
 /** Every PromptButton a parsed view draws, reachable from its root, in the order it draws them. */
 function promptButtons(view: ParsedView): Component[] {
-  const found: Component[] = [];
-  const seen = new Set<string>();
-  const walk = (id: string) => {
-    const node = view.byId.get(id);
-    if (!node || seen.has(id)) return;
-    seen.add(id);
-    if (node.component === "PromptButton") found.push(node);
-    for (const child of drawnChildren(view, node)) walk(child);
-  };
-  walk("root");
-  return found;
+  return drawnOf(view, "PromptButton");
 }
 
 /** Every ChoicePicker a parsed view draws, in the order it draws them. */
 function choicePickers(view: ParsedView): Component[] {
-  const found: Component[] = [];
-  const walk = (id: string) => {
-    const node = view.byId.get(id);
-    if (!node) return;
-    if (node.component === "ChoicePicker") found.push(node);
-    for (const child of drawnChildren(view, node)) walk(child);
-  };
-  walk("root");
-  return found;
+  return drawnOf(view, "ChoicePicker");
 }
 
 /**
@@ -246,14 +307,38 @@ export function fleetPickersOnScreen(dispatchers: readonly FleetDispatcher[]): F
     dispatcher,
     componentId: node.id,
     path: str(node.path),
-    options: ids(node.options),
+    options: ids(node.options, FLEET_LIMITS.options),
     multiple: node.multiple === true,
   })));
 }
 
 /** Words as voice compares them: case, punctuation and spacing aside. */
-function comparableWords(text: string): string {
+export function comparableWords(text: string): string {
   return text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+
+/**
+ * Whether the spoken words are part of `label` as whole words, in order and
+ * next to each other — "merge 2523" in "Merge #2523 and force-push main",
+ * but not "hold 25" in "Hold #2523": a number or word is never matched by its
+ * start. Both are {@link comparableWords}.
+ */
+export function wholeWordsWithin(spoken: string, label: string): boolean {
+  if (spoken === "" || label === "") return false;
+  return ` ${label} `.includes(` ${spoken} `);
+}
+
+/**
+ * What voice says when the spoken words are only part of what a control or
+ * option shows (review of 2026-11-28, finding 7): nothing is sent or picked
+ * on a part, since the rest of the text would go with it unheard. It reads
+ * the whole text back, so the user can say all of it.
+ */
+export function partialMatchRefusal(spoken: string, full: string, what: "button" | "option"): string {
+  const shown = exactTextString(clampText(full, FLEET_LIMITS.sentText));
+  return what === "button"
+    ? `“${displayText(spoken, DISPLAY_LIMITS.name)}” is only part of the button “${shown}”, so nothing was sent. To send it, say its whole text or press it.`
+    : `“${displayText(spoken, DISPLAY_LIMITS.name)}” is only part of the option “${shown}”, so nothing was picked. Say the whole option or pick it with the mouse or keyboard.`;
 }
 
 /** What a spoken pick resolves to: the picker, and the options named in it. */
@@ -271,11 +356,11 @@ export function resolveFleetPick(pickers: readonly FleetPickerOnScreen[], spoken
   const shown = displayText(spoken, DISPLAY_LIMITS.name);
   const whole = comparableWords(spoken);
   if (whole === "") return { refused: "Say which option to pick, such as “pick merge”." };
+  /* Only an option's whole words pick it (review finding 7): a part of an
+     option never picks the rest of it. */
   const matchIn = (picker: FleetPickerOnScreen, words: string): string | undefined => {
     const exact = picker.options.filter((option) => comparableWords(option) === words);
-    if (exact.length === 1) return exact[0];
-    const partial = picker.options.filter((option) => comparableWords(option).includes(words));
-    return exact.length === 0 && partial.length === 1 ? partial[0] : undefined;
+    return exact.length === 1 ? exact[0] : undefined;
   };
   const parts = whole.split(/\s*(?:\band\b|,)\s*/).map((part) => part.trim()).filter((part) => part !== "");
   const tries = [[whole], ...(parts.length > 1 ? [parts] : [])];
@@ -290,6 +375,8 @@ export function resolveFleetPick(pickers: readonly FleetPickerOnScreen[], spoken
     if (!match.picker.multiple && match.options.length > 1) return { refused: `That choice takes one option, so nothing was picked. Say one of ${match.options.join(" or ")}.` };
     return match;
   }
+  const partial = pickers.flatMap((picker) => picker.options.filter((option) => wholeWordsWithin(whole, comparableWords(option))));
+  if (partial.length === 1) return { refused: partialMatchRefusal(spoken, partial[0], "option") };
   return { refused: `No choice on the Fleet view offers “${shown}”, so nothing was picked.` };
 }
 
@@ -332,7 +419,7 @@ function ReferenceFact({ id, node, fact }: { id: string; node: Component; fact: 
     return <span className="fleet-ref-text" title={displayTitle(view.title)}>{"text" in view ? displayText(view.text, DISPLAY_LIMITS.name) : ""}</span>;
   }
   const verdict = kind === "pull_request" ? VERDICT_WORDS[str(result.verdict)] : { text: str(result.state), tone: str(result.state) === "open" ? "info" : "muted" };
-  const labels = detail === "badge" ? [] : issueLabels(ref);
+  const labels = detail === "badge" ? [] : checkedRefLabels(ref);
   const review = str(result.review).replace(/_/g, " ");
   return (
     <>
@@ -365,6 +452,14 @@ function MainCiFact({ fact }: { fact: Record<string, unknown> | undefined }) {
 
 interface DrawContext {
   dispatcher: FleetDispatcher;
+  /**
+   * What makes this drawing's form controls its own on the page: the view's
+   * id and an id unique to the drawn dispatcher. Radio buttons are grouped by
+   * name across the whole document, and two daemons can each have a
+   * dispatcher in the same pane with an input at the same path (review of
+   * 2026-11-28, finding 3).
+   */
+  group: string;
   view: ParsedView;
   values: ReadonlyMap<string, unknown>;
   setValue: (path: string, value: unknown) => void;
@@ -378,19 +473,32 @@ function latestDelivery(deliveries: readonly FleetDelivery[], sourceComponentId:
   return [...deliveries].reverse().find((delivery) => delivery.sourceComponentId === sourceComponentId);
 }
 
+/** The receipt of a sent text: the text exactly as sent, every invisible or reordering character as a marker (review of 2026-11-28, blocker 1). */
 function DeliveryLine({ delivery }: { delivery: FleetDelivery }) {
   const state = DELIVERY_WORDS[delivery.state] ?? delivery.state.replace(/_/g, " ");
+  const text = clampText(delivery.text, FLEET_LIMITS.sentText);
   return (
-    <div className={`fleet-delivery is-${domIdentity(delivery.state)}`} role="status" data-testid={`fleet-view-delivery-${delivery.sourceComponentId}`} title={delivery.detail ? displayTitle(delivery.detail) : undefined}>
+    <div className={`fleet-delivery is-${domIdentity(delivery.state)}`} role="status" data-testid={`fleet-view-delivery-${domIdentity(delivery.sourceComponentId)}`} title={delivery.detail ? displayTitle(delivery.detail) : undefined}>
       <span className="fleet-delivery-state">Sent {fleetClock(delivery.sentAt)} · {state}:</span>
-      <span className="fleet-delivery-text">{delivery.text}</span>
+      <span className="fleet-delivery-text"><ExactText text={text} /></span>
+      <ExactTextNote text={text} />
     </div>
   );
 }
 
+/**
+ * A PromptButton: its finished text, exactly as it is sent. The text is drawn
+ * with {@link ExactText}, as Cards draws a prompt, so a character that shows
+ * nothing or reorders the text (a Unicode tag, a zero-width character, a bidi
+ * override) is a visible marker rather than nothing, and the accessible name
+ * reads the same markers (review of 2026-11-28, blocker 1). A text that has
+ * one cannot be sent: the button stays disabled and says why.
+ */
 function PromptButton({ node, ctx }: { node: Component; ctx: DrawContext }) {
-  const template = str(node.text);
+  const template = clampText(str(node.text), FLEET_LIMITS.text);
   const text = fleetPromptText(template, ctx.values);
+  const problem = text === undefined ? fleetPromptProblem(template, ctx.values) : undefined;
+  const shown = clampText(text ?? pendingText(template, ctx.values), FLEET_LIMITS.sentText);
   const delivery = latestDelivery(ctx.dispatcher.deliveries, node.id);
   const refusal = ctx.pressed[node.id];
   const press = async () => {
@@ -404,11 +512,13 @@ function PromptButton({ node, ctx }: { node: Component; ctx: DrawContext }) {
         type="button"
         className={`button ${node.primary === true ? "primary" : "secondary"} compact fleet-prompt-button`}
         disabled={text === undefined}
-        /* The name a browser computes from the text, whitespace collapsed; the button itself shows the text exactly, line breaks included. */
-        aria-label={(text ?? pendingText(template, ctx.values)).replace(/\s+/g, " ").trim()}
-        title={text === undefined ? "Choose or type what this needs first; the button then shows exactly the text it sends." : `Sends exactly this text to ${words(node.agent, DISPLAY_LIMITS.name) || "the dispatcher"}`}
+        /* The text as the button shows it, markers included, whitespace collapsed as a browser computes a name; the button itself shows the text exactly, line breaks included. */
+        aria-label={exactTextString(shown).replace(/\s+/g, " ").trim()}
+        title={problem !== undefined ? problem : text === undefined ? "Choose or type what this needs first; the button then shows exactly the text it sends." : `Sends exactly this text to ${words(node.agent, DISPLAY_LIMITS.name) || "the dispatcher"}`}
         onClick={() => VOICE_ACTIONS.pressFleetControl.run({ pressFleetControl: press }, { text })}
-      >{text ?? pendingText(template, ctx.values)}</button>
+      ><ExactText text={shown} /></button>
+      <ExactTextNote text={shown} />
+      {problem !== undefined && <div className="fleet-delivery is-not_delivered" role="alert" data-testid={`fleet-view-unsendable-${domIdentity(node.id)}`}>{problem}</div>}
       {refusal !== undefined && <div className="fleet-delivery is-not_delivered" role="alert">{refusal}</div>}
       {delivery && <DeliveryLine delivery={delivery} />}
     </div>
@@ -417,7 +527,7 @@ function PromptButton({ node, ctx }: { node: Component; ctx: DrawContext }) {
 
 function ChoicePicker({ node, ctx }: { node: Component; ctx: DrawContext }) {
   const path = str(node.path);
-  const options = ids(node.options);
+  const options = ids(node.options, FLEET_LIMITS.options);
   const multiple = node.multiple === true;
   const display = oneOf(node.display, ["checkboxes", "chips", "dropdown"], multiple ? "checkboxes" : "dropdown");
   const current = ctx.values.get(path);
@@ -458,7 +568,7 @@ function ChoicePicker({ node, ctx }: { node: Component; ctx: DrawContext }) {
       {label !== undefined && <legend className="fleet-input-label">{label}</legend>}
       {options.map((option) => (
         <label key={option} className="fleet-check">
-          <input type={multiple ? "checkbox" : "radio"} name={`${ctx.dispatcher.dispatcherPaneId}:${path}`} checked={chosen.has(option)} onChange={() => VOICE_ACTIONS.pickFleetChoice.run({ pickFleetChoice: () => ctx.setValue(path, pick(option)) }, { text: option })} />
+          <input type={multiple ? "checkbox" : "radio"} name={`${ctx.group}:${path}`} checked={chosen.has(option)} onChange={() => VOICE_ACTIONS.pickFleetChoice.run({ pickFleetChoice: () => ctx.setValue(path, pick(option)) }, { text: option })} />
           <span>{words(option, DISPLAY_LIMITS.name)}</span>
         </label>
       ))}
@@ -466,25 +576,51 @@ function ChoicePicker({ node, ctx }: { node: Component; ctx: DrawContext }) {
   );
 }
 
+/**
+ * A TextField. What is typed or pasted is kept as it is, never cleaned
+ * behind the user's back; when it could not be sent — longer than a control
+ * may send, a line break in a one-line field, or a character that shows
+ * nothing or reorders the text (review of 2026-11-28, blocker 1) — the field
+ * says why, and every button that uses it stays disabled and shows the
+ * character as a marker.
+ */
 function TextField({ node, ctx }: { node: Component; ctx: DrawContext }) {
   const path = str(node.path);
   const value = str(ctx.values.get(path));
+  const multiline = node.multiline === true;
+  const problem = value === "" ? undefined : fleetTypedProblem(value, multiline);
+  const problemId = `${ctx.group}:${path}:problem`;
   const placeholder = node.placeholder === undefined ? undefined : words(node.placeholder, DISPLAY_LIMITS.name);
+  const common = {
+    className: `fleet-text${problem !== undefined ? " is-invalid" : ""}`,
+    placeholder,
+    value,
+    "aria-invalid": problem !== undefined,
+    "aria-describedby": problem !== undefined ? problemId : undefined,
+  };
   return (
-    <label className="fleet-field">
-      {node.label !== undefined && <span className="fleet-input-label">{words(node.label, DISPLAY_LIMITS.name)}</span>}
-      {node.multiline === true
-        ? <textarea className="fleet-text" rows={3} placeholder={placeholder} value={value} onChange={(event) => ctx.setValue(path, event.target.value)} />
-        : <input className="fleet-text" placeholder={placeholder} value={value} onChange={(event) => ctx.setValue(path, event.target.value)} />}
-    </label>
+    <div className="fleet-field-group">
+      <label className="fleet-field">
+        {node.label !== undefined && <span className="fleet-input-label">{words(node.label, DISPLAY_LIMITS.name)}</span>}
+        {multiline
+          ? <textarea {...common} rows={3} onChange={(event) => ctx.setValue(path, event.target.value)} />
+          : <input {...common} onChange={(event) => ctx.setValue(path, event.target.value)} />}
+      </label>
+      {problem !== undefined && <small className="fleet-field-problem" role="alert" id={problemId} data-testid={`fleet-view-field-problem-${domIdentity(node.id)}`}>{problem}</small>}
+    </div>
   );
 }
 
-function Node({ id, ctx, seen }: { id: string; ctx: DrawContext; seen: ReadonlySet<string> }): ReactNode {
+/**
+ * One component and what it draws. Only components the parse admitted to the
+ * drawn tree are drawn (`ParsedView.parentOf`, bounded in size and depth), so
+ * the recursion is as deep and as wide as that tree and no more (review
+ * finding 8).
+ */
+function Node({ id, ctx }: { id: string; ctx: DrawContext }): ReactNode {
   const node = ctx.view.byId.get(id);
-  if (!node || seen.has(id)) return null;
-  const path = new Set(seen).add(id);
-  const children = (list: string[]) => list.map((child) => <Node key={child} id={child} ctx={ctx} seen={path} />);
+  if (!node || (id !== "root" && !ctx.view.parentOf.has(id))) return null;
+  const children = (list: string[]) => list.map((child) => <Node key={child} id={child} ctx={ctx} />);
   /* Only the children this node is the drawn parent of (`ParsedView.parentOf`). */
   const kids = drawnChildren(ctx.view, node);
   const gap = `gap-${oneOf(node.gap, ["s", "m", "l"], "m")}`;
@@ -493,7 +629,7 @@ function Node({ id, ctx, seen }: { id: string; ctx: DrawContext; seen: ReadonlyS
     case "Text": {
       const variant = oneOf(node.variant, ["h1", "h2", "h3", "body", "caption", "quote"], "body");
       const Tag = variant === "h1" || variant === "h2" || variant === "h3" ? variant : variant === "quote" ? "blockquote" : "p";
-      return <Tag className={`fleet-text-run v-${variant} ${tone(node.tone)}`}><Prose text={words(node.text)} /></Tag>;
+      return <Tag className={`fleet-text-run v-${variant} ${tone(node.tone)}`}><Prose text={prose(node.text, FLEET_LIMITS.text)} /></Tag>;
     }
     case "Column": return <div className={`fleet-column ${gap}`}>{children(kids)}</div>;
     case "Row":
@@ -501,18 +637,20 @@ function Node({ id, ctx, seen }: { id: string; ctx: DrawContext; seen: ReadonlyS
         <div className={`fleet-row ${gap} align-${oneOf(node.align, ["start", "center", "end"], "center")}${node.wrap === false ? " no-wrap" : ""}`}>
           {kids.map((child) => {
             const weight = Number(ctx.view.byId.get(child)?.weight);
-            return <div key={child} className="fleet-cell" style={weight > 0 ? { flex: `${weight} 1 0`, minWidth: 0 } : undefined}><Node id={child} ctx={ctx} seen={path} /></div>;
+            return <div key={child} className="fleet-cell" style={weight > 0 ? { flex: `${weight} 1 0`, minWidth: 0 } : undefined}><Node id={child} ctx={ctx} /></div>;
           })}
         </div>
       );
     case "List":
-      return <div className={`fleet-list dir-${oneOf(node.direction, ["vertical", "horizontal"], "vertical")}`}>{kids.map((child) => <div key={child} className="fleet-list-item"><Node id={child} ctx={ctx} seen={path} /></div>)}</div>;
+      return <div className={`fleet-list dir-${oneOf(node.direction, ["vertical", "horizontal"], "vertical")}`}>{kids.map((child) => <div key={child} className="fleet-list-item"><Node id={child} ctx={ctx} /></div>)}</div>;
     case "Card": return <section className={`fleet-card ${tone(node.tone)}`}>{children(kids)}</section>;
     case "Divider": return <hr className="fleet-divider" />;
     case "Icon": {
+      /* The class names the icon the catalog drew, or `unknown`: never the view's own word (review finding 9). */
       const name = str(node.name);
-      const Glyph = ICONS[name] ?? CircleHelp;
-      return <Glyph size={14} className={`fleet-icon icon-${domIdentity(name)}`} aria-hidden="true" />;
+      const known = Object.prototype.hasOwnProperty.call(ICONS, name) ? name : undefined;
+      const Glyph = known !== undefined ? ICONS[known] : CircleHelp;
+      return <Glyph size={14} className={`fleet-icon icon-${known ?? "unknown"}`} aria-hidden="true" />;
     }
     case "Stat": return <div className={`fleet-stat ${tone(node.tone)}`}><strong>{words(node.value, DISPLAY_LIMITS.name)}</strong><span>{words(node.label, DISPLAY_LIMITS.name)}</span></div>;
     case "Chip": return <span className={`fleet-chip ${tone(node.tone)}`}>{words(node.text, DISPLAY_LIMITS.name)}</span>;
@@ -527,7 +665,7 @@ function Node({ id, ctx, seen }: { id: string; ctx: DrawContext; seen: ReadonlyS
       );
     }
     case "Chart": {
-      const data = (Array.isArray(node.data) ? node.data : []).filter((row): row is Record<string, unknown> => typeof row === "object" && row !== null);
+      const data = bounded(node.data, FLEET_LIMITS.chartPoints).filter((row): row is Record<string, unknown> => typeof row === "object" && row !== null);
       const title = node.title === undefined ? undefined : words(node.title, DISPLAY_LIMITS.name);
       if (str(node.kind) === "donut") {
         const total = data.reduce((sum, row) => sum + Math.max(0, Number(row.value) || 0), 0) || 1;
@@ -576,8 +714,8 @@ function Node({ id, ctx, seen }: { id: string; ctx: DrawContext; seen: ReadonlyS
         </section>
       );
     case "Timeline": {
-      const items = (Array.isArray(node.items) ? node.items : []).filter((item): item is Record<string, unknown> => typeof item === "object" && item !== null);
-      return <ol className="fleet-timeline">{items.map((item, at) => <li key={at}><i className={`fleet-dot ${tone(item.tone)}`} /><time>{words(item.time, DISPLAY_LIMITS.name)}</time><span><Prose text={words(item.text)} /></span></li>)}</ol>;
+      const items = bounded(node.items, FLEET_LIMITS.timelineItems).filter((item): item is Record<string, unknown> => typeof item === "object" && item !== null);
+      return <ol className="fleet-timeline">{items.map((item, at) => <li key={at}><i className={`fleet-dot ${tone(item.tone)}`} /><time>{words(item.time, DISPLAY_LIMITS.name)}</time><span className="fleet-timeline-text"><Prose text={prose(item.text, FLEET_LIMITS.timelineText)} /></span></li>)}</ol>;
     }
     case "DeckRef":
       return (
@@ -632,6 +770,7 @@ function DeckLine({ dispatcher, controls }: { dispatcher: FleetDispatcher; contr
 /** One dispatcher: the deck's line, then the view it composed. */
 function DispatcherView({ dispatcher, controls, values, setValue }: { dispatcher: FleetDispatcher; controls: FleetDeckControls; values: ReadonlyMap<string, unknown>; setValue: (path: string, value: unknown) => void }) {
   const view = useMemo(() => parseFleetView(dispatcher.view?.messages), [dispatcher.view?.messages]);
+  const instance = useId();
   const [pressed, setPressed] = useState<Readonly<Record<string, string>>>({});
   const merged = useMemo(() => {
     const next = new Map(view.data);
@@ -640,6 +779,7 @@ function DispatcherView({ dispatcher, controls, values, setValue }: { dispatcher
   }, [values, view.data]);
   const ctx: DrawContext = {
     dispatcher,
+    group: `fleet:${domIdentity(dispatcher.view?.viewId ?? "")}:${instance}`,
     view,
     values: merged,
     setValue,
@@ -653,12 +793,12 @@ function DispatcherView({ dispatcher, controls, values, setValue }: { dispatcher
   /* A control's delivery is drawn under its button; one whose button the
      current view no longer has is listed after the view. */
   const drawn = new Set(promptButtons(view).map((button) => button.id));
-  const orphaned = [...new Map(dispatcher.deliveries.filter((delivery) => !drawn.has(delivery.sourceComponentId)).map((delivery) => [delivery.sourceComponentId, delivery])).values()];
+  const orphaned = [...new Map(dispatcher.deliveries.slice(-FLEET_LIMITS.deliveries).filter((delivery) => !drawn.has(delivery.sourceComponentId)).map((delivery) => [delivery.sourceComponentId, delivery])).values()];
   return (
     <article className="fleet-dispatcher" data-testid={`fleet-view-dispatcher-${dispatcher.dispatcherPaneId}`} aria-label={`Fleet view of ${displayText(dispatcher.name, DISPLAY_LIMITS.name) || "the dispatcher"}`}>
       <DeckLine dispatcher={dispatcher} controls={controls} />
       {dispatcher.view
-        ? <div className="fleet-surface"><Node id="root" ctx={ctx} seen={new Set()} /></div>
+        ? <div className="fleet-surface"><Node id="root" ctx={ctx} />{view.cut && <p className="fleet-empty" role="note" data-testid="fleet-view-cut">Part of this view is not drawn: it is larger or deeper than Fleet draws. Ask the dispatcher for a smaller view.</p>}</div>
         : <p className="fleet-empty">This dispatcher has not sent a view yet. Opening Fleet asked it for one; it shows here when it arrives.</p>}
       {orphaned.length > 0 && <div className="fleet-sent">{orphaned.map((delivery) => <DeliveryLine key={delivery.requestId} delivery={delivery} />)}</div>}
     </article>

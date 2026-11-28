@@ -82,6 +82,7 @@ import type { HandoffEdge,
   WakeHold,
   WorkflowStage,
 } from "../types";
+import { FLEET_LIMITS } from "./fleetLimits";
 
 /**
  * Exact DTO `desktop_start_daemon` resolves with (issue #1490). It rejects
@@ -2625,29 +2626,33 @@ export function newFleetRequestId(): string {
 
 /**
  * PRD #2557 — read a `fleet_views_list` / `desktop://fleet-views` payload, or
- * `null` when it is not one. Only the envelope is checked: each dispatcher's
- * view is the dispatcher's, drawn by the renderer, which draws nothing it
- * does not know.
+ * `null` when it is not one. The envelope is checked and bounded (review of
+ * 2026-11-28, finding 8: at most `FLEET_LIMITS.dispatchers` dispatchers, the
+ * latest `FLEET_LIMITS.deliveries` deliveries of each, a view's first
+ * `FLEET_LIMITS.messages` messages, `FLEET_LIMITS.unownedAgents` unowned
+ * agents); each dispatcher's view is the dispatcher's, drawn by the
+ * renderer, which bounds its own walk and draws nothing it does not know.
  */
 export function normalizeFleetViews(value: unknown): FleetViews | null {
   if (typeof value !== "object" || value === null) return null;
   const record = value as Record<string, unknown>;
   if (!Array.isArray(record.dispatchers) || !Array.isArray(record.unownedAgents)) return null;
-  const dispatchers = record.dispatchers.filter((row): row is FleetViews["dispatchers"][number] => {
+  const dispatchers = record.dispatchers.slice(0, FLEET_LIMITS.dispatchers).filter((row): row is FleetViews["dispatchers"][number] => {
     if (typeof row !== "object" || row === null) return false;
     const entry = row as Record<string, unknown>;
     return typeof entry.dispatcherPaneId === "string" && typeof entry.agentId === "string" && Array.isArray(entry.deliveries);
   }).map((row) => ({
     ...row,
-    view: row.view && Array.isArray(row.view.messages) ? row.view : null,
+    view: row.view && Array.isArray(row.view.messages) ? { ...row.view, messages: row.view.messages.slice(0, FLEET_LIMITS.messages) } : null,
     checkedRefs: typeof row.checkedRefs === "object" && row.checkedRefs !== null ? row.checkedRefs : {},
     askedAt: typeof row.askedAt === "string" ? row.askedAt : null,
     notAnswering: row.notAnswering === true,
+    deliveries: row.deliveries.slice(-FLEET_LIMITS.deliveries),
   }));
   return {
     ...(typeof record.deckId === "string" ? { deckId: record.deckId } : {}),
     dispatchers,
-    unownedAgents: record.unownedAgents.filter((pane): pane is string => typeof pane === "string"),
+    unownedAgents: record.unownedAgents.slice(0, FLEET_LIMITS.unownedAgents).filter((pane): pane is string => typeof pane === "string"),
   };
 }
 

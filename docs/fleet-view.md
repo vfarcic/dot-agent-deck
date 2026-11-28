@@ -48,6 +48,8 @@ Every control in a view sends text to the dispatcher that composed it, and nothi
 
 **A button shows exactly the text it sends.** Its label is the text. When it includes what you picked in the view's choices or typed in its text box, the app shows the finished text before it goes. After you press it, the item shows the text that was sent, when, and whether it was delivered to the dispatcher or is waiting in its inbox. A press acts only on the view you made it in: if the dispatcher has sent a newer view or was restarted in the meantime, nothing is sent and the button says so; press again in the view now shown.
 
+A character you cannot see, or one that changes the order text reads in, is never sent hidden. In a button's text and in the text shown as sent, each such character appears as a marker such as `⟦U+200B⟧`, with a note under it. A dispatcher's view that has one is refused by the deck, and a text box you paste one into says so: the buttons that use that text stay disabled until you remove it. A text box also takes at most 4000 characters, and a one-line box no line break.
+
 Work that is going well usually offers no controls, since nothing waits on you there.
 
 ## What it costs
@@ -87,9 +89,9 @@ With [voice control](desktop/voice.md) on, on the Dashboard:
 | Say | What happens |
 | --- | --- |
 | "show fleet" or "show the fleet view" | Switches the Dashboard to the Fleet view. |
-| "refresh fleet view" | Asks every dispatcher on the Fleet view for a fresh view, as each one's **Refresh** does. |
-| "press" and a button's text, such as "press hold 2523" | Presses the Fleet view's button with that text, which sends exactly its text to its dispatcher. When more than one button matches, nothing is sent and the app asks you to say more of the text. |
-| "pick" and an option, such as "pick merge" or "pick alpha and beta" | Picks that option (or, in a choice that takes several, those options) in the Fleet view's choice that offers it. A pick sends nothing: the buttons that use the choice show their new text, and you press one to send it. When no choice offers the option, or more than one does, nothing is picked and the app says so. |
+| "refresh fleet view" | Asks every dispatcher on the Fleet view for a fresh view, as each one's **Refresh** does. It works while the Fleet view is on screen; from Table or Cards nothing is asked and the app says to open Fleet first. |
+| "press" and a button's whole text, such as "press hold 2523" | Presses the Fleet view's button with that text, which sends exactly its text to its dispatcher. Say all of it: saying only part of a button's text, such as "merge 2523" for "Merge #2523 and force-push main", sends nothing, and the app reads the whole text back so you can say it. When more than one button matches, nothing is sent and the app says so. |
+| "pick" and an option's whole text, such as "pick merge" or "pick alpha and beta" | Picks that option (or, in a choice that takes several, those options) in the Fleet view's choice that offers it. A pick sends nothing: the buttons that use the choice show their new text, and you press one to send it. When no choice offers the option, more than one does, or you said only part of one, nothing is picked and the app says so. |
 
 Text boxes in a view are typed into with the keyboard; voice picks choices and presses buttons.
 

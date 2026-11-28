@@ -233,8 +233,15 @@ pub(crate) struct AgentView {
     /// PRD #2374: the agent cards must be re-read — the subscription is new,
     /// a card's doorbell rang, or the reconciliation tick fired.
     cards_due: bool,
-    /// PRD #2557: the fleet views must be re-read — the subscription is new
-    /// or a fleet-view doorbell rang.
+    /// PRD #2557: the fleet views must be re-read — the subscription is new,
+    /// a fleet-view doorbell rang, the deck's membership may have moved (an
+    /// agent started or ended, a role ended, an orchestration changed), or
+    /// the reconciliation tick fired. The listing names every dispatcher and
+    /// every agent that belongs to none, and the daemon's doorbells only cover
+    /// dispatchers it already holds a slot for, so without the last two a
+    /// dispatcher or unowned agent started while Fleet is open would never be
+    /// listed (review of 2026-11-28, finding 2). Reading the listing asks no
+    /// dispatcher for anything.
     fleet_views_due: bool,
 }
 
@@ -329,8 +336,14 @@ impl AgentView {
                 // restart that mints a new registry id on the same pane. One
                 // connection, rarely, buys not having to be right about that.
                 match event.event_type {
-                    EventType::SessionStart => self.mark(FetchReason::SessionStart),
-                    EventType::SessionEnd => self.mark(FetchReason::SessionEnd),
+                    EventType::SessionStart => {
+                        self.mark(FetchReason::SessionStart);
+                        self.fleet_views_due = true;
+                    }
+                    EventType::SessionEnd => {
+                        self.mark(FetchReason::SessionEnd);
+                        self.fleet_views_due = true;
+                    }
                     // PRD #2374: a doorbell, not a payload — re-read the cards.
                     // PRD #2557: a fleet-view doorbell rides the same event
                     // type, marked by its metadata; it re-reads the fleet
@@ -347,7 +360,10 @@ impl AgentView {
                 self.fold.apply_event(event.clone());
                 self.folded += 1;
             }
-            BroadcastMsg::OrchestrationSurface(_) => self.mark(FetchReason::OrchestrationSurface),
+            BroadcastMsg::OrchestrationSurface(_) => {
+                self.mark(FetchReason::OrchestrationSurface);
+                self.fleet_views_due = true;
+            }
             BroadcastMsg::WorktreeKept(_) => self.mark(FetchReason::WorktreeKept),
             // PRD #1666 §2.8: an inbox message changed state, and the counts
             // the tile shows ride the record; see `FetchReason::Inbox`.
@@ -384,7 +400,10 @@ impl AgentView {
             // per coalescing window, which is what an equally busy known kind
             // costs.
             // Issue #1965: see `FetchReason::RoleEnded`.
-            BroadcastMsg::RoleEnded(_) => self.mark(FetchReason::RoleEnded),
+            BroadcastMsg::RoleEnded(_) => {
+                self.mark(FetchReason::RoleEnded);
+                self.fleet_views_due = true;
+            }
             BroadcastMsg::Unknown => self.mark(FetchReason::UnknownBroadcast),
         }
     }
@@ -416,6 +435,9 @@ impl AgentView {
     pub(crate) fn mark_reconcile_due(&mut self) {
         self.mark(FetchReason::Reconcile);
         self.cards_due = true;
+        // PRD #2557: the fleet listing's membership is reconciled on the same
+        // tick (see `fleet_views_due`).
+        self.fleet_views_due = true;
     }
 
     /// A full `ListAgents` reply landed: it becomes the truth, and the fold is
@@ -1525,5 +1547,34 @@ mod tests {
             view.take_fleet_views_due(),
             "a new subscription re-reads them"
         );
+    }
+
+    /// Review of 2026-11-28, finding 2: with Fleet open on a deck that has no
+    /// dispatcher, a dispatcher or an agent that belongs to none can start.
+    /// The daemon rings no fleet-view doorbell for a dispatcher it holds no
+    /// slot for, so the fleet listing is re-read when an agent starts or ends,
+    /// a role ends, an orchestration changes, and on the reconciliation tick.
+    #[test]
+    fn membership_changes_and_the_reconciliation_tick_re_read_the_fleet_views() {
+        let mut view = AgentView::default();
+        assert!(view.take_fleet_views_due());
+        for (pane, kind) in [
+            ("p-new-dispatcher", EventType::SessionStart),
+            ("p-unowned", EventType::SessionEnd),
+        ] {
+            view.apply(&BroadcastMsg::Event(event(pane, "a9", kind.clone())));
+            assert!(
+                view.take_fleet_views_due(),
+                "{kind:?} re-reads the fleet listing"
+            );
+        }
+        view.apply(&BroadcastMsg::Event(event(
+            "p1",
+            "a1",
+            EventType::ToolStart,
+        )));
+        assert!(!view.take_fleet_views_due(), "an ordinary event does not");
+        view.mark_reconcile_due();
+        assert!(view.take_fleet_views_due(), "the reconciliation tick does");
     }
 }

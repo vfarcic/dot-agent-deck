@@ -2668,6 +2668,10 @@ button.pr-badge:hover, button.pr-badge:focus-visible { border-color: var(--teal-
 .fleet-prompt { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; max-width: 100%; }
 .fleet-prompt-button { max-width: 100%; height: auto; min-height: 28px; text-align: left; white-space: pre-wrap; font-weight: 600; }
 .fleet-prompt-button:disabled { opacity: .55; cursor: not-allowed; }
+.fleet-timeline-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.fleet-text.is-invalid { border-color: var(--red); }
+.fleet-field-group { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.fleet-field-problem { color: var(--red); font-size: var(--text-xs); }
 .fleet-delivery { display: flex; flex-wrap: wrap; gap: 4px 6px; font-size: var(--text-sm); color: var(--muted); }
 .fleet-delivery-text { color: var(--ink-soft); white-space: pre-wrap; overflow-wrap: anywhere; }
 .fleet-delivery.is-delivered .fleet-delivery-state { color: var(--green); }
