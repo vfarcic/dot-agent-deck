@@ -3,10 +3,10 @@ import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentOverview } from "./AgentOverview";
 import { FleetDeckBody, fleetControlsOnScreen, parseFleetView, type FleetDeckControls } from "./FleetView";
-import { normalizeFleetViews } from "../lib/bridge";
+import { FleetControlUnanswered, normalizeFleetViews } from "../lib/bridge";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
 import { FLEET_LIMITS } from "../lib/fleetLimits";
-import { COMPOSED_AT, PANE, SENT_AT, UNOWNED, fleetRuntime, fleetViews, messagesWith } from "../test/fleetView";
+import { COMPOSED_AT, CONTROL_TEXT, PANE, SENT_AT, UNOWNED, fleetRuntime, fleetViews, messagesWith } from "../test/fleetView";
 import type { FleetViews } from "../types";
 
 beforeEach(() => {
@@ -327,7 +327,7 @@ describe("desktop/fleet-view — Refresh's notice names only what was skipped (r
     openFleet();
     await waitFor(() => expect(runtime.requestFleetView).toHaveBeenCalledTimes(2));
     const refresh = (pane: string) => fireEvent.click(within(screen.getByTestId(`fleet-view-dispatcher-${pane}`)).getByRole("button", { name: "Refresh" }));
-    const notice = () => screen.queryByTestId("overview-fleet-notice")?.textContent ?? "";
+    const notice = () => within(screen.getByTestId(`fleet-view-dispatcher-${PANE}`)).queryByTestId("fleet-view-notice")?.textContent ?? "";
 
     refresh(PANE);
     await waitFor(() => expect(notice()).toContain("the deck is gone"));
@@ -340,7 +340,71 @@ describe("desktop/fleet-view — Refresh's notice names only what was skipped (r
     await waitFor(() => expect(notice()).toContain("not asked again"));
 
     refresh(PANE);
-    await waitFor(() => expect(screen.queryByTestId("overview-fleet-notice")).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId("fleet-view-notice")).toBeNull());
     expect(runtime.requestFleetView.mock.calls.filter(([, force]) => force).map(([pane]) => pane)).toEqual([PANE, second, PANE, PANE]);
+  });
+
+  /// Scenario: two dispatchers are on Fleet. Refresh on the first is refused; Refresh on the second is skipped by the deck, then asked. Each notice shows on its own dispatcher: the first's refusal stays through the second's skip and success, and the second's success clears only its own notice.
+  it("keeps one notice per dispatcher, shown on that dispatcher (round 11)", async () => {
+    const views = fleetViews();
+    const second = "pane-second-dispatcher";
+    views.dispatchers.push({ ...structuredClone(views.dispatchers[0]), dispatcherPaneId: second, agentId: "second", name: "Second dispatcher" });
+    const runtime = fleetRuntime(views);
+    const answers: Array<() => Promise<{ asked: boolean; askedAt: string }>> = [
+      async () => { throw new Error("the deck is gone"); },
+      async () => ({ asked: false, askedAt: SENT_AT }),
+      async () => ({ asked: true, askedAt: SENT_AT }),
+    ];
+    runtime.requestFleetView.mockImplementation(async (_pane: string, force: boolean) => (force ? answers.shift()!() : { asked: true, askedAt: SENT_AT }));
+    draw(runtime);
+    openFleet();
+    await waitFor(() => expect(runtime.requestFleetView).toHaveBeenCalledTimes(2));
+    const card = (pane: string) => screen.getByTestId(`fleet-view-dispatcher-${pane}`);
+    const refresh = (pane: string) => fireEvent.click(within(card(pane)).getByRole("button", { name: "Refresh" }));
+    const notice = (pane: string) => within(card(pane)).queryByTestId("fleet-view-notice")?.textContent;
+
+    refresh(PANE);
+    await waitFor(() => expect(notice(PANE)).toContain("the deck is gone"));
+    refresh(second);
+    await waitFor(() => expect(notice(second)).toContain("not asked again"));
+    expect(notice(PANE), "the second's skip does not replace the first's refusal").toContain("the deck is gone");
+
+    refresh(second);
+    await waitFor(() => expect(notice(second)).toBeUndefined());
+    expect(notice(PANE), "the second's success does not clear the first's refusal").toContain("the deck is gone");
+    expect(screen.getAllByTestId("fleet-view-notice")).toHaveLength(1);
+
+    fireEvent.click(within(within(card(PANE)).getByTestId("fleet-view-notice")).getByRole("button", { name: "Dismiss" }));
+    expect(screen.queryByTestId("fleet-view-notice")).toBeNull();
+    expect(runtime.requestFleetView.mock.calls.filter(([, force]) => force).map(([pane]) => pane)).toEqual([PANE, second, second]);
+  });
+});
+
+describe("desktop/fleet-view — a press the deck did not answer is uncertain (round 11 of the 2026-11-28 review)", () => {
+  /// Scenario: press a button and the deck does not answer in time. The button says the press is not confirmed and may still be sent, not that it was not sent. Pressing it again sends the identical request id, so the deck sends it at most once; once that press is confirmed, a later press is a new one with a new id.
+  it("shows an unanswered press as uncertain and retries it with the same request id", async () => {
+    const runtime = fleetRuntime();
+    runtime.sendFleetControl
+      .mockRejectedValueOnce(new FleetControlUnanswered("the deck took the press but did not answer FleetControl within 15s"))
+      .mockResolvedValueOnce({ messageId: "m-first" })
+      .mockResolvedValueOnce({ messageId: "m-second" });
+    draw(runtime);
+    openFleet();
+    const button = () => within(dispatcher()).getByRole<HTMLButtonElement>("button", { name: CONTROL_TEXT });
+
+    await act(async () => { fireEvent.click(button()); });
+    const uncertain = await within(dispatcher()).findByTestId("fleet-view-uncertain-send-control");
+    expect(uncertain.textContent).toMatch(/may still be sent/);
+    expect(uncertain.textContent).not.toMatch(/Not sent/);
+    expect(within(dispatcher()).queryByRole("alert"), "an unanswered press is not shown as refused").toBeNull();
+
+    await act(async () => { fireEvent.click(button()); });
+    await waitFor(() => expect(within(dispatcher()).queryByTestId("fleet-view-uncertain-send-control")).toBeNull());
+    await act(async () => { fireEvent.click(button()); });
+    await waitFor(() => expect(runtime.sendFleetControl).toHaveBeenCalledTimes(3));
+    const [first, retry, later] = runtime.sendFleetControl.mock.calls.map(([request]) => request);
+    expect(retry, "the retry is the identical request").toEqual(first);
+    expect(later.requestId, "a press after a confirmed one is a new press").not.toBe(first.requestId);
+    expect({ ...later, requestId: first.requestId }).toEqual(first);
   });
 });

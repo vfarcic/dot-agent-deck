@@ -484,29 +484,50 @@ impl FleetViewStore {
     /// (review finding of 2026-11-28: a listing gathered before a dispatcher
     /// published, then pruned the view it had just stored).
     ///
-    /// The read is bounded at [`GATHER_TIMEOUT`]: a read that stalls fails
-    /// this one turn with [`DeckReadStalled`] and releases the turn, so it
-    /// does not hold every other Fleet operation behind it (round 10 of the
-    /// 2026-11-28 review).
+    /// The wait for the turn and the read together are bounded at
+    /// [`TURN_DEADLINE`], one deadline from when the operation arrived: an
+    /// operation queued behind others, or whose read stalls, fails with
+    /// [`DeckReadStalled`] and changes nothing, so it neither holds every
+    /// other Fleet operation behind it nor acts after its caller stopped
+    /// waiting (rounds 10 and 11 of the 2026-11-28 review).
     async fn turn<D, R>(
         &self,
         gather: impl std::future::Future<Output = D>,
         then: impl FnOnce(D, &mut Inner) -> R,
     ) -> Result<R, DeckReadStalled> {
-        let _turn = self.serial.lock().await;
-        let gathered = bounded_gather(gather).await?;
+        let deadline = turn_deadline();
+        let _turn = self.take_turn(deadline).await?;
+        let gathered = bounded_gather(deadline, gather).await?;
         let mut inner = self.lock();
         Ok(then(gathered, &mut inner))
     }
+
+    /// Wait for the [`Self::serial`] turn until `deadline`.
+    async fn take_turn(
+        &self,
+        deadline: tokio::time::Instant,
+    ) -> Result<tokio::sync::MutexGuard<'_, ()>, DeckReadStalled> {
+        tokio::time::timeout_at(deadline, self.serial.lock())
+            .await
+            .map_err(|_| DeckReadStalled)
+    }
 }
 
-/// How long one Fleet operation waits for its read of the deck before it
-/// gives up and releases the turn. Well inside the desktop's fifteen-second
-/// reply bound, so the refusal reaches the user rather than a timeout.
-pub const GATHER_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long one Fleet operation may take, from when it arrives, to get its
+/// turn and read the deck. Past it the operation gives up, changes nothing
+/// and sends nothing. Well inside the desktop's fifteen-second reply bound,
+/// so a press the daemon would refuse is refused before the desktop stops
+/// waiting for it, rather than sent after the desktop gave up (round 11 of
+/// the 2026-11-28 review).
+pub const TURN_DEADLINE: Duration = Duration::from_secs(5);
 
-/// A Fleet operation's read of the deck did not finish within
-/// [`GATHER_TIMEOUT`]; the operation did nothing.
+/// The deadline of an operation arriving now: [`TURN_DEADLINE`] from now.
+fn turn_deadline() -> tokio::time::Instant {
+    tokio::time::Instant::now() + TURN_DEADLINE
+}
+
+/// A Fleet operation did not get its turn and read the deck within
+/// [`TURN_DEADLINE`]; the operation did nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DeckReadStalled;
 
@@ -514,20 +535,29 @@ impl std::fmt::Display for DeckReadStalled {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "the deck was too busy to read within {}s; nothing was changed or sent, try again",
-            GATHER_TIMEOUT.as_secs()
+            "the deck was too busy to take this within {}s; nothing was changed or sent, try again",
+            TURN_DEADLINE.as_secs()
         )
     }
 }
 
-/// The refusal code of a publication whose read of the deck stalled.
+/// The refusal code of an operation that did not get its turn and read the
+/// deck within [`TURN_DEADLINE`].
 pub const CODE_DECK_BUSY: &str = "deck_busy";
 
-/// `gather`, bounded at [`GATHER_TIMEOUT`].
+impl DeckReadStalled {
+    /// The refusal a request or a control answers: [`CODE_DECK_BUSY`] and why.
+    fn refusal(self) -> String {
+        format!("{CODE_DECK_BUSY}: {self}")
+    }
+}
+
+/// `gather`, bounded at `deadline`.
 async fn bounded_gather<D>(
+    deadline: tokio::time::Instant,
     gather: impl std::future::Future<Output = D>,
 ) -> Result<D, DeckReadStalled> {
-    tokio::time::timeout(GATHER_TIMEOUT, gather)
+    tokio::time::timeout_at(deadline, gather)
         .await
         .map_err(|_| DeckReadStalled)
 }
@@ -928,7 +958,7 @@ pub fn doorbell_dispatcher(event: &crate::event::AgentEvent) -> Option<&str> {
 // ---------------------------------------------------------------------------
 
 /// `list-fleet-views`. Sends nothing to any agent. Refused when the deck
-/// could not be read within [`GATHER_TIMEOUT`].
+/// could not be read within [`TURN_DEADLINE`].
 pub async fn list(
     registry: &Arc<AgentPtyRegistry>,
     state: &crate::state::SharedState,
@@ -1013,10 +1043,14 @@ pub async fn request(
     force: bool,
 ) -> Result<FleetViewRequestResult, String> {
     let store = registry.fleet_views();
-    let _turn = store.serial.lock().await;
-    let deck = bounded_gather(gather(registry, state))
+    let deadline = turn_deadline();
+    let _turn = store
+        .take_turn(deadline)
         .await
-        .map_err(|stalled| stalled.to_string())?;
+        .map_err(DeckReadStalled::refusal)?;
+    let deck = bounded_gather(deadline, gather(registry, state))
+        .await
+        .map_err(DeckReadStalled::refusal)?;
     let Some(dispatcher) = deck.dispatcher(pane_id) else {
         return Err(not_a_dispatcher(pane_id));
     };
@@ -1105,7 +1139,15 @@ pub async fn control(
         ));
     }
     let store = registry.fleet_views();
-    let _turn = store.serial.lock().await;
+    // One deadline from arrival for the wait and the read: a press queued
+    // behind other operations past it is refused and never sent later, after
+    // the desktop stopped waiting for its answer (round 11 of the 2026-11-28
+    // review).
+    let deadline = turn_deadline();
+    let _turn = store
+        .take_turn(deadline)
+        .await
+        .map_err(DeckReadStalled::refusal)?;
     let key = ControlKey {
         pane_id: request.dispatcher_pane_id.clone(),
         revision: request.revision,
@@ -1145,9 +1187,9 @@ pub async fn control(
                 .to_string(),
         );
     };
-    let deck = bounded_gather(gather(registry, state))
+    let deck = bounded_gather(deadline, gather(registry, state))
         .await
-        .map_err(|stalled| stalled.to_string())?;
+        .map_err(DeckReadStalled::refusal)?;
     let pane_id = request.dispatcher_pane_id.as_str();
     let Some(dispatcher) = deck.dispatcher(pane_id) else {
         return Err(not_a_dispatcher(pane_id));
@@ -1640,8 +1682,9 @@ mod tests {
 
     /// Round 10 of the 2026-11-28 review: the turn stays serial, but a read
     /// of the deck that never completes fails its own operation at
-    /// [`GATHER_TIMEOUT`] and releases the turn, so the operation queued
-    /// behind it (here a publication) proceeds instead of waiting forever.
+    /// [`TURN_DEADLINE`] and releases the turn, so the operation queued
+    /// behind it (here a publication, arriving a second later, so its own
+    /// deadline is still ahead) proceeds instead of waiting forever.
     #[tokio::test(start_paused = true)]
     async fn a_stalled_read_releases_the_turn_and_the_next_operation_proceeds() {
         let store = Arc::new(FleetViewStore::default());
@@ -1657,6 +1700,7 @@ mod tests {
         });
         // Let the stalled operation take the turn first.
         tokio::task::yield_now().await;
+        tokio::time::advance(Duration::from_secs(1)).await;
         let next = tokio::spawn({
             let store = Arc::clone(&store);
             async move {
@@ -1671,12 +1715,12 @@ mod tests {
                     .await
             }
         });
-        let stalled = tokio::time::timeout(GATHER_TIMEOUT * 10, stalled)
+        let stalled = tokio::time::timeout(TURN_DEADLINE * 10, stalled)
             .await
             .expect("a stalled read must not hold its turn forever")
             .unwrap();
         assert_eq!(stalled, Err(DeckReadStalled));
-        let next = tokio::time::timeout(GATHER_TIMEOUT * 10, next)
+        let next = tokio::time::timeout(TURN_DEADLINE * 10, next)
             .await
             .expect("the operation behind a stalled read must get the turn")
             .unwrap();
@@ -1687,6 +1731,68 @@ mod tests {
                 .to_string()
                 .contains("nothing was changed or sent"),
             "the refusal says the operation did nothing"
+        );
+    }
+
+    /// Round 11 of the 2026-11-28 review: a press that waits for its turn
+    /// behind other operations is bounded from when it arrived, not from when
+    /// it got the turn. Two operations ahead hold the turn for three seconds
+    /// each; the press is refused with `deck_busy` at [`TURN_DEADLINE`],
+    /// before the desktop's fifteen-second wait ends, and once the turn is
+    /// free nothing was posted, delivered or remembered for it.
+    #[tokio::test(start_paused = true)]
+    async fn a_control_queued_past_the_turn_deadline_is_refused_and_never_posted() {
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let state: crate::state::SharedState =
+            Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
+        let started = tokio::time::Instant::now();
+        let ahead: Vec<_> = (0..2)
+            .map(|_| {
+                let registry = Arc::clone(&registry);
+                tokio::spawn(async move {
+                    let _turn = registry.fleet_views().serial.lock().await;
+                    tokio::time::sleep(Duration::from_secs(3)).await;
+                })
+            })
+            .collect();
+        // Both operations ahead are queued for the turn before the press.
+        tokio::task::yield_now().await;
+        let request = FleetControlRequest {
+            dispatcher_pane_id: "p".into(),
+            revision: 1,
+            view_id: Some("v-1".into()),
+            source_component_id: "go".into(),
+            text: "Merge #41.".into(),
+            values: BTreeMap::new(),
+            request_id: "fleet-queued-press".into(),
+        };
+        let refused =
+            tokio::time::timeout(Duration::from_secs(15), control(&registry, &state, request))
+                .await
+                .expect("a queued press must be answered before the desktop stops waiting")
+                .expect_err("a press that did not get its turn in time is refused");
+        let waited = started.elapsed();
+        assert!(
+            refused.starts_with(&format!("{CODE_DECK_BUSY}: ")),
+            "refused as deck_busy: {refused}"
+        );
+        assert!(refused.contains("nothing was changed or sent"), "{refused}");
+        assert!(
+            waited >= TURN_DEADLINE && waited < TURN_DEADLINE + Duration::from_secs(1),
+            "refused at the deadline from arrival, not after the turn freed: {waited:?}"
+        );
+        for holder in ahead {
+            holder.await.unwrap();
+        }
+        tokio::task::yield_now().await;
+        let inner = registry.fleet_views().lock();
+        assert!(
+            inner.controls.is_empty(),
+            "the refused press is not remembered"
+        );
+        assert!(
+            inner.slots.values().all(|slot| slot.deliveries.is_empty()),
+            "nothing was posted for the refused press"
         );
     }
 

@@ -42,7 +42,18 @@ export interface FleetDeckControls {
    * Answers why not, or `undefined`.
    */
   press: (dispatcher: FleetDispatcher, sourceComponentId: string, text: string, values: FleetControlValues) => Promise<string | undefined>;
+  /** Why the last Refresh of this dispatcher did not ask it, until dismissed or a Refresh asks it. */
+  noticeFor?: (dispatcherPaneId: string) => string | undefined;
+  dismissNotice?: (dispatcherPaneId: string) => void;
 }
+
+/**
+ * What a press answers when the deck did not answer it in time: it was not
+ * refused, and the deck may still send it (round 11 of the 2026-11-28
+ * review). Pressing the same control again reuses the press's request id, so
+ * the deck sends it at most once.
+ */
+export const FLEET_CONTROL_UNCERTAIN = "Not confirmed: the deck did not answer in time, so this may still be sent. If it is, it shows below as sent. Pressing again sends it at most once.";
 
 /** What a control sends besides its text: the value at each placeholder's path. */
 export type FleetControlValues = Record<string, string | string[]>;
@@ -827,7 +838,9 @@ function PromptButton({ node, ctx }: { node: Component; ctx: DrawContext }) {
       ><ExactText text={shown} /></button>
       <ExactTextNote text={shown} />
       {problem !== undefined && <div className="fleet-delivery is-not_delivered" role="alert" data-testid={`fleet-view-unsendable-${domIdentity(node.id)}`}>{problem}</div>}
-      {refusal !== undefined && <div className="fleet-delivery is-not_delivered" role="alert">{refusal}</div>}
+      {refusal !== undefined && (refusal === FLEET_CONTROL_UNCERTAIN
+        ? <div className="fleet-delivery is-uncertain" role="status" data-testid={`fleet-view-uncertain-${domIdentity(node.id)}`}>{refusal}</div>
+        : <div className="fleet-delivery is-not_delivered" role="alert">{refusal}</div>)}
       {delivery && <DeliveryLine delivery={delivery} />}
     </div>
   );
@@ -1065,7 +1078,9 @@ function DeckLine({ dispatcher, controls }: { dispatcher: FleetDispatcher; contr
   const composed = fleetClock(dispatcher.view?.composedAt);
   const asked = fleetClock(dispatcher.askedAt);
   const name = displayText(dispatcher.name, DISPLAY_LIMITS.name) || "dispatcher";
+  const notice = controls.noticeFor?.(dispatcher.dispatcherPaneId);
   return (
+    <>
     <header className="fleet-deck-line" data-testid="fleet-view-header">
       <strong className="fleet-deck-line-name">{name}</strong>
       <span className={`status-label ${cardStatusClass(dispatcher.status)}`}>{cardStatusLabel(dispatcher.status)}</span>
@@ -1080,6 +1095,13 @@ function DeckLine({ dispatcher, controls }: { dispatcher: FleetDispatcher; contr
         onClick={() => VOICE_ACTIONS.refreshFleetView.run({ refreshFleetView: () => controls.refresh(dispatcher.dispatcherPaneId) }, { dispatcherPaneId: dispatcher.dispatcherPaneId })}
       ><RefreshCw size={13} aria-hidden="true" /><span>Refresh</span></button>
     </header>
+    {notice !== undefined && (
+      <div className="overview-banner fleet-notice" role="status" data-testid="fleet-view-notice">
+        <span>{displayText(notice, DISPLAY_LIMITS.message)}</span>
+        <button type="button" aria-label="Dismiss" onClick={() => controls.dismissNotice?.(dispatcher.dispatcherPaneId)}><X size={13} aria-hidden="true" /></button>
+      </div>
+    )}
+    </>
   );
 }
 

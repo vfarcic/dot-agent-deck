@@ -2595,12 +2595,6 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
               <button type="button" aria-label="Dismiss" onClick={() => setGenerationNotice(undefined)}><X size={13} /></button>
             </div>
           )}
-          {fleetView.notice && (
-            <div className="overview-banner" role="status" data-testid="overview-fleet-notice">
-              <span>{displayText(fleetView.notice, DISPLAY_LIMITS.message)}</span>
-              <button type="button" aria-label="Dismiss" onClick={fleetView.dismissNotice}><X size={13} /></button>
-            </div>
-          )}
           {cards.notice && (
             <div className="overview-banner" role="status" data-testid="overview-card-notice">
               <span>{displayText(cards.notice, DISPLAY_LIMITS.message)}</span>

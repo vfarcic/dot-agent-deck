@@ -2093,18 +2093,34 @@ async fn fleet_view_control(
 
 /// PRD #2557: a control press's answer, bounded at the deck reply timeout
 /// the other daemon calls use, so a daemon that took the connection and
-/// stalls is a refusal the webview shows on the item rather than a press
-/// that never settles (round 10 of the 2026-11-28 review).
+/// stalls settles the press rather than leaving it pending forever (round 10
+/// of the 2026-11-28 review). A press whose answer did not arrive in time is
+/// not a refusal: the daemon may still send it, so its error starts with
+/// [`FLEET_CONTROL_UNANSWERED`] and the webview shows it as uncertain and
+/// keeps its request id for a retry (round 11).
 async fn fleet_control_answer<E: std::fmt::Display>(
     reply: impl std::future::Future<
         Output = Result<GatedQuery<dot_agent_deck::fleet_view_store::FleetControlResult>, E>,
     >,
 ) -> Result<String, String> {
-    match crate::daemon_bridge::bounded_reply("FleetControl", reply).await? {
+    let timeout = crate::daemon_bridge::DECK_REPLY_TIMEOUT;
+    let Ok(answer) = tokio::time::timeout(timeout, reply).await else {
+        return Err(format!(
+            "{FLEET_CONTROL_UNANSWERED}: the deck took the press but did not answer FleetControl within {}s",
+            timeout.as_secs()
+        ));
+    };
+    match answer.map_err(|error| crate::dto::safe_message(error.to_string()))? {
         GatedQuery::Answered(result) => Ok(crate::dto::fleet_reply_message_id(result.message_id)),
         GatedQuery::Unsupported => Err(FLEET_VIEW_UNSUPPORTED.to_string()),
     }
 }
+
+/// PRD #2557: what a control press's error starts with when the deck did
+/// not answer it in time, so the press may still be sent. The webview reads
+/// it (`FLEET_CONTROL_UNANSWERED` in `desktop/src/lib/bridge.ts`, whose test
+/// reads this line).
+const FLEET_CONTROL_UNANSWERED: &str = "fleet_control_unanswered";
 
 /// PRD #1790 stage 2: deck `deck_id`'s interrupted work, from daemon
 /// process `instance_id` (the deck's connection's incarnation), with each
@@ -13321,9 +13337,11 @@ command = "configured-planner"
         assert!(ensure_explicit_start_connected(true, &connected).is_ok());
     }
 
-    /// PRD #2557, round 10 of the 2026-11-28 review: a control press against a
-    /// daemon that took the connection and never answers settles as a refusal
-    /// naming the bound, rather than a press the webview waits on forever.
+    /// PRD #2557, rounds 10 and 11 of the 2026-11-28 review: a control press
+    /// against a daemon that took the connection and never answers settles
+    /// naming the bound, marked unanswered rather than refused (the daemon may
+    /// still send it), instead of a press the webview waits on forever. A
+    /// refusal the daemon answers is not marked.
     #[tokio::test(start_paused = true)]
     async fn fleet_control_press_is_bounded_by_the_deck_reply_timeout() {
         let stalled = std::future::pending::<
@@ -13332,7 +13350,11 @@ command = "configured-planner"
         let outcome = tokio::time::timeout(Duration::from_secs(600), fleet_control_answer(stalled))
             .await
             .expect("a control press must bound its own wait for the daemon");
-        let error = outcome.expect_err("a press the daemon never answered is not sent");
+        let error = outcome.expect_err("a press the daemon never answered is not confirmed");
+        assert!(
+            error.starts_with(&format!("{FLEET_CONTROL_UNANSWERED}: ")),
+            "marked unanswered, not refused, so the webview shows it as uncertain: {error}"
+        );
         assert!(error.contains("FleetControl"), "names the verb: {error}");
         assert!(
             error.contains(
@@ -13359,5 +13381,16 @@ command = "configured-planner"
         })
         .await;
         assert_eq!(unsupported.unwrap_err(), FLEET_VIEW_UNSUPPORTED);
+        let refused = fleet_control_answer(async {
+            Err::<GatedQuery<dot_agent_deck::fleet_view_store::FleetControlResult>, _>(
+                "fleet-control: deck_busy: the deck was too busy".to_string(),
+            )
+        })
+        .await
+        .unwrap_err();
+        assert!(
+            !refused.starts_with(FLEET_CONTROL_UNANSWERED),
+            "a refusal the deck answered is not uncertain: {refused}"
+        );
     }
 }

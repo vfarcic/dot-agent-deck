@@ -2626,6 +2626,30 @@ export interface DeckBridge {
 export const FLEET_VIEWS_UNSUPPORTED = "this deck's daemon does not support fleet views; upgrade it to use Fleet";
 
 /** PRD #2557 — a fresh id for one press of a fleet view's control. */
+/**
+ * PRD #2557 — what a control press's error starts with when the deck did not
+ * answer it in time (`FLEET_CONTROL_UNANSWERED` in
+ * `desktop/src-tauri/src/lib.rs`). Such a press is not refused: the deck may
+ * still send it, so it is shown as uncertain and a retry reuses its request
+ * id (round 11 of the 2026-11-28 review).
+ */
+export const FLEET_CONTROL_UNANSWERED = "fleet_control_unanswered";
+
+/** A control press the deck did not answer in time: it may still be sent. */
+export class FleetControlUnanswered extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "FleetControlUnanswered";
+  }
+}
+
+/** Whether a control press's error says the deck did not answer it, rather than refused it. */
+export function isFleetControlUnanswered(error: unknown): boolean {
+  if (error instanceof FleetControlUnanswered) return true;
+  const text = typeof error === "string" ? error : error instanceof Error ? error.message : "";
+  return text.startsWith(`${FLEET_CONTROL_UNANSWERED}:`);
+}
+
 export function newFleetRequestId(): string {
   const bytes = new Uint8Array(16);
   globalThis.crypto.getRandomValues(bytes);
@@ -6653,8 +6677,14 @@ export class TauriDeckBridge implements DeckBridge {
     const invoke = await this.getInvoke();
     const target = deckId ?? this.selectedFleetDeck();
     if (target === undefined) throw new Error("no daemon is selected to send the control to");
-    const messageId = await invoke<string>("fleet_view_control", { deckId: target, dispatcherPaneId: request.dispatcherPaneId, revision: request.revision, viewId: request.viewId, sourceComponentId: request.sourceComponentId, text: request.text, values: request.values, requestId: request.requestId });
-    return { messageId };
+    try {
+      const messageId = await invoke<string>("fleet_view_control", { deckId: target, dispatcherPaneId: request.dispatcherPaneId, revision: request.revision, viewId: request.viewId, sourceComponentId: request.sourceComponentId, text: request.text, values: request.values, requestId: request.requestId });
+      return { messageId };
+    } catch (error) {
+      /* Unanswered is not refused: say so with its own type, without the code in the words shown. */
+      if (isFleetControlUnanswered(error)) throw new FleetControlUnanswered(String(error instanceof Error ? error.message : error).slice(FLEET_CONTROL_UNANSWERED.length + 1).trim());
+      throw error;
+    }
   }
 
   async subscribeAgentCards(listener: (snapshot: AgentCardsSnapshot) => void): Promise<Unsubscribe> {

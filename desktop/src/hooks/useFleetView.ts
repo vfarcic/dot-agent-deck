@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { comparableText, comparableWords, cutRefusal, fitsCutText, fleetControlsOnScreen, fleetPickersOnScreen, parseFleetView, partialMatchRefusal, resolveFleetPick, sameWords, symbolRefusal, voiceUnsaidSymbol, wholeWordsWithin, type FleetControlValues, type FleetDeckControls, type FleetPickerOnScreen } from "../components/FleetView";
-import { newFleetRequestId } from "../lib/bridge";
+import { FLEET_CONTROL_UNCERTAIN, comparableText, comparableWords, cutRefusal, fitsCutText, fleetControlsOnScreen, fleetPickersOnScreen, parseFleetView, partialMatchRefusal, resolveFleetPick, sameWords, symbolRefusal, voiceUnsaidSymbol, wholeWordsWithin, type FleetControlValues, type FleetDeckControls, type FleetPickerOnScreen } from "../components/FleetView";
+import { isFleetControlUnanswered, newFleetRequestId } from "../lib/bridge";
 import { DISPLAY_LIMITS, displayText } from "../lib/displayText";
 import type { VoiceActionContext } from "../lib/voiceActions";
 import type { DeckRuntimeState, FleetDispatcher, FleetViews } from "../types";
@@ -39,9 +39,6 @@ export interface FleetViewState {
   /** What the user picked or typed in one dispatcher's inputs, by path. */
   valuesFor: (deckId: string) => (dispatcherPaneId: string) => ReadonlyMap<string, unknown>;
   setValueFor: (deckId: string) => (dispatcherPaneId: string, path: string, value: unknown) => void;
-  /** Why the last Refresh did not happen, until dismissed. */
-  notice: string | undefined;
-  dismissNotice: () => void;
   /** The members published to voice while Fleet is offered. */
   voice: Partial<Pick<VoiceActionContext, "refreshFleetView" | "pressFleetControl" | "pickFleetChoice" | "unpickFleetChoice" | "clearFleetChoice">>;
 }
@@ -71,11 +68,25 @@ export function useFleetView({ runtime, shown, open }: {
   open: boolean;
 }): FleetViewState {
   const fleetViews = runtime.fleetViews;
-  /* Why a Refresh did not ask its dispatcher, keyed by deck and dispatcher:
-     a Refresh that asks clears only its own dispatcher's notice, so a
-     dispatcher skipped or refused earlier keeps saying so (round 10 of the
-     2026-11-28 review). */
-  const [notice, setNotice] = useState<{ key: string; text: string }>();
+  /* Why a Refresh did not ask its dispatcher, one notice per deck and
+     dispatcher, shown on that dispatcher: a Refresh that asks clears only its
+     own dispatcher's notice, and one dispatcher's notice never replaces
+     another's (rounds 10 and 11 of the 2026-11-28 review). */
+  const [notices, setNotices] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const noticeAt = useCallback((key: string, text: string | undefined) => setNotices((current) => {
+    if (text === undefined ? !current.has(key) : current.get(key) === text) return current;
+    const next = new Map(current);
+    if (text === undefined) next.delete(key);
+    else next.set(key, text);
+    return next;
+  }), []);
+  /* The request id of each press whose answer did not confirm it was sent,
+     by everything the deck dedupes on: pressing the same control again with
+     the same text and values in the same view reuses it, so the deck sends
+     it at most once even when the first press arrives after all (round 11
+     of the 2026-11-28 review). A sent press forgets its id: pressing again
+     after that is a new press. */
+  const unconfirmed = useRef(new Map<string, string>());
   /* What the user picked or typed, by deck and dispatcher, for the view it
      was done in: the view's identity (`viewId`) as well as its revision, so a
      dispatcher replaced in the same pane at the same revision starts from its
@@ -129,26 +140,36 @@ export function useFleetView({ runtime, shown, open }: {
     if (!request) return NO_SENDING;
     const key = `${deckId}\u0000${dispatcherPaneId}`;
     void request(dispatcherPaneId, true, ...deckArg(deckId, dispatcherPaneId)).then(
-      (answer) => {
-        if (answer.asked) setNotice((current) => (current?.key === key ? undefined : current));
-        /* The deck asks no dispatcher twice while a request is unanswered; say so, rather than read as asked. */
-        else setNotice({ key, text: FLEET_REFRESH_SKIPPED });
-      },
-      (error: unknown) => setNotice({ key, text: `The dispatcher was not asked for a fresh view: ${error instanceof Error ? error.message : String(error)}` }),
+      /* The deck asks no dispatcher twice while a request is unanswered; say so, rather than read as asked. */
+      (answer) => noticeAt(key, answer.asked ? undefined : FLEET_REFRESH_SKIPPED),
+      (error: unknown) => noticeAt(key, `The dispatcher was not asked for a fresh view: ${error instanceof Error ? error.message : String(error)}`),
     );
     return undefined;
-  }, [deckArg]);
+  }, [deckArg, noticeAt]);
 
   const press = useCallback(async (deckId: string, dispatcher: FleetDispatcher, sourceComponentId: string, text: string, values: FleetControlValues): Promise<string | undefined> => {
     const send = latest.current.runtime.sendFleetControl;
     if (!send) return NO_SENDING;
     if (!dispatcher.view) return "This dispatcher has no view to act on.";
+    const { revision, viewId } = dispatcher.view;
+    const key = JSON.stringify([deckId, dispatcher.dispatcherPaneId, dispatcher.agentId, viewId, revision, sourceComponentId, text, Object.entries(values).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))]);
+    const requestId = unconfirmed.current.get(key) ?? newFleetRequestId();
+    unconfirmed.current.delete(key);
+    unconfirmed.current.set(key, requestId);
+    /* Bounded: the deck remembers an id for ten minutes, and the oldest unconfirmed press goes first. */
+    while (unconfirmed.current.size > MAX_UNCONFIRMED) unconfirmed.current.delete(unconfirmed.current.keys().next().value!);
     try {
       /* The view the press was made in (`viewId`), and the values its text was filled with: the deck sends only when they give exactly this text, in that view. */
-      await send({ dispatcherPaneId: dispatcher.dispatcherPaneId, revision: dispatcher.view.revision, viewId: dispatcher.view.viewId, sourceComponentId, text, values, requestId: newFleetRequestId() }, ...deckArg(deckId, dispatcher.dispatcherPaneId));
+      await send({ dispatcherPaneId: dispatcher.dispatcherPaneId, revision, viewId, sourceComponentId, text, values, requestId }, ...deckArg(deckId, dispatcher.dispatcherPaneId));
     } catch (error) {
+      /* No answer in time is not a refusal: the deck may still send it, and it then shows as sent. */
+      if (isFleetControlUnanswered(error)) {
+        void latest.current.runtime.listFleetViews?.();
+        return FLEET_CONTROL_UNCERTAIN;
+      }
       return `Not sent: ${error instanceof Error ? error.message : String(error)}`;
     }
+    unconfirmed.current.delete(key);
     /* The delivery shows from the next listing; ask for it now rather than wait for the doorbell. */
     void latest.current.runtime.listFleetViews?.();
     return undefined;
@@ -157,7 +178,9 @@ export function useFleetView({ runtime, shown, open }: {
   const controlsFor = useCallback((deckId: string): FleetDeckControls => ({
     refresh: (dispatcherPaneId) => refresh(deckId, dispatcherPaneId),
     press: (dispatcher, sourceComponentId, text, values) => press(deckId, dispatcher, sourceComponentId, text, values),
-  }), [press, refresh]);
+    noticeFor: (dispatcherPaneId) => notices.get(`${deckId}\u0000${dispatcherPaneId}`),
+    dismissNotice: (dispatcherPaneId) => noticeAt(`${deckId}\u0000${dispatcherPaneId}`, undefined),
+  }), [noticeAt, notices, press, refresh]);
 
   /* The view a dispatcher shows now, as held input is keyed: its identity and revision. */
   const viewOf = useCallback((deckId: string, dispatcherPaneId: string): string => {
@@ -328,13 +351,14 @@ export function useFleetView({ runtime, shown, open }: {
     controlsFor,
     valuesFor,
     setValueFor,
-    notice: notice?.text,
-    dismissNotice: () => setNotice(undefined),
     voice,
   };
 }
 
 const EMPTY: ReadonlyMap<string, unknown> = new Map();
+
+/** How many unconfirmed presses keep their request id for a retry. */
+const MAX_UNCONFIRMED = 256;
 
 /** Every ChoicePicker the Fleet view shows, on every deck. */
 function pickersOnScreen(fleetViews: Readonly<Record<string, FleetViews>> | undefined): (FleetPickerOnScreen & { deckId: string })[] {
