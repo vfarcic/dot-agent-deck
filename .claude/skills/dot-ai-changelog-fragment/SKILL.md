@@ -20,7 +20,7 @@ The source is the change itself, not a particular document:
 
 - the **issue** the branch works (`gh issue view <n>`; the number is usually in the branch name or the task),
 - for PRD work, the **PRD** — its issue body (issue #1591) or, for an older PRD, its `prds/` file,
-- the **diff** (`git diff origin/main...HEAD`), which is what actually shipped, and the user docs it touched.
+- the **diff**, which is what actually ships, and the user docs it touched: `git diff $(git merge-base origin/main HEAD)` compares the working tree, so it includes committed, staged and unstaged work, and `git status --short` lists the untracked files it leaves out, which you read too.
 
 Extract what the user can now do or no longer suffers, how they use or configure it (commands, keys, flags, config fields, environment variables), what they see in both the TUI and the desktop app (CLAUDE.md rule 22), and which user docs page covers it.
 
