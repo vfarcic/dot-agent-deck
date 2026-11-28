@@ -112,6 +112,8 @@ pub mod evidence_state;
 pub mod features;
 // PRD #2557: the fleet view's component catalog and the validator every view passes.
 pub mod fleet_view;
+pub mod fleet_view_cli;
+pub mod fleet_view_store;
 // Issue #2418: strict parsing of the PR/issue references agents report on cards.
 pub mod github_refs;
 pub mod guarded;

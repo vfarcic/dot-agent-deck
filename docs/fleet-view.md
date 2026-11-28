@@ -22,7 +22,7 @@ The Dashboard's top bar then has a **Table | Cards | Fleet** switch. A daemon fr
 Choose **Fleet** in the switch. For each dispatcher on the daemon you see its view, one below the other when there are two or more. Each view has, above it, a line the deck writes, not the dispatcher:
 
 - **Who composed it**: the dispatcher's name and its status.
-- **When**: the time the dispatcher composed the view you are looking at.
+- **When**: the time the deck received the view you are looking at.
 - **Asked at**: the time the deck last asked the dispatcher for a fresh view, while that request is unanswered.
 - **Not answering**, in amber, when the dispatcher was asked and has not sent a view within 5 minutes.
 - **Refresh**, which asks the dispatcher for a fresh view now.
@@ -40,7 +40,7 @@ A pull request, an issue or an agent that the dispatcher names in its view is dr
 - **`main`'s CI** shows whether the checks on the newest commit of the repository's default branch are passing, failing or running.
 - **An agent** shows its live status, as in the Table view.
 
-The deck keeps these current while Fleet is open, with the same checks [Agent Cards](desktop/agent-cards.md#pull-requests-and-issues-on-a-card) uses.
+The deck keeps these current from the time a dispatcher's view arrives until the dispatcher sends a new one or stops, with the same checks [Agent Cards](desktop/agent-cards.md#pull-requests-and-issues-on-a-card) uses.
 
 ## Act on it
 
@@ -52,11 +52,13 @@ Work that is going well usually offers no controls, since nothing waits on you t
 
 ## What it costs
 
-Nothing, unless you open Fleet. The deck asks no agent anything, and spends no tokens and no extra lookups, while no one has Fleet open.
+Nothing for your agents unless you open Fleet: the deck asks no agent anything, and spends no tokens, while no one has Fleet open. The only work it does without you is checking the pull requests, issues and `main` CI that a dispatcher's latest view names, as described above; a dispatcher that has never sent a view costs no checks at all.
 
 When you open Fleet, the last view shows at once, with its time. The deck asks the dispatcher for a fresh one only when you press **Refresh**, or when the view you would see is more than 10 minutes old. Composing a view takes the dispatcher a turn, in which it may ask its units how they are doing first, so a fresh view can take a while to arrive; it replaces the old one when it does.
 
-A dispatcher that has not answered within 5 minutes is marked **not answering**. Its last view stays, and its controls stay usable: what you press waits in the dispatcher's inbox until it next takes a message.
+A dispatcher that has not answered within 5 minutes is marked **not answering**. Its last view stays, and its controls stay usable: what you press waits in the dispatcher's inbox until it next takes a message. **Refresh** asks it again.
+
+The deck keeps views only while it runs: after the deck's daemon restarts, every dispatcher's view is gone until the next time you open Fleet and the dispatcher answers.
 
 ## How a dispatcher composes its view
 

@@ -4615,6 +4615,110 @@ impl DaemonClient {
         Ok(GatedQuery::Answered(()))
     }
 
+    /// PRD #2557: every live dispatcher's fleet view and the agents that
+    /// belong to no dispatcher. Read-only: the daemon sends nothing to any
+    /// agent for it. **Withheld unless the daemon's `Hello` on the same
+    /// connection advertised [`crate::daemon_protocol::CAP_FLEET_VIEW`]**,
+    /// answering [`GatedQuery::Unsupported`] without sending anything.
+    pub async fn list_fleet_views(
+        &self,
+    ) -> Result<GatedQuery<crate::fleet_view_store::FleetViewList>, ClientError> {
+        let Some((mut rd, mut wr, _)) = self
+            .follow_on_connection(crate::daemon_protocol::CAP_FLEET_VIEW)
+            .await?
+        else {
+            return Ok(GatedQuery::Unsupported);
+        };
+        let resp = issue_command(&mut rd, &mut wr, &AttachRequest::ListFleetViews).await?;
+        if !resp.ok {
+            return Err(ClientError::Server(
+                resp.error
+                    .unwrap_or_else(|| "list-fleet-views failed".into()),
+            ));
+        }
+        resp.fleet_views
+            .map(GatedQuery::Answered)
+            .ok_or_else(|| ClientError::Malformed("list-fleet-views answered no list".into()))
+    }
+
+    /// PRD #2557: ask the dispatcher in `dispatcher_pane_id` for a fresh
+    /// fleet view — `force` for the user's Refresh; without it the daemon
+    /// asks only when there is no view or it is older than the max age. The
+    /// daemon dedupes while a request is unanswered. Withheld like
+    /// [`Self::list_fleet_views`].
+    pub async fn request_fleet_view(
+        &self,
+        dispatcher_pane_id: &str,
+        force: bool,
+    ) -> Result<GatedQuery<crate::fleet_view_store::FleetViewRequestResult>, ClientError> {
+        let Some((mut rd, mut wr, _)) = self
+            .follow_on_connection(crate::daemon_protocol::CAP_FLEET_VIEW)
+            .await?
+        else {
+            return Ok(GatedQuery::Unsupported);
+        };
+        let resp = issue_command(
+            &mut rd,
+            &mut wr,
+            &AttachRequest::RequestFleetView {
+                dispatcher_pane_id: dispatcher_pane_id.to_string(),
+                force,
+            },
+        )
+        .await?;
+        if !resp.ok {
+            return Err(ClientError::Server(
+                resp.error
+                    .unwrap_or_else(|| "request-fleet-view failed".into()),
+            ));
+        }
+        resp.fleet_view_request
+            .map(GatedQuery::Answered)
+            .ok_or_else(|| ClientError::Malformed("request-fleet-view answered no result".into()))
+    }
+
+    /// PRD #2557: send exactly `text` to the dispatcher in
+    /// `dispatcher_pane_id`, as the user's press of control
+    /// `source_component_id` in revision `revision` of its view. A repeat of
+    /// `request_id` answers the first press's message id and sends nothing
+    /// again. A refusal is [`ClientError::Server`] with the daemon's reason.
+    /// Withheld like [`Self::list_fleet_views`].
+    pub async fn fleet_control(
+        &self,
+        dispatcher_pane_id: &str,
+        revision: u64,
+        source_component_id: &str,
+        text: &str,
+        request_id: &str,
+    ) -> Result<GatedQuery<crate::fleet_view_store::FleetControlResult>, ClientError> {
+        let Some((mut rd, mut wr, _)) = self
+            .follow_on_connection(crate::daemon_protocol::CAP_FLEET_VIEW)
+            .await?
+        else {
+            return Ok(GatedQuery::Unsupported);
+        };
+        let resp = issue_command(
+            &mut rd,
+            &mut wr,
+            &AttachRequest::FleetControl {
+                dispatcher_pane_id: dispatcher_pane_id.to_string(),
+                revision,
+                source_component_id: source_component_id.to_string(),
+                text: text.to_string(),
+                request_id: request_id.to_string(),
+            },
+        )
+        .await?;
+        if !resp.ok {
+            return Err(ClientError::Server(
+                resp.error.unwrap_or_else(|| "fleet-control failed".into()),
+            ));
+        }
+        resp.fleet_control
+            .map(GatedQuery::Answered)
+            .ok_or_else(|| ClientError::Malformed("fleet-control answered no result".into()))
+    }
+
     /// PRD #2374: the resolved agent-card catalog. Withheld like
     /// [`Self::list_agent_cards`].
     pub async fn agent_card_catalog(
@@ -7547,6 +7651,50 @@ mod tests {
         });
     }
 
+    /// PRD #2557 — each fleet-view request goes only on a connection whose
+    /// `Hello` advertised `fleet-view` and `hello-follow-on`: against any
+    /// other daemon (one that lists cards included) the method answers
+    /// `Unsupported` and no frame follows the Hello; against one that
+    /// advertises both, the request rides the same connection. The daemon
+    /// advertises it on every platform.
+    #[cfg(unix)]
+    #[test]
+    fn fleet_view_requests_are_withheld_unless_the_hello_advertises_them() {
+        use crate::daemon_protocol::{
+            CAP_AGENT_CARDS, CAP_FLEET_VIEW, CAP_HELLO_FOLLOW_ON, DAEMON_CAPABILITIES,
+        };
+        assert!(DAEMON_CAPABILITIES.contains(&CAP_FLEET_VIEW));
+        assert_eq!(CAP_FLEET_VIEW, "fleet-view");
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("build runtime");
+        runtime.block_on(async {
+            for advertised in [
+                None,
+                Some(&[CAP_FLEET_VIEW][..]),
+                Some(&[CAP_AGENT_CARDS, CAP_HELLO_FOLLOW_ON][..]),
+            ] {
+                for method in 20..23 {
+                    assert_eq!(
+                        agent_card_request_inner(advertised, method).await,
+                        (false, 0),
+                        "{advertised:?} method {method}: Unsupported, nothing after the Hello"
+                    );
+                }
+            }
+            let both = Some(&[CAP_FLEET_VIEW, CAP_HELLO_FOLLOW_ON][..]);
+            for method in 20..23 {
+                assert_eq!(
+                    agent_card_request_inner(both, method).await,
+                    (true, 1),
+                    "method {method}: answered on the Hello's connection"
+                );
+            }
+        });
+    }
+
     /// Issue #2418 (T8) — the daemon advertises `agent-cards-tree` beside
     /// `agent-cards`, and a client reads the tree only from a daemon whose
     /// `Hello` on the list's own connection named it: against one that
@@ -8025,6 +8173,21 @@ mod tests {
                                 }),
                                 ..AttachResponse::ok()
                             },
+                            // PRD #2557.
+                            "list-fleet-views" => AttachResponse {
+                                fleet_views: Some(Default::default()),
+                                ..AttachResponse::ok()
+                            },
+                            "request-fleet-view" => AttachResponse {
+                                fleet_view_request: Some(Default::default()),
+                                ..AttachResponse::ok()
+                            },
+                            "fleet-control" => AttachResponse {
+                                fleet_control: Some(crate::fleet_view_store::FleetControlResult {
+                                    message_id: "m-1".into(),
+                                }),
+                                ..AttachResponse::ok()
+                            },
                             _ => AttachResponse::err("malformed request"),
                         }
                     };
@@ -8069,6 +8232,16 @@ mod tests {
             5 => matches!(
                 client.list_agent_cards_tree().await,
                 Ok(GatedQuery::Answered(AgentCardsAnswer { batch: true, .. }))
+            ),
+            // PRD #2557: the fleet view's three requests.
+            20 => matches!(client.list_fleet_views().await, Ok(GatedQuery::Answered(_))),
+            21 => matches!(
+                client.request_fleet_view("p", false).await,
+                Ok(GatedQuery::Answered(_))
+            ),
+            22 => matches!(
+                client.fleet_control("p", 1, "go", "Merge it", "r-1").await,
+                Ok(GatedQuery::Answered(r)) if r.message_id == "m-1"
             ),
             _ => matches!(
                 client

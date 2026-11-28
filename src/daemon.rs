@@ -6091,10 +6091,14 @@ fn redact_hook_token(line: &str) -> std::borrow::Cow<'_, str> {
     if line.contains("\\u") {
         return std::borrow::Cow::Borrowed("<withheld: an unparseable line with a \\u escape>");
     }
-    let first = [crate::turn_reply::TURN_REPLY_LINE_KEY, CARD_REPORT_LINE_KEY]
-        .into_iter()
-        .filter_map(|key| line.find(key))
-        .min();
+    let first = [
+        crate::turn_reply::TURN_REPLY_LINE_KEY,
+        CARD_REPORT_LINE_KEY,
+        FLEET_VIEW_LINE_KEY,
+    ]
+    .into_iter()
+    .filter_map(|key| line.find(key))
+    .min();
     let (head, withheld) = match first {
         Some(at) => (&line[..at], Some(line.len() - at)),
         None => (line, None),
@@ -6106,7 +6110,7 @@ fn redact_hook_token(line: &str) -> std::borrow::Cow<'_, str> {
     match withheld {
         None => head,
         Some(bytes) => std::borrow::Cow::Owned(format!(
-            "{head}<withheld: a turn reply or card report and the {bytes} bytes from it on>"
+            "{head}<withheld: a turn reply, card report or fleet view and the {bytes} bytes from it on>"
         )),
     }
 }
@@ -6114,6 +6118,10 @@ fn redact_hook_token(line: &str) -> std::borrow::Cow<'_, str> {
 /// The member a `card_publish` line carries an agent's card report under
 /// (PRD #2374): withheld from every log line like a turn reply (audit F7).
 const CARD_REPORT_LINE_KEY: &str = "report";
+
+/// The member a `fleet_view_send` line carries a dispatcher's view under
+/// (PRD #2557): withheld from every log line like a card report.
+const FLEET_VIEW_LINE_KEY: &str = "fleet_view";
 
 /// [`redact_hook_token`]'s turn-reply half over a parsed line: every
 /// [`crate::turn_reply::TURN_REPLY_LINE_KEY`] member, at any depth, becomes a
@@ -6123,7 +6131,10 @@ fn withhold_turn_replies(value: &mut serde_json::Value) {
         serde_json::Value::Array(items) => items.iter_mut().for_each(withhold_turn_replies),
         serde_json::Value::Object(map) => {
             for (key, item) in map.iter_mut() {
-                if key == crate::turn_reply::TURN_REPLY_LINE_KEY || key == CARD_REPORT_LINE_KEY {
+                if key == crate::turn_reply::TURN_REPLY_LINE_KEY
+                    || key == CARD_REPORT_LINE_KEY
+                    || key == FLEET_VIEW_LINE_KEY
+                {
                     *item = serde_json::Value::String(format!(
                         "<withheld: {} bytes>",
                         item.to_string().len()
@@ -8884,6 +8895,70 @@ async fn run_hook_loop_with_limits(
                                         }
                                     }
                                 }
+                                DaemonMessage::FleetViewSend(request) => {
+                                    // PRD #2557: held to the agent it names,
+                                    // as a card publish is, then to a
+                                    // dispatcher by `fleet_view_store::store`.
+                                    let verdict = crate::hook_provenance::classify_event(
+                                        Some(&request.pane_id),
+                                        request.agent_id.as_deref().filter(|a| !a.is_empty()),
+                                        request.token.as_deref(),
+                                        &*pty_registry,
+                                    );
+                                    let reply = match verdict {
+                                        crate::hook_provenance::Provenance::Attested {
+                                            agent_id,
+                                            ..
+                                        } => {
+                                            crate::fleet_view_store::store(
+                                                &pty_registry,
+                                                &state,
+                                                &request.pane_id,
+                                                &agent_id,
+                                                &request.fleet_view,
+                                            )
+                                            .await
+                                        }
+                                        crate::hook_provenance::Provenance::Refused(refusal) => {
+                                            crate::event::FleetViewSendReply::refused(
+                                                refusal.code(),
+                                                &refusal.caller_message(),
+                                                Vec::new(),
+                                            )
+                                        }
+                                        crate::hook_provenance::Provenance::Unattested => {
+                                            let refusal = if request.token.is_some() {
+                                                crate::hook_provenance::Refusal::UnknownToken
+                                            } else {
+                                                crate::hook_provenance::Refusal::Missing
+                                            };
+                                            crate::event::FleetViewSendReply::refused(
+                                                refusal.code(),
+                                                "refused: a fleet view can be sent only from a \
+                                                 pane this deck started, with the hook \
+                                                 capability token it was given.",
+                                                Vec::new(),
+                                            )
+                                        }
+                                    };
+                                    if !reply.accepted {
+                                        warn!(
+                                            verb = "fleet_view_send",
+                                            claimed_pane = %escape_id_for_log(&request.pane_id),
+                                            reason = reply.code.as_deref().unwrap_or_default(),
+                                            "hook socket: refused a fleet view"
+                                        );
+                                    }
+                                    if let Ok(json) = serde_json::to_string(&reply) {
+                                        let line = format!("{json}\n");
+                                        if write_hook_reply(&mut write_half, &line, idle_timeout)
+                                            .await
+                                            .is_err()
+                                        {
+                                            break;
+                                        }
+                                    }
+                                }
                                 DaemonMessage::HookCapabilities(_) => {
                                     // PRD #1666 part 3 (Q35-14b): the composer
                                     // capability, only to an installed
@@ -8941,6 +9016,8 @@ async fn run_hook_loop_with_limits(
                                         ),
                                         // PRD #2374: agent cards are stored.
                                         agent_card: Some(crate::event::AGENT_CARD),
+                                        // PRD #2557: fleet views are stored.
+                                        fleet_view: Some(crate::event::FLEET_VIEW),
                                         ..Default::default()
                                     };
                                     if let Ok(json) = serde_json::to_string(&reply) {

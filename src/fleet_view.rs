@@ -693,6 +693,9 @@ pub struct ValidatedView {
     pub deck_refs: Vec<DeckRefSpec>,
     pub agent_refs: Vec<AgentRefSpec>,
     pub prompt_buttons: Vec<PromptButtonSpec>,
+    /// The ids of the view's `TextField`s. A control naming one sends what
+    /// the user typed in it, as it is (PRD #2557: the TextField reply path).
+    pub text_fields: Vec<String>,
 }
 
 impl ValidatedView {
@@ -1222,6 +1225,7 @@ fn check_messages(messages: &Value, problems: &mut Problems) -> Option<Validated
     let mut deck_refs = Vec::new();
     let mut agent_refs = Vec::new();
     let mut prompt_buttons = Vec::new();
+    let mut text_fields = Vec::new();
     let mut input_paths: HashMap<String, (&str, Option<Vec<&str>>, bool)> = HashMap::new();
     for c in &components {
         let id = match c.get("id") {
@@ -1349,6 +1353,9 @@ fn check_messages(messages: &Value, problems: &mut Problems) -> Option<Validated
                 }
             }
             "ChoicePicker" | "TextField" => {
+                if def.name == "TextField" {
+                    text_fields.push(id.to_string());
+                }
                 if let Some(path) = text("path").filter(|p| valid_path(p)) {
                     if path == COMPOSED_AT_PATH {
                         problems.component(id, format!("`{COMPOSED_AT_PATH}` is the deck's"));
@@ -1549,6 +1556,7 @@ fn check_messages(messages: &Value, problems: &mut Problems) -> Option<Validated
         deck_refs,
         agent_refs,
         prompt_buttons,
+        text_fields,
     })
 }
 

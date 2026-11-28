@@ -3748,6 +3748,41 @@ pub fn confirms_agent_card(line: &str) -> Result<(), Option<(String, String)>> {
     Err(reply.code.zip(reply.message))
 }
 
+/// PRD #2557: whether a capabilities answer confirms
+/// [`crate::event::FLEET_VIEW`], by equality. A refusal of the question comes
+/// back with its code and message.
+pub fn confirms_fleet_view(line: &str) -> Result<(), Option<(String, String)>> {
+    let Ok(reply) = serde_json::from_str::<crate::event::HookCapabilitiesReply>(line.trim()) else {
+        return Err(None);
+    };
+    if reply.fleet_view == Some(crate::event::FLEET_VIEW) {
+        return Ok(());
+    }
+    Err(reply.code.zip(reply.message))
+}
+
+/// PRD #2557: send a fleet view, only on a connection whose capabilities
+/// answer named [`crate::event::FLEET_VIEW`], so an older daemon is never
+/// sent it.
+pub fn send_fleet_view(request: &crate::event::FleetViewSendRequest) -> Gated {
+    let question =
+        crate::event::DaemonMessage::HookCapabilities(crate::event::HookCapabilitiesRequest {
+            pane_id: request.pane_id.clone(),
+            token: request.token.clone(),
+        });
+    let mutation = crate::event::DaemonMessage::FleetViewSend(request.clone());
+    let (Ok(question), Ok(mutation)) = (
+        serde_json::to_string(&question),
+        serde_json::to_string(&mutation),
+    ) else {
+        return Gated::NotConfirmed {
+            refusal: None,
+            why: "the request could not be encoded",
+        };
+    };
+    send_gated(&question, &mutation, confirms_fleet_view)
+}
+
 /// The `why` of a [`Gated::NotConfirmed`] when nothing answered at the hook
 /// socket at all: no daemon is running.
 pub const GATED_NO_DAEMON: &str = "no daemon answered";
