@@ -1649,6 +1649,34 @@ async fn a_card_press_whose_answer_is_lost_after_it_was_sent_ends_unknown() {
     assert_eq!(deck.script.lock().unwrap().card_action_requests.len(), 1);
 }
 
+/// Scenario (issue #2490 review, Qodo 1): the user presses an action whose text
+/// is too large for one frame. The press fails as not sent — an error the card
+/// shows as "Not sent", never "unknown" — and the deck reads no request.
+#[tokio::test]
+async fn a_card_press_too_large_to_frame_is_not_sent_and_never_reaches_the_deck() {
+    let _selection = crate::dto::SELECTION_LOCK.lock().await;
+    let deck = RestartingDeck::start("press-large", "a");
+    let _local = select(&deck);
+    let state = DesktopState::default();
+    let wire = crate::dto::deck_wire_id(&deck.endpoint());
+    let text = "x".repeat(16 * 1024 * 1024 + 1);
+    let result = crate::agent_card_invoke_on(
+        &state,
+        &wire,
+        &card_press_target(),
+        "press-large-1",
+        false,
+        Some(&text),
+    )
+    .await;
+    let error = result.expect_err("a press that cannot be framed is not answered as unknown");
+    assert!(error.contains("nothing was sent"), "{error}");
+    assert!(
+        deck.script.lock().unwrap().card_action_requests.is_empty(),
+        "the deck read no request"
+    );
+}
+
 /// Scenario (issue #2399 re-review): the user sends "Go ahead" to two agents
 /// on a deck that takes the batch request and never answers it. When the
 /// batch's bound runs out each agent's result is "unknown", with a sentence

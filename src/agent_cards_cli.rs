@@ -536,6 +536,15 @@ pub async fn run_act(
             crate::agent_cards::CODE_DAEMON_REPLACED,
             EXIT_REFUSED,
         ),
+        // Issue #2490 review (Qodo 2): the request was sent and its answer
+        // was lost, so whether the action ran is not known.
+        Err(ClientError::Unanswered(why)) => error(
+            format!(
+                "the deck daemon did not confirm this action ({why}); it may have been carried out, so check the agent before acting again"
+            ),
+            CODE_UNCONFIRMED,
+            EXIT_REFUSED,
+        ),
         Err(e) => client_error(e),
     }
 }
@@ -544,6 +553,99 @@ pub async fn run_act(
 mod tests {
     use super::*;
     use crate::card_catalog::resolve;
+
+    /// A deck that answers every `Hello` as process `a` with this build's
+    /// capabilities, and reads an `invoke-card-action` and closes the
+    /// connection without answering it. Answers how many it read.
+    async fn deck_that_drops_card_actions(
+        socket: std::path::PathBuf,
+    ) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
+        use crate::daemon_protocol::{AttachResponse, PROTOCOL_VERSION, read_frame, write_resp};
+        let listener = tokio::net::UnixListener::bind(&socket).expect("bind the fake deck");
+        let read = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = std::sync::Arc::clone(&read);
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let counted = std::sync::Arc::clone(&counted);
+                tokio::spawn(async move {
+                    while let Ok(Some((_, payload))) = read_frame(&mut stream).await {
+                        let request: serde_json::Value =
+                            serde_json::from_slice(&payload).unwrap_or_default();
+                        let reply = match request["op"].as_str().unwrap_or_default() {
+                            "hello" => {
+                                let mut hello =
+                                    AttachResponse::hello(PROTOCOL_VERSION).with_capabilities();
+                                hello.instance_id = Some("a".into());
+                                hello.build_version = Some(crate::build_id::local_build_id());
+                                hello
+                            }
+                            "invoke-card-action" => {
+                                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                                return;
+                            }
+                            _ => AttachResponse::ok(),
+                        };
+                        if write_resp(&mut stream, &reply).await.is_err() {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        read
+    }
+
+    fn act_args(text: Option<String>) -> ActArgs {
+        ActArgs {
+            entry: "pane-1/1".into(),
+            action: "go".into(),
+            token: "token".into(),
+            instance: "a".into(),
+            text,
+            ..ActArgs::default()
+        }
+    }
+
+    /// Issue #2490 review (Qodo 2): `card act` whose request the daemon read
+    /// and never answered says the action may have been carried out, with
+    /// the stable `unconfirmed` code rather than `failed`, and sends it once.
+    #[tokio::test]
+    async fn card_act_whose_answer_is_lost_is_unconfirmed_not_failed() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let socket = dir.path().join("s");
+        let read = deck_that_drops_card_actions(socket.clone()).await;
+        let client = DaemonClient::new(socket);
+        let out = run_act(&client, &act_args(None), false, std::io::empty()).await;
+        assert_eq!(out.code, EXIT_REFUSED, "{out:?}");
+        assert!(
+            out.stderr.ends_with(&format!("[{CODE_UNCONFIRMED}]\n")),
+            "{}",
+            out.stderr
+        );
+        assert!(
+            out.stderr.contains("may have been carried out"),
+            "{}",
+            out.stderr
+        );
+        assert_eq!(read.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    /// Issue #2490 review (Qodo 1): a `card act` whose text is too large to
+    /// be framed is refused as not sent, not as unconfirmed, and the deck
+    /// reads no `invoke-card-action`.
+    #[tokio::test]
+    async fn card_act_too_large_to_frame_is_not_sent() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let socket = dir.path().join("s");
+        let read = deck_that_drops_card_actions(socket.clone()).await;
+        let client = DaemonClient::new(socket);
+        let text = "x".repeat(crate::daemon_protocol::MAX_FRAME_LEN + 1);
+        let out = run_act(&client, &act_args(Some(text)), false, std::io::empty()).await;
+        assert_eq!(out.code, EXIT_REFUSED, "{out:?}");
+        assert!(out.stderr.contains("nothing was sent"), "{}", out.stderr);
+        assert!(!out.stderr.contains(CODE_UNCONFIRMED), "{}", out.stderr);
+        assert_eq!(read.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
 
     #[test]
     fn flags_build_a_typed_report() {
