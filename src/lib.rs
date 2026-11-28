@@ -110,6 +110,8 @@ pub mod event_subscriber;
 // PRD #1666 part 3 round 5-wake: whether a parsed frame was drawn for the PTY's current width.
 pub mod evidence_state;
 pub mod features;
+// PRD #2557: the fleet view's component catalog and the validator every view passes.
+pub mod fleet_view;
 // Issue #2418: strict parsing of the PR/issue references agents report on cards.
 pub mod github_refs;
 pub mod guarded;

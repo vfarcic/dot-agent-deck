@@ -949,6 +949,20 @@ pub enum CheckResult {
         /// daemon (round 2, D13). A pull request carries none.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         labels: Vec<IssueLabel>,
+        /// PRD #2557: whether a pull request merges into its base, as
+        /// GitHub's `mergeStateStatus` says. Absent for an issue, while
+        /// GitHub has not computed it, and from an older daemon.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        merge_state: Option<crate::pull_request_info::PullRequestMergeState>,
+        /// PRD #2557: the deck's word for a pull request
+        /// ([`crate::reference_check::verdict`]). Absent for an issue and
+        /// from an older daemon.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        verdict: Option<crate::pull_request_info::PullRequestVerdict>,
+        /// PRD #2557: a pull request's labels, bounded as an issue's are.
+        /// Kept apart from `labels`, which stays issue-only.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pull_request_labels: Vec<IssueLabel>,
     },
     /// The deck could not check it.
     Unavailable {
@@ -3359,7 +3373,9 @@ async fn refresh_in_turn(
         let Some((list, doorbells)) = committed else {
             continue;
         };
-        store.references().set_wanted(wanted);
+        store
+            .references()
+            .set_wanted(crate::reference_check::WantedSource::Cards, wanted);
         if let Some(tx) = store.sender() {
             for bell in doorbells {
                 // Errs only when nobody is subscribed, which is not a failure.
@@ -5461,6 +5477,9 @@ mod tests {
                     review: None,
                     title: None,
                     labels: Vec::new(),
+                    pull_request_labels: Vec::new(),
+                    merge_state: None,
+                    verdict: None,
                     url: format!("https://github.com/{repo}/pull/7"),
                     checked_at: Utc::now(),
                 },
@@ -5523,6 +5542,9 @@ mod tests {
             checked_at: "2026-11-21T10:00:00Z".parse().unwrap(),
             stale: false,
             labels,
+            merge_state: None,
+            verdict: None,
+            pull_request_labels: Vec::new(),
         };
         let with = serde_json::to_value(checked(vec![
             IssueLabel {

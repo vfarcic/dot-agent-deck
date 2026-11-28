@@ -1,0 +1,1938 @@
+//! PRD #2557: the fleet view's component catalog, and the check every view
+//! passes before the daemon keeps it.
+//!
+//! A dispatcher composes its fleet view as a JSON array of A2UI v1.0
+//! messages (`createSurface`, `updateComponents`, `updateDataModel`) over the
+//! deck's own catalog, the round-3 catalog of the PRD's mock-ups. This module
+//! is that catalog's one source: the text `dot-agent-deck fleet catalog`
+//! prints ([`catalog_text`]), its machine-readable form ([`catalog_json`]) and
+//! the validator ([`validate_view`]) all read the same definitions
+//! ([`COMPONENTS`]). Pure data: no I/O, no daemon state.
+//!
+//! What the validator refuses, each with the component id (or the message
+//! index) and the reason in plain words: a message that is not one of the
+//! three types or not version `1.0`; a `catalogId` that is not
+//! [`CATALOG_ID`]; a component type outside the catalog; a property the
+//! component does not have, one it needs and lacks, or one of the wrong type
+//! or out of its range; a duplicate id; a child id that names no component;
+//! a cycle; a component not reachable from `root`; a PromptButton placeholder
+//! no input binds; a data-model value for a path no input binds; a home
+//! directory path; and anything past the size limits ([`MAX_VIEW_BYTES`],
+//! [`MAX_COMPONENTS`] and the per-property bounds).
+//!
+//! A2UI's bound values (`{"@path": …}`) are not part of this catalog: every
+//! property is a literal, so a bound value is refused as the wrong type.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use chrono::{DateTime, Utc};
+use serde_json::Value;
+
+/// The catalog id a view's `createSurface` names.
+pub const CATALOG_ID: &str = "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json";
+
+/// The A2UI message version every message carries.
+pub const A2UI_VERSION: &str = "1.0";
+
+/// The data-model path a view sets to when it was composed.
+pub const COMPOSED_AT_PATH: &str = "/composedAt";
+
+/// The largest view accepted, in bytes of JSON.
+pub const MAX_VIEW_BYTES: usize = 256 * 1024;
+
+/// The most components a view holds.
+pub const MAX_COMPONENTS: usize = 500;
+
+/// The most messages a view holds.
+pub const MAX_MESSAGES: usize = 64;
+
+/// The longest component id, in characters.
+pub const MAX_ID_CHARS: usize = 64;
+
+/// The longest data-model path, in characters.
+pub const MAX_PATH_CHARS: usize = 64;
+
+/// The longest text a `Text` or a `PromptButton` carries, in characters.
+pub const MAX_TEXT_CHARS: usize = 2000;
+
+/// The longest short string (a label, a title, an option, a chip), in
+/// characters.
+pub const MAX_SHORT_CHARS: usize = 200;
+
+/// The most children a container names.
+pub const MAX_CHILDREN: usize = 200;
+
+/// The most options a `ChoicePicker` offers.
+pub const MAX_OPTIONS: usize = 50;
+
+/// The most points a `Chart` draws.
+pub const MAX_CHART_POINTS: usize = 50;
+
+/// The most items a `Timeline` lists.
+pub const MAX_TIMELINE_ITEMS: usize = 200;
+
+/// The longest text a fleet-view control may send once its placeholders are
+/// filled, in characters: the template's bound plus what the user picked or
+/// typed.
+pub const MAX_SENT_TEXT_CHARS: usize = 4000;
+
+/// The most refusals one check reports; past that it says how many more.
+pub const MAX_REPORTED_REFUSALS: usize = 50;
+
+/// The tones a `tone` property takes.
+pub const TONES: &[&str] = &["default", "muted", "info", "attention", "danger", "ok"];
+
+/// The icons an `Icon` draws.
+pub const ICONS: &[&str] = &[
+    "bell", "alert", "check", "clock", "merge", "pause", "question", "terminal", "flask",
+    "package", "eye", "pin", "play", "x",
+];
+
+/// The `kind`s a `DeckRef` names. `main-ci` is the deck-checked CI of a
+/// repository's default branch.
+pub const DECK_REF_KINDS: &[&str] = &["pull_request", "issue", "main-ci"];
+
+/// Which section of the catalog a component is listed in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    LayoutAndText,
+    Pictures,
+    DeckChecked,
+    AskingTheUser,
+}
+
+impl Section {
+    fn title(self) -> &'static str {
+        match self {
+            Section::LayoutAndText => "Layout and text",
+            Section::Pictures => "Pictures",
+            Section::DeckChecked => "Things the deck checks itself",
+            Section::AskingTheUser => "Asking the user",
+        }
+    }
+
+    fn intro(self) -> &'static str {
+        match self {
+            Section::LayoutAndText => "",
+            Section::Pictures => "Use a picture where it says something faster than words.",
+            Section::DeckChecked => {
+                "Put pull request, issue, CI and agent state here rather than in your own words: the deck checks it itself and the user trusts the deck's check."
+            }
+            Section::AskingTheUser => {
+                "Every control ends in text sent to an agent. The user sees exactly that text before it goes."
+            }
+        }
+    }
+
+    const ALL: [Section; 4] = [
+        Section::LayoutAndText,
+        Section::Pictures,
+        Section::DeckChecked,
+        Section::AskingTheUser,
+    ];
+}
+
+/// The type of one property's value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PropType {
+    /// A string of at most this many characters.
+    Text(usize),
+    /// One of these strings.
+    OneOf(&'static [&'static str]),
+    Bool,
+    /// A finite number.
+    Number,
+    /// A whole number of at least 1.
+    PositiveInteger,
+    /// A string or a finite number, shown as written.
+    TextOrNumber,
+    /// A list of component ids.
+    Children,
+    /// A data-model path such as `/toClose`.
+    Path,
+    /// A list of strings, each at most [`MAX_SHORT_CHARS`].
+    Options,
+    /// An `owner/name` repository.
+    Repo,
+    /// `[{"label", "value", "tone"}]`.
+    ChartData,
+    /// `[{"time", "text", "tone"}]`.
+    TimelineItems,
+}
+
+impl PropType {
+    fn describe(self) -> String {
+        match self {
+            PropType::Text(max) => format!("text, at most {max} characters"),
+            PropType::OneOf(values) => format!("one of {}", or_list(values)),
+            PropType::Bool => "true or false".into(),
+            PropType::Number => "a number".into(),
+            PropType::PositiveInteger => "a whole number".into(),
+            PropType::TextOrNumber => "a number or short text".into(),
+            PropType::Children => format!("a list of component ids, at most {MAX_CHILDREN}"),
+            PropType::Path => "a path such as `/toClose`".into(),
+            PropType::Options => format!("a list of strings, at most {MAX_OPTIONS}"),
+            PropType::Repo => "`owner/name`".into(),
+            PropType::ChartData => format!(
+                "a list of `{{\"label\", \"value\", \"tone\"}}`, at most {MAX_CHART_POINTS}"
+            ),
+            PropType::TimelineItems => format!(
+                "a list of `{{\"time\", \"text\", \"tone\"}}`, at most {MAX_TIMELINE_ITEMS}"
+            ),
+        }
+    }
+
+    fn json_name(self) -> &'static str {
+        match self {
+            PropType::Text(_) => "text",
+            PropType::OneOf(_) => "enum",
+            PropType::Bool => "boolean",
+            PropType::Number => "number",
+            PropType::PositiveInteger => "integer",
+            PropType::TextOrNumber => "text_or_number",
+            PropType::Children => "children",
+            PropType::Path => "path",
+            PropType::Options => "options",
+            PropType::Repo => "repo",
+            PropType::ChartData => "chart_data",
+            PropType::TimelineItems => "timeline_items",
+        }
+    }
+}
+
+/// One property of a component.
+#[derive(Debug, Clone, Copy)]
+pub struct PropDef {
+    pub name: &'static str,
+    pub ty: PropType,
+    pub required: bool,
+    /// What it means, when the name and type do not say it.
+    pub doc: &'static str,
+}
+
+const fn prop(name: &'static str, ty: PropType, doc: &'static str) -> PropDef {
+    PropDef {
+        name,
+        ty,
+        required: false,
+        doc,
+    }
+}
+
+const fn required(name: &'static str, ty: PropType, doc: &'static str) -> PropDef {
+    PropDef {
+        name,
+        ty,
+        required: true,
+        doc,
+    }
+}
+
+const TONE: PropDef = prop("tone", PropType::OneOf(TONES), "");
+const CHILDREN: PropDef = prop("children", PropType::Children, "");
+const GAP: PropDef = prop("gap", PropType::OneOf(&["s", "m", "l"]), "default `m`");
+
+/// One component of the catalog.
+#[derive(Debug, Clone, Copy)]
+pub struct ComponentDef {
+    pub name: &'static str,
+    pub section: Section,
+    pub props: &'static [PropDef],
+    /// What it draws: the catalog's description.
+    pub draws: &'static str,
+}
+
+impl ComponentDef {
+    fn is_container(&self) -> bool {
+        self.props.iter().any(|p| p.ty == PropType::Children)
+    }
+
+    fn prop(&self, name: &str) -> Option<&PropDef> {
+        self.props.iter().find(|p| p.name == name)
+    }
+}
+
+/// The round-3 catalog, plus the deck-checked default-branch CI as a
+/// `DeckRef` of kind `main-ci`.
+pub const COMPONENTS: &[ComponentDef] = &[
+    ComponentDef {
+        name: "Text",
+        section: Section::LayoutAndText,
+        props: &[
+            required("text", PropType::Text(MAX_TEXT_CHARS), ""),
+            prop(
+                "variant",
+                PropType::OneOf(&["h1", "h2", "h3", "body", "caption", "quote"]),
+                "default `body`",
+            ),
+            TONE,
+        ],
+        draws: "A run of text. Backticked spans are drawn as code; no other markup.",
+    },
+    ComponentDef {
+        name: "Column",
+        section: Section::LayoutAndText,
+        props: &[CHILDREN, GAP],
+        draws: "Children top to bottom.",
+    },
+    ComponentDef {
+        name: "Row",
+        section: Section::LayoutAndText,
+        props: &[
+            CHILDREN,
+            GAP,
+            prop(
+                "align",
+                PropType::OneOf(&["start", "center", "end"]),
+                "default `center`",
+            ),
+            prop("wrap", PropType::Bool, "default true"),
+        ],
+        draws: "Children side by side.",
+    },
+    ComponentDef {
+        name: "List",
+        section: Section::LayoutAndText,
+        props: &[
+            CHILDREN,
+            prop(
+                "direction",
+                PropType::OneOf(&["vertical", "horizontal"]),
+                "default `vertical`",
+            ),
+        ],
+        draws: "Items with separators between them.",
+    },
+    ComponentDef {
+        name: "Card",
+        section: Section::LayoutAndText,
+        props: &[CHILDREN, TONE],
+        draws: "A bordered panel; a tone colours its edge. `muted` is a borderless, sunken panel.",
+    },
+    ComponentDef {
+        name: "Divider",
+        section: Section::LayoutAndText,
+        props: &[],
+        draws: "A horizontal rule.",
+    },
+    ComponentDef {
+        name: "Icon",
+        section: Section::LayoutAndText,
+        props: &[required("name", PropType::OneOf(ICONS), "")],
+        draws: "A small icon, inline.",
+    },
+    ComponentDef {
+        name: "Stat",
+        section: Section::Pictures,
+        props: &[
+            required("value", PropType::TextOrNumber, ""),
+            required("label", PropType::Text(MAX_SHORT_CHARS), ""),
+            TONE,
+        ],
+        draws: "A number or short value, large, with a label under it.",
+    },
+    ComponentDef {
+        name: "Chip",
+        section: Section::Pictures,
+        props: &[required("text", PropType::Text(MAX_SHORT_CHARS), ""), TONE],
+        draws: "A small coloured label, such as \"blocked\" or \"needs you\".",
+    },
+    ComponentDef {
+        name: "Progress",
+        section: Section::Pictures,
+        props: &[
+            required("value", PropType::Number, ""),
+            required("max", PropType::Number, "greater than 0"),
+            prop("label", PropType::Text(MAX_SHORT_CHARS), ""),
+            TONE,
+        ],
+        draws: "A progress bar with its label and \"value of max\".",
+    },
+    ComponentDef {
+        name: "Chart",
+        section: Section::Pictures,
+        props: &[
+            required("kind", PropType::OneOf(&["bar", "donut"]), ""),
+            prop("title", PropType::Text(MAX_SHORT_CHARS), ""),
+            required("data", PropType::ChartData, ""),
+        ],
+        draws: "A small bar chart or donut from the numbers given.",
+    },
+    ComponentDef {
+        name: "Board",
+        section: Section::Pictures,
+        props: &[prop("children", PropType::Children, "ids of `Lane`s only")],
+        draws: "Lanes side by side, like a kanban board.",
+    },
+    ComponentDef {
+        name: "Lane",
+        section: Section::Pictures,
+        props: &[
+            required("title", PropType::Text(MAX_SHORT_CHARS), ""),
+            TONE,
+            CHILDREN,
+        ],
+        draws: "One column of a Board, with its title and a count of its children.",
+    },
+    ComponentDef {
+        name: "Timeline",
+        section: Section::Pictures,
+        props: &[required("items", PropType::TimelineItems, "")],
+        draws: "Events in order, with a time and a dot coloured by tone.",
+    },
+    ComponentDef {
+        name: "DeckRef",
+        section: Section::DeckChecked,
+        props: &[
+            required("kind", PropType::OneOf(DECK_REF_KINDS), ""),
+            prop(
+                "number",
+                PropType::PositiveInteger,
+                "required for `pull_request` and `issue`; not for `main-ci`",
+            ),
+            prop(
+                "repo",
+                PropType::Repo,
+                "default: the repository of your own folder",
+            ),
+            prop(
+                "detail",
+                PropType::OneOf(&["badge", "status", "full"]),
+                "default `full`",
+            ),
+        ],
+        draws: "The deck's badge for a pull request, an issue, or (`main-ci`) the CI of a repository's default branch. `status` adds the deck's own verdict as a coloured chip: for a pull request \"ready to merge\" (approved, CI green, no conflict), \"needs review\", \"needs a person\" (a label such as `needs-human-eye`), \"changes requested\", \"CI failing\", \"CI running\", \"conflicts with main\", \"draft\", \"merged\" or \"closed\"; for an issue \"open\" or \"closed\"; for `main-ci` passing, failing or running. `full` adds the review and CI details too.",
+    },
+    ComponentDef {
+        name: "AgentRef",
+        section: Section::DeckChecked,
+        props: &[
+            required(
+                "agent",
+                PropType::Text(MAX_SHORT_CHARS),
+                "the agent's name as the deck shows it",
+            ),
+            prop(
+                "detail",
+                PropType::OneOf(&["name", "full"]),
+                "default `full`",
+            ),
+        ],
+        draws: "The agent's name and its live status. `full` adds the tool it is running.",
+    },
+    ComponentDef {
+        name: "ChoicePicker",
+        section: Section::AskingTheUser,
+        props: &[
+            required("path", PropType::Path, ""),
+            required("options", PropType::Options, ""),
+            prop("multiple", PropType::Bool, ""),
+            prop(
+                "display",
+                PropType::OneOf(&["checkboxes", "chips", "dropdown"]),
+                "",
+            ),
+            prop("label", PropType::Text(MAX_SHORT_CHARS), ""),
+        ],
+        draws: "A set of choices. The chosen option texts are stored at `path` (a list when `multiple`).",
+    },
+    ComponentDef {
+        name: "TextField",
+        section: Section::AskingTheUser,
+        props: &[
+            required("path", PropType::Path, ""),
+            prop("label", PropType::Text(MAX_SHORT_CHARS), ""),
+            prop("placeholder", PropType::Text(MAX_SHORT_CHARS), ""),
+            prop("multiline", PropType::Bool, ""),
+        ],
+        draws: "A text box; what the user types is stored at `path`.",
+    },
+    ComponentDef {
+        name: "PromptButton",
+        section: Section::AskingTheUser,
+        props: &[
+            required(
+                "agent",
+                PropType::Text(MAX_SHORT_CHARS),
+                "the agent's name; normally yourself",
+            ),
+            required("text", PropType::Text(MAX_TEXT_CHARS), ""),
+            prop("primary", PropType::Bool, ""),
+        ],
+        draws: "A button that sends `text` to that agent; `text` is both its label and what it sends. `text` may contain `{/path}` placeholders, filled with what the user chose or typed at that path (a list is joined as \"a, b and c\"). The button always shows the text it will send, placeholders filled in, and stays disabled while a placeholder it needs is empty.",
+    },
+];
+
+/// The catalog entry named `name`.
+pub fn component(name: &str) -> Option<&'static ComponentDef> {
+    COMPONENTS.iter().find(|c| c.name == name)
+}
+
+/// The property every component may carry besides its own.
+const WEIGHT: PropDef = prop(
+    "weight",
+    PropType::Number,
+    "inside a Row, that child's share of the width",
+);
+
+// ---------------------------------------------------------------------------
+// The catalog an agent reads
+// ---------------------------------------------------------------------------
+
+/// A small view that passes [`validate_view`], printed as the catalog's
+/// example.
+pub const EXAMPLE_VIEW: &str = r#"[
+  {"version": "1.0", "createSurface": {"surfaceId": "fleet", "catalogId": "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json"}},
+  {"version": "1.0", "updateComponents": {"surfaceId": "fleet", "components": [
+    {"id": "root", "component": "Column", "children": ["glance", "pr"]},
+    {"id": "glance", "component": "Row", "children": ["waiting", "main"]},
+    {"id": "waiting", "component": "Stat", "value": 1, "label": "decision waits on you", "tone": "attention"},
+    {"id": "main", "component": "DeckRef", "kind": "main-ci", "detail": "status"},
+    {"id": "pr", "component": "Card", "tone": "attention", "children": ["pr-ref", "pr-why", "pr-pick", "pr-go"]},
+    {"id": "pr-ref", "component": "DeckRef", "kind": "pull_request", "number": 41, "detail": "status"},
+    {"id": "pr-why", "component": "Text", "text": "Approved, but it touches a path a person must merge."},
+    {"id": "pr-pick", "component": "ChoicePicker", "path": "/how", "options": ["squash", "rebase"], "display": "chips", "label": "Merge as"},
+    {"id": "pr-go", "component": "PromptButton", "agent": "dispatcher", "primary": true, "text": "Merge #41 as {/how}"}
+  ]}},
+  {"version": "1.0", "updateDataModel": {"surfaceId": "fleet", "path": "/how", "value": "squash"}},
+  {"version": "1.0", "updateDataModel": {"surfaceId": "fleet", "path": "/composedAt", "value": "2026-11-28T10:00:00Z"}}
+]"#;
+
+fn or_list(values: &[&str]) -> String {
+    let quoted: Vec<String> = values.iter().map(|v| format!("`{v}`")).collect();
+    match quoted.as_slice() {
+        [] => String::new(),
+        [one] => one.clone(),
+        [init @ .., last] => format!("{} or {last}", init.join(", ")),
+    }
+}
+
+/// `a`, `a and b`, `a, b and c`: how a PromptButton joins a list the user
+/// picked.
+pub fn join_choices(values: &[String]) -> String {
+    match values {
+        [] => String::new(),
+        [one] => one.clone(),
+        [init @ .., last] => format!("{} and {last}", init.join(", ")),
+    }
+}
+
+fn describe_prop(p: &PropDef) -> String {
+    let mut line = format!("`{}`", p.name);
+    let mut notes = Vec::new();
+    if p.required {
+        notes.push("required".to_string());
+    }
+    notes.push(p.ty.describe());
+    if !p.doc.is_empty() {
+        notes.push(p.doc.to_string());
+    }
+    line.push_str(&format!(" ({})", notes.join("; ")));
+    line
+}
+
+/// The catalog as `dot-agent-deck fleet catalog` prints it: what a view is,
+/// each component with its properties, the limits and an example, all from
+/// [`COMPONENTS`].
+pub fn catalog_text() -> String {
+    let mut out = String::new();
+    out.push_str("# The fleet view catalog\n\n");
+    out.push_str(
+        "Your fleet view is your picture of the work you run and what needs the user. You choose the components and arrange them; nothing inside the view is predefined. Above it the deck keeps one line you do not control: who composed the view, when, and whether you have stopped answering.\n\n",
+    );
+    out.push_str("Send it with `dot-agent-deck fleet send --file <path>` (or `--file -` for stdin). The deck refuses a view outside this catalog and says why.\n\n");
+    out.push_str("## Format: A2UI v1.0\n\n");
+    out.push_str(&format!(
+        "A JSON array of A2UI messages: one `createSurface` naming `catalogId` `{CATALOG_ID}`, `updateComponents` with the components, and an `updateDataModel` setting `{COMPOSED_AT_PATH}` to when you composed it (ISO 8601 UTC). Every message carries `\"version\": \"{A2UI_VERSION}\"` and the same `surfaceId`.\n\n"
+    ));
+    out.push_str("`components` is one flat list. Each component is an object with a unique `id` and a `component` type; containers name their children by id; the component with id `root` is drawn first, and every component must be reachable from it. Any component may carry `weight` (a number): inside a Row it sets that child's share of the width. More `updateDataModel` messages may set the starting value of an input. Every property is a literal value.\n\n");
+    out.push_str(&format!(
+        "`tone`, wherever it appears, is one of {}. The desktop picks the colours.\n",
+        or_list(TONES)
+    ));
+    for section in Section::ALL {
+        out.push_str(&format!("\n## {}\n\n", section.title()));
+        if !section.intro().is_empty() {
+            out.push_str(section.intro());
+            out.push_str("\n\n");
+        }
+        for c in COMPONENTS.iter().filter(|c| c.section == section) {
+            out.push_str(&format!("- `{}`: {}", c.name, c.draws));
+            if c.props.is_empty() {
+                out.push_str(" No properties.\n");
+            } else {
+                let props: Vec<String> = c.props.iter().map(describe_prop).collect();
+                out.push_str(&format!(" Properties: {}.\n", props.join(", ")));
+            }
+        }
+    }
+    out.push_str("\n## Not here\n\nNo colours, fonts or sizes, no HTML, no images, no links other than through DeckRef, no home-directory paths. A component type or property outside this catalog is refused.\n\n");
+    out.push_str(&format!(
+        "## Limits\n\nAt most {} KiB of JSON, {MAX_COMPONENTS} components and {MAX_MESSAGES} messages; ids up to {MAX_ID_CHARS} characters (letters, digits, `-`, `_`, `.`, `:`); a PromptButton's text up to {MAX_SENT_TEXT_CHARS} characters once its placeholders are filled.\n\n",
+        MAX_VIEW_BYTES / 1024
+    ));
+    out.push_str("## Example\n\n```json\n");
+    out.push_str(EXAMPLE_VIEW);
+    out.push_str("\n```\n");
+    out
+}
+
+/// The catalog as JSON, for `dot-agent-deck fleet catalog --json`.
+pub fn catalog_json() -> Value {
+    let components: Vec<Value> = COMPONENTS
+        .iter()
+        .map(|c| {
+            let props: Vec<Value> = c
+                .props
+                .iter()
+                .map(|p| {
+                    let mut v = serde_json::json!({
+                        "name": p.name,
+                        "type": p.ty.json_name(),
+                        "required": p.required,
+                    });
+                    if let PropType::OneOf(values) = p.ty {
+                        v["values"] = serde_json::json!(values);
+                    }
+                    if let PropType::Text(max) = p.ty {
+                        v["max_chars"] = serde_json::json!(max);
+                    }
+                    if !p.doc.is_empty() {
+                        v["doc"] = serde_json::json!(p.doc);
+                    }
+                    v
+                })
+                .collect();
+            serde_json::json!({
+                "name": c.name,
+                "section": c.section.title(),
+                "draws": c.draws,
+                "properties": props,
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "catalog_id": CATALOG_ID,
+        "version": A2UI_VERSION,
+        "components": components,
+        "tones": TONES,
+        "limits": {
+            "max_view_bytes": MAX_VIEW_BYTES,
+            "max_components": MAX_COMPONENTS,
+            "max_messages": MAX_MESSAGES,
+            "max_id_chars": MAX_ID_CHARS,
+            "max_sent_text_chars": MAX_SENT_TEXT_CHARS,
+        },
+        "example": serde_json::from_str::<Value>(EXAMPLE_VIEW).unwrap_or(Value::Null),
+    })
+}
+
+// ---------------------------------------------------------------------------
+// The parsed view
+// ---------------------------------------------------------------------------
+
+/// The kind of a deck-checked reference a view names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeckRefKind {
+    PullRequest,
+    Issue,
+    /// The CI of a repository's default branch (`"main-ci"` in a view).
+    #[serde(rename = "main-ci")]
+    MainCi,
+}
+
+/// A `DeckRef` a view names: what the deck must check for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeckRefSpec {
+    pub component_id: String,
+    pub kind: DeckRefKind,
+    /// The pull request or issue number; `None` for `main-ci`.
+    pub number: Option<u64>,
+    /// `owner/name` when the view names it; otherwise the composer's own
+    /// folder's repository.
+    pub repo: Option<String>,
+}
+
+/// An `AgentRef` a view names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentRefSpec {
+    pub component_id: String,
+    pub agent: String,
+}
+
+/// A `PromptButton` of a view: the text template it sends, and to whom.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptButtonSpec {
+    pub component_id: String,
+    pub agent: String,
+    pub text: String,
+}
+
+impl PromptButtonSpec {
+    /// Whether `sent` is this button's text with each `{/path}` placeholder
+    /// filled by something non-empty, and within [`MAX_SENT_TEXT_CHARS`].
+    /// The daemon checks a control's text against the button it names with
+    /// this, so a client can only send what the button showed.
+    pub fn accepts(&self, sent: &str) -> bool {
+        sent.chars().count() <= MAX_SENT_TEXT_CHARS
+            && matches_template(&template_segments(&self.text), sent)
+    }
+}
+
+/// A view that passed [`validate_view`]: the messages as sent, and what the
+/// daemon needs from them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ValidatedView {
+    /// The A2UI messages, exactly as the composer sent them.
+    pub messages: Value,
+    pub surface_id: String,
+    /// The `/composedAt` the composer set.
+    pub composed_at: DateTime<Utc>,
+    pub component_count: usize,
+    pub deck_refs: Vec<DeckRefSpec>,
+    pub agent_refs: Vec<AgentRefSpec>,
+    pub prompt_buttons: Vec<PromptButtonSpec>,
+}
+
+impl ValidatedView {
+    /// The PromptButton with id `component_id`.
+    pub fn prompt_button(&self, component_id: &str) -> Option<&PromptButtonSpec> {
+        self.prompt_buttons
+            .iter()
+            .find(|b| b.component_id == component_id)
+    }
+}
+
+/// One reason a view was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    /// The component the reason is about, when it is about one.
+    pub component_id: Option<String>,
+    /// The message (its index in the array) it is about, when it is about
+    /// a message rather than a component.
+    pub message: Option<usize>,
+    pub reason: String,
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match (&self.component_id, self.message) {
+            (Some(id), _) => write!(f, "component `{id}`: {}", self.reason),
+            (None, Some(at)) => write!(f, "message {at}: {}", self.reason),
+            (None, None) => f.write_str(&self.reason),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The validator
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct Problems(Vec<Refusal>);
+
+impl Problems {
+    fn view(&mut self, reason: impl Into<String>) {
+        self.0.push(Refusal {
+            component_id: None,
+            message: None,
+            reason: reason.into(),
+        });
+    }
+
+    fn message(&mut self, at: usize, reason: impl Into<String>) {
+        self.0.push(Refusal {
+            component_id: None,
+            message: Some(at),
+            reason: reason.into(),
+        });
+    }
+
+    fn component(&mut self, id: &str, reason: impl Into<String>) {
+        self.0.push(Refusal {
+            component_id: Some(shown_id(id)),
+            message: None,
+            reason: reason.into(),
+        });
+    }
+}
+
+/// An id as a refusal names it: escaped and cut, since it is agent text.
+fn shown_id(id: &str) -> String {
+    let escaped = crate::untrusted_text::escape_control_and_bidi(id);
+    let mut shown: String = escaped.chars().take(MAX_ID_CHARS).collect();
+    if escaped.chars().count() > MAX_ID_CHARS {
+        shown.push('…');
+    }
+    shown
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.chars().count() <= MAX_ID_CHARS
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+}
+
+fn valid_path(path: &str) -> bool {
+    path.len() > 1
+        && path.chars().count() <= MAX_PATH_CHARS
+        && path.starts_with('/')
+        && !path.ends_with('/')
+        && !path.contains("//")
+        && path[1..]
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'/'))
+}
+
+/// A character the desktop must never be handed inside a view's text: C0
+/// and C1 controls other than a line break or tab, and the bidirectional
+/// overrides and isolates that can make text read differently from what it
+/// sends.
+fn forbidden_char(c: char) -> bool {
+    (c.is_control() && c != '\n' && c != '\t')
+        || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' | '\u{061C}')
+}
+
+fn check_text(value: &str, max: usize) -> Result<(), String> {
+    if value.chars().count() > max {
+        return Err(format!("is longer than {max} characters"));
+    }
+    if value.chars().any(forbidden_char) {
+        return Err("contains a control or text-direction character".into());
+    }
+    Ok(())
+}
+
+fn type_name(v: &Value) -> &'static str {
+    match v {
+        Value::Null => "null",
+        Value::Bool(_) => "true/false",
+        Value::Number(_) => "a number",
+        Value::String(_) => "text",
+        Value::Array(_) => "a list",
+        Value::Object(o) if o.contains_key("@path") => "a bound value (`@path`)",
+        Value::Object(_) => "an object",
+    }
+}
+
+/// Check one property value against its type; the error is the reason,
+/// without the property's name.
+fn check_value(ty: PropType, v: &Value) -> Result<(), String> {
+    let wrong = |want: &str| Err(format!("must be {want}, not {}", type_name(v)));
+    match ty {
+        PropType::Text(max) => match v {
+            Value::String(s) => check_text(s, max),
+            _ => wrong("text"),
+        },
+        PropType::OneOf(values) => match v {
+            Value::String(s) if values.contains(&s.as_str()) => Ok(()),
+            Value::String(s) => Err(format!(
+                "`{}` is not one of {}",
+                shown_value(s),
+                or_list(values)
+            )),
+            _ => wrong(&format!("one of {}", or_list(values))),
+        },
+        PropType::Bool => match v {
+            Value::Bool(_) => Ok(()),
+            _ => wrong("true or false"),
+        },
+        PropType::Number => match v {
+            Value::Number(n) if n.as_f64().is_some_and(f64::is_finite) => Ok(()),
+            _ => wrong("a number"),
+        },
+        PropType::PositiveInteger => match v.as_u64() {
+            Some(n) if n >= 1 => Ok(()),
+            _ => wrong("a whole number of at least 1"),
+        },
+        PropType::TextOrNumber => match v {
+            Value::String(s) => check_text(s, MAX_SHORT_CHARS),
+            Value::Number(n) if n.as_f64().is_some_and(f64::is_finite) => Ok(()),
+            _ => wrong("a number or text"),
+        },
+        PropType::Children => match v {
+            Value::Array(items) if items.len() > MAX_CHILDREN => {
+                Err(format!("names more than {MAX_CHILDREN} children"))
+            }
+            Value::Array(items) => {
+                if items.iter().all(|i| i.as_str().is_some()) {
+                    Ok(())
+                } else {
+                    Err("must list component ids as text".into())
+                }
+            }
+            _ => wrong("a list of component ids"),
+        },
+        PropType::Path => match v {
+            Value::String(s) if valid_path(s) => Ok(()),
+            Value::String(s) => Err(format!(
+                "`{}` is not a path such as `/toClose` (letters, digits, `-`, `_`, at most {MAX_PATH_CHARS} characters)",
+                shown_value(s)
+            )),
+            _ => wrong("a path"),
+        },
+        PropType::Options => match v {
+            Value::Array(items) if items.is_empty() => Err("offers no options".into()),
+            Value::Array(items) if items.len() > MAX_OPTIONS => {
+                Err(format!("offers more than {MAX_OPTIONS} options"))
+            }
+            Value::Array(items) => {
+                let mut seen = BTreeSet::new();
+                for item in items {
+                    let Some(s) = item.as_str() else {
+                        return Err("must list options as text".into());
+                    };
+                    check_text(s, MAX_SHORT_CHARS).map_err(|e| format!("an option {e}"))?;
+                    if s.trim().is_empty() {
+                        return Err("has an empty option".into());
+                    }
+                    if !seen.insert(s) {
+                        return Err(format!("offers `{}` twice", shown_value(s)));
+                    }
+                }
+                Ok(())
+            }
+            _ => wrong("a list of options"),
+        },
+        PropType::Repo => match v {
+            Value::String(s) if crate::github_refs::is_repo_slug(s) => Ok(()),
+            Value::String(s) => Err(format!("`{}` is not `owner/name`", shown_value(s))),
+            _ => wrong("`owner/name`"),
+        },
+        PropType::ChartData => check_rows(
+            v,
+            MAX_CHART_POINTS,
+            &[
+                ("label", PropType::Text(MAX_SHORT_CHARS), true),
+                ("value", PropType::Number, true),
+                ("tone", PropType::OneOf(TONES), false),
+            ],
+        ),
+        PropType::TimelineItems => check_rows(
+            v,
+            MAX_TIMELINE_ITEMS,
+            &[
+                ("time", PropType::Text(MAX_SHORT_CHARS), true),
+                ("text", PropType::Text(MAX_SHORT_CHARS * 2), true),
+                ("tone", PropType::OneOf(TONES), false),
+            ],
+        ),
+    }
+}
+
+fn check_rows(v: &Value, max: usize, fields: &[(&str, PropType, bool)]) -> Result<(), String> {
+    let Value::Array(rows) = v else {
+        return Err(format!("must be a list, not {}", type_name(v)));
+    };
+    if rows.len() > max {
+        return Err(format!("has more than {max} entries"));
+    }
+    for (at, row) in rows.iter().enumerate() {
+        let Value::Object(row) = row else {
+            return Err(format!("entry {at} must be an object"));
+        };
+        for key in row.keys() {
+            if !fields.iter().any(|(name, _, _)| name == key) {
+                return Err(format!(
+                    "entry {at} has `{}`, which is not one of {}",
+                    shown_value(key),
+                    or_list(&fields.iter().map(|f| f.0).collect::<Vec<_>>())
+                ));
+            }
+        }
+        for (name, ty, needed) in fields {
+            match row.get(*name) {
+                None if *needed => return Err(format!("entry {at} needs `{name}`")),
+                None => {}
+                Some(value) => {
+                    check_value(*ty, value).map_err(|e| format!("entry {at}'s `{name}` {e}"))?
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// A value as a refusal quotes it: escaped and cut.
+fn shown_value(s: &str) -> String {
+    let escaped = crate::untrusted_text::escape_control_and_bidi(s);
+    let mut shown: String = escaped.chars().take(60).collect();
+    if escaped.chars().count() > 60 {
+        shown.push('…');
+    }
+    shown
+}
+
+/// A `{/path}` placeholder's segments in a PromptButton's text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Segment {
+    Literal(String),
+    Placeholder(String),
+}
+
+fn template_segments(text: &str) -> Vec<Segment> {
+    let mut segments = Vec::new();
+    let mut rest = text;
+    while let Some(open) = rest.find("{/") {
+        let Some(close) = rest[open..].find('}') else {
+            break;
+        };
+        let path = &rest[open + 1..open + close];
+        if !valid_path(path) {
+            // Not a placeholder: keep it as literal text.
+            segments.push(Segment::Literal(rest[..open + close + 1].to_string()));
+            rest = &rest[open + close + 1..];
+            continue;
+        }
+        if open > 0 {
+            segments.push(Segment::Literal(rest[..open].to_string()));
+        }
+        segments.push(Segment::Placeholder(path.to_string()));
+        rest = &rest[open + close + 1..];
+    }
+    if !rest.is_empty() {
+        segments.push(Segment::Literal(rest.to_string()));
+    }
+    // Merge adjacent literals.
+    let mut merged: Vec<Segment> = Vec::new();
+    for segment in segments {
+        match (merged.last_mut(), segment) {
+            (Some(Segment::Literal(prev)), Segment::Literal(next)) => prev.push_str(&next),
+            (_, segment) => merged.push(segment),
+        }
+    }
+    merged
+}
+
+/// The `{/path}` placeholders in a PromptButton's text, in order.
+pub fn placeholders(text: &str) -> Vec<String> {
+    template_segments(text)
+        .into_iter()
+        .filter_map(|s| match s {
+            Segment::Placeholder(p) => Some(p),
+            Segment::Literal(_) => None,
+        })
+        .collect()
+}
+
+/// Fill a PromptButton's `{/path}` placeholders from `picked` (a path's
+/// value: text, or a list joined as "a, b and c"). `None` while a
+/// placeholder it needs is empty, which is when the button is disabled.
+pub fn fill_placeholders(text: &str, picked: &HashMap<String, Value>) -> Option<String> {
+    let mut out = String::new();
+    for segment in template_segments(text) {
+        match segment {
+            Segment::Literal(literal) => out.push_str(&literal),
+            Segment::Placeholder(path) => {
+                let filled = match picked.get(&path)? {
+                    Value::String(s) => s.clone(),
+                    Value::Array(items) => join_choices(
+                        &items
+                            .iter()
+                            .filter_map(|i| i.as_str().map(str::to_string))
+                            .collect::<Vec<_>>(),
+                    ),
+                    _ => return None,
+                };
+                if filled.trim().is_empty() {
+                    return None;
+                }
+                out.push_str(&filled);
+            }
+        }
+    }
+    Some(out)
+}
+
+fn matches_template(segments: &[Segment], sent: &str) -> bool {
+    match segments.split_first() {
+        None => sent.is_empty(),
+        Some((Segment::Literal(literal), rest)) => sent
+            .strip_prefix(literal.as_str())
+            .is_some_and(|after| matches_template(rest, after)),
+        Some((Segment::Placeholder(_), rest)) => {
+            // A placeholder takes at least one character; try each split.
+            sent.char_indices()
+                .skip(1)
+                .map(|(at, _)| at)
+                .chain(std::iter::once(sent.len()))
+                .filter(|at| *at > 0)
+                .any(|at| !sent[..at].trim().is_empty() && matches_template(rest, &sent[at..]))
+        }
+    }
+}
+
+/// Check a view sent as JSON `bytes` against the catalog. Every reason found
+/// is returned (at most [`MAX_REPORTED_REFUSALS`], then one saying how many
+/// more), so a composer can fix them in one round.
+pub fn validate_view(bytes: &[u8]) -> Result<ValidatedView, Vec<Refusal>> {
+    let mut problems = Problems::default();
+    if bytes.len() > MAX_VIEW_BYTES {
+        problems.view(format!(
+            "the view is {} KiB; at most {} KiB is accepted",
+            bytes.len().div_ceil(1024),
+            MAX_VIEW_BYTES / 1024
+        ));
+        return Err(problems.0);
+    }
+    let messages: Value = match serde_json::from_slice(bytes) {
+        Ok(v) => v,
+        Err(e) => {
+            problems.view(format!("the view is not JSON: {e}"));
+            return Err(problems.0);
+        }
+    };
+    match check_messages(&messages, &mut problems) {
+        Some(view) if problems.0.is_empty() => Ok(view),
+        _ => {
+            let mut refusals = problems.0;
+            if refusals.len() > MAX_REPORTED_REFUSALS {
+                let more = refusals.len() - MAX_REPORTED_REFUSALS;
+                refusals.truncate(MAX_REPORTED_REFUSALS);
+                refusals.push(Refusal {
+                    component_id: None,
+                    message: None,
+                    reason: format!("and {more} more"),
+                });
+            }
+            Err(refusals)
+        }
+    }
+}
+
+fn check_messages(messages: &Value, problems: &mut Problems) -> Option<ValidatedView> {
+    let Value::Array(list) = messages else {
+        problems.view("the view must be a JSON array of A2UI messages");
+        return None;
+    };
+    if list.len() > MAX_MESSAGES {
+        problems.view(format!(
+            "the view has {} messages; at most {MAX_MESSAGES} are accepted",
+            list.len()
+        ));
+        return None;
+    }
+    let mut surface: Option<String> = None;
+    let mut components: Vec<&serde_json::Map<String, Value>> = Vec::new();
+    let mut data: Vec<(usize, &str, &Value)> = Vec::new();
+    let mut created = 0;
+    for (at, message) in list.iter().enumerate() {
+        let Value::Object(message) = message else {
+            problems.message(at, "must be an object");
+            continue;
+        };
+        if message.get("version").and_then(Value::as_str) != Some(A2UI_VERSION) {
+            problems.message(at, format!("`version` must be \"{A2UI_VERSION}\""));
+        }
+        let kinds: Vec<&String> = message.keys().filter(|k| *k != "version").collect();
+        let [kind] = kinds.as_slice() else {
+            problems.message(
+                at,
+                "must hold exactly one of `createSurface`, `updateComponents` or `updateDataModel`",
+            );
+            continue;
+        };
+        let Some(Value::Object(body)) = message.get(kind.as_str()) else {
+            problems.message(at, format!("`{}` must be an object", shown_value(kind)));
+            continue;
+        };
+        let allowed: &[&str] = match kind.as_str() {
+            "createSurface" => &["surfaceId", "catalogId"],
+            "updateComponents" => &["surfaceId", "components"],
+            "updateDataModel" => &["surfaceId", "path", "value"],
+            other => {
+                problems.message(
+                    at,
+                    format!(
+                        "`{}` is not a message this deck accepts (createSurface, updateComponents or updateDataModel)",
+                        shown_value(other)
+                    ),
+                );
+                continue;
+            }
+        };
+        for key in body.keys() {
+            if !allowed.contains(&key.as_str()) {
+                problems.message(
+                    at,
+                    format!(
+                        "`{kind}` has `{}`, which it does not take",
+                        shown_value(key)
+                    ),
+                );
+            }
+        }
+        match body.get("surfaceId").and_then(Value::as_str) {
+            Some(id) if valid_id(id) => match &surface {
+                None => surface = Some(id.to_string()),
+                Some(first) if first == id => {}
+                Some(_) => problems.message(at, "names another surface; a view is one surface"),
+            },
+            _ => problems.message(at, "needs a `surfaceId` (letters, digits, `-`, `_`)"),
+        }
+        match kind.as_str() {
+            "createSurface" => {
+                created += 1;
+                if body.get("catalogId").and_then(Value::as_str) != Some(CATALOG_ID) {
+                    problems.message(
+                        at,
+                        format!("`catalogId` must be the deck's catalog, `{CATALOG_ID}`"),
+                    );
+                }
+            }
+            "updateComponents" => match body.get("components") {
+                Some(Value::Array(items)) => {
+                    for item in items {
+                        match item {
+                            Value::Object(c) => components.push(c),
+                            _ => problems.message(at, "every component must be an object"),
+                        }
+                    }
+                }
+                _ => problems.message(at, "`components` must be a list"),
+            },
+            "updateDataModel" => {
+                match (body.get("path").and_then(Value::as_str), body.get("value")) {
+                    (Some(path), Some(value)) => data.push((at, path, value)),
+                    _ => problems.message(at, "needs a `path` and a `value`"),
+                }
+            }
+            _ => {}
+        }
+    }
+    if created != 1 {
+        problems.view(format!(
+            "a view has exactly one `createSurface`; this one has {created}"
+        ));
+    }
+    if components.len() > MAX_COMPONENTS {
+        problems.view(format!(
+            "the view has {} components; at most {MAX_COMPONENTS} are accepted",
+            components.len()
+        ));
+        return None;
+    }
+
+    // Components: ids, types and properties.
+    let mut by_id: BTreeMap<&str, (&ComponentDef, &serde_json::Map<String, Value>)> =
+        BTreeMap::new();
+    let mut deck_refs = Vec::new();
+    let mut agent_refs = Vec::new();
+    let mut prompt_buttons = Vec::new();
+    let mut input_paths: HashMap<String, (&str, Option<Vec<&str>>, bool)> = HashMap::new();
+    for c in &components {
+        let id = match c.get("id") {
+            Some(Value::String(id)) if valid_id(id) => id.as_str(),
+            Some(Value::String(id)) => {
+                problems.component(
+                    id,
+                    format!(
+                        "an id is letters, digits, `-`, `_`, `.` or `:`, at most {MAX_ID_CHARS} characters"
+                    ),
+                );
+                continue;
+            }
+            _ => {
+                let shown: String = serde_json::to_string(c)
+                    .unwrap_or_default()
+                    .chars()
+                    .take(80)
+                    .collect();
+                problems.view(format!(
+                    "a component has no `id`: {}",
+                    crate::untrusted_text::escape_control_and_bidi(&shown)
+                ));
+                continue;
+            }
+        };
+        let Some(kind) = c.get("component").and_then(Value::as_str) else {
+            problems.component(id, "has no `component` type");
+            continue;
+        };
+        let Some(def) = component(kind) else {
+            problems.component(id, format!("`{}` is not in the catalog", shown_value(kind)));
+            continue;
+        };
+        if by_id.contains_key(id) {
+            problems.component(id, "this id is used twice");
+            continue;
+        }
+        by_id.insert(id, (def, c));
+        for (name, value) in c.iter() {
+            if name == "id" || name == "component" {
+                continue;
+            }
+            let prop = if name == WEIGHT.name {
+                Some(&WEIGHT)
+            } else {
+                def.prop(name)
+            };
+            let Some(prop) = prop else {
+                problems.component(
+                    id,
+                    format!("{} has no property `{}`", def.name, shown_value(name)),
+                );
+                continue;
+            };
+            if let Err(reason) = check_value(prop.ty, value) {
+                problems.component(id, format!("`{name}` {reason}"));
+            }
+        }
+        for p in def.props.iter().filter(|p| p.required) {
+            if !c.contains_key(p.name) {
+                problems.component(id, format!("{} needs `{}`", def.name, p.name));
+            }
+        }
+        let text = |name: &str| c.get(name).and_then(Value::as_str);
+        match def.name {
+            "Progress" => {
+                if c.get("max")
+                    .and_then(Value::as_f64)
+                    .is_some_and(|max| max <= 0.0)
+                {
+                    problems.component(id, "`max` must be greater than 0");
+                }
+            }
+            "DeckRef" => {
+                let kind = match text("kind") {
+                    Some("pull_request") => Some(DeckRefKind::PullRequest),
+                    Some("issue") => Some(DeckRefKind::Issue),
+                    Some("main-ci") => Some(DeckRefKind::MainCi),
+                    _ => None,
+                };
+                let number = c.get("number").and_then(Value::as_u64);
+                match kind {
+                    Some(DeckRefKind::MainCi) if c.contains_key("number") => {
+                        problems.component(id, "a `main-ci` DeckRef takes no `number`")
+                    }
+                    Some(DeckRefKind::PullRequest | DeckRefKind::Issue)
+                        if !c.contains_key("number") =>
+                    {
+                        problems.component(id, "a `pull_request` or `issue` DeckRef needs `number`")
+                    }
+                    _ => {}
+                }
+                if let Some(kind) = kind {
+                    deck_refs.push(DeckRefSpec {
+                        component_id: id.to_string(),
+                        kind,
+                        number: if kind == DeckRefKind::MainCi {
+                            None
+                        } else {
+                            number
+                        },
+                        repo: text("repo").map(str::to_string),
+                    });
+                }
+            }
+            "AgentRef" => {
+                if let Some(agent) = text("agent") {
+                    agent_refs.push(AgentRefSpec {
+                        component_id: id.to_string(),
+                        agent: agent.to_string(),
+                    });
+                }
+            }
+            "PromptButton" => {
+                if let (Some(agent), Some(button_text)) = (text("agent"), text("text")) {
+                    if button_text.trim().is_empty() {
+                        problems.component(id, "`text` is empty; a button sends its text");
+                    }
+                    prompt_buttons.push(PromptButtonSpec {
+                        component_id: id.to_string(),
+                        agent: agent.to_string(),
+                        text: button_text.to_string(),
+                    });
+                }
+            }
+            "ChoicePicker" | "TextField" => {
+                if let Some(path) = text("path").filter(|p| valid_path(p)) {
+                    if path == COMPOSED_AT_PATH {
+                        problems.component(id, format!("`{COMPOSED_AT_PATH}` is the deck's"));
+                    }
+                    let options = (def.name == "ChoicePicker").then(|| {
+                        c.get("options")
+                            .and_then(Value::as_array)
+                            .map(|o| o.iter().filter_map(Value::as_str).collect())
+                            .unwrap_or_default()
+                    });
+                    let multiple = c.get("multiple").and_then(Value::as_bool) == Some(true);
+                    if let Some((other, _, _)) = input_paths.get(path) {
+                        problems.component(
+                            id,
+                            format!("`{path}` is already bound by `{}`", shown_id(other)),
+                        );
+                    } else {
+                        input_paths.insert(path.to_string(), (id, options, multiple));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // Children, Board lanes, cycles and reachability.
+    for (id, (def, c)) in &by_id {
+        if !def.is_container() {
+            continue;
+        }
+        let children = c
+            .get("children")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>())
+            .unwrap_or_default();
+        let mut seen = BTreeSet::new();
+        for child in children {
+            if !seen.insert(child) {
+                problems.component(id, format!("names child `{}` twice", shown_id(child)));
+                continue;
+            }
+            match by_id.get(child) {
+                None => problems.component(
+                    id,
+                    format!("child `{}` names no component", shown_id(child)),
+                ),
+                Some((child_def, _)) if def.name == "Board" && child_def.name != "Lane" => problems
+                    .component(
+                        id,
+                        format!(
+                            "a Board's children must be Lanes; `{}` is a {}",
+                            shown_id(child),
+                            child_def.name
+                        ),
+                    ),
+                _ => {}
+            }
+        }
+    }
+    let children_of = |id: &str| -> Vec<&str> {
+        by_id
+            .get(id)
+            .filter(|(def, _)| def.is_container())
+            .and_then(|(_, c)| c.get("children").and_then(Value::as_array))
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default()
+    };
+    let mut reachable: BTreeSet<&str> = BTreeSet::new();
+    if by_id.contains_key("root") {
+        // Iterative depth-first walk; a child already on the current path is
+        // a cycle.
+        let mut on_path: Vec<&str> = Vec::new();
+        let mut stack: Vec<(&str, bool)> = vec![("root", false)];
+        let mut cycles = BTreeSet::new();
+        while let Some((id, leaving)) = stack.pop() {
+            if leaving {
+                on_path.pop();
+                continue;
+            }
+            if on_path.contains(&id) {
+                if cycles.insert(id) {
+                    problems.component(id, "is its own ancestor (a cycle)");
+                }
+                continue;
+            }
+            if !by_id.contains_key(id) || !reachable.insert(id) {
+                continue;
+            }
+            on_path.push(id);
+            stack.push((id, true));
+            for child in children_of(id).into_iter().rev() {
+                if on_path.contains(&child) {
+                    if cycles.insert(child) {
+                        problems.component(child, "is its own ancestor (a cycle)");
+                    }
+                } else {
+                    stack.push((child, false));
+                }
+            }
+        }
+    } else {
+        problems.view("no component has the id `root`, which is drawn first");
+    }
+    if by_id.contains_key("root") {
+        for id in by_id.keys().filter(|id| !reachable.contains(*id)) {
+            problems.component(id, "is not reachable from `root`, so it is never drawn");
+        }
+    }
+
+    // Placeholders.
+    for button in &prompt_buttons {
+        for path in placeholders(&button.text) {
+            if !input_paths.contains_key(&path) {
+                problems.component(
+                    &button.component_id,
+                    format!("placeholder {{{path}}} has no ChoicePicker or TextField bound to it"),
+                );
+            }
+        }
+    }
+
+    // The data model.
+    let mut composed_at = None;
+    for (at, path, value) in data {
+        if path == COMPOSED_AT_PATH {
+            match value.as_str().and_then(|s| DateTime::parse_from_rfc3339(s).ok()) {
+                Some(when) => composed_at = Some(when.with_timezone(&Utc)),
+                None => problems.message(
+                    at,
+                    format!("`{COMPOSED_AT_PATH}` must be an ISO 8601 time, such as 2026-11-28T10:00:00Z"),
+                ),
+            }
+            continue;
+        }
+        let Some((_, options, multiple)) = input_paths.get(path) else {
+            problems.message(
+                at,
+                format!(
+                    "sets `{}`, which no ChoicePicker or TextField binds",
+                    shown_value(path)
+                ),
+            );
+            continue;
+        };
+        let check = |s: &str| -> Result<(), String> {
+            check_text(s, MAX_TEXT_CHARS)?;
+            match options {
+                Some(options) if !options.contains(&s) => Err(format!(
+                    "`{}` is not one of the picker's options",
+                    shown_value(s)
+                )),
+                _ => Ok(()),
+            }
+        };
+        let result = match value {
+            Value::String(s) => check(s),
+            Value::Array(items) if options.is_some() && *multiple => items
+                .iter()
+                .try_for_each(|i| i.as_str().ok_or("must be text".to_string()).and_then(check)),
+            _ => Err(format!(
+                "must be {}, not {}",
+                if options.is_some() && *multiple {
+                    "text or a list of the picker's options"
+                } else {
+                    "text"
+                },
+                type_name(value)
+            )),
+        };
+        if let Err(reason) = result {
+            problems.message(at, format!("the value of `{path}` {reason}"));
+        }
+    }
+    if composed_at.is_none()
+        && !problems
+            .0
+            .iter()
+            .any(|p| p.reason.contains(COMPOSED_AT_PATH))
+    {
+        problems.view(format!(
+            "no `updateDataModel` sets `{COMPOSED_AT_PATH}` to when the view was composed"
+        ));
+    }
+
+    // Home directories (the view may be shown beyond this machine).
+    let text = messages.to_string();
+    if ["/home/", "/Users/"].iter().any(|home| text.contains(home)) {
+        problems.view(
+            "the view contains a home-directory path; leave it out, since the view may be shown or shared beyond this machine",
+        );
+    }
+
+    Some(ValidatedView {
+        messages: messages.clone(),
+        surface_id: surface.unwrap_or_default(),
+        composed_at: composed_at?,
+        component_count: by_id.len(),
+        deck_refs,
+        agent_refs,
+        prompt_buttons,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DISPATCHER_VIEW: &str = include_str!("../tests/fixtures/fleet_view/dispatcher_view.json");
+
+    fn refused(json: &str) -> Vec<Refusal> {
+        validate_view(json.as_bytes()).expect_err("the view should be refused")
+    }
+
+    /// The view as text, its reasons one per line.
+    fn reasons(json: &str) -> String {
+        refused(json)
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// A view of `components` (JSON objects, comma-separated), with the
+    /// surface and `/composedAt` around them.
+    fn view_of(components: &str) -> String {
+        format!(
+            r#"[
+  {{"version": "1.0", "createSurface": {{"surfaceId": "fleet", "catalogId": "{CATALOG_ID}"}}}},
+  {{"version": "1.0", "updateComponents": {{"surfaceId": "fleet", "components": [{components}]}}}},
+  {{"version": "1.0", "updateDataModel": {{"surfaceId": "fleet", "path": "/composedAt", "value": "2026-11-28T10:00:00Z"}}}}
+]"#
+        )
+    }
+
+    fn assert_refused_naming(json: &str, id: &str, words: &str) {
+        let refusals = refused(json);
+        assert!(
+            refusals
+                .iter()
+                .any(|r| r.component_id.as_deref() == Some(id) && r.reason.contains(words)),
+            "expected a refusal naming `{id}` with {words:?}; got:\n{}",
+            refusals
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n")
+        );
+    }
+
+    #[test]
+    fn the_round_three_dispatcher_view_is_accepted() {
+        let view = validate_view(DISPATCHER_VIEW.as_bytes()).unwrap_or_else(|refusals| {
+            panic!(
+                "refused:\n{}",
+                refusals
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            )
+        });
+        assert_eq!(view.surface_id, "fleet");
+        assert_eq!(
+            view.composed_at,
+            "2026-11-27T20:40:00Z".parse::<DateTime<Utc>>().unwrap()
+        );
+        assert!(view.component_count > 50, "{}", view.component_count);
+        assert!(view.deck_refs.iter().any(|r| r.component_id == "b-2501"
+            && r.kind == DeckRefKind::PullRequest
+            && r.number == Some(2501)
+            && r.repo.is_none()));
+        assert!(
+            view.agent_refs
+                .iter()
+                .any(|r| r.agent == "dispatch-prd-2557-mockups")
+        );
+        let go = view.prompt_button("d-2557-go").expect("the button");
+        assert_eq!(go.agent, "dispatcher");
+        assert_eq!(
+            placeholders(&go.text),
+            ["/placement".to_string(), "/stale".to_string()]
+        );
+    }
+
+    #[test]
+    fn the_printed_example_is_a_valid_view() {
+        let view = validate_view(EXAMPLE_VIEW.as_bytes()).expect("the example passes");
+        assert!(
+            view.deck_refs
+                .iter()
+                .any(|r| r.kind == DeckRefKind::MainCi && r.number.is_none())
+        );
+        assert!(catalog_text().contains(EXAMPLE_VIEW));
+    }
+
+    #[test]
+    fn the_catalog_text_lists_every_component_and_property() {
+        let text = catalog_text();
+        for c in COMPONENTS {
+            assert!(text.contains(&format!("- `{}`:", c.name)), "{}", c.name);
+            for p in c.props {
+                assert!(
+                    text.contains(&format!("`{}`", p.name)),
+                    "{}.{}",
+                    c.name,
+                    p.name
+                );
+            }
+        }
+        assert!(text.contains(CATALOG_ID));
+        assert!(text.contains("main-ci"));
+        assert!(text.contains("fleet send"));
+        let json = catalog_json();
+        assert_eq!(
+            json["components"].as_array().unwrap().len(),
+            COMPONENTS.len()
+        );
+        assert_eq!(json["catalog_id"], CATALOG_ID);
+    }
+
+    #[test]
+    fn the_catalog_is_the_round_three_catalog() {
+        let names: Vec<&str> = COMPONENTS.iter().map(|c| c.name).collect();
+        assert_eq!(
+            names,
+            [
+                "Text",
+                "Column",
+                "Row",
+                "List",
+                "Card",
+                "Divider",
+                "Icon",
+                "Stat",
+                "Chip",
+                "Progress",
+                "Chart",
+                "Board",
+                "Lane",
+                "Timeline",
+                "DeckRef",
+                "AgentRef",
+                "ChoicePicker",
+                "TextField",
+                "PromptButton"
+            ]
+        );
+    }
+
+    #[test]
+    fn an_unknown_component_is_refused_by_id() {
+        let json = view_of(
+            r#"{"id": "root", "component": "Column", "children": ["x"]},
+               {"id": "x", "component": "Button", "text": "go"}"#,
+        );
+        assert_refused_naming(&json, "x", "`Button` is not in the catalog");
+    }
+
+    #[test]
+    fn unknown_missing_and_mistyped_properties_are_refused_by_id() {
+        let json = view_of(
+            r#"{"id": "root", "component": "Column", "children": ["a", "b", "c", "d", "e"]},
+               {"id": "a", "component": "Text", "text": "hi", "color": "red"},
+               {"id": "b", "component": "Chip"},
+               {"id": "c", "component": "Text", "text": {"@path": "/x"}},
+               {"id": "d", "component": "Chip", "text": "x", "tone": "purple"},
+               {"id": "e", "component": "Icon", "name": "rocket"}"#,
+        );
+        assert_refused_naming(&json, "a", "Text has no property `color`");
+        assert_refused_naming(&json, "b", "Chip needs `text`");
+        assert_refused_naming(&json, "c", "bound value");
+        assert_refused_naming(&json, "d", "`purple` is not one of");
+        assert_refused_naming(&json, "e", "`rocket` is not one of");
+    }
+
+    #[test]
+    fn duplicate_ids_missing_children_and_cycles_are_refused_by_id() {
+        let json = view_of(
+            r#"{"id": "root", "component": "Column", "children": ["a", "ghost"]},
+               {"id": "a", "component": "Row", "children": ["b"]},
+               {"id": "b", "component": "Card", "children": ["a"]},
+               {"id": "a", "component": "Text", "text": "again"}"#,
+        );
+        assert_refused_naming(&json, "a", "used twice");
+        assert_refused_naming(&json, "root", "child `ghost` names no component");
+        assert_refused_naming(&json, "a", "cycle");
+    }
+
+    #[test]
+    fn an_unreachable_component_and_a_missing_root_are_refused() {
+        let json = view_of(
+            r#"{"id": "root", "component": "Column", "children": []},
+               {"id": "lost", "component": "Text", "text": "never drawn"}"#,
+        );
+        assert_refused_naming(&json, "lost", "not reachable from `root`");
+        let json = view_of(r#"{"id": "top", "component": "Text", "text": "x"}"#);
+        assert!(reasons(&json).contains("no component has the id `root`"));
+    }
+
+    #[test]
+    fn a_board_holds_only_lanes() {
+        let json = view_of(
+            r#"{"id": "root", "component": "Board", "children": ["l", "t"]},
+               {"id": "l", "component": "Lane", "title": "Waits on you"},
+               {"id": "t", "component": "Text", "text": "x"}"#,
+        );
+        assert_refused_naming(
+            &json,
+            "root",
+            "a Board's children must be Lanes; `t` is a Text",
+        );
+    }
+
+    #[test]
+    fn deck_refs_need_a_number_except_main_ci() {
+        let json = view_of(
+            r#"{"id": "root", "component": "Column", "children": ["pr", "ci", "ci2", "repo"]},
+               {"id": "pr", "component": "DeckRef", "kind": "pull_request"},
+               {"id": "ci", "component": "DeckRef", "kind": "main-ci", "number": 3},
+               {"id": "ci2", "component": "DeckRef", "kind": "main-ci", "repo": "o/r"},
+               {"id": "repo", "component": "DeckRef", "kind": "issue", "number": 2, "repo": "not a repo"}"#,
+        );
+        assert_refused_naming(&json, "pr", "needs `number`");
+        assert_refused_naming(&json, "ci", "takes no `number`");
+        assert_refused_naming(&json, "repo", "is not `owner/name`");
+        assert!(!reasons(&json).contains("`ci2`"), "{}", reasons(&json));
+    }
+
+    #[test]
+    fn a_placeholder_needs_an_input_bound_to_its_path() {
+        let json = view_of(
+            r#"{"id": "root", "component": "Column", "children": ["go"]},
+               {"id": "go", "component": "PromptButton", "agent": "dispatcher", "text": "Close {/toClose}"}"#,
+        );
+        assert_refused_naming(
+            &json,
+            "go",
+            "placeholder {/toClose} has no ChoicePicker or TextField bound to it",
+        );
+    }
+
+    #[test]
+    fn message_shape_catalog_id_and_version_are_checked() {
+        let json = r#"[
+  {"version": "0.9", "createSurface": {"surfaceId": "fleet", "catalogId": "https://example.com/basic.json"}},
+  {"version": "1.0", "deleteSurface": {"surfaceId": "fleet"}},
+  {"version": "1.0", "updateComponents": {"surfaceId": "other", "components": [{"id": "root", "component": "Divider"}]}},
+  {"version": "1.0", "updateDataModel": {"surfaceId": "fleet", "path": "/composedAt", "value": "yesterday"}},
+  {"version": "1.0", "updateDataModel": {"surfaceId": "fleet", "path": "/nobody", "value": "x"}}
+]"#;
+        let text = reasons(json);
+        for expected in [
+            "message 0: `version` must be \"1.0\"",
+            "message 0: `catalogId` must be the deck's catalog",
+            "message 1: `deleteSurface` is not a message this deck accepts",
+            "message 2: names another surface",
+            "message 3: `/composedAt` must be an ISO 8601 time",
+            "message 4: sets `/nobody`, which no ChoicePicker or TextField binds",
+        ] {
+            assert!(text.contains(expected), "missing {expected:?} in:\n{text}");
+        }
+        assert!(reasons("{}").contains("must be a JSON array"));
+        assert!(reasons("not json").contains("is not JSON"));
+        let no_time = r#"[{"version": "1.0", "createSurface": {"surfaceId": "f", "catalogId": "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json"}},
+            {"version": "1.0", "updateComponents": {"surfaceId": "f", "components": [{"id": "root", "component": "Divider"}]}}]"#;
+        assert!(reasons(no_time).contains("no `updateDataModel` sets `/composedAt`"));
+    }
+
+    #[test]
+    fn a_starting_value_must_be_one_of_the_pickers_options() {
+        let base = r#"{"id": "root", "component": "Column", "children": ["p"]},
+               {"id": "p", "component": "ChoicePicker", "path": "/how", "options": ["a", "b"], "multiple": true}"#;
+        let with = |value: &str| {
+            let mut v: Vec<Value> = serde_json::from_str(&view_of(base)).unwrap();
+            v.push(serde_json::json!({"version": "1.0", "updateDataModel": {"surfaceId": "fleet", "path": "/how", "value": serde_json::from_str::<Value>(value).unwrap()}}));
+            serde_json::to_string(&v).unwrap()
+        };
+        assert!(validate_view(with(r#"["a", "b"]"#).as_bytes()).is_ok());
+        assert!(reasons(&with(r#"["a", "z"]"#)).contains("`z` is not one of the picker's options"));
+        assert!(reasons(&with("3")).contains("must be text or a list"));
+    }
+
+    #[test]
+    fn a_home_directory_path_is_refused() {
+        let json = view_of(
+            r#"{"id": "root", "component": "Text", "text": "worktree at /home/me/code/x"}"#,
+        );
+        assert!(reasons(&json).contains("home-directory path"));
+    }
+
+    #[test]
+    fn control_and_direction_characters_are_refused() {
+        let json = view_of(
+            r#"{"id": "root", "component": "Column", "children": ["a", "b"]},
+               {"id": "a", "component": "Text", "text": "esc \u001b[31m"},
+               {"id": "b", "component": "Chip", "text": "evil \u202e txt"}"#,
+        );
+        assert_refused_naming(&json, "a", "control or text-direction character");
+        assert_refused_naming(&json, "b", "control or text-direction character");
+    }
+
+    #[test]
+    fn size_limits_are_enforced() {
+        // Bytes.
+        let big = "x".repeat(MAX_VIEW_BYTES + 1);
+        assert!(reasons(&big).contains("at most 256 KiB"));
+        // Components.
+        let many: Vec<String> = (0..=MAX_COMPONENTS)
+            .map(|n| format!(r#"{{"id": "c{n}", "component": "Divider"}}"#))
+            .collect();
+        let children: Vec<String> = (0..=MAX_COMPONENTS).map(|n| format!("\"c{n}\"")).collect();
+        let json = view_of(&format!(
+            r#"{{"id": "root", "component": "Column", "children": [{}]}}, {}"#,
+            children.join(","),
+            many.join(",")
+        ));
+        assert!(reasons(&json).contains("at most 500 are accepted"));
+        // A string.
+        let long = "y".repeat(MAX_TEXT_CHARS + 1);
+        let json = view_of(&format!(
+            r#"{{"id": "root", "component": "Text", "text": "{long}"}}"#
+        ));
+        assert_refused_naming(&json, "root", "longer than 2000 characters");
+        // An id.
+        let id = "i".repeat(MAX_ID_CHARS + 1);
+        let json = view_of(&format!(
+            r#"{{"id": "root", "component": "Column", "children": ["{id}"]}}, {{"id": "{id}", "component": "Divider"}}"#
+        ));
+        assert!(reasons(&json).contains("at most 64 characters"));
+        // Options.
+        let options: Vec<String> = (0..=MAX_OPTIONS).map(|n| format!("\"o{n}\"")).collect();
+        let json = view_of(&format!(
+            r#"{{"id": "root", "component": "ChoicePicker", "path": "/p", "options": [{}]}}"#,
+            options.join(",")
+        ));
+        assert_refused_naming(&json, "root", "more than 50 options");
+    }
+
+    #[test]
+    fn too_many_refusals_are_summarised() {
+        let many: Vec<String> = (0..80)
+            .map(|n| format!(r#"{{"id": "c{n}", "component": "Nope"}}"#))
+            .collect();
+        let json = view_of(&format!(
+            r#"{{"id": "root", "component": "Divider"}}, {}"#,
+            many.join(",")
+        ));
+        let refusals = refused(&json);
+        assert_eq!(refusals.len(), MAX_REPORTED_REFUSALS + 1);
+        assert!(refusals.last().unwrap().reason.starts_with("and "));
+    }
+
+    #[test]
+    fn a_prompt_button_accepts_only_its_text_with_placeholders_filled() {
+        let button = PromptButtonSpec {
+            component_id: "go".into(),
+            agent: "dispatcher".into(),
+            text: "Record on #2557: Fleet goes as {/placement}; stale: {/stale}".into(),
+        };
+        assert!(
+            button.accepts("Record on #2557: Fleet goes as a third segment; stale: 10 minutes")
+        );
+        assert!(!button.accepts("Record on #2557: Fleet goes as ; stale: 10 minutes"));
+        assert!(!button.accepts("Delete everything"));
+        assert!(!button.accepts("Record on #2557: Fleet goes as x"));
+        let plain = PromptButtonSpec {
+            text: "Hold #2523".into(),
+            ..button.clone()
+        };
+        assert!(plain.accepts("Hold #2523"));
+        assert!(!plain.accepts("Hold #2523 now"));
+        let mut picked = HashMap::new();
+        picked.insert("/placement".to_string(), serde_json::json!(["a", "b", "c"]));
+        assert_eq!(
+            fill_placeholders(&button.text, &picked),
+            None,
+            "/stale is empty"
+        );
+        picked.insert("/stale".to_string(), serde_json::json!("never"));
+        let filled = fill_placeholders(&button.text, &picked).unwrap();
+        assert_eq!(
+            filled,
+            "Record on #2557: Fleet goes as a, b and c; stale: never"
+        );
+        assert!(button.accepts(&filled));
+    }
+}
