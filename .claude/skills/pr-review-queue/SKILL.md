@@ -497,8 +497,8 @@ Constraints:
   the PR's rendered diff shows. Say so when you ask.
 - GitHub blocks self-approval. You run as <ME>, so you CANNOT approve a PR
   authored by <ME>.<if author == ME:> This PR is authored by <ME>, so approval
-  is impossible whatever the verdict — deliver the recommendation and leave the
-  approval to the other maintainer.
+  is impossible whatever the verdict — deliver the recommendation; the approval
+  is the agent reviewer's (CLAUDE.md rule 8).
 - Do NOT run /verify-pr's Phase 1b (releasing workflow runs held for approval)
   without the user's explicit say-so. That POSTs to actions/runs/<id>/approve and
   makes hosted runners execute an outside contributor's build.rs, xtask/**,

@@ -26,14 +26,7 @@ A consequence worth accepting deliberately: the approval requirement is not path
 
 ## How review is requested, and who merges
 
-Review is requested through the pull request's **reviewer** field — not by mentioning someone in a comment. A comment notifies, but it does not put the pull request into the reviewer's *Review requested* queue, does not show up in their `gh pr status`, and is not what the approval rule counts.
-
-```sh
-gh pr create --reviewer prageethw ...       # at creation
-gh pr edit 464 --add-reviewer prageethw     # afterwards
-```
-
-With `CODEOWNERS` in place this normally happens on its own. The commands are for what it misses: a pull request opened before the routing existed, an extra reviewer beyond the routed one, or a re-request after one was removed. They are also the manual route on a draft — a reviewer named with `--reviewer` is recorded on a draft, but code-owner routing does not run until `gh pr ready <n>`. Do **not** assign the other maintainer instead — an assignee is who is responsible for driving the pull request to done, which is normally the author.
+The approval a pull request needs is the agent reviewer's ([The automated reviewer](#the-automated-reviewer)), and no maintainer review needs requesting (decided 2026-11-29). The daily `pr-review-batch.yml` sweep reads the open pull requests of the authors its `REVIEW_AUTHORS` lists, and `gh workflow run pr-review-batch.yml -f pr_number=<n> -f dry_run=false` requests a review of one pull request now; `dry_run` defaults to `true` on a manual dispatch, so a dispatch without it casts no vote. Mentioning someone in a comment notifies them, but it is not a review request and not what the approval rule counts.
 
 Three rules about sequencing, each of which exists because of a specific ruleset setting:
 
@@ -227,7 +220,7 @@ CLAUDE.md rule 8 states the review-and-merge obligations as short imperatives. I
 
 **The `gh` line numbers behind the auto-merge trap.** `isImmediatelyMergeable` counts `CLEAN`, `HAS_HOOKS` and **`UNSTABLE`** as immediately mergeable (`cli/cli`'s `pkg/cmd/pr/merge/merge.go:593` and `:826` at v2.100.0, the same logic at `:530` and `:763` in v2.98.0), and `UNSTABLE` is GitHub's "mergeable with a non-passing commit status". On a terminal `gh` prints "Squashed and merged" where an armed call prints "will be automatically merged"; when stdout is not a terminal — an agent's shell — it prints nothing.
 
-**Review is requested through the reviewer field, not an `@mention`**, because an `@mention` is not what the approval rule counts ([How review is requested, and who merges](#how-review-is-requested-and-who-merges)).
+**The agent review is requested with `gh workflow run pr-review-batch.yml`, not with an `@mention`**, because an `@mention` is not what the approval rule counts ([How review is requested, and who merges](#how-review-is-requested-and-who-merges)).
 
 ## Making the gate bind the owner too
 
