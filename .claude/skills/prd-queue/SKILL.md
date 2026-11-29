@@ -378,7 +378,7 @@ The cost is that under `--single` there is no wrapper to nest under, so a file o
 
 Two things `/prd-full` cannot supply on its own, both of which the task must:
 
-- **The isolation is already done.** `/prd-full` aborts unless given both `prdNumber` and `mode`, and `mode: worktree` would invoke `/worktree-prd`, whose `create.sh` cuts a *second* worktree at `../<repo>-prd-<n>-<title-slug>` off the local `main` — outside the pane's cwd and outside anything the deck tracks. `mode: branch` is the answer, plus an explicit instruction to skip the branch-creation steps, since the unit is already on `agent/dispatch-prd-<n>`.
+- **The isolation is already done.** `/prd-full` aborts unless given both `prdNumber` and `mode`, and `mode: worktree` would invoke `/worktree-prd`, whose `create.sh` cuts a *second* worktree at `../<repo>-prd-<n>-<title-slug>` off a freshly fetched `origin/main` — outside the pane's cwd and outside anything the deck tracks. `mode: branch` is the answer, plus an explicit instruction to skip the branch-creation steps, since the unit is already on `agent/dispatch-prd-<n>`.
 - **Nobody may be watching when it finishes.** Its completion report reaches the pane that dispatched it, which may be unattended, so the notification block below is how the user hears that it stopped, and is the reason this shape needs a task at all beyond one sentence.
 
 <!-- The RWX bullet in the task below is a deliberate copy of docs/develop/rwx.md's "For agents": a dispatched unit cannot follow a link back to this skill. Keep it, issue-queue's gates bullet and rwx.md naming the same commands. -->
