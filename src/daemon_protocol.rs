@@ -1325,6 +1325,17 @@ pub const CAP_AGENT_CARDS_CATALOG_EDIT: &str = "agent-cards-catalog-edit";
 /// arm is not `#[cfg]`-gated.
 pub const CAP_AGENT_OPENED: &str = "agent-opened";
 
+/// Capability string for PRD #2557's fleet view:
+/// [`AttachRequest::ListFleetViews`], [`AttachRequest::RequestFleetView`] and
+/// [`AttachRequest::FleetControl`]. Each is withheld by its
+/// [`crate::daemon_client::DaemonClient`] method unless the `Hello` on the
+/// same connection named this, so no [`PROTOCOL_VERSION`] bump: an older
+/// daemon is sent nothing, and a client shows no Fleet mode for it.
+/// Advertised on every platform: none of the three arms is `#[cfg]`-gated.
+/// The daemon's side is not behind the experimental flag; only the desktop's
+/// Fleet segment is (CLAUDE.md rule 9).
+pub const CAP_FLEET_VIEW: &str = "fleet-view";
+
 /// Capability string for [`AttachRequest::ListOutcomes`] (PRD #1666 part 3,
 /// round 5, plan D10): the deck's recovery rows — reports and dispatch results
 /// set aside because their recipient was gone. Sent only by
@@ -1568,6 +1579,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_RESTORE_AGENTS,
     CAP_REARM_ORCHESTRATOR,
     CAP_AGENT_OPENED,
+    CAP_FLEET_VIEW,
 ];
 #[cfg(not(unix))]
 pub const DAEMON_CAPABILITIES: &[&str] = &[
@@ -1604,6 +1616,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_INTERRUPTED_WORK,
     CAP_REARM_ORCHESTRATOR,
     CAP_AGENT_OPENED,
+    CAP_FLEET_VIEW,
 ];
 
 // ---------------------------------------------------------------------------
@@ -3739,6 +3752,51 @@ pub enum AttachRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent_id: Option<String>,
     },
+    /// PRD #2557: every live dispatcher's latest fleet view, with the deck's
+    /// facts for what it names, its request state and the controls pressed,
+    /// and the agents that belong to no dispatcher. **Read-only: sends
+    /// nothing to any agent.** The reply rides back on
+    /// [`AttachResponse::fleet_views`]. **Withheld unless the daemon
+    /// advertises [`CAP_FLEET_VIEW`]** on the connection that carries it, so
+    /// no [`PROTOCOL_VERSION`] bump.
+    ListFleetViews,
+    /// PRD #2557: ask the dispatcher in `dispatcher_pane_id` for a fresh view
+    /// — only if `force` (the user pressed Refresh), or it has none, or its
+    /// view is older than the max age, and only when no unanswered request
+    /// younger than the answer timeout is outstanding
+    /// ([`crate::fleet_view_store::request`]). The reply rides back on
+    /// [`AttachResponse::fleet_view_request`]. Withheld like
+    /// [`Self::ListFleetViews`].
+    RequestFleetView {
+        dispatcher_pane_id: String,
+        #[serde(default)]
+        force: bool,
+    },
+    /// PRD #2557: the user pressed control `source_component_id` in revision
+    /// `revision` of a dispatcher's view: send exactly `text` to that
+    /// dispatcher's inbox. `request_id` names the press, so a repeat answers
+    /// the first press's message id and sends nothing again
+    /// ([`crate::fleet_view_store::control`]). The reply rides back on
+    /// [`AttachResponse::fleet_control`]. Withheld like
+    /// [`Self::ListFleetViews`].
+    FleetControl {
+        dispatcher_pane_id: String,
+        revision: u64,
+        /// The listing's `view_id` of the view the control was pressed in;
+        /// the daemon refuses a control without it, or naming a view it no
+        /// longer shows. Optional on the wire only so the field is additive.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        view_id: Option<String>,
+        source_component_id: String,
+        text: String,
+        /// What the user chose or typed, by input path, for every
+        /// placeholder of a PromptButton's text; the daemon fills the
+        /// template with them and requires exactly `text`
+        /// ([`crate::fleet_view::ValidatedView::check_control`]).
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        values: std::collections::BTreeMap<String, crate::fleet_view::ControlValue>,
+        request_id: String,
+    },
     /// PRD #1666 part 3 (Q35-14b, OQ10): the `e2e` build's control of an
     /// installed generation's arm page: `operation` `publish` or `withdraw`
     /// puts up or takes back its one test liability through the records and
@@ -4715,6 +4773,19 @@ pub struct AttachResponse {
     /// capability-gated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card_catalog_edit: Option<crate::card_catalog::EditableCardCatalog>,
+    /// PRD #2557: the answer to [`AttachRequest::ListFleetViews`]. Additive
+    /// and optional; the request is capability-gated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fleet_views: Option<crate::fleet_view_store::FleetViewList>,
+    /// PRD #2557: the answer to [`AttachRequest::RequestFleetView`]. Additive
+    /// and optional; the request is capability-gated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fleet_view_request: Option<crate::fleet_view_store::FleetViewRequestResult>,
+    /// PRD #2557: the answer to [`AttachRequest::FleetControl`]; a refusal is
+    /// `ok: false` with the reason. Additive and optional; the request is
+    /// capability-gated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fleet_control: Option<crate::fleet_view_store::FleetControlResult>,
     /// PRD #1666 part 3 (Q35-15): the `e2e` build's answer to
     /// [`AttachRequest::E2eComposerControl`]'s `fence-status`. Compiled into
     /// that build alone, which is the only one that can ask for it.
@@ -8674,6 +8745,63 @@ async fn handle_connection(
             crate::agent_cards::agent_opened(&registry, &state, &pane_id, agent_id.as_deref())
                 .await;
             write_resp(&mut stream, &AttachResponse::ok()).await?
+        }
+        AttachRequest::ListFleetViews => {
+            let resp = match crate::fleet_view_store::list(&registry, &state).await {
+                Ok(list) => AttachResponse {
+                    fleet_views: Some(list),
+                    ..AttachResponse::ok()
+                },
+                Err(stalled) => AttachResponse::err(format!("list-fleet-views: {stalled}")),
+            };
+            write_resp(&mut stream, &resp).await?
+        }
+        AttachRequest::RequestFleetView {
+            dispatcher_pane_id,
+            force,
+        } => {
+            let resp = match crate::fleet_view_store::request(
+                &registry,
+                &state,
+                &dispatcher_pane_id,
+                force,
+            )
+            .await
+            {
+                Ok(result) => AttachResponse {
+                    fleet_view_request: Some(result),
+                    ..AttachResponse::ok()
+                },
+                Err(reason) => AttachResponse::err(format!("request-fleet-view: {reason}")),
+            };
+            write_resp(&mut stream, &resp).await?
+        }
+        AttachRequest::FleetControl {
+            dispatcher_pane_id,
+            revision,
+            view_id,
+            source_component_id,
+            text,
+            values,
+            request_id,
+        } => {
+            let request = crate::fleet_view_store::FleetControlRequest {
+                dispatcher_pane_id,
+                revision,
+                view_id,
+                source_component_id,
+                text,
+                values,
+                request_id,
+            };
+            let resp = match crate::fleet_view_store::control(&registry, &state, request).await {
+                Ok(result) => AttachResponse {
+                    fleet_control: Some(result),
+                    ..AttachResponse::ok()
+                },
+                Err(reason) => AttachResponse::err(format!("fleet-control: {reason}")),
+            };
+            write_resp(&mut stream, &resp).await?
         }
         AttachRequest::AgentCardCatalog => {
             let catalog = registry.agent_cards().catalog();

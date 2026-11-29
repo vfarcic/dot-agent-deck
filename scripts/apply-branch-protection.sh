@@ -41,11 +41,11 @@ RULESET_NAME="${RULESET_NAME:-main-protected}"
 # collaborator list is the maintainer list (MAINTAINERS.md).
 #
 # `.github/CODEOWNERS` exists but is not a second gate: it holds a single
-# pathless rule (`* @vfarcic @prageethw`) and `require_code_owner_review` stays
-# false below, so any maintainer's approval satisfies this count. It is there
+# pathless rule (`* @vfarcic`) and `require_code_owner_review` stays false
+# below, so a code owner's approval is not required; any approval counts. It is there
 # purely as a ROUTER — GitHub omits the author when auto-requesting review from
-# code owners, so the pathless rule requests the other maintainer on every pull
-# request without anyone remembering a flag. What was deliberately rejected is
+# code owners, so the rule requests the owner's review on a pull request someone
+# else opens, and nobody's on the owner's own. What was deliberately rejected is
 # *per-path* ownership: with one shared maintainer set there is nothing to
 # route, and a hardcoded path list goes stale silently on every rename.
 REQUIRED_APPROVALS="${REQUIRED_APPROVALS:-1}"

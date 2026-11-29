@@ -47,6 +47,6 @@ If the source file doesn't exist, skip this step silently.
 ## Guidelines
 
 - **Descriptive names**: Branch names describe the feature, not just the PRD number
-- **Base on main**: Always branches from `main` for new feature work
+- **Base on origin's main**: the script fetches `origin` and cuts the branch from `origin/<default branch>`, so the worktree starts from the latest `main` whatever state the local checkout is in; it does not move the local `main`
 - **Clean names**: The script keeps branch names concise and URL-safe
 

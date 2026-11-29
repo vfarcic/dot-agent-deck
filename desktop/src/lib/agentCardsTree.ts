@@ -419,7 +419,19 @@ const MAX_ISSUE_LABEL_ENTRIES_SCANNED = MAX_ISSUE_LABELS * 5;
  * read.
  */
 export function issueLabels(ref: AgentCardCheckedRef): IssueLabelView[] {
-  if (ref.kind !== "issue" || ref.result.status !== "checked") return [];
+  if (ref.kind !== "issue") return [];
+  return checkedRefLabels(ref);
+}
+
+/**
+ * PRD #2557 (review of 2026-11-28, finding 5) — a checked pull request's or
+ * issue's labels, bounded and validated exactly as {@link issueLabels}. The
+ * Fleet view draws them beside a DeckRef, where a pull request's labels say
+ * why the deck reads it as needing a person (`needs-human-eye`); the cards
+ * keep {@link issueLabels}, which draws an issue's only.
+ */
+export function checkedRefLabels(ref: AgentCardCheckedRef): IssueLabelView[] {
+  if ((ref.kind !== "issue" && ref.kind !== "pull_request") || ref.result.status !== "checked") return [];
   const labels = (ref.result as { labels?: unknown }).labels;
   if (!Array.isArray(labels)) return [];
   const kept: IssueLabelView[] = [];

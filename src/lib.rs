@@ -95,6 +95,8 @@ pub mod embedded_pane;
 // PRD #1419 Decision 4: the user docs embedded at build time for `docs [topic]`.
 pub mod embedded_docs;
 pub mod ended_role;
+#[cfg(unix)]
+pub mod enter_verified;
 // Issue #1121: the endpoint I/O that `platform::paths`' pure resolvers must not
 // do — creating the owner-only fallback directory, and the connect side's
 // read-only probe of the pre-#1121 endpoint spelling.
@@ -110,6 +112,10 @@ pub mod event_subscriber;
 // PRD #1666 part 3 round 5-wake: whether a parsed frame was drawn for the PTY's current width.
 pub mod evidence_state;
 pub mod features;
+// PRD #2557: the fleet view's component catalog and the validator every view passes.
+pub mod fleet_view;
+pub mod fleet_view_cli;
+pub mod fleet_view_store;
 // Issue #2418: strict parsing of the PR/issue references agents report on cards.
 pub mod github_refs;
 pub mod guarded;

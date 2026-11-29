@@ -561,6 +561,13 @@ pub struct CommandRow {
     /// another row, and taking no required param or exactly the redirecting
     /// row's params by name and kind ([`TableError::UnknownUnavailableRedirect`]).
     pub unavailable_redirects: Option<String>,
+    /// PRD #2557 — whether the agent dashboard this row speaks of offers the
+    /// Fleet view. `true` as parsed; `false` in every row of [`table_for`]'s
+    /// table for a window whose `show_desktop_fleet_view()` is off, where
+    /// [`ParamKind::OverviewMode`] then neither resolves nor names the fleet.
+    /// Not a column: what a row says about Fleet is the presentation gate's
+    /// to decide, never the table author's.
+    pub offers_fleet_view: bool,
 }
 
 /// How a row's ACTION is held against the transcript before it dispatches
@@ -916,6 +923,7 @@ impl CommandTable {
                 must_not_say,
                 action_words,
                 unavailable_redirects: row.unavailable_redirects,
+                offers_fleet_view: true,
             });
         }
 
@@ -1254,6 +1262,77 @@ pub fn table() -> &'static CommandTable {
     })
 }
 
+/// PRD #2557 — the rows only the agent dashboard's Fleet view serves: its
+/// Refresh, its buttons and its choices. While the Fleet view is hidden
+/// (`show_desktop_fleet_view()` off) [`table_for`] leaves them out, so neither
+/// the discovery overlay nor the Commands backend sees them.
+pub const FLEET_VIEW_ROWS: [&str; 7] = [
+    "refresh_fleet_view",
+    "press_fleet_control",
+    "send_fleet_control_again",
+    "dismiss_fleet_uncertain",
+    "pick_fleet_choice",
+    "unpick_fleet_choice",
+    "clear_fleet_choice",
+];
+
+/// The row that switches the dashboard's view, whose wording names the Fleet
+/// view as one of them.
+const OVERVIEW_MODE_ROW: &str = "set_overview_mode";
+
+/// [`OVERVIEW_MODE_ROW`]'s `description` while the Fleet view is hidden: the
+/// two views the dashboard then has, in the words it had before PRD #2557.
+/// `commands.toml` holds the wording with the fleet, the one a window showing
+/// it reads; graduating the Fleet view deletes this and [`table_for`].
+const OVERVIEW_MODE_DESCRIPTION_WITHOUT_FLEET: &str = r#"Switch the agent dashboard between its two views: the table (one row per agent)
+and the cards (one card per agent, the agents each one started in a tree under it, showing what
+each agent is doing and what it needs). Use when the user asks to show cards, the card view, switch to
+cards, show the table, the list view, or back to the table. Set `view` to "table" or "cards".
+Showing the dashboard itself is `open_overview`; filtering its rows is `filter_dashboard`. Read
+`dashboard` beside this table: while `dashboard.needs_you_only` is true, "show all cards", "show
+every card" and "show all" are NOT this one: they turn Needs you only off,
+which is `filter_needs_you_cards` with `needs_you` = "off". While it is false and `dashboard.view` is
+"table", "show all cards" means this row with `view` = "cards"."#;
+
+/// [`OVERVIEW_MODE_ROW`]'s `asks_to` while the Fleet view is hidden.
+const OVERVIEW_MODE_ASKS_TO_WITHOUT_FLEET: &str =
+    "switch the agent dashboard between the table and the cards";
+
+/// The table voice offers and resolves against in a window that does, or does
+/// not, show the agent dashboard's Fleet view (PRD #2557).
+///
+/// `show_fleet_view` is an argument rather than a read of the flag, so the
+/// command seams in `lib.rs` are where `features::show_desktop_fleet_view()`
+/// is called (CLAUDE.md rule 9: gate at the seam), as [`super::schema::hidden_by_flag`]
+/// takes `show_deck`. With it on this is [`table`], unchanged. With it off it
+/// is the table a build without the Fleet view had: no [`FLEET_VIEW_ROWS`],
+/// and [`OVERVIEW_MODE_ROW`] describing two views, with every row's
+/// [`CommandRow::offers_fleet_view`] false. It is a presentation gate: it
+/// decides what voice offers, sends to the Commands backend and resolves, and
+/// changes nothing about what any row does.
+pub fn table_for(show_fleet_view: bool) -> &'static CommandTable {
+    if show_fleet_view {
+        return table();
+    }
+    static WITHOUT_FLEET_VIEW: OnceLock<CommandTable> = OnceLock::new();
+    WITHOUT_FLEET_VIEW.get_or_init(|| CommandTable {
+        commands: table()
+            .rows()
+            .iter()
+            .filter(|row| !FLEET_VIEW_ROWS.contains(&row.id.as_str()))
+            .map(|row| {
+                let mut row = row.clone();
+                row.offers_fleet_view = false;
+                if row.id == OVERVIEW_MODE_ROW {
+                    row.description = OVERVIEW_MODE_DESCRIPTION_WITHOUT_FLEET.to_string();
+                    row.asks_to = OVERVIEW_MODE_ASKS_TO_WITHOUT_FLEET.to_string();
+                }
+                row
+            })
+            .collect(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1530,6 +1609,22 @@ mod tests {
                     vec!["deck"]
                 ), // PRD #2374: the agent cards, on the dashboard and, since PR #2491, the agent pane.
                 ("set_overview_mode", "setOverviewMode", vec!["overview"]),
+                // PRD #2557: the Fleet view's Refresh and its buttons.
+                ("refresh_fleet_view", "refreshFleetView", vec!["overview"]),
+                ("press_fleet_control", "pressFleetControl", vec!["overview"]),
+                (
+                    "send_fleet_control_again",
+                    "sendFleetControlAgain",
+                    vec!["overview"]
+                ),
+                (
+                    "dismiss_fleet_uncertain",
+                    "dismissFleetUncertain",
+                    vec!["overview"]
+                ),
+                ("pick_fleet_choice", "pickFleetChoice", vec!["overview"]),
+                ("unpick_fleet_choice", "unpickFleetChoice", vec!["overview"]),
+                ("clear_fleet_choice", "clearFleetChoice", vec!["overview"]),
                 (
                     "show_agent_card",
                     "showAgentCard",
@@ -2635,6 +2730,13 @@ mod tests {
                 // decision 2026-11-25: moving between agents and the Card
                 // panel are the agent pane's, below.
                 "set_overview_mode",
+                "refresh_fleet_view",
+                "press_fleet_control",
+                "send_fleet_control_again",
+                "dismiss_fleet_uncertain",
+                "pick_fleet_choice",
+                "unpick_fleet_choice",
+                "clear_fleet_choice",
                 "show_agent_card",
                 "next_needs_you_card",
                 "filter_needs_you_cards",
@@ -3855,6 +3957,64 @@ mod tests {
         assert!(table.row("open_agent").is_some());
         assert!(table.row("open_Agent").is_none());
         assert!(table.row(NO_MATCH_ACTION).is_none());
+    }
+
+    /// Scenario (PRD #2557, round 18): the table voice uses in a window
+    /// without the Fleet view has none of its seven rows, and the view switch
+    /// describes and refuses with two views and no word of the fleet; every
+    /// other row is the shipped one, in the shipped order. With the Fleet view
+    /// shown it is the shipped table itself.
+    #[test]
+    fn voice_table_for_a_hidden_fleet_view_is_the_table_without_it() {
+        let full = super::table();
+        assert!(std::ptr::eq(table_for(true), full));
+        for id in FLEET_VIEW_ROWS {
+            assert!(full.row(id).is_some(), "{id} is a shipped row");
+        }
+
+        let hidden = table_for(false);
+        for id in FLEET_VIEW_ROWS {
+            assert!(hidden.row(id).is_none(), "{id} is offered without Fleet");
+        }
+        let switch = hidden.row(OVERVIEW_MODE_ROW).expect("the view switch");
+        for text in [&switch.description, &switch.asks_to, &switch.try_saying] {
+            assert!(!text.to_lowercase().contains("fleet"), "{text}");
+        }
+        assert!(switch.description.contains("between its two views"));
+        assert!(hidden.rows().iter().all(|row| !row.offers_fleet_view));
+        assert!(full.rows().iter().all(|row| row.offers_fleet_view));
+
+        let others = |table: &CommandTable| -> Vec<CommandRow> {
+            table
+                .rows()
+                .iter()
+                .filter(|row| !FLEET_VIEW_ROWS.contains(&row.id.as_str()))
+                .filter(|row| row.id != OVERVIEW_MODE_ROW)
+                .map(|row| CommandRow {
+                    offers_fleet_view: true,
+                    ..row.clone()
+                })
+                .collect()
+        };
+        assert_eq!(others(hidden), others(full));
+    }
+
+    /// Scenario (PRD #2557): every shipped row whose id or registry entry
+    /// names the fleet is one [`table_for`] leaves out while the Fleet view is
+    /// hidden, so a Fleet row added later cannot reach a window without it by
+    /// being left off the list.
+    #[test]
+    fn voice_table_every_fleet_row_is_gated() {
+        for row in super::table().rows() {
+            let names_fleet =
+                row.id.contains("fleet") || row.invoke.to_lowercase().contains("fleet");
+            assert_eq!(
+                names_fleet,
+                FLEET_VIEW_ROWS.contains(&row.id.as_str()),
+                "{}",
+                row.id
+            );
+        }
     }
 }
 

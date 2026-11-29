@@ -168,7 +168,9 @@ pub const TOOL_INSTRUCTIONS: &str = "Pick the Agent Deck action the user asked f
     `new_agent_form`, when present, is the New \
     agent dialog's form: `modes` are the Mode chips it offers and `agent_types` \
     the agents whose default command it can put in Command, and a `mode_ref` or `agent_type_ref` param \
-    names one of THOSE. \
+    names one of THOSE. An utterance that is only one of those `modes` \
+    chooses that chip (`choose_mode`), even when an agent could be called the same: the form is what \
+    the user is looking at. \
     `orchestrations` lists the orchestrations among those agents by `title`, with \
     their roles; an `orchestration_ref` param names one of them. When the user refers to a daemon, a directory or an \
     orchestration by its position or by what kind of thing it is rather than by a \
@@ -179,7 +181,7 @@ pub const TOOL_INSTRUCTIONS: &str = "Pick the Agent Deck action the user asked f
     stopping. An action that stops something only ASKS: the app shows a \
     confirmation and the user confirms by hand, so pick it whenever the user \
     asked to stop, however urgently. A request to start something — launch, start, \
-    create, run — is answered by an action that starts or opens it, however urgently it is said. Write no prose; the app writes what the \
+    create, run, begin, kick off, execute — is answered by an action that starts or opens it, however urgently it is said. Write no prose; the app writes what the \
     user reads.";
 
 /// The description of the answer's `steps` field (PRD #1184): how to answer
@@ -614,6 +616,13 @@ mod tests {
                 "retry_inbox_message".to_string(),
                 "cancel_inbox_message".to_string(),
                 "set_overview_mode".to_string(),
+                "refresh_fleet_view".to_string(),
+                "press_fleet_control".to_string(),
+                "send_fleet_control_again".to_string(),
+                "dismiss_fleet_uncertain".to_string(),
+                "pick_fleet_choice".to_string(),
+                "unpick_fleet_choice".to_string(),
+                "clear_fleet_choice".to_string(),
                 "show_agent_card".to_string(),
                 "next_agent_card".to_string(),
                 "previous_agent_card".to_string(),
@@ -759,6 +768,13 @@ mod tests {
                 "retry_inbox_message",
                 "cancel_inbox_message",
                 "set_overview_mode",
+                "refresh_fleet_view",
+                "press_fleet_control",
+                "send_fleet_control_again",
+                "dismiss_fleet_uncertain",
+                "pick_fleet_choice",
+                "unpick_fleet_choice",
+                "clear_fleet_choice",
                 "show_agent_card",
                 "next_agent_card",
                 "previous_agent_card",
@@ -1028,6 +1044,13 @@ mod tests {
                 ("retry_inbox_message".to_string(), true),
                 ("cancel_inbox_message".to_string(), true),
                 ("set_overview_mode".to_string(), false),
+                ("refresh_fleet_view".to_string(), false),
+                ("press_fleet_control".to_string(), false),
+                ("send_fleet_control_again".to_string(), false),
+                ("dismiss_fleet_uncertain".to_string(), false),
+                ("pick_fleet_choice".to_string(), false),
+                ("unpick_fleet_choice".to_string(), false),
+                ("clear_fleet_choice".to_string(), false),
                 ("show_agent_card".to_string(), false),
                 ("next_agent_card".to_string(), false),
                 ("previous_agent_card".to_string(), false),
@@ -1145,6 +1168,13 @@ mod tests {
                 ("cancel_inbox_message".to_string(), false),
                 // PRD #2374: the agent cards, on the dashboard only.
                 ("set_overview_mode".to_string(), true),
+                ("refresh_fleet_view".to_string(), true),
+                ("press_fleet_control".to_string(), true),
+                ("send_fleet_control_again".to_string(), true),
+                ("dismiss_fleet_uncertain".to_string(), true),
+                ("pick_fleet_choice".to_string(), true),
+                ("unpick_fleet_choice".to_string(), true),
+                ("clear_fleet_choice".to_string(), true),
                 ("show_agent_card".to_string(), true),
                 ("next_agent_card".to_string(), false),
                 ("previous_agent_card".to_string(), false),
@@ -1255,6 +1285,13 @@ mod tests {
                 ("retry_inbox_message".to_string(), false),
                 ("cancel_inbox_message".to_string(), false),
                 ("set_overview_mode".to_string(), false),
+                ("refresh_fleet_view".to_string(), false),
+                ("press_fleet_control".to_string(), false),
+                ("send_fleet_control_again".to_string(), false),
+                ("dismiss_fleet_uncertain".to_string(), false),
+                ("pick_fleet_choice".to_string(), false),
+                ("unpick_fleet_choice".to_string(), false),
+                ("clear_fleet_choice".to_string(), false),
                 ("show_agent_card".to_string(), true),
                 ("next_agent_card".to_string(), true),
                 ("previous_agent_card".to_string(), true),

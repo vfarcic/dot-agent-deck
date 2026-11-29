@@ -419,12 +419,14 @@ pub struct VoiceDashboard {
     pub needs_you_only: bool,
 }
 
-/// The agent dashboard's two views, as [`VoiceDashboard`] names them.
+/// The agent dashboard's views, as [`VoiceDashboard`] names them. PRD #2557
+/// adds Fleet, which the dashboard offers only behind the experimental flag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DashboardView {
     Table,
     Cards,
+    Fleet,
 }
 
 impl DashboardView {
@@ -433,6 +435,7 @@ impl DashboardView {
         match self {
             DashboardView::Table => "table",
             DashboardView::Cards => "cards",
+            DashboardView::Fleet => "fleet",
         }
     }
 }
@@ -476,7 +479,8 @@ pub use schema::{
     annotate_for, annotate_with, needs_labels, tool_schema,
 };
 pub use table::{
-    CommandRow, CommandTable, NO_MATCH_ACTION, ParamKind, ParamSpec, Requirement, Screen, table,
+    CommandRow, CommandTable, FLEET_VIEW_ROWS, NO_MATCH_ACTION, ParamKind, ParamSpec, Requirement,
+    Screen, table, table_for,
 };
 pub use transcribe::{
     HttpTranscriber, StubTranscriber, TRANSCRIBE_TIMEOUT, Transcriber, TranscriptionError,

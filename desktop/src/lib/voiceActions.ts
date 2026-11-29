@@ -670,6 +670,55 @@ export type VoiceActionContext = {
   /** Show the dashboard as its table or as cards (remembered per window). */
   setOverviewMode: (mode: OverviewMode) => string | undefined;
   /**
+   * PRD #2557 — ask the dispatcher in `dispatcherPaneId` for a fresh Fleet
+   * view, as its Refresh does; with no pane, every dispatcher Fleet shows.
+   */
+  refreshFleetView: (dispatcherPaneId?: string) => string | undefined;
+  /**
+   * PRD #2557 — press the Fleet control whose text, as it shows it, is `text`:
+   * its exact text goes to the dispatcher that composed it. Refused when no
+   * control, or more than one, shows that text.
+   */
+  pressFleetControl: (text: string) => string | undefined | Promise<string | undefined>;
+  /**
+   * PRD #2557 — send again the Fleet control whose text is `text`, after a
+   * press of it was not confirmed and may have been sent: a new press with a
+   * new request id, so the dispatcher may get the text twice. Refused when
+   * no press of that control is waiting to be confirmed, and found by the
+   * same rules as {@link pressFleetControl}.
+   */
+  sendFleetControlAgain: (text: string) => string | undefined | Promise<string | undefined>;
+  /**
+   * PRD #2557 — clear the unconfirmed press of the Fleet control whose
+   * unconfirmed text is `text`, once the user checked ("I checked, clear
+   * this"): nothing is sent, and the button works again. Refused when no
+   * press of that text is waiting to be confirmed.
+   */
+  dismissFleetUncertain: (text: string) => string | undefined;
+  /**
+   * PRD #2557 — pick the option (or, in a multiple-choice picker, the
+   * options: "alpha and beta") of a Fleet view's ChoicePicker that `text`
+   * names. A click passes a context bound to its own picker and option.
+   * Refused when no picker, or more than one, offers what `text` names.
+   */
+  pickFleetChoice: (text: string) => string | undefined | void;
+  /**
+   * PRD #2557 — take the option(s) `text` names out of the Fleet view
+   * ChoicePicker that offers them ("unpick gamma"). It only removes options:
+   * refused when what `text` names is ambiguous (two options, a whole option
+   * and several split on "and", or a choice's label as well), not offered or
+   * not picked, and when `text` is only a choice's label, which
+   * `clearFleetChoice` empties.
+   */
+  unpickFleetChoice: (text: string) => string | undefined | void;
+  /**
+   * PRD #2557 — empty the Fleet view ChoicePicker labelled `text` ("clear
+   * which"), or, for "picks", the one choice holding any. It never takes an
+   * option out by its words (`unpickFleetChoice` does): refused when `text`
+   * names an option, more than one choice, or nothing.
+   */
+  clearFleetChoice: (text: string) => string | undefined | void;
+  /**
    * PR #2491 decision 2026-11-26 — open one agent's pane from its card: on
    * Terminal (`"terminal"`, a click on the card or the table's Show card), on
    * its Card tab (`"card"`, voice's "show the coder's card"), or on its Card
@@ -852,6 +901,15 @@ export const PULL_REQUEST_CLOSED = "Closed.";
 
 /** PRD #2374 — what a card row says when the words named no mode, filter, action or reply it can use. */
 const CARD_MODE_UNHEARD = "Say whether you want the table or the cards.";
+/** PRD #2557 — the same while the Fleet view is shown, which makes it a third view. */
+const CARD_MODE_UNHEARD_WITH_FLEET = "Say whether you want the table, the cards or the fleet.";
+/** PRD #2557 — what pressing a Fleet control by voice says when no words for its text were heard. */
+const FLEET_CONTROL_UNHEARD = "Say the text of the button to press.";
+const FLEET_CONTROL_AGAIN_UNHEARD = "Say the text of the button to send again.";
+const FLEET_DISMISS_UNHEARD = "Say the text of the button whose unconfirmed press you checked, such as “I checked” and its text.";
+const FLEET_PICK_UNHEARD = "Say which option to pick, such as “pick merge”.";
+const FLEET_UNPICK_UNHEARD = "Say which option to unpick, such as “unpick gamma”.";
+const FLEET_CLEAR_UNHEARD = "Say which choice to clear, such as “clear” and its label, or “clear picks”.";
 const CARD_FILTER_UNHEARD = "Say whether you want only the cards that need you, or every card.";
 const CARD_ACTION_UNHEARD = "Say which of the card's actions to press, by the label on its button.";
 const CARD_BATCH_UNHEARD = "Say which action to send to the card and every card under it, by the label on its button.";
@@ -1587,12 +1645,96 @@ export const VOICE_ACTIONS = {
      because voice has no confirm step of its own (PRD #802 D5). `reportRefused` is read through `?.` for
      `showHostMetrics`' reason: a button serves no voice surface. */
   setOverviewMode: {
-    label: "Show the agent dashboard as a table or as cards",
+    label: "Show the agent dashboard as a table, as cards or as the fleet",
     voice: true,
     needs: ["setOverviewMode"],
-    run: (context: Pick<VoiceActionContext, "setOverviewMode"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "overviewMode">) => {
-      const refused = target?.overviewMode ? context.setOverviewMode(target.overviewMode) : CARD_MODE_UNHEARD;
+    /* PRD #2557: the Fleet view's members are published only while it is
+       shown (`useFleetView`, behind `showFleetView`), so the fleet is named
+       as a view only then. */
+    run: (context: Pick<VoiceActionContext, "setOverviewMode"> & Partial<Pick<VoiceActionContext, "reportRefused" | "refreshFleetView">>, target?: Pick<VoiceDispatchTarget, "overviewMode">) => {
+      const refused = target?.overviewMode ? context.setOverviewMode(target.overviewMode) : context.refreshFleetView ? CARD_MODE_UNHEARD_WITH_FLEET : CARD_MODE_UNHEARD;
       if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+
+  /* PRD #2557 — the Fleet view. Its Refresh and every control a dispatcher
+     composed dispatch through these; a click passes a context bound to its
+     own dispatcher and button, voice the overview's, which finds them. Each
+     control sends exactly the text it shows, to the dispatcher that composed
+     it, and nothing else. */
+  refreshFleetView: {
+    label: "Ask a dispatcher for a fresh Fleet view",
+    voice: true,
+    needs: ["refreshFleetView"],
+    run: (context: Pick<VoiceActionContext, "refreshFleetView"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "dispatcherPaneId">) => {
+      const refused = context.refreshFleetView(target?.dispatcherPaneId);
+      if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+  pressFleetControl: {
+    label: "Press a button of a dispatcher's Fleet view",
+    voice: true,
+    needs: ["pressFleetControl"],
+    run: async (context: Pick<VoiceActionContext, "pressFleetControl"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "text">) => {
+      const refused = target?.text ? await context.pressFleetControl(target.text) : FLEET_CONTROL_UNHEARD;
+      if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+  /* A press that was not confirmed may have been sent, so its button waits;
+     Send again sends the text as a new press, which may arrive twice. */
+  sendFleetControlAgain: {
+    label: "Send a Fleet view button's text again, possibly twice",
+    voice: true,
+    needs: ["sendFleetControlAgain"],
+    run: async (context: Pick<VoiceActionContext, "sendFleetControlAgain"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "text">) => {
+      const refused = target?.text ? await context.sendFleetControlAgain(target.text) : FLEET_CONTROL_AGAIN_UNHEARD;
+      if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+  /* The user checked an unconfirmed press and wants its button back:
+     nothing is sent (round 15 of the 2026-11-28 review). */
+  dismissFleetUncertain: {
+    label: "Clear a Fleet view button's unconfirmed press without sending anything",
+    voice: true,
+    needs: ["dismissFleetUncertain"],
+    run: (context: Pick<VoiceActionContext, "dismissFleetUncertain"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "text">) => {
+      const refused = target?.text ? context.dismissFleetUncertain(target.text) : FLEET_DISMISS_UNHEARD;
+      if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+  /* A pick only fills the text a PromptButton shows; nothing is sent until
+     that button is pressed (`pressFleetControl`). */
+  pickFleetChoice: {
+    label: "Pick an option of a dispatcher's Fleet view",
+    voice: true,
+    needs: ["pickFleetChoice"],
+    run: (context: Pick<VoiceActionContext, "pickFleetChoice"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "text">) => {
+      const refused = target?.text ? context.pickFleetChoice(target.text) : FLEET_PICK_UNHEARD;
+      if (typeof refused === "string") context.reportRefused?.(refused);
+    },
+  },
+  /* The other half of a pick: a spoken "unpick gamma" or "clear which"
+     changes the text a PromptButton shows and sends nothing. The mouse and
+     keyboard unpick through `pickFleetChoice`'s click, which toggles. */
+  unpickFleetChoice: {
+    label: "Unpick an option of a dispatcher's Fleet view, or clear a choice",
+    voice: true,
+    needs: ["unpickFleetChoice"],
+    run: (context: Pick<VoiceActionContext, "unpickFleetChoice"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "text">) => {
+      const refused = target?.text ? context.unpickFleetChoice(target.text) : FLEET_UNPICK_UNHEARD;
+      if (typeof refused === "string") context.reportRefused?.(refused);
+    },
+  },
+  /* "clear which" or "clear picks": a whole choice emptied, by its label.
+     Sends nothing. A separate verb from unpicking, so words that are a
+     choice's label and also options never do the one meant for the other. */
+  clearFleetChoice: {
+    label: "Clear a choice of a dispatcher's Fleet view",
+    voice: true,
+    needs: ["clearFleetChoice"],
+    run: (context: Pick<VoiceActionContext, "clearFleetChoice"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "text">) => {
+      const refused = target?.text ? context.clearFleetChoice(target.text) : FLEET_CLEAR_UNHEARD;
+      if (typeof refused === "string") context.reportRefused?.(refused);
     },
   },
 
@@ -2565,6 +2707,8 @@ export type VoiceDispatchTarget = AgentViewTarget & {
   overviewMode?: OverviewMode;
   /** PRD #2374 — whether a `filter_needs_you_cards` dispatch asks for only the cards that need the user. */
   needsYouOnly?: boolean;
+  /** PRD #2557 — the dispatcher a Fleet Refresh names, by its pane. */
+  dispatcherPaneId?: string;
   /** PRD #2374 — the card action a button presses, by the daemon's id. */
   cardActionId?: string;
   /** PRD #2374 — the card action a `run_card_action` dispatch names, by its label as the user said it. */
@@ -2748,7 +2892,7 @@ export type PullRequestContext = Pick<VoiceActionContext, "openPullRequest" | "o
 export type VoiceOverviewContext = Pick<VoiceActionContext, "openNewAgent" | "closeNewAgent" | "openDirectory" | "goToParentDirectory" | "useThisDirectory" | "filterDirectories" | "clearDirectoryFilter" | NewAgentFormMember | "confirmStopAgent" | "confirmCloseOrchestration" | "confirmGenerateConfig" | "scrollDashboard" | "revealAgent" | "showHostMetrics" | "closeHostMetrics" | "showDashboardCounters" | "closeDashboardCounters" | "showInterruptedWork" | "hideInterruptedWork" | "interruptedDialog" | AgentCardMember>;
 
 /** PRD #2374 — the agent cards' members, served by the overview. */
-type AgentCardMember = "setOverviewMode" | "showAgentCard" | "stepAgentCard" | "setNeedsYouFilter" | "closeCardReview" | "runCardAction" | "confirmCardAction" | "toggleOverviewRowMenu" | "setCardTree" | "openCardReference" | "runCardActionBatch" | "clearCardSelection" | "toggleCardSelected" | "runSelectionBatch" | "sendCardBatch" | "closeCardBatch" | CardActionsEditorMember;
+type AgentCardMember = "setOverviewMode" | "refreshFleetView" | "pressFleetControl" | "sendFleetControlAgain" | "dismissFleetUncertain" | "pickFleetChoice" | "unpickFleetChoice" | "clearFleetChoice" | "showAgentCard" | "stepAgentCard" | "setNeedsYouFilter" | "closeCardReview" | "runCardAction" | "confirmCardAction" | "toggleOverviewRowMenu" | "setCardTree" | "openCardReference" | "runCardActionBatch" | "clearCardSelection" | "toggleCardSelected" | "runSelectionBatch" | "sendCardBatch" | "closeCardBatch" | CardActionsEditorMember;
 
 /** PRD #2374 decision 2026-11-24 — the card actions editor's members, served by the overview. */
 /** PR #2491 decision 2026-11-25 — "open card actions" with several daemons and none named: the sentence, and the daemons to choose from. */

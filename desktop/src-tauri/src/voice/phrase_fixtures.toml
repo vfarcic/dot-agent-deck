@@ -2613,14 +2613,19 @@ dialog = true
 action = "clear_directory_filter"
 outcome = "dispatch"
 
-# The negative: with no listing on screen there is no Filter box, so the filter
-# is refused as not available here and nothing is set.
+# With no listing on screen there is no directory Filter box, so "filter docs"
+# is the agent dashboard's own filter by text (issue #1496, which came after
+# this fixture): `filter_dashboard`, never `filter_directories`. Until issue
+# #2138 this fixture expected `filter_directories` refused as not available —
+# written before the dashboard had a filter, and answered `filter_dashboard` in
+# 4 of 4 full runs on 2026-11-28, which is what `docs/desktop/voice.md` says
+# "filter by" words do on the dashboard.
 [[fixtures]]
 name = "filter-directories-dialog-closed"
 utterance = "filter docs"
 screen = "overview"
-action = "filter_directories"
-outcome = "unavailable"
+action = "filter_dashboard"
+outcome = "dispatch"
 
 # PRD #1223 — the rest of the New agent form by voice. `form = true` plants a
 # live form (it implies the dialog is open): Mode chips No mode, Orch:

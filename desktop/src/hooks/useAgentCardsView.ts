@@ -10,6 +10,8 @@ import type { AgentCardAction, CardBatchOutcome, CardTabSection, DeckRuntimeStat
 
 /** What a card member says when the cards are not shown (this connection offers no cards). */
 const CARDS_HIDDEN = "Agent cards are not available here.";
+/** PRD #2557 — what Fleet says where it is not offered (the flag is off, or no daemon on screen has fleet views). */
+const FLEET_HIDDEN = "The Fleet view is not available here.";
 /** …when the card it names is not on the dashboard any more. */
 const CARD_GONE = "That agent has no card on the dashboard any more, so nothing was done.";
 /** …when the single-action review is asked to close with none open. */
@@ -277,7 +279,7 @@ function sameIncarnation(card: PlacedCard, incarnation: string | undefined): boo
  * (view, filter, which review is open). A card itself is shown in its agent's
  * pane (PR #2491 decision 2026-11-25), which `openAgent` opens.
  */
-export function useAgentCardsView({ runtime, decks, openAgent, pane, openReference, hiddenByFilter }: {
+export function useAgentCardsView({ runtime, decks, openAgent, pane, openReference, hiddenByFilter, fleetShown = false }: {
   runtime: Pick<DeckRuntimeState, "agentCards" | "invokeCardAction" | "invokeCardActionBatch">;
   decks: readonly { deckId: string | undefined; connected: boolean }[];
   /** Open a card's agent's pane — on Terminal, or with `cardTab` on its Card tab (where the user asked for the card itself). */
@@ -288,10 +290,16 @@ export function useAgentCardsView({ runtime, decks, openAgent, pane, openReferen
   openReference?: (target: CardReferenceTarget) => string | undefined;
   /** Issue #2418 — whether the dashboard filter keeps a card off screen; absent when nothing filters. */
   hiddenByFilter?: (card: PlacedCard) => boolean;
+  /**
+   * PRD #2557 — whether the switch offers Fleet: the experimental flag is on
+   * and a daemon on screen has fleet views. Without it a remembered Fleet
+   * shows the table, and is kept for when Fleet is offered again.
+   */
+  fleetShown?: boolean;
 }): AgentCardsView {
   const shown = runtime.agentCards !== undefined;
   const [storedMode, setStoredMode] = useState<OverviewMode>(readOverviewMode);
-  const mode: OverviewMode = shown ? storedMode : "table";
+  const mode: OverviewMode = !shown || (storedMode === "fleet" && !fleetShown) ? "table" : storedMode;
   const [needsYouOnly, setNeedsYouOnly] = useState(false);
   const [review, setReview] = useState<{ key: string; name: string; actionId: string; token: string; sent?: boolean; reviewed?: CardReviewView["reviewed"]; run?: number }>();
   /* Numbers each Send from a review, so a late answer lands only on the review that sent it. */
@@ -315,8 +323,8 @@ export function useAgentCardsView({ runtime, decks, openAgent, pane, openReferen
      a new batch asked for before the next render is refused too. */
   const batchSending = useRef(false);
   /* The latest committed state, for members a dispatch calls after a render. */
-  const latest = useRef({ placed, review, pane, shown, treeFor, openReference, hiddenByFilter, openCards, selected, batch, batchFor });
-  latest.current = { placed, review, pane, shown, treeFor, openReference, hiddenByFilter, openCards, selected, batch, batchFor };
+  const latest = useRef({ placed, review, pane, shown, treeFor, openReference, hiddenByFilter, openCards, selected, batch, batchFor, fleetShown });
+  latest.current = { placed, review, pane, shown, treeFor, openReference, hiddenByFilter, openCards, selected, batch, batchFor, fleetShown };
   /* Every change to the open cards is remembered; one this window cannot
      store still applies until it closes. */
   const changeOpenCards = useCallback((change: (current: ReadonlySet<string>) => ReadonlySet<string>) => {
@@ -478,6 +486,7 @@ export function useAgentCardsView({ runtime, decks, openAgent, pane, openReferen
   const controls = useMemo<AgentCardControls>(() => ({
     setOverviewMode: (next) => {
       if (!latest.current.shown) return CARDS_HIDDEN;
+      if (next === "fleet" && !latest.current.fleetShown) return FLEET_HIDDEN;
       remember(next);
       return undefined;
     },
