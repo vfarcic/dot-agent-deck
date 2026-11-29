@@ -35,8 +35,8 @@ This page is the evidence for PRD #629's discovery. It covers real task sets fro
 | C8 | semantic break | #1335 × #1341 → fix #1361 (2026-09-26) | a function signature against a `src/main.rs` test | `main`'s bin tests stopped compiling. | none (#530 was a docs issue) |
 | C9 | predictable overlap | PRD #1419 → #1443 against eight docs PRs (2026-09-29) | the user docs pages | #1443 (84 files, "docs rewritten for agents") landed first. Each of the other eight then needed a conflicted merge and stayed open 28–63 h. | yes: a sweep across `docs/` |
 | C10 | predictable overlap | PRDs #1258, #1401, #1631 → #1672, #1680, #1698 (2026-10-10..14) | desktop DTO, `fixture.ts`, voice commands | 3, 5 and 4 conflicted merges; each PR was open 43–52 h. | area level: three desktop features adding DTO fields |
-| C11 | stale base | the same three PRDs, first dispatch (2026-10-10) | — | Cut from a feature branch 19 commits behind `main`. #1631's unit lacked #1617 although its task said it was present. All three were stopped and re-dispatched (skill account, `dispatch-base`). | yes: the reply said `cut from prd/1487-shared-daemon-upgrade`, and #1631's own title names #1617 |
-| C12 | stale base | PRDs #740 and #745 (2026-08-30) | `desktop/` | Cut from a local `main` six commits behind, which lacked the commit that adds `desktop/`. They were re-dispatched with no original commit kept (skill account). | yes: base distance |
+| C11 | stale base | the same three PRDs, first dispatch (2026-10-10) | — | Cut from a feature branch 19 commits behind `main`. #1631's unit lacked #1617 although its task said it was present. All three were stopped and re-dispatched ([account](dispatcher-mode.md#incidents-behind-the-dispatch-skills-rules)). | yes: the reply said `cut from prd/1487-shared-daemon-upgrade`, and #1631's own title names #1617 |
+| C12 | stale base | PRDs #740 and #745 (2026-08-30) | `desktop/` | Cut from a local `main` six commits behind, which lacked the commit that adds `desktop/`. They were re-dispatched with no original commit kept ([account](dispatcher-mode.md#incidents-behind-the-dispatch-skills-rules)). | yes: base distance |
 | C13 | premise moved | revert #1363 against #1360 and Renovate #1358 (2026-09-26/27) | Tauri crate versus npm versions | Merging the revert would have re-broken the desktop build. An advisory check caught it. | none |
 | C14 | duplicate | #495 (ad hoc) and #496 (`/issue-queue`, #490) (2026-08-10/11) | `verify-pr/checks.sh` | The same fix was written twice, and #495 was closed as superseded. | partial: the duplicate issue subjects matched, but the ad-hoc unit named no issue |
 | C15 | duplicated fix of a red | #1329, #1330, #1331, #1333, #1340 (2026-09-26) | `src/remote_tunnel.rs` | Five branches fixed the same flaky probe test. After #1330 merged, the others all needed merges. | none: the red appeared mid-run |
@@ -77,11 +77,25 @@ This sample is biased toward success: it holds only merged PRs. The declared dep
 | eliminate in-flight work; cluster duplicates; dispatch coupled issues as one unit | `/issue-queue` steps 3–4, carried into `/prd-queue` | 2026-08-11 | C14, plus the duplicate pairs #470/#489 and #452/#490 |
 | fast-forward the dispatch base | `/dispatch-base` (then inside the queues) | 2026-08-31 | C12 |
 | simulate merge order with `git merge-tree`; spot duplicated fixes; land a sweep last; build `main` after a batch | `/land-prs` step 3 | 2026-09-27 | C4, C8, C13, C15 |
-| bug-fix units merge their own PR so later units start from an updated base | `/issue-queue` step 8 | 2026-10-03 | maintainer decision |
+| bug-fix units merge their own PR so later units start from an updated base; widened to every non-feature issue unit on 2026-11-28 | `/issue-queue` step 8 | 2026-10-03 | maintainer decision |
 | overlap check before every merge | `/merge-pr`, CLAUDE.md rule 8 | 2026-10-07 | C6, C7 (#1610) |
 | one base step for every dispatch; read the `cut from` clause | `/dispatch-base` | 2026-10-11 | C11 (#1638) |
 | disjoint file sets per cleanup mode; off-limits list | `/code-cleanup` | 2026-10-04, 2026-10-22 | C17 |
 | never `pkill -f` a pattern the production daemon matches | CLAUDE.md rule 12 | after 2026-09-15 | C16 |
+
+### The `/land-prs` Step 3 incidents (2026-09-26 and 27)
+
+`/land-prs` Step 3 keeps the instructions; these are the runs each one came from.
+
+- **Simulate, do not guess from file lists.** Guessing the order from file overlap held six approved PRs back for no reason on 2026-09-26.
+- **Stack the awaiting-review PRs together.** On 2026-09-26 #1338 and #1331 each merged cleanly on top of the ready stack, and #1331 went `CONFLICTING` the moment #1338 landed.
+- **A clean merge is not a green merge.** #1340's voice deck-switch test failed after #1334 changed how desktop settings save, with no conflict marker anywhere.
+- **Batch what the simulation clears.** Finding collisions during merging instead, as on 2026-09-26, turned every one into a push, a CI run and a re-review.
+- **Stacking does not survive a squash.** Measured on 2026-09-27: #1346 went `CONFLICTING` the moment #1347 (its base) landed, and four of #1346's six review threads were about #1347's code; those went to a follow-up issue (#1365).
+- **A stack moves together.** On 2026-09-27 #1347 drew a `REQUEST_CHANGES` while #1346 (stacked on it) and #1342 (stacked on #1346) were queued behind it; reviewing them first would have spent two reviews on heads about to change.
+- **Build `main` after every batch** (C8). On 2026-09-26 #1335 added a two-argument call in a `src/main.rs` test, #1341 then gave the function a third parameter, and `main` stopped compiling its bin tests with neither PR ever red.
+- **Re-check a PR's premise about `main`** (C13). On 2026-09-27 #1363 was approved to revert the Rust half of a Tauri bump, but #1360 had meanwhile moved the npm half to match, so merging the revert would have re-broken the desktop build; the PR's advisory check, failing where `main` passed, was the tell.
+- **Renovate merges under you.** On 2026-09-26 #1358 moved the Rust `tauri` crate to 2.12.0 through Renovate's `pull_request` bypass while the npm `@tauri-apps/*` packages stayed at 2.11 (held by pnpm's 24-hour release-age gate and Renovate's 3-day npm delay), and `tauri build` refuses the mismatch, which breaks the `desktop-driver` job and the release's desktop bundle. That is why `/tag-release` Step 3 checks the two agree before dispatching.
 
 ## Milestone 2: the smallest dependency vocabulary
 

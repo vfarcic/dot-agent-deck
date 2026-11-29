@@ -1,22 +1,23 @@
-# Routes every pull request to the maintainer who did not open it.
+# Routes a pull request someone other than the owner opens (a contributor, Renovate) to
+# the owner for review.
 #
-# GitHub omits the PR author when auto-requesting review from code owners, so a single
-# pathless rule listing the whole maintainer set requests the *other* maintainer on every
-# PR — without anyone having to remember `gh pr create --reviewer`, and including PRs
-# opened by an agent or by a future contributor.
+# GitHub omits the PR author when auto-requesting review from code owners, so the owner's
+# own PRs are routed to nobody: the approval a PR needs is the agent reviewer's
+# (`pr-review-batch.yml`, CLAUDE.md rule 8). `@prageethw` was dropped on 2026-11-29, when
+# the maintainer decided that approval is the approval and the other maintainer is not in
+# the review path, so this file no longer mirrors MAINTAINERS.md's table.
 #
 # This is a ROUTER, not a second gate. The `main-protected` ruleset keeps
-# `require_code_owner_review: false`, so the one required approval is satisfied by any
-# maintainer, exactly as before this file existed.
+# `require_code_owner_review: false`, so a code owner's approval is not required.
 #
 # Deliberately pathless: a path list is the part of CODEOWNERS that goes stale silently
 # every time a source file is renamed or split, and stale code-owner paths do not error —
-# they just stop routing. With one shared maintainer set there is nothing to route by path.
+# they just stop routing.
 #
 # Read from the BASE branch, so a PR editing this file does not benefit from its own change.
 # After any edit, check `gh api repos/vfarcic/dot-agent-deck/codeowners/errors` — a
 # malformed entry disables routing without failing anything.
 #
-# Keep in sync with MAINTAINERS.md. Rationale: docs/develop/governance.md.
+# Rationale: docs/develop/governance.md.
 
-* @vfarcic @prageethw
+* @vfarcic

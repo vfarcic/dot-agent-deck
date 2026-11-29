@@ -6742,10 +6742,10 @@ without depending on the config struct API.
 - **Does not assert:** a genuinely non-orchestration (plain agent/mode) pane's `/clear` re-asserting nothing — deliberately not exercised here, matching `002`'s own scope decision; the readiness-gating/delivery-confirmation discipline of the re-assertion itself (covered generally by `003` for the compaction trigger, reused unchanged here); the guard against firing for a non-Claude-Code `agent_type` (`006`, a different axis — pane identity here, agent type there).
 - **Platform coverage:** mac+linux (`#[cfg(unix)]`, matching `001`/`004`).
 
-##### orchestration/remit/006 — A `/clear`-originated `SessionStart` event on the orchestrator start-role pane, stamped with a non-Claude-Code `agent_type`, re-asserts nothing.
+##### orchestration/remit/006 — A `/clear`-originated `SessionStart` event on the orchestrator start-role pane, stamped with a non-Claude-Code `agent_type`, re-asserts nothing, while the same event stamped Claude Code on the same pane still re-asserts.
 - **Layer:** L2 (real-binary PTY via the vt100 `TuiDeck` harness).
 - **Agent:** none (`remit-reassert-orchestration` fixture, as `001`).
-- **Asserts:** (PRD #1666 S5: the deck posts the prompt, task, remit or notice to the target pane's inbox instead of typing it, and the test reads that inbox over the attach socket; where this entry says it is delivered to, reaches or lands in a pane, read posted to that pane's inbox.) after the spawn-time remit pointer delivers once, injecting the `/clear`-originated `SessionStart` marker stamped `AgentType::Codex` for the orchestrator START role's own pane/agent identity — confirmed applied by the same barrier `004`/`005` use — does not push the delivery log past its settled count within a 900ms bounded wait. Deliberately negative-only, unlike `002`/`005`'s same-guard-different-axis pattern: chasing this check with a same-pane positive-control injection (a second `SessionStart`, ClaudeCode-tagged, on the SAME pane) would ride `pane_hook_session` (`src/state.rs`) — the bookkeeping `delivery_target_changed` (`src/ui.rs`) compares against — into reading the pane as stale after two hops — an artifact of sequencing two `SessionStart`s onto one pane, a shape no real pane (whose `agent_type` is fixed for life) ever produces. The positive-control role is instead filled independently by `004` (a genuine single-hop ClaudeCode-tagged injection on this same pane shape), the same relationship `001`'s positive proof bears to `002`'s negative check on a different pane, applied here across the agent-type axis instead of the pane-identity axis.
+- **Asserts:** (PRD #1666 S5: the deck posts the prompt, task, remit or notice to the target pane's inbox instead of typing it, and the test reads that inbox over the attach socket; where this entry says it is delivered to, reaches or lands in a pane, read posted to that pane's inbox.) after the spawn-time remit pointer delivers once, injecting the `/clear`-originated `SessionStart` marker stamped `AgentType::Codex` for the orchestrator START role's own pane/agent identity — confirmed applied by the same barrier `004`/`005` use — does not push the delivery log past its settled count within a 900ms bounded wait; injecting the same marker stamped `AgentType::ClaudeCode` on the SAME pane immediately afterward DOES push it one line past that count within 30s. That positive control is what makes the negative check fail against a deck with no `/clear` re-arm at all (issue #797: with the `/clear` loop disabled the test fails on the control). Until issue #797 the test was negative-only, because a second `SessionStart` on one pane made the typed delivery of the time read its target as changed and abandon the re-assertion; the inbox delivery of PRD #1666 (#1735) has no such check.
 - **Does not assert:** the pane-identity scope guard, covered by `005`; the readiness-gating/delivery-confirmation discipline of the re-assertion itself, covered by `003`.
 - **Platform coverage:** mac+linux (`#[cfg(unix)]`, matching `001`/`004`/`005`).
 
@@ -6814,6 +6814,27 @@ without depending on the config struct API.
 - **Asserts:** the orchestrator reads its role file once at startup (one line in `remit_reads_2435_c0d3.txt`) and its turn ends (`Idle`); `/compact` typed into its pane reaches the deck as `Compacting` (Codex's `PreCompact` hook); exactly one new per-publish role file is published; the orchestrator then records a second read; and in Codex's rollout (`$CODEX_HOME/sessions/**/rollout-*.jsonl`) the new file's name appears in no line up to and including the `compacted` record, and after it reaches the conversation as a message (`response_item/message`; on 0.164.0 a `developer` one, the inbox message the deck's hook hands Codex) that a tool call naming the file follows. (Measured on Codex 0.164.0: `/compact` fires `PreCompact` and `PostCompact`, both `"trigger":"manual"`, and no `Stop`. Until issue #2435 the deck read that `PostCompact` as `Thinking`, so the card never reached Idle, the doorbell never rang the re-assert, and this test failed on the second read. A manual Codex `PostCompact` now reads as `Idle`; unit test `a_manual_codex_post_compact_ends_the_turn` in `src/hook.rs`.)
 - **Does not assert:** `/clear`, after which the deck does not re-send a Codex orchestrator its role (`docs/orchestration.md`); an automatic compaction; an orchestration the daemon re-arms (`013`); the orchestrator's behaviour after the re-assert.
 - **Platform coverage:** linux (`target_os = "linux"`, as the other tests on `support/codex_installed.rs`).
+
+##### orchestration/remit/016 — A compaction or `/clear` re-arm that could not write the role file retries after the retry floor and posts the role once (issue #797).
+- **Layer:** L1 (in-process `drive_orchestrator_remits`, the render loop's re-arm and post step, driven frame by frame; `src/ui_remit_rearm_tests.rs`, `remit_016_a_rearm_blocked_by_a_failed_write_retries_after_the_floor`).
+- **Agent:** none (a stand-in pane controller that approves the orchestration and records each inbox post; a Claude Code start role by command).
+- **Asserts:** for each trigger (a `Compacting` status and event, then a `/clear`-originated `SessionStart`), while the project's `.dot-agent-deck` is a plain file nothing is posted, including after the pane has gone back to `Working` and the trigger's event has left its recent events; once it is a directory again, a frame inside `CLEAR_REASSERT_RETRY_FLOOR` still posts nothing, the next frame after it posts the role once, and later frames of the same trigger post nothing more. Until issue #797 the compaction re-arm marked its compaction answered whatever happened, so the role was not re-sent until the next compaction; reverting the settle-only-when-answered rule, the compaction retry floor, or either loop's pending record of an unanswered trigger turns this test red.
+- **Does not assert:** the daemon's own re-arm (`013`), which republishes on the daemon and logs a failure; a real filesystem fault such as a full disk.
+- **Platform coverage:** mac+linux+windows.
+
+##### orchestration/remit/017 — A refused inbox post costs that delivery only: the next compaction and the next `/clear` re-assert the role (issue #797).
+- **Layer:** L1 (in-process `drive_orchestrator_remits`; `src/ui_remit_rearm_tests.rs`, `remit_017_a_refused_post_does_not_turn_reassertion_off`).
+- **Agent:** none (a stand-in pane controller that refuses the first two posts).
+- **Asserts:** the spawn-time post is refused once, the status line says `not delivered`, and later frames do not retry it; a compaction re-arms the role once and its refused post is not retried within that compaction; the next compaction and then a `/clear` each post the role once and are accepted, with four posts in all. Until issue #797 one refused post put the tab in a set that turned re-assertion off for the rest of its life, silently.
+- **Does not assert:** why a daemon refuses a post (the inbox's own tests); the daemon's re-arm (`013`).
+- **Platform coverage:** mac+linux+windows.
+
+##### orchestration/remit/018 — A closed orchestration tab leaves none of its per-tab state behind, whether the user or the daemon closed it (issue #797).
+- **Layer:** L1 (in-process `close_tab_by_index` and `apply_pane_closure`; `src/ui_remit_rearm_tests.rs`, `remit_018_closing_a_tab_forgets_its_per_tab_state`).
+- **Agent:** none (stand-in pane controller).
+- **Asserts:** a tab driven through its spawn post, a compaction re-arm and a `/clear` re-arm and marked as drifted from its config holds per-tab state; closing it with the tab close leaves none for its id. A second tab whose two panes the daemon reports gone, one closure at a time, is removed with its last pane and also leaves none. Reverting the sweep at either site turns this test red.
+- **Does not assert:** the restart-drop and unheld-slot paths that also remove a tab the daemon emptied, which call the same sweep; the size of what is kept.
+- **Platform coverage:** mac+linux+windows.
 
 #### orchestration/layout
 
@@ -9124,17 +9145,6 @@ These entries cover PRD #89 Phase 4: with auto-restore now the default, a user w
 - **Platform coverage:** mac+linux (real-agent tier is local-only).
 - **Cost note:** as `codex/worker/001`.
 
-#### devin/live
-
-##### devin/live/001 — A real interactive Devin turn drives the dashboard card live through the deck's own installed hooks.
-- **Layer:** L2 PTY-attached (`TuiDeck`); runtime-skipped unless `check_devin_available` verifies the binary, persisted credentials, and a logged-in account.
-- **Quarantined:** `#[ignore = "quarantined: vfarcic, #1348"]` (CLAUDE.md rule 6). #488 reported it red and nobody available has a Devin account to re-triage it; #1348 has the command that runs it (`--run-ignored only`) and what lifts the quarantine.
-- **Agent:** real interactive `devin` restored into a pane, using the account's default (cheap SWE-family) model with isolated copied credentials, the setup wizard pre-satisfied, workspace trust waived, and `--permission-mode auto`; launch goes through the normal `NativeHooks` seam with no wrapper.
-- **Asserts:** the deck-written `"hooks"` block in Devin's own config is actually read and executed by the third-party binary — a typed prompt produces a Devin-stamped Thinking event and a visible Thinking card, an `exec` ToolStart carrying a non-empty tool detail, the pane showing `devin_live_sentinel_4c81de.txt`, and a Stop-driven Idle.
-- **Does not assert:** exact model phrasing or token usage; hook payload parsing in isolation (covered by the fast-tier `devin_hook_ingestion` tests) or config-merge safety (covered by the `devin_hooks_manage` unit tests).
-- **Platform coverage:** linux+mac (real-agent tier is local-only; `devin_config_dir` is Unix-only by design).
-- **Cost note:** one inference-free `devin auth status` probe plus one short interactive directory-listing turn — measured at roughly 2.7s of agent time. No `--model` is pinned because a free-tier account rejects every explicit model.
-
 #### chain-smoke/claude
 
 ##### chain-smoke/claude/001 — Interactive Claude consumes an inbox task and drives the live card through Thinking → Working → Idle.
@@ -9310,7 +9320,7 @@ These entries cover PRD #89 Phase 4: with auto-restore now the default, a user w
 - **Layer:** L1/fast (in-process real restart handler; the worker is started through `AgentPtyRegistry::spawn_agent_in` with a `VerifiedProjectDir`, the way the daemon's `start-prepared-agent` arm starts it; no socket or LLM).
 - **Agent:** none (`cat` stand-ins; the role's configured restart command is `touch restarted-here && exec cat`, so where a restart ran is a file on disk).
 - **Asserts:** with the verified project directory renamed away and nothing at its path, `pane restart --force` is refused with an error saying the directory "is not a directory" (not the prepared-directory-changed one) and leaves the original worker in the pane; after a different directory with its own copy of the config is put at that path, `pane restart --force` of the worker is refused with an error, leaves the original worker in the pane, and leaves no marker in the replacement; once the verified directory is back at its path, the same restart succeeds and its marker lands there (the control).
-- **Does not assert:** the re-create leg, where the pane has no record left (`a_prepared_pane_is_not_re_created_in_a_replaced_directory` in `src/agent_pty.rs` covers it and is what pins the spawn-time check rather than the pre-check); a replacement made after the check, which on Linux the held descriptor makes harmless and elsewhere is the #1396 item 1 residual; the CLI/socket layer.
+- **Does not assert:** the re-create leg, where the pane has no record left (`a_prepared_pane_is_not_re_created_in_a_replaced_directory` in `src/agent_pty.rs` covers it and is what pins the spawn-time check rather than the pre-check); a replacement made after the check, which on Linux the held descriptor makes harmless and elsewhere the trampoline refuses (#1396 item 1, `spawn_in_never_runs_the_agent_in_a_directory_swapped_in_after_its_check` in `src/agent_pty.rs`); the CLI/socket layer.
 - **Platform coverage:** mac+linux (unix-only).
 
 #### pane/spawn
@@ -11276,8 +11286,8 @@ Since PRD #1666 S5 the deck types nothing into the orchestrator: its idle, waiti
 
 Live real-backend tests in `desktop/src-tauri/tests/voice_phrase_fixtures.rs`, named here by test because linkage-check does not walk the desktop crate, as in `question/desktop`. **Layer:** L2 backend integration, lane 2 by nature: these call the shipping default Commands backend (currently OpenAI `gpt-5-mini`) with the developer's credential. Opt in locally with `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`; the live backend calls never run in CI and skip during ordinary `cargo test-fast` runs. These tests exercise command outcomes and meaning verdicts, without a rendered desktop or PTY-attached agent.
 
-- **`voice_desktop_phrases_001_phrase_fixtures_match_the_default_backend`** — validates the checked-in phrases and planted fleet, then checks each fixture's expected action, outcome and parameters against the default backend with the deck shown or hidden as specified. **Quarantined:** `#[ignore = "quarantined: vfarcic, #2138"]` (CLAUDE.md rule 6) — fails intermittently from live-model variance, not from a code change; #2138 stays open until it is deterministic enough to un-ignore. Its credential-free fixture checks run in `voice_desktop_phrases_010`.
-- **`voice_desktop_phrases_002_paraphrase_fixtures_match_the_default_backend`** — checks unlisted and whole-sentence paraphrases against their expected outcomes, including mixed-content refusals and hostile observed directory names. **Quarantined:** `#[ignore = "quarantined: vfarcic, #2138"]` (CLAUDE.md rule 6) — fails intermittently from live-model variance, not from a code change; #2138 stays open until it is deterministic enough to un-ignore. Its credential-free fixture checks run in `voice_desktop_phrases_010`.
+- **`voice_desktop_phrases_001_phrase_fixtures_match_the_default_backend`** — validates the checked-in phrases and planted fleet, then checks each fixture's expected action, outcome and parameters against the default backend with the deck shown or hidden as specified. **Quarantined:** `#[ignore = "quarantined: vfarcic, #2138"]` (CLAUDE.md rule 6) — the phrases misread on every run were fixed under #2138, but a few fixtures still miss now and then, a different one most runs (1 to 4 of 432 in each of six full runs on 2026-11-28); #2138 stays open until it is deterministic enough to un-ignore. Its credential-free fixture checks run in `voice_desktop_phrases_010`.
+- **`voice_desktop_phrases_002_paraphrase_fixtures_match_the_default_backend`** — checks unlisted and whole-sentence paraphrases against their expected outcomes, including mixed-content refusals and hostile observed directory names. Its credential-free fixture checks run in `voice_desktop_phrases_010`.
 - **`voice_desktop_phrases_003_submit_words_in_passing_are_refused_by_the_real_judge`** — bypasses command selection and checks meaning directly: submit words inside dictation receive zero yes votes in five samples, while the standalone send control receives at least three.
 - **`voice_desktop_phrases_004_parameterless_steering_is_refused_by_the_real_judge`** — checks that "open docs" over the New agent directory listing receives zero yes votes in five samples for each original parameterless steering action under its shipping strictness.
 - **`voice_desktop_phrases_005_contextual_and_whole_controls_are_refused_by_the_real_judge`** — checks that contextual close, unasked destructive actions and mixed-content controls receive zero yes votes in five samples, while each standalone positive control receives at least three.
@@ -13891,7 +13901,7 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 - **Layer:** L2 lane 1 (`tests/e2e_inbox_boundary.rs`), real daemon, the real `inbox fetch` CLI run with the pane's identity and receipt spool (PRD #1666 part 3, H4).
 - **Agent:** python stand-in spawned with agent type Devin, which reports Idle through Devin's status hook and has no inbox hooks.
 - **Asserts:** the doorbell is typed and submitted; a fetch whose stdout is closed before its first byte exits non-zero with `CLI_NOTHING_PRINTED` and the task is queued again at once; a second fetch prints the block naming its attempt, and the task is acknowledged by its receipt (`ack_how` `plugin_confirmed`).
-- **Does not assert:** a real Devin, whose live inbox delivery is unverified (#1348).
+- **Does not assert:** a real Devin, whose live inbox delivery is unverified: no one available has a Devin account.
 - **Platform coverage:** mac+linux.
 
 ##### inbox/boundary/052 — A newer waiter supersedes, and a spent one takes nothing.
@@ -18431,6 +18441,120 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Asserts:** the daemon's "attach protocol connection error" warning arrives as one OTLP/JSON log record under `service.name=dot-agent-deck` with severity WARN (13), `deck.log.target=dot_agent_deck::daemon_protocol`, `code.file.path=src/daemon_protocol.rs`, a line number and `deck.log.fields=message`, with no body; no received body contains the warning's text; and `deck.log` still records the warning, so the file logger's output is unchanged.
 - **Does not assert:** ERROR records, the dropped-record count under load (unit-tested in `telemetry::logs`), OTLP/protobuf logs, the logs-specific endpoint variables, or delivery when the backend refuses a batch.
 - **Platform coverage:** mac+linux.
+
+## Test Case Catalog — Fleet view (PRD #2557)
+
+#### fleet-view/cli
+
+##### fleet-view/cli/001 — The binary prints the fleet catalog without a daemon.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_fleet_view.rs`).
+- **Agent:** none.
+- **Asserts:** exit 0; PromptButton, DeckRef, ChoicePicker, TextField and Board appear; neither isolated socket is created.
+- **Does not assert:** desktop rendering or a live dispatcher reading the catalog.
+- **Platform coverage:** mac+linux.
+
+#### fleet-view/send
+
+##### fleet-view/send/001 — A dispatcher's round-three composition is stored with its author and time.
+- **Layer:** L2 headless daemon and CLI, lane 1 (`tests/e2e_fleet_view.rs`).
+- **Agent:** recording stand-in dispatcher; failing stand-in gh prevents network access.
+- **Asserts:** fleet send --file exits 0 with revision 1; ListFleetViews returns the unchanged fixture, dispatcher identity and a parseable composition time; daemon functionality works with experimental off.
+- **Does not assert:** deck-checked reference facts or desktop drawing.
+- **Platform coverage:** mac+linux.
+
+##### fleet-view/send/002 — Invalid compositions are refused with component-specific reasons.
+- **Layer:** L2 headless daemon and CLI, lane 1 (`tests/e2e_fleet_view.rs`).
+- **Agent:** recording stand-in dispatcher.
+- **Asserts:** exit 1 for a Script and a missing child; both offending component ids and reasons appear; no view is stored.
+- **Does not assert:** the remaining validator limits, which belong to catalog unit tests.
+- **Platform coverage:** mac+linux.
+
+##### fleet-view/send/003 — An ordinary pane cannot compose a fleet view.
+- **Layer:** L2 headless daemon and CLI, lane 1 (`tests/e2e_fleet_view.rs`).
+- **Agent:** recording stand-in without dispatcher authoring kind.
+- **Asserts:** exit 1 and a dispatcher-only fleet-view explanation; no dispatcher view is stored.
+- **Does not assert:** hook-token forgery or a real agent's choice to send.
+- **Platform coverage:** mac+linux.
+
+##### fleet-view/send/004 — Unowned agents exclude a dispatcher and its dispatched unit.
+- **Layer:** L2 headless daemon and real dispatch CLI, lane 1 (`tests/e2e_fleet_view.rs`).
+- **Agent:** recording dispatcher, single unit, hand-started pane and hand-started orchestration roles.
+- **Asserts:** ListFleetViews.unowned_agents contains the hand-started pane and roles but not the dispatcher or its unit.
+- **Does not assert:** desktop Table rows or nested dispatched teams.
+- **Platform coverage:** mac+linux.
+
+#### fleet-view/refs
+
+##### fleet-view/refs/001 — Deck-checked references stay separate from the dispatcher's words and retire with the view.
+- **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`).
+- **Agent:** recording stand-in dispatcher; stand-in gh answers PR, issue and default-branch GraphQL lookups without credentials.
+- **Asserts:** no gh calls during two refresh intervals before publication; component-keyed checked_refs report conflicts despite approval and green CI, needs_person with needs-human-eye, a closed issue and failing main CI; the original composition stays unchanged; open PR and main-CI lookups refresh, then a replacement without refs empties checked_refs and stops lookups over three refresh intervals after in-flight calls drain.
+- **Does not assert:** Cards/Fleet wanted-set union, reference failures/backoff, real GitHub access or desktop rendering.
+- **Platform coverage:** mac+linux.
+
+#### fleet-view/cost
+
+##### fleet-view/cost/001 — Reading fleet state without opening Fleet sends nothing to agents.
+- **Layer:** L2 headless daemon and real dispatch CLI, lane 1 (`tests/e2e_fleet_view.rs`).
+- **Agent:** recording stand-in dispatcher and dispatched single unit.
+- **Asserts:** at least six ListFleetViews reads over three seconds leave both inbox histories and captured input unchanged and cause no additional gh calls; the initial dispatch task and dispatch-start notice are acknowledged before measurement.
+- **Does not assert:** an unlimited observation interval or real-agent token billing.
+- **Platform coverage:** mac+linux.
+
+#### fleet-view/request
+
+##### fleet-view/request/001 — Only the selected dispatcher gets one short, deduplicated compose request.
+- **Layer:** L2 headless daemon and attach, lane 1 (`tests/e2e_fleet_view.rs`).
+- **Agent:** two recording dispatchers and one dispatched unit.
+- **Asserts:** RequestFleetView(force:false) with no view sends one deck message bound to the selected dispatcher, naming fleet catalog and fleet send; repeating it preserves asked_at without another message; the unit and other dispatcher receive nothing.
+- **Does not assert:** an agent composing the requested view.
+- **Platform coverage:** mac+linux.
+
+##### fleet-view/request/002 — Fresh views stay cheap, Refresh asks, and old views are requested again.
+- **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`).
+- **Agent:** recording dispatcher.
+- **Asserts:** force:false does not ask for a fresh view; force:true does; an answered revision ages beyond DOT_AGENT_DECK_FLEET_VIEW_MAX_AGE_SECS=3 and an ordinary request sends once, deduplicating its retry.
+- **Does not assert:** the production 600-second default in wall-clock time.
+- **Platform coverage:** mac+linux.
+
+##### fleet-view/request/003 — An unanswered request is marked and publication clears the marker.
+- **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`).
+- **Agent:** recording dispatcher.
+- **Asserts:** DOT_AGENT_DECK_FLEET_VIEW_ANSWER_SECS=1 makes not_answering true without sending another message; publishing a view clears it without new inbox traffic.
+- **Does not assert:** the production 300-second default in wall-clock time or desktop amber styling.
+- **Platform coverage:** mac+linux.
+
+#### fleet-view/control
+
+##### fleet-view/control/001 — A PromptButton sends its exact text once and tracks acknowledgement.
+- **Layer:** L2 headless daemon, CLI, attach and inbox receipt, lane 1 (`tests/e2e_fleet_view.rs`).
+- **Agent:** two recording dispatchers.
+- **Asserts:** FleetControl, naming the listing's `view_id`, preserves Unicode, punctuation and a newline; repeating request_id returns the same message id without another message; only the selected dispatcher receives it; deliveries records source, text, time and state, and becomes delivered after acknowledgement.
+- **Does not assert:** desktop input interpolation, stale-view refusal (fleet-view/control/002) or a live dispatcher acting on the text.
+- **Platform coverage:** mac+linux.
+
+##### fleet-view/control/002 — A press in a replaced dispatcher's view is refused.
+- **Layer:** L2 headless daemon, CLI, attach and inbox receipt, lane 1 (`tests/e2e_fleet_view.rs`).
+- **Agent:** two recording dispatchers in turn in one pane.
+- **Asserts:** a dispatcher stopped and replaced in the same pane publishes revision 1 again with a different `view_id`; a FleetControl naming the old view's id, with the same revision, component id and text, is refused ("no longer shown", nothing sent), and so is one naming no view; the new view's press is delivered with its exact text.
+- **Does not assert:** a daemon restart (the store is in memory, so nothing survives it to press) or the desktop's handling of the refusal.
+- **Platform coverage:** mac+linux.
+
+##### fleet-view/control/003 — A control's values are checked against the view's inputs.
+- **Layer:** L2 headless daemon, CLI, attach and inbox receipt, lane 1 (`tests/e2e_fleet_view.rs`).
+- **Agent:** one recording dispatcher.
+- **Asserts:** a PromptButton press whose ChoicePicker value is not one of the picker's options is refused; a press of twelve adjacent TextField placeholders whose final literal is missing is refused within seconds (the daemon fills the template from the values rather than searching the text); neither sends anything; the picker's button with an offered option is delivered as exactly its filled text.
+- **Does not assert:** every value rule (unit tests in `src/fleet_view.rs` cover multiplicity, duplicates, text bounds and repeated paths) or desktop drawing.
+- **Platform coverage:** mac+linux.
+
+#### fleet-view/live
+
+##### fleet-view/live/001 — A real dispatcher composes the fleet view it is asked for and acts on a pressed control.
+- **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_fleet_view_live.rs`, `#![cfg(all(feature = "e2e", feature = "e2e-live"))]`): a real interactive dispatcher opened through the new-pane form's dispatcher mode, so it runs with the deck's real seed and its fleet line; the test sends what the desktop sends (`request-fleet-view {force:false}`, `fleet-control`) over the sandbox daemon's attach socket.
+- **Agent:** Claude Code on Haiku, through a launcher with `--allowedTools Bash Read Write`; imported credentials and per-folder trust seeded for the fixture directory.
+- **Asserts:** five ListFleetViews reads of an idle dispatcher add nothing to its inbox and set no request; an ordinary open asks the dispatcher with no view, and the deck's compose request bound to its agent is acknowledged; the dispatcher's own `fleet send` stores a view (revision 1 or more, so validated) with a PromptButton; pressing the view's `Delete <sentinel>` button with its exact text reads delivered in the listing's deliveries; the dispatcher then deletes the uniquely named sentinel file, which it was told to leave alone until the user decides.
+- **Does not assert:** the view's layout beyond its buttons; desktop drawing (desktop tests); deck-checked reference facts; that the first send was accepted (a refused send fixed and resent is the designed loop, and the test reports whether a refusal appeared on the dispatcher's screen).
+- **Platform coverage:** mac+linux, on a developer's machine only (lane 2 runs nowhere in CI).
 
 ## Test Case Catalog — Failed tool calls (issue #1835)
 

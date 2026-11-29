@@ -856,6 +856,26 @@ handler = "onClick"
 code = "onRemove"
 reason = "Settings → Daemons Remove: deletes a saved endpoint; kept off voice so a misheard utterance cannot delete configuration."
 
+# --- desktop/src/components/FleetView.tsx ---
+
+[[site]]
+file = "desktop/src/components/FleetView.tsx"
+handler = "onChange"
+code = "(event) => ctx.setValue(path, event.target.value)"
+reason = "PRD #2557: a keystroke into a TextField of a dispatcher's Fleet view (single- or multi-line), which only fills the text a PromptButton shows; nothing is sent until that button is pressed, which dispatches through `pressFleetControl` (voice presses it by its text). A field is typed into, not spoken; the view's ChoicePickers dispatch through `pickFleetChoice`."
+
+[[site]]
+file = "desktop/src/components/FleetView.tsx"
+handler = "onChange"
+code = "(event) => ctx.setValue(path, event.target.value)"
+reason = "PRD #2557: a keystroke into a TextField of a dispatcher's Fleet view (single- or multi-line), which only fills the text a PromptButton shows; nothing is sent until that button is pressed, which dispatches through `pressFleetControl` (voice presses it by its text). A field is typed into, not spoken; the view's ChoicePickers dispatch through `pickFleetChoice`."
+
+[[site]]
+file = "desktop/src/components/FleetView.tsx"
+handler = "onClick"
+code = "() => controls.dismissNotice?.(dispatcher.dispatcherPaneId)"
+reason = "Dismisses one dispatcher's notice on the Fleet view that its Refresh did not ask it; a notification dismissal, not a capability. The Refresh itself dispatches through `refreshFleetView`."
+
 # --- desktop/src/components/GitHubPanel.tsx ---
 
 [[site]]
@@ -1276,6 +1296,12 @@ file = "desktop/src/components/VoicePanel.tsx"
 handler = "onChange"
 code = "() => saveVoice({ ...voice, speech: token })"
 reason = "Settings → Voice speech-source radio; a preference edit inside the Settings sheet, opened by `open_settings`."
+
+[[site]]
+file = "desktop/src/components/VoicePanel.tsx"
+handler = "onChange"
+code = "(event) => chooseReadAloudRoute(event.target.value)"
+reason = "Settings → Voice read-aloud route select (issue #2538); a preference edit inside the Settings sheet (opened by `open_settings`), kept off voice with the Commands and Speech backend selects: it decides how the provider is asked to speak, and the model and voice fields beside it are typed, not dictated."
 
 [[site]]
 file = "desktop/src/components/VoicePanel.tsx"

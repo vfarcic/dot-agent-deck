@@ -13,8 +13,8 @@ import { cardStatusWord, statusWordLabel } from "./statusWords";
  * view, which trees are open, whether Needs you only is on.
  */
 
-/** Which view the overview shows. */
-export type OverviewMode = "table" | "cards";
+/** Which view the overview shows: PRD #2557 adds Fleet, offered only behind the experimental flag. */
+export type OverviewMode = "table" | "cards" | "fleet";
 
 /** Where the overview remembers the mode, per client (this window's storage). */
 export const OVERVIEW_MODE_STORAGE_KEY = "dot-agent-deck.overview.mode";
@@ -22,7 +22,8 @@ export const OVERVIEW_MODE_STORAGE_KEY = "dot-agent-deck.overview.mode";
 /** The remembered mode; `table` when nothing usable is stored or storage is unavailable. */
 export function readOverviewMode(): OverviewMode {
   try {
-    return window.localStorage.getItem(OVERVIEW_MODE_STORAGE_KEY) === "cards" ? "cards" : "table";
+    const stored = window.localStorage.getItem(OVERVIEW_MODE_STORAGE_KEY);
+    return stored === "cards" || stored === "fleet" ? stored : "table";
   } catch {
     return "table";
   }

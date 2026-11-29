@@ -1833,6 +1833,17 @@ async fn watch_one_subscription(
         if view.take_cards_due() && with_cards {
             emit_agent_cards(app, endpoint, links).await;
         }
+        // PRD #2557: a fleet-view doorbell (a view stored, a request sent or
+        // gone unanswered, a delivery that changed) re-reads the deck's fleet
+        // views, as a card's doorbell re-reads its cards. The doorbells ride
+        // the card subscription, so nothing is read before the webview asked
+        // for cards; a daemon without fleet views emits nothing. A membership
+        // change or the reconciliation tick re-reads them only while Fleet is
+        // on screen (`fleet_view_open`).
+        let fleet_open = app.state::<DesktopState>().fleet_open();
+        if view.take_fleet_views_due(fleet_open) && with_cards {
+            emit_fleet_views(app, endpoint, links).await;
+        }
         last_refresh = Some(tokio::time::Instant::now());
     }
 }
@@ -1951,6 +1962,179 @@ async fn agent_cards_list_on(
         GatedQuery::Unsupported => Ok(None),
     }
 }
+
+/// PRD #2557: the dashboard opened (`open`) or closed Fleet. While it is
+/// closed the deck watchers re-read fleet views only on a fleet-view
+/// doorbell; asks no daemon anything itself.
+#[tauri::command]
+async fn fleet_view_open(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    open: bool,
+) -> Result<(), String> {
+    ensure_main_webview(&webview)?;
+    state.set_fleet_open(open);
+    Ok(())
+}
+
+/// PRD #2557: deck `deck_id`'s fleet views — every live dispatcher's latest
+/// view and the agents that belong to no dispatcher — or `None` when its
+/// daemon does not advertise `fleet-view`. Read-only: the daemon sends
+/// nothing to any agent for it.
+#[tauri::command]
+async fn fleet_views_list(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+) -> Result<Option<crate::dto::FleetViewsDto>, String> {
+    ensure_main_webview(&webview)?;
+    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    match crate::daemon_bridge::bounded_reply("ListFleetViews", daemon.client.list_fleet_views())
+        .await?
+    {
+        GatedQuery::Answered(list) => {
+            Ok(Some(crate::dto::FleetViewsDto::new(scope.endpoint(), list)))
+        }
+        GatedQuery::Unsupported => Ok(None),
+    }
+}
+
+/// PRD #2557: read `endpoint`'s fleet views and emit them
+/// (`desktop://fleet-views`); nothing for a deck whose daemon does not
+/// advertise `fleet-view`, or that did not answer.
+async fn emit_fleet_views(app: &AppHandle, endpoint: &Endpoint, links: &DaemonLinks) {
+    let Ok(daemon) = links.trusted(endpoint).await else {
+        return;
+    };
+    if daemon.require_compatible().is_err() {
+        return;
+    }
+    if let Ok(GatedQuery::Answered(list)) =
+        crate::daemon_bridge::bounded_reply("ListFleetViews", daemon.client.list_fleet_views())
+            .await
+    {
+        let _ = app.emit(
+            "desktop://fleet-views",
+            crate::dto::FleetViewsDto::new(endpoint, list),
+        );
+    }
+}
+
+/// PRD #2557: ask the dispatcher in `dispatcher_pane_id` on deck `deck_id`
+/// for a fresh fleet view: `force` for the user's Refresh; without it the
+/// daemon asks only when there is no view or the view is older than its
+/// limit, and never while a request is unanswered. Refused when the daemon
+/// does not advertise `fleet-view`.
+#[tauri::command]
+async fn fleet_view_request(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+    dispatcher_pane_id: String,
+    force: bool,
+) -> Result<crate::dto::FleetViewRequestDto, String> {
+    ensure_main_webview(&webview)?;
+    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    match crate::daemon_bridge::bounded_reply(
+        "RequestFleetView",
+        daemon.client.request_fleet_view(&dispatcher_pane_id, force),
+    )
+    .await?
+    {
+        GatedQuery::Answered(answer) => Ok(answer.into()),
+        GatedQuery::Unsupported => Err(FLEET_VIEW_UNSUPPORTED.to_string()),
+    }
+}
+
+/// PRD #2557: what a fleet-view verb answers when the deck's daemon predates
+/// fleet views.
+const FLEET_VIEW_UNSUPPORTED: &str =
+    "this deck's daemon does not support fleet views; upgrade it to use Fleet";
+
+/// PRD #2557: send exactly `text` to the dispatcher in `dispatcher_pane_id`
+/// on deck `deck_id`, as the user's press of control `source_component_id`
+/// in the view `view_id` (revision `revision`), with what the user chose or
+/// typed at each of its placeholders' paths (`values`: a text, or a list of
+/// a multiple picker's options). Answers the inbox message's id; a repeat of
+/// `request_id` sends nothing again. A refusal is the daemon's reason.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn fleet_view_control(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+    dispatcher_pane_id: String,
+    revision: u64,
+    view_id: String,
+    source_component_id: String,
+    text: String,
+    values: std::collections::BTreeMap<String, dot_agent_deck::fleet_view_store::ControlValue>,
+    request_id: String,
+) -> Result<String, String> {
+    ensure_main_webview(&webview)?;
+    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    let request = dot_agent_deck::fleet_view_store::FleetControlRequest {
+        dispatcher_pane_id,
+        revision,
+        view_id: Some(view_id),
+        source_component_id,
+        text,
+        values,
+        request_id,
+    };
+    fleet_control_answer(daemon.client.fleet_control(&request)).await
+}
+
+/// PRD #2557: a control press's answer, bounded at the deck reply timeout
+/// the other daemon calls use, so a daemon that took the connection and
+/// stalls settles the press rather than leaving it pending forever (round 10
+/// of the 2026-11-28 review). Only a refusal the daemon answered is not
+/// sent. Every other failure after the press was handed to the connection —
+/// no answer in time, a connection that broke, a reply cut off or malformed
+/// ([`ClientError::Unanswered`]) — may still have sent it, so its error
+/// starts with [`FLEET_CONTROL_UNANSWERED`] and the webview shows it as
+/// uncertain and keeps its request id for a retry (rounds 11 and 13).
+async fn fleet_control_answer(
+    reply: impl std::future::Future<
+        Output = Result<
+            GatedQuery<dot_agent_deck::fleet_view_store::FleetControlResult>,
+            ClientError,
+        >,
+    >,
+) -> Result<String, String> {
+    let timeout = crate::daemon_bridge::DECK_REPLY_TIMEOUT;
+    let Ok(answer) = tokio::time::timeout(timeout, reply).await else {
+        return Err(format!(
+            "{FLEET_CONTROL_UNANSWERED}: the deck took the press but did not answer FleetControl within {}s",
+            timeout.as_secs()
+        ));
+    };
+    match answer {
+        Ok(GatedQuery::Answered(result)) => {
+            Ok(crate::dto::fleet_reply_message_id(result.message_id))
+        }
+        Ok(GatedQuery::Unsupported) => Err(FLEET_VIEW_UNSUPPORTED.to_string()),
+        Err(ClientError::Unanswered(detail)) => Err(format!(
+            "{FLEET_CONTROL_UNANSWERED}: {}",
+            crate::dto::safe_message(format!(
+                "the deck took the press but its answer was not read ({detail})"
+            ))
+        )),
+        Err(error) => Err(crate::dto::safe_message(error.to_string())),
+    }
+}
+
+/// PRD #2557: what a control press's error starts with when the deck did
+/// not answer it in time, so the press may still be sent. The webview reads
+/// it (`FLEET_CONTROL_UNANSWERED` in `desktop/src/lib/bridge.ts`, whose test
+/// reads this line).
+const FLEET_CONTROL_UNANSWERED: &str = "fleet_control_unanswered";
 
 /// PRD #1790 stage 2: deck `deck_id`'s interrupted work, from daemon
 /// process `instance_id` (the deck's connection's incarnation), with each
@@ -4681,6 +4865,9 @@ async fn desktop_voice_resolve(
         // Issue #1198: the deck is an experimental surface, so voice neither
         // offers nor dispatches the way there while it is hidden.
         dot_agent_deck::features::show_desktop_deck(),
+        // PRD #2557: so is the dashboard's Fleet view, so voice neither sends
+        // its rows to the Commands backend nor resolves to it while hidden.
+        dot_agent_deck::features::show_desktop_fleet_view(),
     )
     .await
 }
@@ -4708,7 +4895,7 @@ struct VoiceDeclaration<'a> {
 /// [`desktop_voice_resolve`] once the live state is read: the decks voice
 /// resolves against, the utterance's outcome, and a switch addressed to the
 /// Deck selector's token. Separate so it runs without a webview or a daemon.
-// Eight: each piece `desktop_voice_resolve` reads or is sent, as `handle_utterance_with_dictation` takes them.
+// Ten: each piece `desktop_voice_resolve` reads or is sent, as `handle_utterance_with_dictation` takes them.
 #[allow(clippy::too_many_arguments)]
 async fn resolve_declared_utterance(
     resolver: &dyn voice::IntentResolver,
@@ -4720,6 +4907,7 @@ async fn resolve_declared_utterance(
     transcript: voice::Transcript,
     labels: crate::settings::LabelSharing,
     show_deck: bool,
+    show_fleet_view: bool,
 ) -> Result<voice::VoiceResult, String> {
     let mut decks = voice_decks(observed, declared.deck_step, agents_deck);
     with_other_agents(&mut decks, declared.other_agents);
@@ -4730,7 +4918,7 @@ async fn resolve_declared_utterance(
     let selections = selector_voice_decks(declared.endpoints, &mut decks, declared.deck_step);
     let mut result = voice::handle_utterance_with_modes(
         resolver,
-        voice::table(),
+        voice::table_for(show_fleet_view),
         screen,
         agents,
         &decks,
@@ -5627,11 +5815,14 @@ async fn desktop_voice_speech_audio(
     let ticket = voice_state.speech.register(&text);
     let settings = voice_settings_now().await.map_err(SpeechError::failed)?;
     voice::speech::speech_permitted(&settings, &text).map_err(SpeechError::refused)?;
-    let intent = settings.intent;
+    let crate::settings::VoiceSettings {
+        intent, read_aloud, ..
+    } = settings;
     let revoked = voice_state.speech.prepared_for(ticket, intent.clone());
     let audio = voice::speech::unless_revoked(
         voice::speech::synthesise(
             &intent,
+            &read_aloud,
             Arc::new(KeychainSecretStore::new()),
             &text,
             || async { voice::speech::permitted_on(&voice_settings_now().await?, &intent, &text) },
@@ -6106,8 +6297,7 @@ async fn desktop_voice_commands(
     if let Some(new_agent) = &new_agent {
         validate_voice_new_agent(new_agent)?;
     }
-    Ok(voice::annotate_for(
-        voice::table(),
+    Ok(voice_discovery(
         screen,
         directories.as_ref(),
         new_agent.as_ref(),
@@ -6120,7 +6310,31 @@ async fn desktop_voice_commands(
         // Issue #1198: the list marks the deck's row unavailable while the deck
         // is hidden, for the same reason the resolver refuses it.
         dot_agent_deck::features::show_desktop_deck(),
+        // PRD #2557: and lists no Fleet view row while that view is hidden,
+        // as the resolver sends none to the Commands backend.
+        dot_agent_deck::features::show_desktop_fleet_view(),
     ))
+}
+
+/// [`desktop_voice_commands`]'s list once the flags and settings are read:
+/// the table for whether the Fleet view shows ([`voice::table_for`]),
+/// annotated for the screen. Separate so it runs without a webview.
+fn voice_discovery(
+    screen: voice::Screen,
+    directories: Option<&voice::VoiceDirectories>,
+    new_agent: Option<&voice::VoiceNewAgent>,
+    labels: crate::settings::LabelSharing,
+    show_deck: bool,
+    show_fleet_view: bool,
+) -> Vec<voice::AnnotatedCommand> {
+    voice::annotate_for(
+        voice::table_for(show_fleet_view),
+        screen,
+        directories,
+        new_agent,
+        labels,
+        show_deck,
+    )
 }
 
 /// Put the newest saved document's deck selection into force (PRD #741 M7,
@@ -8302,6 +8516,29 @@ fn window_ends_capture(event: &tauri::WindowEvent) -> bool {
     )
 }
 
+/// Whether a window event means the dashboard's document is gone for good,
+/// for state that document owns ([`main_document_ended`]).
+///
+/// `Destroyed` only, unlike [`window_ends_capture`]: a close the app vetoes
+/// leaves the document, and the Fleet it shows, on screen, so a vetoed
+/// `CloseRequested` must not tell the backend that Fleet closed.
+fn window_ends_document(event: &tauri::WindowEvent) -> bool {
+    matches!(event, tauri::WindowEvent::Destroyed)
+}
+
+/// PRD #2557 (round-3 verification, 2026-11-28): the dashboard's document is
+/// gone — the window destroyed, a reload or navigation started, or (on
+/// Apple's platforms) its web content process terminated — so what only that
+/// document said goes with it. Today that is Fleet being open
+/// ([`DesktopState::set_fleet_open`]): the React cleanup that would say
+/// `false` does not run when the document is replaced or its process dies,
+/// and without this the deck watchers kept re-reading fleet listings on every
+/// membership change and reconciliation tick with no Fleet on screen. A
+/// replacement document that shows Fleet says so again when it mounts.
+fn main_document_ended(state: &DesktopState) {
+    state.set_fleet_open(false);
+}
+
 /// The app's compiled context. One expansion of `generate_context!` only: on
 /// macOS each one embeds an `_EMBED_INFO_PLIST` symbol, so a second one in a
 /// test build fails to link.
@@ -8406,6 +8643,13 @@ pub fn run() {
             {
                 release_microphone(&voice);
             }
+            // PRD #2557: the document that said Fleet was open is gone.
+            if window.label() == "main"
+                && window_ends_document(event)
+                && let Some(state) = window.try_state::<DesktopState>()
+            {
+                main_document_ended(&state);
+            }
         })
         // PRD #802's audit blocker, teardown trigger 2: the DOCUMENT is being
         // replaced without the window going anywhere — a hard reload, or a
@@ -8424,6 +8668,15 @@ pub fn run() {
                 && let Some(voice) = webview.try_state::<VoiceState>()
             {
                 release_microphone(&voice);
+            }
+            // PRD #2557: a reload or navigation replaces the document that
+            // said Fleet was open; the one about to mount says so again if it
+            // shows Fleet.
+            if webview.label() == "main"
+                && payload.event() == tauri::webview::PageLoadEvent::Started
+                && let Some(state) = webview.try_state::<DesktopState>()
+            {
+                main_document_ended(&state);
             }
             // PRD #1401: the document that owned the pull request browser's
             // toolbar is gone, so the browser goes with it rather than staying
@@ -8455,6 +8708,13 @@ pub fn run() {
         {
             release_microphone(&voice);
         }
+        // PRD #2557: the process holding the document that said Fleet was
+        // open is gone. On Linux the reload that follows a crash resets it.
+        if webview.label() == "main"
+            && let Some(state) = webview.try_state::<DesktopState>()
+        {
+            main_document_ended(&state);
+        }
     });
     let app = app
         .invoke_handler(tauri::generate_handler![
@@ -8479,6 +8739,10 @@ pub fn run() {
             agent_card_invoke,
             agent_card_invoke_batch,
             agent_card_catalog_edit,
+            fleet_views_list,
+            fleet_view_open,
+            fleet_view_request,
+            fleet_view_control,
             interrupted_work_list,
             interrupted_work_show,
             interrupted_work_reclaim,
@@ -9275,8 +9539,238 @@ mod tests {
             voice::Transcript::new(said),
             crate::settings::LabelSharing::Shared,
             true,
+            true,
         )
         .await
+    }
+
+    /// A [`voice::StubResolver`] that also keeps what each command call was
+    /// SENT — the trusted half of the request, as the Commands backend reads
+    /// it ([`voice::prompt::commands_state`]) — so a test can assert on what
+    /// would leave the machine. Meaning votes go to the stub, which records
+    /// their bodies itself.
+    struct RecordingCommands {
+        stub: voice::StubResolver,
+        sent: std::sync::Mutex<Vec<serde_json::Value>>,
+    }
+
+    impl voice::IntentResolver for RecordingCommands {
+        fn resolve<'a>(
+            &'a self,
+            request: voice::IntentRequest<'a>,
+        ) -> voice::resolver::ResolveFuture<'a> {
+            self.sent
+                .lock()
+                .expect("unpoisoned")
+                .push(voice::prompt::commands_state(&request));
+            self.stub.resolve(request)
+        }
+
+        fn judge_meaning<'a>(
+            &'a self,
+            request: voice::MeaningRequest<'a>,
+        ) -> voice::resolver::MeaningFuture<'a> {
+            self.stub.judge_meaning(request)
+        }
+
+        fn backend_name(&self) -> &'static str {
+            "stub"
+        }
+    }
+
+    /// One utterance said on the agent dashboard, through the seam
+    /// `desktop_voice_resolve` answers with, in a window that does or does not
+    /// show the Fleet view; with the outcome, every command call's trusted
+    /// request and every meaning vote's body, serialized.
+    async fn resolve_on_dashboard(
+        said: &str,
+        answer: voice::IntentAnswer,
+        show_fleet_view: bool,
+    ) -> (voice::VoiceOutcome, Vec<String>) {
+        let resolver = RecordingCommands {
+            stub: voice::StubResolver::new().answering(said, answer),
+            sent: std::sync::Mutex::new(Vec::new()),
+        };
+        let result = resolve_declared_utterance(
+            &resolver,
+            voice::Screen::Overview,
+            &[],
+            None,
+            &[],
+            VoiceDeclaration {
+                directories: None,
+                new_agent: None,
+                deck_step: None,
+                endpoints: None,
+                dictation: None,
+                reading: voice::VoiceReadingState::default(),
+                dashboard: None,
+                other_agents: &[],
+            },
+            voice::Transcript::new(said),
+            crate::settings::LabelSharing::Shared,
+            true,
+            show_fleet_view,
+        )
+        .await
+        .expect("resolves");
+        let mut sent: Vec<String> = resolver
+            .sent
+            .lock()
+            .expect("unpoisoned")
+            .iter()
+            .map(serde_json::Value::to_string)
+            .collect();
+        assert!(!sent.is_empty(), "the Commands backend was asked");
+        sent.extend(
+            resolver
+                .stub
+                .meaning_requests()
+                .into_iter()
+                .flat_map(|recorded| recorded.bodies),
+        );
+        (result.outcome, sent)
+    }
+
+    /// Scenario (PRD #2557, round 18): with the experimental flag off, the
+    /// voice discovery overlay on the agent dashboard lists none of the Fleet
+    /// view's seven commands, and the view switch's description names only the
+    /// table and the cards. The control: with the flag on, all seven are listed
+    /// and callable there, and the view switch names the fleet.
+    #[test]
+    fn voice_discovery_offers_the_fleet_view_only_while_it_is_shown() {
+        let discovered = |show_fleet_view: bool| {
+            voice_discovery(
+                voice::Screen::Overview,
+                None,
+                None,
+                crate::settings::LabelSharing::Shared,
+                false,
+                show_fleet_view,
+            )
+        };
+        let overview_mode = |commands: &[voice::AnnotatedCommand]| {
+            commands
+                .iter()
+                .find(|command| command.id == "set_overview_mode")
+                .expect("the view switch is listed")
+                .description
+                .clone()
+        };
+
+        let hidden = discovered(false);
+        let listed: Vec<&str> = hidden.iter().map(|command| command.id.as_str()).collect();
+        for id in voice::FLEET_VIEW_ROWS {
+            assert!(!listed.contains(&id), "{id} is listed with the flag off");
+        }
+        assert!(
+            !overview_mode(&hidden).to_lowercase().contains("fleet"),
+            "{}",
+            overview_mode(&hidden)
+        );
+
+        let shown = discovered(true);
+        for id in voice::FLEET_VIEW_ROWS {
+            let command = shown
+                .iter()
+                .find(|command| command.id == id)
+                .unwrap_or_else(|| panic!("{id} is listed with the flag on"));
+            assert!(command.callable, "{id} is callable on the dashboard");
+        }
+        assert!(overview_mode(&shown).contains("the fleet"));
+    }
+
+    /// Scenario (PRD #2557, round 18): with the experimental flag off, an
+    /// utterance on the agent dashboard sends the Commands backend and the
+    /// meaning check none of the Fleet view's commands and no word of the
+    /// fleet. The control: with the flag on, all seven are sent, callable.
+    #[tokio::test]
+    async fn voice_resolve_sends_the_fleet_view_only_while_it_is_shown() {
+        let said = "please do the usual thing";
+        let answer = || voice::IntentAnswer::new("filter_needs_you_cards");
+
+        // Not "no `fleet` anywhere": `open_overview` has said "the whole
+        // fleet" (every agent) since before the Fleet view existed.
+        let (_, hidden) = resolve_on_dashboard(said, answer(), false).await;
+        for body in &hidden {
+            for id in voice::FLEET_VIEW_ROWS {
+                assert!(!body.contains(id), "the flag-off request sends {id}");
+            }
+            for words in ["Fleet view", "the fleet (", "\"fleet\""] {
+                assert!(!body.contains(words), "the flag-off request says {words}");
+            }
+        }
+        let commands: serde_json::Value =
+            serde_json::from_str(&hidden[0]).expect("the trusted half is JSON");
+        let switch = commands["commands"]
+            .as_array()
+            .expect("a command list")
+            .iter()
+            .find(|command| command["id"] == "set_overview_mode")
+            .expect("the view switch is sent");
+        let description = switch["description"].as_str().expect("a description");
+        assert!(
+            !description.to_lowercase().contains("fleet"),
+            "{description}"
+        );
+
+        let (_, shown) = resolve_on_dashboard(said, answer(), true).await;
+        let commands: serde_json::Value =
+            serde_json::from_str(&shown[0]).expect("the trusted half is JSON");
+        let commands = commands["commands"].as_array().expect("a command list");
+        for id in voice::FLEET_VIEW_ROWS {
+            let command = commands
+                .iter()
+                .find(|command| command["id"] == id)
+                .unwrap_or_else(|| panic!("{id} is sent with the flag on"));
+            assert_eq!(command["callable"], true, "{id}");
+        }
+    }
+
+    /// Scenario (PRD #2557, round 18): the Commands backend picks the
+    /// dashboard's view switch without a view. With the flag off the
+    /// clarification asks "the table or the cards", naming no fleet; with it on
+    /// it asks "the table, the cards or the fleet". And "show the fleet view"
+    /// resolved to the fleet switches nothing with the flag off — no view of
+    /// the dashboard matches — while with it on it dispatches the switch.
+    #[tokio::test]
+    async fn voice_overview_mode_names_the_fleet_only_while_it_is_shown() {
+        let said = "change how the dashboard looks";
+        let unsaid = || voice::IntentAnswer::new("set_overview_mode");
+        let (hidden, _) = resolve_on_dashboard(said, unsaid(), false).await;
+        assert!(
+            matches!(hidden, voice::VoiceOutcome::ParamMissing { .. }),
+            "{hidden:?}"
+        );
+        assert!(
+            hidden
+                .sentence()
+                .contains("I could not tell whether you wanted the table or the cards"),
+            "{}",
+            hidden.sentence()
+        );
+        assert!(!hidden.sentence().to_lowercase().contains("fleet"));
+        let (shown, _) = resolve_on_dashboard(said, unsaid(), true).await;
+        assert!(
+            shown
+                .sentence()
+                .contains("I could not tell whether you wanted the table, the cards or the fleet"),
+            "{}",
+            shown.sentence()
+        );
+
+        let said = "show the fleet view";
+        let fleet = || voice::IntentAnswer::new("set_overview_mode").with_param("view", "fleet");
+        let (hidden, _) = resolve_on_dashboard(said, fleet(), false).await;
+        assert!(
+            matches!(hidden, voice::VoiceOutcome::ParamUnresolved { .. }),
+            "{hidden:?}"
+        );
+        let (shown, _) = resolve_on_dashboard(said, fleet(), true).await;
+        assert!(
+            matches!(shown, voice::VoiceOutcome::Dispatch { .. }),
+            "{shown:?}"
+        );
     }
 
     /// Scenario (issue #1491): the Daemon selector is on This machine with two
@@ -10014,6 +10508,30 @@ mod tests {
     /// the direction that would be a bug in either direction — `Destroyed`
     /// must release, and a focus change must not, because focus changes arrive
     /// constantly while a user is dictating.
+    /// PRD #2557 (round-3 verification, 2026-11-28): the reset the
+    /// document-loss hooks call (page load started, window destroyed, web
+    /// content process terminated) leaves Fleet closed, so a reload whose new
+    /// document never mounts Fleet leaves no membership or tick re-reads
+    /// behind; and only `Destroyed` among window events counts, so a focus
+    /// change never closes it.
+    #[test]
+    fn a_lost_dashboard_document_closes_fleet() {
+        let state = DesktopState::default();
+        state.set_fleet_open(true);
+        assert!(state.fleet_open());
+        main_document_ended(&state);
+        assert!(!state.fleet_open());
+        // Idempotent: the first load, and a second hook for the same loss, are no-ops.
+        main_document_ended(&state);
+        assert!(!state.fleet_open());
+        // A replacement document that shows Fleet says so again.
+        state.set_fleet_open(true);
+        assert!(state.fleet_open());
+        assert!(window_ends_document(&tauri::WindowEvent::Destroyed));
+        assert!(!window_ends_document(&tauri::WindowEvent::Focused(true)));
+        assert!(!window_ends_document(&tauri::WindowEvent::Focused(false)));
+    }
+
     #[test]
     fn a_destroyed_window_ends_capture_and_a_focus_change_does_not() {
         assert!(window_ends_capture(&tauri::WindowEvent::Destroyed));
@@ -13185,5 +13703,114 @@ command = "configured-planner"
         connected.connection.status = ConnectionStatus::Connected;
         connected.connection.error = None;
         assert!(ensure_explicit_start_connected(true, &connected).is_ok());
+    }
+
+    /// PRD #2557, rounds 10 and 11 of the 2026-11-28 review: a control press
+    /// against a daemon that took the connection and never answers settles
+    /// naming the bound, marked unanswered rather than refused (the daemon may
+    /// still send it), instead of a press the webview waits on forever. A
+    /// refusal the daemon answers is not marked.
+    #[tokio::test(start_paused = true)]
+    async fn fleet_control_press_is_bounded_by_the_deck_reply_timeout() {
+        let stalled = std::future::pending::<
+            Result<GatedQuery<dot_agent_deck::fleet_view_store::FleetControlResult>, ClientError>,
+        >();
+        let outcome = tokio::time::timeout(Duration::from_secs(600), fleet_control_answer(stalled))
+            .await
+            .expect("a control press must bound its own wait for the daemon");
+        let error = outcome.expect_err("a press the daemon never answered is not confirmed");
+        assert!(
+            error.starts_with(&format!("{FLEET_CONTROL_UNANSWERED}: ")),
+            "marked unanswered, not refused, so the webview shows it as uncertain: {error}"
+        );
+        assert!(error.contains("FleetControl"), "names the verb: {error}");
+        assert!(
+            error.contains(
+                &crate::daemon_bridge::DECK_REPLY_TIMEOUT
+                    .as_secs()
+                    .to_string()
+            ),
+            "names the bound it exceeded: {error}"
+        );
+
+        let answered = fleet_control_answer(async {
+            Ok::<_, ClientError>(GatedQuery::Answered(
+                dot_agent_deck::fleet_view_store::FleetControlResult {
+                    message_id: "m-1".to_string(),
+                },
+            ))
+        })
+        .await;
+        assert_eq!(answered.as_deref(), Ok("m-1"));
+        let unsupported = fleet_control_answer(async {
+            Ok::<GatedQuery<dot_agent_deck::fleet_view_store::FleetControlResult>, ClientError>(
+                GatedQuery::Unsupported,
+            )
+        })
+        .await;
+        assert_eq!(unsupported.unwrap_err(), FLEET_VIEW_UNSUPPORTED);
+        let refused = fleet_control_answer(async {
+            Err::<GatedQuery<dot_agent_deck::fleet_view_store::FleetControlResult>, _>(
+                ClientError::Server("fleet-control: deck_busy: the deck was too busy".to_string()),
+            )
+        })
+        .await
+        .unwrap_err();
+        assert!(
+            !refused.starts_with(FLEET_CONTROL_UNANSWERED),
+            "a refusal the deck answered is not uncertain: {refused}"
+        );
+    }
+
+    /// PRD #2557, round 13 of the 2026-11-28 review: a press whose reply was
+    /// lost after it was sent — the connection broke, or the reply was cut
+    /// off or malformed — is marked unanswered like one that timed out, since
+    /// the daemon may have sent it. A refusal the daemon answered, and a
+    /// failure to connect before anything was sent, are not.
+    #[tokio::test]
+    async fn fleet_control_press_lost_after_the_send_is_unanswered_and_a_refusal_is_not() {
+        type Reply =
+            Result<GatedQuery<dot_agent_deck::fleet_view_store::FleetControlResult>, ClientError>;
+        let lost = fleet_control_answer(async {
+            Err::<_, ClientError>(ClientError::Unanswered(
+                "malformed daemon response: daemon closed connection before sending RESP".into(),
+            )) as Reply
+        })
+        .await
+        .unwrap_err();
+        assert!(
+            lost.starts_with(&format!("{FLEET_CONTROL_UNANSWERED}: ")),
+            "a reply lost after the send is uncertain, not refused: {lost}"
+        );
+        assert!(
+            lost.contains("closed connection"),
+            "keeps the transport's words: {lost}"
+        );
+
+        let refused = fleet_control_answer(async {
+            Err::<_, ClientError>(ClientError::Server(
+                "the view this control was pressed in is no longer shown; nothing was sent".into(),
+            )) as Reply
+        })
+        .await
+        .unwrap_err();
+        assert!(
+            !refused.starts_with(FLEET_CONTROL_UNANSWERED),
+            "an answered refusal is not sent, not uncertain: {refused}"
+        );
+        assert!(refused.contains("no longer shown"), "{refused}");
+
+        let unreachable = fleet_control_answer(async {
+            Err::<_, ClientError>(ClientError::Io(std::io::Error::new(
+                std::io::ErrorKind::ConnectionRefused,
+                "connection refused",
+            ))) as Reply
+        })
+        .await
+        .unwrap_err();
+        assert!(
+            !unreachable.starts_with(FLEET_CONTROL_UNANSWERED),
+            "a press that never left is not uncertain: {unreachable}"
+        );
     }
 }

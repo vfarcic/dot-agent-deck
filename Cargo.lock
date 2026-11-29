@@ -1425,6 +1425,7 @@ dependencies = [
 name = "dot-agent-deck-desktop"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "block2",
  "chrono",
  "cpal",
@@ -1433,6 +1434,7 @@ dependencies = [
  "getrandom 0.4.3",
  "gtk",
  "http",
+ "icu_normalizer",
  "keyring",
  "libc",
  "objc2",
