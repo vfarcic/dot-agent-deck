@@ -55,7 +55,7 @@ Round 1's issues also give the cost, the type (which sets when the change takes 
 
 | source | how | notes |
 | --- | --- | --- |
-| Honeycomb, environment `test` | the Honeycomb MCP server (`.mcp.json`): `run_query`, `list_spans`, `get_span_details`, `get_triggers`, `list_boards` | datasets `dot-agent-deck`, `claude-code`, `codex_cli_rs`, `opencode`, `pi`, `metrics`, `renovate`. If the server is unavailable, stop: round 1 deliberately did not substitute Dash0, which started mid-window (2026-10-31 14:46 UTC) |
+| Honeycomb, environment `test` | the Honeycomb MCP server (`.mcp.json`): `run_query`, `list_spans`, `get_span_details`, `get_triggers`, `list_boards` | datasets `dot-agent-deck`, `claude-code`, `codex_cli_rs`, `opencode`, `pi`, `metrics`, `renovate`. If the server is unavailable, stop |
 | GitHub | `gh api` (REST) and GraphQL | PR dump with reviews, threads, comments and timeline; `ci.yml` runs and per-attempt jobs; JUnit artifacts of GitHub runs |
 | RWX | `rwx runs list --repository dot-agent-deck --definition .rwx/ci.yml --json`, `rwx results <run-id> --json`, `scripts/rwx-junit.sh <run-id> <dir>`, `rwx logs <task-attempt-id>` | per-test results from each test task's `junit.xml` artifact for runs after #2101 merged; from the task logs before that (see traps) |
 | Builds, coverage, mutants | `rwx sandbox exec -- <command>` with `DAD_REMOTE_EXEC=rwx`, never locally on the shared box | a snapshot of the code at a commit, not of the window: say so in the comment |
@@ -64,7 +64,7 @@ Round 1's issues also give the cost, the type (which sets when the change takes 
 
 ### Honeycomb
 
-- **Attribute agent telemetry by `deck.run.id`** (#1980's rule), and exclude events without it from per-run figures. In round 1, 60 % of OpenCode's events had none: they came from OpenCode processes outside deck panes.
+- **Attribute agent telemetry by `deck.run.id`** (#1980's rule), and exclude events without it from per-run figures. In round 1, 60 % of OpenCode's events had none: they came from OpenCode processes outside deck panes. Since #2100 the relay drops OpenCode events without one (its `filter/opencode-outside-deck`), so on a box that has installed that config the run-id share rises without any per-run figure changing.
 - **`agent.run` is emitted only when a run ends.** Runs still open at the window's end have no root span; count them from their child spans.
   - Group child spans by their own `deck.agent` and `deck.role`, not by joining to a root that may not exist.
   - For "runs open at once", sample the roots plus the open runs. Honeycomb's `CONCURRENCY` on closed `agent.run` roots misses the open ones.
@@ -97,6 +97,8 @@ Round 1's issues also give the cost, the type (which sets when the change takes 
 ### Compile measurements in the sandbox
 
 - **An `rwx sandbox exec` rebuilds the root crate** (21 of 21 measured, about 86 s with nothing changed), because of `build.rs`'s git watches (#2072). For a settled incremental measurement, run inside one exec with `GIT_OPTIONAL_LOCKS=0` and with `.git/packed-refs` present. Until #2072 is fixed, report which you measured.
+- **Round 1's sandbox compiles were not incremental.** RWX sets `CI=true`, and cargo leaves incremental compilation off when `CI` is set, so a build measured in the sandbox before issue #2103 rebuilt each changed crate from scratch unless its command set `CARGO_INCREMENTAL`. `.rwx/sandbox.yml` sets `CARGO_INCREMENTAL=1` since then, which took issue #2103's rebuild after `touch src/features.rs` from 174-200 s to 106-122 s ([rwx.md](rwx.md#incremental-builds)). A comparison across that change compares two compiler modes, so say which one a baseline used.
+- **The root `lib (test)` unit waits for the root library.** The test harness (`tests/common`) depends on the root library and is a dev-dependency of the root package, so cargo cannot start the in-crate test unit until the library is fully built, although no `src/` test uses the harness. On 2026-11-28 (incremental off) the library finished at 43 s and the test unit started at 66.5 s, after the 250-odd test binaries that became ready at the same moment. Moving the in-crate tests into a package without the harness dependency was measured as an experiment and not taken: `cargo build --all-targets` still built the root `lib (test)` unit with `[lib] test = false`, so it needs the library split into its own package, and the experiment, with both test units building, rebuilt in 161.0, 196.5 and 161.5 s against 176.4, 199.9 and 173.6 s.
 - **One exec is killed at 30 minutes, and the whole sandbox with it** (#2077). Split anything longer: `cargo mutants --shard k/n`, filters.
 - **Do not run `git pack-refs --all` in a shared sandbox.** In round 1 it pruned the branch ref, and the next exec failed to reset (exit 128) until the sandbox idled out.
 - **Estimate `cargo-mutants` before running it.**

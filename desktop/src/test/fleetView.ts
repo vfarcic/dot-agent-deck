@@ -1,0 +1,101 @@
+import { vi } from "vitest";
+import { createFixtureSnapshot, createFixtureStartedAgent, FIXTURE_DAEMON_ID } from "../data/fixture";
+import dispatcherMessages from "../data/fleet-view.dispatcher.json";
+import { createFleetPressStore } from "../lib/fleetPresses";
+import { DEFAULT_DESKTOP_FEATURES, type DeckRuntimeState } from "../types";
+
+/** Test-local contract until the desktop implements the fleet DTOs. No renderer/bridge behaviour lives here. */
+export interface FleetControlRequest {
+  dispatcherPaneId: string;
+  revision: number;
+  viewId: string;
+  sourceComponentId: string;
+  text: string;
+  values: Record<string, string | string[]>;
+  requestId: string;
+}
+export interface FleetViews {
+  dispatchers: {
+    dispatcherPaneId: string;
+    agentId: string;
+    name: string;
+    status: string;
+    view: { revision: number; viewId: string; composedAt: string; messages: unknown[] } | null;
+    checkedRefs: Record<string, unknown>;
+    askedAt: string | null;
+    notAnswering: boolean;
+    deliveries: { requestId: string; sourceComponentId: string; text: string; sentAt: string; state: "queued" | "delivered" | "uncertain" | "not_delivered" | "unknown" }[];
+    refused?: string | null;
+  }[];
+  unownedAgents: string[];
+}
+export interface FleetViewBridge {
+  listFleetViews(): Promise<FleetViews>;
+  requestFleetView(dispatcherPaneId: string, force: boolean): Promise<{ asked: boolean; askedAt: string }>;
+  sendFleetControl(request: FleetControlRequest): Promise<{ messageId: string }>;
+}
+
+export const COMPOSED_AT = "2026-11-28T13:17:00Z";
+export const ASKED_AT = "2026-11-28T13:19:00Z";
+export const SENT_AT = "2026-11-28T13:20:00Z";
+export const CONTROL_TEXT = "Merge #2557 only after the checks pass — do not merge anything else."; // theme-invariant: the prompt's PR number is text, not a colour.
+export const PANE = "pane-fleet-dispatcher";
+export const UNOWNED = "pane-fleet-unowned";
+export const DECK = FIXTURE_DAEMON_ID;
+export const VIEW_ID = "fleet-dispatcher-7-0011223344556677";
+
+export function messagesWith(components: Record<string, unknown>[], data: Record<string, unknown> = {}): unknown[] {
+  return [
+    { version: "1.0", createSurface: { surfaceId: "fleet", catalogId: "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json" } },
+    { version: "1.0", updateComponents: { surfaceId: "fleet", components: [{ id: "root", component: "Column", children: components.map((node) => node.id) }, ...components] } },
+    ...Object.entries(data).map(([path, value]) => ({ version: "1.0", updateDataModel: { surfaceId: "fleet", path, value } })),
+  ];
+}
+
+export function fleetViews(messages: unknown[] = messagesWith([
+  { id: "heading", component: "Text", variant: "h2", text: "A decision only the dispatcher knows" },
+  { id: "send-control", component: "PromptButton", agent: "dispatcher", text: CONTROL_TEXT },
+])): FleetViews {
+  return {
+    dispatchers: [{ dispatcherPaneId: PANE, agentId: "fleet-dispatcher", name: "Fleet dispatcher", status: "working", view: { revision: 7, viewId: VIEW_ID, composedAt: COMPOSED_AT, messages }, checkedRefs: {}, askedAt: ASKED_AT, notAnswering: false, deliveries: [] }],
+    unownedAgents: [UNOWNED],
+  };
+}
+
+/** Exact round-three publication copied from tests/fixtures/fleet_view/dispatcher_view.json. */
+export function roundThreeViews(): FleetViews {
+  return fleetViews(structuredClone(dispatcherMessages));
+}
+
+/** A render-only runtime. The implementation chooses how the real hook supplies this state. */
+export function fleetRuntime(views = fleetViews(), enabled = true, capable = true) {
+  const base = createFixtureSnapshot("connected");
+  const agents = [
+    createFixtureStartedAgent({ id: "fleet-dispatcher", daemonId: DECK, displayName: "Fleet dispatcher", command: "claude", cwd: "/fleet" }),
+    createFixtureStartedAgent({ id: "fleet-unowned", daemonId: DECK, displayName: "Hand started agent", command: "claude", cwd: "/fleet" }),
+    createFixtureStartedAgent({ id: "fleet-child", daemonId: DECK, displayName: "Owned unit must not be listed", command: "claude", cwd: "/fleet" }),
+  ].map((agent, at) => ({ ...agent, paneId: [PANE, UNOWNED, "pane-fleet-child"][at] }));
+  const snapshot = { ...base, agents, connection: { ...base.connection, fleetView: capable } };
+  const fleet = [snapshot];
+  const methods = {
+    listFleetViews: vi.fn(async () => views),
+    requestFleetView: vi.fn(async (_pane: string, _force: boolean) => ({ asked: true, askedAt: ASKED_AT })),
+    sendFleetControl: vi.fn(async (_request: FleetControlRequest) => ({ messageId: "m-fleet-control" })),
+  };
+  const runtime = {
+    mode: "fixture", snapshot, fleet, terminalData: {},
+    desktopFeatures: { ...DEFAULT_DESKTOP_FEATURES, showFleetView: enabled },
+    clearError: vi.fn(), runAction: vi.fn(), sendTerminalInput: vi.fn(), resizeTerminal: vi.fn(), setShownTerminals: vi.fn(), reconnect: vi.fn(),
+    listProjects: vi.fn(async () => ({ projects: [] })), resolveProject: vi.fn(), getSettings: vi.fn(), saveSettings: vi.fn(), testEndpoint: vi.fn(), secretStatus: vi.fn(), storeSecret: vi.fn(), forgetSecret: vi.fn(), setZoom: vi.fn(),
+    agentCards: {},
+    fleetViews: { [DECK]: views },
+    /* The deck runtime's store of unconfirmed presses, which outlives the overview (round 15). */
+    fleetPresses: createFleetPressStore(),
+    ...methods,
+  } as unknown as DeckRuntimeState & { fleetViews: Record<string, FleetViews> } & typeof methods;
+  return runtime;
+}
+
+export function clockAt(iso: string): string {
+  return new Date(iso).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+}

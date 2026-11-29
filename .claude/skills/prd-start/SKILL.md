@@ -153,7 +153,7 @@ For documentation-first PRDs:
 
 ### Claim the Issue
 
-**Claim the PRD's issue with the [`issue-claim`](../issue-claim/SKILL.md) skill's "Claim" section**: it assigns you and adds the `in-progress` label in one edit, reading the state just before the write and both halves back after it. The label is what stops another machine running as your account, as well as the other maintainer, from picking up the same PRD and working on it in parallel; an assignee alone stops only the other maintainer (issue #2381).
+**Claim the PRD's issue with the [`issue-claim`](../issue-claim/SKILL.md) skill's "Claim" section**: it assigns you and adds the `in-progress` label in one edit, reading the state just before the write and both halves back after it. The label is what stops another machine running as your account, as well as another account, from picking up the same PRD and working on it in parallel; an assignee alone stops only another account (issue #2381).
 
 - **Inside a unit `/prd-queue` dispatched**, the dispatcher has already claimed the issue for you. `issue-claim`'s "A unit whose dispatcher already claimed" says how to recognise that (your branch is `agent/dispatch-prd-[issue-id]`, or your task says so): take the claim as yours and go on without writing it again.
 - **Resuming your own PRD** after a `Refs` PR merged: the claim you made earlier is still on the issue. The same section of `issue-claim` covers it (you are on `feature/prd-[issue-id]-…`, or the user confirms the claim is theirs): take it as yours and go on.
@@ -165,11 +165,11 @@ The claim needs no release once the issue closes (`/prd-close`, or the PR that c
 ### Git Branch Management
 
 1. **Check current branch**: Run `git branch --show-current`
-2. **If on `main` or `master`**: Create and switch to feature branch:
+2. **If on `main` or `master`**: ask the user whether they want a worktree or a regular branch (CLAUDE.md rule 1). For a worktree, run `/worktree-prd` for this PRD, then do the rest of this PRD's work in the worktree it reports (`cd` into its path, or start a session there), never in this checkout on `main`; for a branch, create and switch to it:
    ```bash
    git checkout -b feature/prd-[issue-id]-[feature-name]
    ```
-3. **If already on a feature branch**: Verify it's the correct branch for this PRD
+3. **If already on a feature branch**: Verify it's the correct branch for this PRD. A dispatched unit's `agent/dispatch-prd-[issue-id]` branch, and the branch or worktree `/prd-full` set up from its `mode`, are correct: CLAUDE.md rule 1 asks nothing there.
 
 ### Development Environment Setup
 - **Dependencies**: Install any new dependencies required by the PRD

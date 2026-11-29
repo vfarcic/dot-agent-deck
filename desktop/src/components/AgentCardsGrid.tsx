@@ -18,13 +18,13 @@ import { MoreMenu } from "./MoreMenu";
  * Issue #2399, decision 2026-11-24 — a batch button's icon: the action's
  * catalog icon, or for a close the cross the card's own Close draws.
  */
-export function BatchChoiceIcon({ choice }: { choice: { icon?: string | null; kind?: string } }) {
+function BatchChoiceIcon({ choice }: { choice: { icon?: string | null; kind?: string } }) {
   if (batchIconName(choice) === "close") return <X size={15} aria-hidden="true" focusable="false" />;
   return <CardActionIcon name={choice.icon} size={15} />;
 }
 
 /** The icon {@link BatchChoiceIcon} draws, by name (`data-icon`). */
-export function batchIconName(choice: { icon?: string | null; kind?: string }): string {
+function batchIconName(choice: { icon?: string | null; kind?: string }): string {
   return choice.kind === "close" || choice.kind === "close_keep_worktree" ? "close" : cardIconName(choice.icon);
 }
 

@@ -949,6 +949,20 @@ pub enum CheckResult {
         /// daemon (round 2, D13). A pull request carries none.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         labels: Vec<IssueLabel>,
+        /// PRD #2557: whether a pull request merges into its base, as
+        /// GitHub's `mergeStateStatus` says. Absent for an issue, while
+        /// GitHub has not computed it, and from an older daemon.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        merge_state: Option<crate::pull_request_info::PullRequestMergeState>,
+        /// PRD #2557: the deck's word for a pull request
+        /// ([`crate::reference_check::verdict`]). Absent for an issue and
+        /// from an older daemon.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        verdict: Option<crate::pull_request_info::PullRequestVerdict>,
+        /// PRD #2557: a pull request's labels, bounded as an issue's are.
+        /// Kept apart from `labels`, which stays issue-only.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        pull_request_labels: Vec<IssueLabel>,
     },
     /// The deck could not check it.
     Unavailable {
@@ -1332,7 +1346,7 @@ impl UnitFacts {
     }
 }
 
-fn session_status_name(status: &crate::state::SessionStatus) -> &'static str {
+pub(crate) fn session_status_name(status: &crate::state::SessionStatus) -> &'static str {
     use crate::state::SessionStatus as S;
     match status {
         S::Thinking => "thinking",
@@ -2676,7 +2690,7 @@ impl CardStore {
         *self.worktrees.lock().unwrap_or_else(|e| e.into_inner()) = Some(worktrees);
     }
 
-    fn sender(&self) -> Option<broadcast::Sender<BroadcastMsg>> {
+    pub(crate) fn sender(&self) -> Option<broadcast::Sender<BroadcastMsg>> {
         self.broadcast
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -3164,7 +3178,7 @@ const DELIVERY_QUEUED: &str = "queued";
 /// flight that the inbox flags is `uncertain`, with the flag as its detail
 /// (none for the plain `uncertain` flag, which the state already says), so
 /// the card never shows a delivery the inbox warns about as merely queued.
-fn delivery_state(
+pub(crate) fn delivery_state(
     state: crate::inbox::StateName,
     undeliverable_reason: Option<crate::inbox::UndeliverableReason>,
     attention: Option<crate::inbox_display::AttentionKind>,
@@ -3271,9 +3285,20 @@ fn delivery_states(registry: &Arc<AgentPtyRegistry>) -> HashMap<String, (String,
             .filter_map(|(k, _)| split_key(k).map(|(p, a)| (p.to_string(), a.to_string())))
             .collect()
     };
+    inbox_delivery_states(registry, &wanted)
+}
+
+/// The inbox state of every message in the inboxes of the `(pane, agent)`
+/// generations in `wanted`, by message id, as a card (or, PRD #2557, a fleet
+/// view's control) reports a delivery: [`delivery_state`] with the inbox's
+/// attention flags joined in.
+pub(crate) fn inbox_delivery_states(
+    registry: &Arc<AgentPtyRegistry>,
+    wanted: &HashSet<(String, String)>,
+) -> HashMap<String, (String, Option<String>)> {
     let inbox = registry.inbox();
     let mut attention = HashMap::new();
-    for (pane, agent) in &wanted {
+    for (pane, agent) in wanted {
         for item in inbox.summary(pane, agent).notices.attention {
             attention.insert(item.message_id, item.kind);
         }
@@ -3359,7 +3384,9 @@ async fn refresh_in_turn(
         let Some((list, doorbells)) = committed else {
             continue;
         };
-        store.references().set_wanted(wanted);
+        store
+            .references()
+            .set_wanted(crate::reference_check::WantedSource::Cards, wanted);
         if let Some(tx) = store.sender() {
             for bell in doorbells {
                 // Errs only when nobody is subscribed, which is not a failure.
@@ -3423,6 +3450,8 @@ pub fn spawn_watcher(
             if registry.agent_cards().subscribed() {
                 refresh(&registry, &state).await;
             }
+            // PRD #2557: the fleet view's rows, while any dispatcher has one.
+            crate::fleet_view_store::tick(&registry, &state).await;
         }
     })
 }
@@ -4535,7 +4564,7 @@ where
 /// `pane_id`, bound to `agent_id`, through the same steps the attach
 /// `post-message` verb takes: refused unless that generation still holds the
 /// pane, and checked again under the inbox's lock right before it goes in.
-fn post_card_message(
+pub(crate) fn post_card_message(
     registry: &Arc<AgentPtyRegistry>,
     pane_id: &str,
     agent_id: &str,
@@ -5461,6 +5490,9 @@ mod tests {
                     review: None,
                     title: None,
                     labels: Vec::new(),
+                    pull_request_labels: Vec::new(),
+                    merge_state: None,
+                    verdict: None,
                     url: format!("https://github.com/{repo}/pull/7"),
                     checked_at: Utc::now(),
                 },
@@ -5523,6 +5555,9 @@ mod tests {
             checked_at: "2026-11-21T10:00:00Z".parse().unwrap(),
             stale: false,
             labels,
+            merge_state: None,
+            verdict: None,
+            pull_request_labels: Vec::new(),
         };
         let with = serde_json::to_value(checked(vec![
             IssueLabel {

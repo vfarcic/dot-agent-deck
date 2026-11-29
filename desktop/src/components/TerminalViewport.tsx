@@ -3,12 +3,13 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal, type IDisposable } from "@xterm/xterm";
 import type { SendResult, TerminalBuffer, TerminalFeed } from "../types";
-import { writeClipboardText } from "../lib/clipboard";
+import { readClipboardText, writeClipboardText } from "../lib/clipboard";
 import { osc52CopyText } from "../lib/osc52";
 import { isSelectionCtrlC, isTerminalCopyChord } from "../lib/terminalCopy";
 import { agentKeySequence, keyPlatform, leavesPasteToWebview } from "../lib/terminalKeys";
 import { registerRefit, registerTerminal, unregisterRefit, unregisterTerminal } from "../lib/terminalRegistry";
 import { keepSelectionAcrossResize } from "../lib/terminalSelection";
+import { createPasteQueue, PASTE_READ_TIMEOUT_MS } from "../lib/terminalPaste";
 import { TERMINAL_FONT_SIZE } from "../lib/typeScale";
 
 /**
@@ -432,11 +433,27 @@ export function TerminalViewport({
     // daemon reshaping this grid; see `keepSelectionAcrossResize`.
     const selectionKeeper = keepSelectionAcrossResize(terminal, host);
 
+    // Issue #1964 — every byte for the agent, typed or pasted, goes through
+    // this queue, so a paste that is still reading the clipboard keeps its
+    // place ahead of the keys pressed after it. With no paste pending (and
+    // always outside macOS in the app, where nothing is ever queued) input
+    // goes straight through.
+    const pasteQueue = createPasteQueue({
+      read: () => readClipboardText(),
+      paste: (text) => {
+        if (!readOnlyRef.current) terminal.paste(text);
+      },
+      forward: (data) => {
+        if (!readOnlyRef.current) onInputRef.current(data);
+      },
+      timeoutMs: PASTE_READ_TIMEOUT_MS,
+      onReadFailed: (cause) => console.warn("the terminal could not read the clipboard to paste", cause),
+    });
     const inputDisposable = terminal.onData((data) => {
       // A historical `?1004h`'s focus report (see `focusReportsToDrop` above);
       // nothing else is dropped here, whatever it looks like.
       if (focusReportsToDrop > 0 && (data === FOCUS_IN || data === FOCUS_OUT)) return;
-      if (!readOnlyRef.current) onInputRef.current(data);
+      pasteQueue.input(data);
     });
     // Issue #1403 — copy the selection with `Ctrl+Shift+C` / `Cmd+C`, and
     // (issue #1705) on Windows with plain `Ctrl+C` while text is selected.
@@ -477,8 +494,38 @@ export function TerminalViewport({
     const onPress = () => {
       if (readOnlyRef.current) wrapper?.focus({ preventScroll: true });
     };
+    // Issue #1964 — on macOS, inside the app, a paste reads the operating
+    // system's clipboard itself rather than the text WKWebView's paste event
+    // carries. There the event was seen carrying OLDER text after a copy made
+    // in the app's own interface, while every other application pasted the
+    // new text, and a copy made in another application pasted correctly: so
+    // what was wrong was the event's `clipboardData`, not what xterm does with
+    // it. The capture-phase listener on the wrapper sees the paste before
+    // xterm's own handlers on its textarea and element, claims it (so neither
+    // xterm nor the webview inserts the event's text), reads the clipboard
+    // through the plugin, the same `NSPasteboard` other applications read, and
+    // hands the text to `terminal.paste`, which brackets and normalises it
+    // exactly as xterm's paste handler would. That covers every way a paste
+    // arrives: Cmd+V (still left to the webview by `leavesPasteToWebview`, so
+    // it reaches here as the Edit menu's paste), the Edit menu and the context
+    // menu. `createPasteQueue` keeps the order: each paste reads the clipboard
+    // when it happens, pastes arrive in the order they were made, and a key
+    // pressed while a paste is still reading (Enter, say) waits behind it
+    // rather than overtaking it. A read that fails, finds no text or takes
+    // over `PASTE_READ_TIMEOUT_MS` sends nothing.
+    //
+    // Only macOS in the app: Linux and Windows have not shown the stale paste,
+    // and a plain browser has no plugin to read with, so there the paste stays
+    // the webview's, as before.
+    const readsPasteItself = platform === "mac" && Boolean(window.__TAURI_INTERNALS__);
+    const onPaste = (event: Event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!readOnlyRef.current) pasteQueue.paste();
+    };
     wrapper?.addEventListener("keydown", onCopyKey, true);
     wrapper?.addEventListener("mousedown", onPress, true);
+    if (readsPasteItself) wrapper?.addEventListener("paste", onPaste, true);
     // Issue #1422 — the keys xterm would encode differently from the TUI
     // (Ctrl+Enter and Shift+Enter above all: xterm sends the submitting CR for
     // both), or in a form the agents do not act on (the editing
@@ -575,8 +622,10 @@ export function TerminalViewport({
       inputDisposable.dispose();
       for (const listener of scrollbackListeners) listener.dispose();
       selectionKeeper.dispose();
+      pasteQueue.dispose();
       wrapper?.removeEventListener("keydown", onCopyKey, true);
       wrapper?.removeEventListener("mousedown", onPress, true);
+      wrapper?.removeEventListener("paste", onPaste, true);
       unregisterRefit(deckId, agentId, fit, incarnation);
       unregisterTerminal(deckId, agentId, terminal, incarnation);
       webglAddon?.dispose();

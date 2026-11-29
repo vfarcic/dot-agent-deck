@@ -9769,6 +9769,7 @@ await send("server.instance.disposed", {});
     fn opencode_plugin_ancestry_lookup_never_delays_the_idle_report_and_is_bounded() {
         let Some(payloads) = run_plugin_driver(
             r#"
+import { createRequire, syncBuiltinESMExports } from "module";
 const calls = [];
 let aborted = 0;
 const client = { session: { get: ({ path, signal }) => {
@@ -9783,12 +9784,34 @@ const assistant = (sessionID, id) =>
   send("message.updated", { sessionID, info: { id, sessionID, role: "assistant" } });
 const part = (sessionID, messageID, id, text) =>
   send("message.part.updated", { sessionID, part: { id, sessionID, messageID, type: "text", text } });
+// The idle report must not wait for the lookup: it returns within 1000 ms of
+// its own work. That work includes a synchronous run of the recorder through
+// `execFileSync`, whose time is the machine's (on macOS the first launch of
+// the freshly written recorder pays a one-time assessment of about 2.4 s),
+// not the plugin's (issue #2585). So the plugin's `execFileSync` is timed and
+// that time is left out of the bound, as in the sibling
+// `..._stays_bounded_when_the_client_ignores_abort`. A report that waited on
+// the lookup waits on a promise, not inside `execFileSync`, so it still
+// counts in full.
+const childProcess = createRequire(import.meta.url)("child_process");
+const realExecFileSync = childProcess.execFileSync;
+let inChildren = 0;
+childProcess.execFileSync = (...args) => {
+  const began = Date.now();
+  try {
+    return realExecFileSync(...args);
+  } finally {
+    inChildren += Date.now() - began;
+  }
+};
+syncBuiltinESMExports();
 for (let turn = 0; turn < 3; turn++) {
   await assistant("hang", "hang-a" + turn);
   await part("hang", "hang-a" + turn, "hang-t" + turn, "HANG_REPLY");
   const started = Date.now();
+  const childrenBefore = inChildren;
   await send("session.status", { sessionID: "hang", status: { type: "idle" } });
-  const took = Date.now() - started;
+  const took = Date.now() - started - (inChildren - childrenBefore);
   if (took > 1000) throw new Error("the idle report waited " + took + " ms for the lookup");
 }
 const asked = (id) => calls.filter((c) => c === id).length;

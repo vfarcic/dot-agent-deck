@@ -25,8 +25,11 @@ vi.mock("@xterm/addon-fit", () => ({
     dispose(): void {}
   } as unknown as typeof import("@xterm/addon-fit").FitAddon,
 }));
-const { writeClipboardText } = vi.hoisted(() => ({ writeClipboardText: vi.fn(async (_text: string) => undefined) }));
-vi.mock("../lib/clipboard", () => ({ writeClipboardText }));
+const { writeClipboardText, readClipboardText } = vi.hoisted(() => ({
+  writeClipboardText: vi.fn(async (_text: string) => undefined),
+  readClipboardText: vi.fn(async (): Promise<string> => ""),
+}));
+vi.mock("../lib/clipboard", () => ({ writeClipboardText, readClipboardText }));
 
 import { getTerminal } from "../lib/terminalRegistry";
 import type { TerminalBuffer, TerminalFeed } from "../types";
@@ -53,6 +56,9 @@ beforeAll(() => {
 
 afterEach(() => {
   writeClipboardText.mockClear();
+  readClipboardText.mockReset();
+  readClipboardText.mockImplementation(async () => "");
+  delete window.__TAURI_INTERNALS__;
   vi.restoreAllMocks();
 });
 
@@ -308,5 +314,138 @@ describe("TerminalViewport honours an agent's OSC 52 copy (issue 1705)", () => {
     fireEvent.keyDown(wrapper, { key: "c", code: "KeyC", keyCode: 67, metaKey: true });
     await waitFor(() => expect(writeClipboardText).toHaveBeenCalledWith("exit status 0"));
     expect(sent).toEqual([]);
+  });
+});
+
+/*
+ * Issue #1964 — on macOS, a paste into an agent's terminal delivered OLDER
+ * text than the clipboard held: text copied in the app's own interface pasted
+ * correctly into other applications, but the terminal received something
+ * copied earlier. The same paste of text copied in another application was
+ * right, so the bytes from xterm onwards were never the problem; what differed
+ * was what the webview's paste event carried. Inside the app on macOS the
+ * terminal therefore reads the paste from the operating system's clipboard
+ * through the clipboard plugin, the same clipboard every other application
+ * reads, and never from the event's `clipboardData`.
+ *
+ * jsdom has no WebKit, so the stale event is built here: `clipboardData`
+ * holds the older text and the operating system's clipboard the newer. That
+ * models the report rather than reproducing it; the reproduction is the PR's
+ * "Test on a Mac" steps.
+ */
+describe("TerminalViewport pastes the operating system's clipboard on macOS (issue 1964)", () => {
+  function onPlatform(platform: "mac" | "linux") {
+    vi.spyOn(navigator, "platform", "get").mockReturnValue(platform === "mac" ? "MacIntel" : "Linux x86_64");
+  }
+
+  /** A paste event the way the webview delivers one, carrying `carried` as its plain text. */
+  function pasteEvent(carried: string): Event {
+    const event = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", {
+      value: { getData: (type: string) => (type === "text/plain" ? carried : ""), types: ["text/plain"] },
+    });
+    return event;
+  }
+
+  /**
+   * Scenario: in the app on macOS, the user copies a line in the app's own
+   * interface after copying something else earlier, and pastes into an
+   * agent's terminal; the webview's paste event still carries the earlier
+   * text. The agent receives the text on the system clipboard, once, and not
+   * the earlier text.
+   */
+  it("sends the agent the clipboard's current text, not what the paste event carried", async () => {
+    onPlatform("mac");
+    window.__TAURI_INTERNALS__ = {};
+    readClipboardText.mockImplementation(async () => "update available: v0.49.1");
+    const { sent, terminal } = mountTerminal({ transcript: READY });
+    const event = pasteEvent("an older copy from the agent's output");
+
+    terminal.textarea?.dispatchEvent(event);
+
+    await waitFor(() => expect(sent).toEqual(["update available: v0.49.1"]));
+    expect(readClipboardText).toHaveBeenCalledTimes(1);
+    // Claimed, so the webview inserts nothing into xterm's textarea either.
+    expect(event.defaultPrevented).toBe(true);
+  });
+
+  /**
+   * Scenario: the agent has turned on bracketed paste, as Claude Code does,
+   * and the user pastes two lines into its terminal in the app on macOS. The
+   * agent receives them bracketed, with the line break as the Enter a
+   * terminal sends, exactly as xterm's own paste would have sent them.
+   */
+  it("brackets the paste when the agent asked for that, as xterm's own paste does", async () => {
+    onPlatform("mac");
+    window.__TAURI_INTERNALS__ = {};
+    readClipboardText.mockImplementation(async () => "first line\nsecond line");
+    const { emit, parsed, sent, terminal } = mountTerminal({ transcript: READY });
+    emit(`${ESC}[?2004h`);
+    await parsed();
+
+    terminal.textarea?.dispatchEvent(pasteEvent("stale"));
+
+    await waitFor(() => expect(sent).toEqual([`${ESC}[200~first line\rsecond line${ESC}[201~`]));
+  });
+
+  /**
+   * Scenario: in the app on macOS, the user pastes a prompt into an agent's
+   * terminal and presses Enter before the clipboard has been read. The agent
+   * receives the pasted text first and the Enter after it, so the Enter
+   * submits the pasted prompt.
+   */
+  it("keeps an Enter pressed during the clipboard read behind the pasted text", async () => {
+    onPlatform("mac");
+    window.__TAURI_INTERNALS__ = {};
+    let finishRead: (text: string) => void = () => {};
+    readClipboardText.mockImplementation(() => new Promise<string>((resolve) => (finishRead = resolve)));
+    const { sent, terminal } = mountTerminal({ transcript: READY });
+
+    terminal.textarea?.dispatchEvent(pasteEvent("stale"));
+    terminal.input("\r", true);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(sent).toEqual([]);
+
+    finishRead("cargo test");
+    await waitFor(() => expect(sent).toEqual(["cargo test", "\r"]));
+  });
+
+  /**
+   * Scenario: in the app on macOS, the clipboard holds no text (an image, or
+   * nothing) or cannot be read, and the user pastes into an agent's terminal.
+   * Nothing is sent to the agent, and in particular not the event's text.
+   */
+  it("sends nothing when the clipboard has no text to read", async () => {
+    onPlatform("mac");
+    window.__TAURI_INTERNALS__ = {};
+    readClipboardText.mockImplementation(async () => {
+      throw new Error("The clipboard contents were not available in the requested format or the clipboard is empty.");
+    });
+    const { sent, terminal } = mountTerminal({ transcript: READY });
+
+    terminal.textarea?.dispatchEvent(pasteEvent("stale"));
+
+    await waitFor(() => expect(readClipboardText).toHaveBeenCalledTimes(1));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(sent).toEqual([]);
+  });
+
+  /**
+   * Scenario: the same paste on Linux in the app, and on macOS outside the
+   * app (a plain browser, which has no clipboard plugin). The terminal pastes
+   * what the paste event carries, as it always has, and reads nothing itself.
+   */
+  it.each([
+    ["Linux in the app", "linux", true],
+    ["macOS in a plain browser", "mac", false],
+  ] as const)("leaves the paste to the webview on %s", async (_name, platform, inApp) => {
+    onPlatform(platform);
+    if (inApp) window.__TAURI_INTERNALS__ = {};
+    const { sent, terminal } = mountTerminal({ transcript: READY });
+
+    terminal.textarea?.dispatchEvent(pasteEvent("what the event carried"));
+
+    await waitFor(() => expect(sent).toEqual(["what the event carried"]));
+    expect(readClipboardText).not.toHaveBeenCalled();
   });
 });

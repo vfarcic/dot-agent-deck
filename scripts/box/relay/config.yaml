@@ -41,12 +41,32 @@ processors:
       hostname_sources: [os]
   # Sub-millisecond spans emitted per streamed chunk, per DB query or per
   # bookkeeping step; the request- and tool-level spans above them are kept.
+  # Kept on purpose (#2100): Codex's dispatch_tool_call_with_state, the parent
+  # of the tool's Pre/PostToolUse hook spans, whose codex.tool_result event
+  # ("event otel/src/tool_result.rs:54") is the record per tool call that
+  # carries its success, beside its tool and duration (a span is dropped with
+  # its events); handle_tool_call_with_source, the parent of the tool-named
+  # span; and codex.hooks.command, the hook timings.
   filter/agent-internals:
     error_mode: ignore
     traces:
       span:
-        - 'resource.attributes["service.name"] == "codex_cli_rs" and IsMatch(name, "^(handle_responses|receiving|append_items|persist_rollout_items|realtime_conversation\\.running_state|fs\\.get_metadata|fs\\.read_file|auth|environments\\.snapshot)$")'
-        - 'resource.attributes["service.name"] == "opencode" and IsMatch(name, "^(sql\\.execute|SessionProcessor\\.readToolCall|SessionProcessor\\.ensureToolCall|Session\\.getPart|Plugin\\.trigger|Config\\.get|FileSystem\\.existsSafe|State\\.reload\\.update)$")'
+        - 'resource.attributes["service.name"] == "codex_cli_rs" and IsMatch(name, "^(handle_responses|receiving|append_items|persist_rollout_items|realtime_conversation\\.running_state|fs\\.get_metadata|fs\\.read_file|auth|environments\\.snapshot|guardian_scoring_observation|mcp\\.runtime\\.refresh_if_dirty|mcp\\.runtime\\.refresh_wait)$")'
+        - 'resource.attributes["service.name"] == "opencode" and IsMatch(name, "^(sql\\.execute|SessionProcessor\\.readToolCall|SessionProcessor\\.ensureToolCall|Session\\.getPart|Plugin\\.trigger|Plugin\\.load|Config\\.get|FileSystem\\.(existsSafe|readFileStringSafe|readJson|isFile|isDir|up|resolve|ensureDir)|State\\.reload\\.update)$")'
+      # Codex's second per-call event: tool name and call id only, which the
+      # codex.tool_result event kept above already carries.
+      spanevent:
+        - 'resource.attributes["service.name"] == "codex_cli_rs" and name == "codex.tool_result_ready"'
+  # OpenCode processes outside deck panes carry no deck.run.id and no other
+  # deck attribute; the analysis discards them (docs/develop/telemetry-analysis.md).
+  filter/opencode-outside-deck:
+    error_mode: ignore
+    traces:
+      span:
+        - 'resource.attributes["service.name"] == "opencode" and resource.attributes["deck.run.id"] == nil'
+    logs:
+      log_record:
+        - 'resource.attributes["service.name"] == "opencode" and resource.attributes["deck.run.id"] == nil'
 
 exporters:
   otlphttp/hostmetrics:
@@ -59,32 +79,25 @@ exporters:
     endpoint: https://api.honeycomb.io
     headers:
       x-honeycomb-team: ${env:HONEYCOMB_API_KEY}
-  # Everything also goes to Dash0 (2026-10-31, for #1980's analysis), into its
-  # default dataset. Each exporter queues and retries on its own, so an outage
-  # at one backend does not hold up the other.
-  otlphttp/dash0:
-    endpoint: ${env:DASH0_ENDPOINT}
-    headers:
-      Authorization: Bearer ${env:DASH0_AUTH_TOKEN}
 
 service:
   pipelines:
     metrics/host:
       receivers: [hostmetrics]
       processors: [resourcedetection/host, batch]
-      exporters: [otlphttp/hostmetrics, otlphttp/dash0]
+      exporters: [otlphttp/hostmetrics]
     traces:
       receivers: [otlp]
-      processors: [filter/agent-internals, batch]
-      exporters: [otlphttp/agents, otlphttp/dash0]
+      processors: [filter/opencode-outside-deck, filter/agent-internals, batch]
+      exporters: [otlphttp/agents]
     logs:
       receivers: [otlp]
-      processors: [batch]
-      exporters: [otlphttp/agents, otlphttp/dash0]
+      processors: [filter/opencode-outside-deck, batch]
+      exporters: [otlphttp/agents]
     metrics/agents:
       receivers: [otlp]
       processors: [batch]
-      exporters: [otlphttp/agents, otlphttp/dash0]
+      exporters: [otlphttp/agents]
   telemetry:
     metrics:
       level: none

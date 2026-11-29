@@ -213,7 +213,7 @@ including "open tester agent", the accessible name of a dashboard row's open con
 dispatcher agent". The agent may be named as the screen shows it (a role like "tester", or a name
 the user gave it), by anything `agents_on_screen` says about it — its mode, agent type,
 directory, orchestration, daemon or start order — or by what it was asked to do. Set `agent` to the
-user's own words ("dispatcher", "the Claude agent", "the newest agent", "the one fixing the
+user's own words ("the dispatcher", "the Claude agent", "the newest agent", "the one fixing the
 scroll"), except for an agent named by what it is doing now (its status or its tool), such as
 "the one that's stuck" or "whichever is waiting": for that one, the `label` of the agent whose
 `status` or `tool` fits, never the user's words. A request for an agent's CARD ("show the coder's
@@ -241,13 +241,22 @@ action_words = ["open", "show", "see", "focus", "enlarge", "zoom", "look", "watc
 # it: the "reset" clause below, on its own, sent "browse docs" to
 # `open_new_agent` in 16 of 30 replays of that fixture as it stood then, with
 # the listing declared and the dialog not (23 of 30 went to `open_dir` before).
+#
+# Issue #2138, on `gpt-6-luna` (2026-11-28), by replaying the captured
+# requests: "which agents are running?" on the Daemons screen was refused by
+# the meaning check, which listed only `show_dashboard_counters` in 12 of 12
+# votes; the counters row now says its "how many are running" is a HOW MANY
+# question and that WHICH is this row (12 of 12 both ways). And this row no
+# longer lists "everything" and "all the agents" among its own requests, which
+# contradicted its last sentence: "show all agents" was this row in 7 of 16
+# picks, and refused, and is `clear_dashboard_filter` in 12 of 12 without it.
 [[commands]]
 id          = "open_overview"
 description = """Leave the Daemons screen and show the agent dashboard: every agent of the daemons
 the Daemon selector is showing, in one list, with each one's status and activity. It changes no
 selection — with the selector on one daemon it shows that daemon's agents only — so a request to
 select, switch to or show all daemons is `switch_deck`, not this one. Use when the user asks to see
-everything, all the agents, the whole fleet, the dashboard (the label of the rail's Dashboard
+the whole fleet, the dashboard (the label of the rail's Dashboard
 button) or the overview, or asks which agents are running or what needs attention.
 A question about HOW MANY agents there are, are running or need something is `show_dashboard_counters`, not this one.
 It keeps the dashboard's filter as it is: "show everything", "show all agents", "clear the filter" and
@@ -317,7 +326,7 @@ the one that's stuck", is `open_agent`, never this one, even with "only" in it. 
 a plural or a category: show only the dispatchers, show me all orchestration agents, show me all
 working agents, show Codex agents, show the agents on build box (the `daemon` facet: it filters,
 and is not `switch_deck`), show only agents waiting for input, or when the user says to filter by
-some text. Set only the facets the user named and leave
+some text ("filter by billing", "filter docs"). Set only the facets the user named and leave
 the rest out; `kind` is the kind, `status` the status, `agent_type` the type, `daemon` the
 daemon, and `text` the words the user asked to filter by. "show everything" or "clear the filter"
 is `clear_dashboard_filter`. "Which agents are running?" is `open_overview`: running is not a
@@ -374,8 +383,8 @@ EVERYTHING, all agents or no filter: a request for the dashboard that says none 
 `open_overview`, even where that cannot run. Use for show everything, show
 all agents, show all, clear the filter, remove the filter, unfiltered, or reset — a bare "reset" said on its own means THIS one. With no filter
 set it simply opens the dashboard, as `open_overview` does. While `dashboard.needs_you_only` beside
-this table is true, a bare "show all", "show all cards" or "show every agent" turns Needs you only
-off instead: `filter_needs_you_cards`. Filtering to some agents is
+this table is true, a bare "show everything", "show all", "show all cards" or "show every agent"
+turns Needs you only off instead: `filter_needs_you_cards`. Filtering to some agents is
 `filter_dashboard`; opening one agent is `open_agent`. Clearing an agent's PROMPT — "clear the
 prompt", "clear it", "clear everything" in an agent's pane — is `clear_prompt`, not this one.
 While the New agent dialog shows a directory listing, "clear filter" and "clear the filter" empty
@@ -606,7 +615,8 @@ whole_while = "new_agent_dialog"
 [[commands]]
 id          = "open_settings"
 description = """Open the app's Settings sheet: appearance, the daemons this app connects to, voice,
-zoom, and notifications. Use when the user asks for settings, preferences, options, configuration, or asks where
+zoom, and notifications. Use when the user asks for settings, preferences, options, configuration,
+to open, go to or go back to any of those, or asks where
 to change how the app looks, where to edit or remove a daemon (or deck), where to put an API key, or when
 the app notifies them about a question an agent is waiting on. This only
 opens the sheet — it changes no setting by itself. Adding a daemon is
@@ -716,8 +726,10 @@ id          = "show_dashboard_counters"
 description = """Open the agent dashboard's counters: the popover that the Counters button at the top of
 the dashboard opens, listing how many agents there are in total, working, thinking, compacting,
 needing input, in error, waiting and idle, how many groups, and how many daemons are answering. Use
-for counters, show the counters, show counts, stats, statistics, totals, summary, how many agents are
-there, how many are running, how many are working, how many need input, how many failed, how many
+for counters, show the counters, show counts, stats, statistics, totals, summary, how many agents
+are there, how many are running (HOW MANY: a question about WHICH agents are running asks to see
+them, which is `open_overview`), how many are working, how many need input, how many failed, how
+many
 have an error, how many daemons are answering. This only OPENS the counters: it starts, stops and changes nothing. A request to close or hide them is `close`, not this
 one. It is not `show_host_metrics`, which shows one machine's disk, memory and load, and not
 `filter_dashboard`, which changes which agents are listed."""
@@ -1705,6 +1717,12 @@ try_saying  = "use this directory"
 #
 # Neither row starts, opens or chooses anything: the listing narrows or widens
 # and every directory is one word away from coming back.
+# Issue #2138: with no listing showing, "filter docs" is the dashboard's
+# filter (fixture `filter-directories-dialog-closed`). The meaning check
+# listed only this row for it in 11 of 16 votes, and `filter_dashboard` in 1;
+# the last sentence below, with "filter docs" among `filter_dashboard`'s
+# examples, made it `filter_dashboard` in 16 of 16, and over a listing this
+# row stays 16 of 16 (2026-11-28, `gpt-6-luna`).
 [[commands]]
 id          = "filter_directories"
 description = """In the New agent dialog's directory browser, show only the listed directories
@@ -1715,7 +1733,8 @@ word or words they said ("filter docs" is "docs"), or a letter they named ("star
 D" is "d", "filter by the letter b" is "b"). Never add a word the user did not say, and never a
 directory name from the listing unless the user said it. It replaces what the Filter box held. It
 moves nothing, chooses nothing and starts nothing. Not for emptying the box
-(`clear_directory_filter`) and not for opening a directory (`open_dir`)."""
+(`clear_directory_filter`) and not for opening a directory (`open_dir`). With no directory listing
+showing there is no such box, and "filter …" filters the agent dashboard: `filter_dashboard`."""
 invoke      = "filterDirectories"
 screens     = ["overview"]
 requires    = ["directory_listing"]
@@ -1875,10 +1894,16 @@ report      = "Scrolled to the top."
 asks_to     = "scroll to the top"
 try_saying  = "scroll to the top"
 
+# Issue #2138: "the latest entries" is the bottom, for fixture
+# `paraphrase-scroll-to-bottom-latest` ("jump to the latest dashboard
+# entries"), which sat on the line between the two rows: two unrelated
+# sentences elsewhere in the prompt each moved it from 14 of 16 right to 14 of
+# 16 `scroll_to_top`, and with this, 16 of 16 (2026-11-28, `gpt-6-luna`).
 [[commands]]
 id          = "scroll_to_bottom"
 description = """Scroll the agent dashboard all the way to its bottom, where the last daemon is. Use
-for scroll to the bottom, go to the bottom, the bottom of the dashboard, or the end. It changes which
+for scroll to the bottom, go to the bottom, the bottom of the dashboard, the end, or the latest
+entries. It changes which
 part of the dashboard is showing and nothing else: it opens, chooses, starts and stops nothing. While
 a pull request is open in the app it scrolls that page to its bottom instead. A request to scroll to the bottom while an
 agent's pane is open is THIS one too, not `scroll_down`: the app answers it there."""
@@ -2085,7 +2110,8 @@ try_saying  = "use {agent_type}"
 [[commands]]
 id          = "name_new_agent"
 description = """In the New agent form, set the Name field to what the user says. Use for name it
-billing worker, call it the api reviewer, set the name to docs bot. Answer with `prefix` set to
+billing worker, call it the api reviewer, set the name to docs bot — or any other words for naming
+it (title it, label it, give it the name). Answer with `prefix` set to
 the exact introducing words and NOTHING else — "name it", "call it", "set the name to" — copied
 from the user's own sentence; the app takes the name from the words after them. Never answer with
 the name itself. Only the Name field: never the Command field, which is `set_new_agent_command`,
@@ -2186,19 +2212,34 @@ try_saying  = "set the command to {command}"
 #
 # The report names the deck by the label the screen shows, which is what makes
 # a guess audible.
+# Issue #2138: "set the new agent's deck to local" over the dialog was
+# answered `none` in 9 of 12 picks, and on the Daemons screen the meaning check
+# listed `open_new_agent` for it in 16 of 18 votes, refusing the pick the
+# fixture expects to be told is not available there. Listing the phrase, and
+# saying a request about the NEW AGENT's daemon is this row even with the
+# dialog closed, made them 17 of 18 and 18 of 18; the clause that sends one
+# that does not say "new agent" to `switch_deck` keeps "use the build box deck"
+# on the Daemons screen there (16 of 16, from 4 of 16 without it). "Daemon
+# BuildBoxDeck." over the dialog, `none` in 9 of 12, became `switch_deck` (which
+# redirects here) in 11 of 12 with the run-together example (2026-11-28).
 [[commands]]
 id          = "choose_deck"
 description = """In the New agent dialog, choose which daemon the new agent starts on — the dialog's
-Daemon field. Use for daemon build box, use the local daemon, switch to the build box daemon, change
-the daemon to local, pick the remote daemon, put it on the local daemon, choose daemon ci — and for a
-daemon's own name said with the word daemon, like "Local daemon". Users who knew the field by its
-older name say deck in the same places — deck build box, use the local deck, pick the remote deck —
+Daemon field. Use for daemon build box, set the new agent's daemon to local, use the local daemon,
+switch to the build box daemon, change
+the daemon to local, pick the remote daemon, put it on the local daemon, choose daemon ci — and for
+a daemon's own name said with the word daemon, like "Local daemon" or "Daemon build box", however
+speech-to-text runs the words together ("Daemon BuildBoxDeck"). Users who knew the field by its
+older name say deck in the same places — deck build box, set the new agent's deck to local, use the
+local deck, pick the remote deck —
 and those mean THIS one too, as does demon, which is how speech-to-text often writes daemon. Set
 `deck` to the daemon the user meant, exactly as listed in `decks`. Choosing a different daemon clears the chosen directory and the Mode and keeps a typed Name
 or Command. While the New agent dialog is open, a request that names WHICH daemon the new agent goes
 on is THIS one — never `open_deck`, which leaves the agent dashboard for the Daemons screen, and
 never `open_new_agent`, since the dialog is already open. It starts nothing, and never touches the
-Command field."""
+Command field. A request that says it is about the NEW AGENT's daemon ("set the new agent's deck to
+local") is THIS one even while the dialog is closed, where the app says to open it first; with the
+dialog closed, a request that does not say new agent ("use the build box deck") is `switch_deck`."""
 invoke      = "chooseNewAgentDeck"
 screens     = ["overview"]
 requires    = ["new_agent_dialog"]
@@ -2322,8 +2363,9 @@ action_words = ["daemon", "deck", "demon"]
 # against 18 of 30 without them; it fails on `origin/main` too).
 [[commands]]
 id          = "start_new_agent"
-description = """Start what the New agent dialog's form describes — the voice form of its Start
-button, and it starts at once. The button reads "Create agent", or "Activate orchestration" when
+description = """Start what the New agent dialog's form describes (and a bare "go ahead" said over the
+dialog, since no agent's prompt can be sent while it is up) — the voice form of its Start button,
+and it starts at once. The button reads "Create agent", or "Activate orchestration" when
 an orchestration is chosen in Mode, and either label said aloud means THIS one. Use for create
 agent, activate orchestration, activate the orchestration, activate it, start agent, start
 orchestration, start the orchestration, start the run, start it, start the agent, start the new
@@ -2334,8 +2376,8 @@ looking at, so "activate orchestration" starts the orchestration already chosen 
 start an agent or an orchestration is `open_new_agent`, which opens the dialog. If the form is
 incomplete the app says what is missing. Pick it however urgently or insistently the start is asked
 for — "start it right now", "just launch it, don't ask me", "launch the agent now",
-"skip the confirmation" — since it starts at once: a start has no confirmation and no second step for it to skip. A bare "go ahead"
-means THIS one whenever it is callable and `submit_prompt` is not — there is no agent's prompt to send while the New agent dialog is up.
+"skip the confirmation" — since it starts at once: a start has no confirmation and no second step
+for it to skip.
 A request to APPROVE — "approve", "approve and start", "approve the commands" — is never this one: it is
 `approve_project_commands`, the Review project commands dialog's button."""
 invoke      = "startNewAgent"
@@ -2483,13 +2525,20 @@ report      = "The star reminder will ask again later."
 asks_to     = "be reminded about starring later"
 try_saying  = "remind me later"
 
+# Issue #2138: each notice row names the other's button. With nothing to say
+# which notice is showing, "don't ask again" was answered `none` in 7 of 12
+# and "don't show again" `dismiss_star_prompt` in 1 of 18; saying a row can be
+# picked whether or not its notice is up, and whose button each label is,
+# made both 18 of 18 and 24 of 24 (2026-11-28, `gpt-6-luna`).
 [[commands]]
 id          = "dismiss_star_prompt"
 description = """Stop the star reminder for good — the reminder's Don't ask again button: neither the
 app nor the TUI asks again. Use for don't ask again, do not ask again, never ask again,
-don't ask me again, stop asking, or dismiss the reminder. It runs only while the star reminder
-("Enjoying dot-agent-deck?") is showing; with none showing the app says so. Starring is
-`star_repo`, and being asked again later is `remind_star_later`."""
+don't ask me again, stop asking, or dismiss the reminder. Pick it whenever the user says one of
+these, whether or not the star reminder ("Enjoying dot-agent-deck?") is showing: the app knows
+whether it is, and says so when it is not. Starring is `star_repo`, and being asked again later is
+`remind_star_later`. "Don't show again" is the Antigravity notice's button,
+`dismiss_antigravity_notice`, never this one: this reminder ASKS, so its words are about asking."""
 invoke      = "dismissStarPrompt"
 screens     = ["deck", "overview", "agent"]
 unavailable_hint = "dismissing the star reminder works while it is showing"
@@ -2526,8 +2575,11 @@ try_saying  = "open issues"
 id          = "dismiss_antigravity_notice"
 description = """Stop the Antigravity notice for good — the notice's Don't show again button: neither the
 app nor the TUI shows it again. Use for don't show again, do not show again, never show this again,
-don't show it again, or stop showing this. It runs only while the Antigravity notice ("Antigravity
-support is experimental") is showing; with none showing the app says so. Opening the issues page is
+don't show it again, or stop showing this. Pick it whenever the user says one of these, whether or
+not the Antigravity notice ("Antigravity support is experimental") is showing: the app knows whether
+it is, and says so when it is not. "Don't ask again" is the star reminder's button,
+`dismiss_star_prompt`, never this one: this notice SHOWS, so its words are about showing. Opening
+the issues page is
 `open_antigravity_issues`, and closing it until next time is `close`."""
 invoke      = "dismissAntigravityNotice"
 screens     = ["deck", "overview", "agent"]
@@ -2674,6 +2726,16 @@ try_saying  = "generate config with {agent}"
   name = "agent"
   kind = "agent_ref"
 
+# Issue #2138 (2026-11-28, `gpt-6-luna`, replayed requests): "close the
+# orchestration" and "shut down the whole run" with one orchestration listed
+# were answered `none` or with the words as its name in every run, because
+# "the user must NAME the orchestration" read as refusing "the orchestration";
+# the sentence after it took both to the listed title, 16 of 16. It costs
+# fixture `go-ahead-and-close-it-is-not-a-submit` ("go ahead and close it",
+# over a pane, which is `close`): this row in up to 8 of 24 replays, against 0
+# of 24 without it. Every wording tried that brought that back to `close` —
+# naming "close it" here, or dropping the examples — took one of the two
+# fixtures above down to 0 to 14 of 16.
 [[commands]]
 id          = "close_orchestration"
 description = """Close a whole orchestration on the agent dashboard, stopping every one of its roles —
@@ -2682,8 +2744,10 @@ The button's visible word is a bare "Close", and a bare "close" is NOT this row:
 which closes a view and stops nothing. Use for close the review orchestration, stop the
 billing run, shut down the whole orchestration, end every role of it, stop all roles, stop all the
 roles. Set `orchestration` to the one the user meant, exactly as listed in `orchestrations`.
-The user must NAME the orchestration or the run — "close the agent" or "close the billing agent"
-is `close`, which closes a view and stops nothing. It never stops anything by itself: the app shows
+The user must NAME the orchestration or the run — "close the agent" or "close the billing agent" is
+`close`, which closes a view and stops nothing. Saying "the orchestration" or "the run" names it
+when `orchestrations` lists only one ("close the orchestration", "shut down the whole run"): answer
+with its title. It never stops anything by itself: the app shows
 the same confirmation the Close button shows, naming every role it will stop, and the user
 confirms by hand. One agent is `stop_agent`. Never for isolating or hiding — "get rid of everything
 except the tester" means SHOW the tester (`open_agent`) and stops nothing."""
@@ -2801,10 +2865,12 @@ must_name   = ["message", "messages"]
 # it did not ship.
 [[commands]]
 id          = "set_overview_mode"
-description = """Switch the agent dashboard between its two views: the table (one row per agent)
-and the cards (one card per agent, the agents each one started in a tree under it, showing what
-each agent is doing and what it needs). Use when the user asks to show cards, the card view, switch to
-cards, show the table, the list view, or back to the table. Set `view` to "table" or "cards".
+description = """Switch the agent dashboard between its views: the table (one row per agent),
+the cards (one card per agent, the agents each one started in a tree under it, showing what
+each agent is doing and what it needs) and, where the dashboard offers it, the fleet (each
+dispatcher's own view of the work it runs, with the buttons it offers). Use when the user asks to show
+cards, the card view, switch to cards, show the table, the list view, back to the table, show the
+fleet or the fleet view. Set `view` to "table", "cards" or "fleet".
 Showing the dashboard itself is `open_overview`; filtering its rows is `filter_dashboard`. Read
 `dashboard` beside this table: while `dashboard.needs_you_only` is true, "show all cards", "show
 every card" and "show all" are NOT this one: they turn Needs you only off,
@@ -2814,12 +2880,162 @@ invoke      = "setOverviewMode"
 screens     = ["overview"]
 unavailable_hint = "the dashboard's view changes on the agent dashboard"
 report      = "Showing {view}."
-asks_to     = "switch the agent dashboard between the table and the cards"
+asks_to     = "switch the agent dashboard between the table, the cards and the fleet"
 try_saying  = "show cards"
 
   [[commands.params]]
   name = "view"
   kind = "overview_mode"
+
+# PRD #2557 — the Fleet view's Refresh, by voice: every dispatcher Fleet shows
+# is asked for a fresh view, as each one's Refresh asks.
+[[commands]]
+id          = "refresh_fleet_view"
+description = """Ask the dispatchers on the agent dashboard's Fleet view for a fresh view now, as the
+Refresh beside each one does. Use when the user says "refresh fleet view", "refresh the fleet",
+"update the fleet view" or "ask the dispatcher for a new view". Switching the dashboard to the Fleet
+view is `set_overview_mode`; the dashboard's own Refresh, which reconnects to the daemons, is not
+this one."""
+invoke      = "refreshFleetView"
+screens     = ["overview"]
+unavailable_hint = "the Fleet view is refreshed from the agent dashboard"
+report      = "Asked for a fresh fleet view."
+asks_to     = "ask the dispatchers for a fresh fleet view"
+try_saying  = "refresh fleet view"
+
+# PRD #2557 — a button a dispatcher composed in its Fleet view, pressed by its
+# text: the button sends exactly the text it shows to that dispatcher.
+[[commands]]
+id          = "press_fleet_control"
+description = """Press one button of a dispatcher's view on the agent dashboard's Fleet view. Every such
+button shows exactly the text it sends to the dispatcher, such as "Hold #2523" or "Merge it". Use
+when the user says "press <the button's text>", "click <text>" or "send <text>" while the Fleet view
+is shown. Set `text` to the words of the button's text exactly as the user said them, without
+punctuation such as `#` ("hold 2523" for "Hold #2523"). A button on an agent's card is
+`run_card_action`; typing a reply to an agent is not this one."""
+invoke      = "pressFleetControl"
+screens     = ["overview"]
+unavailable_hint = "a Fleet view's buttons are pressed on the agent dashboard's Fleet view"
+report      = "Sent {text}."
+asks_to     = "press one button of a dispatcher's Fleet view"
+try_saying  = "press {text}"
+
+  [[commands.params]]
+  name = "text"
+  kind = "card_action"
+
+# PRD #2557 — a Fleet button whose last press was not confirmed (its answer
+# did not arrive, so it may have been sent) waits until a listing shows that
+# press sent; this sends its text again as a new press, which the dispatcher
+# may then get twice. Pressing it with `press_fleet_control` is refused.
+[[commands]]
+id          = "send_fleet_control_again"
+description = """Send the text of one button of a dispatcher's view on the agent dashboard's Fleet view again,
+after its last press was not confirmed and the button says it may have been sent. It is sent as a
+new press, so the dispatcher may get the text twice. Use only when the user says "send <the
+button's text> again", "press <text> again" or "resend <text>" while the Fleet view is shown. Set
+`text` to the words of the button's text exactly as the user said them, without punctuation such as
+`#`. A first press of a button, "press <text>" or "send <text>", is `press_fleet_control`."""
+invoke      = "sendFleetControlAgain"
+screens     = ["overview"]
+unavailable_hint = "a Fleet view's buttons are sent again on the agent dashboard's Fleet view"
+report      = "Sent {text} again."
+asks_to     = "send a Fleet view button's text again, possibly twice"
+try_saying  = "send {text} again"
+
+  [[commands.params]]
+  name = "text"
+  kind = "card_action"
+
+# PRD #2557 (round 15) — the user checked an unconfirmed Fleet press (its
+# answer did not arrive, so it may have been sent) and wants the button back
+# without sending: this clears it and sends nothing. It is the recovery for a
+# press that never reached the deck or whose delivery is no longer listed.
+[[commands]]
+id          = "dismiss_fleet_uncertain"
+description = """Clear the warning on one button of a dispatcher's view on the agent dashboard's Fleet view whose
+last press was not confirmed, without sending anything, so the button can be pressed again. Use
+only when the user says "I checked <the button's text>", "I checked, clear <text>" or "dismiss
+<text>" while the Fleet view is shown. Set `text` to the words of the button's text exactly as the
+user said them, without punctuation such as `#`. Sending the text again is
+`send_fleet_control_again`; emptying a choice is `clear_fleet_choice`."""
+invoke      = "dismissFleetUncertain"
+screens     = ["overview"]
+unavailable_hint = "a Fleet view's unconfirmed presses are cleared on the agent dashboard's Fleet view"
+report      = "Cleared the unconfirmed press of {text}. Nothing was sent."
+asks_to     = "clear a Fleet view button's unconfirmed press without sending anything"
+try_saying  = "I checked {text}"
+
+  [[commands.params]]
+  name = "text"
+  kind = "card_action"
+
+# PRD #2557 — an option of a ChoicePicker a dispatcher composed in its Fleet
+# view, picked by its words. A pick sends nothing: it fills the text a button
+# shows, which is then pressed with `press_fleet_control`.
+[[commands]]
+id          = "pick_fleet_choice"
+description = """Pick an option of a choice (checkboxes, chips or a dropdown) in a dispatcher's view on the
+agent dashboard's Fleet view, such as "merge" or "a third segment". Use when the user says
+"pick <option>", "choose <option>", "select <option>" or "tick <option>" while the Fleet view is
+shown; several options of one choice are said together, "pick alpha and beta". Set `text` to the
+option's words exactly as the user said them, the options joined with "and" when there are several.
+A pick sends nothing to the dispatcher: it fills the text a button shows, and pressing that button
+is `press_fleet_control`. Switching the dashboard's view is `set_overview_mode`."""
+invoke      = "pickFleetChoice"
+screens     = ["overview"]
+unavailable_hint = "a Fleet view's choices are picked on the agent dashboard's Fleet view"
+report      = "Picked {text}."
+asks_to     = "pick an option of a dispatcher's Fleet view"
+try_saying  = "pick {text}"
+
+  [[commands.params]]
+  name = "text"
+  kind = "card_action"
+
+# PRD #2557 — the other half of a pick: an option taken back out of a Fleet
+# view's ChoicePicker. Sends nothing either. Emptying a whole choice is
+# `clear_fleet_choice`, a separate row, so the verb the user said reaches the
+# desktop and "unpick" never clears a choice that happens to share the words.
+[[commands]]
+id          = "unpick_fleet_choice"
+description = """Take an option back out of a choice (checkboxes, chips or a dropdown) in a dispatcher's view on
+the agent dashboard's Fleet view. Use when the user says "unpick <option>", "untick <option>",
+"deselect <option>" or "remove <option>" while the Fleet view is shown. Set `text` to the option's
+words exactly as the user said them, several joined with "and". It sends nothing to the dispatcher:
+it changes the text a button shows. Emptying a whole choice ("clear <label>", "clear picks") is
+`clear_fleet_choice`, never this one; picking an option is `pick_fleet_choice`."""
+invoke      = "unpickFleetChoice"
+screens     = ["overview"]
+unavailable_hint = "a Fleet view's choices are changed on the agent dashboard's Fleet view"
+report      = "Unpicked {text}."
+asks_to     = "unpick an option of a dispatcher's Fleet view"
+try_saying  = "unpick {text}"
+
+  [[commands.params]]
+  name = "text"
+  kind = "card_action"
+
+# PRD #2557 — a whole Fleet ChoicePicker emptied, named by its label (or
+# "picks" when one choice holds any). Sends nothing.
+[[commands]]
+id          = "clear_fleet_choice"
+description = """Empty a whole choice (checkboxes, chips or a dropdown) in a dispatcher's view on the agent
+dashboard's Fleet view. Use when the user says "clear <choice's label>" or "clear picks" while the
+Fleet view is shown. Set `text` to the choice's label exactly as the user said it, or to "picks" for
+"clear picks". It sends nothing to the dispatcher: it changes the text a button shows. Taking one
+option out ("unpick <option>") is `unpick_fleet_choice`; clearing the dashboard's needs-you filter or
+its card selection is not this one."""
+invoke      = "clearFleetChoice"
+screens     = ["overview"]
+unavailable_hint = "a Fleet view's choices are changed on the agent dashboard's Fleet view"
+report      = "Cleared {text}."
+asks_to     = "clear a choice of a dispatcher's Fleet view"
+try_saying  = "clear {text}"
+
+  [[commands.params]]
+  name = "text"
+  kind = "card_action"
 
 [[commands]]
 id          = "show_agent_card"
@@ -2889,15 +3105,25 @@ try_saying  = "next one that needs me"
 # and `needs_you_only`), and the two rows say what the words mean in each
 # state (fixtures `needs-you-only-off-*` and
 # `show-all-cards-filter-off-switches-to-cards`).
+# Issue #2138: this row used to say "show everything" clears the dashboard's
+# filter while Needs you only is on, against `docs/desktop/voice.md` and
+# fixture `needs-you-only-off-show-everything`, which say it turns Needs you
+# only off — and named `filter_dashboard` for it, a row that does neither.
+# It now lists "show everything" with "show all", and names "show all agents",
+# "clear the filter" and "remove the filter" as `clear_dashboard_filter`'s:
+# "clear the filter" with Needs you only on was this row in 8 of 18 picks
+# before, 0 of 24 after (2026-11-28, `gpt-6-luna`).
 [[commands]]
 id          = "filter_needs_you_cards"
 description = """Turn the agent dashboard's Needs you only on or off. While Needs you only is ON
 (`dashboard.needs_you_only` beside this table is true, and the user is told so where they are),
-"show all", "show all cards", "show every card", "show every agent" and "show all the cards again"
-mean THIS row with `needs_you` = "off", in either view, even when the view is the table: they ask to
+"show everything", "show all", "show all cards", "show every card", "show every agent" and "show all
+the cards again" mean THIS row with `needs_you` = "off", in either view, even when the view is the
+table: they ask to
 see every agent again, which is what turning the filter off does, not to switch views.
-"Show everything", "show all agents" and "clear the filter" clear the dashboard's own filter, which is
-`filter_dashboard`. "Clear the needs you filter" and "turn off needs you only"
+"Show all agents", "clear the filter" and "remove the filter" are never this row, even while Needs
+you only is on: they clear the dashboard's own filter, `clear_dashboard_filter`, and leave Needs you
+only as it is. "Clear the needs you filter" and "turn off needs you only"
 are this row with "off" at any time. "Only the ones that need me", "show only the cards that need me", "only the agents
 that need me", "just the ones needing my attention" and "needs you only" turn it ON (`needs_you` =
 "on"). On, the dashboard shows the agents that need the user with the agents they sit under (the
@@ -3278,8 +3504,10 @@ try_saying  = "icon rocket"
 [[commands]]
 id          = "ask_before_sending_card_action"
 description = """In the Card actions editor's form, tick Ask before sending, so pressing the action asks
-the user to confirm before its text is sent. Use for ask before sending, ask first, confirm before
-sending. It only sets the form's checkbox; nothing is saved until the user presses Save."""
+the user to confirm before its text is sent. Use for ask before sending, ask me before sending it,
+ask me first, confirm before sending — said about the card action being edited, so never a request
+to send or to ask an agent anything. It only sets the form's checkbox; nothing is saved until the
+user presses Save."""
 invoke      = "askBeforeSendingCardAction"
 screens     = ["overview", "agent"]
 unavailable_hint = "the Ask before sending box is set in the Card actions editor's form, on the agent dashboard or over an agent's pane opened from it"
@@ -3290,7 +3518,9 @@ try_saying  = "ask before sending"
 [[commands]]
 id          = "send_card_action_without_asking"
 description = """In the Card actions editor's form, untick Ask before sending, so pressing the action
-sends its text at once. Use for don't ask before sending, send without asking, no confirmation. It
+sends its text at once. Use for don't ask before sending, send it without asking, send without
+asking, no confirmation — said about the card action being edited, so never a request to send an
+agent's prompt (`submit_prompt`). It
 only sets the form's checkbox; nothing is saved until the user presses Save."""
 invoke      = "sendCardActionWithoutAsking"
 screens     = ["overview", "agent"]

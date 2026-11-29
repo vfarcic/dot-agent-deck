@@ -1,4 +1,4 @@
-import { createFixtureCardCatalog, createFixtureFleet, docsAgentCards, docsBatchAgentCards, docsBatchExecuteFailure, fleetAgentCards, treeAgentCards, DOCS_TRUST_ORCHESTRATION, DOCS_TRUST_REMOVED_ROLES, DOCS_TRUST_ROLES, createFixtureStartedAgent, FIXTURE_RESTART_AFTER_MS, restartedFixtureSnapshot, DEFAULT_PROFILES, FIXTURE_APP_VERSION, FIXTURE_DAEMON_VERSION, FIXTURE_UPGRADE_STEP_MS, FIXTURE_DEFAULT_COMMANDS, FIXTURE_HOMES, fixtureAgentRegistry, fixtureDirectoryTree, fixtureProjectOrchestrations, FIXTURE_ROLE_COMMANDS, fixtureVoiceCommands, nextFixtureAgentId, fixtureVoiceHeard, fixtureVoiceScript, fixtureVoiceStatus, fixtureVoiceTranscription, resolveFixtureQuestion, resolveFixtureVoice, FIXTURE_REMOTE_DAEMON_ID, type FixtureState } from "../data/fixture";
+import { createFixtureCardCatalog, createFixtureFleet, fixtureFleetViews, fleetViewScene, docsAgentCards, docsBatchAgentCards, docsBatchExecuteFailure, fleetAgentCards, treeAgentCards, DOCS_TRUST_ORCHESTRATION, DOCS_TRUST_REMOVED_ROLES, DOCS_TRUST_ROLES, createFixtureStartedAgent, FIXTURE_RESTART_AFTER_MS, restartedFixtureSnapshot, DEFAULT_PROFILES, FIXTURE_APP_VERSION, FIXTURE_DAEMON_VERSION, FIXTURE_UPGRADE_STEP_MS, FIXTURE_DEFAULT_COMMANDS, FIXTURE_HOMES, fixtureAgentRegistry, fixtureDirectoryTree, fixtureProjectOrchestrations, FIXTURE_ROLE_COMMANDS, fixtureVoiceCommands, nextFixtureAgentId, fixtureVoiceHeard, fixtureVoiceScript, fixtureVoiceStatus, fixtureVoiceTranscription, resolveFixtureQuestion, resolveFixtureVoice, FIXTURE_REMOTE_DAEMON_ID, type FixtureState } from "../data/fixture";
 import { voicePagesDirectory, voicePagesOrchestrations } from "../data/fixtureCrowded";
 import { actionErrorFrom, LaunchCleanupError, startDaemonErrorFrom } from "./actionError";
 import { PartialSettingsSaveError, partialSettingsSave } from "./settingsError";
@@ -23,6 +23,7 @@ import { pullRequestFromDto } from "./pullRequest";
 import type { ProjectTrust, ProjectTrustTarget } from "./projectTrust";
 import { STAR_THANKS, type StarChoice } from "./starPrompt";
 import { fixtureInterruptedWork } from "../data/fixtureInterrupted";
+import fleetViewDispatcherMessages from "../data/fleet-view.dispatcher.json";
 import { isDismissOutcome, isInterruptedList, isInterruptedShow, isReclaimOutcome, isRestoreOutcome, isStartOverOutcome, normalizeInterruptedReply, type DismissOutcome, type InterruptedList, type InterruptedReply, type InterruptedShow, type InterruptedTarget, type ReclaimOutcome, type RestoreMode, type RestoreOutcome, type StartOverOutcome } from "./interruptedWork";
 import { NOTICE_THANKS, noticeStartFrom, type NoticeChoice, type NoticeStart } from "./antigravityNotice";
 import { DEFAULT_DESKTOP_FEATURES, UNREPORTED } from "../types";
@@ -51,6 +52,9 @@ import type { HandoffEdge,
   DesktopFeatures,
   AgentCardEntry,
   AgentCardsSnapshot,
+  FleetControlRequest,
+  FleetViewRequestAnswer,
+  FleetViews,
   AgentCardTarget,
   CardActionOptions,
   CardActionResult,
@@ -78,6 +82,7 @@ import type { HandoffEdge,
   WakeHold,
   WorkflowStage,
 } from "../types";
+import { FLEET_LIMITS } from "./fleetLimits";
 
 /**
  * Exact DTO `desktop_start_daemon` resolves with (issue #1490). It rejects
@@ -85,7 +90,7 @@ import type { HandoffEdge,
  * `{ message, failure, detail }` for a failed start (see `StartDaemonError`),
  * and with the sentence to show otherwise.
  */
-export interface StartDaemonResultDto {
+interface StartDaemonResultDto {
   outcome: "started" | "already-running";
   /** The machine the daemon runs on: `"this machine"` or `user@host[:port]`. */
   host: string;
@@ -132,6 +137,8 @@ export interface DesktopSnapshotDto {
     newAgentReason?: string;
     /** Issue #1240: the deck honours the directory browser's listing options. */
     listingOptions?: boolean;
+    /** PRD #2557: the deck advertises `fleet-view`. */
+    fleetView?: boolean;
     error?: string;
     /** The technical half of `error` — break names, protocol numbers, builds — for a disclosure, never the sentence. */
     errorDetail?: string;
@@ -545,7 +552,7 @@ export interface TerminalAttachResult {
  * own geometry while the PTY sits at somebody else's, which is the mis-parse
  * PRD #104 exists to prevent.
  */
-export interface DesktopTerminalGeometryDto {
+interface DesktopTerminalGeometryDto {
   sessionId: string;
   agentId: string;
   generation: number;
@@ -558,7 +565,7 @@ export interface DesktopTerminalGeometryDto {
  * command also returns the refreshed snapshot, which arrives separately on
  * `desktop://snapshot`.
  */
-export interface DesktopActionResultDto {
+interface DesktopActionResultDto {
   ok: boolean;
   message?: string;
   /** The agent the action acted on; for `start_agent`, the id the target deck minted. */
@@ -630,13 +637,21 @@ export interface DesktopSettingsDto {
   questions?: QuestionSettingsDto;
 }
 
-/** Issue #2075: the `[questions]` section (`QuestionSettings` in `src-tauri/src/settings.rs`). */
+/**
+ * Issue #2075: the `[questions]` section (`QuestionSettings` in `src-tauri/src/settings.rs`).
+ *
+ * Exported although no module imports it: linkage-check's
+ * `the_typescript_settings_dtos_carry_exactly_the_pinned_fields` finds it by
+ * the text `export interface QuestionSettingsDto `. `@public` keeps knip from
+ * reporting the export as unused.
+ * @public
+ */
 export interface QuestionSettingsDto {
   notify: number;
 }
 
 /** What an absent `[questions]` section means: `DEFAULT_QUESTION_NOTIFY_AFTER_MINUTES` on the Rust side. */
-export const DEFAULT_QUESTION_NOTIFY_AFTER_MINUTES = 10;
+const DEFAULT_QUESTION_NOTIFY_AFTER_MINUTES = 10;
 
 /** The minutes a question waits before its one notification, `0` for never. */
 export function questionNotifyAfterMinutes(settings: DesktopSettingsDto): number {
@@ -676,6 +691,11 @@ export interface VoiceSettingsDto {
    */
   speech: string;
   /**
+   * Which model reads aloud, in which voice, on which route (issue #2538).
+   * See `VoiceReadAloudDto`.
+   */
+  read_aloud: VoiceReadAloudDto;
+  /**
    * Whether reading is on (PRD #1497 D4; decision 1 of 2026-10-09: Settings →
    * Voice → Reading, the only reading state, which "reading on" / "reading
    * off" also flip): `off` (the default) or `on`. One of `VOICE_READING_CONSENT`.
@@ -687,6 +707,23 @@ export interface VoiceSettingsDto {
    * `VOICE_READING_NOTICE`.
    */
   reading_notice: string;
+}
+
+/**
+ * Reading's provider voice (issue #2538): the route beside the Commands
+ * endpoint, and the model and voice asked for there. The server and the key
+ * are the Commands connection's, so there is no endpoint here.
+ *
+ * `null` model or voice means this build's default for the route
+ * (`READ_ALOUD_DEFAULTS`), which is why they are not presets written into the
+ * document: the default moves with the Commands address. References only,
+ * never a credential: the Rust counterpart of each is a closed token
+ * (`ReadAloudRoute`) or an `Option<ModelId>`.
+ */
+export interface VoiceReadAloudDto {
+  route: string;
+  model: string | null;
+  voice: string | null;
 }
 
 /**
@@ -804,7 +841,7 @@ export interface RemoteEndpointDto {
 export const REMOTE_ADDRESS_FIELDS = ["host", "user", "port", "socket", "identity", "jump"] as const satisfies readonly (keyof RemoteEndpointDto)[];
 
 /** One of {@link REMOTE_ADDRESS_FIELDS}. */
-export type RemoteAddressField = (typeof REMOTE_ADDRESS_FIELDS)[number];
+type RemoteAddressField = (typeof REMOTE_ADDRESS_FIELDS)[number];
 
 /** How the app picks its light/dark palette. What it does is PRD #743's. */
 export type AppearanceMode = "system" | "light" | "dark";
@@ -902,6 +939,43 @@ export const VOICE_LABEL_SHARING = ["shared", "withheld"] as const;
 export const VOICE_SPEECH_SOURCES = ["auto", "provider", "system"] as const;
 
 /**
+ * How reading's provider voice is asked for (issue #2538). `auto` is the
+ * default: chat audio at OpenAI's address, the speech endpoint elsewhere.
+ * Keep identical to `ReadAloudRoute::TOKENS` in `src-tauri/src/settings.rs`.
+ */
+export const VOICE_READ_ALOUD_ROUTES = ["auto", "chat_audio", "audio_speech"] as const;
+
+/**
+ * What an empty read-aloud model or voice asks for, by route, and the host
+ * whose **Auto** route is chat audio (issue #2538). Mirrors
+ * `OPENAI_READING_MODEL`, `AUDIO_SPEECH_MODEL`, `DEFAULT_SPEECH_VOICE` and
+ * `OPENAI_HOST` in `src-tauri/src/voice/speech.rs`, pinned there by
+ * `the_voice_presets_match_the_frontends_copy`. The panel only shows them;
+ * Rust decides what is sent.
+ */
+export const READ_ALOUD_DEFAULTS = {
+  chatAudioModel: "gpt-audio-1.5",
+  audioSpeechModel: "gpt-4o-mini-tts",
+  voice: "alloy",
+  openaiHost: "api.openai.com",
+} as const;
+
+/**
+ * Whether the read-aloud request goes to chat audio for this Commands stage
+ * and route: `voice::speech::speech_route`'s choice, for the panel to show the
+ * default an empty model field asks for.
+ */
+export function readAloudIsChatAudio(intent: VoiceStageDto, route: string): boolean {
+  if (route === "chat_audio") return true;
+  if (route === "audio_speech") return false;
+  try {
+    return new URL(intent.endpoint).hostname.toLowerCase() === READ_ALOUD_DEFAULTS.openaiHost;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Whether reading is on (PRD #1497 D4). `off` is the default.
  * Keep identical to `ReadingConsent::TOKENS` in `src-tauri/src/settings.rs`.
  */
@@ -912,7 +986,7 @@ export const VOICE_READING_CONSENT = ["off", "on"] as const;
  * `pending` is the default. Keep identical to `ReadingNotice::TOKENS` in
  * `src-tauri/src/settings.rs`.
  */
-export const VOICE_READING_NOTICE = ["pending", "shown"] as const;
+const VOICE_READING_NOTICE = ["pending", "shown"] as const;
 
 /**
  * The bounds and the default for the command stage's answer ceiling.
@@ -991,6 +1065,7 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettingsDto = {
   transcription: { ...VOICE_STAGE_PRESETS.transcription.local, language: DEFAULT_SPEECH_LANGUAGE },
   labels: "shared",
   speech: "auto",
+  read_aloud: { route: "auto", model: null, voice: null },
   reading: "off",
   reading_notice: "pending",
 };
@@ -1002,7 +1077,7 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettingsDto = {
  * keychain account names, so a token this side invents names an entry nothing
  * over there reads.
  */
-export const VOICE_SECRET_IDS = ["voice-intent", "voice-transcription"] as const;
+const VOICE_SECRET_IDS = ["voice-intent", "voice-transcription"] as const;
 
 export type VoiceSecretId = (typeof VOICE_SECRET_IDS)[number];
 
@@ -1062,7 +1137,7 @@ export interface VoiceDirectoriesDto {
  * the name it shows and its page — so a name said for one is refused with its
  * page, never chosen.
  */
-export interface VoicePagingDto {
+interface VoicePagingDto {
   page: number;
   elsewhere: { name: string; page: number }[];
 }
@@ -1109,7 +1184,7 @@ export interface VoiceReadingStateDto {
  * the filter off while it is on and switches to the Cards view while it is off.
  */
 export interface VoiceDashboardDto {
-  view: "table" | "cards";
+  view: "table" | "cards" | "fleet";
   needsYouOnly: boolean;
 }
 
@@ -1321,7 +1396,7 @@ export type VoiceOutcomeDto =
  * it (`said`, quoted when it stops the chain) and the screen it was judged on,
  * which the panel holds the screen to before running any step after the first.
  */
-export interface VoiceChainStepDto {
+interface VoiceChainStepDto {
   said: string;
   action: string;
   invoke: string;
@@ -1348,7 +1423,7 @@ export interface VoiceResultDto {
 }
 
 /** What the microphone is doing (`voice::CaptureState`). */
-export type VoiceCaptureState = "idle" | "recording" | "transcribing" | "done" | "failed";
+type VoiceCaptureState = "idle" | "recording" | "transcribing" | "done" | "failed";
 
 /**
  * What the webview is told about the microphone (`lib.rs`'s `VoiceStatus`).
@@ -1613,6 +1688,7 @@ function normalizeVoiceSettings(value: unknown): VoiceSettingsDto | undefined {
     ?? DEFAULT_VOICE_SETTINGS.labels;
   const speech = VOICE_SPEECH_SOURCES.find((candidate) => candidate === record.speech)
     ?? DEFAULT_VOICE_SETTINGS.speech;
+  const readAloud = normalizeVoiceReadAloud(record.read_aloud);
   const reading = VOICE_READING_CONSENT.find((candidate) => candidate === record.reading)
     ?? DEFAULT_VOICE_SETTINGS.reading;
   const readingNotice = VOICE_READING_NOTICE.find((candidate) => candidate === record.reading_notice)
@@ -1623,8 +1699,26 @@ function normalizeVoiceSettings(value: unknown): VoiceSettingsDto | undefined {
     transcription: normalizeVoiceTranscriptionStage(record.transcription),
     labels,
     speech,
+    read_aloud: readAloud,
     reading,
     reading_notice: readingNotice,
+  };
+}
+
+/**
+ * The read-aloud section (issue #2538), rebuilt key by key for the parent's
+ * reason. An unknown route folds to `auto`, as Rust's `ReadAloudRoute` folds
+ * it; the model and the voice are carried through as written, or `null` for
+ * the route's default, since Rust is the boundary that refuses a bad one.
+ */
+function normalizeVoiceReadAloud(value: unknown): VoiceReadAloudDto {
+  const record = typeof value === "object" && value !== null ? value as Record<string, unknown> : {};
+  const route = VOICE_READ_ALOUD_ROUTES.find((candidate) => candidate === record.route)
+    ?? DEFAULT_VOICE_SETTINGS.read_aloud.route;
+  return {
+    route,
+    model: typeof record.model === "string" && record.model ? record.model : null,
+    voice: typeof record.voice === "string" && record.voice ? record.voice : null,
   };
 }
 
@@ -1824,7 +1918,7 @@ export interface DesktopSettingsSnapshotDto {
  * that daemon disagree about the wire" are three different things for a user to
  * do next.
  */
-export type EndpointTestState =
+type EndpointTestState =
   | "unknown_deck"
   | "ssh_unavailable"
   | "no_remote_socket"
@@ -1889,7 +1983,7 @@ export interface EndpointTestReportDto {
 }
 
 /** Coerce a `desktop_get_settings` reply into a valid snapshot. */
-export function normalizeDesktopSettingsSnapshot(value: unknown): DesktopSettingsSnapshotDto {
+function normalizeDesktopSettingsSnapshot(value: unknown): DesktopSettingsSnapshotDto {
   const record = typeof value === "object" && value !== null ? value as Record<string, unknown> : {};
   return {
     settings: normalizeDesktopSettings(record.settings),
@@ -1908,7 +2002,7 @@ export interface DesktopTerminalStateDto {
 }
 
 /** Exact tagged payload accepted by the Tauri `desktop_run_action` command. */
-export type DesktopRunActionDto =
+type DesktopRunActionDto =
   | { type: "refresh" }
   | { type: "bootstrap"; startIfMissing?: boolean }
   | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: "schedule" | "schedule-issues" | "dispatcher" }
@@ -2519,6 +2613,36 @@ export interface DeckBridge {
    */
   subscribeAgentCards?(listener: (snapshot: AgentCardsSnapshot) => void): Promise<Unsubscribe>;
   /**
+   * PRD #2557 — one deck's fleet views (`fleet_views_list`): its dispatchers,
+   * each one's latest view, and the agents that belong to none. Rejects when
+   * its daemon has no fleet views. Read-only: no agent is sent anything. With
+   * no `deckId`, the deck the app has selected.
+   */
+  listFleetViews?(deckId?: string): Promise<FleetViews>;
+  /** PRD #2557 — every deck's fleet views as each changes (`desktop://fleet-views`), pushed on a fleet-view doorbell. */
+  subscribeFleetViews?(listener: (views: FleetViews) => void): Promise<Unsubscribe>;
+  /**
+   * PRD #2557 — tell the app's backend whether the dashboard shows Fleet
+   * (`fleet_view_open`). While it does not, the backend re-reads a deck's
+   * fleet views only on a fleet-view doorbell, never when an agent starts or
+   * ends or on its reconciliation tick. Asks no daemon anything. Optional: a
+   * bridge without it (the browser preview) has no such reads.
+   */
+  fleetViewOpen?(open: boolean): Promise<void>;
+  /**
+   * PRD #2557 — ask the dispatcher in `dispatcherPaneId` for a fresh view
+   * (`fleet_view_request`); `force` is the user's Refresh. The daemon asks it
+   * only when forced, when there is no view or the view is old, and never
+   * while a request is unanswered. With no `deckId`, the selected deck.
+   */
+  requestFleetView?(dispatcherPaneId: string, force: boolean, deckId?: string): Promise<FleetViewRequestAnswer>;
+  /**
+   * PRD #2557 — send a pressed control's exact text to its dispatcher
+   * (`fleet_view_control`); a repeated `requestId` sends nothing again.
+   * Rejects with the daemon's reason when it refuses.
+   */
+  sendFleetControl?(request: FleetControlRequest, deckId?: string): Promise<{ messageId: string }>;
+  /**
    * PRD #2374 — invoke one action of one card (`agent_card_invoke`). The
    * daemon resolves, refuses and performs it; `actionToken` is the version of
    * the action the user was shown, and the daemon refuses a changed one
@@ -2585,6 +2709,75 @@ export interface DeckBridge {
   dispose(): Promise<void>;
 }
 
+/** PRD #2557 — why a deck's fleet views cannot be listed: its daemon predates them. */
+export const FLEET_VIEWS_UNSUPPORTED = "this deck's daemon does not support fleet views; upgrade it to use Fleet";
+
+/**
+ * PRD #2557 — what a control press's error starts with when its answer was
+ * not read: none came in time, or the connection broke or the reply was cut
+ * off after the press was sent (`FLEET_CONTROL_UNANSWERED` in
+ * `desktop/src-tauri/src/lib.rs`). Such a press is not refused: the deck may
+ * have sent it, so it is shown as uncertain and its button waits for a
+ * listing that shows it sent, or for an explicit Send again, which is a new
+ * press with a new request id (rounds 11, 13 and 14 of the 2026-11-28 review).
+ */
+export const FLEET_CONTROL_UNANSWERED = "fleet_control_unanswered";
+
+/** A control press whose answer was not read: it may still be sent. */
+export class FleetControlUnanswered extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "FleetControlUnanswered";
+  }
+}
+
+/** Whether a control press's error says the deck did not answer it, rather than refused it. */
+export function isFleetControlUnanswered(error: unknown): boolean {
+  if (error instanceof FleetControlUnanswered) return true;
+  const text = typeof error === "string" ? error : error instanceof Error ? error.message : "";
+  return text.startsWith(`${FLEET_CONTROL_UNANSWERED}:`);
+}
+
+/** PRD #2557 — a fresh id for one press of a fleet view's control. */
+export function newFleetRequestId(): string {
+  const bytes = new Uint8Array(16);
+  globalThis.crypto.getRandomValues(bytes);
+  return `fleet-${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
+}
+
+/**
+ * PRD #2557 — read a `fleet_views_list` / `desktop://fleet-views` payload, or
+ * `null` when it is not one. The envelope is checked and bounded (review of
+ * 2026-11-28, finding 8: at most `FLEET_LIMITS.dispatchers` dispatchers, the
+ * latest `FLEET_LIMITS.deliveries` deliveries of each, a view's first
+ * `FLEET_LIMITS.messages` messages, `FLEET_LIMITS.unownedAgents` unowned
+ * agents); each dispatcher's view is the dispatcher's, drawn by the
+ * renderer, which bounds its own walk and draws nothing it does not know.
+ */
+export function normalizeFleetViews(value: unknown): FleetViews | null {
+  if (typeof value !== "object" || value === null) return null;
+  const record = value as Record<string, unknown>;
+  if (!Array.isArray(record.dispatchers) || !Array.isArray(record.unownedAgents)) return null;
+  const dispatchers = record.dispatchers.slice(0, FLEET_LIMITS.dispatchers).filter((row): row is FleetViews["dispatchers"][number] => {
+    if (typeof row !== "object" || row === null) return false;
+    const entry = row as Record<string, unknown>;
+    return typeof entry.dispatcherPaneId === "string" && typeof entry.agentId === "string" && Array.isArray(entry.deliveries);
+  }).map((row) => ({
+    ...row,
+    view: row.view && Array.isArray(row.view.messages) ? { ...row.view, messages: row.view.messages.slice(0, FLEET_LIMITS.messages) } : null,
+    refused: typeof row.refused === "string" ? row.refused : null,
+    checkedRefs: typeof row.checkedRefs === "object" && row.checkedRefs !== null ? row.checkedRefs : {},
+    askedAt: typeof row.askedAt === "string" ? row.askedAt : null,
+    notAnswering: row.notAnswering === true,
+    deliveries: row.deliveries.slice(-FLEET_LIMITS.deliveries),
+  }));
+  return {
+    ...(typeof record.deckId === "string" ? { deckId: record.deckId } : {}),
+    dispatchers,
+    unownedAgents: record.unownedAgents.slice(0, FLEET_LIMITS.unownedAgents).filter((pane): pane is string => typeof pane === "string"),
+  };
+}
+
 /** PRD #2374 — a fresh id for one card-action press. */
 export function newCardRequestId(): string {
   const bytes = new Uint8Array(16);
@@ -2619,7 +2812,7 @@ export function normalizeAgentCards(value: unknown): AgentCardsSnapshot | null {
  * as `undefined` — the flag's default is OFF and an unreadable answer must not
  * show a surface.
  */
-export function normalizeDesktopFeatures(value: unknown): DesktopFeatures {
+function normalizeDesktopFeatures(value: unknown): DesktopFeatures {
   const record = typeof value === "object" && value !== null ? value as Record<string, unknown> : {};
   const features = { ...DEFAULT_DESKTOP_FEATURES };
   for (const key of Object.keys(features) as (keyof DesktopFeatures)[]) features[key] = record[key] === true;
@@ -2636,7 +2829,7 @@ export function normalizeDesktopFeatures(value: unknown): DesktopFeatures {
 export function fixtureDesktopFeatures(search = window.location.search): DesktopFeatures {
   const requested = new URLSearchParams(search).get("experimental")?.trim().toLowerCase();
   if (requested !== "1" && requested !== "true") return { ...DEFAULT_DESKTOP_FEATURES };
-  return { showDeck: true, showProjects: true, showOrchestrations: true, showAgentProfiles: true, showAgentDetails: true };
+  return { showDeck: true, showProjects: true, showOrchestrations: true, showAgentProfiles: true, showAgentDetails: true, showFleetView: true };
 }
 
 
@@ -2647,7 +2840,7 @@ export function fixtureDesktopFeatures(search = window.location.search): Desktop
  * so neither is reachable from it; the fixture keeps the refusal so it answers
  * a malformed request the way the crate does.
  */
-export const FIXTURE_PASTED_PATH_REFUSAL = "enter an absolute directory path, without control characters, that the daemon can see";
+const FIXTURE_PASTED_PATH_REFUSAL = "enter an absolute directory path, without control characters, that the daemon can see";
 
 /** Whether the crate's `validate_pasted_project_path` would accept `path` on a Unix deck — absolute, and free of ASCII controls. */
 function fixtureAcceptsPath(path: string): boolean {
@@ -2980,7 +3173,7 @@ function isCount(value: unknown): value is number {
  * — and at least one must be above zero. A `sinceMs` that is not a finite
  * number is dropped on its own: the counts stay true without a duration.
  */
-export function backgroundFromDto(background: unknown): AgentBackground | undefined {
+function backgroundFromDto(background: unknown): AgentBackground | undefined {
   if (typeof background !== "object" || background === null) return undefined;
   const { commands, subagents, sinceMs } = background as Record<string, unknown>;
   if (!isCount(commands) || !isCount(subagents) || commands + subagents === 0) return undefined;
@@ -3325,6 +3518,9 @@ export function mapDesktopSnapshot(dto: DesktopSnapshotDto, previous?: DeckSnaps
       projectActionsReason: dto.connection.projectActionsReason,
       newAgentReason: dto.connection.newAgentReason,
       listingOptions: dto.connection.listingOptions === true,
+      /* PRD #2557: only when the deck advertises it, so a connection from an
+         older daemon reads exactly as before. */
+      ...(dto.connection.fleetView === true ? { fleetView: true } : {}),
       ...(dto.connection.upgradeOffer === undefined ? {} : { upgradeOffer: dto.connection.upgradeOffer }),
       ...(dto.connection.disconnectedReason === undefined ? {} : { disconnectedReason: dto.connection.disconnectedReason }),
       // Issue #1637: without this the live app never shows a notice, whatever
@@ -3441,6 +3637,69 @@ class FixtureDeckBridge implements DeckBridge {
       (window as Window & { __dadFixtureCards?: unknown }).__dadFixtureCards = { snapshot: () => structuredClone(this.treeCards), push, connected };
     }
     return this.treeCards;
+  }
+  /**
+   * PRD #2557 — the Fleet scene (`/?fixture=1&state=docs&fleet-view=1`): one
+   * dispatcher holding the round-three view a real dispatcher composed, and
+   * an agent that belongs to no dispatcher. A request and a pressed control
+   * are recorded, as a daemon would act on them, and a pressed control's
+   * delivery starts queued. `window.__dadFixtureFleetView` lets a browser
+   * test read the listing, push a changed one and read what was asked; it is
+   * there from the start, whether or not Fleet is shown, so a test can prove
+   * that Table and Cards ask nothing. Every other scene has no fleet views.
+   */
+  private fleetViewsState?: FleetViews;
+  private fleetCalls: { requests: { dispatcherPaneId: string; force: boolean }[]; controls: FleetControlRequest[] } = { requests: [], controls: [] };
+  private fleetViewListeners = new Set<(views: FleetViews) => void>();
+  private fleetViews(): FleetViews | null {
+    if (this.fixtureState !== "docs" || !fleetViewScene()) return null;
+    if (!this.fleetViewsState) {
+      const first = fixtureFleetViews(structuredClone(fleetViewDispatcherMessages) as unknown[]);
+      this.fleetViewsState = first;
+      const push = (next: FleetViews) => this.pushFleetViews(next);
+      (window as Window & { __dadFixtureFleetView?: unknown }).__dadFixtureFleetView = {
+        snapshot: (): FleetViews => structuredClone(this.fleetViewsState ?? first),
+        push,
+        calls: () => structuredClone(this.fleetCalls),
+      };
+    }
+    return this.fleetViewsState;
+  }
+  private pushFleetViews(next: FleetViews): void {
+    this.fleetViewsState = structuredClone(next);
+    for (const listener of this.fleetViewListeners) listener(structuredClone(next));
+  }
+  async listFleetViews(deckId?: string): Promise<FleetViews> {
+    const views = this.fleetViews();
+    if (!views || (deckId !== undefined && deckId !== views.deckId)) throw new Error(FLEET_VIEWS_UNSUPPORTED);
+    return structuredClone(views);
+  }
+  async subscribeFleetViews(listener: (views: FleetViews) => void): Promise<Unsubscribe> {
+    this.fleetViews();
+    this.fleetViewListeners.add(listener);
+    return () => { this.fleetViewListeners.delete(listener); };
+  }
+  async requestFleetView(dispatcherPaneId: string, force: boolean): Promise<FleetViewRequestAnswer> {
+    const views = this.fleetViews();
+    if (!views?.dispatchers.some((row) => row.dispatcherPaneId === dispatcherPaneId)) throw new Error(`no dispatcher is listed in pane ${dispatcherPaneId}`);
+    this.fleetCalls.requests.push({ dispatcherPaneId, force });
+    return { asked: true, askedAt: new Date().toISOString() };
+  }
+  async sendFleetControl(request: FleetControlRequest): Promise<{ messageId: string }> {
+    const views = this.fleetViews();
+    const row = views?.dispatchers.find((candidate) => candidate.dispatcherPaneId === request.dispatcherPaneId);
+    if (!views || !row) throw new Error(`no dispatcher is listed in pane ${request.dispatcherPaneId}`);
+    /* As the deck does: a press names the view it was made in. */
+    if (row.view?.viewId !== request.viewId) throw new Error("the view this control was pressed in is no longer shown; nothing was sent");
+    const repeat = row.deliveries.find((delivery) => delivery.requestId === request.requestId);
+    if (repeat) return { messageId: repeat.messageId ?? "m-fixture-fleet" };
+    this.fleetCalls.controls.push({ ...request });
+    const messageId = `m-fixture-fleet-${this.fleetCalls.controls.length}`;
+    const next = structuredClone(views);
+    const target = next.dispatchers.find((candidate) => candidate.dispatcherPaneId === request.dispatcherPaneId)!;
+    target.deliveries = [...target.deliveries, { requestId: request.requestId, sourceComponentId: request.sourceComponentId, text: request.text, sentAt: new Date().toISOString(), state: "queued", messageId, revision: request.revision }];
+    this.pushFleetViews(next);
+    return { messageId };
   }
   async subscribeAgentCards(listener: (snapshot: AgentCardsSnapshot) => void): Promise<Unsubscribe> {
     this.sceneCards();
@@ -3624,6 +3883,9 @@ class FixtureDeckBridge implements DeckBridge {
     if (nonUnix) this.nonUnixDecks = new Set(nonUnix.split(",").map((deckId) => deckId.trim()).filter(Boolean));
     this.docsTrustReview = new URLSearchParams(window.location.search).get("trust") === "changed";
     this.fleet.forEach((deck) => this.markOlderDeck(deck));
+    /* PRD #2557 — the Fleet scene's deck advertises fleet views, and its
+       browser hook is there before anything lists them. */
+    if (this.fleetViews()) this.fleet[0].connection.fleetView = true;
   }
 
   private isOlderDeck(deckId: string): boolean {
@@ -4632,7 +4894,7 @@ interface InstalledTerminalSession {
 export { AGENT_GONE_AFTER_RESTART, AGENT_IDENTITY_UNKNOWN };
 
 /** What a tile says for an attach that failed for any other reason: it asserts nothing about the agent. */
-export const TERMINAL_ATTACH_FAILED = "Terminal attach failed; reconnect to retry its terminal.";
+const TERMINAL_ATTACH_FAILED = "Terminal attach failed; reconnect to retry its terminal.";
 
 /**
  * What a terminal tile says when its attach fails. The two identity refusals
@@ -6470,6 +6732,55 @@ export class TauriDeckBridge implements DeckBridge {
   async agentCards(deckId: string): Promise<AgentCardsSnapshot | null> {
     const invoke = await this.getInvoke();
     return normalizeAgentCards(await invoke<unknown>("agent_cards_list", { deckId }));
+  }
+
+  /** PRD #2557 — the deck a fleet-view call names when the caller named none: the selected one. */
+  private selectedFleetDeck(): string | undefined {
+    return this.selectedDeckId;
+  }
+
+  async listFleetViews(deckId?: string): Promise<FleetViews> {
+    const invoke = await this.getInvoke();
+    const target = deckId ?? this.selectedFleetDeck();
+    if (target === undefined) throw new Error("no daemon is selected to list fleet views from");
+    const views = normalizeFleetViews(await invoke<unknown>("fleet_views_list", { deckId: target }));
+    if (!views) throw new Error(FLEET_VIEWS_UNSUPPORTED);
+    return views;
+  }
+
+  async fleetViewOpen(open: boolean): Promise<void> {
+    const invoke = await this.getInvoke();
+    await invoke<null>("fleet_view_open", { open });
+  }
+
+  async subscribeFleetViews(listener: (views: FleetViews) => void): Promise<Unsubscribe> {
+    const { listen } = await import("@tauri-apps/api/event");
+    return listen<unknown>("desktop://fleet-views", (event) => {
+      const views = normalizeFleetViews(event.payload);
+      if (views) listener(views);
+    });
+  }
+
+  async requestFleetView(dispatcherPaneId: string, force: boolean, deckId?: string): Promise<FleetViewRequestAnswer> {
+    const invoke = await this.getInvoke();
+    const target = deckId ?? this.selectedFleetDeck();
+    if (target === undefined) throw new Error("no daemon is selected to ask for a fleet view");
+    const answer = await invoke<{ asked?: unknown; askedAt?: unknown }>("fleet_view_request", { deckId: target, dispatcherPaneId, force });
+    return { asked: answer.asked === true, askedAt: typeof answer.askedAt === "string" ? answer.askedAt : null };
+  }
+
+  async sendFleetControl(request: FleetControlRequest, deckId?: string): Promise<{ messageId: string }> {
+    const invoke = await this.getInvoke();
+    const target = deckId ?? this.selectedFleetDeck();
+    if (target === undefined) throw new Error("no daemon is selected to send the control to");
+    try {
+      const messageId = await invoke<string>("fleet_view_control", { deckId: target, dispatcherPaneId: request.dispatcherPaneId, revision: request.revision, viewId: request.viewId, sourceComponentId: request.sourceComponentId, text: request.text, values: request.values, requestId: request.requestId });
+      return { messageId };
+    } catch (error) {
+      /* Unanswered is not refused: say so with its own type, without the code in the words shown. */
+      if (isFleetControlUnanswered(error)) throw new FleetControlUnanswered(String(error instanceof Error ? error.message : error).slice(FLEET_CONTROL_UNANSWERED.length + 1).trim());
+      throw error;
+    }
   }
 
   async subscribeAgentCards(listener: (snapshot: AgentCardsSnapshot) => void): Promise<Unsubscribe> {

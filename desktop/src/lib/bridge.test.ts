@@ -771,12 +771,12 @@ describe("TauriDeckBridge", () => {
     const { TauriDeckBridge } = await import("./bridge");
     const bridge = new TauriDeckBridge();
 
-    invoke.mockResolvedValueOnce({ showDeck: true, showProjects: false, showOrchestrations: false, showAgentProfiles: true, showAgentDetails: true });
-    await expect(bridge.desktopFeatures()).resolves.toEqual({ showDeck: true, showProjects: false, showOrchestrations: false, showAgentProfiles: true, showAgentDetails: true });
+    invoke.mockResolvedValueOnce({ showDeck: true, showProjects: false, showOrchestrations: false, showAgentProfiles: true, showAgentDetails: true, showFleetView: true });
+    await expect(bridge.desktopFeatures()).resolves.toEqual({ showDeck: true, showProjects: false, showOrchestrations: false, showAgentProfiles: true, showAgentDetails: true, showFleetView: true });
     expect(invoke).toHaveBeenLastCalledWith("desktop_features");
 
     invoke.mockResolvedValueOnce({ showDeck: "yes", showProjects: 1 });
-    await expect(bridge.desktopFeatures()).resolves.toEqual({ showDeck: false, showProjects: false, showOrchestrations: false, showAgentProfiles: false, showAgentDetails: false });
+    await expect(bridge.desktopFeatures()).resolves.toEqual({ showDeck: false, showProjects: false, showOrchestrations: false, showAgentProfiles: false, showAgentDetails: false, showFleetView: false });
     await bridge.dispose();
   });
 
@@ -1865,13 +1865,13 @@ describe("FixtureDeckBridge scenarios", () => {
     const { createDeckBridge } = await import("./bridge");
     const bridge = createDeckBridge("fixture");
 
-    await expect(bridge.desktopFeatures()).resolves.toEqual({ showDeck: false, showProjects: false, showOrchestrations: false, showAgentProfiles: false, showAgentDetails: false });
+    await expect(bridge.desktopFeatures()).resolves.toEqual({ showDeck: false, showProjects: false, showOrchestrations: false, showAgentProfiles: false, showAgentDetails: false, showFleetView: false });
 
     window.history.replaceState({}, "", "/?fixture=1&experimental=1");
-    await expect(bridge.desktopFeatures()).resolves.toEqual({ showDeck: true, showProjects: true, showOrchestrations: true, showAgentProfiles: true, showAgentDetails: true });
+    await expect(bridge.desktopFeatures()).resolves.toEqual({ showDeck: true, showProjects: true, showOrchestrations: true, showAgentProfiles: true, showAgentDetails: true, showFleetView: true });
 
     window.history.replaceState({}, "", "/?fixture=1&experimental=0");
-    await expect(bridge.desktopFeatures()).resolves.toEqual({ showDeck: false, showProjects: false, showOrchestrations: false, showAgentProfiles: false, showAgentDetails: false });
+    await expect(bridge.desktopFeatures()).resolves.toEqual({ showDeck: false, showProjects: false, showOrchestrations: false, showAgentProfiles: false, showAgentDetails: false, showFleetView: false });
   });
 
   /**
@@ -4052,7 +4052,8 @@ describe("desktop settings hold no credential (issue 827)", () => {
       // it are gone rather than carried. The sentinel assertion above is what
       // proves the value went; this pins the key set it was rebuilt to.
       if (normalized.voice) {
-        expect(Object.keys(normalized.voice).sort()).toEqual(["activation", "intent", "labels", "reading", "reading_notice", "speech", "transcription"]);
+        expect(Object.keys(normalized.voice).sort()).toEqual(["activation", "intent", "labels", "read_aloud", "reading", "reading_notice", "speech", "transcription"]);
+        expect(Object.keys(normalized.voice.read_aloud).sort()).toEqual(["model", "route", "voice"]);
         // Each stage is rebuilt to its own declared keys, so a key smuggled
         // one level down is gone with the rest. `endpoint` and `model` ARE
         // declared and are carried verbatim — deliberately, because coercing

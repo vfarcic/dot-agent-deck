@@ -1,0 +1,506 @@
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+
+import { FLEET_CONTROL_UNCERTAIN, comparableText, fleetPressUncertain, comparableWords, cutRefusal, fitsCutText, fleetControlsOnScreen, fleetPickersOnScreen, parseFleetView, partialMatchRefusal, resolveFleetPick, sameWords, symbolRefusal, voiceUnsaidSymbol, wholeWordsWithin, type FleetControlOnScreen, type FleetControlValues, type FleetDeckControls, type FleetPickerOnScreen, type FleetPressState } from "../components/FleetView";
+import { isFleetControlUnanswered, newFleetRequestId } from "../lib/bridge";
+import { createFleetPressStore, type FleetControlIdentity } from "../lib/fleetPresses";
+import { DISPLAY_LIMITS, displayText } from "../lib/displayText";
+import type { VoiceActionContext } from "../lib/voiceActions";
+import type { DeckRuntimeState, FleetDispatcher, FleetViews } from "../types";
+
+/** What Fleet's voice members say where no Fleet is on screen. */
+const FLEET_NOT_OPEN = "Open the Fleet view first: its buttons are there.";
+const FLEET_NOT_OPEN_PICK = "Open the Fleet view first: its choices are there.";
+const FLEET_NOT_OPEN_REFRESH = "Open the Fleet view first: its Refresh is there, so no dispatcher was asked.";
+const NO_DISPATCHER = "No dispatcher on the Fleet view composes a view, so nothing was asked.";
+const NO_SENDING = "This window cannot send text to a dispatcher.";
+/** What a press of a button says while its last press still waits for the deck's answer: nothing is sent twice. */
+const STILL_SENDING = "Nothing was sent: this button's last press is still waiting for the deck's answer.";
+const nothingToSendAgain = (text: string) => (text === ""
+  ? "Nothing was sent: no press of this button is waiting to be confirmed, so there is nothing to send again."
+  : `Nothing was sent: no press of “${displayText(text, DISPLAY_LIMITS.name)}” is waiting to be confirmed, so there is nothing to send again. To press it, say “press ${displayText(text, DISPLAY_LIMITS.name)}”.`);
+/** What clearing an unconfirmed press says when none is waiting: nothing changed. */
+const nothingToDismiss = (text: string) => (text === ""
+  ? "Nothing changed: no press of this button is waiting to be confirmed."
+  : `Nothing changed: no press of “${displayText(text, DISPLAY_LIMITS.name)}” is waiting to be confirmed.`);
+
+/** What a Refresh says when the deck did not ask the dispatcher again: an earlier request is still unanswered. */
+const FLEET_REFRESH_SKIPPED = "The dispatcher was not asked again: it has not answered the last request for a fresh view yet.";
+const noSuchButton = (text: string) => `No button on the Fleet view says “${displayText(text, DISPLAY_LIMITS.name)}”, so nothing was sent.`;
+const ambiguousButton = (text: string, count: number) => `${count} buttons on the Fleet view match “${displayText(text, DISPLAY_LIMITS.name)}”, so nothing was sent. Say the whole text of the one you mean.`;
+const NEEDS_INPUT = "That button needs a choice or some text first; it sends nothing until it shows its whole text.";
+const notPicked = (text: string) => `“${displayText(text, DISPLAY_LIMITS.name)}” is not picked, so nothing changed.`;
+const NOTHING_PICKED = "No choice on the Fleet view has anything picked, so nothing changed.";
+const labelAndOption = (text: string) => `“${displayText(text, DISPLAY_LIMITS.name)}” is both a choice's label and an option on the Fleet view, so nothing changed. Change it with the mouse or keyboard.`;
+const whichToClear = (count: number) => `${count} choices on the Fleet view have options picked, so nothing changed. Say the choice's label, such as “clear which”, or unpick the options one by one.`;
+/** Words that name every pick of a choice rather than an option ("clear picks"), used only when no option or label is called that. */
+const ALL_PICKS = new Set(["picks", "the picks", "all picks", "choices", "the choices", "all choices", "all", "everything", "selection", "the selection"]);
+
+/** Words as voice compares them: case, punctuation and spacing aside. */
+const comparable = comparableWords;
+
+/** The overview's Fleet: what is on screen per deck, and every control and voice member that acts on it. */
+export interface FleetViewState {
+  /** Whether the switch offers Fleet: the experimental flag is on and a daemon on screen has fleet views. */
+  shown: boolean;
+  /** A deck's fleet views while Fleet is on screen and its daemon has them. */
+  viewsOf: (deckId: string | undefined) => FleetViews | undefined;
+  /** The Refresh and press of one deck's views. */
+  controlsFor: (deckId: string) => FleetDeckControls;
+  /** What the user picked or typed in one dispatcher's inputs, by path. */
+  valuesFor: (deckId: string) => (dispatcherPaneId: string) => ReadonlyMap<string, unknown>;
+  setValueFor: (deckId: string) => (dispatcherPaneId: string, path: string, value: unknown) => void;
+  /** The members published to voice while Fleet is offered. */
+  voice: Partial<Pick<VoiceActionContext, "refreshFleetView" | "pressFleetControl" | "sendFleetControlAgain" | "dismissFleetUncertain" | "pickFleetChoice" | "unpickFleetChoice" | "clearFleetChoice">>;
+}
+
+type FleetRuntime = Pick<DeckRuntimeState, "fleetViews" | "listFleetViews" | "requestFleetView" | "sendFleetControl" | "fleetViewOpen" | "desktopFeatures" | "fleetPresses">;
+
+/** What the user picked or typed for one dispatcher, and the view (`viewId` and revision) it was done in. */
+interface Held {
+  view: string;
+  values: ReadonlyMap<string, unknown>;
+}
+
+/**
+ * PRD #2557 — the dashboard's Fleet. Opening it lists every deck's fleet
+ * views and asks each listed dispatcher once for a fresh view
+ * (`requestFleetView(pane, false)`; the daemon asks only when the view is
+ * missing or old); Refresh asks one dispatcher with `force`. Table and Cards
+ * ask nothing. A pressed control's exact text goes to the dispatcher that
+ * composed it. Nothing here decides anything about a view: it is drawn as
+ * the dispatcher sent it, with the deck's own facts.
+ */
+export function useFleetView({ runtime, shown, open }: {
+  runtime: FleetRuntime;
+  /** The experimental flag is on and a daemon on screen has fleet views (the caller's one gate). */
+  shown: boolean;
+  /** Fleet is the view on screen. */
+  open: boolean;
+}): FleetViewState {
+  const fleetViews = runtime.fleetViews;
+  /* Why a Refresh did not ask its dispatcher, one notice per deck and
+     dispatcher, shown on that dispatcher: a Refresh that asks clears only its
+     own dispatcher's notice, and one dispatcher's notice never replaces
+     another's (rounds 10 and 11 of the 2026-11-28 review). */
+  const [notices, setNotices] = useState<ReadonlyMap<string, string>>(() => new Map());
+  const noticeAt = useCallback((key: string, text: string | undefined) => setNotices((current) => {
+    if (text === undefined ? !current.has(key) : current.get(key) === text) return current;
+    const next = new Map(current);
+    if (text === undefined) next.delete(key);
+    else next.set(key, text);
+    return next;
+  }), []);
+  /* Each press the deck has not confirmed, by everything that names it:
+     deck, dispatcher, view (`viewId` and revision), control and its own
+     request id, with exactly the text and values it sent (rounds 14 and 15
+     of the 2026-11-28 review). The store is the deck runtime's, not this
+     hook's, so leaving the dashboard and coming back keeps an uncertain
+     press, its line and its disabled button. A press is `sending` until its
+     answer, and `uncertain` when that answer was not read: the deck may have
+     sent it. No request id is ever sent twice and no timer settles anything:
+     an uncertain press waits for a listing showing it (or a later press of
+     the same text) delivered, a confirmed Send again, or the user's "I
+     checked, clear this". A runtime with no store (a render-only test
+     runtime) gets one of this hook's own. */
+  const [ownPresses] = useState(createFleetPressStore);
+  const store = runtime.fleetPresses ?? ownPresses;
+  const pressVersion = useSyncExternalStore(store.subscribe, store.version);
+  /* The runtime reconciles its store with every listing itself; this covers a store of the hook's own. */
+  useEffect(() => store.reconcile(fleetViews), [fleetViews, store]);
+  /* What the user picked or typed, by deck and dispatcher, for the view it
+     was done in: the view's identity (`viewId`) as well as its revision, so a
+     dispatcher replaced in the same pane at the same revision starts from its
+     own view's values, not the last one's (review of 2026-11-28). */
+  const [picked, setPicked] = useState<ReadonlyMap<string, Held>>(() => new Map());
+  const latest = useRef({ fleetViews, runtime, open, picked });
+  latest.current = { fleetViews, runtime, open, picked };
+
+  /* The deck a call names only where another deck lists a dispatcher in the same pane. */
+  const deckArg = useCallback((deckId: string, dispatcherPaneId: string): [] | [string] => {
+    const listing = Object.values(latest.current.fleetViews ?? {}).filter((views) => views.dispatchers.some((row) => row.dispatcherPaneId === dispatcherPaneId));
+    return listing.length > 1 ? [deckId] : [];
+  }, []);
+
+  /* The backend re-reads fleet listings on membership changes and its
+     reconciliation tick only while Fleet is on screen, so it is told when
+     Fleet opens and closes (round-2 report, item 7). */
+  const fleetOn = open && shown;
+  useEffect(() => {
+    const tell = latest.current.runtime.fleetViewOpen;
+    if (!tell) return undefined;
+    tell(fleetOn);
+    return fleetOn ? () => latest.current.runtime.fleetViewOpen?.(false) : undefined;
+  }, [fleetOn]);
+
+  /* Opening Fleet lists the views once; each dispatcher listed while it stays open is asked once. */
+  const asked = useRef(new Set<string>());
+  useEffect(() => {
+    if (!open || !shown) {
+      asked.current = new Set();
+      return;
+    }
+    void latest.current.runtime.listFleetViews?.();
+  }, [open, shown]);
+  useEffect(() => {
+    if (!open || !shown) return;
+    const request = runtime.requestFleetView;
+    if (!request) return;
+    for (const [deckId, views] of Object.entries(fleetViews ?? {})) {
+      for (const dispatcher of views.dispatchers) {
+        const key = `${deckId}\u0000${dispatcher.dispatcherPaneId}\u0000${dispatcher.agentId}`;
+        if (asked.current.has(key)) continue;
+        asked.current.add(key);
+        void request(dispatcher.dispatcherPaneId, false, ...deckArg(deckId, dispatcher.dispatcherPaneId)).catch(() => undefined);
+      }
+    }
+  }, [deckArg, fleetViews, open, runtime.requestFleetView, shown]);
+
+  const refresh = useCallback((deckId: string, dispatcherPaneId: string): string | undefined => {
+    const request = latest.current.runtime.requestFleetView;
+    if (!request) return NO_SENDING;
+    const key = `${deckId}\u0000${dispatcherPaneId}`;
+    void request(dispatcherPaneId, true, ...deckArg(deckId, dispatcherPaneId)).then(
+      /* The deck asks no dispatcher twice while a request is unanswered; say so, rather than read as asked. */
+      (answer) => noticeAt(key, answer.asked ? undefined : FLEET_REFRESH_SKIPPED),
+      (error: unknown) => noticeAt(key, `The dispatcher was not asked for a fresh view: ${error instanceof Error ? error.message : String(error)}`),
+    );
+    return undefined;
+  }, [deckArg, noticeAt]);
+
+  /* The control a press acts on: the view a dispatcher shows now. */
+  const controlOf = useCallback((deckId: string, dispatcher: FleetDispatcher, sourceComponentId: string): FleetControlIdentity | undefined => {
+    const view = dispatcher.view;
+    return view ? { deckId, pane: dispatcher.dispatcherPaneId, agentId: dispatcher.agentId, viewId: view.viewId, revision: view.revision, sourceComponentId } : undefined;
+  }, []);
+
+  /* One send of `text` and `values`, as a new press with a new request id. */
+  const sendPress = useCallback(async (control: FleetControlIdentity, dispatcher: FleetDispatcher, text: string, values: FleetControlValues): Promise<string | undefined> => {
+    const send = latest.current.runtime.sendFleetControl;
+    if (!send) return NO_SENDING;
+    const entry = store.start(control, newFleetRequestId(), text, values);
+    try {
+      /* The view the press was made in (`viewId`), and the values its text was filled with: the deck sends only when they give exactly this text, in that view. */
+      await send({ dispatcherPaneId: control.pane, revision: control.revision, viewId: control.viewId, sourceComponentId: control.sourceComponentId, text, values, requestId: entry.requestId }, ...deckArg(control.deckId, dispatcher.dispatcherPaneId));
+    } catch (error) {
+      /* An answer not read is not a refusal: the deck may have sent it, and it then shows as sent. */
+      if (isFleetControlUnanswered(error)) {
+        store.unanswered(entry);
+        void latest.current.runtime.listFleetViews?.();
+        return FLEET_CONTROL_UNCERTAIN;
+      }
+      store.refused(entry);
+      return `Not sent: ${error instanceof Error ? error.message : String(error)}`;
+    }
+    /* Sent: this press, and every earlier unconfirmed press of this control and text, are settled (round 15). */
+    store.sent(entry);
+    /* The delivery shows from the next listing; ask for it now rather than wait for the doorbell. */
+    void latest.current.runtime.listFleetViews?.();
+    return undefined;
+  }, [deckArg, store]);
+
+  /* A press of a control by click or voice, or (`again`) its Send again.
+     The control's line is only the deck's answer to an actual send (round
+     16): a request refused here because of a passing state (a press still
+     in flight, one not confirmed, nothing to send again) answers its caller
+     and leaves the line and its turn alone, so the in-flight press's own
+     answer still lands. A send's start clears the previous line, and its
+     answer is the line only while no later send of the control started. */
+  const press = useCallback(async (deckId: string, dispatcher: FleetDispatcher, sourceComponentId: string, text: string, values: FleetControlValues, again = false): Promise<string | undefined> => {
+    const control = controlOf(deckId, dispatcher, sourceComponentId);
+    if (!control) return "This dispatcher has no view to act on.";
+    const earlier = store.ofControl(control);
+    if (earlier.some((entry) => entry.state === "sending")) return STILL_SENDING;
+    const uncertain = earlier.filter((entry) => entry.state === "uncertain");
+    const last = uncertain[uncertain.length - 1];
+    if (!again && last) return fleetPressUncertain(last.text);
+    if (again && !last) return nothingToSendAgain(text);
+    if (!latest.current.runtime.sendFleetControl) return NO_SENDING;
+    /* Send again sends exactly what the unconfirmed press sent, stored with it, never the inputs as they are now (round 15). */
+    const [sentText, sentValues] = last ? [last.text, last.values] : [text, values];
+    const turn = store.lineStarted(control, sentText);
+    const why = await sendPress(control, dispatcher, sentText, sentValues);
+    store.lineAnswered(control, turn, why === FLEET_CONTROL_UNCERTAIN ? undefined : why);
+    return why;
+  }, [controlOf, sendPress, store]);
+
+  /* "I checked, clear this": the control's unconfirmed presses go, and nothing is sent. */
+  const dismissUncertain = useCallback((deckId: string, dispatcher: FleetDispatcher, sourceComponentId: string, text: string): string | undefined => {
+    const control = controlOf(deckId, dispatcher, sourceComponentId);
+    return control && store.dismiss(control) ? undefined : nothingToDismiss(text);
+  }, [controlOf, store]);
+
+  /* What a control's presses in the view shown say: one in flight, or one not confirmed and the text it sent. */
+  const pressStateOf = useCallback((deckId: string, dispatcher: FleetDispatcher, sourceComponentId: string): FleetPressState | undefined => {
+    const control = controlOf(deckId, dispatcher, sourceComponentId);
+    const mine = control ? store.ofControl(control) : [];
+    if (mine.length === 0) return undefined;
+    const uncertain = mine.filter((entry) => entry.state === "uncertain");
+    const last = uncertain[uncertain.length - 1];
+    return { sending: mine.some((entry) => entry.state === "sending"), uncertain: last !== undefined, ...(last ? { uncertainText: last.text } : {}) };
+  }, [controlOf, store]);
+
+  const controlsFor = useCallback((deckId: string): FleetDeckControls => ({
+    refresh: (dispatcherPaneId) => refresh(deckId, dispatcherPaneId),
+    press: (dispatcher, sourceComponentId, text, values) => press(deckId, dispatcher, sourceComponentId, text, values),
+    sendAgain: (dispatcher, sourceComponentId) => press(deckId, dispatcher, sourceComponentId, "", {}, true),
+    dismissUncertain: (dispatcher, sourceComponentId) => dismissUncertain(deckId, dispatcher, sourceComponentId, ""),
+    noticeFor: (dispatcherPaneId) => notices.get(`${deckId}\u0000${dispatcherPaneId}`),
+    dismissNotice: (dispatcherPaneId) => noticeAt(`${deckId}\u0000${dispatcherPaneId}`, undefined),
+    pressStateFor: (dispatcher, sourceComponentId) => pressStateOf(deckId, dispatcher, sourceComponentId),
+    lineFor: (dispatcher, sourceComponentId) => {
+      const control = controlOf(deckId, dispatcher, sourceComponentId);
+      return control ? store.lineOf(control) : undefined;
+    },
+    /* `pressVersion` is read through the store: a press's change redraws its button. */
+  }), [controlOf, dismissUncertain, noticeAt, notices, press, pressStateOf, refresh, store, pressVersion]);
+
+  /* The view a dispatcher shows now, as held input is keyed: its identity and revision. */
+  const viewOf = useCallback((deckId: string, dispatcherPaneId: string): string => {
+    const view = latest.current.fleetViews?.[deckId]?.dispatchers.find((row) => row.dispatcherPaneId === dispatcherPaneId)?.view;
+    return view ? `${view.viewId}\u0000${view.revision}` : "";
+  }, []);
+  /* What is held for a dispatcher's current view, or `undefined`: input from another view is never read. */
+  const heldFor = useCallback((held: ReadonlyMap<string, Held>, deckId: string, dispatcherPaneId: string): ReadonlyMap<string, unknown> | undefined => {
+    const entry = held.get(`${deckId}\u0000${dispatcherPaneId}`);
+    return entry && entry.view === viewOf(deckId, dispatcherPaneId) ? entry.values : undefined;
+  }, [viewOf]);
+  const valuesFor = useCallback((deckId: string) => (dispatcherPaneId: string): ReadonlyMap<string, unknown> => heldFor(picked, deckId, dispatcherPaneId) ?? EMPTY,
+    /* `fleetViews` is read through `viewOf`: another view forgets the input made in the old one. */
+    [picked, heldFor, fleetViews]);
+  const setValueFor = useCallback((deckId: string) => (dispatcherPaneId: string, path: string, value: unknown) => {
+    const key = `${deckId}\u0000${dispatcherPaneId}`;
+    const view = viewOf(deckId, dispatcherPaneId);
+    setPicked((current) => {
+      const held = current.get(key);
+      const values = new Map(held && held.view === view ? held.values : EMPTY);
+      values.set(path, value);
+      const next = new Map(current);
+      next.set(key, { view, values });
+      return next;
+    });
+  }, [viewOf]);
+  /* What a picker shows chosen now: what the user picked in this view, else the view's starting value. */
+  const chosenIn = useCallback((picker: FleetPickerOnScreen & { deckId: string }): string[] => {
+    const held = heldFor(latest.current.picked, picker.deckId, picker.dispatcher.dispatcherPaneId);
+    const current = held?.has(picker.path) ? held.get(picker.path) : parseFleetView(picker.dispatcher.view?.messages).data.get(picker.path);
+    const list = Array.isArray(current) ? current.filter((entry): entry is string => typeof entry === "string") : typeof current === "string" && current !== "" ? [current] : [];
+    return picker.options.filter((option) => list.includes(option));
+  }, [heldFor]);
+
+  /* Empty one picker: no options in a multiple choice, no option in a single one. */
+  const clearPicker = useCallback((picker: FleetPickerOnScreen & { deckId: string }): undefined => {
+    setValueFor(picker.deckId)(picker.dispatcher.dispatcherPaneId, picker.path, picker.multiple ? [] : "");
+    return undefined;
+  }, [setValueFor]);
+
+  const viewsOf = useCallback((deckId: string | undefined) => (open && shown && deckId !== undefined ? fleetViews?.[deckId] : undefined), [fleetViews, open, shown]);
+
+  /* The one control on screen whose whole text is `text`, or why none is pressed. */
+  const controlNamed = useCallback((text: string): (FleetControlOnScreen & { deckId: string; text: string }) | { refused: string } => {
+    const decks = Object.entries(latest.current.fleetViews ?? {});
+    const onScreen = decks.flatMap(([deckId, views]) => fleetControlsOnScreen(views.dispatchers, (pane) => heldFor(latest.current.picked, deckId, pane)).map((control) => ({ ...control, deckId })));
+    const heard = comparableText(text);
+    const spoken = heard.words;
+    /* Words longer than voice compares are never a button's whole text (round 7 of the 2026-11-28 review, S2). */
+    if (spoken === "" || heard.cut) return { refused: noSuchButton(text) };
+    /* Only the button's whole text presses it (review of 2026-11-28,
+       finding 7): the words heard are what the user authorised, so a part
+       of a label never sends the rest of it. A part made of whole words is
+       read back in full, so the user can say all of it. A button whose
+       text was cut short is never pressed by voice (round 7, S2). */
+    const exact = onScreen.filter((control) => control.text !== undefined && !control.cut && sameWords(spoken, control.text));
+    if (exact.length > 1) return { refused: ambiguousButton(text, exact.length) };
+    const [match] = exact;
+    if (match && match.text !== undefined) {
+      /* The words match only once what they leave out is ordinary
+         punctuation and spacing (round 4, finding 6): `set retries 1` never
+         sends `Set retries −1`. */
+      const symbol = voiceUnsaidSymbol(match.text);
+      if (symbol !== undefined) return { refused: symbolRefusal(match.text, symbol, "button") };
+      return { ...match, text: match.text };
+    }
+    const cut = onScreen.find((control) => control.text !== undefined && fitsCutText(spoken, control.text, control.cut));
+    if (cut?.text !== undefined) return { refused: cutRefusal(cut.text, "button") };
+    const partial = onScreen.filter((control) => control.text !== undefined && wholeWordsWithin(spoken, comparable(control.text)));
+    if (partial.length > 1) return { refused: ambiguousButton(text, partial.length) };
+    if (partial.length === 1 && partial[0].text !== undefined) return { refused: partialMatchRefusal(text, partial[0].text, "button") };
+    const incomplete = onScreen.some((control) => control.text === undefined);
+    return { refused: incomplete ? NEEDS_INPUT : noSuchButton(text) };
+  }, [heldFor]);
+
+  /* The one unconfirmed press on screen whose own text is `text`, by the
+     rules a press's text is matched by; else, when the words name a button
+     whose last press is confirmed, `none` says so (round 15 of the
+     2026-11-28 review). What voice sends again or clears is the press's
+     text, never what the button shows now. */
+  const uncertainNamed = useCallback((text: string, none: (text: string) => string): { deckId: string; dispatcher: FleetDispatcher; sourceComponentId: string; text: string } | { refused: string } => {
+    const shownNow = Object.entries(latest.current.fleetViews ?? {}).flatMap(([deckId, views]) => views.dispatchers.map((dispatcher) => ({ deckId, dispatcher })));
+    const candidates = shownNow.flatMap(({ deckId, dispatcher }) => {
+      const cutOf = new Map(fleetControlsOnScreen([dispatcher], () => undefined).map((control) => [control.sourceComponentId, control.cut]));
+      const ids = [...new Set(store.all().filter((entry) => entry.deckId === deckId).map((entry) => entry.sourceComponentId))];
+      return ids.flatMap((sourceComponentId) => {
+        const uncertainText = pressStateOf(deckId, dispatcher, sourceComponentId)?.uncertainText;
+        return uncertainText === undefined ? [] : [{ deckId, dispatcher, sourceComponentId, text: uncertainText, cut: cutOf.get(sourceComponentId) === true }];
+      });
+    });
+    const heard = comparableText(text);
+    const spoken = heard.words;
+    if (spoken !== "" && !heard.cut) {
+      const exact = candidates.filter((entry) => !entry.cut && sameWords(spoken, entry.text));
+      if (exact.length > 1) return { refused: ambiguousButton(text, exact.length) };
+      const [match] = exact;
+      if (match) {
+        const symbol = voiceUnsaidSymbol(match.text);
+        return symbol !== undefined ? { refused: symbolRefusal(match.text, symbol, "button") } : match;
+      }
+      const cut = candidates.find((entry) => fitsCutText(spoken, entry.text, entry.cut));
+      if (cut) return { refused: cutRefusal(cut.text, "button") };
+      const partial = candidates.filter((entry) => wholeWordsWithin(spoken, comparable(entry.text)));
+      if (partial.length > 1) return { refused: ambiguousButton(text, partial.length) };
+      if (partial.length === 1) return { refused: partialMatchRefusal(text, partial[0].text, "button") };
+    }
+    /* No unconfirmed press has these words: a button that has them has nothing waiting. */
+    const found = controlNamed(text);
+    return { refused: "refused" in found ? found.refused : none(found.text) };
+  }, [controlNamed, pressStateOf, store]);
+
+  const voice = useMemo<FleetViewState["voice"]>(() => (shown ? {
+    /* Refresh asks a dispatcher, which spends its turn: only from the Fleet
+       view, where its button is (review of 2026-11-28, finding 4). */
+    refreshFleetView: (dispatcherPaneId) => {
+      if (!latest.current.open) return FLEET_NOT_OPEN_REFRESH;
+      const decks = Object.entries(latest.current.fleetViews ?? {});
+      const targets = decks.flatMap(([deckId, views]) => views.dispatchers.filter((row) => dispatcherPaneId === undefined || row.dispatcherPaneId === dispatcherPaneId).map((row) => [deckId, row.dispatcherPaneId] as const));
+      if (targets.length === 0) return NO_DISPATCHER;
+      for (const [deckId, pane] of targets) {
+        const refused = refresh(deckId, pane);
+        if (refused !== undefined) return refused;
+      }
+      return undefined;
+    },
+    pressFleetControl: async (text) => {
+      if (!latest.current.open) return FLEET_NOT_OPEN;
+      const found = controlNamed(text);
+      return "refused" in found ? found.refused : press(found.deckId, found.dispatcher, found.sourceComponentId, found.text, found.values);
+    },
+    /* Send again by voice: the unconfirmed press whose own text the words
+       are, found by the same rules as a press, sends exactly that text and
+       its values again as a new press (round 15). */
+    sendFleetControlAgain: async (text) => {
+      if (!latest.current.open) return FLEET_NOT_OPEN;
+      const found = uncertainNamed(text, nothingToSendAgain);
+      return "refused" in found ? found.refused : press(found.deckId, found.dispatcher, found.sourceComponentId, found.text, {}, true);
+    },
+    /* "I checked …": the unconfirmed press whose own text the words are is cleared, and nothing is sent (round 15). */
+    dismissFleetUncertain: (text) => {
+      if (!latest.current.open) return FLEET_NOT_OPEN;
+      const found = uncertainNamed(text, nothingToDismiss);
+      return "refused" in found ? found.refused : dismissUncertain(found.deckId, found.dispatcher, found.sourceComponentId, found.text);
+    },
+    pickFleetChoice: (text) => {
+      if (!latest.current.open) return FLEET_NOT_OPEN_PICK;
+      const pickers = pickersOnScreen(latest.current.fleetViews);
+      const resolved = resolveFleetPick(pickers, text);
+      if ("refused" in resolved) return resolved.refused;
+      const picker = resolved.picker as FleetPickerOnScreen & { deckId: string };
+      const pane = picker.dispatcher.dispatcherPaneId;
+      if (!picker.multiple) {
+        setValueFor(picker.deckId)(pane, picker.path, resolved.options[0]);
+        return undefined;
+      }
+      /* A spoken pick chooses: what is already chosen stays chosen, in the picker's own order. */
+      const chosen = new Set(chosenIn(picker));
+      for (const option of resolved.options) chosen.add(option);
+      setValueFor(picker.deckId)(pane, picker.path, picker.options.filter((option) => chosen.has(option)));
+      return undefined;
+    },
+    /* The other half of a pick (review of 2026-11-28): "unpick gamma" takes
+       an option out of the choice that offers it, by the same whole-words
+       and ambiguity rules as a pick. It only ever removes options: a choice
+       is emptied by `clearFleetChoice`, a different spoken verb, so words
+       that are also a choice's label never clear that choice from here
+       (round-3 verification, 2026-11-28). */
+    unpickFleetChoice: (text) => {
+      if (!latest.current.open) return FLEET_NOT_OPEN_PICK;
+      const pickers = pickersOnScreen(latest.current.fleetViews);
+      const { labelled, resolved, spoken } = readingsOf(pickers, text);
+      const optionReading = !("absent" in resolved);
+      if (labelled.length > 0 && optionReading) return labelAndOption(text);
+      if (!optionReading) {
+        /* A label voice cannot say exactly is not offered back as something to "clear" either (round 6, item 2). */
+        const unsaid = labelled.length === 1 ? labelSymbolRefusal(labelled[0]) : undefined;
+        if (unsaid !== undefined) return unsaid;
+        if (labelled.length > 0) return `“${displayText(text, DISPLAY_LIMITS.name)}” is a choice's label, not an option, so nothing changed. To empty that choice, say “clear ${displayText(text, DISPLAY_LIMITS.name)}”.`;
+        if (ALL_PICKS.has(spoken)) return `No option on the Fleet view is called “${displayText(text, DISPLAY_LIMITS.name)}”, so nothing changed. To empty a choice, say “clear picks” or “clear” and its label.`;
+        return resolved.refused;
+      }
+      if ("refused" in resolved) return resolved.refused;
+      const picker = resolved.picker as FleetPickerOnScreen & { deckId: string };
+      const chosen = chosenIn(picker);
+      const absent = resolved.options.find((option) => !chosen.includes(option));
+      if (absent !== undefined) return notPicked(absent);
+      if (!picker.multiple) return clearPicker(picker);
+      setValueFor(picker.deckId)(picker.dispatcher.dispatcherPaneId, picker.path, chosen.filter((option) => !resolved.options.includes(option)));
+      return undefined;
+    },
+    /* "clear which" empties the choice labelled that; "clear picks" empties
+       the one choice holding any. It never takes out an option by its words:
+       that is `unpickFleetChoice`. Words that also name options, or that read
+       as both a label and "picks", change nothing. */
+    clearFleetChoice: (text) => {
+      if (!latest.current.open) return FLEET_NOT_OPEN_PICK;
+      const pickers = pickersOnScreen(latest.current.fleetViews);
+      const { labelled, resolved, spoken } = readingsOf(pickers, text);
+      const optionReading = !("absent" in resolved);
+      const shownText = displayText(text, DISPLAY_LIMITS.name);
+      if (spoken === "") return "Say which choice to clear, such as “clear” and its label, or “clear picks”.";
+      if (labelled.length > 0 && optionReading) return labelAndOption(text);
+      if (labelled.length > 1) return `${labelled.length} choices on the Fleet view are labelled “${shownText}”, so nothing changed. Clear it with the mouse or keyboard.`;
+      const withPicks = ALL_PICKS.has(spoken) ? pickers.filter((picker) => chosenIn(picker).length > 0) : [];
+      if (labelled.length === 1) {
+        /* A choice labelled "picks" and "clear picks" agree only when that choice is the one holding picks (or none does). */
+        if (withPicks.length > 1 || (withPicks.length === 1 && withPicks[0] !== labelled[0])) return `“${shownText}” is a choice's label and also every pick of another choice, so nothing changed. Clear it with the mouse or keyboard.`;
+        /* The words match the label only once what they leave out is ordinary punctuation and spacing (round 6, item 2): "clear amount 1" never clears `Amount −1`. */
+        return labelSymbolRefusal(labelled[0]) ?? clearPicker(labelled[0]);
+      }
+      if (optionReading) return `“${shownText}” is an option, not a choice's label, so nothing changed. To take it out, say “unpick ${shownText}”.`;
+      if (ALL_PICKS.has(spoken)) {
+        if (withPicks.length === 0) return NOTHING_PICKED;
+        if (withPicks.length > 1) return whichToClear(withPicks.length);
+        return clearPicker(withPicks[0]);
+      }
+      return `No choice on the Fleet view is labelled “${shownText}”, so nothing changed.`;
+    },
+  } : {}), [chosenIn, clearPicker, controlNamed, dismissUncertain, press, refresh, setValueFor, shown, uncertainNamed]);
+
+  return {
+    shown,
+    viewsOf,
+    controlsFor,
+    valuesFor,
+    setValueFor,
+    voice,
+  };
+}
+
+const EMPTY: ReadonlyMap<string, unknown> = new Map();
+
+/** Every ChoicePicker the Fleet view shows, on every deck. */
+function pickersOnScreen(fleetViews: Readonly<Record<string, FleetViews>> | undefined): (FleetPickerOnScreen & { deckId: string })[] {
+  return Object.entries(fleetViews ?? {}).flatMap(([deckId, views]) => fleetPickersOnScreen(views.dispatchers).map((picker) => ({ ...picker, deckId })));
+}
+
+/** The refusal for a choice matched by a label holding a symbol voice cannot say ({@link voiceUnsaidSymbol}), or `undefined`. */
+function labelSymbolRefusal(picker: FleetPickerOnScreen): string | undefined {
+  const symbol = picker.label === undefined ? undefined : voiceUnsaidSymbol(picker.label);
+  return symbol === undefined || picker.label === undefined ? undefined : symbolRefusal(picker.label, symbol, "choice");
+}
+
+/** The readings of spoken words: the pickers labelled with them, what they name as options, and the words compared. */
+function readingsOf(pickers: readonly (FleetPickerOnScreen & { deckId: string })[], text: string) {
+  const heard = comparableText(text);
+  /* Words longer than voice compares name no label (round 7 of the 2026-11-28 review, S2). */
+  const spoken = heard.cut ? "" : heard.words;
+  const labelled = spoken === "" ? [] : pickers.filter((picker) => picker.label !== undefined && sameWords(spoken, picker.label));
+  return { spoken, labelled, resolved: resolveFleetPick(pickers, text) };
+}

@@ -1,0 +1,229 @@
+import type { FleetViews } from "../types";
+import { FLEET_LIMITS } from "./fleetLimits";
+
+/** What a control sends besides its text: the value at each placeholder's path. */
+type Values = Record<string, string | string[]>;
+
+/** One control of one view: the deck, the dispatcher (pane and agent), the view (`viewId` and revision) and the component. */
+export interface FleetControlIdentity {
+  deckId: string;
+  pane: string;
+  agentId: string;
+  viewId: string;
+  revision: number;
+  sourceComponentId: string;
+}
+
+/**
+ * A press the deck has not confirmed: the control it was made on, its own
+ * request id, exactly the text and values it sent, and whether its answer is
+ * awaited (`sending`) or was not read (`uncertain`, so it may have been sent).
+ * `seq` orders presses: a later press has a larger one.
+ */
+interface FleetPress extends FleetControlIdentity {
+  requestId: string;
+  text: string;
+  values: Values;
+  state: "sending" | "uncertain";
+  seq: number;
+  /**
+   * The request ids of earlier unanswered presses of the same control and
+   * text this press stands for (round 16): a listing showing any of them
+   * delivered settles it. At most {@link FLEET_LIMITS.deliveries}, the most a
+   * listing the desktop keeps can show.
+   */
+  earlierRequestIds?: string[];
+}
+
+/**
+ * PRD #2557 — every Fleet press the deck has not confirmed, and the line each
+ * control shows from its latest press, held by the deck runtime rather than by
+ * the overview, so leaving the dashboard and coming back keeps an uncertain
+ * press and its disabled button (round 15 of the 2026-11-28 review). Nothing
+ * here sends anything or runs a timer: a press is settled by its answer, by a
+ * listing that shows it (or a later press of the same text) delivered, by a
+ * confirmed Send again, by the user's explicit "I checked, clear this", or by
+ * its view or its deck going away. A control holds one unconfirmed press per
+ * text: an unanswered press of a text replaces the earlier unanswered presses
+ * of that text, keeping their request ids (round 16).
+ *
+ * A control's line is only the deck's answer to an actual send ("Not sent"
+ * and why), never what a refused voice request said (round 16). It goes when
+ * a later send of the control starts, when a press of its text is settled,
+ * when the control's unconfirmed presses are dismissed, and with its view or
+ * deck.
+ */
+export interface FleetPressStore {
+  subscribe: (listener: () => void) => () => void;
+  /** Changes on every change, for `useSyncExternalStore`. */
+  version: () => number;
+  /** The presses of one control, oldest first. */
+  ofControl: (control: FleetControlIdentity) => FleetPress[];
+  /** Every press, oldest first. */
+  all: () => FleetPress[];
+  /** A new press, `sending`. */
+  start: (control: FleetControlIdentity, requestId: string, text: string, values: Values) => FleetPress;
+  /** The deck sent it: it, and every earlier uncertain press of its control and text, are settled. */
+  sent: (press: FleetPress) => void;
+  /** The deck refused it: nothing was sent. */
+  refused: (press: FleetPress) => void;
+  /** Its answer was not read: it may have been sent. */
+  unanswered: (press: FleetPress) => void;
+  /** The user checked and clears the control's uncertain presses; answers whether there were any. Sends nothing. */
+  dismiss: (control: FleetControlIdentity) => boolean;
+  /**
+   * Settle what a listing shows delivered, and forget presses and lines of
+   * views no longer shown. With `decks`, the decks the user still has, the
+   * presses and lines of every other deck go too; a deck in `decks` with no
+   * listing (disconnected, or its listing unavailable) keeps them.
+   */
+  reconcile: (fleetViews: Readonly<Record<string, FleetViews>> | undefined, decks?: ReadonlySet<string>) => void;
+  /** The line a control's latest send left (why it was not sent), if any. */
+  lineOf: (control: FleetControlIdentity) => string | undefined;
+  /** A send of `text` on the control starts: its previous line goes. Answers the send's turn, for {@link lineAnswered}. */
+  lineStarted: (control: FleetControlIdentity, text: string) => number;
+  /** A send answered: its line is shown only while it is still the control's latest send. */
+  lineAnswered: (control: FleetControlIdentity, turn: number, line: string | undefined) => void;
+}
+
+/** The key of one control. */
+function fleetControlKey(control: FleetControlIdentity): string {
+  return JSON.stringify([control.deckId, control.pane, control.agentId, control.viewId, control.revision, control.sourceComponentId]);
+}
+
+export function createFleetPressStore(): FleetPressStore {
+  const presses = new Map<string, FleetPress>();
+  const lines = new Map<string, { control: FleetControlIdentity; turn: number; text: string; line?: string }>();
+  const listeners = new Set<() => void>();
+  let changes = 0;
+  let seq = 0;
+  let turns = 0;
+  const changed = () => {
+    changes += 1;
+    for (const listener of [...listeners]) listener();
+  };
+  /* The press still held under its request id, as `press` started it: an answer never touches a press settled first. */
+  const held = (press: FleetPress) => {
+    const now = presses.get(press.requestId);
+    return now !== undefined && now.seq === press.seq ? now : undefined;
+  };
+  /* The control's line goes, its turn kept, so a send still in flight is still answered on it. */
+  const clearLine = (key: string, text?: string): boolean => {
+    const entry = lines.get(key);
+    if (entry?.line === undefined || (text !== undefined && entry.text !== text)) return false;
+    lines.set(key, { control: entry.control, turn: entry.turn, text: entry.text });
+    return true;
+  };
+  /* `press` is settled, with every earlier uncertain press of its control and text (round 15): the text reached the deck, so a line saying a send of it failed goes too (round 16). */
+  const settleThrough = (press: FleetPress): boolean => {
+    const key = fleetControlKey(press);
+    let removed = presses.delete(press.requestId);
+    for (const [id, other] of [...presses]) {
+      if (other.state === "uncertain" && other.seq < press.seq && other.text === press.text && fleetControlKey(other) === key) {
+        presses.delete(id);
+        removed = true;
+      }
+    }
+    return clearLine(key, press.text) || removed;
+  };
+  const ofControl = (control: FleetControlIdentity) => {
+    const key = fleetControlKey(control);
+    return [...presses.values()].filter((press) => fleetControlKey(press) === key).sort((a, b) => a.seq - b.seq);
+  };
+  return {
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    version: () => changes,
+    ofControl,
+    all: () => [...presses.values()].sort((a, b) => a.seq - b.seq),
+    start: (control, requestId, text, values) => {
+      seq += 1;
+      const press: FleetPress = { deckId: control.deckId, pane: control.pane, agentId: control.agentId, viewId: control.viewId, revision: control.revision, sourceComponentId: control.sourceComponentId, requestId, text, values, state: "sending", seq };
+      presses.set(requestId, press);
+      changed();
+      return press;
+    },
+    sent: (press) => {
+      if (held(press) && settleThrough(press)) changed();
+    },
+    refused: (press) => {
+      if (held(press) && presses.delete(press.requestId)) changed();
+    },
+    unanswered: (press) => {
+      const now = held(press);
+      if (!now || now.state === "uncertain") return;
+      /* One unconfirmed press per control and text (round 16): the earlier
+         unanswered ones are the same decision, so this press stands for them
+         and keeps their request ids, which a listing may still show. */
+      const key = fleetControlKey(now);
+      const earlier: string[] = [];
+      for (const [id, other] of [...presses].sort(([, a], [, b]) => a.seq - b.seq)) {
+        if (other.state !== "uncertain" || other.seq >= now.seq || other.text !== now.text || fleetControlKey(other) !== key) continue;
+        earlier.push(...(other.earlierRequestIds ?? []), id);
+        presses.delete(id);
+      }
+      const kept = [...earlier, ...(now.earlierRequestIds ?? [])].slice(-FLEET_LIMITS.deliveries);
+      presses.set(press.requestId, { ...now, state: "uncertain", ...(kept.length > 0 ? { earlierRequestIds: kept } : {}) });
+      changed();
+    },
+    dismiss: (control) => {
+      const uncertain = ofControl(control).filter((press) => press.state === "uncertain");
+      for (const press of uncertain) presses.delete(press.requestId);
+      /* The user checked: the control's line about an earlier send goes with its warning (round 16). */
+      if (uncertain.length > 0) {
+        clearLine(fleetControlKey(control));
+        changed();
+      }
+      return uncertain.length > 0;
+    },
+    reconcile: (fleetViews, decks) => {
+      let dirty = false;
+      /* `removed`: the user no longer has the deck. `undefined`: no listing of a deck the user still has, so its presses and lines stay. */
+      const rowOf = (control: FleetControlIdentity) => {
+        if (decks !== undefined && !decks.has(control.deckId)) return "removed" as const;
+        const views = fleetViews?.[control.deckId];
+        if (!views) return undefined;
+        const row = views.dispatchers.find((entry) => entry.dispatcherPaneId === control.pane && entry.agentId === control.agentId);
+        return { row, shown: row?.view?.viewId === control.viewId && row.view.revision === control.revision };
+      };
+      for (const press of [...presses.values()].sort((a, b) => b.seq - a.seq)) {
+        if (!presses.has(press.requestId)) continue;
+        const found = rowOf(press);
+        if (!found) continue;
+        if (found === "removed" || !found.shown) {
+          presses.delete(press.requestId);
+          dirty = true;
+          continue;
+        }
+        const ids = new Set([press.requestId, ...(press.earlierRequestIds ?? [])]);
+        if (found.row?.deliveries.some((delivery) => ids.has(delivery.requestId)) === true && settleThrough(press)) dirty = true;
+      }
+      for (const [key, entry] of [...lines]) {
+        const found = rowOf(entry.control);
+        if (found === "removed" || (found && !found.shown)) {
+          lines.delete(key);
+          if (entry.line !== undefined) dirty = true;
+        }
+      }
+      if (dirty) changed();
+    },
+    lineOf: (control) => lines.get(fleetControlKey(control))?.line,
+    lineStarted: (control, text) => {
+      turns += 1;
+      const key = fleetControlKey(control);
+      const had = lines.get(key)?.line !== undefined;
+      lines.set(key, { control, turn: turns, text });
+      if (had) changed();
+      return turns;
+    },
+    lineAnswered: (control, turn, line) => {
+      const key = fleetControlKey(control);
+      const entry = lines.get(key);
+      if (entry?.turn !== turn || entry.line === line) return;
+      lines.set(key, { control, turn, text: entry.text, ...(line === undefined ? {} : { line }) });
+      changed();
+    },
+  };
+}
