@@ -250,6 +250,7 @@ impl Place {
                 let view = match dashboard.view {
                     DashboardView::Table => "Table",
                     DashboardView::Cards => "Cards",
+                    DashboardView::Fleet => "Fleet",
                 };
                 if dashboard.needs_you_only {
                     format!(

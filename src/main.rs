@@ -379,6 +379,18 @@ enum Commands {
         #[command(subcommand)]
         action: CardAction,
     },
+    /// The fleet view: a dispatcher's picture of the work it runs and of what
+    /// needs the user. `catalog` prints the components a view may use;
+    /// `send` sends this dispatcher's view to the deck.
+    ///
+    /// Exit status: 0 done; 1 refused, invalid input or failed (the message
+    /// names a stable [code], and a refused view lists every reason); 2 the
+    /// running daemon does not support fleet views; 3 no deck daemon is
+    /// running.
+    Fleet {
+        #[command(subcommand)]
+        action: FleetAction,
+    },
     /// Report an agent lifecycle state, a submitted prompt or a tool call so
     /// the pane's card updates (PRD #201 M1.2, issue #622). Used by an agent's
     /// extension (e.g. the bundled Pi extension) to drive its card with NO
@@ -1018,6 +1030,26 @@ enum InterruptedCmd {
         /// Start over without asking.
         #[arg(long)]
         yes: bool,
+    },
+}
+
+/// PRD #2557: `dot-agent-deck fleet …`. See [`dot_agent_deck::fleet_view_cli`].
+#[derive(Subcommand)]
+enum FleetAction {
+    /// Print the components a fleet view may use, with what each draws and
+    /// an example view. Needs no daemon.
+    Catalog {
+        /// Print the catalog as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Send this dispatcher's fleet view to the deck, replacing its last one.
+    /// Runs inside a dispatcher's pane. The deck checks the view and prints
+    /// every reason it refuses one.
+    Send {
+        /// The view: a JSON array of A2UI v1.0 messages (`-` for stdin).
+        #[arg(long, value_name = "PATH")]
+        file: String,
     },
 }
 
@@ -2402,6 +2434,7 @@ fn main() -> ExitCode {
             run_work_done(pane_id, task, done, task_id)
         }
         Some(Commands::Card { action }) => run_card_cli(action),
+        Some(Commands::Fleet { action }) => run_fleet_cli(action),
         Some(Commands::Interrupted { cmd }) => run_interrupted_cli(cmd),
         Some(Commands::Inbox { action }) => match action {
             InboxAction::Fetch {
@@ -4642,6 +4675,16 @@ async fn run_interrupted_cli(cmd: InterruptedCmd) -> ExitCode {
             }
             Err(message) => cli::identity_error_output(message),
         },
+    };
+    print_cli_output(output)
+}
+
+/// `dot-agent-deck fleet …` — PRD #2557. See [`dot_agent_deck::fleet_view_cli`].
+fn run_fleet_cli(action: FleetAction) -> ExitCode {
+    use dot_agent_deck::fleet_view_cli as cli;
+    let output = match action {
+        FleetAction::Catalog { json } => cli::run_catalog(json),
+        FleetAction::Send { file } => cli::run_send(&file, std::io::stdin()),
     };
     print_cli_output(output)
 }
