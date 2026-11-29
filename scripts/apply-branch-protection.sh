@@ -15,11 +15,12 @@ set -euo pipefail
 #      rejected with `GH006` under this ruleset unless the RELEASE_TOKEN secret
 #      is set to an admin PAT. Applying this without that secret breaks the very
 #      next release, exactly as it did for v0.35.6 (CLAUDE.md rule 8).
-#   2. REQUIRED_APPROVALS=1 needs a second maintainer to be useful. Nobody can
-#      approve their own pull request, so while there is one collaborator every
-#      pull request that person opens is unmergeable without a bypass. Onboard
-#      the second maintainer (MAINTAINERS.md) before applying with approvals=1,
-#      or apply with REQUIRED_APPROVALS=0 to require a PR but not a review.
+#   2. REQUIRED_APPROVALS=1 needs a second approving actor to be useful. Nobody
+#      can approve their own pull request, so without one every pull request is
+#      unmergeable without a bypass. Today that actor is the agent reviewer
+#      (pr-review-batch.yml, with PR_REVIEW_LIVE set); have it voting before
+#      applying with approvals=1, or apply with REQUIRED_APPROVALS=0 to require
+#      a PR but not a review.
 #   3. `apply` sends a full `PUT`, so it REPLACES the ruleset rather than
 #      merging into it: every rule and bypass actor that payload() does not
 #      emit is deleted, and the call still reports success. Anything configured
@@ -78,8 +79,7 @@ ADMIN_BYPASS_MODE="${ADMIN_BYPASS_MODE:-always}"
 #
 # Defaults on. While REQUIRED_APPROVALS=0 there is nothing to bypass, so enabling
 # it early is inert — and the alternative is remembering this at the exact moment
-# a second maintainer is onboarded, which is precisely when attention is
-# elsewhere. Set RENOVATE_BYPASS=false to leave it out and review every
+# approvals are raised to 1, which is precisely when attention is elsewhere. Set RENOVATE_BYPASS=false to leave it out and review every
 # dependency bump by hand instead.
 RENOVATE_BYPASS="${RENOVATE_BYPASS:-true}"
 # `gh api /apps/renovate --jq .id` -> 2740 (the public Renovate app).

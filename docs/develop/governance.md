@@ -4,13 +4,13 @@ This page describes how changes reach `main`, who may approve them, and — beca
 
 ## The model
 
-`main` is protected by a repository ruleset named `main-protected`. A change written by hand must reach `main` through a pull request with at least one approving review from an actor other than its author. That actor is normally the agent reviewer, `dot-agent-deck-reviewer[bot]` (see [The automated reviewer](#the-automated-reviewer)), and can be the other maintainer. Two automated lanes reach `main` with no approval: two CI workflows push to it directly under the admin bypass (next paragraph), and Renovate merges its automerge groups under a `pull_request`-mode bypass (see [Renovate and automerge](#renovate-and-automerge)). The repository owner retains ownership and can override anything, either by holding the `admin` bypass or by disabling the ruleset outright.
+`main` is protected by a repository ruleset named `main-protected`. A change written by hand must reach `main` through a pull request with at least one approving review from an actor other than its author. That actor is normally the agent reviewer, `dot-agent-deck-reviewer[bot]` (see [The automated reviewer](#the-automated-reviewer)): review approval comes from that workflow, not from another maintainer ([decided 2026-11-29](https://github.com/vfarcic/dot-agent-deck/issues/2114#issuecomment-7254845348)). Two automated lanes reach `main` with no approval: two CI workflows push to it directly under the admin bypass (next paragraph), and Renovate merges its automerge groups under a `pull_request`-mode bypass (see [Renovate and automerge](#renovate-and-automerge)). The repository owner retains ownership and can override anything, either by holding the `admin` bypass or by disabling the ruleset outright.
 
 Two properties of that arrangement are worth stating plainly rather than discovering later.
 
 **The admin bypass is what keeps releases alive, and it also softens the rule for the owner.** CI pushes to `main` directly — two commits per release, the `flake.nix` pin and the changelog (three from issue #1089 until #514 retired the docs chart bump) — so *something* has to be allowed past the gate. Granting the bypass to the `admin` repository role covers CI's PAT and, unavoidably, covers the owner's own hands at the same time. Enforcement against the owner is therefore a matter of habit, not of mechanism. The stricter arrangement — no admin bypass, with a GitHub App token as the sole bypass actor — is available and is described under [Making the gate bind the owner too](#making-the-gate-bind-the-owner-too).
 
-**A gate needs a second approving actor before it means anything.** Nobody can approve their own pull request. With a single collaborator and no other reviewer, "requires one approving review" means every pull request that person opens is unmergeable without a bypass, so every merge becomes a bypass and the rule decays into ceremony within a week. The rollout below was sequenced around that fact by onboarding a second maintainer first (step 3); the agent reviewer, added later by #966, is now what casts the routine approval.
+**A gate needs a second approving actor before it means anything.** Nobody can approve their own pull request. With a single collaborator and no other reviewer, "requires one approving review" means every pull request that person opens is unmergeable without a bypass, so every merge becomes a bypass and the rule decays into ceremony within a week. The rollout below was sequenced around that fact by onboarding a second maintainer first (step 3); the agent reviewer, added later by #966, is now that second actor.
 
 ## Who counts as a maintainer
 
@@ -67,13 +67,13 @@ Note that `GITHUB_TOKEN` **cannot** be named as a ruleset bypass actor on a user
 
 The order matters. Each step is safe to stop at.
 
-> **Where this stands: the rollout is complete.** The gate went up at `REQUIRED_APPROVALS=0` on 2026-08-08 and was raised to `1` on 2026-08-09 when [@prageethw](https://github.com/prageethw) joined as the second maintainer (issue #432). Step 6 — required status checks — landed on 2026-08-11 with `build`, `build-macos`, `build-windows` and `security`, alongside `allow_auto_merge: true`, and a **fifth** context, `e2e-deterministic`, was added on 2026-09-07 (see [step 6](#rollout)). The `write`-versus-admin asymmetry it raises was accepted deliberately rather than resolved: those checks are objective, so they are the same bar the owner would hold himself to. Judgment-bearing signals — `Greptile Review` above all — are deliberately left unrequired, because waiving a finding is a legitimate approval. The steps below are kept as the procedure for onboarding the *next* maintainer.
+> **Where this stands: the rollout is complete.** The gate went up at `REQUIRED_APPROVALS=0` on 2026-08-08 and was raised to `1` on 2026-08-09 when [@prageethw](https://github.com/prageethw) joined as the second maintainer (issue #432). Step 6 — required status checks — landed on 2026-08-11 with `build`, `build-macos`, `build-windows` and `security`, alongside `allow_auto_merge: true`, and a **fifth** context, `e2e-deterministic`, was added on 2026-09-07 (see [step 6](#rollout)). The `write`-versus-admin asymmetry it raises was accepted deliberately rather than resolved: those checks are objective, so they are the same bar the owner would hold himself to. Judgment-bearing signals — `Greptile Review` above all — are deliberately left unrequired, because waiving a finding is a legitimate approval. The steps below are kept as the procedure for putting the gate up again.
 
 **1. Merge the plumbing.** The `token:` change, `scripts/apply-branch-protection.sh`, `MAINTAINERS.md`, and this page. Nothing is enforced yet and nothing changes behaviour.
 
 **2. Create the PAT and set the secret.** A fine-grained PAT scoped to this repository with Contents: read and write, stored as `RELEASE_TOKEN`. Verify with `scripts/apply-branch-protection.sh status`, which reports whether the secret is visible.
 
-**3. Onboard the second maintainer.** Grant `write` (or `maintain`) access and add them to `MAINTAINERS.md` in the same change. Do not skip ahead while there is only one collaborator, or apply step 4 with `REQUIRED_APPROVALS=0`. Raising approvals to 1 is also the moment the Renovate bypass starts mattering — see [Renovate and automerge](#renovate-and-automerge).
+**3. Have a second approving actor.** Nobody can approve their own pull request, so something other than the author has to be able to approve before step 4 applies `REQUIRED_APPROVALS=1`: today that is the agent reviewer ([The automated reviewer](#the-automated-reviewer)), with the repository variable `PR_REVIEW_LIVE` set so it casts real votes. When this rollout first ran, it was a second maintainer, which is the history above. Do not skip ahead without one, or apply step 4 with `REQUIRED_APPROVALS=0`. Raising approvals to 1 is also the moment the Renovate bypass starts mattering — see [Renovate and automerge](#renovate-and-automerge).
 
 **4. Apply the ruleset.**
 
@@ -81,7 +81,7 @@ The order matters. Each step is safe to stop at.
 scripts/apply-branch-protection.sh apply
 ```
 
-The script refuses to run if `RELEASE_TOKEN` is unset. It defaults to one approving review; `REQUIRED_APPROVALS=0` requires a pull request without requiring a review, which is the sensible setting if the gate goes up before a second maintainer does.
+The script refuses to run if `RELEASE_TOKEN` is unset. It defaults to one approving review; `REQUIRED_APPROVALS=0` requires a pull request without requiring a review, which is the sensible setting if the gate goes up before a second approving actor exists.
 
 **5. Validate the token with a real push to the protected `main`.**
 
@@ -115,7 +115,7 @@ Five `packageRules` in `renovate.json` set `automerge: true`, so these merge on 
 
 The script therefore adds Renovate (app id 2740, from `gh api /apps/renovate --jq .id`) as a bypass actor by default, in `pull_request` mode rather than `always`: it may merge a pull request that lacks the required approvals, but still cannot push directly to `main`. That is strictly narrower than the admin bypass.
 
-It is enabled by default deliberately. While approvals are 0 the entry is inert, so turning it on early costs nothing — and the alternative is remembering this at the exact moment a second maintainer is onboarded, which is when attention is elsewhere. Set `RENOVATE_BYPASS=false` to leave it out and review every dependency bump by hand.
+It is enabled by default deliberately. While approvals are 0 the entry is inert, so turning it on early costs nothing — and the alternative is remembering this at the exact moment approvals are raised to 1, which is when attention is elsewhere. Set `RENOVATE_BYPASS=false` to leave it out and review every dependency bump by hand.
 
 One consequence to accept: with the bypass in place, CI gating on dependency pull requests rests on Renovate's own configuration (which checks hold the merge depends on `platformAutomerge`, above), not on the ruleset. Adding `required_status_checks` in step 6 did not change that, because a bypass actor bypasses those too — **confirmed on 2026-08-11 by #510**, authored and merged by `app/renovate` with `reviewDecision: REVIEW_REQUIRED` and all four required checks reporting `SKIPPED`. So this lane merges to `main` with no human approval and, on the devbox-only and flake-only paths, with no Rust job having run at all; the post-merge `ci.yml` run on `main` is the whole net. Both halves are deliberate, but they are the reason `renovate.json`'s automerge groups deserve the same scrutiny as the ruleset itself — see [step 6](#rollout) for the measurement, and `RENOVATE_BYPASS=false` to close the lane.
 

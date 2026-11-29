@@ -36,7 +36,7 @@ That is not a theoretical churn rate on this repo. Measured over the 30 days to 
 
 ## Step 1 — Select the queue
 
-Resolve the current user and the repo at runtime. Never hardcode a login: other maintainers run this skill too, and a hardcoded `vfarcic` silently gives them somebody else's queue.
+Resolve the current user and the repo at runtime. Never hardcode a login: anyone else who runs this skill, under another account, would silently get somebody else's queue from a hardcoded `vfarcic`.
 
 ```bash
 ME=$(gh api user --jq .login)
@@ -105,7 +105,7 @@ query($owner:String!, $repo:String!, $cursor:String) {
 
 Note `--jq` is replaced by a real `jq` pipe here: `gh api --jq` takes no `--arg`, so `$ME` cannot reach the filter that way. Keep every string in that filter free of apostrophes — the whole program is inside shell single quotes, and one ASCII `'` in a message string ends the quoting silently.
 
-The shape of the one exclusion: another maintainer's PR with the ball still on their side. #390 was exactly this earlier on 2026-08-10 with 6 unresolved threads, and had been cleared by the afternoon — which is a reminder that this is a live query and not a fixed list, and why step 3 exists.
+The shape of the one exclusion: someone else's PR with the ball still on their side. #390 was exactly this earlier on 2026-08-10 with 6 unresolved threads, and had been cleared by the afternoon — which is a reminder that this is a live query and not a fixed list, and why step 3 exists.
 
 **Both page sizes are bounds you must act on, not disclaimers.** The cursors are selected so the instruction is actually followable — re-run the same query with `-F cursor=<endCursor>` while `more_prs` is true, and for any PR whose `more_threads` is true, re-run the per-PR query in step 3 with `reviewThreads(first:100, after:<its endCursor>)` until it is false. Until you have, `unresolved: 0` on that PR is **unproven**, not zero: a PR with 130 threads whose 6 unresolved ones are the most recent reports `0` and looks perfectly clear.
 

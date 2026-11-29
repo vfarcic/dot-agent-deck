@@ -3,9 +3,9 @@
 #
 # GitHub omits the PR author when auto-requesting review from code owners, so the owner's
 # own PRs are routed to nobody: the approval a PR needs is the agent reviewer's
-# (`pr-review-batch.yml`, CLAUDE.md rule 8). `@prageethw` was dropped on 2026-11-29, when
-# the maintainer decided that approval is the approval and the other maintainer is not in
-# the review path, so this file no longer mirrors MAINTAINERS.md's table.
+# (`pr-review-batch.yml`, CLAUDE.md rule 8). Review approval comes from that workflow, not
+# from another maintainer (decided 2026-11-29:
+# https://github.com/vfarcic/dot-agent-deck/issues/2114#issuecomment-7254845348).
 #
 # This is a ROUTER, not a second gate. The `main-protected` ruleset keeps
 # `require_code_owner_review: false`, so a code owner's approval is not required.

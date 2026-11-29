@@ -63,7 +63,7 @@ OWNER=$(gh repo view --json owner --jq .owner.login)
 REPO=$(gh repo view --json name --jq .name)
 ```
 
-Never hardcode a login. This repo has two maintainers ([@vfarcic](https://github.com/vfarcic) and [@prageethw](https://github.com/prageethw)) and a hardcoded one silently hands the other person somebody else's queue.
+Never hardcode a login: whoever else runs this skill, under another account, would silently get somebody else's queue.
 
 **Then pass `--repo "$OWNER/$REPO"` on every `gh` call below.** Without it `gh` re-resolves the repo from the cwd on each invocation, so `$OWNER`/`$REPO` are decoration and a run from inside a dispatch worktree can query a different remote than the one just resolved.
 
@@ -93,7 +93,7 @@ Five notes on the filters:
 
 - **`--limit` is a bound you must act on, not a disclaimer.** `gh issue list` defaults to **30** and silently truncates at whatever limit is in force. The `jq 'length'` line above is the check: if the count comes back equal to `$LIMIT`, raise it and re-run. A truncated queue looks exactly like a complete one.
 - **PRD exclusion is by label, not by title.** Some PRD issues have titles that start with "PRD:" and some do not (#381 does not); the `PRD` label is the reliable signal.
-- **Assignment on this repo is currently sparse** — on 2026-08-11, 0 of 110 open non-PRD issues had any assignee, so the assignee filter admitted everything. Do not conclude from that that the filter is useless; it is what keeps two maintainers from colliding once assignment is in use, which is the point of step 6.
+- **Assignment on this repo is currently sparse** — on 2026-08-11, 0 of 110 open non-PRD issues had any assignee, so the assignee filter admitted everything. Do not conclude from that that the filter is useless; it is what keeps two accounts from colliding once assignment is in use, which is the point of step 6.
 - **The `in-progress` label is excluded whoever the issue is assigned to**, because the assignee cannot tell two machines of one account apart (issue #2381). [`issue-claim`](../issue-claim/SKILL.md) defines the label, why it exists, and what happens to issues assigned before it existed; step 3d reports the claims it holds back.
 
 - **The `not-reproduced` label is excluded too.** A unit that could not reproduce an issue left it with that label and a comment saying what it tried (step 8, "What the task carries"). Dispatching it again unchanged would repeat the same attempt, so it waits until a maintainer removes the label: after new evidence from the reporter, or a decision about what to do instead. List the issues it held back in step 5, like the other exclusions.
@@ -283,7 +283,7 @@ Ask **which** issues too, unless the runner already named them. Relative value i
 
 ## Step 6 — Claim, then name
 
-**Claim every issue being dispatched, with [`issue-claim`](../issue-claim/SKILL.md)'s "Claim" section**: it assigns the runner and adds the `in-progress` label in one edit, reading the state immediately before the write and both halves back after it. This is a hard step, not a courtesy: it is what stops the other maintainer, and a second machine running as the same account, from starting the same work, and the whole point of dispatching is that nobody is watching the issue while the unit runs. The commands, what each read must show, and why it narrows the race without closing it are there, not here.
+**Claim every issue being dispatched, with [`issue-claim`](../issue-claim/SKILL.md)'s "Claim" section**: it assigns the runner and adds the `in-progress` label in one edit, reading the state immediately before the write and both halves back after it. This is a hard step, not a courtesy: it is what stops another account, and a second machine running as the same account, from starting the same work, and the whole point of dispatching is that nobody is watching the issue while the unit runs. The commands, what each read must show, and why it narrows the race without closing it are there, not here.
 
 What stays specific to this queue:
 
