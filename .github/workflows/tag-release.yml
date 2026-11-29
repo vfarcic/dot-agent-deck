@@ -179,9 +179,10 @@ jobs:
       # the commit being released must have finished with every job passing.
       # This is the only gate macOS has, since `build-macos` runs on pushes to
       # `main` rather than on pull requests, and it is why a red `main` is fixed
-      # rather than released around. There is deliberately no override: rerun a
-      # flaky job (a rerun that passes turns the run green) or fix it, then
-      # dispatch again.
+      # rather than released around. There is deliberately no override: fix the
+      # failure, or rerun a flaky job to turn the run green and still own the
+      # flake as CLAUDE.md rule 6 says (a fix or a quarantine), then dispatch
+      # again.
       - name: Refuse to release a main that CI has not passed
         id: green
         env:
