@@ -23,9 +23,9 @@ The second line appears only once the daemon answers, so when the command exits 
 
 **Check:** `dot-agent-deck daemon status` lists the daemon's agents, and `systemctl --user status dot-agent-deck.service` shows `active (running)`. On macOS, `launchctl print gui/$(id -u)/ai.devopstoolkit.dot-agent-deck` shows the job.
 
-Running `daemon install` again is safe. It rewrites the unit or plist and leaves a running service running; the new settings apply from the service's next start.
+Running `daemon install` again is safe. It rewrites the unit or plist and leaves a running service running; the new settings apply from the service's next start. To apply them now, stop the service's daemon with `dot-agent-deck daemon stop` once no agents need it, and run `daemon install` again: with nothing running, it starts the service on the new settings. When the change is to the socket overrides (`DOT_AGENT_DECK_SOCKET`, `DOT_AGENT_DECK_ATTACH_SOCKET`), run that `daemon stop` before you change them in your shell, because it looks for the daemon at the sockets your shell names.
 
-**A daemon is already running.** If a daemon you started some other way is running (the TUI starts one, so does `connect`), `daemon install` sets the service up but does not start it, because a second daemon cannot run beside the first. The output says so. The service starts at your next login; to switch now, stop the running daemon with `dot-agent-deck daemon stop` (it refuses while agents are running, so close them first, or pass `--force` to stop them), then run `systemctl --user start dot-agent-deck.service`, or on macOS the `launchctl bootstrap` line the output prints.
+**A daemon is already running.** If a daemon you started some other way is running (the TUI starts one, so does `connect`), `daemon install` sets the service up but does not start it, because a second daemon cannot run beside the first. The output says so. The service starts at your next login; to switch now, stop the running daemon with `dot-agent-deck daemon stop` (it refuses while agents are running, so close them first, or pass `--force` to stop them), then run `systemctl --user start dot-agent-deck.service`, or on macOS the `launchctl` command the output prints.
 
 ## Start at boot (Linux)
 
@@ -75,10 +75,10 @@ Or keep them in a file only you can read (`chmod 600`) and point at it with `Env
 
 ## macOS
 
-The service is a LaunchAgent, `~/Library/LaunchAgents/ai.devopstoolkit.dot-agent-deck.plist`, and its output goes to `~/Library/Logs/dot-agent-deck.log`, which only you can read. The macOS service has not been tested on a Mac yet. If it does not behave as this page describes, the `launchctl print` line above and that log are where to look, and please report it.
+The service is a LaunchAgent, `~/Library/LaunchAgents/ai.devopstoolkit.dot-agent-deck.plist`, and its output goes to `~/Library/Logs/dot-agent-deck.log`, which only you can read. Installing it over ssh, starting it, starting it again after a crash and `daemon stop` have been run on macOS, on Apple Silicon and on Intel; coming back after a reboot has not been tested on a Mac yet. If it does not behave as this page describes, the `launchctl print` line above and that log are where to look, and please report it.
 
 - **It starts at login, not at boot.** A LaunchAgent runs inside your user session, which is what gives the agents your environment and credentials. An unattended Mac therefore needs automatic login to come back after a reboot, and FileVault asks for a password at startup before any automatic login. Decide that trade-off deliberately.
-- **Over ssh**, `daemon install` can write the plist but may not be able to load it while nobody is logged in at the Mac. It then loads at the next login.
+- **Over ssh**, `daemon install` can write the plist but may not be able to load it while nobody is logged in at the Mac. It then exits with an error naming `launchctl bootstrap`; the plist is written, and it loads at the next login.
 
 ## Remove the service
 

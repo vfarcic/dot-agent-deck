@@ -650,7 +650,7 @@ pub const HOSTED_COMMAND_MODEL: &str = "claude-haiku-4-5";
 ///
 /// `gpt-6-luna` replaced `gpt-5-mini` (issue #1820), which OpenAI shuts down on
 /// 2026-12-11. Measured 2026-11-26 with a real key through the shipped builder
-/// and parser: every fixture `voice_desktop_phrases_001` and `_002` run (407 in
+/// and parser: every fixture `voice_desktop_phrases_001` and `_002` ran (407 in
 /// all) plus judge tests 003–009, `--test-threads=1`. `gpt-5-mini` ran on
 /// `main`'s prompts, the others on this file's. Cost charges every input token
 /// at the uncached rate of the 2026-10-22 list prices, so it is an upper bound:
@@ -689,11 +689,15 @@ pub const HOSTED_COMMAND_MODEL: &str = "claude-haiku-4-5";
 /// 1 to 4 in each of six after, and `_002` was green on its last three full
 /// runs, which un-ignored it. `filter-directories-dialog-closed`
 /// was a stale fixture rather than a misread, and now expects the dashboard's
-/// filter. Still missed in 1 or 2 of those six `_001` runs, which keep it
-/// quarantined: `go-ahead-and-close-it-is-not-a-submit`,
-/// `card-tab-close-the-card-unavailable-on-dashboard`,
-/// `chain-three-form-choices`, `start-new-agent-go-ahead` and
-/// `choose-deck-over-a-live-form`.
+/// filter. `_001` was deleted on 2026-11-29, because its misses moved from
+/// fixture to fixture and no full run of it could be relied on to be green:
+/// nine full runs on that wording missed 1 to 4 of 432 each, 23 misses over
+/// 14 fixtures, 8 of them once. A further round that took the six it aimed
+/// at to no miss in three full runs still missed 3, 2 and 4, other fixtures
+/// each time. The phrase manifest stays, checked against the table by
+/// `voice_desktop_phrases_010`. Measuring a model against it again takes a
+/// test that calls `run_fixtures(manifest())`, as `_001` did; `_002` still
+/// calls `run_fixtures`.
 ///
 /// The 2026-09-20 measurement that made `gpt-5-mini` the default, on the 24
 /// fixtures of the day: 24/24 at an 818 ms median with `minimal`, and 24/24
