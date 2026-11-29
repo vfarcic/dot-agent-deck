@@ -68,7 +68,7 @@ OWNER=$(gh repo view --json owner --jq .owner.login)
 REPO=$(gh repo view --json name --jq .name)
 ```
 
-Never hardcode a login. This repo has two maintainers and a hardcoded one silently hands the other person somebody else's queue. No task needs the other maintainer's login: `.github/CODEOWNERS` requests their review on every PR.
+Never hardcode a login. This repo has two maintainers and a hardcoded one silently hands the other person somebody else's queue.
 
 **Then pass `--repo "$OWNER/$REPO"` on every `gh` call below.** Without it `gh` re-resolves the repo from the cwd on each invocation, so a run from inside a dispatch worktree can query a different remote than the one just resolved.
 
@@ -555,8 +555,7 @@ answered and resolved, request the agent review LAST (CLAUDE.md rule 8):
 `gh workflow run pr-review-batch.yml -f pr_number=<n> -f dry_run=false`.
 Watch that run and read `gh pr view <n> --json reviewDecision`; on
 CHANGES_REQUESTED fix, run the gates, push, reply and resolve, and request
-again, at most three rounds. The other maintainer needs no request:
-.github/CODEOWNERS asks them when the PR opens. Then STOP. Do not merge. Per CLAUDE.md rule 8
+again, at most three rounds. Then STOP. Do not merge. Per CLAUDE.md rule 8
 nobody merges their own unapproved PR, and for an admin account that would
 succeed silently rather than fail. Do not arm auto-merge either (CLAUDE.md
 rule 8): it would merge the moment the approval lands, with nobody present to
@@ -656,8 +655,7 @@ lifecycle, and it covers what /prd-full does not.
   Under dispatch that pause is where this unit ENDS: send the merge-gate
   notification, report, and stop. Do not merge, and do not delegate a merge.
   Per CLAUDE.md rule 8 nobody merges their own unapproved PR, and for an admin
-  account that would succeed silently rather than fail. The other maintainer
-  needs no request: .github/CODEOWNERS asks them when release opens the PR.
+  account that would succeed silently rather than fail.
   The agent review belongs to your template's step 6 path after the user's
   go-ahead, so do not request it before this stop.
   The merge happens after this unit has ended, so the PR must already carry

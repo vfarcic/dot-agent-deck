@@ -17,7 +17,7 @@ Not this skill:
 - **A quick static read with no build** → the built-in `/review`.
 - **Your uncommitted working diff** → `/code-review`.
 
-Note the "someone else's" in the description above is about the *common* case, not a restriction: verifying your own PR is legitimate and `/pr-review-queue` queues own PRs as a first-class case. What you cannot do is *approve* your own — GitHub blocks that — so the verdict is a recommendation for the other maintainer.
+Note the "someone else's" in the description above is about the *common* case, not a restriction: verifying your own PR is legitimate and `/pr-review-queue` queues own PRs as a first-class case. What you cannot do is *approve* your own — GitHub blocks that — so on your own PR the verdict is a recommendation, and the approval is the agent reviewer's (CLAUDE.md rule 8).
 
 ## Arguments
 
