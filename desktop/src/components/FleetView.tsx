@@ -25,7 +25,7 @@ import { PullRequestBadge } from "./PullRequestBadge";
  */
 
 /** The components a view may use: the catalog `dot-agent-deck fleet catalog` prints. */
-export const FLEET_VIEW_COMPONENTS = [
+const FLEET_VIEW_COMPONENTS = [
   "Text", "Column", "Row", "List", "Card", "Divider", "Icon", "Stat", "Chip", "Progress", "Chart", "Board", "Lane", "Timeline",
   "DeckRef", "AgentRef", "ChoicePicker", "TextField", "PromptButton",
 ] as const;
@@ -84,10 +84,10 @@ export interface FleetPressState {
 export const FLEET_CONTROL_UNCERTAIN = "Not confirmed: the deck's answer did not arrive, so this may have been sent. If it was, it shows below as sent and the button works again. Send again sends this same text as a new press, so the dispatcher may get it twice. If you checked and want to press the button afresh, choose “I checked, clear this”: it sends nothing.";
 
 /** The label of the Send again an unconfirmed press offers: it says the text may be sent twice. What follows it is the text it sends. */
-export const FLEET_SEND_AGAIN = "Send again (may send it twice)";
+const FLEET_SEND_AGAIN = "Send again (may send it twice)";
 
 /** The label of the dismissal an unconfirmed press offers: the user checked, and wants the button back without sending. */
-export const FLEET_DISMISS_UNCERTAIN = "I checked, clear this";
+const FLEET_DISMISS_UNCERTAIN = "I checked, clear this";
 
 /** What pressing a button by voice says while its last press is unconfirmed: nothing is sent, and how to send it anyway or clear it. */
 export function fleetPressUncertain(text: string): string {
@@ -208,7 +208,7 @@ const promptTemplate = (node: Component): { template: string; cut: boolean } => 
 };
 
 /** `HH:MM` on this machine's clock, 24-hour; empty for a time that cannot be read. */
-export function fleetClock(iso: string | null | undefined): string {
+function fleetClock(iso: string | null | undefined): string {
   if (!iso) return "";
   const at = new Date(iso);
   return Number.isNaN(at.getTime()) ? "" : at.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });

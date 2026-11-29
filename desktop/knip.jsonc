@@ -1,7 +1,10 @@
 // knip's configuration for `/code-cleanup` (.claude/skills/code-cleanup/find-targets.sh,
 // which pins the knip version). Each entry below records a false positive knip
 // reports without it, with the reason; a finding that is wrong for a reason not
-// listed here gets its own entry and reason, never a broad ignore.
+// listed here gets its own entry and reason, never a broad ignore. An unused
+// export that must stay exported is recorded at its declaration instead,
+// with a `@public` JSDoc tag (knip does not report a tagged export) and the
+// reason in the same comment (`QuestionSettingsDto` in `src/lib/bridge.ts`).
 {
   "$schema": "https://unpkg.com/knip@6/schema-jsonc.json",
   "playwright": {

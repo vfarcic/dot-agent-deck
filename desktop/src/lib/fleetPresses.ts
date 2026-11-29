@@ -20,7 +20,7 @@ export interface FleetControlIdentity {
  * awaited (`sending`) or was not read (`uncertain`, so it may have been sent).
  * `seq` orders presses: a later press has a larger one.
  */
-export interface FleetPress extends FleetControlIdentity {
+interface FleetPress extends FleetControlIdentity {
   requestId: string;
   text: string;
   values: Values;

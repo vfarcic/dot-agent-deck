@@ -815,8 +815,8 @@ export function fleetViewScene(): boolean {
 }
 
 /** PRD #2557 — the Fleet scene's dispatcher pane, and the pane of the agent that belongs to no dispatcher. */
-export const FIXTURE_FLEET_DISPATCHER_PANE = "docs-pane-1";
-export const FIXTURE_FLEET_UNOWNED_PANE = "docs-pane-4";
+const FIXTURE_FLEET_DISPATCHER_PANE = "docs-pane-1";
+const FIXTURE_FLEET_UNOWNED_PANE = "docs-pane-4";
 
 /**
  * PRD #2557 — the `docs` agents as the Fleet scene's deck runs them: the

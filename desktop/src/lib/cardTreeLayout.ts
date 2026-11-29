@@ -52,7 +52,7 @@ export interface TreeLayoutReader<T> {
 }
 
 /** One card on a level, and its own level when it is open. */
-export interface TreeItemLayout<T> {
+interface TreeItemLayout<T> {
   node: T;
   /** The item's left edge, from the level's left edge. */
   left: number;
@@ -67,7 +67,7 @@ export interface TreeItemLayout<T> {
 }
 
 /** One row of a level. */
-export interface TreeRowLayout<T> {
+interface TreeRowLayout<T> {
   items: TreeItemLayout<T>[];
   /** The items' total width; rows are drawn from the level's left edge. */
   width: number;

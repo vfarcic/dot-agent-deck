@@ -95,7 +95,7 @@ const KEYCAP_BASE = /^[0-9#*]$/;
  * and a line break are accepted; whether a field takes a line break is its
  * own rule.
  */
-export function fleetRefusedAt(cps: readonly number[], at: number): boolean {
+function fleetRefusedAt(cps: readonly number[], at: number): boolean {
   const cp = cps[at];
   const previous = at > 0 ? cps[at - 1] : undefined;
   const next = at + 1 < cps.length ? cps[at + 1] : undefined;

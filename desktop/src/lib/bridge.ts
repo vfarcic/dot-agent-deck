@@ -90,7 +90,7 @@ import { FLEET_LIMITS } from "./fleetLimits";
  * `{ message, failure, detail }` for a failed start (see `StartDaemonError`),
  * and with the sentence to show otherwise.
  */
-export interface StartDaemonResultDto {
+interface StartDaemonResultDto {
   outcome: "started" | "already-running";
   /** The machine the daemon runs on: `"this machine"` or `user@host[:port]`. */
   host: string;
@@ -552,7 +552,7 @@ export interface TerminalAttachResult {
  * own geometry while the PTY sits at somebody else's, which is the mis-parse
  * PRD #104 exists to prevent.
  */
-export interface DesktopTerminalGeometryDto {
+interface DesktopTerminalGeometryDto {
   sessionId: string;
   agentId: string;
   generation: number;
@@ -565,7 +565,7 @@ export interface DesktopTerminalGeometryDto {
  * command also returns the refreshed snapshot, which arrives separately on
  * `desktop://snapshot`.
  */
-export interface DesktopActionResultDto {
+interface DesktopActionResultDto {
   ok: boolean;
   message?: string;
   /** The agent the action acted on; for `start_agent`, the id the target deck minted. */
@@ -637,13 +637,21 @@ export interface DesktopSettingsDto {
   questions?: QuestionSettingsDto;
 }
 
-/** Issue #2075: the `[questions]` section (`QuestionSettings` in `src-tauri/src/settings.rs`). */
+/**
+ * Issue #2075: the `[questions]` section (`QuestionSettings` in `src-tauri/src/settings.rs`).
+ *
+ * Exported although no module imports it: linkage-check's
+ * `the_typescript_settings_dtos_carry_exactly_the_pinned_fields` finds it by
+ * the text `export interface QuestionSettingsDto `. `@public` keeps knip from
+ * reporting the export as unused.
+ * @public
+ */
 export interface QuestionSettingsDto {
   notify: number;
 }
 
 /** What an absent `[questions]` section means: `DEFAULT_QUESTION_NOTIFY_AFTER_MINUTES` on the Rust side. */
-export const DEFAULT_QUESTION_NOTIFY_AFTER_MINUTES = 10;
+const DEFAULT_QUESTION_NOTIFY_AFTER_MINUTES = 10;
 
 /** The minutes a question waits before its one notification, `0` for never. */
 export function questionNotifyAfterMinutes(settings: DesktopSettingsDto): number {
@@ -833,7 +841,7 @@ export interface RemoteEndpointDto {
 export const REMOTE_ADDRESS_FIELDS = ["host", "user", "port", "socket", "identity", "jump"] as const satisfies readonly (keyof RemoteEndpointDto)[];
 
 /** One of {@link REMOTE_ADDRESS_FIELDS}. */
-export type RemoteAddressField = (typeof REMOTE_ADDRESS_FIELDS)[number];
+type RemoteAddressField = (typeof REMOTE_ADDRESS_FIELDS)[number];
 
 /** How the app picks its light/dark palette. What it does is PRD #743's. */
 export type AppearanceMode = "system" | "light" | "dark";
@@ -978,7 +986,7 @@ export const VOICE_READING_CONSENT = ["off", "on"] as const;
  * `pending` is the default. Keep identical to `ReadingNotice::TOKENS` in
  * `src-tauri/src/settings.rs`.
  */
-export const VOICE_READING_NOTICE = ["pending", "shown"] as const;
+const VOICE_READING_NOTICE = ["pending", "shown"] as const;
 
 /**
  * The bounds and the default for the command stage's answer ceiling.
@@ -1069,7 +1077,7 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettingsDto = {
  * keychain account names, so a token this side invents names an entry nothing
  * over there reads.
  */
-export const VOICE_SECRET_IDS = ["voice-intent", "voice-transcription"] as const;
+const VOICE_SECRET_IDS = ["voice-intent", "voice-transcription"] as const;
 
 export type VoiceSecretId = (typeof VOICE_SECRET_IDS)[number];
 
@@ -1129,7 +1137,7 @@ export interface VoiceDirectoriesDto {
  * the name it shows and its page — so a name said for one is refused with its
  * page, never chosen.
  */
-export interface VoicePagingDto {
+interface VoicePagingDto {
   page: number;
   elsewhere: { name: string; page: number }[];
 }
@@ -1388,7 +1396,7 @@ export type VoiceOutcomeDto =
  * it (`said`, quoted when it stops the chain) and the screen it was judged on,
  * which the panel holds the screen to before running any step after the first.
  */
-export interface VoiceChainStepDto {
+interface VoiceChainStepDto {
   said: string;
   action: string;
   invoke: string;
@@ -1415,7 +1423,7 @@ export interface VoiceResultDto {
 }
 
 /** What the microphone is doing (`voice::CaptureState`). */
-export type VoiceCaptureState = "idle" | "recording" | "transcribing" | "done" | "failed";
+type VoiceCaptureState = "idle" | "recording" | "transcribing" | "done" | "failed";
 
 /**
  * What the webview is told about the microphone (`lib.rs`'s `VoiceStatus`).
@@ -1910,7 +1918,7 @@ export interface DesktopSettingsSnapshotDto {
  * that daemon disagree about the wire" are three different things for a user to
  * do next.
  */
-export type EndpointTestState =
+type EndpointTestState =
   | "unknown_deck"
   | "ssh_unavailable"
   | "no_remote_socket"
@@ -1975,7 +1983,7 @@ export interface EndpointTestReportDto {
 }
 
 /** Coerce a `desktop_get_settings` reply into a valid snapshot. */
-export function normalizeDesktopSettingsSnapshot(value: unknown): DesktopSettingsSnapshotDto {
+function normalizeDesktopSettingsSnapshot(value: unknown): DesktopSettingsSnapshotDto {
   const record = typeof value === "object" && value !== null ? value as Record<string, unknown> : {};
   return {
     settings: normalizeDesktopSettings(record.settings),
@@ -1994,7 +2002,7 @@ export interface DesktopTerminalStateDto {
 }
 
 /** Exact tagged payload accepted by the Tauri `desktop_run_action` command. */
-export type DesktopRunActionDto =
+type DesktopRunActionDto =
   | { type: "refresh" }
   | { type: "bootstrap"; startIfMissing?: boolean }
   | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: "schedule" | "schedule-issues" | "dispatcher" }
@@ -2804,7 +2812,7 @@ export function normalizeAgentCards(value: unknown): AgentCardsSnapshot | null {
  * as `undefined` — the flag's default is OFF and an unreadable answer must not
  * show a surface.
  */
-export function normalizeDesktopFeatures(value: unknown): DesktopFeatures {
+function normalizeDesktopFeatures(value: unknown): DesktopFeatures {
   const record = typeof value === "object" && value !== null ? value as Record<string, unknown> : {};
   const features = { ...DEFAULT_DESKTOP_FEATURES };
   for (const key of Object.keys(features) as (keyof DesktopFeatures)[]) features[key] = record[key] === true;
@@ -2832,7 +2840,7 @@ export function fixtureDesktopFeatures(search = window.location.search): Desktop
  * so neither is reachable from it; the fixture keeps the refusal so it answers
  * a malformed request the way the crate does.
  */
-export const FIXTURE_PASTED_PATH_REFUSAL = "enter an absolute directory path, without control characters, that the daemon can see";
+const FIXTURE_PASTED_PATH_REFUSAL = "enter an absolute directory path, without control characters, that the daemon can see";
 
 /** Whether the crate's `validate_pasted_project_path` would accept `path` on a Unix deck — absolute, and free of ASCII controls. */
 function fixtureAcceptsPath(path: string): boolean {
@@ -3165,7 +3173,7 @@ function isCount(value: unknown): value is number {
  * — and at least one must be above zero. A `sinceMs` that is not a finite
  * number is dropped on its own: the counts stay true without a duration.
  */
-export function backgroundFromDto(background: unknown): AgentBackground | undefined {
+function backgroundFromDto(background: unknown): AgentBackground | undefined {
   if (typeof background !== "object" || background === null) return undefined;
   const { commands, subagents, sinceMs } = background as Record<string, unknown>;
   if (!isCount(commands) || !isCount(subagents) || commands + subagents === 0) return undefined;
@@ -4886,7 +4894,7 @@ interface InstalledTerminalSession {
 export { AGENT_GONE_AFTER_RESTART, AGENT_IDENTITY_UNKNOWN };
 
 /** What a tile says for an attach that failed for any other reason: it asserts nothing about the agent. */
-export const TERMINAL_ATTACH_FAILED = "Terminal attach failed; reconnect to retry its terminal.";
+const TERMINAL_ATTACH_FAILED = "Terminal attach failed; reconnect to retry its terminal.";
 
 /**
  * What a terminal tile says when its attach fails. The two identity refusals
