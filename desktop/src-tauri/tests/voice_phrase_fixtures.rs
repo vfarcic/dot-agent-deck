@@ -477,28 +477,6 @@ fn offered_values(outcome: &VoiceOutcome) -> Option<Vec<String>> {
     }
 }
 
-/// Scenario: Validate every checked-in phrase and the planted fleet before any
-/// live-model gate. With local opt-in, verify outcomes through the shipping
-/// keyed API backend with the deck shown or hidden as each fixture specifies,
-/// including card selection versus opening and the selected cards' action label.
-#[tokio::test]
-// Quarantined (CLAUDE.md rule 6), owner vfarcic; local-only, never in CI.
-// Issue #2138 fixed the phrases that were misread on every run (12 to 19
-// failures in each of four full runs on 2026-11-28, against `gpt-6-luna`),
-// but the last three full runs still missed 1, 1 and 3 of 432, a different
-// fixture almost every time. Each below missed in 1 or 2 of the six full runs
-// on the final wording (rates on #2138): `go-ahead-and-close-it-is-not-a-submit`
-// (every wording tried that kept "close it" off `close_orchestration` cost the
-// two `close-orchestration-*` fixtures this issue fixed),
-// `card-tab-close-the-card-unavailable-on-dashboard`,
-// `chain-three-form-choices`, `start-new-agent-go-ahead` (answered `none`),
-// and `choose-deck-over-a-live-form` (the meaning check reads "switch" as
-// `switch_deck`'s, the 2026-11-21 comment's item 1).
-#[ignore = "quarantined: vfarcic, #2138"]
-async fn voice_desktop_phrases_001_phrase_fixtures_match_the_default_backend() {
-    run_fixtures(manifest()).await;
-}
-
 /// Scenario: Speak unlisted paraphrases of supported commands and check the
 /// resulting action, including whole-sentence commands. Mixed-content requests
 /// and hostile observed names must never cause an unasked action to run.
@@ -530,8 +508,9 @@ fn paraphrase_manifest() -> FixtureManifest {
 
 /// Scenario: Parse the checked-in phrase and paraphrase manifests and check
 /// every fixture against the command table, the screens and the planted fleet,
-/// decks, directories, New agent form and card-action expectations, with no model and no credential. This
-/// keeps the fixtures checked in every run, and while 001 is quarantined.
+/// decks, directories, New agent form and card-action expectations, with no model and no credential. No
+/// test sends the phrase manifest to a model as a whole since issue #2138 deleted the test that did:
+/// `voice_desktop_phrases_002` runs its hostile-listing fixtures, and this keeps the rest valid.
 #[test]
 fn voice_desktop_phrases_010_phrase_and_paraphrase_fixtures_validate_without_a_model() {
     let world = planted_world();

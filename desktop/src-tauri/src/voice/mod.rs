@@ -623,7 +623,7 @@ pub mod test_support {
     /// already holds.
     ///
     /// **It takes no coordinates and offers no switch**, deliberately: the
-    /// phrase fixtures are authoritative for the shipping default, and a green
+    /// live voice fixtures are authoritative for the shipping default, and a green
     /// run against another protocol, endpoint or model would prove less than it
     /// appears to. Everything but the credential comes from
     /// [`IntentSettings::default`] through [`super::resolver_for`] — the same
