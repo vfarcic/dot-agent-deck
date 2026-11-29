@@ -9145,17 +9145,6 @@ These entries cover PRD #89 Phase 4: with auto-restore now the default, a user w
 - **Platform coverage:** mac+linux (real-agent tier is local-only).
 - **Cost note:** as `codex/worker/001`.
 
-#### devin/live
-
-##### devin/live/001 — A real interactive Devin turn drives the dashboard card live through the deck's own installed hooks.
-- **Layer:** L2 PTY-attached (`TuiDeck`); runtime-skipped unless `check_devin_available` verifies the binary, persisted credentials, and a logged-in account.
-- **Quarantined:** `#[ignore = "quarantined: vfarcic, #1348"]` (CLAUDE.md rule 6). #488 reported it red and nobody available has a Devin account to re-triage it; #1348 has the command that runs it (`--run-ignored only`) and what lifts the quarantine.
-- **Agent:** real interactive `devin` restored into a pane, using the account's default (cheap SWE-family) model with isolated copied credentials, the setup wizard pre-satisfied, workspace trust waived, and `--permission-mode auto`; launch goes through the normal `NativeHooks` seam with no wrapper.
-- **Asserts:** the deck-written `"hooks"` block in Devin's own config is actually read and executed by the third-party binary — a typed prompt produces a Devin-stamped Thinking event and a visible Thinking card, an `exec` ToolStart carrying a non-empty tool detail, the pane showing `devin_live_sentinel_4c81de.txt`, and a Stop-driven Idle.
-- **Does not assert:** exact model phrasing or token usage; hook payload parsing in isolation (covered by the fast-tier `devin_hook_ingestion` tests) or config-merge safety (covered by the `devin_hooks_manage` unit tests).
-- **Platform coverage:** linux+mac (real-agent tier is local-only; `devin_config_dir` is Unix-only by design).
-- **Cost note:** one inference-free `devin auth status` probe plus one short interactive directory-listing turn — measured at roughly 2.7s of agent time. No `--model` is pinned because a free-tier account rejects every explicit model.
-
 #### chain-smoke/claude
 
 ##### chain-smoke/claude/001 — Interactive Claude consumes an inbox task and drives the live card through Thinking → Working → Idle.
@@ -13912,7 +13901,7 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 - **Layer:** L2 lane 1 (`tests/e2e_inbox_boundary.rs`), real daemon, the real `inbox fetch` CLI run with the pane's identity and receipt spool (PRD #1666 part 3, H4).
 - **Agent:** python stand-in spawned with agent type Devin, which reports Idle through Devin's status hook and has no inbox hooks.
 - **Asserts:** the doorbell is typed and submitted; a fetch whose stdout is closed before its first byte exits non-zero with `CLI_NOTHING_PRINTED` and the task is queued again at once; a second fetch prints the block naming its attempt, and the task is acknowledged by its receipt (`ack_how` `plugin_confirmed`).
-- **Does not assert:** a real Devin, whose live inbox delivery is unverified (#1348).
+- **Does not assert:** a real Devin, whose live inbox delivery is unverified: no one available has a Devin account.
 - **Platform coverage:** mac+linux.
 
 ##### inbox/boundary/052 — A newer waiter supersedes, and a spent one takes nothing.
