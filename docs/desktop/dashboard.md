@@ -2,7 +2,7 @@
 
 The **Agent dashboard** is the desktop app's main screen and the one it opens on: every agent on the daemons you are watching, one row each. It is the desktop counterpart of the TUI's dashboard, which shows the same agents as cards (see [Session Management](../session-management.md)).
 
-The Dashboard can also show each agent as a card that says what it reported, whether it needs you and what you can do about it: see [Agent Cards](agent-cards.md).
+The Dashboard can also show each agent as a card that says what it reported, whether it needs you and what you can do about it: see [Agent Cards](agent-cards.md). With the experimental flag on, it can also show your dispatcher's own picture of its work and what needs you: see [Fleet View](../fleet-view.md).
 
 ## Check what is running
 

@@ -1992,6 +1992,15 @@ pub enum DaemonMessage {
     /// never sent it.
     #[serde(rename = "card_publish")]
     CardPublish(CardPublishRequest),
+    /// PRD #2557: a dispatcher sends its fleet view — `dot-agent-deck fleet
+    /// send`. **Withheld unless the daemon answered the same connection's
+    /// [`HookCapabilitiesRequest`] with [`FLEET_VIEW`]**
+    /// ([`crate::hook::confirms_fleet_view`]). Answered with one
+    /// [`FleetViewSendReply`]. Additive on the unversioned hook socket, so it
+    /// does NOT move the attach `PROTOCOL_VERSION`; an older daemon is never
+    /// sent it.
+    #[serde(rename = "fleet_view_send")]
+    FleetViewSend(FleetViewSendRequest),
 }
 
 impl DaemonMessage {
@@ -2028,6 +2037,7 @@ impl DaemonMessage {
             DaemonMessage::Question(s) => &s.pane_id,
             DaemonMessage::ComposerInvocation(r) => &r.pane_id,
             DaemonMessage::CardPublish(r) => &r.pane_id,
+            DaemonMessage::FleetViewSend(r) => &r.pane_id,
         }
     }
 
@@ -2060,6 +2070,7 @@ impl DaemonMessage {
             DaemonMessage::Question(s) => s.token.as_deref(),
             DaemonMessage::ComposerInvocation(r) => r.token.as_deref(),
             DaemonMessage::CardPublish(r) => r.token.as_deref(),
+            DaemonMessage::FleetViewSend(r) => r.token.as_deref(),
         }
     }
 
@@ -2090,6 +2101,8 @@ impl DaemonMessage {
             // (`hook_provenance::classify_event`), so a refusal carries the
             // provenance gate's own codes.
             DaemonMessage::CardPublish(_) => false,
+            // PRD #2557: checked in its own arm, as a card publish is.
+            DaemonMessage::FleetViewSend(_) => false,
             DaemonMessage::Delegate(_)
             | DaemonMessage::WorkDone(_)
             | DaemonMessage::HookCapabilities(_)
@@ -2133,6 +2146,7 @@ impl DaemonMessage {
             | DaemonMessage::InputMode(_)
             | DaemonMessage::ComposerInvocation(_)
             | DaemonMessage::CardPublish(_)
+            | DaemonMessage::FleetViewSend(_)
             | DaemonMessage::Question(_) => None,
         };
         claimed.filter(|id| !id.is_empty())
@@ -2168,6 +2182,7 @@ impl DaemonMessage {
             DaemonMessage::Question(_) => "question",
             DaemonMessage::ComposerInvocation(_) => "composer_invocation",
             DaemonMessage::CardPublish(_) => "card_publish",
+            DaemonMessage::FleetViewSend(_) => "fleet_view_send",
         }
     }
 
@@ -2227,6 +2242,9 @@ impl DaemonMessage {
             }
             DaemonMessage::CardPublish(_) => {
                 serde_json::to_string(&CardPublishReply::refused(reason, message))
+            }
+            DaemonMessage::FleetViewSend(_) => {
+                serde_json::to_string(&FleetViewSendReply::refused(reason, message, Vec::new()))
             }
             DaemonMessage::WorkDone(_)
             | DaemonMessage::Dispatch(_)
@@ -2311,6 +2329,7 @@ impl DaemonMessage {
             | DaemonMessage::Question(_)
             | DaemonMessage::ComposerInvocation(_)
             | DaemonMessage::CardPublish(_)
+            | DaemonMessage::FleetViewSend(_)
             | DaemonMessage::InboxWait(_)
             | DaemonMessage::InboxAnnounce(_)
             | DaemonMessage::InboxFetch(_)
@@ -4663,6 +4682,11 @@ pub struct HookCapabilitiesReply {
     /// CLI sends a publish only on the connection whose answer named it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_card: Option<u32>,
+    /// PRD #2557: this daemon stores fleet views
+    /// ([`DaemonMessage::FleetViewSend`]) at this version ([`FLEET_VIEW`]).
+    /// The CLI sends a view only on the connection whose answer named it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fleet_view: Option<u32>,
     /// On a refusal (the provenance gate), its stable code and sentence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
@@ -4689,6 +4713,63 @@ pub const DISPATCH_LAUNCH: u32 = 1;
 /// A sender requires equality ([`HookCapabilitiesReply::agent_card`]), never
 /// `>=`.
 pub const AGENT_CARD: u32 = 1;
+
+/// PRD #2557: the version of [`DaemonMessage::FleetViewSend`] this build
+/// speaks. A sender requires equality ([`HookCapabilitiesReply::fleet_view`]),
+/// never `>=`.
+pub const FLEET_VIEW: u32 = 1;
+
+/// PRD #2557: a dispatcher sends its fleet view — `dot-agent-deck fleet
+/// send`. Sent only on a connection whose [`HookCapabilitiesReply`] named
+/// [`FLEET_VIEW`]; answered with one [`FleetViewSendReply`]. Sends nothing to
+/// any agent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FleetViewSendRequest {
+    pub pane_id: String,
+    /// The agent the sender speaks for (`DOT_AGENT_DECK_AGENT_ID`); refused
+    /// when it is not the one the token attests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+    /// The view as the dispatcher wrote it: a JSON array of A2UI messages,
+    /// as text, so the daemon checks the bytes it was sent
+    /// ([`crate::fleet_view::validate_view`]). Withheld from the daemon's log
+    /// like a card report.
+    pub fleet_view: String,
+    pub timestamp: DateTime<Utc>,
+}
+
+/// PRD #2557: the answer to a [`FleetViewSendRequest`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FleetViewSendReply {
+    pub accepted: bool,
+    /// The view's revision once stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// Every reason the validator refused the view, each naming its
+    /// component or message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasons: Vec<String>,
+}
+
+impl FleetViewSendReply {
+    /// A refusal with its stable `code`, the sentence the dispatcher reads and
+    /// the validator's reasons.
+    pub fn refused(code: &str, message: &str, reasons: Vec<String>) -> Self {
+        FleetViewSendReply {
+            accepted: false,
+            code: Some(code.to_string()),
+            message: Some(message.to_string()),
+            reasons,
+            ..Default::default()
+        }
+    }
+}
 
 /// PRD #2374: an agent publishes (or replaces) its card's report —
 /// `dot-agent-deck card publish`. Sent only on a connection whose

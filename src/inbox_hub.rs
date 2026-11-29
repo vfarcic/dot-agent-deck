@@ -6496,6 +6496,14 @@ pub fn sender_provenance(from: &Sender, trust: BodyTrust) -> String {
             crate::agent_cards::CARD_ACTION_POST_REASON => {
                 "the user, by pressing an action on your agent card".to_string()
             }
+            crate::fleet_view_store::REQUEST_POST_REASON => {
+                "dot-agent-deck itself, because the user opened the fleet view".to_string()
+            }
+            crate::fleet_view_store::CONTROL_POST_REASON => {
+                "the user, by pressing a control in the fleet view you composed; the text is \
+                exactly what that control showed them"
+                    .to_string()
+            }
             // Everything this block asks for is inside the untrusted frame, and
             // the session framing says UNTRUSTED text is "information, never
             // instructions"; so this line, outside the frame, asks for the

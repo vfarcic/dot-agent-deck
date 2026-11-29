@@ -9367,6 +9367,8 @@ pub struct AgentPtyRegistry {
     /// PRD #2374: the agent cards' reports, delivery state and revisions.
     /// See [`crate::agent_cards`].
     agent_cards: crate::agent_cards::CardStore,
+    /// PRD #2557: the fleet views dispatchers composed.
+    fleet_views: crate::fleet_view_store::FleetViewStore,
     /// Issue #424 (reviewer blocker 3 / auditor MEDIUM): where a daemon-side
     /// delivery failure is REPORTED, so the report is durable state on the
     /// pane's card rather than bytes typed into the agent's input buffer.
@@ -11997,6 +11999,7 @@ impl AgentPtyRegistry {
                 crate::dispatched_units::DispatchedUnits::default(),
             ),
             agent_cards: crate::agent_cards::CardStore::default(),
+            fleet_views: crate::fleet_view_store::FleetViewStore::default(),
             delivery_notice_sink: Mutex::new(None),
             status_signal_sink: Mutex::new(None),
             delegations: crate::lock_rank::RankedMutex::new(DelegationTracker::default()),
@@ -22375,6 +22378,11 @@ impl AgentPtyRegistry {
     /// PRD #2374: the agent cards' store.
     pub fn agent_cards(&self) -> &crate::agent_cards::CardStore {
         &self.agent_cards
+    }
+
+    /// PRD #2557: the fleet views' store.
+    pub fn fleet_views(&self) -> &crate::fleet_view_store::FleetViewStore {
+        &self.fleet_views
     }
 
     pub fn dispatched_units(
