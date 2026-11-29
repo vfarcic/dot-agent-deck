@@ -175,6 +175,16 @@ tasks:
       DAD_REQUIRE_GO_TASK: "1"
       # Issue #2052: see the `version` task.
       DAD_VERSION: ${{ tasks.version.values.dad_version }}
+      # Issue #2103: RWX sets CI=true in the sandbox, and cargo 1.99.1 leaves
+      # incremental compilation off when CI is set, so a compile sent here
+      # rebuilt each changed workspace crate from scratch. A sandbox keeps its
+      # `target/` across execs, the case incremental is for: after
+      # `touch src/features.rs`, `cargo build --workspace --all-targets
+      # --features e2e,e2e-live` took 174-200 s without it and 106-122 s with
+      # it (docs/develop/rwx.md, "Incremental builds"). This file is the
+      # sandbox's alone: `.rwx/ci.yml` and `.rwx/release-lib.yml` set their
+      # own CARGO_INCREMENTAL.
+      CARGO_INCREMENTAL: "1"
     # Billed per second while alive, idle included. Nothing stops it after a
     # command by default (`affected-checks --run` included, unless
     # DAD_REMOTE_EXEC_KEEP=0): one unit's agents share it, and a stop killed a

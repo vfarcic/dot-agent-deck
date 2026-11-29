@@ -497,8 +497,7 @@ fn issue_json(repo: &str, number: u64, state: &str, title: &str) -> String {
     .to_string()
 }
 
-const PR_ARGV_FIELDS: &str =
-    "number,state,isDraft,reviewDecision,url,headRefName,statusCheckRollup,title";
+const PR_ARGV_FIELDS: &str = "number,state,isDraft,reviewDecision,url,headRefName,statusCheckRollup,title,mergeable,mergeStateStatus,labels";
 
 /// Scenario: An agent publishes a card naming a pull request and an issue that the daemon's stand-in `gh` says are merged with failing CI and closed, respectively. `card list` keeps the claims beside the checked states, canonical links and bounded issue labels, dropping invalid label colours and truncating long names. The daemon reads each reference once, with labels in the same issue lookup, and does not read these settled references again.
 #[spec("agent-report/refs/001")]

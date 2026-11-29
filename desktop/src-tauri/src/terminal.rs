@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use dot_agent_deck::daemon_client::{Endpoint, EndpointIdentity, FocusReport, Incarnation};
@@ -306,6 +306,13 @@ pub(crate) struct DesktopState {
     /// already subscribed without the doorbells observes the request as an
     /// edge and re-subscribes with them.
     agent_cards: tokio::sync::watch::Sender<bool>,
+    /// PRD #2557: whether the dashboard shows Fleet. The webview says when it
+    /// opens and closes (`fleet_view_open`); while it is closed a deck
+    /// watcher re-reads a fleet listing only on a fleet-view doorbell, never
+    /// on a membership change or the reconciliation tick, so a user who stays
+    /// on Table or Cards costs no daemon a listing
+    /// ([`crate::agent_view::AgentView::take_fleet_views_due`]).
+    fleet_open: AtomicBool,
     /// PRD #1223 M4: the command each deck last started a plain agent with from
     /// this app, which the New agent form prefills when the deck configures no
     /// `default_command` — the TUI's `last_command`, kept **per deck** because
@@ -404,6 +411,7 @@ impl Default for DesktopState {
             selection: tokio::sync::watch::Sender::new(0),
             refetch: Mutex::new(HashMap::new()),
             agent_cards: tokio::sync::watch::Sender::new(false),
+            fleet_open: AtomicBool::new(false),
             last_commands: Mutex::new(HashMap::new()),
             window_focus: Arc::new(Mutex::new(WindowFocus::default())),
             saved_selections: crate::selection_saves::SavedSelections::default(),
@@ -630,6 +638,16 @@ impl DesktopState {
     /// Whether the webview asked for agent cards ([`Self::consume_agent_cards`]).
     pub(crate) fn agent_cards_consumed(&self) -> bool {
         *self.agent_cards.borrow()
+    }
+
+    /// PRD #2557: the webview opened (`true`) or closed (`false`) Fleet.
+    pub(crate) fn set_fleet_open(&self, open: bool) {
+        self.fleet_open.store(open, Ordering::Relaxed);
+    }
+
+    /// PRD #2557: whether the dashboard shows Fleet ([`Self::set_fleet_open`]).
+    pub(crate) fn fleet_open(&self) -> bool {
+        self.fleet_open.load(Ordering::Relaxed)
     }
 
     /// Subscribe a deck watcher to the card request. Taken before its task is

@@ -164,7 +164,7 @@ The `check_pi_available` row's key-only cell predates PRD #1666 (2026-10-15), wh
 
 Two are worth knowing about before you run a filter that selects them:
 
-- **`devin_live_001_…`** — `devin auth login` offers only a browser redirect or a manual paste-a-token flow, so there is no API-key path at all, and Devin bills every inference call. Revisit only if Devin ships a non-interactive, scopable credential.
+- **`telemetry_otlp_020_…`**, the one real-Devin test left since `devin_live_001` was deleted on 2026-11-28 (#1348): `devin auth login` offers only a browser redirect or a manual paste-a-token flow, so there is no API-key path at all, and Devin bills every inference call. Revisit only if Devin ships a non-interactive, scopable credential.
 - **`dispatch_013_orchestration_surfaces_and_delegates`** additionally requires a non-empty `GITHUB_TOKEN` and drives a **live GitHub fixture repository** — clone, per-issue worktree, remote-write leak assertions. It is runnable locally with your own token; it was excluded by name from the credentialed CI job that no longer exists.
 
 **Codex picks its test model from the auth mode, and a refused model fails rather than skips (issue #656).** `codex_test_model()` reads `auth_mode` from `~/.codex/auth.json`: a ChatGPT login gets `gpt-5.6-luna` (measured 2026-10-10 on codex-cli 0.160.0), and anything else gets `gpt-5-nano`, which PRD #225 measured on an API-key host in 2026-07 and nobody has re-measured since. The single default before that, `gpt-5.1-codex-mini`, was refused by a ChatGPT login, so on the most common host every real-agent Codex test skipped and was counted as passed. `check_codex_available` now panics when a logged-in Codex refuses the model, because that is a configuration defect a developer can fix rather than a missing credential; a failed login, the network or a quota still skips. When OpenAI retires a default, the failure names the model: update the constant in `tests/common/lib.rs`, or export `DOT_AGENT_DECK_CODEX_TEST_MODEL` meanwhile.
@@ -366,6 +366,8 @@ CLAUDE.md rule 5 makes a change to `tests/common/lib.rs` the honest exception to
 ## A red you meet is yours
 
 CLAUDE.md rule 6 makes a red lane in scope by default for whoever meets it, whatever caused it (#908). **The evidence is `codex_hooks_001`**, which was red on `main` — measured there, not only on a branch — with nobody fixing it, because each agent that met it classified it as someone else's red and moved on; the session that wrote the rule included, scoping it out with the rule in context, until the user reversed that. Quarantine became possible only with #488: until then `xtask/linkage-check` rule 6 refused the `#[ignore = "quarantined: <owner>, #<issue>"]` form too, so no e2e test could actually be quarantined.
+
+**The evidence behind "a rerun is a diagnosis" and "check for an open fix first".** Reported on 2026-10-01: units `/issue-queue` dispatched met seven flaky tests between them, re-ran each until green, and only reported them. The open-PR check is the other half, and its evidence came the same day, once units followed the rule: #1460 and #1462 each changed `selectRow` in `desktop/driver/harness.ts` to fix `terminal_002`, and #1465, the PR adding the rule to `/issue-queue`, fixed `dispatch_023` a second time while #1461 already carried a fix for it. `pr-create` and the queue skills' task templates carry the instruction; this is the record of why.
 
 ## `--workspace` on all three aliases, and the fast-tier exceptions
 

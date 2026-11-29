@@ -682,6 +682,19 @@ pub const HOSTED_COMMAND_MODEL: &str = "claude-haiku-4-5";
 /// `close-orchestration-the-whole-run`, `start-orchestration-button-label`,
 /// `choose-mode-orch-chip-label` and `choose-mode-dispatcher-chip-label`.
 ///
+/// Issue #2138 (2026-11-28) reworded the command table, the two models'
+/// instructions and the meaning check's description of the screen for those
+/// and the others that missed in most full runs: none of them missed in the
+/// last three full `_001` runs, 12 to 19 misses in each full run before became
+/// 1 to 4 in each of six after, and `_002` was green on its last three full
+/// runs, which un-ignored it. `filter-directories-dialog-closed`
+/// was a stale fixture rather than a misread, and now expects the dashboard's
+/// filter. Still missed in 1 or 2 of those six `_001` runs, which keep it
+/// quarantined: `go-ahead-and-close-it-is-not-a-submit`,
+/// `card-tab-close-the-card-unavailable-on-dashboard`,
+/// `chain-three-form-choices`, `start-new-agent-go-ahead` and
+/// `choose-deck-over-a-live-form`.
+///
 /// The 2026-09-20 measurement that made `gpt-5-mini` the default, on the 24
 /// fixtures of the day: 24/24 at an 818 ms median with `minimal`, and 24/24
 /// at 1,778 ms and twice the cost with provider-default reasoning, so

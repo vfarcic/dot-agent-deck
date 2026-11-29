@@ -95,6 +95,7 @@ case "$*" in
   "show-ref "*) exit 1 ;;
   "worktree list --porcelain") ;;
   "symbolic-ref refs/remotes/origin/HEAD") echo "refs/remotes/origin/main" ;;
+  "fetch "*) [ ! -e "$PRD_STUB_LOG.fetch-fails" ] || { echo "fatal: unable to access origin" >&2; exit 128; } ;;
   "worktree add "*) echo "Preparing worktree (new branch)" ;;
   *) echo "git stand-in: unhandled invocation: $*" >&2; exit 1 ;;
 esac
@@ -473,9 +474,50 @@ fn prd_skills_012_worktree_prd_names_its_branch_from_the_issue_when_there_is_no_
     assert_eq!(record(&text, "PRD_SOURCE"), Some("issue"), "{text}");
     assert!(
         sb.calls()
-            .contains("git worktree add ../repo-prd-42-close-agents-from-the-cli -b prd-42-close-agents-from-the-cli main"),
+            .contains("git worktree add --no-track ../repo-prd-42-close-agents-from-the-cli -b prd-42-close-agents-from-the-cli origin/main"),
         "{}",
         sb.calls()
+    );
+}
+
+/// Scenario: create.sh fetches origin's default branch before it adds the
+/// worktree, and cuts the branch from `origin/main` rather than the local
+/// `main`; when the fetch fails it reports an error and adds no worktree.
+#[test]
+fn prd_skills_024_worktree_prd_cuts_from_a_freshly_fetched_origin() {
+    if !tools_present() {
+        return;
+    }
+    let sb = Sandbox::new().with_issue("PRD: Close agents from the CLI", PRD_BODY, "OWNER");
+    let text = stdout(&sb.run(&create_sh(), &["42"], None));
+    assert_eq!(record(&text, "SUCCESS"), Some("true"), "{text}");
+    let calls = sb.calls();
+    let fetch = calls
+        .find("git fetch --quiet origin +refs/heads/main:refs/remotes/origin/main")
+        .unwrap_or_else(|| panic!("no fetch of origin's main:\n{calls}"));
+    let add = calls
+        .find("git worktree add ")
+        .unwrap_or_else(|| panic!("no worktree add:\n{calls}"));
+    assert!(fetch < add, "the fetch must come first:\n{calls}");
+    assert!(
+        !calls.contains("checkout") && !calls.contains("reset") && !calls.contains("pull"),
+        "the local checkout must not be moved:\n{calls}"
+    );
+
+    let failing = Sandbox::new().with_issue("PRD: Close agents from the CLI", PRD_BODY, "OWNER");
+    let mut marker = failing.log.clone().into_os_string();
+    marker.push(".fetch-fails");
+    fs::write(&marker, "").unwrap();
+    let text = stdout(&failing.run(&create_sh(), &["42"], None));
+    assert_eq!(record(&text, "ERROR"), Some("true"), "{text}");
+    assert!(
+        text.contains("Could not fetch 'main' from origin"),
+        "{text}"
+    );
+    assert!(
+        !failing.calls().contains("worktree add"),
+        "{}",
+        failing.calls()
     );
 }
 

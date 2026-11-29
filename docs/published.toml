@@ -48,6 +48,11 @@ title = "Dispatcher Mode"
 description = "Start background work units (one agent or a team) from a dispatcher pane, check they started, and clean up afterwards."
 
 [[page]]
+slug = "fleet-view"
+title = "Fleet View"
+description = "The desktop Dashboard's experimental Fleet view: your dispatcher's picture of its work and what needs you, the deck's own checks, acting on it in place, what it costs, the two commands a dispatcher composes it with, voice commands, and the TUI gap."
+
+[[page]]
 slug = "closing-agents"
 title = "Closing Agents"
 description = "Close dispatched units, one agent or a whole orchestration with dot-agent-deck close, from a shell or a dispatcher agent: what is refused, what happens to worktrees, and the TUI and desktop equivalents."

@@ -4615,6 +4615,115 @@ impl DaemonClient {
         Ok(GatedQuery::Answered(()))
     }
 
+    /// PRD #2557: every live dispatcher's fleet view and the agents that
+    /// belong to no dispatcher. Read-only: the daemon sends nothing to any
+    /// agent for it. **Withheld unless the daemon's `Hello` on the same
+    /// connection advertised [`crate::daemon_protocol::CAP_FLEET_VIEW`]**,
+    /// answering [`GatedQuery::Unsupported`] without sending anything.
+    pub async fn list_fleet_views(
+        &self,
+    ) -> Result<GatedQuery<crate::fleet_view_store::FleetViewList>, ClientError> {
+        let Some((mut rd, mut wr, _)) = self
+            .follow_on_connection(crate::daemon_protocol::CAP_FLEET_VIEW)
+            .await?
+        else {
+            return Ok(GatedQuery::Unsupported);
+        };
+        let resp = issue_command(&mut rd, &mut wr, &AttachRequest::ListFleetViews).await?;
+        if !resp.ok {
+            return Err(ClientError::Server(
+                resp.error
+                    .unwrap_or_else(|| "list-fleet-views failed".into()),
+            ));
+        }
+        resp.fleet_views
+            .map(GatedQuery::Answered)
+            .ok_or_else(|| ClientError::Malformed("list-fleet-views answered no list".into()))
+    }
+
+    /// PRD #2557: ask the dispatcher in `dispatcher_pane_id` for a fresh
+    /// fleet view — `force` for the user's Refresh; without it the daemon
+    /// asks only when there is no view or it is older than the max age. The
+    /// daemon dedupes while a request is unanswered. Withheld like
+    /// [`Self::list_fleet_views`].
+    pub async fn request_fleet_view(
+        &self,
+        dispatcher_pane_id: &str,
+        force: bool,
+    ) -> Result<GatedQuery<crate::fleet_view_store::FleetViewRequestResult>, ClientError> {
+        let Some((mut rd, mut wr, _)) = self
+            .follow_on_connection(crate::daemon_protocol::CAP_FLEET_VIEW)
+            .await?
+        else {
+            return Ok(GatedQuery::Unsupported);
+        };
+        let resp = issue_command(
+            &mut rd,
+            &mut wr,
+            &AttachRequest::RequestFleetView {
+                dispatcher_pane_id: dispatcher_pane_id.to_string(),
+                force,
+            },
+        )
+        .await?;
+        if !resp.ok {
+            return Err(ClientError::Server(
+                resp.error
+                    .unwrap_or_else(|| "request-fleet-view failed".into()),
+            ));
+        }
+        resp.fleet_view_request
+            .map(GatedQuery::Answered)
+            .ok_or_else(|| ClientError::Malformed("request-fleet-view answered no result".into()))
+    }
+
+    /// PRD #2557: send exactly `request.text` to the dispatcher in
+    /// `request.dispatcher_pane_id`, as the user's press of control
+    /// `source_component_id` in the view `view_id` (revision `revision`),
+    /// with the values the user chose or typed. A repeat of `request_id`
+    /// answers the first press's message id and sends nothing again. A
+    /// refusal the daemon answered is [`ClientError::Server`] with its reason,
+    /// nothing sent; every other failure from the request's first byte on (a
+    /// broken connection, a reply cut off, malformed or carrying no result)
+    /// is [`ClientError::Unanswered`]: the daemon may have sent it whatever
+    /// became of the reply (round 13 of the 2026-11-28 review). A failure
+    /// before that, connecting or checking the capability, sent nothing.
+    /// Withheld like [`Self::list_fleet_views`].
+    pub async fn fleet_control(
+        &self,
+        request: &crate::fleet_view_store::FleetControlRequest,
+    ) -> Result<GatedQuery<crate::fleet_view_store::FleetControlResult>, ClientError> {
+        let Some((mut rd, mut wr, _)) = self
+            .follow_on_connection(crate::daemon_protocol::CAP_FLEET_VIEW)
+            .await?
+        else {
+            return Ok(GatedQuery::Unsupported);
+        };
+        let resp = issue_command(
+            &mut rd,
+            &mut wr,
+            &AttachRequest::FleetControl {
+                dispatcher_pane_id: request.dispatcher_pane_id.clone(),
+                revision: request.revision,
+                view_id: request.view_id.clone(),
+                source_component_id: request.source_component_id.clone(),
+                text: request.text.clone(),
+                values: request.values.clone(),
+                request_id: request.request_id.clone(),
+            },
+        )
+        .await
+        .map_err(|error| ClientError::Unanswered(error.to_string()))?;
+        if !resp.ok {
+            return Err(ClientError::Server(
+                resp.error.unwrap_or_else(|| "fleet-control failed".into()),
+            ));
+        }
+        resp.fleet_control
+            .map(GatedQuery::Answered)
+            .ok_or_else(|| ClientError::Unanswered("fleet-control answered no result".into()))
+    }
+
     /// PRD #2374: the resolved agent-card catalog. Withheld like
     /// [`Self::list_agent_cards`].
     pub async fn agent_card_catalog(
@@ -7580,6 +7689,50 @@ mod tests {
         });
     }
 
+    /// PRD #2557 — each fleet-view request goes only on a connection whose
+    /// `Hello` advertised `fleet-view` and `hello-follow-on`: against any
+    /// other daemon (one that lists cards included) the method answers
+    /// `Unsupported` and no frame follows the Hello; against one that
+    /// advertises both, the request rides the same connection. The daemon
+    /// advertises it on every platform.
+    #[cfg(unix)]
+    #[test]
+    fn fleet_view_requests_are_withheld_unless_the_hello_advertises_them() {
+        use crate::daemon_protocol::{
+            CAP_AGENT_CARDS, CAP_FLEET_VIEW, CAP_HELLO_FOLLOW_ON, DAEMON_CAPABILITIES,
+        };
+        assert!(DAEMON_CAPABILITIES.contains(&CAP_FLEET_VIEW));
+        assert_eq!(CAP_FLEET_VIEW, "fleet-view");
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("build runtime");
+        runtime.block_on(async {
+            for advertised in [
+                None,
+                Some(&[CAP_FLEET_VIEW][..]),
+                Some(&[CAP_AGENT_CARDS, CAP_HELLO_FOLLOW_ON][..]),
+            ] {
+                for method in 20..23 {
+                    assert_eq!(
+                        agent_card_request_inner(advertised, method).await,
+                        (false, 0),
+                        "{advertised:?} method {method}: Unsupported, nothing after the Hello"
+                    );
+                }
+            }
+            let both = Some(&[CAP_FLEET_VIEW, CAP_HELLO_FOLLOW_ON][..]);
+            for method in 20..23 {
+                assert_eq!(
+                    agent_card_request_inner(both, method).await,
+                    (true, 1),
+                    "method {method}: answered on the Hello's connection"
+                );
+            }
+        });
+    }
+
     /// Issue #2418 (T8) — the daemon advertises `agent-cards-tree` beside
     /// `agent-cards`, and a client reads the tree only from a daemon whose
     /// `Hello` on the list's own connection named it: against one that
@@ -8058,6 +8211,21 @@ mod tests {
                                 }),
                                 ..AttachResponse::ok()
                             },
+                            // PRD #2557.
+                            "list-fleet-views" => AttachResponse {
+                                fleet_views: Some(Default::default()),
+                                ..AttachResponse::ok()
+                            },
+                            "request-fleet-view" => AttachResponse {
+                                fleet_view_request: Some(Default::default()),
+                                ..AttachResponse::ok()
+                            },
+                            "fleet-control" => AttachResponse {
+                                fleet_control: Some(crate::fleet_view_store::FleetControlResult {
+                                    message_id: "m-1".into(),
+                                }),
+                                ..AttachResponse::ok()
+                            },
                             _ => AttachResponse::err("malformed request"),
                         }
                     };
@@ -8102,6 +8270,26 @@ mod tests {
             5 => matches!(
                 client.list_agent_cards_tree().await,
                 Ok(GatedQuery::Answered(AgentCardsAnswer { batch: true, .. }))
+            ),
+            // PRD #2557: the fleet view's three requests.
+            20 => matches!(client.list_fleet_views().await, Ok(GatedQuery::Answered(_))),
+            21 => matches!(
+                client.request_fleet_view("p", false).await,
+                Ok(GatedQuery::Answered(_))
+            ),
+            22 => matches!(
+                client
+                    .fleet_control(&crate::fleet_view_store::FleetControlRequest {
+                        dispatcher_pane_id: "p".into(),
+                        revision: 1,
+                        view_id: Some("1-1-00".into()),
+                        source_component_id: "go".into(),
+                        text: "Merge it".into(),
+                        values: Default::default(),
+                        request_id: "r-1".into(),
+                    })
+                    .await,
+                Ok(GatedQuery::Answered(r)) if r.message_id == "m-1"
             ),
             _ => matches!(
                 client
@@ -10394,6 +10582,110 @@ start = true
                 matches!(result, Err(ClientError::Unanswered(_))),
                 "hold={hold}: a lost reply after the send is unanswered, got {result:?}"
             );
+        }
+    }
+
+    /// PRD #2557, round 13 of the 2026-11-28 review: once a fleet control
+    /// press has gone out, the daemon may have sent its text whatever becomes
+    /// of the reply. A daemon that reads the press and then closes the
+    /// connection, answers a frame that is not JSON, or answers `ok` with no
+    /// result is `Unanswered`; one that answers a refusal is `Server`, which
+    /// the desktop shows as not sent.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fleet_control_is_unanswered_when_the_reply_is_lost_after_the_send() {
+        #[derive(Clone, Copy, Debug)]
+        enum Reply {
+            Close,
+            NotJson,
+            NoResult,
+            Refuse,
+        }
+        for reply in [Reply::Close, Reply::NotJson, Reply::NoResult, Reply::Refuse] {
+            let (dir, path, listener) = {
+                let _g = BIND_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("fleet.sock");
+                let listener = bind_attach_listener(&path).expect("bind fleet daemon");
+                (dir, path, listener)
+            };
+            let press_seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let seen = press_seen.clone();
+            let server = tokio::spawn(async move {
+                while let Ok(mut stream) = listener.accept().await {
+                    while let Ok(Some((KIND_REQ, payload))) = read_frame(&mut stream).await {
+                        let request: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+                        if request["op"] == "hello" {
+                            let hello = hello_advertising(&[
+                                crate::daemon_protocol::CAP_FLEET_VIEW,
+                                crate::daemon_protocol::CAP_HELLO_FOLLOW_ON,
+                            ]);
+                            crate::daemon_protocol::write_resp(&mut stream, &hello)
+                                .await
+                                .expect("write hello");
+                            continue;
+                        }
+                        assert_eq!(request["op"], "fleet-control");
+                        seen.store(true, Ordering::SeqCst);
+                        match reply {
+                            Reply::Close => {}
+                            Reply::NotJson => {
+                                write_frame(&mut stream, KIND_RESP, b"not json")
+                                    .await
+                                    .expect("write garbage");
+                            }
+                            Reply::NoResult => {
+                                crate::daemon_protocol::write_resp(
+                                    &mut stream,
+                                    &AttachResponse::ok(),
+                                )
+                                .await
+                                .expect("write empty ok");
+                            }
+                            Reply::Refuse => {
+                                crate::daemon_protocol::write_resp(
+                                    &mut stream,
+                                    &AttachResponse::err("the view is no longer shown"),
+                                )
+                                .await
+                                .expect("write refusal");
+                            }
+                        }
+                        break;
+                    }
+                }
+            });
+            let client = DaemonClient::new(path);
+            let result = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                client.fleet_control(&crate::fleet_view_store::FleetControlRequest {
+                    dispatcher_pane_id: "p".into(),
+                    revision: 1,
+                    view_id: Some("1-1-00".into()),
+                    source_component_id: "go".into(),
+                    text: "Merge it".into(),
+                    values: Default::default(),
+                    request_id: "r-1".into(),
+                }),
+            )
+            .await
+            .expect("fleet_control must not hang on a closed connection");
+            server.abort();
+            drop(dir);
+            assert!(
+                press_seen.load(Ordering::SeqCst),
+                "{reply:?}: the press reached the daemon"
+            );
+            match reply {
+                Reply::Refuse => assert!(
+                    matches!(&result, Err(ClientError::Server(why)) if why.contains("no longer shown")),
+                    "an answered refusal stays a refusal, got {result:?}"
+                ),
+                _ => assert!(
+                    matches!(result, Err(ClientError::Unanswered(_))),
+                    "{reply:?}: a reply not read after the send is unanswered, got {result:?}"
+                ),
+            }
         }
     }
 

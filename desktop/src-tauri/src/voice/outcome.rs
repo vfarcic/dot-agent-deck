@@ -1321,7 +1321,8 @@ async fn after_local_intercepts(
         directories,
         new_agent,
     )
-    .dashboard(dashboard));
+    .dashboard(dashboard)
+    .daemons_screen(show_deck));
     let mut ballot = Ballot::new([
         resolver.judge_meaning(classification.clone()),
         resolver.judge_meaning(classification),
@@ -1544,7 +1545,8 @@ async fn settle_step(
         screen,
         context.directories,
         context.new_agent,
-    ));
+    )
+    .daemons_screen(context.show_deck));
     let mut ballot = Ballot::new([
         context.resolver.judge_meaning(classification.clone()),
         context.resolver.judge_meaning(classification),
@@ -2079,15 +2081,34 @@ fn decide(picked: &Picked<'_>, judged: &Judged<'_>) -> VoiceOutcome {
             // when there is a value to forgive, so a start with none never
             // waits on it.
             let alone = judged.alone(target);
-            let carries_a_value = answer.params.values().any(|value| {
+            // A value for a param the pick does NOT declare is dropped by
+            // every dispatch ([`settle`]'s param loop), so on its own it
+            // names no deck the start would drop — but it may still be what
+            // the user named: "start the billing orchestration" answered with
+            // `mode` = "billing" asks for an orchestration the form may not
+            // hold. So it is forgiven on the same terms a restated deck is:
+            // a start the meaning check reads as the request alone, naming no
+            // target, with no daemon the app knows said. "Start the
+            // orchestration" over the form came back as `open_new_agent` with
+            // `mode` = "Orch: build" or "the orchestration" in 3 of 18 replays
+            // on `gpt-6-luna` and was refused, although both votes listed the
+            // start (issue #2138; PR #2598 review, Greptile P1 and Qodo).
+            let declares = |name: &str| row.params.iter().any(|spec| spec.name == name);
+            let carries_a_value = answer.params.iter().any(|(name, value)| {
                 !value.trim().is_empty()
-                    && !restates_the_forms_deck(
-                        value,
-                        alone && judged.names_no_target(),
-                        transcript.text(),
-                        decks,
-                        new_agent,
-                    )
+                    && if declares(name) {
+                        !restates_the_forms_deck(
+                            value,
+                            alone && judged.names_no_target(),
+                            transcript.text(),
+                            decks,
+                            new_agent,
+                        )
+                    } else {
+                        !(alone
+                            && judged.names_no_target()
+                            && !names_a_known_deck(transcript.text(), decks))
+                    }
             });
             if carries_a_value {
                 return VoiceOutcome::unavailable(transcript, row);
@@ -2237,7 +2258,7 @@ fn decide(picked: &Picked<'_>, judged: &Judged<'_>) -> VoiceOutcome {
                 continue;
             }
             return VoiceOutcome::ParamMissing {
-                sentence: heard(&transcript, spec.kind.missing_phrase()),
+                sentence: heard(&transcript, missing_phrase_for(spec.kind, row)),
                 transcript,
                 action: row.id.clone(),
                 param: spec.name.clone(),
@@ -2703,7 +2724,7 @@ fn unnamed_pr_agent(
             names: Vec::new(),
         }),
         AgentRefMatch::None => Err(Box::new(VoiceOutcome::ParamMissing {
-            sentence: heard(transcript, spec.kind.missing_phrase()),
+            sentence: heard(transcript, missing_phrase_for(spec.kind, row)),
             transcript: transcript.clone(),
             action: row.id.clone(),
             param: spec.name.clone(),
@@ -2787,8 +2808,8 @@ fn said(spoken: &str, transcript: &str) -> bool {
 
 /// Whether `value`, answered with a pick that `unavailable_redirects` hands to
 /// the New agent dialog's start, only restates the form: it is the deck the
-/// form already describes, the meaning check found the utterance to be a
-/// request for the start and nothing else that names no target (`bare`:
+/// form already describes, or no daemon and no word that names anything, the
+/// meaning check found the utterance to be a request for the start and nothing else that names no target (`bare`:
 /// [`Judged::alone`] and [`Judged::names_no_target`], each from both votes),
 /// and the transcript names no daemon the app knows
 /// ([`names_a_known_deck`]). "Start agent" read over an open dialog came back
@@ -2819,11 +2840,20 @@ fn restates_the_forms_deck(
     let Some(form) = new_agent.and_then(|dialog| dialog.form.as_ref()) else {
         return false;
     };
+    // A value that is no daemon and made only of words that name nothing
+    // ([`content_words`]: "Start orchestration", "the run" — the start's own
+    // words echoed) names nothing the start could drop either (issue #2138:
+    // fixture `start-orchestration-button-label`, answered `open_new_agent`
+    // with `deck` = "Start orchestration" and refused in 2 of 3 full runs on
+    // `gpt-6-luna`). A value with a word of its own — a daemon misheard as
+    // "built box" — still refuses, whatever the classifier said (PR #2598
+    // review, Qodo).
     bare && !names_a_known_deck(transcript, decks)
-        && matches!(
-            resolve_new_agent_deck_ref(value, decks),
-            DeckRefMatch::One { id, .. } if id == form.deck_id
-        )
+        && match resolve_new_agent_deck_ref(value, decks) {
+            DeckRefMatch::One { id, .. } => id == form.deck_id,
+            DeckRefMatch::None => content_words(value).is_empty(),
+            DeckRefMatch::Ambiguous(_) => false,
+        }
 }
 
 /// Whether a run of up to three adjacent words of `transcript` resolves to one
@@ -3487,7 +3517,7 @@ fn resolve_param(
         // PRD #2374 — the dashboard's view and the cards' Needs you filter:
         // the app's own closed sets, each held to the transcript by its names
         // as a dashboard facet is, so a view or state nobody said is refused.
-        ParamKind::OverviewMode => choice_param(resolve_fixed(spoken, &OVERVIEW_MODES))
+        ParamKind::OverviewMode => choice_param(resolve_fixed(spoken, overview_modes(row)))
             .and_then(|found| heard_facet(found, spec.kind, transcript, decks)),
         ParamKind::NeedsYouFilter => choice_param(resolve_fixed(spoken, &NEEDS_YOU_FILTER))
             .and_then(|found| heard_facet(found, spec.kind, transcript, decks)),
@@ -4803,6 +4833,17 @@ fn report(row: &CommandRow, params: &[ResolvedParam]) -> String {
     out
 }
 
+/// [`ParamKind::missing_phrase`] for a param of `row`: PRD #2557 — the
+/// dashboard's views are asked about without the fleet while `row`'s dashboard
+/// does not offer it ([`CommandRow::offers_fleet_view`]), in the words a build
+/// without the Fleet view used.
+fn missing_phrase_for(kind: ParamKind, row: &CommandRow) -> &'static str {
+    if kind == ParamKind::OverviewMode && !row.offers_fleet_view {
+        return "I could not tell whether you wanted the table or the cards";
+    }
+    kind.missing_phrase()
+}
+
 impl ParamKind {
     /// What to say when the model picked an action and supplied no value for
     /// this param.
@@ -4829,7 +4870,9 @@ impl ParamKind {
             }
             ParamKind::AgentKind => "I could not tell which kind of agent you meant",
             ParamKind::AgentStatus => "I could not tell which status you meant",
-            ParamKind::OverviewMode => "I could not tell whether you wanted the table or the cards",
+            ParamKind::OverviewMode => {
+                "I could not tell whether you wanted the table, the cards or the fleet"
+            }
             ParamKind::NeedsYouFilter => {
                 "I could not tell whether to show only the cards that need you or every card"
             }
@@ -6880,7 +6923,7 @@ pub(super) fn agent_type_names(choice: &VoiceChoice) -> Vec<String> {
 /// PRD #2374 — the agent dashboard's two views: the id the webview's
 /// `overviewMode` holds, the label a report names it by ("Showing the
 /// cards."), and the names a user calls each by.
-const OVERVIEW_MODES: [(&str, &str, &[&str]); 2] = [
+const OVERVIEW_MODES: [(&str, &str, &[&str]); 3] = [
     (
         "table",
         "the table",
@@ -6891,7 +6934,28 @@ const OVERVIEW_MODES: [(&str, &str, &[&str]); 2] = [
         "the cards",
         &["cards", "card", "card view", "cards view", "grid"],
     ),
+    // PRD #2557: the dispatchers' Fleet view. Last, so
+    // [`overview_modes`] can leave it off while the view is hidden.
+    (
+        "fleet",
+        "the fleet",
+        &["fleet", "fleet view", "the fleet", "dispatcher view"],
+    ),
 ];
+
+/// PRD #2557 — the views `row` can switch the dashboard to: [`OVERVIEW_MODES`]
+/// while its dashboard offers the Fleet view ([`CommandRow::offers_fleet_view`]),
+/// and the table and the cards alone while that view is hidden, so a fleet the
+/// model supplied resolves to no view, as before the Fleet view existed.
+fn overview_modes(
+    row: &CommandRow,
+) -> &'static [(&'static str, &'static str, &'static [&'static str])] {
+    if row.offers_fleet_view {
+        &OVERVIEW_MODES
+    } else {
+        &OVERVIEW_MODES[..OVERVIEW_MODES.len() - 1]
+    }
+}
 
 /// PRD #2374 — the cards' Needs you filter: `on` shows only the cards that
 /// need the user, `off` every card. The names are what the user says about
@@ -14516,6 +14580,7 @@ mod tests {
             must_not_say: Vec::new(),
             action_words: Vec::new(),
             unavailable_redirects: None,
+            offers_fleet_view: true,
         };
         let param = |name: &str, label: &str| ResolvedParam {
             name: name.to_string(),
@@ -14560,6 +14625,37 @@ mod tests {
         );
     }
 
+    /// Scenario (PRD #2557, round 18): the dashboard's view switch resolves
+    /// the table, the cards and the fleet while the Fleet view is shown, and
+    /// only the table and the cards while it is hidden; its clarification
+    /// names the fleet in the first case only.
+    #[test]
+    fn voice_outcome_overview_modes_follow_the_fleet_view() {
+        let ids = |show_fleet_view: bool| -> Vec<&str> {
+            let row = crate::voice::table::table_for(show_fleet_view)
+                .row("set_overview_mode")
+                .expect("the view switch");
+            overview_modes(row).iter().map(|(id, _, _)| *id).collect()
+        };
+        assert_eq!(ids(true), ["table", "cards", "fleet"]);
+        assert_eq!(ids(false), ["table", "cards"]);
+
+        let phrase = |show_fleet_view: bool| {
+            let row = crate::voice::table::table_for(show_fleet_view)
+                .row("set_overview_mode")
+                .expect("the view switch");
+            missing_phrase_for(ParamKind::OverviewMode, row)
+        };
+        assert_eq!(
+            phrase(false),
+            "I could not tell whether you wanted the table or the cards"
+        );
+        assert_eq!(
+            phrase(true),
+            "I could not tell whether you wanted the table, the cards or the fleet"
+        );
+    }
+
     /// A spaced placeholder renders, because the table ACCEPTS one.
     ///
     /// `table::placeholders` trims the name, so `{ agent }` passes the
@@ -14586,6 +14682,7 @@ mod tests {
             must_not_say: Vec::new(),
             action_words: Vec::new(),
             unavailable_redirects: None,
+            offers_fleet_view: true,
         };
         let param = ResolvedParam {
             name: "agent".to_string(),
@@ -19954,6 +20051,94 @@ mod tests {
             matches!(elsewhere, VoiceOutcome::Unavailable { .. }),
             "another deck must not start the form: {elsewhere:?}"
         );
+        // Issue #2138: a `deck` that is no daemon at all — the utterance
+        // itself, echoed — names nothing the start could drop, for a start
+        // that names no target; one that names a target still refuses.
+        let no_daemon = start(
+            "Start orchestration",
+            IntentAnswer::new("open_new_agent").with_param("deck", "Start orchestration"),
+            form.clone(),
+            decks(),
+            true,
+            bare,
+        )
+        .await;
+        let VoiceOutcome::Dispatch { invoke, .. } = &no_daemon else {
+            panic!("a deck that is no daemon: expected a dispatch, got {no_daemon:?}");
+        };
+        assert_eq!(invoke, "startNewAgent");
+        let named = start(
+            "start the orchestration on the gpu box",
+            IntentAnswer::new("open_new_agent").with_param("deck", "gpu box"),
+            form.clone(),
+            decks(),
+            true,
+            [Some(true), Some(false)],
+        )
+        .await;
+        assert!(
+            matches!(named, VoiceOutcome::Unavailable { .. }),
+            "a daemon the user named, known or not, must not start the form: {named:?}"
+        );
+        // A deck value with a word of its own — a daemon misheard — refuses
+        // even when the classifier read the start as naming no target (PR
+        // #2598 review, Qodo).
+        let misheard = start(
+            "start the agent on built box",
+            IntentAnswer::new("open_new_agent").with_param("deck", "built box"),
+            form.clone(),
+            decks(),
+            true,
+            bare,
+        )
+        .await;
+        assert!(
+            matches!(misheard, VoiceOutcome::Unavailable { .. }),
+            "a misheard daemon must not start the form's: {misheard:?}"
+        );
+        // Issue #2138: a value for a param the pick does not declare is
+        // forgiven for a start that is the request alone and names no target:
+        // "Start the orchestration" answered as `open_new_agent` with a
+        // `mode` (a param that row does not have) presses Start.
+        for mode in ["Orch: build", "the orchestration"] {
+            let undeclared = start(
+                "Start the orchestration",
+                IntentAnswer::new("open_new_agent").with_param("mode", mode),
+                form.clone(),
+                decks(),
+                true,
+                bare,
+            )
+            .await;
+            let VoiceOutcome::Dispatch { invoke, .. } = &undeclared else {
+                panic!("mode {mode:?}: expected a dispatch, got {undeclared:?}");
+            };
+            assert_eq!(invoke, "startNewAgent", "mode {mode:?}");
+        }
+        // PR #2598 review (Greptile P1, Qodo): it is still what the user may
+        // have named, so a start that names a target, or that is not the
+        // request alone, is refused — the form's own chip is not started in
+        // place of the orchestration the user named.
+        for (alone, names_target) in [
+            (true, [Some(true), Some(false)]),
+            (false, bare),
+            (true, [None, None]),
+        ] {
+            let named = start(
+                "start the billing orchestration",
+                IntentAnswer::new("open_new_agent").with_param("mode", "billing"),
+                form.clone(),
+                decks(),
+                alone,
+                names_target,
+            )
+            .await;
+            assert!(
+                matches!(named, VoiceOutcome::Unavailable { .. }),
+                "an orchestration the user named must not start the form's \
+                 (only: {alone}, names_target: {names_target:?}): {named:?}"
+            );
+        }
         // The echo is forgiven only for a start that names no target (final
         // review FR-1; PR #1788 review: Greptile P1, Qodo twice): a user who
         // named a daemon, a machine or the agent to start is not starting the
