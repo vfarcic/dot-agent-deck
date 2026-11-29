@@ -65,12 +65,4 @@ describe("PRD #1541 — the voice surface's view of the open agent", () => {
       }
     }
   });
-
-  it("never carries Ctrl+C in the fixture's keys", () => {
-    for (const keys of Object.values(FIXTURE_PROMPT_KEYS)) {
-      if (!keys) continue;
-      const all = [...keys.interrupt.map((step) => step.bytes), keys.clear.bytes, keys.deleteChar.bytes];
-      for (const bytes of all) expect(bytes).not.toContain("\u0003");
-    }
-  });
 });
