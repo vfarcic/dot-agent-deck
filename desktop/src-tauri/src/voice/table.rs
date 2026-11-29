@@ -2599,9 +2599,9 @@ mod tests {
         // out of the callability tie-break's reach, since `open_deck` is
         // callable there and claims the phrase (see `schema::TOOL_INSTRUCTIONS`).
         //
-        // Pinned here rather than left to the phrase fixtures because those
-        // need a credential and run in no CI, so dropping the word would go
-        // unnoticed until somebody next spent a key on the suite.
+        // Pinned here rather than left to the phrase fixtures because no test
+        // sends those to a model since issue #2138, and the live tests that
+        // remain need a credential and run in no CI.
         for id in ["open_deck", "close"] {
             let row = super::table().row(id).expect("a shipped row");
             assert!(

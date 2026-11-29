@@ -374,14 +374,34 @@ fn readings_of<'t>(
 ///   anything: the chooser sets the form's directory, and the user still
 ///   presses Start.
 ///
+/// - `close` → `open_deck` (issue #2138; fixture `open-deck-back`), anywhere
+///   the Daemons screen can be opened: a bare "go back" on the agent
+///   dashboard was answered with `close` in 3 of 9 full runs on `main`, although
+///   `close`'s own description says a callable `open_deck` wins for those
+///   words, and refused, since nothing was open over the dashboard. Both votes
+///   of the meaning check read them as `open_deck` every time. The Daemons
+///   screen stops nothing and loses nothing; with it hidden, the reading is
+///   refused as `open_deck` itself would be, and the hidden-screen `close`
+///   below still answers a bare "go back".
+/// - `filter_dashboard` → `filter_directories` (issue #2138; fixture
+///   `filter-directories-leading-dot`), anywhere the directory listing is:
+///   "filter .git" over the listing was answered with the dashboard's filter
+///   and refused. Both rows only narrow a list; the directory filter takes
+///   the same `text` value, held to the transcript as it always is.
+///
 /// A row's readings are tried in order and the first the meaning check
 /// answers `yes` for wins. The reading still has to pass every gate a pick of
 /// it would — screen, `requires`, the flag, its own guards — because it is
 /// answered exactly as one.
-const UNGROUNDED_READS_AS: [(&str, &[Reading]); 4] = [
+const UNGROUNDED_READS_AS: [(&str, &[Reading]); 6] = [
     (
         "clear_dashboard_filter",
         &[("open_overview", ReadWhere::Anywhere)],
+    ),
+    ("close", &[("open_deck", ReadWhere::Anywhere)]),
+    (
+        "filter_dashboard",
+        &[("filter_directories", ReadWhere::Anywhere)],
     ),
     (
         "stop_agent",
@@ -11892,6 +11912,51 @@ mod tests {
         );
     }
 
+    /// Scenario: the model answers two sentences with a neighbour of the row
+    /// they ask for — "go back" on the dashboard with `close`, and "filter
+    /// .git" over the directory listing with the dashboard's filter —
+    /// and the meaning check refuses the pick and answers the right row
+    /// `yes`. Each runs that row. With the meaning check refusing both, the
+    /// pick is refused and nothing runs.
+    #[tokio::test]
+    async fn voice_outcome_a_refused_neighbour_is_read_as_the_row_the_words_ask_for() {
+        let said = "go back";
+        let resolver = StubResolver::new()
+            .answering(said, IntentAnswer::new(CLOSE_ROW))
+            .judging(said, CLOSE_ROW, false)
+            .judging(said, "open_deck", true);
+        let outcome = run_with(&resolver, Screen::Overview, None, said).await;
+        assert!(
+            matches!(&outcome, VoiceOutcome::Dispatch { action, .. } if action == "open_deck"),
+            "{outcome:?}"
+        );
+        let resolver = StubResolver::new()
+            .answering(said, IntentAnswer::new(CLOSE_ROW))
+            .judging(said, CLOSE_ROW, false)
+            .judging(said, "open_deck", false);
+        let outcome = run_with(&resolver, Screen::Overview, None, said).await;
+        assert!(
+            matches!(&outcome, VoiceOutcome::ActionUngrounded { action, .. } if action == CLOSE_ROW),
+            "{outcome:?}"
+        );
+
+        let code = code_dir();
+        let said = "filter .git";
+        let resolver = StubResolver::new()
+            .answering(
+                said,
+                IntentAnswer::new("filter_dashboard").with_param("text", ".git"),
+            )
+            .judging(said, "filter_dashboard", false)
+            .judging(said, "filter_directories", true);
+        let outcome = run_with(&resolver, Screen::Overview, Some(&code), said).await;
+        assert!(
+            matches!(&outcome, VoiceOutcome::Dispatch { action, sentence, .. }
+                if action == "filter_directories" && sentence == "Filtering by “.git”."),
+            "{outcome:?}"
+        );
+    }
+
     #[tokio::test]
     async fn voice_outcome_directory_rows_are_unavailable_with_the_dialog_closed() {
         // On the overview itself — the right screen — but with nothing
@@ -19576,7 +19641,7 @@ mod tests {
     /// vocabulary which has to follow it — and the row that control invokes
     /// is held to the meaning check rather than exempt from it. Whether the
     /// label said aloud is read as that row is the meaning check's judgement
-    /// (PRD #1733) and is measured by the phrase fixtures; the words the model
+    /// (PRD #1733), recorded in the phrase fixtures; the words the model
     /// reads each row by are pinned by
     /// `voice_outcome_label_phrasings_are_in_the_rows_prompt`.
     #[test]
