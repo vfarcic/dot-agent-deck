@@ -350,23 +350,22 @@ pub fn plan_install(observed: InstallObservation) -> InstallPlan {
 pub enum LaunchdStart {
     /// Not loaded: `bootstrap` loads the plist just written and starts it.
     Bootstrap,
-    /// Loaded and the plist is unchanged: `kickstart` starts the loaded job
-    /// (`bootstrap` refuses a loaded one).
-    Kickstart,
-    /// Loaded, and the plist changed: `bootout`, then `bootstrap`. launchd
-    /// runs the definition it loaded, not the file, so a `kickstart` here
-    /// would start the old plist: with changed socket overrides the daemon
-    /// binds where this shell no longer looks (issue #1176, measured on
-    /// GitHub's macOS runners). The job has no process, so unloading it
-    /// stops nothing.
+    /// Loaded: `bootout`, then `bootstrap`. launchd runs the definition it
+    /// loaded, not the file, so a `kickstart` would start whatever plist was
+    /// loaded last: with changed socket overrides the daemon binds where this
+    /// shell no longer looks (issue #1176, measured on GitHub's macOS
+    /// runners). Whether this run changed the file does not tell whether the
+    /// loaded definition matches it, since an install while the service runs
+    /// writes the file and leaves the old definition loaded. The job has no
+    /// process, so unloading it stops nothing.
     Reload,
 }
 
-pub fn launchd_start(loaded: bool, changed: bool) -> LaunchdStart {
-    match (loaded, changed) {
-        (false, _) => LaunchdStart::Bootstrap,
-        (true, false) => LaunchdStart::Kickstart,
-        (true, true) => LaunchdStart::Reload,
+pub fn launchd_start(loaded: bool) -> LaunchdStart {
+    if loaded {
+        LaunchdStart::Reload
+    } else {
+        LaunchdStart::Bootstrap
     }
 }
 
@@ -719,12 +718,9 @@ async fn install_launchd(file: &Path, changed: bool) -> Result<(), String> {
         InstallPlan::EnableAndStart => {
             // A loaded job whose daemon was stopped stays loaded, and
             // `bootstrap` refuses a loaded job; see [`LaunchdStart`].
-            match launchd_start(loaded, changed) {
+            match launchd_start(loaded) {
                 LaunchdStart::Bootstrap => {
                     run_tool_ok("launchctl", &["bootstrap", &launchd_domain(), &file])?;
-                }
-                LaunchdStart::Kickstart => {
-                    run_tool_ok("launchctl", &["kickstart", &target])?;
                 }
                 LaunchdStart::Reload => {
                     run_tool_ok("launchctl", &["bootout", &target])?;
@@ -752,11 +748,10 @@ async fn install_launchd(file: &Path, changed: bool) -> Result<(), String> {
             }
         }
         InstallPlan::EnableOnly => {
-            let start = match launchd_start(loaded, changed) {
+            let start = match launchd_start(loaded) {
                 LaunchdStart::Bootstrap => {
                     format!("launchctl bootstrap {} {file}", launchd_domain())
                 }
-                LaunchdStart::Kickstart => format!("launchctl kickstart {target}"),
                 LaunchdStart::Reload => format!(
                     "launchctl bootout {target}`, then `launchctl bootstrap {} {file}",
                     launchd_domain()
@@ -1056,14 +1051,15 @@ mod tests {
         assert_eq!(plan(true, false), InstallPlan::EnableKeepRunning);
     }
 
-    /// Issue #1176: a reinstall that changed the plist must not `kickstart`
-    /// the job launchd already loaded, which would run the old definition.
+    /// Issue #1176: starting a loaded job must not `kickstart` it, which
+    /// runs the definition launchd loaded rather than the plist on disk. An
+    /// install while the service runs, then `daemon stop`, then a second
+    /// install leaves the file unchanged and the loaded definition stale, so
+    /// the choice cannot depend on whether this run changed the file.
     #[test]
-    fn a_changed_plist_reloads_a_loaded_job_instead_of_kickstarting_it() {
-        assert_eq!(launchd_start(false, false), LaunchdStart::Bootstrap);
-        assert_eq!(launchd_start(false, true), LaunchdStart::Bootstrap);
-        assert_eq!(launchd_start(true, false), LaunchdStart::Kickstart);
-        assert_eq!(launchd_start(true, true), LaunchdStart::Reload);
+    fn a_loaded_job_is_reloaded_never_kickstarted() {
+        assert_eq!(launchd_start(false), LaunchdStart::Bootstrap);
+        assert_eq!(launchd_start(true), LaunchdStart::Reload);
     }
 
     #[test]
