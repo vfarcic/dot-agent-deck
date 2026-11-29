@@ -2278,7 +2278,7 @@ fn decide(picked: &Picked<'_>, judged: &Judged<'_>) -> VoiceOutcome {
                 continue;
             }
             return VoiceOutcome::ParamMissing {
-                sentence: heard(&transcript, spec.kind.missing_phrase()),
+                sentence: heard(&transcript, missing_phrase_for(spec.kind, row)),
                 transcript,
                 action: row.id.clone(),
                 param: spec.name.clone(),
@@ -2744,7 +2744,7 @@ fn unnamed_pr_agent(
             names: Vec::new(),
         }),
         AgentRefMatch::None => Err(Box::new(VoiceOutcome::ParamMissing {
-            sentence: heard(transcript, spec.kind.missing_phrase()),
+            sentence: heard(transcript, missing_phrase_for(spec.kind, row)),
             transcript: transcript.clone(),
             action: row.id.clone(),
             param: spec.name.clone(),
@@ -3537,7 +3537,7 @@ fn resolve_param(
         // PRD #2374 — the dashboard's view and the cards' Needs you filter:
         // the app's own closed sets, each held to the transcript by its names
         // as a dashboard facet is, so a view or state nobody said is refused.
-        ParamKind::OverviewMode => choice_param(resolve_fixed(spoken, &OVERVIEW_MODES))
+        ParamKind::OverviewMode => choice_param(resolve_fixed(spoken, overview_modes(row)))
             .and_then(|found| heard_facet(found, spec.kind, transcript, decks)),
         ParamKind::NeedsYouFilter => choice_param(resolve_fixed(spoken, &NEEDS_YOU_FILTER))
             .and_then(|found| heard_facet(found, spec.kind, transcript, decks)),
@@ -4853,6 +4853,17 @@ fn report(row: &CommandRow, params: &[ResolvedParam]) -> String {
     out
 }
 
+/// [`ParamKind::missing_phrase`] for a param of `row`: PRD #2557 — the
+/// dashboard's views are asked about without the fleet while `row`'s dashboard
+/// does not offer it ([`CommandRow::offers_fleet_view`]), in the words a build
+/// without the Fleet view used.
+fn missing_phrase_for(kind: ParamKind, row: &CommandRow) -> &'static str {
+    if kind == ParamKind::OverviewMode && !row.offers_fleet_view {
+        return "I could not tell whether you wanted the table or the cards";
+    }
+    kind.missing_phrase()
+}
+
 impl ParamKind {
     /// What to say when the model picked an action and supplied no value for
     /// this param.
@@ -4879,7 +4890,9 @@ impl ParamKind {
             }
             ParamKind::AgentKind => "I could not tell which kind of agent you meant",
             ParamKind::AgentStatus => "I could not tell which status you meant",
-            ParamKind::OverviewMode => "I could not tell whether you wanted the table or the cards",
+            ParamKind::OverviewMode => {
+                "I could not tell whether you wanted the table, the cards or the fleet"
+            }
             ParamKind::NeedsYouFilter => {
                 "I could not tell whether to show only the cards that need you or every card"
             }
@@ -6930,7 +6943,7 @@ pub(super) fn agent_type_names(choice: &VoiceChoice) -> Vec<String> {
 /// PRD #2374 — the agent dashboard's two views: the id the webview's
 /// `overviewMode` holds, the label a report names it by ("Showing the
 /// cards."), and the names a user calls each by.
-const OVERVIEW_MODES: [(&str, &str, &[&str]); 2] = [
+const OVERVIEW_MODES: [(&str, &str, &[&str]); 3] = [
     (
         "table",
         "the table",
@@ -6941,7 +6954,28 @@ const OVERVIEW_MODES: [(&str, &str, &[&str]); 2] = [
         "the cards",
         &["cards", "card", "card view", "cards view", "grid"],
     ),
+    // PRD #2557: the dispatchers' Fleet view. Last, so
+    // [`overview_modes`] can leave it off while the view is hidden.
+    (
+        "fleet",
+        "the fleet",
+        &["fleet", "fleet view", "the fleet", "dispatcher view"],
+    ),
 ];
+
+/// PRD #2557 — the views `row` can switch the dashboard to: [`OVERVIEW_MODES`]
+/// while its dashboard offers the Fleet view ([`CommandRow::offers_fleet_view`]),
+/// and the table and the cards alone while that view is hidden, so a fleet the
+/// model supplied resolves to no view, as before the Fleet view existed.
+fn overview_modes(
+    row: &CommandRow,
+) -> &'static [(&'static str, &'static str, &'static [&'static str])] {
+    if row.offers_fleet_view {
+        &OVERVIEW_MODES
+    } else {
+        &OVERVIEW_MODES[..OVERVIEW_MODES.len() - 1]
+    }
+}
 
 /// PRD #2374 — the cards' Needs you filter: `on` shows only the cards that
 /// need the user, `off` every card. The names are what the user says about
@@ -14611,6 +14645,7 @@ mod tests {
             must_not_say: Vec::new(),
             action_words: Vec::new(),
             unavailable_redirects: None,
+            offers_fleet_view: true,
         };
         let param = |name: &str, label: &str| ResolvedParam {
             name: name.to_string(),
@@ -14655,6 +14690,37 @@ mod tests {
         );
     }
 
+    /// Scenario (PRD #2557, round 18): the dashboard's view switch resolves
+    /// the table, the cards and the fleet while the Fleet view is shown, and
+    /// only the table and the cards while it is hidden; its clarification
+    /// names the fleet in the first case only.
+    #[test]
+    fn voice_outcome_overview_modes_follow_the_fleet_view() {
+        let ids = |show_fleet_view: bool| -> Vec<&str> {
+            let row = crate::voice::table::table_for(show_fleet_view)
+                .row("set_overview_mode")
+                .expect("the view switch");
+            overview_modes(row).iter().map(|(id, _, _)| *id).collect()
+        };
+        assert_eq!(ids(true), ["table", "cards", "fleet"]);
+        assert_eq!(ids(false), ["table", "cards"]);
+
+        let phrase = |show_fleet_view: bool| {
+            let row = crate::voice::table::table_for(show_fleet_view)
+                .row("set_overview_mode")
+                .expect("the view switch");
+            missing_phrase_for(ParamKind::OverviewMode, row)
+        };
+        assert_eq!(
+            phrase(false),
+            "I could not tell whether you wanted the table or the cards"
+        );
+        assert_eq!(
+            phrase(true),
+            "I could not tell whether you wanted the table, the cards or the fleet"
+        );
+    }
+
     /// A spaced placeholder renders, because the table ACCEPTS one.
     ///
     /// `table::placeholders` trims the name, so `{ agent }` passes the
@@ -14681,6 +14747,7 @@ mod tests {
             must_not_say: Vec::new(),
             action_words: Vec::new(),
             unavailable_redirects: None,
+            offers_fleet_view: true,
         };
         let param = ResolvedParam {
             name: "agent".to_string(),

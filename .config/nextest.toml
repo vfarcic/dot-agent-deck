@@ -438,6 +438,17 @@ slow-timeout = { period = "60s", terminate-after = 6 }
 filter = 'test(close_verb_008_real_dispatcher_closes_its_reported_single_unit)'
 slow-timeout = { period = "60s", terminate-after = 15 }
 
+# PRD #2557: `fleet-view/live/001` waits on a real interactive Haiku
+# dispatcher through its seed (120s), two settles (up to 90s each), the
+# compose request (90s), the composed view (240s), the pressed control's
+# delivery (90s) and its effect on disk (150s). The default 3 x 60s window
+# would kill a slow run before its assertion prints the dispatcher's screen;
+# 900s matches the test's pinned pane/daemon lifetime. Keyed by the TEST
+# FUNCTION name, so keep it in lockstep with a rename.
+[[profile.default.overrides]]
+filter = 'test(fleet_view_live_001_real_dispatcher_composes_the_view_and_acts_on_a_pressed_control)'
+slow-timeout = { period = "60s", terminate-after = 15 }
+
 # PRD #1790 stage 2: `journal/interrupted/028` waits up to 240s for a real
 # interactive Haiku unit's one Bash command, then restarts the daemon (up to
 # 30s), and drives a fresh TUI through the list and a reclaim. The default

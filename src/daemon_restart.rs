@@ -1458,9 +1458,10 @@ mod tests {
     /// written file, the target can still be starting when its bound runs out
     /// (issue #2183). Then the writer never exists, or the failing and
     /// succeeding targets never reach their own exit, and the attempt tests
-    /// nothing; it is run again, a bounded number of times. The writer records
-    /// that it started, so an attempt that did set the scenario up and still
-    /// leaves the pipe open fails.
+    /// nothing; it is run again, a bounded number of times, with the same
+    /// script file, so only the first attempt pays macOS's first-launch cost
+    /// (issue #2585). The writer records that it started, so an attempt that
+    /// did set the scenario up and still leaves the pipe open fails.
     #[cfg(unix)]
     #[test]
     fn the_version_reader_is_stopped_when_a_child_keeps_stdout_open() {
@@ -1490,21 +1491,38 @@ mod tests {
                 "it did not exit within",
             ),
         ] {
+            // One script per case, written once and run by every attempt:
+            // macOS assesses a freshly written executable on its first launch
+            // (about 2.4 s measured, issue #2585), so a new file per attempt
+            // would make every retry pay that again and never get past it.
+            // Each attempt's marker paths come from a file the test rewrites
+            // before the attempt, read with shell builtins at the target's
+            // start, so a writer keeps the paths of the attempt it began in.
+            let paths = dir.path().join(format!("{name}.paths"));
+            // The writer ignores SIGPIPE so a closed pipe is an error status
+            // it can act on, and gives up after ~20s so a regression leaves
+            // no process behind for long.
+            let body = format!(
+                "{{ IFS= read -r began; IFS= read -r marker; }} < '{}'\n\
+                 (: > \"$began\"; trap '' PIPE; i=0; while [ $i -lt 400 ]; do \
+                   echo tick || {{ : > \"$marker\"; exit 0; }}; \
+                   i=$((i+1)); sleep 0.05; done) &\n{ending}",
+                paths.display()
+            );
+            let p = script(dir.path(), name, &body, 0o755);
             let mut ran = false;
             for attempt in 0..ATTEMPTS {
                 let marker = dir.path().join(format!("{name}-{attempt}.epipe"));
                 let began = dir.path().join(format!("{name}-{attempt}.started"));
-                // The writer ignores SIGPIPE so a closed pipe is an error
-                // status it can act on, and gives up after ~20s so a
-                // regression leaves no process behind for long.
-                let body = format!(
-                    "(: > '{}'; trap '' PIPE; i=0; while [ $i -lt 400 ]; do \
-                       echo tick || {{ : > '{}'; exit 0; }}; \
-                       i=$((i+1)); sleep 0.05; done) &\n{ending}",
-                    began.display(),
-                    marker.display()
-                );
-                let p = script(dir.path(), &format!("{name}-{attempt}"), &body, 0o755);
+                // Written aside and renamed into place, so a target can only
+                // ever read one attempt's paths whole.
+                let staged = dir.path().join(format!("{name}.paths.new"));
+                std::fs::write(
+                    &staged,
+                    format!("{}\n{}\n", began.display(), marker.display()),
+                )
+                .unwrap();
+                std::fs::rename(&staged, &paths).unwrap();
                 let started = Instant::now();
                 let err = verify_restart_target(&p, None, timeout).unwrap_err();
                 let returned_at = std::time::SystemTime::now();

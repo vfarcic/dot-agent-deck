@@ -91,7 +91,21 @@ fi
 
 default_branch=$(git symbolic-ref refs/remotes/origin/HEAD 2>/dev/null | sed 's@^refs/remotes/origin/@@' || echo "main")
 
-if ! output=$(git worktree add "${worktree_path}" -b "${branch_name}" "${default_branch}" 2>&1); then
+# Cut from origin's default branch, fetched now, not from the local one: a
+# local `main` that was never pulled, or that holds work of its own, would give
+# the new worktree a stale or unrelated base. The local checkout is not moved.
+if ! output=$(git fetch --quiet origin "+refs/heads/${default_branch}:refs/remotes/origin/${default_branch}" 2>&1); then
+  echo "ERROR=true"
+  echo "BRANCH_NAME=${branch_name}"
+  echo "WORKTREE_PATH=${worktree_path}"
+  echo "ERRORS:"
+  echo "  Could not fetch '${default_branch}' from origin: ${output}"
+  exit 0
+fi
+
+# --no-track: the new branch is not origin's default branch, so it should not
+# take it as its upstream; `git push -u origin <branch>` sets the right one.
+if ! output=$(git worktree add --no-track "${worktree_path}" -b "${branch_name}" "origin/${default_branch}" 2>&1); then
   echo "ERROR=true"
   echo "BRANCH_NAME=${branch_name}"
   echo "WORKTREE_PATH=${worktree_path}"

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createFixtureSnapshot } from "../data/fixture";
-import { createDeckBridge, selectRuntimeMode } from "../lib/bridge";
+import { FLEET_VIEWS_UNSUPPORTED, createDeckBridge, selectRuntimeMode } from "../lib/bridge";
 import type { DesktopSettingsDto, EndpointSettingsDto, RemoteEndpointDto, VoiceDictationTargetDto, VoiceDirectoriesDto, VoiceReadingStateDto, VoiceDashboardDto, VoiceNewAgentDto, VoiceResolvedParamDto, VoiceScreen, VoiceSecretId } from "../lib/bridge";
 import type { ReadingSentenceDto, ReadingTarget } from "../lib/reading";
 import { voiceDeckStep } from "../lib/newAgent";
@@ -10,6 +10,7 @@ import type { ProjectTrustTarget } from "../lib/projectTrust";
 import type { StarChoice } from "../lib/starPrompt";
 import type { NoticeChoice } from "../lib/antigravityNotice";
 import { applyTerminalChunk } from "../lib/terminalBuffer";
+import { createFleetPressStore } from "../lib/fleetPresses";
 import { deckName } from "../lib/displayText";
 import type { WorktreeKeptEntry } from "../lib/worktreeClose";
 import type { VoiceNumberedListDto } from "../lib/voiceNumbers";
@@ -19,7 +20,7 @@ import type { QuestionSelectionDto, QuestionTextSlotDto, VoiceQuestionTarget } f
 const EMPTY_TERMINAL_DATA: Record<string, TerminalBuffer> = {};
 import { acceptCardsSnapshot, reconcileCards, type CardsConnection } from "../lib/agentCards";
 import { useInterruptedWork } from "./useInterruptedWork";
-import { type AgentCardsSnapshot, type AgentCardTarget, type AgentTarget, type CardActionOptions, type CardBatchOptions, type CardCatalogEdit, type CleanupWarningEntry, type DeckAction, type DeckFleet, type DeckListingOptions, type DeckRuntimeState, type DeckSnapshot, type DesktopFeatures, type InboxActionVerb, type RuntimeMode, type TerminalBuffer } from "../types";
+import { type AgentCardsSnapshot, type AgentCardTarget, type FleetControlRequest, type FleetViewRequestAnswer, type FleetViews, type AgentTarget, type CardActionOptions, type CardBatchOptions, type CardCatalogEdit, type CleanupWarningEntry, type DeckAction, type DeckFleet, type DeckListingOptions, type DeckRuntimeState, type DeckSnapshot, type DesktopFeatures, type InboxActionVerb, type RuntimeMode, type TerminalBuffer } from "../types";
 
 /**
  * The snapshot a runtime starts with, before any deck has answered. Lifted out
@@ -671,6 +672,133 @@ export function useDeckRuntime(): DeckRuntimeState {
       }, () => undefined);
     }
   }, [bridge, cardsConsumed, fleet, offerCards]);
+  /*
+    PRD #2557 — each deck's fleet views, by deck id, as its daemon listed them.
+    Read when Fleet opens (`listFleetViews`, which reads every connected deck
+    whose daemon advertises `fleet-view`) and pushed on a fleet-view doorbell.
+    Listing asks no agent anything; only `requestFleetView` and
+    `sendFleetControl` reach a dispatcher, and only when the user opened Fleet,
+    pressed Refresh or pressed a control. A deck that disconnects or no
+    longer advertises fleet views keeps no listing; a listing that fails
+    otherwise (the deck was busy, or its answer timed out) keeps the one shown,
+    marked `stale` with why, until the deck next answers (round 12 of the
+    2026-11-28 review).
+  */
+  const fleetViewsOffered = typeof bridge.listFleetViews === "function";
+  const [fleetViews, setFleetViews] = useState<Readonly<Record<string, FleetViews>>>({});
+  const fleetDecks = useRef(new Set<string>());
+  fleetDecks.current = new Set(fleet.flatMap((deck) => (deck.connection.status === "connected" && deck.connection.fleetView === true && deck.connection.deckId !== undefined ? [deck.connection.deckId] : [])));
+  const takeFleetViews = useCallback((deckId: string, views: FleetViews | null) => {
+    setFleetViews((current) => {
+      if (views && fleetDecks.current.has(deckId)) {
+        const { stale: _notCurrent, ...fresh } = views;
+        return { ...current, [deckId]: { ...fresh, deckId } };
+      }
+      if (!(deckId in current)) return current;
+      const { [deckId]: _gone, ...rest } = current;
+      return rest;
+    });
+  }, []);
+  useEffect(() => {
+    setFleetViews((current) => {
+      const kept = Object.entries(current).filter(([deckId]) => fleetDecks.current.has(deckId));
+      return kept.length === Object.keys(current).length ? current : Object.fromEntries(kept);
+    });
+  }, [fleet]);
+  /* Each deck's listings in the order they were asked for (round 10 of the
+     2026-11-28 review): every list call and every push takes the next number
+     for its deck, and a list answer is applied only while its number is still
+     that deck's latest. A call answered after a later call started, or after a
+     push arrived, is dropped rather than putting older views back. */
+  const fleetListingSeq = useRef({ next: 0, latest: new Map<string, number>() });
+  const nextFleetListing = useCallback((deckId: string): number => {
+    const seq = ++fleetListingSeq.current.next;
+    fleetListingSeq.current.latest.set(deckId, seq);
+    return seq;
+  }, []);
+  useEffect(() => {
+    if (typeof bridge.subscribeFleetViews !== "function") return;
+    let active = true;
+    let unsubscribe: (() => void) | undefined;
+    void bridge.subscribeFleetViews((views) => {
+      if (!active || views.deckId === undefined) return;
+      nextFleetListing(views.deckId);
+      takeFleetViews(views.deckId, views);
+    }).then((stop) => {
+      if (active) unsubscribe = stop;
+      else stop();
+    }, () => undefined);
+    return () => {
+      active = false;
+      unsubscribe?.();
+    };
+  }, [bridge, nextFleetListing, takeFleetViews]);
+  /* A listing that failed for any reason but the deck no longer offering fleet views: the listing shown stays, marked stale with why. */
+  const markFleetViewsStale = useCallback((deckId: string, why: string) => {
+    setFleetViews((current) => {
+      const shown = current[deckId];
+      if (!shown || !fleetDecks.current.has(deckId) || shown.stale === why) return current;
+      return { ...current, [deckId]: { ...shown, stale: why } };
+    });
+  }, []);
+  const listFleetViews = useCallback(async () => {
+    if (typeof bridge.listFleetViews !== "function") return;
+    await Promise.all([...fleetDecks.current].map((deckId) => {
+      const seq = nextFleetListing(deckId);
+      const latest = () => fleetListingSeq.current.latest.get(deckId) === seq;
+      return bridge.listFleetViews!(deckId).then(
+        (views) => { if (latest()) takeFleetViews(deckId, views); },
+        (error: unknown) => {
+          if (!latest()) return;
+          const why = error instanceof Error ? error.message : String(error);
+          /* Only a deck that no longer offers fleet views loses its listing; a busy or slow one keeps what it last listed. */
+          if (why === FLEET_VIEWS_UNSUPPORTED) takeFleetViews(deckId, null);
+          else markFleetViewsStale(deckId, why);
+        },
+      );
+    }));
+  }, [bridge, markFleetViewsStale, nextFleetListing, takeFleetViews]);
+  const fleetViewOpen = useMemo(() => (typeof bridge.fleetViewOpen === "function"
+    ? (open: boolean) => void bridge.fleetViewOpen!(open).catch(() => undefined)
+    : undefined), [bridge]);
+  /* The deck a dispatcher's pane names: the one given, or the one deck whose listing has it. */
+  const latestFleetViews = useRef(fleetViews);
+  latestFleetViews.current = fleetViews;
+  const fleetDeckOf = useCallback((dispatcherPaneId: string, deckId: string | undefined): string => {
+    if (deckId !== undefined) return deckId;
+    const listing = Object.entries(latestFleetViews.current).filter(([, views]) => views.dispatchers.some((row) => row.dispatcherPaneId === dispatcherPaneId));
+    if (listing.length === 1) return listing[0][0];
+    throw new Error(listing.length === 0 ? "That dispatcher is not on any daemon's fleet any more." : "More than one daemon has a dispatcher in that pane, so nothing was sent.");
+  }, []);
+  const requestFleetView = useMemo(() => (typeof bridge.requestFleetView === "function"
+    ? async (dispatcherPaneId: string, force: boolean, deckId?: string): Promise<FleetViewRequestAnswer> => bridge.requestFleetView!(dispatcherPaneId, force, fleetDeckOf(dispatcherPaneId, deckId))
+    : undefined), [bridge, fleetDeckOf]);
+  const sendFleetControl = useMemo(() => (typeof bridge.sendFleetControl === "function"
+    ? async (request: FleetControlRequest, deckId?: string) => bridge.sendFleetControl!(request, fleetDeckOf(request.dispatcherPaneId, deckId))
+    : undefined), [bridge, fleetDeckOf]);
+  /* PRD #2557 round 15 — the presses the deck has not confirmed live here,
+     above the dashboard, so an unconfirmed press keeps its button disabled
+     when the overview is left and opened again. Every listing settles what
+     it shows delivered, whether or not the overview is mounted. */
+  const [fleetPresses] = useState(createFleetPressStore);
+  /* The decks the user still has, connected or not (round 16): a deck
+     removed from the user's daemons loses its presses and lines, while one
+     that is only disconnected, or whose listing is unavailable, keeps them
+     for when it is listed again. The fleet is the configured daemons only
+     while All daemons is selected (round 17): selecting one daemon shrinks
+     it to that daemon without removing the others, so under any other
+     selection the membership is unknown and nothing is dropped; a daemon
+     removed meanwhile goes the next time All daemons is shown. A deck in the
+     fleet with no id yet (a loading or failed placeholder) also makes the
+     membership unknown. */
+  const fleetDeckIds = useMemo(() => {
+    if (fleet[0]?.allDecks !== true) return undefined;
+    const ids = fleet.map((deck) => deck.connection.deckId);
+    return ids.every((id): id is string => id !== undefined) ? [...ids].sort().join("\u0000") : undefined;
+  }, [fleet]);
+  useEffect(() => {
+    fleetPresses.reconcile(fleetViews, fleetDeckIds === undefined ? undefined : new Set(fleetDeckIds.split("\u0000")));
+  }, [fleetPresses, fleetViews, fleetDeckIds]);
   /* PRD #1790 stage 2 — each deck's interrupted work, asked for once per daemon process. */
   const interruptedWork = useInterruptedWork(bridge, fleet);
   const invokeCardAction = useMemo(() => (typeof bridge.invokeCardAction === "function"
@@ -711,6 +839,10 @@ export function useDeckRuntime(): DeckRuntimeState {
     ...(generateConfig ? { generateConfig } : {}),
     ...(agentOpened ? { agentOpened } : {}),
     ...(cardsOffered ? { agentCards, consumeAgentCards } : {}),
+    ...(fleetViewsOffered ? { fleetViews, listFleetViews } : {}),
+    ...(fleetViewOpen ? { fleetViewOpen } : {}),
+    ...(requestFleetView ? { requestFleetView } : {}),
+    ...(sendFleetControl ? { sendFleetControl, fleetPresses } : {}),
     ...(invokeCardAction ? { invokeCardAction } : {}),
     ...(invokeCardActionBatch ? { invokeCardActionBatch } : {}),
     ...(readCardCatalog ? { readCardCatalog } : {}),

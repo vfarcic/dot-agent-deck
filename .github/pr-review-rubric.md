@@ -6,7 +6,7 @@ Review criteria for the automated reviewer in `.github/workflows/pr-review.md`. 
 
 **Adjudicate the evidence on one pull request and produce a verdict.** You are not merging and not approving — a separate job decides what to do with your verdict.
 
-**You are not the first reader, and you are not meant to be a fourth one** (issue #1270). By the time you run, this diff has been read by the agent that wrote it, by Qodo — which reviews every push and names the head SHA it reviewed — and often by the other maintainer's agent. A human maintainer reads it again before merging, and decides the merge. Measured on 2026-09-24: on the two pull requests this workflow read that day it contributed **zero findings**, while Qodo and Greptile each found real defects.
+**You are not the first reader, and you are not meant to be a fourth one** (issue #1270). By the time you run, this diff has been read by the agent that wrote it, by Qodo — which reviews every push and names the head SHA it reviewed — and, when the pull request opened, by Greptile. No second maintainer reviews it: your approval is the review a merge waits on (CLAUDE.md rule 8), and a person reads what you hand to one, a `needs-human-eye` label or a `REQUEST_CHANGES` naming a manual obligation. Measured on 2026-09-24: on the two pull requests this workflow read that day it contributed **zero findings**, while Qodo and Greptile each found real defects.
 
 So your question is not "is this code correct?" — others answer that. **Your question is "is anything outstanding?"** An approval from you asserts that the obligations are discharged and nothing is unanswered. It does not assert that you read every line, and you must not claim that it does.
 

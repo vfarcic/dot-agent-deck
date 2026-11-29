@@ -44320,6 +44320,60 @@ mod tests {
         }
     }
 
+    /// PRD #2557 decision 6 (2026-11-28): the seed carries exactly one line
+    /// about the fleet view, saying the deck may ask for one and that its
+    /// request says how. The catalog is NOT given here, nor are the commands
+    /// that print it and send a view: a compacted or cleared session loses
+    /// whatever the seed taught and the deck cannot tell, so every request
+    /// names them afresh. Checked against the catalog itself, so a component
+    /// added to it later is covered without editing this test.
+    #[test]
+    fn dispatcher_seed_says_the_deck_may_ask_for_a_fleet_view_and_nothing_more() {
+        let seed = dispatcher_seed_prompt();
+        let fleet_lines: Vec<&str> = seed
+            .lines()
+            .filter(|line| line.to_lowercase().contains("fleet"))
+            .collect();
+        assert_eq!(
+            fleet_lines.len(),
+            1,
+            "the seed must carry exactly one line about the fleet view, got {fleet_lines:#?}"
+        );
+        let line = fleet_lines[0];
+        for required in [
+            "The deck may ask you for a fleet view",
+            "its request says how",
+        ] {
+            assert!(
+                line.contains(required),
+                "the fleet-view line must say {required:?}, got {line:?}"
+            );
+        }
+        let words: std::collections::HashSet<&str> = seed
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .collect();
+        for component in crate::fleet_view::COMPONENTS {
+            assert!(
+                !words.contains(component.name),
+                "the seed must not carry the fleet-view catalog, found component {:?}",
+                component.name
+            );
+        }
+        for banned in [
+            crate::fleet_view::CATALOG_ID,
+            "A2UI",
+            "createSurface",
+            "fleet catalog",
+            "fleet send",
+        ] {
+            assert!(
+                !seed.contains(banned),
+                "the seed must leave the fleet view's format to the request, found {banned:?}"
+            );
+        }
+    }
+
     /// PRD #220: the flag-ON cycler wiring. `dispatcher_index()` is index
     /// arithmetic over two independently-gated options, which is exactly what
     /// breaks silently — and the only other coverage is the credential-gated e2e

@@ -18441,6 +18441,120 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** ERROR records, the dropped-record count under load (unit-tested in `telemetry::logs`), OTLP/protobuf logs, the logs-specific endpoint variables, or delivery when the backend refuses a batch.
 - **Platform coverage:** mac+linux.
 
+## Test Case Catalog — Fleet view (PRD #2557)
+
+#### fleet-view/cli
+
+##### fleet-view/cli/001 — The binary prints the fleet catalog without a daemon.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_fleet_view.rs`).
+- **Agent:** none.
+- **Asserts:** exit 0; PromptButton, DeckRef, ChoicePicker, TextField and Board appear; neither isolated socket is created.
+- **Does not assert:** desktop rendering or a live dispatcher reading the catalog.
+- **Platform coverage:** mac+linux.
+
+#### fleet-view/send
+
+##### fleet-view/send/001 — A dispatcher's round-three composition is stored with its author and time.
+- **Layer:** L2 headless daemon and CLI, lane 1 (`tests/e2e_fleet_view.rs`).
+- **Agent:** recording stand-in dispatcher; failing stand-in gh prevents network access.
+- **Asserts:** fleet send --file exits 0 with revision 1; ListFleetViews returns the unchanged fixture, dispatcher identity and a parseable composition time; daemon functionality works with experimental off.
+- **Does not assert:** deck-checked reference facts or desktop drawing.
+- **Platform coverage:** mac+linux.
+
+##### fleet-view/send/002 — Invalid compositions are refused with component-specific reasons.
+- **Layer:** L2 headless daemon and CLI, lane 1 (`tests/e2e_fleet_view.rs`).
+- **Agent:** recording stand-in dispatcher.
+- **Asserts:** exit 1 for a Script and a missing child; both offending component ids and reasons appear; no view is stored.
+- **Does not assert:** the remaining validator limits, which belong to catalog unit tests.
+- **Platform coverage:** mac+linux.
+
+##### fleet-view/send/003 — An ordinary pane cannot compose a fleet view.
+- **Layer:** L2 headless daemon and CLI, lane 1 (`tests/e2e_fleet_view.rs`).
+- **Agent:** recording stand-in without dispatcher authoring kind.
+- **Asserts:** exit 1 and a dispatcher-only fleet-view explanation; no dispatcher view is stored.
+- **Does not assert:** hook-token forgery or a real agent's choice to send.
+- **Platform coverage:** mac+linux.
+
+##### fleet-view/send/004 — Unowned agents exclude a dispatcher and its dispatched unit.
+- **Layer:** L2 headless daemon and real dispatch CLI, lane 1 (`tests/e2e_fleet_view.rs`).
+- **Agent:** recording dispatcher, single unit, hand-started pane and hand-started orchestration roles.
+- **Asserts:** ListFleetViews.unowned_agents contains the hand-started pane and roles but not the dispatcher or its unit.
+- **Does not assert:** desktop Table rows or nested dispatched teams.
+- **Platform coverage:** mac+linux.
+
+#### fleet-view/refs
+
+##### fleet-view/refs/001 — Deck-checked references stay separate from the dispatcher's words and retire with the view.
+- **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`).
+- **Agent:** recording stand-in dispatcher; stand-in gh answers PR, issue and default-branch GraphQL lookups without credentials.
+- **Asserts:** no gh calls during two refresh intervals before publication; component-keyed checked_refs report conflicts despite approval and green CI, needs_person with needs-human-eye, a closed issue and failing main CI; the original composition stays unchanged; open PR and main-CI lookups refresh, then a replacement without refs empties checked_refs and stops lookups over three refresh intervals after in-flight calls drain.
+- **Does not assert:** Cards/Fleet wanted-set union, reference failures/backoff, real GitHub access or desktop rendering.
+- **Platform coverage:** mac+linux.
+
+#### fleet-view/cost
+
+##### fleet-view/cost/001 — Reading fleet state without opening Fleet sends nothing to agents.
+- **Layer:** L2 headless daemon and real dispatch CLI, lane 1 (`tests/e2e_fleet_view.rs`).
+- **Agent:** recording stand-in dispatcher and dispatched single unit.
+- **Asserts:** at least six ListFleetViews reads over three seconds leave both inbox histories and captured input unchanged and cause no additional gh calls; the initial dispatch task and dispatch-start notice are acknowledged before measurement.
+- **Does not assert:** an unlimited observation interval or real-agent token billing.
+- **Platform coverage:** mac+linux.
+
+#### fleet-view/request
+
+##### fleet-view/request/001 — Only the selected dispatcher gets one short, deduplicated compose request.
+- **Layer:** L2 headless daemon and attach, lane 1 (`tests/e2e_fleet_view.rs`).
+- **Agent:** two recording dispatchers and one dispatched unit.
+- **Asserts:** RequestFleetView(force:false) with no view sends one deck message bound to the selected dispatcher, naming fleet catalog and fleet send; repeating it preserves asked_at without another message; the unit and other dispatcher receive nothing.
+- **Does not assert:** an agent composing the requested view.
+- **Platform coverage:** mac+linux.
+
+##### fleet-view/request/002 — Fresh views stay cheap, Refresh asks, and old views are requested again.
+- **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`).
+- **Agent:** recording dispatcher.
+- **Asserts:** force:false does not ask for a fresh view; force:true does; an answered revision ages beyond DOT_AGENT_DECK_FLEET_VIEW_MAX_AGE_SECS=3 and an ordinary request sends once, deduplicating its retry.
+- **Does not assert:** the production 600-second default in wall-clock time.
+- **Platform coverage:** mac+linux.
+
+##### fleet-view/request/003 — An unanswered request is marked and publication clears the marker.
+- **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`).
+- **Agent:** recording dispatcher.
+- **Asserts:** DOT_AGENT_DECK_FLEET_VIEW_ANSWER_SECS=1 makes not_answering true without sending another message; publishing a view clears it without new inbox traffic.
+- **Does not assert:** the production 300-second default in wall-clock time or desktop amber styling.
+- **Platform coverage:** mac+linux.
+
+#### fleet-view/control
+
+##### fleet-view/control/001 — A PromptButton sends its exact text once and tracks acknowledgement.
+- **Layer:** L2 headless daemon, CLI, attach and inbox receipt, lane 1 (`tests/e2e_fleet_view.rs`).
+- **Agent:** two recording dispatchers.
+- **Asserts:** FleetControl, naming the listing's `view_id`, preserves Unicode, punctuation and a newline; repeating request_id returns the same message id without another message; only the selected dispatcher receives it; deliveries records source, text, time and state, and becomes delivered after acknowledgement.
+- **Does not assert:** desktop input interpolation, stale-view refusal (fleet-view/control/002) or a live dispatcher acting on the text.
+- **Platform coverage:** mac+linux.
+
+##### fleet-view/control/002 — A press in a replaced dispatcher's view is refused.
+- **Layer:** L2 headless daemon, CLI, attach and inbox receipt, lane 1 (`tests/e2e_fleet_view.rs`).
+- **Agent:** two recording dispatchers in turn in one pane.
+- **Asserts:** a dispatcher stopped and replaced in the same pane publishes revision 1 again with a different `view_id`; a FleetControl naming the old view's id, with the same revision, component id and text, is refused ("no longer shown", nothing sent), and so is one naming no view; the new view's press is delivered with its exact text.
+- **Does not assert:** a daemon restart (the store is in memory, so nothing survives it to press) or the desktop's handling of the refusal.
+- **Platform coverage:** mac+linux.
+
+##### fleet-view/control/003 — A control's values are checked against the view's inputs.
+- **Layer:** L2 headless daemon, CLI, attach and inbox receipt, lane 1 (`tests/e2e_fleet_view.rs`).
+- **Agent:** one recording dispatcher.
+- **Asserts:** a PromptButton press whose ChoicePicker value is not one of the picker's options is refused; a press of twelve adjacent TextField placeholders whose final literal is missing is refused within seconds (the daemon fills the template from the values rather than searching the text); neither sends anything; the picker's button with an offered option is delivered as exactly its filled text.
+- **Does not assert:** every value rule (unit tests in `src/fleet_view.rs` cover multiplicity, duplicates, text bounds and repeated paths) or desktop drawing.
+- **Platform coverage:** mac+linux.
+
+#### fleet-view/live
+
+##### fleet-view/live/001 — A real dispatcher composes the fleet view it is asked for and acts on a pressed control.
+- **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_fleet_view_live.rs`, `#![cfg(all(feature = "e2e", feature = "e2e-live"))]`): a real interactive dispatcher opened through the new-pane form's dispatcher mode, so it runs with the deck's real seed and its fleet line; the test sends what the desktop sends (`request-fleet-view {force:false}`, `fleet-control`) over the sandbox daemon's attach socket.
+- **Agent:** Claude Code on Haiku, through a launcher with `--allowedTools Bash Read Write`; imported credentials and per-folder trust seeded for the fixture directory.
+- **Asserts:** five ListFleetViews reads of an idle dispatcher add nothing to its inbox and set no request; an ordinary open asks the dispatcher with no view, and the deck's compose request bound to its agent is acknowledged; the dispatcher's own `fleet send` stores a view (revision 1 or more, so validated) with a PromptButton; pressing the view's `Delete <sentinel>` button with its exact text reads delivered in the listing's deliveries; the dispatcher then deletes the uniquely named sentinel file, which it was told to leave alone until the user decides.
+- **Does not assert:** the view's layout beyond its buttons; desktop drawing (desktop tests); deck-checked reference facts; that the first send was accepted (a refused send fixed and resent is the designed loop, and the test reports whether a refusal appeared on the dispatcher's screen).
+- **Platform coverage:** mac+linux, on a developer's machine only (lane 2 runs nowhere in CI).
+
 ## Test Case Catalog — Failed tool calls (issue #1835)
 
 ##### hooks/install/024 — Claude Code's `PostToolUseFailure` hook is installed for a Claude Code that accepts it, and only then.

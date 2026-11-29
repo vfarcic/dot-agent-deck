@@ -68,7 +68,7 @@ OWNER=$(gh repo view --json owner --jq .owner.login)
 REPO=$(gh repo view --json name --jq .name)
 ```
 
-Never hardcode a login. This repo has two maintainers and a hardcoded one silently hands the other person somebody else's queue. No task needs the other maintainer's login: `.github/CODEOWNERS` requests their review on every PR.
+Never hardcode a login: whoever else runs this skill, under another account, would silently get somebody else's queue.
 
 **Then pass `--repo "$OWNER/$REPO"` on every `gh` call below.** Without it `gh` re-resolves the repo from the cwd on each invocation, so a run from inside a dispatch worktree can query a different remote than the one just resolved.
 
@@ -97,7 +97,7 @@ Four notes on the rest:
 
 - **`--limit` is a bound you must act on, not a disclaimer.** `gh issue list` defaults to **30** and silently truncates at whatever limit is in force. The `jq 'length'` line is the check: a count equal to `$LIMIT` means raise it and re-run. A truncated queue looks exactly like a complete one.
 - **The label is the only reliable signal, not the title.** Titles are inconsistent here — of the 39 open PRD-labelled issues on 2026-08-25, some read `PRD: …` (#635, #627) and some do not (#468, #421, #242, #190). A title-prefix filter would drop the second group.
-- **Assignment on this repo is sparse.** On 2026-08-25, 0 of those 39 had any assignee, so the assignee filter admitted everything. That does not make it useless — it is what keeps two maintainers from colliding once assignment is in use, which is what step 6 puts into use.
+- **Assignment on this repo is sparse.** On 2026-08-25, 0 of those 39 had any assignee, so the assignee filter admitted everything. That does not make it useless — it is what keeps two accounts from colliding once assignment is in use, which is what step 6 puts into use.
 - **The `in-progress` label is excluded whoever the PRD is assigned to**, because the assignee cannot tell two machines of one account apart (issue #2381). [`issue-claim`](../issue-claim/SKILL.md) defines the label and what happens to issues assigned before it existed; step 4d reports the claims it holds back.
 
 Keep the full JSON rather than printing from it and discarding: steps 3, 5 and 8 all need bodies, and re-fetching them one at a time is both slower and a second chance to get the filter wrong.
@@ -294,7 +294,7 @@ Ask **which** PRDs too, unless the runner already named them. Relative priority 
 
 ## Step 6 — Claim, then name
 
-**Claim every PRD being dispatched, with [`issue-claim`](../issue-claim/SKILL.md)'s "Claim" section**: it assigns the runner and adds the `in-progress` label in one edit, reading the state immediately before the write and both halves back after it. This is a hard step, not a courtesy: it is what stops the other maintainer, and a second machine running as the same account, from starting the same work, and the whole point of dispatching is that nobody is watching the issue while the unit runs — for a PRD, possibly for hours. The commands, what each read must show, and why it narrows the race without closing it are there, not here.
+**Claim every PRD being dispatched, with [`issue-claim`](../issue-claim/SKILL.md)'s "Claim" section**: it assigns the runner and adds the `in-progress` label in one edit, reading the state immediately before the write and both halves back after it. This is a hard step, not a courtesy: it is what stops another account, and a second machine running as the same account, from starting the same work, and the whole point of dispatching is that nobody is watching the issue while the unit runs — for a PRD, possibly for hours. The commands, what each read must show, and why it narrows the race without closing it are there, not here.
 
 - **A collision at the first read aborts this candidate**: report it in step 9 and take the next one.
 - **Keep the first read's assignees with the candidate**: backing out later removes `$ME` only if that read showed nobody assigned.
@@ -378,7 +378,7 @@ The cost is that under `--single` there is no wrapper to nest under, so a file o
 
 Two things `/prd-full` cannot supply on its own, both of which the task must:
 
-- **The isolation is already done.** `/prd-full` aborts unless given both `prdNumber` and `mode`, and `mode: worktree` would invoke `/worktree-prd`, whose `create.sh` cuts a *second* worktree at `../<repo>-prd-<n>-<title-slug>` off the local `main` — outside the pane's cwd and outside anything the deck tracks. `mode: branch` is the answer, plus an explicit instruction to skip the branch-creation steps, since the unit is already on `agent/dispatch-prd-<n>`.
+- **The isolation is already done.** `/prd-full` aborts unless given both `prdNumber` and `mode`, and `mode: worktree` would invoke `/worktree-prd`, whose `create.sh` cuts a *second* worktree at `../<repo>-prd-<n>-<title-slug>` off a freshly fetched `origin/main` — outside the pane's cwd and outside anything the deck tracks. `mode: branch` is the answer, plus an explicit instruction to skip the branch-creation steps, since the unit is already on `agent/dispatch-prd-<n>`.
 - **Nobody may be watching when it finishes.** Its completion report reaches the pane that dispatched it, which may be unattended, so the notification block below is how the user hears that it stopped, and is the reason this shape needs a task at all beyond one sentence.
 
 <!-- The RWX bullet in the task below is a deliberate copy of docs/develop/rwx.md's "For agents": a dispatched unit cannot follow a link back to this skill. Keep it, issue-queue's gates bullet and rwx.md naming the same commands. -->
@@ -555,8 +555,7 @@ answered and resolved, request the agent review LAST (CLAUDE.md rule 8):
 `gh workflow run pr-review-batch.yml -f pr_number=<n> -f dry_run=false`.
 Watch that run and read `gh pr view <n> --json reviewDecision`; on
 CHANGES_REQUESTED fix, run the gates, push, reply and resolve, and request
-again, at most three rounds. The other maintainer needs no request:
-.github/CODEOWNERS asks them when the PR opens. Then STOP. Do not merge. Per CLAUDE.md rule 8
+again, at most three rounds. Then STOP. Do not merge. Per CLAUDE.md rule 8
 nobody merges their own unapproved PR, and for an admin account that would
 succeed silently rather than fail. Do not arm auto-merge either (CLAUDE.md
 rule 8): it would merge the moment the approval lands, with nobody present to
@@ -656,8 +655,7 @@ lifecycle, and it covers what /prd-full does not.
   Under dispatch that pause is where this unit ENDS: send the merge-gate
   notification, report, and stop. Do not merge, and do not delegate a merge.
   Per CLAUDE.md rule 8 nobody merges their own unapproved PR, and for an admin
-  account that would succeed silently rather than fail. The other maintainer
-  needs no request: .github/CODEOWNERS asks them when release opens the PR.
+  account that would succeed silently rather than fail.
   The agent review belongs to your template's step 6 path after the user's
   go-ahead, so do not request it before this stop.
   The merge happens after this unit has ended, so the PR must already carry
@@ -680,7 +678,7 @@ Note what is **absent** from that template and deliberately so: the gate list fr
 
 **Check the disk first, as [`dispatch-base`](../dispatch-base/SKILL.md#before-each-dispatch-check-the-disk) says**: a PRD unit's build is among the heaviest a queue starts.
 
-Re-check **immediately before each dispatch**, not once for the batch, give up the claim on a PRD that is then not dispatched, and handle a refused `dispatch`, exactly as [`/issue-queue`'s "Immediately before each dispatch"](../issue-queue/SKILL.md#immediately-before-each-dispatch) says. PRDs move: a document can land, a first PR can open, the other maintainer can claim one. Read that section's steps 3a–3c as this skill's steps 4a–4c.
+Re-check **immediately before each dispatch**, not once for the batch, give up the claim on a PRD that is then not dispatched, and handle a refused `dispatch`, exactly as [`/issue-queue`'s "Immediately before each dispatch"](../issue-queue/SKILL.md#immediately-before-each-dispatch) says. PRDs move: a document can land, a first PR can open, another account can claim one. Read that section's steps 3a–3c as this skill's steps 4a–4c.
 
 ## Step 9 — Report where the work went
 

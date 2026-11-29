@@ -2865,10 +2865,12 @@ must_name   = ["message", "messages"]
 # it did not ship.
 [[commands]]
 id          = "set_overview_mode"
-description = """Switch the agent dashboard between its two views: the table (one row per agent)
-and the cards (one card per agent, the agents each one started in a tree under it, showing what
-each agent is doing and what it needs). Use when the user asks to show cards, the card view, switch to
-cards, show the table, the list view, or back to the table. Set `view` to "table" or "cards".
+description = """Switch the agent dashboard between its views: the table (one row per agent),
+the cards (one card per agent, the agents each one started in a tree under it, showing what
+each agent is doing and what it needs) and, where the dashboard offers it, the fleet (each
+dispatcher's own view of the work it runs, with the buttons it offers). Use when the user asks to show
+cards, the card view, switch to cards, show the table, the list view, back to the table, show the
+fleet or the fleet view. Set `view` to "table", "cards" or "fleet".
 Showing the dashboard itself is `open_overview`; filtering its rows is `filter_dashboard`. Read
 `dashboard` beside this table: while `dashboard.needs_you_only` is true, "show all cards", "show
 every card" and "show all" are NOT this one: they turn Needs you only off,
@@ -2878,12 +2880,162 @@ invoke      = "setOverviewMode"
 screens     = ["overview"]
 unavailable_hint = "the dashboard's view changes on the agent dashboard"
 report      = "Showing {view}."
-asks_to     = "switch the agent dashboard between the table and the cards"
+asks_to     = "switch the agent dashboard between the table, the cards and the fleet"
 try_saying  = "show cards"
 
   [[commands.params]]
   name = "view"
   kind = "overview_mode"
+
+# PRD #2557 — the Fleet view's Refresh, by voice: every dispatcher Fleet shows
+# is asked for a fresh view, as each one's Refresh asks.
+[[commands]]
+id          = "refresh_fleet_view"
+description = """Ask the dispatchers on the agent dashboard's Fleet view for a fresh view now, as the
+Refresh beside each one does. Use when the user says "refresh fleet view", "refresh the fleet",
+"update the fleet view" or "ask the dispatcher for a new view". Switching the dashboard to the Fleet
+view is `set_overview_mode`; the dashboard's own Refresh, which reconnects to the daemons, is not
+this one."""
+invoke      = "refreshFleetView"
+screens     = ["overview"]
+unavailable_hint = "the Fleet view is refreshed from the agent dashboard"
+report      = "Asked for a fresh fleet view."
+asks_to     = "ask the dispatchers for a fresh fleet view"
+try_saying  = "refresh fleet view"
+
+# PRD #2557 — a button a dispatcher composed in its Fleet view, pressed by its
+# text: the button sends exactly the text it shows to that dispatcher.
+[[commands]]
+id          = "press_fleet_control"
+description = """Press one button of a dispatcher's view on the agent dashboard's Fleet view. Every such
+button shows exactly the text it sends to the dispatcher, such as "Hold #2523" or "Merge it". Use
+when the user says "press <the button's text>", "click <text>" or "send <text>" while the Fleet view
+is shown. Set `text` to the words of the button's text exactly as the user said them, without
+punctuation such as `#` ("hold 2523" for "Hold #2523"). A button on an agent's card is
+`run_card_action`; typing a reply to an agent is not this one."""
+invoke      = "pressFleetControl"
+screens     = ["overview"]
+unavailable_hint = "a Fleet view's buttons are pressed on the agent dashboard's Fleet view"
+report      = "Sent {text}."
+asks_to     = "press one button of a dispatcher's Fleet view"
+try_saying  = "press {text}"
+
+  [[commands.params]]
+  name = "text"
+  kind = "card_action"
+
+# PRD #2557 — a Fleet button whose last press was not confirmed (its answer
+# did not arrive, so it may have been sent) waits until a listing shows that
+# press sent; this sends its text again as a new press, which the dispatcher
+# may then get twice. Pressing it with `press_fleet_control` is refused.
+[[commands]]
+id          = "send_fleet_control_again"
+description = """Send the text of one button of a dispatcher's view on the agent dashboard's Fleet view again,
+after its last press was not confirmed and the button says it may have been sent. It is sent as a
+new press, so the dispatcher may get the text twice. Use only when the user says "send <the
+button's text> again", "press <text> again" or "resend <text>" while the Fleet view is shown. Set
+`text` to the words of the button's text exactly as the user said them, without punctuation such as
+`#`. A first press of a button, "press <text>" or "send <text>", is `press_fleet_control`."""
+invoke      = "sendFleetControlAgain"
+screens     = ["overview"]
+unavailable_hint = "a Fleet view's buttons are sent again on the agent dashboard's Fleet view"
+report      = "Sent {text} again."
+asks_to     = "send a Fleet view button's text again, possibly twice"
+try_saying  = "send {text} again"
+
+  [[commands.params]]
+  name = "text"
+  kind = "card_action"
+
+# PRD #2557 (round 15) — the user checked an unconfirmed Fleet press (its
+# answer did not arrive, so it may have been sent) and wants the button back
+# without sending: this clears it and sends nothing. It is the recovery for a
+# press that never reached the deck or whose delivery is no longer listed.
+[[commands]]
+id          = "dismiss_fleet_uncertain"
+description = """Clear the warning on one button of a dispatcher's view on the agent dashboard's Fleet view whose
+last press was not confirmed, without sending anything, so the button can be pressed again. Use
+only when the user says "I checked <the button's text>", "I checked, clear <text>" or "dismiss
+<text>" while the Fleet view is shown. Set `text` to the words of the button's text exactly as the
+user said them, without punctuation such as `#`. Sending the text again is
+`send_fleet_control_again`; emptying a choice is `clear_fleet_choice`."""
+invoke      = "dismissFleetUncertain"
+screens     = ["overview"]
+unavailable_hint = "a Fleet view's unconfirmed presses are cleared on the agent dashboard's Fleet view"
+report      = "Cleared the unconfirmed press of {text}. Nothing was sent."
+asks_to     = "clear a Fleet view button's unconfirmed press without sending anything"
+try_saying  = "I checked {text}"
+
+  [[commands.params]]
+  name = "text"
+  kind = "card_action"
+
+# PRD #2557 — an option of a ChoicePicker a dispatcher composed in its Fleet
+# view, picked by its words. A pick sends nothing: it fills the text a button
+# shows, which is then pressed with `press_fleet_control`.
+[[commands]]
+id          = "pick_fleet_choice"
+description = """Pick an option of a choice (checkboxes, chips or a dropdown) in a dispatcher's view on the
+agent dashboard's Fleet view, such as "merge" or "a third segment". Use when the user says
+"pick <option>", "choose <option>", "select <option>" or "tick <option>" while the Fleet view is
+shown; several options of one choice are said together, "pick alpha and beta". Set `text` to the
+option's words exactly as the user said them, the options joined with "and" when there are several.
+A pick sends nothing to the dispatcher: it fills the text a button shows, and pressing that button
+is `press_fleet_control`. Switching the dashboard's view is `set_overview_mode`."""
+invoke      = "pickFleetChoice"
+screens     = ["overview"]
+unavailable_hint = "a Fleet view's choices are picked on the agent dashboard's Fleet view"
+report      = "Picked {text}."
+asks_to     = "pick an option of a dispatcher's Fleet view"
+try_saying  = "pick {text}"
+
+  [[commands.params]]
+  name = "text"
+  kind = "card_action"
+
+# PRD #2557 — the other half of a pick: an option taken back out of a Fleet
+# view's ChoicePicker. Sends nothing either. Emptying a whole choice is
+# `clear_fleet_choice`, a separate row, so the verb the user said reaches the
+# desktop and "unpick" never clears a choice that happens to share the words.
+[[commands]]
+id          = "unpick_fleet_choice"
+description = """Take an option back out of a choice (checkboxes, chips or a dropdown) in a dispatcher's view on
+the agent dashboard's Fleet view. Use when the user says "unpick <option>", "untick <option>",
+"deselect <option>" or "remove <option>" while the Fleet view is shown. Set `text` to the option's
+words exactly as the user said them, several joined with "and". It sends nothing to the dispatcher:
+it changes the text a button shows. Emptying a whole choice ("clear <label>", "clear picks") is
+`clear_fleet_choice`, never this one; picking an option is `pick_fleet_choice`."""
+invoke      = "unpickFleetChoice"
+screens     = ["overview"]
+unavailable_hint = "a Fleet view's choices are changed on the agent dashboard's Fleet view"
+report      = "Unpicked {text}."
+asks_to     = "unpick an option of a dispatcher's Fleet view"
+try_saying  = "unpick {text}"
+
+  [[commands.params]]
+  name = "text"
+  kind = "card_action"
+
+# PRD #2557 — a whole Fleet ChoicePicker emptied, named by its label (or
+# "picks" when one choice holds any). Sends nothing.
+[[commands]]
+id          = "clear_fleet_choice"
+description = """Empty a whole choice (checkboxes, chips or a dropdown) in a dispatcher's view on the agent
+dashboard's Fleet view. Use when the user says "clear <choice's label>" or "clear picks" while the
+Fleet view is shown. Set `text` to the choice's label exactly as the user said it, or to "picks" for
+"clear picks". It sends nothing to the dispatcher: it changes the text a button shows. Taking one
+option out ("unpick <option>") is `unpick_fleet_choice`; clearing the dashboard's needs-you filter or
+its card selection is not this one."""
+invoke      = "clearFleetChoice"
+screens     = ["overview"]
+unavailable_hint = "a Fleet view's choices are changed on the agent dashboard's Fleet view"
+report      = "Cleared {text}."
+asks_to     = "clear a choice of a dispatcher's Fleet view"
+try_saying  = "clear {text}"
+
+  [[commands.params]]
+  name = "text"
+  kind = "card_action"
 
 [[commands]]
 id          = "show_agent_card"
