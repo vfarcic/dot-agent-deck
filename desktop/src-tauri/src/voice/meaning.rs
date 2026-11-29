@@ -250,6 +250,7 @@ impl Place {
                 let view = match dashboard.view {
                     DashboardView::Table => "Table",
                     DashboardView::Cards => "Cards",
+                    DashboardView::Fleet => "Fleet",
                 };
                 if dashboard.needs_you_only {
                     format!(
@@ -258,10 +259,7 @@ impl Place {
                          or every agent or card, again asks to turn Needs you only off."
                     )
                 } else {
-                    format!(
-                        " The dashboard shows its {view} view, with Needs you only off: every agent \
-                         is already listed."
-                    )
+                    format!(" The dashboard shows its {view} view, with Needs you only off.")
                 }
             }
             _ => String::new(),
@@ -1123,10 +1121,7 @@ mod tests {
         );
         let plain = system(Place::of(Screen::Overview, None, None).dashboard(Some(&off)));
         assert!(
-            plain.contains(
-                "The dashboard shows its Cards view, with Needs you only off: every agent is \
-                 already listed."
-            ),
+            plain.contains("The dashboard shows its Cards view, with Needs you only off."),
             "{plain}"
         );
         let undeclared = system(Place::of(Screen::Overview, None, None));
