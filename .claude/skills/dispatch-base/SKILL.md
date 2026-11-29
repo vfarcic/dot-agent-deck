@@ -20,7 +20,7 @@ This is where the base step for **every** dispatch in this repo is defined: an a
 
 **Once before the first dispatch of a batch, never between two.** A batch is every unit dispatched for one request: one ad-hoc ask, or one queue run. Updating mid-batch splits it across two bases, and the units already started keep the old one. A later, separate request is a new batch and runs this again.
 
-A dispatching skill may say otherwise for its own flow. `/issue-queue` re-runs it before every dispatch when its bug-fix units merge their own PRs, because there the loop itself moves `main` between dispatches; that exception, and why, is in its step 0.
+A dispatching skill may say otherwise for its own flow. `/issue-queue` re-runs it before every dispatch when its non-feature units merge their own PRs, because there the loop itself moves `main` between dispatches; that exception, and why, is in its step 0.
 
 **An ad-hoc run of dispatches ends the way the queue runs do.** Once every unit of the request has finished (its PR merged, closed or waiting for a person, or the unit stopped without one), follow [`code-cleanup`](../code-cleanup/SKILL.md)'s "At the end of a dispatch run": it dispatches the cleanup modes that are due, starting with a second pass of this skill, since the run's merges have moved `origin/main`. The runner can skip it; that section says when.
 

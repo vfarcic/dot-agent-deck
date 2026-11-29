@@ -432,7 +432,7 @@ GATES — CLAUDE.md is the authority, this is the summary:
 - Per task: the helper's plan, PLUS the tests covering what the task touched —
   any tier, credentialed included. Find them via tests/CATALOG.md, the `#[spec]`
   annotations, or `cargo xtask list-tests`, and NAME them in the report.
-- Before the PR: NOTHING extra in full. Issue #502 removed the full
+- Before the PR: NOTHING extra in full. There is no full
   `cargo test-e2e` obligation — lane 1 runs in CI on every PR, so read that run
   rather than reproducing it. Say this explicitly in the unit, because an agent
   reading an older PRD will otherwise run the full tier for tens of minutes on
@@ -493,7 +493,7 @@ GATES — CLAUDE.md is the authority, this is the summary:
   `cross-version` CI job as the cross-version run instead of running the
   harness locally (.claude/skills/pr-create/SKILL.md step 1 has the rest).
 - CLAUDE.md rule 10: do not hard-wrap Markdown prose.
-- A changelog fragment via the dot-ai-changelog-fragment skill.
+- A changelog fragment via the dot-ai-changelog-fragment skill, only when a user can observe the change (CLAUDE.md rule 19; a semantic contract break gets its .breaking.md regardless, rule 12).
 
 NOTIFY WHEN YOU STOP — NOBODY MAY BE WATCHING. Your completion report goes to
 the pane that dispatched you, which may be unattended, so a run that ends "PR
@@ -672,7 +672,7 @@ lifecycle, and it covers what /prd-full does not.
 
 Note what is **absent** from that template and deliberately so: the gate list from 8a. Workers get the gates from their own role templates — `compose_worker_task_file` (in `src/state.rs`) wraps each delegated task under `{role_template}\n\n## Task\n\n{task}` per delegation, so coder is already told to run `cargo xtask affected-checks --run` before committing, and tester is already told which tier a test belongs in and about CLAUDE.md rule 7's Scenario comments. Restating them at the orchestrator, which never runs a gate itself, adds a second copy that can disagree with the first. **Workers need no change from this skill at all** — that composition is separate and already correct.
 
-**The bullet on reds is the one obligation the team template does carry, and the reason is the reverse of that absence.** The absence rests on the worker role templates already carrying the gates; on CLAUDE.md rule 6 they are silent (in `.dot-agent-deck.toml` only the orchestrator template names it), so a worker meets it only in CLAUDE.md itself — which is where the units `/issue-queue` dispatched met it too, before they re-ran seven reds to green and only reported them (that skill records the 2026-10-01 report). Only the orchestrator, which reads every worker's report, is placed to send a re-run-to-green back as unfinished. The single template carries the same sentence in its GATES list.
+**The bullet on reds is the one obligation the team template does carry, and the reason is the reverse of that absence.** The absence rests on the worker role templates already carrying the gates; on CLAUDE.md rule 6 they are silent (in `.dot-agent-deck.toml` only the orchestrator template names it), so a worker meets it only in CLAUDE.md itself — which is where the units `/issue-queue` dispatched met it too, before they re-ran seven reds to green and only reported them ([`docs/develop/e2e-lanes.md`](../../../docs/develop/e2e-lanes.md#a-red-you-meet-is-yours) records the 2026-10-01 report). Only the orchestrator, which reads every worker's report, is placed to send a re-run-to-green back as unfinished. The single template carries the same sentence in its GATES list.
 
 **The one line about *where* those gates run is not an exception to that absence.** It is in both templates because it is not a gate — it is a fact about the box, and the orchestrator is the only role in a team that knows how loaded the box is and how many workers it is about to put on it. A worker told to run `cargo clippy` and nothing else has no basis for choosing between here and a runner; the orchestrator does, and it is the one delegating.
 
