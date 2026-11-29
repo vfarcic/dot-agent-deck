@@ -24,7 +24,7 @@ const nothingToDismiss = (text: string) => (text === ""
   : `Nothing changed: no press of “${displayText(text, DISPLAY_LIMITS.name)}” is waiting to be confirmed.`);
 
 /** What a Refresh says when the deck did not ask the dispatcher again: an earlier request is still unanswered. */
-export const FLEET_REFRESH_SKIPPED = "The dispatcher was not asked again: it has not answered the last request for a fresh view yet.";
+const FLEET_REFRESH_SKIPPED = "The dispatcher was not asked again: it has not answered the last request for a fresh view yet.";
 const noSuchButton = (text: string) => `No button on the Fleet view says “${displayText(text, DISPLAY_LIMITS.name)}”, so nothing was sent.`;
 const ambiguousButton = (text: string, count: number) => `${count} buttons on the Fleet view match “${displayText(text, DISPLAY_LIMITS.name)}”, so nothing was sent. Say the whole text of the one you mean.`;
 const NEEDS_INPUT = "That button needs a choice or some text first; it sends nothing until it shows its whole text.";

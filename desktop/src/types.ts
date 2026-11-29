@@ -729,7 +729,7 @@ export interface FleetDelivery {
 }
 
 /** A dispatcher's latest view: its revision, when the deck took it, and its messages. */
-export interface FleetViewSnapshot {
+interface FleetViewSnapshot {
   revision: number;
   /** The view's identity, never reused: a control names it, so a press acts only on the view it was made in. */
   viewId: string;
