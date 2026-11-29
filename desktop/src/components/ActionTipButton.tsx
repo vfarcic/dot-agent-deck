@@ -99,8 +99,13 @@ export function ActionTipButton({ tip, unavailable = false, onClick, onFocus, on
   const id = useId();
   const own = useRef<HTMLButtonElement>(null);
   const [at, setAt] = useState<TipLayout | undefined>(undefined);
-  const [hovered, setHovered] = useState(false);
-  const [focused, setFocused] = useState(false);
+  // Read by the other handler as soon as one has run, not at the next render
+  // (issue #2277): in WebKit on macOS a click on the focused button takes its
+  // focus away, and a blur that read `hovered` from a render the pointer's
+  // arrival had not reached yet closed the tooltip under the pointer and
+  // forgot it had been drawn cut, so the press sent a cut text directly.
+  const hovered = useRef(false);
+  const focused = useRef(false);
   // Final audit A4: whether the tooltip has been drawn cut since it was last
   // shown. A press then asks for the whole text even when the window has
   // since grown to hold it: nothing says the newly drawn text was read.
@@ -150,23 +155,23 @@ export function ActionTipButton({ tip, unavailable = false, onClick, onFocus, on
   }, [shown, tip]);
   const show = (event: FocusEvent<HTMLButtonElement>) => {
     onFocus?.(event);
-    setFocused(true);
+    focused.current = true;
     place(event.currentTarget);
   };
   const hide = (event: FocusEvent<HTMLButtonElement>) => {
     onBlur?.(event);
-    setFocused(false);
-    if (!hovered) close();
+    focused.current = false;
+    if (!hovered.current) close();
   };
   const enter = (event: MouseEvent<HTMLButtonElement>) => {
     onMouseEnter?.(event);
-    setHovered(true);
+    hovered.current = true;
     place(event.currentTarget);
   };
   const leave = (event: MouseEvent<HTMLButtonElement>) => {
     onMouseLeave?.(event);
-    setHovered(false);
-    if (!focused) close();
+    hovered.current = false;
+    if (!focused.current) close();
   };
   const key = (event: KeyboardEvent<HTMLButtonElement>) => {
     onKeyDown?.(event);

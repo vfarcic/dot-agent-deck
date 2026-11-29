@@ -114,6 +114,12 @@ test.describe("scroll indicators", () => {
     await page.keyboard.down("ArrowDown");
     await expect.poll(top, { intervals: [20] }).toBeGreaterThan(0);
     await page.keyboard.up("ArrowDown");
+    // Held, it can reach the bottom before the key is let go (twice in three
+    // full runs on GitHub's macOS runner), where End below has nowhere to
+    // move it, so the dashboard goes back to the top first.
+    await settled();
+    await region.evaluate((element) => element.scrollTo({ top: 0, behavior: "instant" }));
+    await expect.poll(top).toBe(0);
 
     // Settings leaves the dashboard's rows mounted, so this is the stand-down
     // for an open dialog rather than the handler being absent. First with
