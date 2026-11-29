@@ -42,7 +42,7 @@ RULESET_NAME="${RULESET_NAME:-main-protected}"
 #
 # `.github/CODEOWNERS` exists but is not a second gate: it holds a single
 # pathless rule (`* @vfarcic`) and `require_code_owner_review` stays false
-# below, so a code owner's approval is not what satisfies this count. It is there
+# below, so a code owner's approval is not required; any approval counts. It is there
 # purely as a ROUTER — GitHub omits the author when auto-requesting review from
 # code owners, so the rule requests the owner's review on a pull request someone
 # else opens, and nobody's on the owner's own. What was deliberately rejected is
