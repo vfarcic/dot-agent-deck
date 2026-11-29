@@ -215,8 +215,13 @@ getrandom = "0.4"
 # from this Linux box. Writing Rust-side makes it one code path on every
 # platform, and the one the driver tier's `terminal_002` drives on Linux.
 #
-# WRITE ONLY. `capabilities/default.json` grants `allow-write-text` and nothing
-# else: the page can put text on the clipboard but never read it. The frontend
+# TEXT ONLY. `capabilities/default.json` grants `allow-write-text` and, since
+# issue #1964, `allow-read-text`, and nothing else: on macOS a paste into an
+# agent's terminal reads the clipboard from here, because WKWebView's paste
+# event was seen carrying older text than the clipboard held. Nothing answers
+# an agent's OSC 52 read request (`src/lib/osc52.ts`), so an agent still cannot
+# read what the user copied; that now rests on that code rather than on the
+# capability as well. The frontend
 # calls the plugin's command through `@tauri-apps/api/core`'s `invoke` rather
 # than through `@tauri-apps/plugin-clipboard-manager`, so there is no npm half
 # for Renovate's two lanes to move out of step with this crate (the #1358
