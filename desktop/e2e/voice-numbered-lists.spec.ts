@@ -377,9 +377,17 @@ test.describe("numbered lists while voice is on", () => {
   test("open agent 3 opens the dashboard agent showing 3", async ({ page }) => {
     await openWithSpeech(page, "docs", ["open agent 3"]);
     await selectOverview(page);
+    /* Read the third row before Voice turns on, as row 13 above is: the
+       scripted utterance is answered as soon as it does, and the agent pane it
+       opens takes the numbers off the dashboard's rows, so a read of "3." after
+       that races the answer (WebKit on GitHub's macOS runner lost it, on `main`
+       too; issue #2277). That Voice numbers the rows in this order is
+       `dashboard agent rows number across daemons` above. */
+    const third = page.locator(".overview-row").nth(2);
+    await expect(third).toHaveAccessibleName("Open Contract review agent");
     await turnOnVoice(page);
-    await expect(page.getByRole("row", { name: /^3\./ })).toHaveCount(1);
     await expect(page.getByTestId("agent-pane-overlay")).toBeVisible();
+    await expect(page.getByTestId("agent-pane-overlay").getByRole("article", { name: "Contract review" })).toBeVisible();
     await expect(page.getByTestId("agent-pane-overlay").locator(".agent-assignment p"))
       .toHaveText("Check the payment API for breaking changes.");
     await expect(page.getByTestId("voice-report")).not.toContainText("no matching action");

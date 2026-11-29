@@ -1,5 +1,6 @@
 import { expect } from "@playwright/test";
 import { test } from "./support/load-budget";
+import { nextControl } from "./support/host";
 import { enterDeck, ROW_EDGE } from "./support/overview";
 
 /**
@@ -112,7 +113,7 @@ test.describe("the agent pane is a real modal", () => {
     await expect(voiceTrigger).toBeVisible();
 
     for (let press = 0; press < 20; press += 1) {
-      await page.keyboard.press("Tab");
+      await page.keyboard.press(nextControl(page));
       const inside = await overlay.evaluate((node) => {
         const active = document.activeElement;
         // `<body>` is where a browser parks focus when it wraps past the last

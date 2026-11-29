@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { nextControl, previousControl } from "./support/host";
 
 /**
  * PR #2491 (the maintainer, 2026-11-25) — the shortcuts to the Card actions
@@ -54,7 +55,7 @@ async function tabTo(page: Page, start: Locator, target: Locator, limit = 12): P
   await start.focus();
   for (let at = 0; at < limit; at += 1) {
     if (await target.evaluate((node) => node === document.activeElement)) return;
-    await page.keyboard.press("Tab");
+    await page.keyboard.press(nextControl(page));
   }
   await expect(target).toBeFocused();
 }
@@ -135,7 +136,7 @@ for (const width of WIDTHS) {
       expect(Math.abs(heading!.y + heading!.height / 2 - (button!.y + button!.height / 2)), "on the heading's line").toBeLessThan(8);
       // Next in the keyboard order before the action icons it sits above.
       await actions.getByTestId("action-icon-group").getByRole("button").first().focus();
-      await page.keyboard.press("Shift+Tab");
+      await page.keyboard.press(previousControl(page));
       await expect(edit).toBeFocused();
       await page.keyboard.press("Enter");
       const editor = page.getByRole("dialog", { name: `Card actions: ${local}` });

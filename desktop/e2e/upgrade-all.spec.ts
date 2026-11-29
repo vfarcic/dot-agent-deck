@@ -60,9 +60,26 @@ test.describe("Upgrade all daemons from the dashboard", () => {
   test("Stop after this daemon starts no further deck", async ({ page }) => {
     await openUpgradeFleet(page);
     await page.getByTestId("overview-upgrade-all").click();
-    await page.getByTestId("upgrade-all-start").click();
-    // Stop is offered while the first deck installs, before its question.
-    await page.getByTestId("upgrade-all-stop").click();
+    // Stop is offered while the first deck installs, before its question,
+    // which the fixture plays as two steps of 250 ms. A second click after
+    // Start's own round trip came too late once in three full runs on
+    // GitHub's macOS runner, with the question already up and Stop gone
+    // (issue #2277), so both are pressed from inside the page, Stop as soon
+    // as it is drawn. The headline below says the press was taken.
+    await expect(page.getByTestId("upgrade-all-start")).toBeEnabled();
+    await page.evaluate(() => new Promise<void>((resolve, reject) => {
+      const timeout = window.setTimeout(() => { observer.disconnect(); reject(new Error("Stop after this daemon was never offered")); }, 10_000);
+      const observer = new MutationObserver(() => {
+        const stop = document.querySelector<HTMLButtonElement>("[data-testid='upgrade-all-stop']");
+        if (!stop) return;
+        observer.disconnect();
+        window.clearTimeout(timeout);
+        stop.click();
+        resolve();
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+      document.querySelector<HTMLButtonElement>("[data-testid='upgrade-all-start']")!.click();
+    }));
     await expect(page.getByTestId("upgrade-all-headline")).toHaveText("Stopping after this daemon…");
     await expect(page.getByTestId("upgrade-all-decision")).toContainText(`Restarting the daemon on ${BUILD_BOX} stops`);
     await page.getByTestId("upgrade-all-keep-current").click();

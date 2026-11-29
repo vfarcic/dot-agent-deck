@@ -1,4 +1,6 @@
+
 import { expect, test, type Page } from "@playwright/test";
+import { nextControl } from "./support/host";
 import { enterDeck, selectOverview } from "./support/overview";
 
 const SETTINGS_KEY = "dot-agent-deck.desktop-settings";
@@ -134,13 +136,15 @@ test.describe("numbered voice choices through the browser fixture", () => {
   }
 
   /** Scenario: a keyboard user can tab from the focused first entry to the
-   * second and activate it with Enter, opening its pane without a pointer. */
+   * second and activate it with Enter, opening its pane without a pointer. In
+   * WebKit on macOS, where Tab skips buttons, that is Option+Tab
+   * (`e2e/support/host.ts`, issue #2277). */
   test("numbered entries are tabbable and keyboard-activatable", async ({ page }) => {
     const choice = await offerChoice(page);
     const first = choice.getByRole("button", { name: firstLabel });
     const second = choice.getByRole("button", { name: secondLabel });
     await expect(first).toBeFocused();
-    await page.keyboard.press("Tab");
+    await page.keyboard.press(nextControl(page));
     await expect(second).toBeFocused();
     await page.keyboard.press("Enter");
     await expect(page.getByText("Opening Desktop implementation.")).toBeVisible();

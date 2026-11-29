@@ -3427,9 +3427,10 @@ function OverviewColumnPicker({ columns, onChange }: { columns: OverviewColumnId
     click that opened the menu — which is the engine-dependent part. Measured
     during the browser tier's bring-up, a real click leaves
     `document.activeElement` on the trigger in Chromium and in Playwright's
-    WebKit. WKWebView, which is what the packaged macOS app renders in, was not
-    measured either way, and Safari on macOS is documented not to focus a
-    `<button>` on click; WebKitGTK under Tauri is the distribution's build and
+    WebKit on Linux; Playwright's WebKit on macOS leaves it off the trigger
+    (issue #2277), as Safari on macOS is documented to. WKWebView, which is what
+    the packaged macOS app renders in, was not measured either way; WebKitGTK
+    under Tauri is the distribution's build and
     moves independently of Playwright's pinned one. #957 was filed as a RISK
     rather than a defect — no failure was seen while that tier was built, and
     none has been reported — and this listener removes the dependency rather
