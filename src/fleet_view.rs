@@ -2497,9 +2497,9 @@ mod tests {
         assert_refused_naming(&not_text, "item", "must be a component id");
     }
 
-    /// Issue #2616: version 1's catalog text is today's, without Item;
-    /// version 2's lists Item and says what it adds; an unknown version
-    /// prints the latest.
+    /// Scenario: print the first and second catalog versions. Only version two
+    /// lists Item and explains that its actions form one decision, while
+    /// independent choices belong in their own Item or Card.
     #[test]
     fn the_catalog_text_is_versioned() {
         let first = catalog_text();
@@ -2509,6 +2509,18 @@ mod tests {
         let second = catalog_text_at(2);
         assert!(second.contains("- `Item`:"));
         assert!(second.contains(ITEM_GUIDANCE));
+        let decision_guidance = second
+            .split("\n\n")
+            .find(|paragraph| {
+                paragraph.contains("`Item`")
+                    && paragraph.contains("actions")
+                    && paragraph.contains("one decision")
+            })
+            .expect("catalog v2 must explain that each Item's actions are one decision");
+        assert!(
+            decision_guidance.contains("independent") && decision_guidance.contains("`Card`"),
+            "catalog v2 must tell composers to wrap independent choices in their own Item or Card: {decision_guidance}"
+        );
         assert_eq!(catalog_text_at(99), second);
         assert!(known_catalog_version(1) && known_catalog_version(2));
         assert!(!known_catalog_version(0) && !known_catalog_version(3));

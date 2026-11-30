@@ -258,8 +258,8 @@ describe("desktop/fleet-view — checked references, Items and message (issue #2
     expect(within(article).getByRole("button", { name: "Send" })).toBeEnabled();
   });
 
-  /// Scenario: a message first queues, then the ledger reports that the dispatcher closed before delivery. Fleet restores its exact text to an empty field, preserves any newer draft, and offers Restore message to recover the failed text explicitly.
-  it.each([false, true])("desktop/fleet-view/023: queued non-delivery restores the sent message without losing a newer draft (%s)", async (newerDraft) => {
+  /// Scenario: a message first queues, then the ledger reports that the dispatcher closed before delivery, with or without a second accepted message. Fleet restores the failed message's exact text to an empty field, preserves any newer draft with Restore message, and keeps Not sent visible beside a newer message's receipt.
+  it.each([[false, false], [true, false], [false, true], [true, true]])("desktop/fleet-view/023: queued non-delivery restores the sent message without losing a newer draft (%s), after another send (%s)", async (newerDraft, anotherSend) => {
     const views = fleetViews(messagesWith([]));
     const runtime = { ...fleetRuntime(views), sendFleetViewMessage: vi.fn(async (_request: { requestId: string; text: string }) => ({ messageId: "m-queued-message" })) };
     const tree = (current = views) => <AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: current } }} onNavigate={() => undefined} />;
@@ -276,10 +276,18 @@ describe("desktop/fleet-view — checked references, Items and message (issue #2
     queued.dispatchers[0].deliveries = [delivery];
     drawn.rerender(tree(queued));
     expect(within(article()).getByRole("status")).toHaveTextContent(/queued/);
+    if (anotherSend) {
+      const secondText = "A second accepted instruction.";
+      fireEvent.change(field(), { target: { value: secondText } });
+      await act(async () => { fireEvent.click(within(article()).getByRole("button", { name: "Send" })); });
+      const secondRequest = runtime.sendFleetViewMessage.mock.calls[1][0];
+      expect(secondRequest.requestId).not.toBe(delivery.requestId);
+      queued.dispatchers[0].deliveries.push({ ...delivery, requestId: secondRequest.requestId, text: secondText, sentAt: "2026-11-28T13:21:00Z", state: "delivered" });
+    }
     const draft = "A newer instruction I am still writing.";
     if (newerDraft) fireEvent.change(field(), { target: { value: draft } });
     const failed = structuredClone(queued);
-    failed.dispatchers[0].deliveries = [{ ...delivery, state: "not_delivered", ...{ detail: "dispatcher closed before delivery" } }];
+    failed.dispatchers[0].deliveries[0] = { ...delivery, state: "not_delivered", ...{ detail: "dispatcher closed before delivery" } };
     drawn.rerender(tree(failed));
     expect(article()).toHaveTextContent(/Not sent.*dispatcher closed before delivery/);
     await waitFor(() => expect(field()).toHaveValue(newerDraft ? draft : text));
@@ -288,7 +296,49 @@ describe("desktop/fleet-view — checked references, Items and message (issue #2
       expect(field()).toHaveValue(text);
     }
     expect(within(article()).getByRole("button", { name: "Send" })).toBeEnabled();
-    expect(runtime.sendFleetViewMessage).toHaveBeenCalledTimes(1);
+    expect(runtime.sendFleetViewMessage).toHaveBeenCalledTimes(anotherSend ? 2 : 1);
+  });
+
+  /// Scenario: send A and leave it queued, then send B while its reply is pending and receive A's definitive failure. A remains visibly Not sent without overwriting B's pending text, and B's eventual acceptance restores A into the empty field without resending either message.
+  it("desktop/fleet-view/023: an earlier failure survives a newer in-flight send", async () => {
+    const views = fleetViews(messagesWith([]));
+    let acceptSecond!: (reply: { messageId: string }) => void;
+    const secondReply = new Promise<{ messageId: string }>((resolve) => { acceptSecond = resolve; });
+    const sendFleetViewMessage = vi.fn(async (_request: { requestId: string; text: string }) => ({ messageId: "m-first-message" }));
+    sendFleetViewMessage.mockImplementationOnce(async () => ({ messageId: "m-first-message" })).mockImplementationOnce(() => secondReply);
+    const runtime = { ...fleetRuntime(views), sendFleetViewMessage };
+    const tree = (current = views) => <AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: current } }} onNavigate={() => undefined} />;
+    const drawn = render(tree());
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    const article = () => screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
+    const field = () => within(article()).getByRole("textbox", { name: MESSAGE_LABEL });
+    const send = () => within(article()).getByRole("button", { name: "Send" });
+    const firstText = "  Earlier message — preserve café and\nthese spaces.  ";
+    const secondText = "A newer message still being accepted.";
+    fireEvent.change(field(), { target: { value: firstText } });
+    await act(async () => { fireEvent.click(send()); });
+    const queued = structuredClone(views);
+    const firstDelivery = { requestId: sendFleetViewMessage.mock.calls[0][0].requestId, sourceComponentId: "fleet-view-message", text: firstText, sentAt: SENT_AT, state: "queued" as const, revision: 7 };
+    queued.dispatchers[0].deliveries = [firstDelivery];
+    drawn.rerender(tree(queued));
+    expect(within(article()).getByRole("status")).toHaveTextContent(/queued/);
+    fireEvent.change(field(), { target: { value: secondText } });
+    await act(async () => { fireEvent.click(send()); });
+    expect(sendFleetViewMessage).toHaveBeenCalledTimes(2);
+    expect(send()).toBeDisabled();
+    const failed = structuredClone(queued);
+    failed.dispatchers[0].deliveries = [{ ...firstDelivery, state: "not_delivered", ...{ detail: "earlier message was not delivered" } }];
+    drawn.rerender(tree(failed));
+    // B's pending text cannot be replaced by A's recovery.
+    expect(field()).toHaveValue(secondText);
+    await act(async () => { acceptSecond({ messageId: "m-second-message" }); });
+    const settled = structuredClone(failed);
+    settled.dispatchers[0].deliveries.push({ ...firstDelivery, requestId: sendFleetViewMessage.mock.calls[1][0].requestId, text: secondText, sentAt: "2026-11-28T13:21:00Z", state: "queued" });
+    drawn.rerender(tree(settled));
+    await waitFor(() => expect(article()).toHaveTextContent(/Not sent.*earlier message was not delivered/));
+    await waitFor(() => expect(field()).toHaveValue(firstText));
+    expect(send()).toBeEnabled();
+    expect(sendFleetViewMessage).toHaveBeenCalledTimes(2);
   });
 
   /// Scenario: a send loses its answer but the next delivery listing confirms the same request arrived. The Not confirmed alert disappears, the delivered receipt remains, and leaving then reopening the overview reconstructs that receipt from the current revision's ledger.

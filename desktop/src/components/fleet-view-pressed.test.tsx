@@ -117,6 +117,38 @@ describe("desktop/fleet-view — pressed decisions", () => {
     expect(runtime.sendFleetControl).toHaveBeenCalledTimes(2);
   });
 
+  /// Scenario: expand an Item whose details contain a direct prompt and a separate Card with two choices. Pressing an Item action, the direct detail prompt or a Card choice holds only that decision's buttons; all other decisions remain usable and can send their own action.
+  it.each(["action", "detail", "card"] as const)("desktop/fleet-view/032: Item actions and details remain independent after a %s press", async (direction) => {
+    const views = decisionViews("Item");
+    const nodes = (views.dispatchers[0].view!.messages[1] as { updateComponents: { components: Record<string, unknown>[] } }).updateComponents.components;
+    nodes.find((node) => node.id === "first")!.details = ["detail-prompt", "detail-card"];
+    nodes.push(
+      { id: "detail-prompt", component: "PromptButton", agent: "dispatcher", text: "Ask for more detail" },
+      { id: "detail-card", component: "Card", children: ["detail-start", "detail-hold"] },
+      { id: "detail-start", component: "PromptButton", agent: "dispatcher", text: "Start the detail decision" },
+      { id: "detail-hold", component: "PromptButton", agent: "dispatcher", text: "Hold the detail decision" },
+    );
+    const { runtime } = draw(views);
+    const item = screen.getByText("first", { exact: true }).closest(".fleet-item")! as HTMLElement;
+    fireEvent.click(within(item).getByRole("button", { name: /details/i }));
+    const groups = {
+      action: [START, HOLD],
+      detail: ["Ask for more detail"],
+      card: ["Start the detail decision", "Hold the detail decision"],
+    };
+    await click(groups[direction][0]);
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
+    for (const [group, labels] of Object.entries(groups)) {
+      for (const label of labels) {
+        if (group === direction) expect(button(label), `${direction} holds its own ${label}`).toBeDisabled();
+        else expect(button(label), `${direction} leaves the independent ${group} choice ${label} usable`).toBeEnabled();
+      }
+    }
+    expect(button(OTHER)).toBeEnabled();
+    await click(direction === "action" ? groups.detail[0] : START);
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(2);
+  });
+
   /// Scenario: press Start and observe its queued receipt and then delivery in the same revision. Its accessible pressed mark and disabled state remain, with its shown wording unchanged and no claim that work is in progress.
   it.each(["queued", "delivered"] as const)("desktop/fleet-view/030: a %s press remains visibly pressed and disabled", async (state) => {
     const views = decisionViews();

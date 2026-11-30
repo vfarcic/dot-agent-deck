@@ -157,10 +157,12 @@ describe("desktop/fleet-view — a pressed control reads as pressed (issue #2616
     expect(button(OTHER).closest(".fleet-prompt")!.contains(screen.getByTestId("fleet-view-delivery-other"))).toBe(true);
   });
 
-  /// Scenario: read the stylesheet the app ships. A pressed control carries a visible "Pressed" tag and is not faded, and a held one is faded and dashed.
+  /// Scenario: read the stylesheet the app ships. A pressed control carries a visible "Pressed" tag and check outside the layout flow so its neighbours stay in place; the pressed control is not faded, and a held one is faded and dashed.
   it("the stylesheet tags a pressed control and fades a held one", () => {
     const css = readFileSync(resolve("src/styles.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
     expect(css).toMatch(/\.fleet-prompt-button\.is-pressed::after\s*\{[^}]*content:\s*"Pressed"/);
+    expect(css, "the Pressed tag must not widen the button and shift its neighbours").toMatch(/\.fleet-prompt-button\.is-pressed::after\s*\{[^}]*position:\s*absolute/);
+    expect(css, "the check mark must not add width to the pressed button").toMatch(/\.fleet-prompt-pressed-mark\s*\{[^}]*position:\s*absolute/);
     expect(css).toMatch(/\.fleet-prompt-button\.is-pressed:disabled[^{]*\{[^}]*opacity:\s*1/);
     expect(css).toMatch(/\.fleet-prompt-button\.is-held:disabled\s*\{[^}]*opacity:\s*\.45[^}]*border-style:\s*dashed/);
   });

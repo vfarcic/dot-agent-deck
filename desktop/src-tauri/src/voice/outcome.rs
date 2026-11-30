@@ -13496,6 +13496,99 @@ mod tests {
 
     // -- dispatch ----------------------------------------------------------
 
+    /// Scenario: Fleet shows one dispatcher and the user says to tell the
+    /// dispatcher to start the next issue without naming an agent. Native
+    /// resolution dispatches the exact message with no agent target.
+    #[tokio::test]
+    async fn voice_outcome_fleet_message_unnamed_dispatcher_is_optional() {
+        let said = "tell the dispatcher start the next issue";
+        for target in [None, Some("")] {
+            let mut answer = IntentAnswer::new("message_fleet_dispatcher")
+                .with_param("text", "start the next issue");
+            if let Some(target) = target {
+                answer = answer.with_param("agent", target);
+            }
+            let resolver = StubResolver::new().answering(said, answer);
+            let agents = vec![agent(
+                "release-dispatcher",
+                Some("Release dispatcher"),
+                "claude_code",
+            )];
+            let outcome = run(&resolver, Screen::Overview, &agents, said).await;
+            assert!(
+                matches!(&outcome, VoiceOutcome::Dispatch { action, invoke, params, .. }
+                    if action == "message_fleet_dispatcher" && invoke == "messageFleetDispatcher"
+                    && !params.iter().any(|param| param.name == "agent")
+                    && params.iter().any(|param| param.name == "text" && param.value == "start the next issue")),
+                "an unnamed single dispatcher must receive a Dispatch with exact text and no agent: {outcome:?}"
+            );
+        }
+    }
+
+    /// Scenario: name the release dispatcher in a spoken Fleet message.
+    /// Native resolution preserves its resolved agent identity alongside the
+    /// exact dictated message instead of using the unnamed-dispatcher fallback.
+    #[tokio::test]
+    async fn voice_outcome_fleet_message_named_dispatcher_resolves() {
+        let said = "tell Release dispatcher start the next issue";
+        let resolver = StubResolver::new().answering(
+            said,
+            IntentAnswer::new("message_fleet_dispatcher")
+                .with_param("agent", "Release dispatcher")
+                .with_param("text", "start the next issue"),
+        );
+        let agents = vec![agent(
+            "release-dispatcher",
+            Some("Release dispatcher"),
+            "claude_code",
+        )];
+        let outcome = run(&resolver, Screen::Overview, &agents, said).await;
+        assert!(
+            matches!(&outcome, VoiceOutcome::Dispatch { action, params, .. }
+                if action == "message_fleet_dispatcher"
+                && params.iter().any(|param| param.name == "agent" && param.value == "release-dispatcher")
+                && params.iter().any(|param| param.name == "text" && param.value == "start the next issue")),
+            "a named dispatcher must keep its resolved target and exact message: {outcome:?}"
+        );
+    }
+
+    /// Scenario: speak a Fleet message naming an unknown or ambiguous agent
+    /// while a dispatcher is available. Resolution refuses the named target;
+    /// it never drops the target and sends to the sole dispatcher instead.
+    #[tokio::test]
+    async fn voice_outcome_fleet_message_unknown_or_ambiguous_target_is_not_dropped() {
+        let agents = vec![
+            agent(
+                "release-dispatcher",
+                Some("Release dispatcher"),
+                "claude_code",
+            ),
+            agent("first-reviewer", Some("Reviewer"), "claude_code"),
+            agent("second-reviewer", Some("Reviewer"), "claude_code"),
+        ];
+        for target in ["Missing dispatcher", "Reviewer"] {
+            let said = format!("tell {target} start the next issue");
+            let resolver = StubResolver::new().answering(
+                &said,
+                IntentAnswer::new("message_fleet_dispatcher")
+                    .with_param("agent", target)
+                    .with_param("text", "start the next issue"),
+            );
+            let outcome = run(&resolver, Screen::Overview, &agents, &said).await;
+            assert!(
+                !matches!(&outcome, VoiceOutcome::Dispatch { .. }),
+                "an explicitly named unresolved target {target:?} must refuse rather than dispatch without an agent: {outcome:?}"
+            );
+            assert!(
+                outcome
+                    .sentence()
+                    .to_lowercase()
+                    .contains(&target.to_lowercase()),
+                "the refusal must identify the target the user needs to correct: {outcome:?}"
+            );
+        }
+    }
+
     #[tokio::test]
     async fn voice_outcome_dispatches_a_callable_action_with_a_resolved_param() {
         let resolver = StubResolver::new().answering(

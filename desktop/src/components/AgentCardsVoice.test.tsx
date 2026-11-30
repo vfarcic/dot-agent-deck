@@ -8,7 +8,7 @@ import { createFixtureSnapshot, FIXTURE_DAEMON_ID } from "../data/fixture";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
 import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures, type DesktopSettingsDto, type VoiceResultDto, type VoiceStatusDto } from "../lib/bridge";
 import { VOICE_ACTIONS } from "../lib/voiceActions";
-import { COMPOSED_AT, DECK, PANE, fleetRuntime, fleetViews, messagesWith } from "../test/fleetView";
+import { COMPOSED_AT, DECK, PANE, SENT_AT, fleetRuntime, fleetViews, messagesWith } from "../test/fleetView";
 import type { AgentCardAction, AgentCardEntry, DeckActionResult, DeckRuntimeState } from "../types";
 
 vi.mock("./TerminalViewport", () => ({
@@ -262,9 +262,13 @@ function renderFleetSpoken(invoke: string, action: string, text?: string, layout
     voiceCancel: vi.fn(async () => status("idle")),
   };
   window.localStorage.setItem(MODE_KEY, "fleet");
-  render(createElement(DeckShell, { runtime, initialView: { kind: "overview" } }));
+  const drawn = render(createElement(DeckShell, { runtime, initialView: { kind: "overview" } }));
   fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
-  return { runtime, resolveVoice, sendFleetViewMessage };
+  const updateFleetViews = (deckId: string, next: ReturnType<typeof fleetViews>) => {
+    runtime.fleetViews = { ...runtime.fleetViews, [deckId]: next };
+    drawn.rerender(createElement(DeckShell, { runtime: { ...runtime }, initialView: { kind: "overview" } }));
+  };
+  return { runtime, resolveVoice, sendFleetViewMessage, updateFleetViews };
 }
 
 describe("desktop/fleet-view — spoken Item, reference and message controls", () => {
@@ -291,6 +295,42 @@ describe("desktop/fleet-view — spoken Item, reference and message controls", (
     expect(runtime.sendFleetControl).not.toHaveBeenCalled();
     expect(screen.getByRole("textbox", { name: "Message the dispatcher" })).toHaveValue("");
     expect(screen.getByRole("textbox", { name: "Message the dispatcher" })).toBeEnabled();
+  });
+
+  /// Scenario: a typed message queues, the user starts a newer draft, and the ledger reports the first message was not delivered. Speaking Restore message for the sole or a named stacked dispatcher restores the exact failed text for inspection, leaves the other dispatcher's draft alone, and sends no message or prompt.
+  it.each(["sole", "same-deck", "different-decks"] as const)("desktop/fleet-view/025: spoken restore recovers the %s dispatcher's failed text without sending", async (stacked) => {
+    const messaging = stacked === "sole" ? undefined : { stacked, target: "second" as const };
+    const { resolveVoice, sendFleetViewMessage, runtime, updateFleetViews } = renderFleetSpoken("restoreFleetMessage", "restore_fleet_message", undefined, "Item", messaging);
+    const articles = screen.getAllByTestId(/^fleet-view-dispatcher-/);
+    const target = stacked === "sole" ? articles[0] : articles.find((article) => within(article).getByTestId("fleet-view-header").textContent!.includes("Second dispatcher"))!;
+    const field = within(target).getByRole("textbox", { name: "Message the dispatcher" });
+    const failedText = "  Restore my exact words — café.\nLet me inspect them first.  ";
+    fireEvent.change(field, { target: { value: failedText } });
+    await act(async () => { fireEvent.click(within(target).getByRole("button", { name: "Send" })); });
+    expect(field).toHaveValue("");
+    fireEvent.change(field, { target: { value: "A newer draft to replace only when I ask." } });
+    for (const article of articles.filter((article) => article !== target)) {
+      fireEvent.change(within(article).getByRole("textbox", { name: "Message the dispatcher" }), { target: { value: "Leave the other dispatcher's draft alone." } });
+    }
+    const deckId = stacked === "different-decks" ? "other-fleet-deck" : DECK;
+    const queued = structuredClone(runtime.fleetViews[deckId]);
+    const dispatcher = queued.dispatchers[stacked === "same-deck" ? 1 : 0];
+    const delivery = { requestId: sendFleetViewMessage.mock.calls[0][0].requestId, sourceComponentId: "fleet-view-message", text: failedText, sentAt: SENT_AT, state: "queued" as const, revision: 7 };
+    dispatcher.deliveries = [delivery];
+    updateFleetViews(deckId, queued);
+    expect(within(target).getByRole("status")).toHaveTextContent(/queued/);
+    const failed = structuredClone(queued);
+    failed.dispatchers[stacked === "same-deck" ? 1 : 0].deliveries = [{ ...delivery, state: "not_delivered", ...{ detail: "dispatcher closed before delivery" } }];
+    updateFleetViews(deckId, failed);
+    expect(target).toHaveTextContent(/Not sent.*dispatcher closed before delivery/);
+    expect(within(target).getByRole("button", { name: "Restore message" })).toBeEnabled();
+    await speak(resolveVoice);
+    await waitFor(() => expect(field, screen.queryByTestId("voice-report")?.textContent ?? "Waiting for spoken restore").toHaveValue(failedText));
+    expect(sendFleetViewMessage).toHaveBeenCalledTimes(1);
+    expect(runtime.sendFleetControl).not.toHaveBeenCalled();
+    for (const article of articles.filter((article) => article !== target)) {
+      expect(within(article).getByRole("textbox", { name: "Message the dispatcher" })).toHaveValue("Leave the other dispatcher's draft alone.");
+    }
   });
 
   /// Scenario: with two dispatchers stacked on one deck or on different decks that reuse a pane id, speak a message naming either header's dispatcher through an agent reference. Exactly the dictated text reaches only that dispatcher's field target, including its deck and displayed agent identity, and the other draft remains untouched.

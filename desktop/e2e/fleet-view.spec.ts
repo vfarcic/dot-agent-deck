@@ -100,7 +100,7 @@ test("desktop/fleet-view/016 — a PromptButton sends its label exactly and show
 });
 
 for (const width of [375, 1440]) {
-  /// Scenario: open Fleet in a narrow or wide browser and push a version-two Item through the existing fixture. Its summary and message field are visible, its details start hidden, and clicking Details expands and collapses them without horizontal overflow.
+  /// Scenario: open Fleet in a narrow or wide browser and push a version-two Item through the existing fixture. Its summary and message field are visible, its details expand and collapse without horizontal overflow, and pressing an action keeps its sibling at exactly the same horizontal and vertical position.
   test(`desktop/fleet-view/029 — Item details and deck message at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 1000 });
     await dashboard(page, true);
@@ -114,9 +114,10 @@ for (const width of [375, 1440]) {
         { version: "1.0", createSurface: { surfaceId: "fleet", catalogId: "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json" } },
         { version: "1.0", updateComponents: { surfaceId: "fleet", components: [
           { id: "root", component: "Column", children: ["item"] },
-          { id: "item", component: "Item", reference: "reference", summary: "A browser-visible decision", recommendation: "Hold until review completes", actions: ["hold"], details: ["detail"] },
+          { id: "item", component: "Item", reference: "reference", summary: "A browser-visible decision", recommendation: "Hold until review completes", actions: ["hold", "start"], details: ["detail"] },
           { id: "reference", component: "DeckRef", kind: "issue", repo: "o/r", number: 7 },
           { id: "hold", component: "PromptButton", agent: "dispatcher", text: "Hold this browser item" },
+          { id: "start", component: "PromptButton", agent: "dispatcher", text: "Start" },
           { id: "detail", component: "Text", text: "BROWSER-ITEM-DETAIL: review evidence stays here." },
         ] } },
       ];
@@ -138,6 +139,22 @@ for (const width of [375, 1440]) {
     await toggle.click();
     await expect(detail).toBeHidden();
     await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    const hold = dispatcher.getByRole("button", { name: "Hold this browser item", exact: true });
+    const sibling = dispatcher.getByRole("button", { name: "Start", exact: true });
+    await hold.scrollIntoViewIfNeeded();
+    // Compare document coordinates: a receipt may extend the page and change
+    // the scroll offset, which is unrelated to movement within the actions row.
+    const position = () => sibling.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      return { x: rect.x + window.scrollX, y: rect.y + window.scrollY };
+    });
+    const before = await position();
+    await hold.click();
+    await expect(hold).toHaveAttribute("aria-pressed", "true");
+    await expect(sibling).toBeDisabled();
+    const after = await position();
+    expect(after.x, `the sibling keeps its x after a press at ${width}px`).toBeCloseTo(before.x, 1);
+    expect(after.y, `the sibling keeps its y after a press at ${width}px`).toBeCloseTo(before.y, 1);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   });
 }
