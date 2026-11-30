@@ -57,7 +57,8 @@ export interface DaemonProjectsState {
   /**
    * The resolved selection this launch will use, or `undefined` for "no project
    * chosen". Transient by construction — it lives in React state and nothing
-   * writes it anywhere.
+   * writes it anywhere. Only ever a project the selected deck (`deckId`)
+   * resolved.
    */
   selected?: DaemonResolvedProject;
   resolving: boolean;
@@ -84,14 +85,24 @@ interface Deps {
   revision: string;
   /** Skip the listing entirely while the daemon is not connected. */
   enabled: boolean;
+  /**
+   * The selected deck's wire id, which `resolveProject` asks (issue #824,
+   * Qodo). A selection belongs to the deck that resolved it: it is offered only
+   * while that deck is the selected one, a deck switch clears it, and a resolve
+   * still under way when the deck changes is dropped. Without it a path chosen
+   * on one deck was read and written on the next one selected, where the same
+   * path can name a different project.
+   */
+  deckId?: string;
 }
 
-export function useDaemonProjects({ listProjects, resolveProject, revision, enabled }: Deps): DaemonProjectsState {
+export function useDaemonProjects({ listProjects, resolveProject, revision, enabled, deckId }: Deps): DaemonProjectsState {
   const [projects, setProjects] = useState<DaemonProject[]>([]);
   const [primary, setPrimary] = useState<string>();
   const [listing, setListing] = useState<ProjectListingState>("idle");
   const [listingError, setListingError] = useState<string>();
-  const [selected, setSelected] = useState<DaemonResolvedProject>();
+  /* The selection and the deck that resolved it, set together. */
+  const [selection, setSelection] = useState<{ deckId?: string; project: DaemonResolvedProject }>();
   const [resolving, setResolving] = useState(false);
   const [resolveError, setResolveError] = useState<string>();
   const [vanished, setVanished] = useState(false);
@@ -114,6 +125,27 @@ export function useDaemonProjects({ listProjects, resolveProject, revision, enab
    */
   const listingGeneration = useRef(0);
   const selectionGeneration = useRef(0);
+  /* The deck a `select` call asks, read when it starts: refs, for the reason above. */
+  const deckRef = useRef(deckId);
+  deckRef.current = deckId;
+
+  /*
+   * Issue #824 (Qodo): a deck switch ends the selection. Bumping the generation
+   * drops a resolve the previous deck has not answered yet, and its spinner and
+   * error go with it. Only a switch to another deck clears: a deck that drops
+   * out (`undefined`, its placeholder while the fleet reloads) hides the
+   * selection below without forgetting it.
+   */
+  const lastDeck = useRef(deckId);
+  useEffect(() => {
+    if (deckId === undefined || deckId === lastDeck.current) return;
+    lastDeck.current = deckId;
+    selectionGeneration.current += 1;
+    setSelection((current) => (current && current.deckId !== deckId ? undefined : current));
+    setResolving(false);
+    setResolveError(undefined);
+    setVanished(false);
+  }, [deckId]);
 
   const refresh = useCallback(async () => {
     const generation = ++listingGeneration.current;
@@ -159,6 +191,7 @@ export function useDaemonProjects({ listProjects, resolveProject, revision, enab
    */
   const select = useCallback(async (path: string) => {
     const generation = ++selectionGeneration.current;
+    const asked = deckRef.current;
     setResolving(true);
     setResolveError(undefined);
     try {
@@ -170,13 +203,13 @@ export function useDaemonProjects({ listProjects, resolveProject, revision, enab
       // populated for a click the user has already moved on from is the right
       // outcome, since the path it holds is not what is selected.
       if (selectionGeneration.current !== generation) return false;
-      setSelected(resolved);
+      setSelection({ deckId: asked, project: resolved });
       setVanished(false);
       return true;
     } catch (cause) {
       if (selectionGeneration.current !== generation) return false;
       const message = cause instanceof Error ? cause.message : String(cause);
-      setSelected(undefined);
+      setSelection(undefined);
       // "Was listed and now will not resolve" is the leaves-the-set case, not a
       // fault — and only for a refusal that came from RESOLVING. A transport
       // failure against a listed path is still a failure and says so.
@@ -196,10 +229,14 @@ export function useDaemonProjects({ listProjects, resolveProject, revision, enab
   }, [projects, refresh, resolveProject]);
 
   const clearSelection = useCallback(() => {
-    setSelected(undefined);
+    setSelection(undefined);
     setResolveError(undefined);
     setVanished(false);
   }, []);
+
+  /* Offered only while the deck that resolved it is the selected one — also
+     in the render where the switch lands, before the effect above clears it. */
+  const selected = selection && selection.deckId === deckId ? selection.project : undefined;
 
   return {
     projects,

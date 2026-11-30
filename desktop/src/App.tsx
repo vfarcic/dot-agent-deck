@@ -2463,6 +2463,10 @@ export function DeckSurface({ runtime, settings, onNavigate, openAgent, onCloseA
     resolveProject: runtime.resolveProject,
     revision: projectsRevision,
     enabled: mode === "live" && snapshot.connection.status === "connected" && !allDecks,
+    // Issue #824 (Qodo): the selection belongs to the deck that resolved it, so
+    // neither the role-commands editor nor the Runs launch is handed a path
+    // another deck resolved.
+    deckId: snapshot.connection.deckId,
   });
   const activeProject = allDecks ? undefined : projectState.selected;
   // Issue #1044 — the selected deck's live orchestrations, which the Runs
