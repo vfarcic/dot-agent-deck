@@ -14,7 +14,7 @@
 //! [`crate::interrupted_work_probe`] (a deadline, an output cap, the process
 //! group killed and the child reaped at the deadline, and a daemon-wide limit
 //! on how many run at once); the reclaim's dirty and nested-worktree check
-//! and its removal run through [`crate::issue_dispatch_run`]'s runner, which
+//! and its removal run through [`crate::worktree`]'s runner, which
 //! kills the process group at its own bound.
 //!
 //! **Replies are bounded.** A list keeps at most
@@ -42,7 +42,7 @@
 //! (`docs/develop/hook-provenance.md` has the trust boundary).
 //!
 //! **Reclaim** removes the item's worktree and keeps its branch. It reuses
-//! [`crate::issue_dispatch_run::remove_worktree_outcome_guarded`] with
+//! [`crate::worktree::remove_worktree_outcome_guarded`] with
 //! [`RemovalPolicy::KeepIfDirty`], so it never passes `--force` to Git and a
 //! tree with uncommitted changes, or with other worktrees inside it, is kept
 //! (decisions D5, D6). Before that it requires a fresh, untruncated journal
@@ -50,7 +50,7 @@
 //! agent's (D1), a linked worktree at the recorded path whose checked-out
 //! branch is the item's, and the deck's ownership marker naming the item's
 //! own launch ([`crate::worktree_owner::marked_launch_in`], PR #2431 round 2).
-//! An issue dispatched again at the same path and on the same branch passes
+//! A unit dispatched again at the same path and on the same branch passes
 //! the branch check and carries a marker too, so only the launch the marker
 //! names tells that run's tree from the older item's: a marker naming
 //! another launch refuses ([`RefusalReason::NewerRun`]), and so does one
@@ -58,8 +58,8 @@
 //! wrote, or one that cannot be read). The decision never rests on the
 //! journal holding no record of a later run, since the journal is best
 //! effort and such a record can be missing. An item's root is the launch's
-//! own work for a dispatched unit and an issue dispatch, which are the
-//! launches that create worktrees, so it is compared with the root alone.
+//! own work for a dispatched unit, the launch that creates worktrees, so it
+//! is compared with the root alone.
 //! It then holds the
 //! worktree against new spawns ([`AgentPtyRegistry::hold_dir_for_removal`],
 //! by its recorded and its canonical path) and, with the hold taken,
@@ -77,7 +77,7 @@
 //! tries, so on Unix a reclaim that gives up leaves nothing waiting for the
 //! lock ([`crate::platform::lock::acquire_spawn_lock_within`]); it is not
 //! fair, so steady short holders can outlast it. That is the lock the deck takes to create
-//! a dispatch's worktree ([`crate::issue_dispatch_run::create_worktree`],
+//! a dispatch's worktree ([`crate::worktree::create_worktree`],
 //! which goes on without it after waiting 60 seconds) and to remove a
 //! worktree a spawn abandoned; removing a dispatched worktree when its agent
 //! closes does not take it. Under that lock it runs the dirty and
@@ -145,12 +145,12 @@ use crate::interrupted_work::{
     still_interrupted,
 };
 use crate::interrupted_work_probe::{self as probe, Deadline};
-use crate::issue_dispatch_run::{
-    RemovalGuard, RemovalPolicy, TreeKeepCheck, WorktreeLockUnavailable, WorktreeRemoval,
-};
 use crate::launch_records::LaunchRead;
 use crate::retained_store::{KeptReport, KeptReports, RetainedStore};
 use crate::work_journal::{CloseHow, Event, JournalRead, WorkId, WorkJournal};
+use crate::worktree::{
+    RemovalGuard, RemovalPolicy, TreeKeepCheck, WorktreeLockUnavailable, WorktreeRemoval,
+};
 use crate::worktree_owner::MarkedLaunch;
 
 /// The bound on one item's Git facts.
@@ -641,17 +641,17 @@ async fn bounded_nested(
     let args = ["worktree", "list", "--porcelain", "-z"];
     let (listing, found) = tokio::join!(
         keep_check_child(program, clone, &args, deadline),
-        crate::issue_dispatch_run::git_trees_inside(worktree, deadline.as_std())
+        crate::worktree::git_trees_inside(worktree, deadline.as_std())
     );
     let listed = match listing {
-        Ok(out) => crate::issue_dispatch_run::nested_in_listing(worktree, &out).await,
+        Ok(out) => crate::worktree::nested_in_listing(worktree, &out).await,
         Err(e) => Err(e),
     };
-    crate::issue_dispatch_run::merge_nested(listed, found)
+    crate::worktree::merge_nested(listed, found)
 }
 
 /// Final review, auditor 3: a reclaim's keep check, the question
-/// [`crate::issue_dispatch_run::worktree_keep_check`] asks, with each child
+/// [`crate::worktree::worktree_keep_check`] asks, with each child
 /// through the bounded runner under one deadline. A status that prints past
 /// the cap is uncommitted changes; a listing that does, or any child that
 /// does not answer in time, is a check that could not be made. Either keeps
@@ -663,12 +663,12 @@ async fn bounded_keep_check(worktree: &Path, clone: &Path) -> Result<TreeKeepChe
     let status = async {
         match keep_check_child(program, worktree, &["status", "--porcelain"], deadline).await {
             Ok(out) => Ok(!String::from_utf8_lossy(&out).trim().is_empty()),
-            Err(e) if crate::issue_dispatch_run::is_subprocess_overflow(&e) => Ok(true),
+            Err(e) if crate::worktree::is_subprocess_overflow(&e) => Ok(true),
             Err(e) => Err(e),
         }
     };
     let (dirty, nested) = tokio::join!(status, bounded_nested(worktree, clone, program, deadline));
-    crate::issue_dispatch_run::keep_check_answer(dirty, nested)
+    crate::worktree::keep_check_answer(dirty, nested)
 }
 
 /// The re-validation just before `git worktree remove`, run under the
@@ -871,9 +871,7 @@ async fn reclaim_with(
             // creation and removal in this repository wait for it. Without
             // it nothing is removed.
             let _repo_lock =
-                match crate::issue_dispatch_run::acquire_worktree_lock_within(&clone, lock_wait)
-                    .await
-                {
+                match crate::worktree::acquire_worktree_lock_within(&clone, lock_wait).await {
                     Ok(lock) => lock,
                     Err(WorktreeLockUnavailable::Busy) => {
                         return Removal::done(ReclaimVerdict::KeptBusy);
@@ -882,7 +880,7 @@ async fn reclaim_with(
                         return Removal::done(ReclaimVerdict::KeptCouldNotLock);
                     }
                 };
-            let removal = crate::issue_dispatch_run::remove_worktree_outcome_checked(
+            let removal = crate::worktree::remove_worktree_outcome_checked(
                 &worktree,
                 &clone,
                 RemovalPolicy::KeepIfDirty,

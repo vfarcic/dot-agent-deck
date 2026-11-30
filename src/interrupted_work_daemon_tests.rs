@@ -2,7 +2,7 @@
 //! journal in a temporary state directory and, for reclaim, a real Git
 //! repository with a linked worktree.
 //!
-//! These run `git` in the fast tier for the reason `issue_dispatch_run`'s
+//! These run `git` in the fast tier for the reason `crate::worktree`'s
 //! worktree tests do: what is under test is what Git answers about a real
 //! worktree (its branch, its dirt, whether `git worktree remove` removed it),
 //! and a stand-in would test the stand-in. Every Git call is sandboxed by
@@ -599,7 +599,7 @@ fn finished_work(
 }
 
 /// PR #2431 review (Greptile P1): an interrupted unit's worktree was removed
-/// and the issue dispatched again, at the same path and on the same branch,
+/// and the work dispatched again, at the same path and on the same branch,
 /// so the newer run's worktree carries the deck's marker and that branch.
 /// The marker names the launch that created the tree, the newer run's, so
 /// once that run has finished, reclaiming the OLDER item keeps the tree and
@@ -614,17 +614,17 @@ fn reclaim_of_an_older_item_keeps_the_worktree_a_newer_run_uses() {
         let fx = NewerRunFixture::new();
         let registry = &fx.registry;
         let older = fx.older(registry);
-        // Its schedule fired the issue again: an issue dispatch, which
-        // created the tree again and marked it as its own.
-        let newer_fire = finished_work(
+        // It was dispatched again: a dispatch, which created the tree again,
+        // marked it as its own and has since finished.
+        let newer_run = finished_work(
             registry,
             7,
-            Launch::IssueDispatch,
+            Launch::Dispatch,
             "agent/dispatch-x",
             &fx.wt,
-            CloseHow::FireDone,
+            CloseHow::UnitEnded,
         );
-        mark_naming(&fx.wt, &newer_fire);
+        mark_naming(&fx.wt, &newer_run);
 
         fx.assert_older_is_refused(registry, &older).await;
         let listed_ids: Vec<WorkId> = listed(registry)
@@ -739,7 +739,7 @@ fn finished_launch(
             registry,
             Event::Opened {
                 work: work.clone(),
-                launch: Launch::IssueDispatch,
+                launch: Launch::Dispatch,
                 parent: None,
                 refs: Box::new(Refs {
                     branch: Some("agent/dispatch-x".to_string()),
@@ -774,7 +774,7 @@ fn finished_launch(
         registry,
         Event::Closed {
             work: work.clone(),
-            how: CloseHow::FireDone,
+            how: CloseHow::UnitEnded,
         },
     );
 }
@@ -912,7 +912,7 @@ fn reclaim_keeps_a_newer_runs_tree_when_the_clock_stepped_back() {
                     },
                 ),
                 // The clock stepped back: a later line, an earlier time.
-                planted_line(run, 4, 1_000, opened(&newer, Launch::IssueDispatch)),
+                planted_line(run, 4, 1_000, opened(&newer, Launch::Dispatch)),
                 planted_line(
                     run,
                     5,
@@ -943,7 +943,7 @@ fn reclaim_keeps_a_newer_runs_tree_when_the_clock_stepped_back() {
                     1_003,
                     Event::Closed {
                         work: newer.clone(),
-                        how: CloseHow::FireDone,
+                        how: CloseHow::UnitEnded,
                     },
                 ),
             ];
@@ -1531,8 +1531,6 @@ fn show_reads_any_one_of_the_items_reports_by_its_id() {
         id: WorkId::parse("w-abcdefgh-0000000000000001").unwrap(),
         kind: ItemKind::Unit,
         name: None,
-        issue: None,
-        repo: None,
         branch: None,
         worktree: None,
         launcher: None,
@@ -1867,7 +1865,7 @@ fn reclaim_removes_nothing_when_the_repositorys_worktree_lock_cannot_be_taken() 
         let registry = registry_with_journal(&root_dir.join("state"), JournalOptions::default());
         let (root, _) = unit(&registry, "agent/dispatch-x", Some(&wt));
         mark_naming(&wt, &root);
-        let lock_path = crate::issue_dispatch_run::worktree_lock_path(&repo)
+        let lock_path = crate::worktree::worktree_lock_path(&repo)
             .await
             .expect("a lock path");
         let held = crate::platform::lock::acquire_spawn_lock(&lock_path)
@@ -1913,8 +1911,6 @@ fn show_pages_reach_every_kept_report_beyond_the_metadata_cap() {
         id: WorkId::parse("w-abcdefgh-0000000000000001").unwrap(),
         kind: ItemKind::Unit,
         name: None,
-        issue: None,
-        repo: None,
         branch: None,
         worktree: None,
         launcher: None,
@@ -2037,7 +2033,7 @@ fn busy_reclaims_leave_no_lock_waiter_behind_in_the_blocking_pool() {
     let root_dir = std::fs::canonicalize(tmp.path()).unwrap();
     let (repo, wt) = repo_with_worktree(&root_dir);
     let lock_path = rt
-        .block_on(crate::issue_dispatch_run::worktree_lock_path(&repo))
+        .block_on(crate::worktree::worktree_lock_path(&repo))
         .expect("a lock path");
     let held = hold_lock_elsewhere(&lock_path);
     let answers = rt.block_on(async {
@@ -2091,7 +2087,7 @@ fn a_lock_that_cannot_be_opened_is_not_reported_as_another_change() {
         let registry = registry_with_journal(&root_dir.join("state"), JournalOptions::default());
         let (root, _) = unit(&registry, "agent/dispatch-x", Some(&wt));
         mark_naming(&wt, &root);
-        let lock_path = crate::issue_dispatch_run::worktree_lock_path(&repo)
+        let lock_path = crate::worktree::worktree_lock_path(&repo)
             .await
             .expect("a lock path");
         std::fs::create_dir(&lock_path).unwrap();
@@ -2132,8 +2128,6 @@ fn a_report_page_past_the_end_up_to_usize_max_is_clamped() {
         id: WorkId::parse("w-abcdefgh-0000000000000001").unwrap(),
         kind: ItemKind::Unit,
         name: None,
-        issue: None,
-        repo: None,
         branch: None,
         worktree: None,
         launcher: None,
@@ -2574,8 +2568,6 @@ fn a_dry_runs_git_facts_show_an_open_pull_request() {
             id: WorkId::parse("w-abcdefgh-0000000000000001").unwrap(),
             kind: ItemKind::Unit,
             name: None,
-            issue: None,
-            repo: None,
             branch: Some("agent/dispatch-x".into()),
             worktree: Some(repo.to_string_lossy().into_owned()),
             launcher: None,

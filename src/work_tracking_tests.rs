@@ -1305,138 +1305,15 @@ fn a_failed_dispatch_whose_orchestration_started_keeps_and_closes_its_work() {
     assert!(kinds_of(&lines(&tracker, state.path()), &quiet).is_empty());
 }
 
-fn issue_launch(tracker: &WorkTracker, fire: Option<&WorkId>) -> WorkId {
-    tracker
-        .hold_launch(
-            Launch::IssueDispatch,
-            fire,
-            Refs {
-                issue: Some(7),
-                ..Refs::default()
-            },
-            Path::new("/home/someone/code/x-issue-7"),
-        )
-        .unwrap()
-}
-
-/// Qodo finding 6 on PR #2248: a scheduled issue dispatch's work is held
-/// until its spawn settles. A spawn that fails having started nothing leaves
-/// no work; a single-agent one closes with its pane (`pane_closed`); an
-/// orchestration-shaped one closes when its orchestration ends
-/// (`orchestration_ended`); and the book returns to where it was.
-#[test]
-fn a_scheduled_issue_dispatch_closes_with_what_it_started_or_leaves_nothing() {
-    let state = crate::test_temp::tempdir().unwrap();
-    let tracker = tracker(state.path());
-    let fire = tracker.open(Launch::ScheduleFire, None, Refs::default(), None);
-    let baseline = tracker.book_sizes();
-
-    // The spawn fails before anything starts.
-    let failed = issue_launch(&tracker, fire.as_ref());
-    tracker.launch_failed(&failed, None);
-    assert!(kinds_of(&lines(&tracker, state.path()), &failed).is_empty());
-    assert_eq!(tracker.book_sizes(), baseline);
-
-    // A single agent: its pane is an attempt of the issue's work.
-    let single = issue_launch(&tracker, fire.as_ref());
-    let served = tracker
-        .resolve_spawn(Some(&single), Some("i-1"), None, None)
-        .kept()
-        .unwrap();
-    assert_eq!(served, single);
-    tracker.attempt_started(&single, "1", Some("i-1"), None);
-    tracker.flush_open(&single);
-    tracker.launched_without_unit(&single);
-    assert_eq!(
-        kinds_of(&lines(&tracker, state.path()), &single),
-        ["opened", "attempt_started"],
-        "open while its pane is"
-    );
-    tracker.attempt_ended("1", worker_end());
-    tracker.pane_closed("i-1");
-    let read = lines(&tracker, state.path());
-    assert_eq!(
-        kinds_of(&read, &single),
-        ["opened", "attempt_started", "attempt_ended", "closed"]
-    );
-    assert!(read.iter().any(|l| matches!(
-        &l.event,
-        Event::Closed { work, how: CloseHow::PaneClosed } if work == &single
-    )));
-
-    // An orchestration: its work is the issue's child, and the issue's work
-    // closes when it ends.
-    let team = issue_launch(&tracker, fire.as_ref());
-    let orch = tracker
-        .resolve_spawn(
-            Some(&team),
-            Some("io-1"),
-            Some(&orchestration("orch-issue", "orchestrator")),
-            None,
-        )
-        .kept()
-        .unwrap();
-    tracker.attempt_started(&orch, "2", Some("io-1"), Some("orchestrator"));
-    tracker.flush_open(&team);
-    tracker.launched_without_unit(&team);
-    assert_eq!(kinds_of(&lines(&tracker, state.path()), &team), ["opened"]);
-    tracker.attempt_ended("2", worker_end());
-    tracker.orchestration_ended("orch-issue");
-    let read = lines(&tracker, state.path());
-    assert_eq!(kinds_of(&read, &team), ["opened", "closed"]);
-    assert!(read.iter().any(|l| matches!(
-        &l.event,
-        Event::Closed { work, how: CloseHow::OrchestrationEnded } if work == &team
-    )));
-    let sizes = tracker.book_sizes();
-    assert_eq!((sizes.launches, sizes.close_with_child), (0, 0));
-
-    // An orchestration-shaped spawn whose later role failed: the issue's
-    // work keeps its `opened` and closes with the orchestration it started.
-    let broken = issue_launch(&tracker, fire.as_ref());
-    let orch = tracker
-        .resolve_spawn(
-            Some(&broken),
-            Some("ib-1"),
-            Some(&orchestration("orch-broken", "orchestrator")),
-            None,
-        )
-        .kept()
-        .unwrap();
-    tracker.attempt_started(&orch, "3", Some("ib-1"), Some("orchestrator"));
-    tracker.attempt_ended("3", worker_end());
-    tracker.orchestration_ended("orch-broken");
-    tracker.launch_failed(&broken, None);
-    let read = lines(&tracker, state.path());
-    assert_eq!(kinds_of(&read, &broken), ["opened", "closed"]);
-    assert_eq!(tracker.book_sizes().launches, 0);
-}
-
 /// PR #2431 round 5: a launch this daemon's shutdown cut short is kept open
-/// once something of it was written — a scheduled issue dispatch's pane, or
-/// a dispatch's orchestration, whose held `opened` is written now — so the
+/// once something of it was written — a dispatch's orchestration, whose held
+/// `opened` is written now — so the
 /// next daemon lists it as interrupted work. One that wrote nothing is
 /// forgotten, as a failed launch is, and answers that nothing was kept.
 #[test]
 fn a_launch_the_shutdown_cut_short_stays_open_once_something_of_it_was_written() {
     let state = crate::test_temp::tempdir().unwrap();
     let tracker = tracker(state.path());
-    let fire = tracker.open(Launch::ScheduleFire, None, Refs::default(), None);
-
-    // A scheduled issue dispatch whose single agent came up.
-    let single = issue_launch(&tracker, fire.as_ref());
-    tracker
-        .resolve_spawn(Some(&single), Some("i-1"), None, None)
-        .kept()
-        .unwrap();
-    tracker.attempt_started(&single, "1", Some("i-1"), None);
-    assert!(tracker.launch_interrupted(&single));
-    tracker.pane_closed("i-1");
-    assert_eq!(
-        kinds_of(&lines(&tracker, state.path()), &single),
-        ["opened", "attempt_started"],
-        "no `closed`, even when its pane goes"
-    );
 
     // A dispatch whose orchestration's first role came up before its unit
     // was registered: its own `opened`, still held, is written.

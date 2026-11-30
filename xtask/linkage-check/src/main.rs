@@ -389,8 +389,8 @@ const TESTS_DIR: &str = "tests";
 /// deliberately will not touch by default because it belongs to every Rust
 /// program on the machine.
 ///
-/// This was not theoretical: `e2e_issue_dispatch` cloned whole repositories
-/// through exactly that ordering. Rather than depend on every call site
+/// This was not theoretical: an e2e suite (since removed with scheduled issue
+/// dispatch) cloned whole repositories through exactly that ordering. Rather than depend on every call site
 /// happening to be preceded by a harness call, the suite calls
 /// `common::harness_tempdir()`, which initialises the root first and then
 /// allocates inside it. This rule is what keeps that true — the ordering
@@ -486,7 +486,7 @@ const BARE_GIT_ALLOW: &str = "linkage-check:allow-bare-git";
 ///
 /// The three `src/` modules whose unit tests build real git repositories and
 /// worktrees. Their PRODUCTION git calls do not go through
-/// `Command::new("git")` at all — `dispatch.rs` and `issue_dispatch_run.rs`
+/// `Command::new("git")` at all — `dispatch.rs` and `worktree.rs`
 /// spawn git through `run_status` / `run_capture_args`, and
 /// `worktree_owner.rs`'s one production site is `git_at`, which carries
 /// [`BARE_GIT_ALLOW`] — so the rule reaches their fixtures without reaching
@@ -503,7 +503,7 @@ const BARE_GIT_ALLOW: &str = "linkage-check:allow-bare-git";
 /// normalised, so this works on Windows too.
 const EXTRA_GIT_COVERED: &[&str] = &[
     "src/dispatch.rs",
-    "src/issue_dispatch_run.rs",
+    "src/worktree.rs",
     "src/worktree_owner.rs",
 ];
 
@@ -2695,14 +2695,14 @@ mod tests {
         let tests_dir = root.join("tests");
         let covers = |rel: &str| git_ctor_rule_covers(&root.join(rel), root, &tests_dir);
 
-        assert!(covers("tests/e2e_issue_dispatch.rs"));
+        assert!(covers("tests/e2e_dispatcher_mode.rs"));
         assert!(covers("tests/common/lib.rs"));
         assert!(covers("tests/worktree_reclaim.rs"));
         // A directory rule, so a file that does not exist yet inherits it.
         assert!(covers("tests/some_future_suite.rs"));
 
         assert!(covers("src/dispatch.rs"));
-        assert!(covers("src/issue_dispatch_run.rs"));
+        assert!(covers("src/worktree.rs"));
         assert!(covers("src/worktree_owner.rs"));
 
         // Production, and out of scope on purpose.

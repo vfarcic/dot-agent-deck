@@ -14,12 +14,13 @@ The location is not incidental. Three properties follow from it, and each is a w
 
 ## When it is written
 
-At **creation time**, in the success arm of `issue_dispatch_run::create_worktree` — the only `git worktree add` anywhere in `src/`. Both creation paths funnel through it:
+At **creation time**, in the success arm of `worktree::create_worktree` (`src/worktree.rs`) — the only `git worktree add` anywhere in `src/`. The one creation path goes through it:
 
 | Path | Entry point | Creator recorded |
 | --- | --- | --- |
 | `dot-agent-deck dispatch <name>`, including the orchestration spawn (one worktree, shared by every role) | `dispatch::handle_dispatch` | `dispatch` / the dispatch name |
-| The issue-dispatch fire flow (one worktree per issue) | `issue_dispatch_run::run_one_issue` | `issue-dispatch` / `<task>#<issue>` |
+
+Scheduled issue dispatch (PRD #120) was a second path, recording `issue-dispatch` / `<task>#<issue>`, until issue #222 removed it.
 
 Writing it at creation rather than at first use is what closes the window in which a worktree the deck genuinely created is not yet recognisable as its own.
 
@@ -66,5 +67,5 @@ An orchestrator that provisions a worktree with a plain `git worktree add` and t
 - `a_failed_marker_write_leaves_nothing_that_reads_as_owned` (`src/worktree_owner.rs`) — the write half is failed deterministically through `/dev/full`, and the residue is gone afterwards.
 - `a_failed_write_that_cannot_clear_the_path_reports_the_surviving_claim` (`src/worktree_owner.rs`) — when a real claim survives the failure, the error carries the arm whose warning does *not* promise a confirmation.
 - `a_failure_is_classified_by_what_the_gate_would_see_not_by_what_failed` (`src/worktree_owner.rs`) — an empty leftover still on disk classifies as cleared; a non-empty one does not.
-- `create_worktree_marks_the_worktree_as_deck_owned_without_dirtying_it` (`src/issue_dispatch_run.rs`) — the marker lands in the metadata dir, not the working tree; `git status --porcelain` stays empty; re-marking replaces rather than appends.
-- `create_worktree_never_marks_a_worktree_it_did_not_create` (`src/issue_dispatch_run.rs`) — the already-claimed arm leaves a foreign worktree unmarked.
+- `create_worktree_marks_the_worktree_as_deck_owned_without_dirtying_it` (`src/worktree.rs`) — the marker lands in the metadata dir, not the working tree; `git status --porcelain` stays empty; re-marking replaces rather than appends.
+- `create_worktree_never_marks_a_worktree_it_did_not_create` (`src/worktree.rs`) — the already-claimed arm leaves a foreign worktree unmarked.

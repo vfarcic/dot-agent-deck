@@ -674,10 +674,9 @@ impl TuiDeckBuilder {
     /// onboarding flow is skipped) and marks each `path` as a trusted project.
     ///
     /// In production a dispatched agent runs in the user's already-trusted repo,
-    /// so the trust dialog never appears; a fresh per-issue worktree cwd would
-    /// otherwise trip it and swallow the daemon-injected prompt. `path` must be
-    /// the EXACT cwd string the spawned agent runs in (e.g. the per-issue
-    /// worktree dir from `dot_agent_deck::issue_dispatch::derive_issue_paths`).
+    /// so the trust dialog never appears; a fresh worktree cwd would otherwise
+    /// trip it and swallow the daemon-injected prompt. `path` must be the EXACT
+    /// cwd string the spawned agent runs in.
     /// Call once per trusted folder. Ported from
     /// `e2e_delegate_work_done_chain.rs::prepare_claude_home`.
     pub fn with_claude_project_trust(mut self, path: impl Into<String>) -> Self {
@@ -12453,9 +12452,9 @@ fn spawn_daemon_serve_inner(
     }
 
     // PRD #1885: each scheduled project starts approved, as `TuiDeck`'s
-    // fixture does, through the real CLI and into this daemon's store. An
-    // issue dispatch's project is its clone, which does not exist before the
-    // first fire, so it is not covered: `DaemonProc::approve_project_trust`.
+    // fixture does, through the real CLI and into this daemon's store. A
+    // project that does not exist yet is approved later through
+    // `DaemonProc::approve_project_trust`.
     if preapprove {
         let approve_env: HashMap<String, String> = env.iter().cloned().collect();
         for dir in initial_schedules_toml
@@ -13735,7 +13734,7 @@ macro_rules! claude_prompt_draw {
 /// a new pane is one), so a box drawn before it is no longer there for the
 /// doorbell to find. Drawn once only, the box was lost whenever the attach's
 /// resize landed after it, and the first prompt was never rung
-/// (`scheduler/form/007`, red on PR #1817).
+/// (a since-removed schedule-authoring test, red on PR #1817).
 ///
 /// The repaint runs in a background subshell parked in `wait`, because `sh`
 /// runs a trap only once its current command returns, and the stand-ins spend

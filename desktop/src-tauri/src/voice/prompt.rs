@@ -255,8 +255,8 @@ pub fn data_turn(request: &IntentRequest<'_>) -> Option<String> {
 /// *"Select Dispatcher agent."* was answered "no matching action" for a
 /// dispatcher whose label is its own name):
 ///
-/// - `mode` — the mode it runs in (`dispatcher`, `schedule: issues`), for an
-///   agent started in one.
+/// - `mode` — the mode it runs in (`dispatcher`, `schedule`), for an agent
+///   started in one.
 /// - `agent_type` — Claude Code, Codex, OpenCode, Pi or Devin, when it is not
 ///   already the label, the role or the CLI.
 /// - `directory` — the NAME of its working directory, never the path; with the
@@ -334,10 +334,10 @@ pub fn data_turn(request: &IntentRequest<'_>) -> Option<String> {
 ///
 /// `new_agent_form` is present only when the dialog declared a live form, and
 /// carries the Mode chips and the agent entries as their labels — the
-/// words on the chips — so a model can tell "schedule issues" is a mode and
+/// words on the chips — so a model can tell "dispatcher" is a mode and
 /// "opencode" an agent type, and see that a chip the user named is not
 /// offered. `modes_not_offered` names the chips the dialog knows and withholds
-/// here, so a model copies "schedule issues" rather than substituting the
+/// here, so a model copies a withheld chip's name rather than substituting the
 /// nearest chip that IS offered. No deck id and no path, for the directories'
 /// reason.
 ///
@@ -1155,7 +1155,7 @@ pub(crate) mod tests {
                 path: "/home/secret-user/code".to_string(),
                 modes: vec![choice("none", "No mode"), choice("schedule", "schedule")],
                 agent_types: vec![choice("claude", "Claude Code"), choice("pi", "Pi")],
-                withheld_modes: vec![choice("schedule-issues", "schedule: issues")],
+                withheld_modes: vec![choice("dispatcher", "dispatcher")],
                 mode_paging: None,
             }),
         };
@@ -1181,7 +1181,7 @@ pub(crate) mod tests {
             json!({
                 "modes": ["No mode", "schedule"],
                 "agent_types": ["Claude Code", "Pi"],
-                "modes_not_offered": ["schedule: issues"],
+                "modes_not_offered": ["dispatcher"],
             })
         );
         // Labels only: never the deck id or where on its filesystem the form is.

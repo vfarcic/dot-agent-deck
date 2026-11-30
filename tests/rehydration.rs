@@ -288,10 +288,9 @@ async fn start_server_with_state(
     let client_count = Arc::new(AtomicUsize::new(0));
     let scheduler = Arc::new(dot_agent_deck::scheduler::Scheduler::with_stderr_notifier());
     let reuse = dot_agent_deck::spawn::new_reuse_registry();
-    // PRD #120 added a 9th `worktree_registry` arg to `serve_attach_with_counter`;
-    // this rehydration harness doesn't exercise issue dispatch, so it passes the
-    // same empty stand-in the non-orchestration callers use.
-    let worktrees = dot_agent_deck::issue_dispatch_run::new_worktree_registry();
+    // `serve_attach_with_counter` takes the daemon's worktree registry; this
+    // rehydration harness dispatches nothing, so it passes an empty one.
+    let worktrees = dot_agent_deck::worktree::new_worktree_registry();
     let registry_for_task = registry.clone();
     let handle = tokio::spawn(async move {
         let _ = serve_attach_with_counter(
@@ -1746,7 +1745,7 @@ async fn route_002_reattach_rebuilds_two_same_cwd_orchestration_tabs_inner() {
 // Same tier and the same production chain as `route_002` above, driven from the
 // other end: instead of hand-building the `TabMembership` a producer stamps,
 // this starts at the REAL producer — `crate::spawn::spawn`, the primitive
-// `dot-agent-deck dispatch`, the scheduler and issue-dispatch all call — and
+// `dot-agent-deck dispatch` and the scheduler both call — and
 // asks whether the label it paints live is the label a reattach comes back
 // under.
 //
@@ -1836,7 +1835,7 @@ async fn dispatch_orchestration(
         registry,
         &LoudNotifier,
         Some(event_tx),
-        // The issue-dispatch / scheduler setting: the prompt-delivery wait runs
+        // The scheduler setting: the prompt-delivery wait runs
         // detached, so this returns as soon as every role is spawned and
         // registered.
         true,
@@ -1849,13 +1848,13 @@ async fn dispatch_orchestration(
 }
 
 /// Scenario: dispatch an orchestration through the daemon's own spawn primitive
-/// into a worktree-shaped directory (`dispatch-team` in `.../issue-960`), then
+/// into a worktree-shaped directory (`dispatch-team` in `.../repo-dispatch-960`), then
 /// detach and reattach by hydrating a fresh controller from the warm daemon.
 /// Asserts the rebuilt tab comes back under the run-identifying label the live
-/// broadcast painted (`dispatch-team · issue-960`) rather than the bare config
+/// broadcast painted (`dispatch-team · repo-dispatch-960`) rather than the bare config
 /// name, that a second live run of the same orchestration in the same directory
 /// comes back as a tab whose label can be told apart from the first's
-/// (`dispatch-team · issue-960 · 2`, issue #1339), alongside a `Ctrl+n`-shaped
+/// (`dispatch-team · repo-dispatch-960 · 2`, issue #1339), alongside a `Ctrl+n`-shaped
 /// control that must keep its own title and a dispatch with genuinely no
 /// per-run identity that must still fall back to the canonical name.
 #[spec("orchestration/dispatch/005")]
@@ -1890,11 +1889,11 @@ async fn dispatch_005_a_dispatched_orchestration_keeps_its_tab_label_across_reat
     let (event_tx, mut event_rx) = tokio::sync::broadcast::channel::<BroadcastMsg>(256);
 
     // ---- Producer 1: a DISPATCH whose cwd basename is its per-run identity.
-    // `issue-960` stands in for the per-issue worktree issue dispatch creates.
-    let dispatch_cwd = dir.path().join("issue-960");
+    // `repo-dispatch-960` stands in for the worktree `dispatch` creates.
+    let dispatch_cwd = dir.path().join("repo-dispatch-960");
     let dispatched =
         dispatch_orchestration(&registry, &state, &event_tx, &dispatch_cwd, "dispatch-team").await;
-    let expected_dispatch_title = "dispatch-team · issue-960";
+    let expected_dispatch_title = "dispatch-team · repo-dispatch-960";
 
     // ---- Producer 1 again (issue #1339): a SECOND run of the same
     // orchestration into the same directory while the first is still live —
@@ -1904,7 +1903,7 @@ async fn dispatch_005_a_dispatched_orchestration_keeps_its_tab_label_across_reat
     // title of its own the tab strip shows two tabs nobody can tell apart.
     let rerun =
         dispatch_orchestration(&registry, &state, &event_tx, &dispatch_cwd, "dispatch-team").await;
-    let expected_rerun_title = "dispatch-team · issue-960 · 2";
+    let expected_rerun_title = "dispatch-team · repo-dispatch-960 · 2";
 
     // ---- Producer 2: a DISPATCH with nothing to add — the cwd basename IS the
     // orchestration name, so the canonical name is already the whole identity.

@@ -354,11 +354,11 @@ pub struct VoiceNewAgentForm {
     /// The agents the deck offers, as the dialog declares them — its registry, or this app's fallback copy for a deck that reports none.
     pub agent_types: Vec<VoiceChoice>,
     /// The Mode chips the dialog KNOWS and withholds on this form — an
-    /// authoring kind the deck cannot compose (since issue #193 the deck's
-    /// experimental flag withholds none). Never resolvable: they are here so that a
-    /// user who names one is told it is not offered, instead of being handed
-    /// the nearest chip that is (a model shown only the offered chips was
-    /// measured substituting `schedule` for "schedule issues").
+    /// authoring kind the deck cannot compose. Never resolvable: they are here
+    /// so that a user who names one is told it is not offered, instead of being
+    /// handed the nearest chip that is (a model shown only the offered chips
+    /// was measured substituting an offered chip for a withheld one whose name
+    /// contained it).
     #[serde(default)]
     pub withheld_modes: Vec<VoiceChoice>,
     /// The Mode row's pages, present only while it is split into them (PR

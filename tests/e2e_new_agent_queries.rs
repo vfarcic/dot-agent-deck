@@ -104,7 +104,7 @@ fn assert_directory_refusal(response: &Value, case: &str) {
     );
 }
 
-fn assert_options(response: &Value, expected_experimental: bool, expected_command: &str) {
+fn assert_options(response: &Value, expected_command: &str) {
     let options = successful_payload(response, "new_agent_options", "NewAgentOptions");
     assert_eq!(
         options.get("default_command").and_then(Value::as_str),
@@ -148,18 +148,20 @@ fn assert_options(response: &Value, expected_experimental: bool, expected_comman
         Some("claude"),
         "the claude option must carry its registry default command"
     );
-    assert_eq!(
-        options.get("experimental").and_then(Value::as_bool),
-        Some(expected_experimental),
-        "the options must report the daemon process's experimental state"
+    // Issue #222: the experimental flag is not part of the reply; the one
+    // surface that read it went with scheduled issue dispatch.
+    assert!(
+        options.get("experimental").is_none(),
+        "the options must not carry the experimental flag; got {options}"
     );
     let authoring_kinds = options
         .get("authoring_kinds")
         .and_then(Value::as_array)
         .expect("NewAgentOptions authoring_kinds must be present as an array");
-    assert!(
-        authoring_kinds.iter().all(Value::is_string),
-        "NewAgentOptions authoring_kinds entries must be strings; got {authoring_kinds:?}"
+    assert_eq!(
+        authoring_kinds,
+        &vec![json!("schedule"), json!("dispatcher")],
+        "NewAgentOptions authoring_kinds must list every kind this build composes"
     );
 }
 
@@ -530,9 +532,10 @@ fn newagent_browse_006_filters_before_the_cap() {
 
 /// Scenario: Launch one daemon with the experimental flag absent and one with
 /// it enabled, both pointed at a host-side DashboardConfig carrying a distinct
-/// default command. Each options reply must mirror that daemon and the compiled
-/// registry in order, carry an authoring-kinds string array, and the handshake
-/// must advertise both new query capabilities and the listing options.
+/// default command. Both options replies must mirror that config and the
+/// compiled registry in order, list the `schedule` and `dispatcher` authoring
+/// kinds and carry no experimental flag, and the handshake must advertise both
+/// new query capabilities and the listing options.
 #[spec("newagent/options/001")]
 #[test]
 fn newagent_options_001_reports_host_config_registry_features_and_capabilities() {
@@ -553,7 +556,7 @@ fn newagent_options_001_reports_host_config_registry_features_and_capabilities()
         &[("DOT_AGENT_DECK_CONFIG", config_path.as_str())],
     );
     let ordinary_response = send_json_request(&ordinary, &json!({"op": "new-agent-options"}));
-    assert_options(&ordinary_response, false, CONFIGURED_COMMAND);
+    assert_options(&ordinary_response, CONFIGURED_COMMAND);
 
     let experimental = common::spawn_daemon_serve_with_env(
         None,
@@ -565,7 +568,7 @@ fn newagent_options_001_reports_host_config_registry_features_and_capabilities()
     );
     let experimental_response =
         send_json_request(&experimental, &json!({"op": "new-agent-options"}));
-    assert_options(&experimental_response, true, CONFIGURED_COMMAND);
+    assert_options(&experimental_response, CONFIGURED_COMMAND);
 
     let hello = send_json_request(
         &ordinary,
@@ -624,7 +627,7 @@ fn newagent_options_002_serves_a_usable_default_dir_and_omits_a_bad_one() {
 
     let usable = daemon_with("usable", &wire_path(&link));
     let response = send_json_request(&usable, &json!({"op": "new-agent-options"}));
-    assert_options(&response, false, CONFIGURED_COMMAND);
+    assert_options(&response, CONFIGURED_COMMAND);
     let served = successful_payload(&response, "new_agent_options", "NewAgentOptions")
         .get("default_dir")
         .and_then(Value::as_str)
@@ -655,7 +658,7 @@ fn newagent_options_002_serves_a_usable_default_dir_and_omits_a_bad_one() {
     ] {
         let daemon = daemon_with(label, &default_dir);
         let response = send_json_request(&daemon, &json!({"op": "new-agent-options"}));
-        assert_options(&response, false, CONFIGURED_COMMAND);
+        assert_options(&response, CONFIGURED_COMMAND);
         let options = successful_payload(&response, "new_agent_options", "NewAgentOptions");
         assert!(
             options.get("default_dir").is_none(),

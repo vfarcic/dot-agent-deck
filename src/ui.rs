@@ -20,7 +20,7 @@ use crate::config::{BellConfig, DashboardConfig};
 use crate::embedded_pane::{EmbeddedPaneController, HydratedPane};
 use crate::event::{AgentType, EventType, OrchestrationSurface};
 use crate::features::Features;
-use crate::issue_dispatch_run::KeptWorktree;
+use crate::worktree::KeptWorktree;
 // PRD #80 introduced a UI-dispatch `Action` enum in this module (the renamed
 // `KeyResult`), which collides with the keybinding-action enum. Import the
 // latter under an alias so both coexist: `Action` = the UI dispatch action,
@@ -617,13 +617,6 @@ impl DirPickerState {
 /// [`schedule_authoring_seed_prompt`](crate::authoring_seeds::schedule_authoring_seed_prompt).
 const SCHEDULE_MODE_NAME: &str = "schedule";
 
-/// PRD #120: display name of the issue-dispatch authoring option in the
-/// new-pane Mode cycler — distinct from the plain `schedule` option. It is
-/// appended AFTER `schedule` (issue #193 graduated it from the experimental
-/// flag, so every `Ctrl+n` form offers it). Selecting it spawns a throwaway authoring agent seeded with
-/// [`issue_dispatch_authoring_seed_prompt`](crate::authoring_seeds::issue_dispatch_authoring_seed_prompt), which calls `schedule add --repo …`.
-const ISSUE_DISPATCH_MODE_NAME: &str = "schedule: issues";
-
 /// PRD #170 round 2 (reviewer finding 1): the fallback agent command for a
 /// scheduled-task authoring session when no `default_command` is configured. The
 /// Command field is free-text (the clickable preset picker is gone), so only this
@@ -658,7 +651,7 @@ fn resolve_authoring_command(default_command: &str) -> String {
 }
 
 /// PRD #220: display name of the built-in "dispatcher" option in the new-pane
-/// Mode cycler — appended after `schedule: issues`. Selecting it opens a
+/// Mode cycler — appended after `schedule`. Selecting it opens a
 /// dispatcher tab: an ordinary agent that additionally knows the
 /// `dot-agent-deck dispatch <name>` verb.
 const DISPATCHER_MODE_NAME: &str = "dispatcher";
@@ -670,8 +663,6 @@ const DISPATCHER_MODE_NAME: &str = "dispatcher";
 enum BuiltinOption {
     /// PRD #127: author a scheduled task.
     Schedule,
-    /// PRD #120: author an issue-dispatch scheduled task.
-    IssueDispatch,
     /// PRD #220: an agent that knows the `dispatch` verb.
     Dispatcher,
 }
@@ -682,7 +673,6 @@ impl BuiltinOption {
     fn name(self) -> &'static str {
         match self {
             Self::Schedule => SCHEDULE_MODE_NAME,
-            Self::IssueDispatch => ISSUE_DISPATCH_MODE_NAME,
             Self::Dispatcher => DISPATCHER_MODE_NAME,
         }
     }
@@ -692,7 +682,6 @@ impl BuiltinOption {
     fn authoring_kind(self) -> crate::authoring_seeds::AuthoringKind {
         match self {
             Self::Schedule => crate::authoring_seeds::AuthoringKind::Schedule,
-            Self::IssueDispatch => crate::authoring_seeds::AuthoringKind::ScheduleIssues,
             Self::Dispatcher => crate::authoring_seeds::AuthoringKind::Dispatcher,
         }
     }
@@ -805,17 +794,6 @@ fn build_schedule_authoring_seed(
     working_dir: &std::path::Path,
 ) -> String {
     crate::authoring_seeds::compose_schedule_seed(existing, working_dir)
-}
-
-/// PRD #120: build the issue-dispatch authoring seed (base
-/// [`issue_dispatch_authoring_seed_prompt`](crate::authoring_seeds::issue_dispatch_authoring_seed_prompt) + the picked dir as the workspace
-/// `working_dir` DEFAULT). Like the plain-schedule seed, the picked directory is
-/// appended so the agent's `schedule add --repo …` naturally targets it unless
-/// the user names another. There is no Edit variant — the manager's Add/Edit is
-/// the plain-schedule door; issue-dispatch authoring is created fresh from the
-/// new-pane cycler only.
-fn build_issue_dispatch_authoring_seed(working_dir: &std::path::Path) -> String {
-    crate::authoring_seeds::compose_issue_dispatch_seed(working_dir)
 }
 
 /// The default read/write deadline on the sync one-shot daemon queries below.
@@ -1167,14 +1145,14 @@ struct NewPaneFormState {
     command: String,
     // Mode-row selection fields. Issue #1199: the row is `No mode`, then one
     // chip per orchestration, then the built-in options ([`BuiltinOption`]) —
-    // `schedule`, `schedule: issues`, and `dispatcher`.
+    // `schedule` and `dispatcher`.
     orchestrations: Vec<OrchestrationConfig>,
     /// PRD #220: when true the cycler offers the `dispatcher` option after
-    /// `schedule: issues`. True for the ordinary `Ctrl+n` form (the feature has
+    /// `schedule`. True for the ordinary `Ctrl+n` form (the feature has
     /// graduated out of the experimental flag); false only for the mode-locked
     /// form, which renders no cycler at all.
     show_dispatcher: bool,
-    selection_index: usize, // 0 = "No mode", 1..=O = orchestrations, then "schedule" [, "schedule: issues"] [, "dispatcher"]
+    selection_index: usize, // 0 = "No mode", 1..=O = orchestrations, then "schedule" [, "dispatcher"]
     has_mode_field: bool,
     focused: FormField,
     /// PRD #170 (unify): when `true` the form is MODE-LOCKED to schedule
@@ -1343,7 +1321,7 @@ impl NewPaneFormState {
     ///
     /// Landing on an orchestration suggests the next free
     /// `<folder>-orchestrator-N`; landing on anything else (No mode, the
-    /// built-in `schedule` / `schedule: issues` / `dispatcher` options) restores [`Self::name_prefill`], the directory
+    /// built-in `schedule` / `dispatcher` options) restores [`Self::name_prefill`], the directory
     /// basename the form opened with.
     ///
     /// **Both directions matter.** This used to apply the suggestion and
@@ -1469,22 +1447,15 @@ impl NewPaneFormState {
     }
 
     /// Cycler index of the built-in "schedule" authoring option — after the
-    /// project's orchestrations (PRD #120: the optional `schedule: issues`
-    /// option, when shown, follows it).
+    /// project's orchestrations.
     fn schedule_index(&self) -> usize {
         1 + self.orchestrations.len()
     }
 
-    /// PRD #120: cycler index of the `schedule: issues` option — appended
-    /// directly after `schedule`.
-    fn issue_dispatch_index(&self) -> usize {
-        self.schedule_index() + 1
-    }
-
     /// PRD #220: cycler index of the dispatcher option — appended after
-    /// `schedule: issues`. Only meaningful when `show_dispatcher` is true.
+    /// `schedule`. Only meaningful when `show_dispatcher` is true.
     fn dispatcher_index(&self) -> usize {
-        self.issue_dispatch_index() + 1
+        self.schedule_index() + 1
     }
 
     /// Whether the built-in "schedule" authoring option is currently selected.
@@ -1492,18 +1463,13 @@ impl NewPaneFormState {
         self.selection_index == self.schedule_index()
     }
 
-    /// PRD #120: whether the `schedule: issues` option is selected.
-    fn is_issue_dispatch_selected(&self) -> bool {
-        self.selection_index == self.issue_dispatch_index()
-    }
-
     /// PRD #220: whether the dispatcher option is selected.
     fn is_dispatcher_selected(&self) -> bool {
         self.show_dispatcher && self.selection_index == self.dispatcher_index()
     }
 
-    /// PRD #120: whether the current selection is a throwaway authoring option
-    /// (plain `schedule` OR `schedule: issues`). Drives the shared
+    /// Whether the current selection is a throwaway authoring option (the
+    /// `schedule` one). Drives the
     /// "↳ authoring (one-off)" hint + its reserved render row.
     ///
     /// PRD #220: `dispatcher` is deliberately NOT a member. The schedule options
@@ -1514,14 +1480,13 @@ impl NewPaneFormState {
     /// `build_new_pane_request`), it is not a throwaway one. Labelling it
     /// "authoring (one-off)" told the user the opposite.
     fn is_authoring_selected(&self) -> bool {
-        self.is_schedule_selected() || self.is_issue_dispatch_selected()
+        self.is_schedule_selected()
     }
 
     fn mode_option_count(&self) -> usize {
         // +1 for the built-in "schedule" authoring option appended at the end,
-        // +1 more for the "schedule: issues" option,
         // +1 more for the dispatcher option (PRD #220).
-        1 + self.orchestrations.len() + 1 + 1 + if self.show_dispatcher { 1 } else { 0 }
+        1 + self.orchestrations.len() + 1 + if self.show_dispatcher { 1 } else { 0 }
     }
 
     fn select_next_mode(&mut self) {
@@ -1544,11 +1509,9 @@ impl NewPaneFormState {
     /// modal title (`New Agent — <name> mode`) and the spawn read.
     fn selected_builtin(&self) -> Option<BuiltinOption> {
         // PRD #220: the dispatcher — checked first since it is appended after
-        // the schedule options in the cycler.
+        // the schedule option in the cycler.
         if self.is_dispatcher_selected() {
             Some(BuiltinOption::Dispatcher)
-        } else if self.is_issue_dispatch_selected() {
-            Some(BuiltinOption::IssueDispatch)
         } else if self.is_schedule_selected() {
             Some(BuiltinOption::Schedule)
         } else {
@@ -1578,9 +1541,6 @@ impl NewPaneFormState {
             } else {
                 format!("Orch: {name}")
             }
-        } else if idx == self.issue_dispatch_index() {
-            // PRD #120: the issue-dispatch authoring option.
-            ISSUE_DISPATCH_MODE_NAME.to_string()
         } else if self.show_dispatcher && idx == self.dispatcher_index() {
             // PRD #220: the dispatcher mode.
             DISPATCHER_MODE_NAME.to_string()
@@ -4815,11 +4775,12 @@ fn post_orchestrator_prompt(
 }
 
 // ---------------------------------------------------------------------------
-// PRD #120: live orchestration surfacing
+// Live orchestration surfacing
 // ---------------------------------------------------------------------------
 
-/// PRD #120: build live orchestration tabs for any orchestrations the daemon
-/// spawned while this TUI is attached (the issue-dispatch path), queued by the
+/// Build live orchestration tabs for any orchestrations the daemon spawned
+/// while this TUI is attached (`dispatch --orchestration`, a scheduled fire),
+/// queued by the
 /// event subscriber into [`AppState::pending_orchestration_surfaces`].
 ///
 /// Drains the queue, attaches each role's daemon PTY, and rebuilds the
@@ -5433,9 +5394,9 @@ fn surface_one_orchestration(
         display_title: surface.display_title.clone(),
         // PRD #140 review, issue #868: this used to be hardcoded
         // `None` with a comment arguing it was safe because the only producer
-        // (PRD #120 issue dispatch) gives every dispatched orchestration its
-        // own git worktree, hence its own cwd, so two surfaces never shared a
-        // directory. `pane spawn` (issue #868) broke that premise — it spawns
+        // at the time (scheduled issue dispatch, since removed) gave every
+        // dispatched orchestration its own git worktree, hence its own cwd, so
+        // two surfaces never shared a directory. `pane spawn` (issue #868) broke that premise — it spawns
         // into the CALLING orchestration's own (non-unique) cwd — so the
         // daemon's `OrchestrationSurface` now carries the PRD #140 per-tab
         // token as an additive field (both producers populate it) and this
@@ -6099,8 +6060,8 @@ pub struct NewPaneRequest {
     orchestration_config: Option<OrchestrationConfig>,
     /// PRD #127: a seed prompt for the spawned single-agent CARD, sent with the
     /// start so the daemon posts it as the pane's first inbox message. Set
-    /// for the built-in options ([`BuiltinOption`]) — schedule authoring,
-    /// issue-dispatch authoring and the dispatcher — each of which is a
+    /// for the built-in options ([`BuiltinOption`]) — schedule authoring and
+    /// the dispatcher — each of which is a
     /// dashboard card carrying its seed here.
     seed_prompt: Option<String>,
     /// Issue #1496: the authoring kind of a built-in option's card, sent with
@@ -8078,7 +8039,7 @@ fn drain_worktree_kept(state: &SharedState, ui: &mut UiState) {
         String::new()
     } else {
         // At the daemon's cap there may be more than it named.
-        let more = if shown.len() >= crate::issue_dispatch_run::MAX_NESTED_WORKTREES_REPORTED {
+        let more = if shown.len() >= crate::worktree::MAX_NESTED_WORKTREES_REPORTED {
             ", and maybe more"
         } else {
             ""
@@ -8162,7 +8123,7 @@ fn kept_worktree_nested_lines(kept: &KeptWorktree) -> Vec<String> {
         .collect();
     if shown.len() > KEPT_NESTED_DIALOG_LINES {
         // At the daemon's cap there may be more than it named.
-        let at_least = if shown.len() >= crate::issue_dispatch_run::MAX_NESTED_WORKTREES_REPORTED {
+        let at_least = if shown.len() >= crate::worktree::MAX_NESTED_WORKTREES_REPORTED {
             "at least "
         } else {
             ""
@@ -11290,7 +11251,7 @@ fn resolve_seed_command(default_command: &str, last_command: Option<&str>) -> St
 /// the global `last_command`. Pure so the decision is unit-testable without a UI.
 /// Records (returns `Some`) for ANY non-empty form-submitted command, regardless
 /// of the selected mode — a plain interactive spawn and an authoring-mode form
-/// (schedule / issue-dispatch) both record, since every pane launched from the
+/// (schedule / dispatcher) both record, since every pane launched from the
 /// form is the same kind of action. Returns `None` only for an empty/whitespace
 /// command. Orchestration never reaches here (it takes no form-typed command).
 /// The caller commits the returned value into `last_command` only after the
@@ -11335,9 +11296,6 @@ fn build_new_pane_request(form: &NewPaneFormState, default_command: &str) -> New
             // PRD #220: a seeded single agent that knows the
             // `dot-agent-deck dispatch <name>` verb.
             BuiltinOption::Dispatcher => build_dispatcher_seed(&form.dir),
-            // PRD #120: authors an ISSUE-DISPATCH task (`schedule add --repo …`)
-            // instead of a single-spawn one.
-            BuiltinOption::IssueDispatch => build_issue_dispatch_authoring_seed(&form.dir),
             // PRD #170 (unify): threaded with the picked dir (and, on a manager
             // Edit, the existing row) so the seed carries the working_dir
             // DEFAULT and — for Edit — the row's current values pre-fill. For an
@@ -16641,8 +16599,8 @@ pub fn run_tui(
         // trailing write of a coalesced burst lands without further input.
         flush_session_snapshot_if_due(&mut ui, &state, &tab_manager);
 
-        // PRD #120: build live tabs for any orchestrations the daemon spawned
-        // mid-session (issue dispatch). Done before the snapshot clone + tab
+        // Build live tabs for any orchestrations the daemon spawned
+        // mid-session (`dispatch --orchestration`, a scheduled fire). Done before the snapshot clone + tab
         // derivation below so a freshly-surfaced tab paints this same frame.
         process_pending_orchestration_surfaces(&state, &pane, &mut tab_manager, &mut ui);
         // PRD #1223: drop panes the daemon announced as stopped by another
@@ -25218,9 +25176,8 @@ fn render_new_pane_form(
     // form is two rows shorter — Command's label row plus its spacing row.
     let cmd_visible = form.command_visible();
     let cmd_rows: u16 = if cmd_visible { 2 } else { 0 };
-    // PRD #127 M3.2 / PRD #120: either authoring option ("schedule" or
-    // "schedule: issues") adds one separator/label row marking it as a throwaway
-    // authoring session (only in the unlocked Mode cycler — the locked schedule
+    // PRD #127 M3.2: the authoring option ("schedule") adds one separator/label
+    // row marking it as a throwaway authoring session (only in the unlocked Mode cycler — the locked schedule
     // form has no mode block).
     let schedule_rows: u16 = if show_mode && form.is_authoring_selected() {
         1
@@ -25352,8 +25309,8 @@ fn render_new_pane_form(
         ));
         lines.push(Line::from(""));
     }
-    // PRD #127 M3.2 / PRD #120: subtle visual separation — when either authoring
-    // option ("schedule" or "schedule: issues") is selected, the second reserved
+    // PRD #127 M3.2: subtle visual separation — when the authoring option
+    // ("schedule") is selected, the second reserved
     // line shows a throwaway-session hint (the first holds the chips, the second
     // is spare).
     if show_mode && form.is_authoring_selected() {
@@ -31354,7 +31311,6 @@ pub fn render_new_pane_form_schedule_to_buffer(
         new_tab_per_fire: false,
         enabled: true,
         shape: None,
-        issue_dispatch: None,
     });
     let form = NewPaneFormState::new_schedule_locked(
         std::path::PathBuf::from("/tmp/project"),
@@ -31887,7 +31843,7 @@ mod tests {
 
     /// PRD #196: the record decision fires for ANY non-empty form-submitted
     /// command regardless of mode — a plain interactive spawn AND an authoring-mode
-    /// form (schedule / issue-dispatch) both record — and only an empty/whitespace
+    /// form (schedule / dispatcher) both record — and only an empty/whitespace
     /// command records nothing.
     #[test]
     fn record_candidate_records_any_nonempty_command() {
@@ -37190,7 +37146,6 @@ mod tests {
             new_tab_per_fire: false,
             enabled: true,
             shape: None,
-            issue_dispatch: None,
         };
         open_schedule_dir_picker(&mut ui, Some(row));
         assert!(matches!(
@@ -43576,11 +43531,10 @@ mod tests {
         // PRD #127 M3.2: + the built-in "schedule" authoring option.
         // PRD #220: + the built-in "dispatcher" option, which graduated out of the
         // experimental flag and is now offered on every `Ctrl+n` form.
-        // Issue #193: + "schedule: issues", graduated the same way.
-        assert_eq!(f.mode_option_count(), 5); // "No mode" + 1 orch + "schedule" + "schedule: issues" + "dispatcher"
+        assert_eq!(f.mode_option_count(), 4); // "No mode" + 1 orch + "schedule" + "dispatcher"
 
         let f = NewPaneFormState::new(PathBuf::from("/tmp"), String::new(), String::new(), vec![]);
-        assert_eq!(f.mode_option_count(), 4); // "No mode" + "schedule" + "schedule: issues" + "dispatcher"
+        assert_eq!(f.mode_option_count(), 3); // "No mode" + "schedule" + "dispatcher"
     }
 
     /// Issue #1199: the Mode row's built-in options carry their own chip names
@@ -43608,10 +43562,6 @@ mod tests {
         f.selection_index = f.dispatcher_index();
         assert_eq!(f.selected_builtin(), Some(BuiltinOption::Dispatcher));
         assert_eq!(f.mode_option_name(f.selection_index), "dispatcher");
-        assert_eq!(
-            BuiltinOption::IssueDispatch.name(),
-            ISSUE_DISPATCH_MODE_NAME
-        );
     }
 
     #[test]
@@ -43651,9 +43601,8 @@ mod tests {
             vec![make_orchestration("tdd")],
         );
         // 0=No mode, 1=tdd, 2=schedule (PRD #127 M3.2 built-in),
-        // 3=schedule: issues (issue #193), 4=dispatcher (PRD #220); both
-        // graduated out of the experimental flag.
-        assert_eq!(f.mode_option_count(), 5);
+        // 3=dispatcher (PRD #220).
+        assert_eq!(f.mode_option_count(), 4);
 
         // Can't go below 0
         f.select_previous_mode();
@@ -43669,21 +43618,14 @@ mod tests {
         assert!(f.is_schedule_selected());
         assert!(f.selected_orchestration().is_none());
 
-        // Issue #193: index 3 is the built-in "schedule: issues" option.
+        // PRD #220: index 3 is the built-in "dispatcher" option, the LAST slot.
         f.select_next_mode();
         assert_eq!(f.selection_index, 3);
-        assert!(f.is_issue_dispatch_selected());
-        assert_eq!(f.selected_builtin(), Some(BuiltinOption::IssueDispatch));
-        assert_eq!(f.mode_option_name(3), ISSUE_DISPATCH_MODE_NAME);
-
-        // PRD #220: index 4 is the built-in "dispatcher" option, now the LAST slot.
-        f.select_next_mode();
-        assert_eq!(f.selection_index, 4);
         assert!(f.is_dispatcher_selected());
 
         // Can't go past last (dispatcher)
         f.select_next_mode();
-        assert_eq!(f.selection_index, 4);
+        assert_eq!(f.selection_index, 3);
     }
 
     // PRD #127 M3.2: with the built-in "schedule" authoring option, the Mode
@@ -44012,13 +43954,13 @@ mod tests {
         );
         f.show_dispatcher = true;
 
-        // "No mode" + 1 orchestration + schedule + schedule: issues + dispatcher.
-        assert_eq!(f.mode_option_count(), 5);
+        // "No mode" + 1 orchestration + schedule + dispatcher.
+        assert_eq!(f.mode_option_count(), 4);
         let last = f.mode_option_count() - 1;
         assert_eq!(
             f.dispatcher_index(),
             last,
-            "dispatcher must be the LAST cycler slot, after schedule: issues"
+            "dispatcher must be the LAST cycler slot, after schedule"
         );
         assert_eq!(f.mode_option_name(last), DISPATCHER_MODE_NAME);
 
@@ -44036,7 +43978,7 @@ mod tests {
         // dispatcher is unreachable.
         f.show_dispatcher = false;
         f.selection_index = 0;
-        assert_eq!(f.mode_option_count(), 4);
+        assert_eq!(f.mode_option_count(), 3);
         assert!(!f.is_dispatcher_selected());
     }
 
@@ -44091,7 +44033,6 @@ mod tests {
             new_tab_per_fire: false,
             enabled,
             shape: None,
-            issue_dispatch: None,
         }
     }
 
@@ -44246,7 +44187,6 @@ mod tests {
         form.show_dispatcher = true;
         let cases = [
             (form.schedule_index(), AuthoringKind::Schedule),
-            (form.issue_dispatch_index(), AuthoringKind::ScheduleIssues),
             (form.dispatcher_index(), AuthoringKind::Dispatcher),
         ];
         for (selection_index, kind) in cases {
@@ -44277,7 +44217,6 @@ mod tests {
         form.show_dispatcher = true;
         for (selection_index, kind) in [
             (form.schedule_index(), AuthoringKind::Schedule),
-            (form.issue_dispatch_index(), AuthoringKind::ScheduleIssues),
             (form.dispatcher_index(), AuthoringKind::Dispatcher),
         ] {
             form.selection_index = selection_index;
@@ -44568,9 +44507,9 @@ mod tests {
             String::new(),
             vec![make_orchestration("review")],
         );
-        // 0=No mode, 1=review, 2=schedule, 3=schedule: issues, 4=dispatcher.
+        // 0=No mode, 1=review, 2=schedule, 3=dispatcher.
         assert_eq!(f.schedule_index(), 2);
-        assert_eq!(f.mode_option_count(), 5);
+        assert_eq!(f.mode_option_count(), 4);
 
         // PRD #220: `schedule` is no longer the LAST slot — the graduated
         // `dispatcher` option now sits after it, so cycling to the cap lands

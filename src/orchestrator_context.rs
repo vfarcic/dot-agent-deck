@@ -3,7 +3,7 @@
 //! These two functions used to live in `src/ui.rs`, where they had exactly one
 //! caller: the interactive `Ctrl+n` new-pane path. The daemon spawn path
 //! (`src/spawn.rs`) never called them, so a daemon-started orchestration — a PRD
-//! #220 `dispatch`, or a PRD #120 scheduled issue-dispatch — came up with its
+//! #220 `dispatch`, or a scheduled fire — came up with its
 //! orchestrator never told that it IS an orchestrator, which roles exist, or how
 //! to `delegate`. The orchestrator acted on its task alone and every worker sat
 //! idle waiting for a delegation that could not arrive.
@@ -46,8 +46,8 @@ pub enum Attendance {
     /// the template's user gates mean what they say.
     Attended,
     /// Started programmatically with nobody asked to watch the pane and no
-    /// channel back to the caller: a PRD #220 `dispatch`, and the #120/#127
-    /// scheduled paths if they are ever given a composed context. Earns the
+    /// channel back to the caller: a PRD #220 `dispatch`, and a scheduled
+    /// fire (issue #222). Earns the
     /// `## Unattended run` notice below.
     Unattended,
 }
@@ -588,7 +588,7 @@ impl PreparedContext {
 /// failure.
 ///
 /// `task` is the caller's own instruction, if any — a PRD #220 `dispatch --task`
-/// or a PRD #120 per-issue prompt. It is folded INTO the context file rather than
+/// or a scheduled task's prompt. It is folded INTO the context file rather than
 /// concatenated onto the returned line, for the same reason the context itself is
 /// a file: a multi-line prompt does not submit reliably through a PTY, and task
 /// text is arbitrary (an issue body, a brief written by another agent). So the
@@ -4331,7 +4331,7 @@ mod tests {
         assert!(c.contains("**orchestrator**: A worker") && !c.contains("**lead**:"));
     }
 
-    /// With a caller task (PRD #220 `dispatch --task`, PRD #120 per-issue prompt)
+    /// With a caller task (PRD #220 `dispatch --task`, a scheduled task's prompt)
     /// the task rides INSIDE the file and the one-line pointer tells the
     /// orchestrator to CARRY IT OUT.
     ///

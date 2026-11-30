@@ -276,15 +276,15 @@ describe("New agent rules — authoring agents (PRD #1223 M7)", () => {
   /**
    * Scenario: the chips a daemon's options offer. Nothing while the options are
    * loading; the kinds the daemon lists, in the TUI's order whatever order it
-   * lists them in, `schedule-issues` included with no flag involved (issue
-   * #193); and a kind this app does not know is ignored rather than offered.
+   * lists them in; and a kind this app does not know is ignored rather than
+   * offered.
    */
-  it("offers the kinds the daemon lists, in the TUI's order, schedule-issues included", () => {
+  it("offers the kinds the daemon lists, in the TUI's order", () => {
     expect(authoringModes(undefined)).toEqual({ offered: [] });
-    expect(kinds(deckOptions(["dispatcher", "schedule-issues", "schedule"]))).toEqual(["schedule", "schedule-issues", "dispatcher"]);
+    expect(kinds(deckOptions(["dispatcher", "schedule"]))).toEqual(["schedule", "dispatcher"]);
     expect(kinds(deckOptions(["dispatcher", "future-kind"]))).toEqual(["dispatcher"]);
     expect(authoringModes(deckOptions(["schedule"])).offered).toEqual([{ kind: "schedule", label: "schedule" }]);
-    expect(authoringModes(deckOptions(["schedule-issues"])).offered).toEqual([{ kind: "schedule-issues", label: "schedule: issues" }]);
+    expect(authoringModes(deckOptions(["dispatcher"])).offered).toEqual([{ kind: "dispatcher", label: "dispatcher" }]);
   });
 
   /**

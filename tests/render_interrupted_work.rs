@@ -70,8 +70,6 @@ fn item(id: &str, kind: ItemKind, name: &str) -> InterruptedItem {
         id: WorkId::parse(id).expect("a fixture work id"),
         kind,
         name: Some(name.to_string()),
-        issue: None,
-        repo: None,
         branch: None,
         worktree: None,
         launcher: None,
@@ -794,8 +792,6 @@ fn interrupted_018_hostile_journal_values_are_escaped_everywhere_they_are_shown(
     item.launcher = Some(format!("dispatcher{evil}"));
     item.last_entry.kind = format!("attempt{evil}_ended");
     item.progress.roles = vec![format!("coder{evil}")];
-    item.repo = Some(format!("me/app{evil}"));
-    item.issue = Some(7);
     item.reports[0].report_id = format!("r-{evil}");
     let mut show = page(1, 1, 1, None);
     show.item = item.clone();

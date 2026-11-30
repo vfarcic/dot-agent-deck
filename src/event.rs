@@ -3253,7 +3253,8 @@ pub enum BroadcastMsg {
     /// A hook event (existing M2.17 wire shape, now wrapped).
     #[serde(rename = "event")]
     Event(AgentEvent),
-    /// PRD #120: a daemon-spawned ORCHESTRATION (the issue-dispatch path),
+    /// A daemon-spawned ORCHESTRATION (`dispatch --orchestration`, a scheduled
+    /// fire),
     /// pushed to already-attached TUIs so they can build the orchestration tab
     /// LIVE — mid-session, with no reconnect. The single-agent live-surface
     /// path (a synthetic [`EventType::SessionStart`] painted as a flat
@@ -3287,7 +3288,7 @@ pub enum BroadcastMsg {
     /// [`crate::daemon_protocol::PROTOCOL_VERSION`] bump as the request variant
     /// it ships with.
     #[serde(rename = "worktree_kept")]
-    WorktreeKept(crate::issue_dispatch_run::KeptWorktree),
+    WorktreeKept(crate::worktree::KeptWorktree),
     /// PRD #1666 S3: a message in an agent's inbox changed state — posted
     /// (`queued`), taken (`fetched`), handed back (`queued` again),
     /// acknowledged, or found undeliverable (its agent exited, or it was taken
@@ -3535,7 +3536,7 @@ pub struct InboxNotice {
     pub notices: crate::inbox_hub::InboxCardNotices,
 }
 
-/// PRD #120: the structural membership of a daemon-spawned orchestration,
+/// The structural membership of a daemon-spawned orchestration,
 /// pushed to attached TUIs (via [`BroadcastMsg::OrchestrationSurface`]) so they
 /// can build the orchestration tab live. Mirrors what the hydration partition
 /// (`OrchestrationHydrationBucket`) reconstructs from per-pane
@@ -5797,7 +5798,7 @@ mod tests {
         assert_eq!(round.context_path.as_deref(), Some(path));
     }
 
-    // PRD #120: the live-orchestration-surface broadcast must round-trip
+    // The live-orchestration-surface broadcast must round-trip
     // through the same `BroadcastMsg` wire the daemon forwards over KIND_EVENT,
     // and tag itself `orchestration_surface` so it's distinguishable from the
     // `event` variant an older peer expects (the reason PROTOCOL_VERSION bumped).

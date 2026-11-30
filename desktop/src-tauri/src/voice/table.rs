@@ -152,8 +152,8 @@ impl fmt::Display for Screen {
 ///
 /// [`ParamKind::AgentKind`] and [`ParamKind::AgentStatus`] are the agent
 /// dashboard filter's two closed sets (issue #1496): what kind of agent a row
-/// is (an orchestration role, a single agent, or one of the dispatcher,
-/// schedule and schedule: issues modes) and what it is doing (working,
+/// is (an orchestration role, a single agent, or one of the dispatcher and
+/// schedule modes) and what it is doing (working,
 /// thinking, needs input, waiting, idle, blocked, error). They are this app's own
 /// vocabulary rather than names it observed, so they resolve against a fixed
 /// list, and an [`ParamKind::AgentTypeRef`] on a row that is not the New agent
@@ -994,7 +994,7 @@ fn required(value: Option<String>, id: &str, field: &'static str) -> Result<Stri
 }
 
 /// A text's words, lowercased, with every non-alphanumeric character spoken as
-/// a space — so `billing.api`, `billing-api` and `schedule: issues` are the
+/// a space — so `billing.api`, `billing-api` and `Orch: review` are the
 /// words a transcriber writes for them. The one tokenisation the word checks
 /// share: the parser's own-words check here, and `outcome`'s transcript
 /// checks.
