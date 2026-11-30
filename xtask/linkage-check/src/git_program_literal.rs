@@ -68,7 +68,7 @@ pub const GIT_LITERAL_RULE: &str = "a `git` program literal in production code. 
      `-C <dir>` and `current_dir`, so a `git` spawned without clearing it acts on whatever \
      repository that variable names — measured creating, enumerating and DELETING worktrees in \
      the wrong repository (issue #1181). Build the command with `git_env::git_at` (sync) or \
-     `git_env::git_async` (tokio), or call `issue_dispatch_run::run_git_status` / \
+     `git_env::git_async` (tokio), or call `worktree::run_git_status` / \
      `run_git_capture`";
 
 /// Run the check against `root` (the repository root). Returns one string per
@@ -143,7 +143,7 @@ fn collect_rs(dir: &Path, out: &mut Vec<PathBuf>) {
 /// whole body is exempt however it is spelled: `mod tests`, `daemon.rs`'s
 /// `mod orphan_watchdog_tests`, `platform/proc/mod.rs`'s `pub(crate) mod
 /// test_child`, a bare `#[cfg(test)]` block inside a production function
-/// (`issue_dispatch_run::devbox_program` has one), or a braceless item such as
+/// (`worktree::devbox_program` has one), or a braceless item such as
 /// `#[cfg(test)] mod test_temp;`. An earlier version of this rule matched only
 /// a top-level `#[cfg(test)]` immediately followed by `mod tests`, which
 /// scanned the first two of those as production and would have failed the
@@ -498,7 +498,7 @@ mod tests {
         let src = "#[cfg(test)]\nmod tests {\n    Command::new(\"git\");\n}\nfn q() {\n    Command::new(\"git\");\n}\n";
         assert_eq!(production_violations(src), vec![6]);
 
-        // `issue_dispatch_run::devbox_program`'s shape specifically.
+        // `worktree::devbox_program`'s shape specifically.
         let devbox = "fn p() -> String {\n    #[cfg(test)]\n    {\n        return o();\n    }\n    \"devbox\".to_string()\n}\nfn q() {\n    Command::new(\"git\");\n}\n";
         assert_eq!(production_violations(devbox), vec![9]);
     }
@@ -593,7 +593,7 @@ mod tests {
         for named in [
             "src/git_env.rs",
             "src/dispatch.rs",
-            "src/issue_dispatch_run.rs",
+            "src/worktree.rs",
             "src/worktree_reclaim.rs",
             "src/worktree_owner.rs",
         ] {

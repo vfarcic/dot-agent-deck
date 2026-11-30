@@ -1555,9 +1555,11 @@ fn planted_world() -> PlantedWorld {
         });
     }
     // PRD #1223 — the New agent form a fixture with `form = true` sees: a
-    // project directory on a deck whose experimental flag is OFF, so the Mode
-    // row has no `schedule: issues` chip — which is what the not-offered
-    // fixture leans on — and the deck's own registry in the picker.
+    // project directory on a deck that withholds one Mode chip, and the deck's
+    // own registry in the picker. The withheld `schedule: weekly` is no real
+    // mode: it stands in for a chip that is not offered and whose words contain
+    // an offered chip's (`schedule`), which is what the not-offered fixture
+    // leans on.
     let choice = |id: &str, label: &str| VoiceChoice {
         id: id.to_string(),
         label: label.to_string(),
@@ -1578,8 +1580,8 @@ fn planted_world() -> PlantedWorld {
                 choice("pi", "Pi"),
                 choice("codex", "Codex"),
             ],
-            // What the dialog withholds with the flag off (PRD #1223).
-            withheld_modes: vec![choice("schedule-issues", "schedule: issues")],
+            // A chip the dialog withholds (PRD #1223).
+            withheld_modes: vec![choice("schedule-weekly", "schedule: weekly")],
             mode_paging: None,
         }),
     };

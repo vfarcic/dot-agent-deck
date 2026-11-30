@@ -5770,7 +5770,7 @@ mod tests {
                         None,
                         Arc::new(dot_agent_deck::scheduler::Scheduler::with_stderr_notifier()),
                         dot_agent_deck::spawn::new_reuse_registry(),
-                        dot_agent_deck::issue_dispatch_run::new_worktree_registry(),
+                        dot_agent_deck::worktree::new_worktree_registry(),
                     )
                     .await;
                 })
@@ -7716,7 +7716,6 @@ mod tests {
                                         default_command: None,
                                         default_dir: None,
                                         agents: Vec::new(),
-                                        experimental: false,
                                         authoring_kinds: vec!["schedule".into()],
                                         last_command: None,
                                     });

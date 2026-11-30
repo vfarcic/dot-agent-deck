@@ -297,8 +297,7 @@ pub struct AgentSpawnOptions<'a> {
     /// so none of them ever becomes the deck's last command.
     pub remember_command: bool,
     /// Issue #1496: the authoring kind of a New agent form start whose seed
-    /// the TUI delivers itself (a `schedule`, `schedule: issues` or
-    /// `dispatcher` card), so the daemon records it on the agent. Read only
+    /// the TUI delivers itself (a `schedule` or `dispatcher` card), so the daemon records it on the agent. Read only
     /// with `remember_command`, the form start it belongs to; `None` for every
     /// other start.
     pub authoring_kind: Option<crate::authoring_seeds::AuthoringKind>,

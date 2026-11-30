@@ -1012,8 +1012,7 @@ pub struct StartAgentOptions {
     /// `AttachRequest::StartAgent.seed`; the daemon posts it as the pane's
     /// first inbox message, bound to the agent it just spawned, for every
     /// agent type (PRD #1666 S5), and refuses the start when it cannot. The
-    /// TUI sets it for a built-in option's seed (schedule, issue dispatch,
-    /// dispatcher) and for an orchestration's Pi start role (`tab.rs`). `None`
+    /// TUI sets it for a built-in option's seed (schedule, dispatcher) and for an orchestration's Pi start role (`tab.rs`). `None`
     /// omits the field from the wire payload.
     pub seed: Option<String>,
 }
@@ -1447,7 +1446,7 @@ impl DaemonCapabilities {
 pub struct WorktreeClosePreview {
     /// The dispatched worktree the close would leave behind holding
     /// uncommitted work (or whose state could not be checked in time).
-    pub kept_worktree: Option<crate::issue_dispatch_run::KeptWorktree>,
+    pub kept_worktree: Option<crate::worktree::KeptWorktree>,
     /// The dispatched worktree the panes own, whatever its state. Only a
     /// daemon that advertises [`crate::daemon_protocol::CAP_KEEP_WORKTREE`]
     /// answers it.
@@ -2383,8 +2382,8 @@ impl DaemonClient {
     }
 
     /// Issue #1496 — [`Self::start_form_agent`] for a form start whose agent
-    /// is an authoring agent the CALLER seeds itself (the TUI's `schedule`,
-    /// `schedule: issues` and `dispatcher` options): the start carries `kind`
+    /// is an authoring agent the CALLER seeds itself (the TUI's `schedule`
+    /// and `dispatcher` options): the start carries `kind`
     /// as `client_seeded_kind`, so the daemon records it on the agent's
     /// [`crate::agent_pty::AgentRecord::authoring_kind`] and every client can
     /// say what kind of agent it is. `None` is [`Self::start_form_agent`].
@@ -2677,8 +2676,8 @@ impl DaemonClient {
     }
 
     /// PRD #1223 M7 — start an AUTHORING agent: the daemon composes `kind`'s
-    /// seed (the text the TUI's own `schedule` / `schedule: issues` /
-    /// `dispatcher` option types in, naming `opts.cwd`) and delivers it once the
+    /// seed (the text the TUI's own `schedule` / `dispatcher` option types
+    /// in, naming `opts.cwd`) and delivers it once the
     /// agent is ready. Answers the new agent's id.
     ///
     /// **Withholds unless the daemon advertises
@@ -5068,7 +5067,7 @@ impl DaemonClient {
     pub async fn dispatch_worktree_close_preview(
         &self,
         pane_ids: Vec<String>,
-    ) -> Result<Option<crate::issue_dispatch_run::KeptWorktree>, ClientError> {
+    ) -> Result<Option<crate::worktree::KeptWorktree>, ClientError> {
         Ok(self.worktree_close_preview(pane_ids).await?.kept_worktree)
     }
 
@@ -5668,7 +5667,7 @@ impl EventSubscription {
                 None => return Ok(None),
                 Some((KIND_EVENT, payload)) => {
                     match serde_json::from_slice::<BroadcastMsg>(&payload) {
-                        // PRD #120 H1/M1/L2: validate the daemon-supplied
+                        // Validate the daemon-supplied
                         // orchestration surface at the wire boundary — BEFORE the
                         // render loop synthesizes a role vec sized to
                         // `max(role_index) + 1` (which a hostile/buggy index would
@@ -7180,7 +7179,7 @@ mod tests {
                         AttachResponse {
                             close_report: Some(crate::daemon_protocol::CloseReport::default()),
                             dispatched_worktree: Some("/w/unit".to_string()),
-                            kept_worktree: Some(crate::issue_dispatch_run::KeptWorktree {
+                            kept_worktree: Some(crate::worktree::KeptWorktree {
                                 path: "/w/unit".to_string(),
                                 confirmed_dirty: true,
                                 on_request: false,
@@ -8731,14 +8730,13 @@ mod tests {
         else {
             panic!("a daemon at this build advertises `new-agent-options`");
         };
-        // `default_command` and `experimental` are read from this process's
-        // config file and process-global flag, which other tests may move, so
-        // only the build-derived halves are pinned here; the e2e
-        // `newagent/options/001` pins the other two against a daemon it owns.
+        // `default_command` is read from this process's config file, which
+        // other tests may move, so only the build-derived halves are pinned
+        // here; the e2e `newagent/options/001` pins it against a daemon it owns.
         assert_eq!(options.agents, crate::new_agent_options::registry_agents());
         assert_eq!(
             options.authoring_kinds,
-            ["schedule", "schedule-issues", "dispatcher"],
+            ["schedule", "dispatcher"],
             "PRD #1223 M7: a daemon at this build composes every authoring kind"
         );
     }
@@ -9483,8 +9481,6 @@ mod tests {
                                 .unwrap(),
                                 kind: crate::interrupted_work::ItemKind::Unit,
                                 name: None,
-                                issue: None,
-                                repo: None,
                                 branch: None,
                                 worktree: None,
                                 launcher: None,
@@ -10186,10 +10182,7 @@ start = true
             panic!("a daemon at this build advertises `authoring-kind`");
         };
         let client_seeded = client
-            .start_client_seeded_form_agent(
-                start("issues-1496"),
-                Some(AuthoringKind::ScheduleIssues),
-            )
+            .start_client_seeded_form_agent(start("schedule-1496"), Some(AuthoringKind::Schedule))
             .await
             .expect("client-seeded form start")
             .agent_id;
@@ -10246,7 +10239,7 @@ start = true
         assert_eq!(kinds[&plain], None);
         assert_eq!(kinds[&unseeded_form], None);
         assert_eq!(kinds[&daemon_seeded], Some(AuthoringKind::Dispatcher));
-        assert_eq!(kinds[&client_seeded], Some(AuthoringKind::ScheduleIssues));
+        assert_eq!(kinds[&client_seeded], Some(AuthoringKind::Schedule));
 
         for id in kinds.keys() {
             registry.close_agent(id).unwrap();

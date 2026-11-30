@@ -34,10 +34,6 @@ flowchart TD
     Release -->|work-done| PR
 ```
 
-## Why the command-entry lock exists (from "Typing into a worker is locked by default")
-
-The orchestrator never learns about an instruction the user gives a worker directly, so the two can end up working against each other. The lock protects against typing the next instruction into whichever worker pane happened to be focused. Nothing is read-only: unlocking is two keys.
-
 ## Why a Codex worker is never re-typed (from "A lost task is re-sent into the same worker")
 
 The deck cannot always tell whether Codex took a task, so typing a second copy could start the same work twice. A role whose agent the deck cannot identify gets no re-send for the same reason: the deck cannot hear such a worker start, so every re-send could be a duplicate.

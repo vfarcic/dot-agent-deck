@@ -2252,7 +2252,7 @@ pub struct SavedSession {
     /// chain default → last → blank). `Option` + `#[serde(default)]` so an old
     /// `session.toml` written before this field existed loads as `None` (PRD:
     /// treat missing/unreadable as empty, never a hard failure). Authoring-mode
-    /// fallback spawns (schedule / issue-dispatch) are excluded from recording.
+    /// fallback spawns (schedule, dispatcher) are excluded from recording.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_command: Option<String>,
     /// Issue #949: the user's last position — which tab was active and which
@@ -2471,103 +2471,6 @@ impl SnapshotCoalescer {
 // Scheduled tasks — global, daemon-owned config (PRD #127, M1.2)
 // ---------------------------------------------------------------------------
 
-/// PRD #120 GitHub issue-dispatch configuration, carried by a
-/// `[[scheduled_tasks]]` entry whose `[scheduled_tasks.issue_dispatch]` table is
-/// present. The table's **presence is the task-type discriminator**: a
-/// [`ScheduledTask`] with `issue_dispatch == Some(_)` enumerates open issues for
-/// `repo` and dispatches one agent per issue on fire, instead of the single
-/// spawn behaviour of PRD #127. The shared scheduler fields — `name`, `cron`,
-/// `working_dir` (the workspace root the repo clones under), `prompt` (the
-/// per-issue template, see [`crate::issue_dispatch`]), and `enabled` — still come
-/// from the enclosing [`ScheduledTask`]; only the GitHub-specific knobs live
-/// here. One repo per task is a locked PRD decision (several repos → several
-/// schedules), which is why this is a single `repo`, not a list.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct IssueDispatchConfig {
-    /// Target repo in `owner/name` form (e.g. `vfarcic/dot-ai`).
-    pub repo: String,
-    /// Maximum number of issues dispatched per fire (the per-run cap). Omitting
-    /// it defaults to 3 — the value documented in the changelog — so a
-    /// hand-written `[scheduled_tasks.issue_dispatch]` table that leaves it out
-    /// still deserializes (and the task still fires) instead of being rejected.
-    #[serde(default = "default_max_per_run")]
-    pub max_per_run: usize,
-    /// Optional label filter (e.g. `agent-eligible`). `None` = no label gate.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
-    /// Optional raw `gh` search-query override for advanced users. `None` = the
-    /// default "all open issues up to `max_per_run`" listing.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub query: Option<String>,
-    /// PRD #421 Phase 3: the `claim_gating` / `claim_ttl_hours` keys, written
-    /// flat on the `[scheduled_tasks.issue_dispatch]` table.
-    #[serde(flatten)]
-    pub claim: ClaimGatingConfig,
-}
-
-/// PRD #421 M3.4: whether a live claim on GitHub stops an `issue_dispatch`
-/// task from dispatching an issue, and for how long a claim record stays live
-/// after its last edit. File-only keys of `[scheduled_tasks.issue_dispatch]`.
-/// The switch turns off the GATE only: the claim is written, and the owner's
-/// record refreshed, either way.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ClaimGatingConfig {
-    /// `claim_gating`: honour other decks' live claims. Default `false`.
-    #[serde(rename = "claim_gating", default, skip_serializing_if = "is_false")]
-    pub gating: bool,
-    /// `claim_ttl_hours`: how long after its last edit a claim record stays
-    /// live. From 1 to [`crate::issue_dispatch::MAX_CLAIM_TTL_HOURS`] (checked
-    /// at load); default [`crate::issue_dispatch::DEFAULT_CLAIM_TTL_HOURS`].
-    /// The deck's claim records carry it, and other decks read them with it.
-    #[serde(
-        rename = "claim_ttl_hours",
-        default = "default_claim_ttl_hours",
-        skip_serializing_if = "is_default_claim_ttl_hours"
-    )]
-    pub ttl_hours: u32,
-    /// Why the load turned `gating` off although the file turns it on: the
-    /// TTL cannot be kept current by the task's cron (PRD #421 M3.1). Set at
-    /// load and never written back, so a CLI edit that rewrites the file keeps
-    /// the user's `claim_gating = true`.
-    #[serde(skip)]
-    pub gating_off: Option<String>,
-}
-
-impl Default for ClaimGatingConfig {
-    fn default() -> Self {
-        Self {
-            gating: false,
-            ttl_hours: default_claim_ttl_hours(),
-            gating_off: None,
-        }
-    }
-}
-
-impl ClaimGatingConfig {
-    /// Whether a fire should consult claims: switched on, and not turned off
-    /// at load.
-    pub fn gating_in_effect(&self) -> bool {
-        self.gating && self.gating_off.is_none()
-    }
-
-    /// The claim TTL as a duration.
-    pub fn ttl(&self) -> chrono::Duration {
-        chrono::Duration::hours(i64::from(self.ttl_hours))
-    }
-}
-
-fn default_claim_ttl_hours() -> u32 {
-    crate::issue_dispatch::DEFAULT_CLAIM_TTL_HOURS
-}
-
-fn is_default_claim_ttl_hours(hours: &u32) -> bool {
-    *hours == default_claim_ttl_hours()
-}
-
-fn is_false(value: &bool) -> bool {
-    !*value
-}
-
 /// One `[[scheduled_tasks]]` entry from the global
 /// `~/.config/dot-agent-deck/schedules.toml`. The daemon's job list. See PRD
 /// #127 "Configuration: global, daemon-owned".
@@ -2615,37 +2518,12 @@ pub struct ScheduledTask {
     /// "fire one agent HERE", in the repo whose skills and git remote the task
     /// needs.
     ///
-    /// Mutually exclusive with `issue_dispatch`: that task type resolves a shape
-    /// per CLONED repo, so a task-level shape has nothing to apply to. The
-    /// combination is REJECTED at load rather than ignored, matching how a
-    /// malformed `repo` is handled — silently ignoring a field the author wrote
-    /// is the defect class this whole field exists to remove.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shape: Option<String>,
-    /// PRD #120: when present, this is an `issue_dispatch` task — on fire it
-    /// enumerates open issues for `issue_dispatch.repo` and dispatches an agent
-    /// per issue, reusing `prompt` as the per-issue template (the
-    /// `{{issue_number}}` placeholder substituted at fire time) and
-    /// `working_dir` as the workspace root. Absent (`None`) → the original
-    /// single-spawn task. The table's presence is the task-type discriminator.
-    ///
-    /// MUST stay the LAST field: TOML serializes it as a
-    /// `[scheduled_tasks.issue_dispatch]` sub-table, which has to follow all the
-    /// scalar fields of the entry to round-trip.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub issue_dispatch: Option<IssueDispatchConfig>,
 }
 
 fn default_enabled() -> bool {
     true
-}
-
-/// Default `issue_dispatch.max_per_run` when the field is omitted: 3, matching
-/// the changelog's documented "enumeration cap, default 3". `pub` so the CLI
-/// `schedule add` path can reuse it for `--max-per-run`'s default and not drift
-/// from this serde default.
-pub fn default_max_per_run() -> usize {
-    3
 }
 
 /// Internal mirror of the file shape so a well-formed file deserializes in one
@@ -2724,9 +2602,14 @@ impl LoadedSchedules {
         // Fast path: the whole file is well-formed TOML. Each entry still has to
         // clear the semantic check below (a command-less entry is rejected), so
         // we validate per-entry even on this path rather than blindly collecting.
+        let removed = entries_with_issue_dispatch_table(contents);
         if let Ok(file) = toml::from_str::<SchedulesFile>(contents) {
             let mut out = Self::default();
             for (i, task) in file.scheduled_tasks.into_iter().enumerate() {
+                if removed.contains(&i) {
+                    out.errors.push(issue_dispatch_removed(&task.name, i));
+                    continue;
+                }
                 match validate_task(task, i) {
                     Ok(task) => out.tasks.push(task),
                     Err(err) => out.errors.push(err),
@@ -2765,6 +2648,9 @@ impl LoadedSchedules {
 
         for (i, entry) in entries.iter().enumerate() {
             match entry.clone().try_into::<ScheduledTask>() {
+                Ok(task) if removed.contains(&i) => {
+                    out.errors.push(issue_dispatch_removed(&task.name, i));
+                }
                 Ok(task) => match validate_task(task, i) {
                     Ok(task) => out.tasks.push(task),
                     Err(err) => out.errors.push(err),
@@ -2779,6 +2665,42 @@ impl LoadedSchedules {
     }
 }
 
+/// Issue #222: the indices of the `[[scheduled_tasks]]` entries that carry an
+/// `issue_dispatch` table. Scheduled issue dispatch was removed, and serde would
+/// otherwise drop the table without a word: an entry that also set a `command`
+/// would then load as an ordinary task and fire its per-issue template, such as
+/// `Work on issue {{issue_number}}`, as a plain prompt.
+fn entries_with_issue_dispatch_table(contents: &str) -> Vec<usize> {
+    let Ok(table) = contents.parse::<toml::Table>() else {
+        return Vec::new();
+    };
+    table
+        .get("scheduled_tasks")
+        .and_then(toml::Value::as_array)
+        .map(|entries| {
+            entries
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| entry.get("issue_dispatch").is_some())
+                .map(|(i, _)| i)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The load error for entry `index`, named `name`, which was written for the
+/// removed scheduled issue dispatch.
+fn issue_dispatch_removed(name: &str, index: usize) -> ScheduleLoadError {
+    ScheduleLoadError {
+        entry: Some(index),
+        message: format!(
+            "schedule {name:?} is a scheduled issue dispatch (`[scheduled_tasks.issue_dispatch]`), \
+             which this version no longer runs; remove the entry, and schedule a task that \
+             tells an agent to check the issues and dispatch the work instead"
+        ),
+    }
+}
+
 /// Validate a freshly-parsed task and apply load-time path expansion. A
 /// hand-edited entry with no (or blank) `command` is REJECTED here (PRD #127
 /// follow-up, USER DECISION): a schedule needs an agent command to act on
@@ -2786,14 +2708,10 @@ impl LoadedSchedules {
 /// malformed-entry path — the error is surfaced via the daemon's notification
 /// seam (PRD #126) and the entry is skipped, without blocking valid siblings or
 /// crashing the daemon.
-fn validate_task(
-    mut task: ScheduledTask,
-    index: usize,
-) -> Result<ScheduledTask, ScheduleLoadError> {
-    // Issue #835: validate the `shape` STRING here, next to the issue-dispatch
-    // slug check and for the same reason — it arrives from hand-edited TOML and
-    // is re-read unattended by the daemon on every fire, so a typo must be a load
-    // error naming the task rather than a surprise cron tick. The parse is the
+fn validate_task(task: ScheduledTask, index: usize) -> Result<ScheduledTask, ScheduleLoadError> {
+    // Issue #835: validate the `shape` STRING here — it arrives from hand-edited
+    // TOML and is re-read unattended by the daemon on every fire, so a typo must
+    // be a load error naming the task rather than a surprise cron tick. The parse is the
     // one shared with `dispatch` and the CLI, so a value any door accepts is a
     // value every door accepts.
     if let Some(raw) = &task.shape
@@ -2803,65 +2721,6 @@ fn validate_task(
             entry: Some(index),
             message: format!("schedule {:?}: {message}", task.name),
         });
-    }
-    // PRD #120: an issue-dispatch task has no top-level `command` — the per-issue
-    // spawn derives its command from each cloned repo's `.dot-agent-deck.toml`
-    // (orchestration roles, or the single-agent default). Only the #127
-    // single-spawn task type requires `command`.
-    if let Some(disp) = &task.issue_dispatch {
-        // M1: `repo`/`label`/`query` come from hand-edited TOML and flow into
-        // `gh`/`git` argv (an argument-injection vector run unattended by the
-        // daemon). Reject a malformed slug or a leading-`-` filter here rather
-        // than at fire time.
-        if let Err(message) = crate::issue_dispatch::validate_issue_dispatch_config(
-            &disp.repo,
-            disp.max_per_run,
-            disp.label.as_deref(),
-            disp.query.as_deref(),
-        ) {
-            return Err(ScheduleLoadError {
-                entry: Some(index),
-                message: format!("schedule {:?}: {message}", task.name),
-            });
-        }
-        // Issue #835: `shape` has nothing to apply to on an issue-dispatch task —
-        // that type resolves a shape per CLONED repo, from that clone's own
-        // config. Reject the combination rather than ignoring the field, matching
-        // how a malformed `repo` is handled: a silently-ignored field the author
-        // deliberately wrote is exactly the defect #835 is about.
-        if task.shape.is_some() {
-            return Err(ScheduleLoadError {
-                entry: Some(index),
-                message: format!(
-                    "schedule {:?}: `shape` cannot be combined with \
-                     `issue_dispatch` (an issue-dispatch task resolves a shape per \
-                     cloned repo, from that repo's own config); remove one of them",
-                    task.name
-                ),
-            });
-        }
-        if let Err(message) = crate::issue_dispatch::validate_claim_ttl_hours(disp.claim.ttl_hours)
-        {
-            return Err(ScheduleLoadError {
-                entry: Some(index),
-                message: format!("schedule {:?}: {message}", task.name),
-            });
-        }
-        // PRD #421 M3.1: a TTL the cron cannot keep current turns the GATE off
-        // rather than rejecting the task — dispatching, and writing the claim,
-        // carry on. The scheduler reports why on every (re)load.
-        if disp.claim.gating {
-            let gating_off = crate::issue_dispatch::check_claim_ttl_against_cron(
-                &task.cron,
-                disp.claim.ttl_hours,
-                &chrono::Local::now(),
-            )
-            .err();
-            if let Some(disp) = task.issue_dispatch.as_mut() {
-                disp.claim.gating_off = gating_off;
-            }
-        }
-        return Ok(expand_task(task));
     }
     match &task.command {
         Some(cmd) if !cmd.trim().is_empty() => Ok(expand_task(task)),
@@ -7376,287 +7235,8 @@ enabled = false
         assert_eq!(t.working_dir, "/abs/path");
     }
 
-    // PRD #120 (U1) — a fully-specified `issue_dispatch` task round-trips every
-    // field from `schedules.toml`: the `[scheduled_tasks.issue_dispatch]` table
-    // is the task-type discriminator, and a command-less entry is accepted
-    // (unlike a #127 single-spawn task) because the per-issue command comes from
-    // the cloned repo's config.
-    #[test]
-    fn issue_dispatch_round_trips_all_fields() {
-        let toml_str = r#"
-[[scheduled_tasks]]
-name = "Issues vfarcic/dot-ai"
-cron = "0 9 * * MON-FRI"
-working_dir = "/work/space"
-prompt = "Work on issue {{issue_number}}"
-enabled = true
-
-[scheduled_tasks.issue_dispatch]
-repo = "vfarcic/dot-ai"
-max_per_run = 3
-label = "agent-eligible"
-query = "is:open sort:created-asc"
-"#;
-        let loaded = LoadedSchedules::parse(toml_str);
-        assert!(loaded.errors.is_empty(), "errors: {:?}", loaded.errors);
-        assert_eq!(loaded.tasks.len(), 1);
-        let t = &loaded.tasks[0];
-        // Shared scheduler fields still carry the task's identity / schedule.
-        assert_eq!(t.name, "Issues vfarcic/dot-ai");
-        assert_eq!(t.cron, "0 9 * * MON-FRI");
-        assert_eq!(t.working_dir, "/work/space");
-        assert_eq!(t.prompt, "Work on issue {{issue_number}}");
-        assert!(
-            t.command.is_none(),
-            "issue-dispatch needs no top-level command"
-        );
-        // The discriminator table carries every GitHub-specific field.
-        let disp = t
-            .issue_dispatch
-            .as_ref()
-            .expect("issue_dispatch table present → issue-dispatch task");
-        assert_eq!(disp.repo, "vfarcic/dot-ai");
-        assert_eq!(disp.max_per_run, 3);
-        assert_eq!(disp.label.as_deref(), Some("agent-eligible"));
-        assert_eq!(disp.query.as_deref(), Some("is:open sort:created-asc"));
-    }
-
-    // PRD #120 (U1) — the optional filters (`label`, `query`) default to `None`
-    // when omitted, and a plain `[[scheduled_tasks]]` entry with no
-    // `issue_dispatch` table is still a (command-required) single-spawn task.
-    #[test]
-    fn issue_dispatch_optional_filters_default_to_none() {
-        let toml_str = r#"
-[[scheduled_tasks]]
-name = "Issues vfarcic/dot-ai"
-cron = "0 9 * * *"
-working_dir = "/work/space"
-prompt = "Work on issue {{issue_number}}"
-
-[scheduled_tasks.issue_dispatch]
-repo = "vfarcic/dot-ai"
-max_per_run = 5
-"#;
-        let loaded = LoadedSchedules::parse(toml_str);
-        assert!(loaded.errors.is_empty(), "errors: {:?}", loaded.errors);
-        let disp = loaded.tasks[0]
-            .issue_dispatch
-            .as_ref()
-            .expect("issue-dispatch task");
-        assert_eq!(disp.repo, "vfarcic/dot-ai");
-        assert_eq!(disp.max_per_run, 5);
-        assert!(disp.label.is_none(), "omitted label defaults to None");
-        assert!(disp.query.is_none(), "omitted query defaults to None");
-        // `enabled` still defaults true via the shared machinery.
-        assert!(loaded.tasks[0].enabled);
-
-        // A non-issue-dispatch entry has no table and is the original task type.
-        let plain = r#"
-[[scheduled_tasks]]
-name = "plain"
-cron = "0 9 * * *"
-working_dir = "/tmp"
-command = "claude"
-prompt = "hi"
-"#;
-        let loaded = LoadedSchedules::parse(plain);
-        assert!(loaded.errors.is_empty());
-        assert!(loaded.tasks[0].issue_dispatch.is_none());
-    }
-
-    // PRD #120 — `max_per_run` is optional: a hand-written issue-dispatch table
-    // that omits it deserializes (and validates/loads) with the changelog's
-    // documented default of 3, rather than being rejected for a missing field.
-    #[test]
-    fn issue_dispatch_max_per_run_defaults_to_three_when_omitted() {
-        let toml_str = r#"
-[[scheduled_tasks]]
-name = "Issues vfarcic/dot-ai"
-cron = "0 9 * * *"
-working_dir = "/work/space"
-prompt = "Work on issue {{issue_number}}"
-
-[scheduled_tasks.issue_dispatch]
-repo = "vfarcic/dot-ai"
-"#;
-        let loaded = LoadedSchedules::parse(toml_str);
-        // The entry must validate and load (not land in `errors`).
-        assert!(loaded.errors.is_empty(), "errors: {:?}", loaded.errors);
-        assert_eq!(loaded.tasks.len(), 1);
-        let disp = loaded.tasks[0]
-            .issue_dispatch
-            .as_ref()
-            .expect("issue-dispatch task");
-        assert_eq!(disp.repo, "vfarcic/dot-ai");
-        assert_eq!(
-            disp.max_per_run, 3,
-            "omitted max_per_run must default to 3 (matches changelog)"
-        );
-    }
-
-    /// One issue-dispatch task on `cron` with `claim_keys` appended to its
-    /// `[scheduled_tasks.issue_dispatch]` table.
-    fn issue_dispatch_toml(cron: &str, claim_keys: &str) -> String {
-        format!(
-            r#"
-[[scheduled_tasks]]
-name = "Issues vfarcic/dot-ai"
-cron = "{cron}"
-working_dir = "/work/space"
-prompt = "Work on issue {{{{issue_number}}}}"
-
-[scheduled_tasks.issue_dispatch]
-repo = "vfarcic/dot-ai"
-{claim_keys}
-"#
-        )
-    }
-
-    fn loaded_claim(toml_str: &str) -> ClaimGatingConfig {
-        let loaded = LoadedSchedules::parse(toml_str);
-        assert!(loaded.errors.is_empty(), "errors: {:?}", loaded.errors);
-        loaded.tasks[0]
-            .issue_dispatch
-            .as_ref()
-            .expect("issue-dispatch task")
-            .claim
-            .clone()
-    }
-
-    // PRD #421 M3.4 — the claim keys are optional: gating off, a week's TTL.
-    #[test]
-    fn issue_dispatch_claim_keys_default_to_gating_off_and_a_week() {
-        let claim = loaded_claim(&issue_dispatch_toml("0 9 * * MON-FRI", ""));
-        assert_eq!(claim, ClaimGatingConfig::default());
-        assert!(!claim.gating && claim.ttl_hours == 168 && claim.gating_off.is_none());
-        assert!(!claim.gating_in_effect());
-        assert_eq!(claim.ttl(), chrono::Duration::hours(168));
-    }
-
-    #[test]
-    fn issue_dispatch_claim_keys_are_read_from_the_issue_dispatch_table() {
-        let claim = loaded_claim(&issue_dispatch_toml(
-            "0 9 * * MON-FRI",
-            "claim_gating = true\nclaim_ttl_hours = 150",
-        ));
-        assert!(claim.gating && claim.ttl_hours == 150 && claim.gating_off.is_none());
-        assert!(claim.gating_in_effect());
-        let off = loaded_claim(&issue_dispatch_toml(
-            "0 9 * * *",
-            "claim_gating = false\nclaim_ttl_hours = 48",
-        ));
-        assert!(!off.gating_in_effect() && off.ttl_hours == 48);
-    }
-
-    // PRD #421 M3.4 — `claim_ttl_hours` is validated like the other keys: a
-    // value below 1 or above 2160 (90 days), or one that is not a non-negative
-    // integer, rejects the entry while its siblings still load.
-    #[test]
-    fn issue_dispatch_rejects_a_claim_ttl_outside_one_hour_to_ninety_days() {
-        assert!(
-            loaded_claim(&issue_dispatch_toml("0 9 * * *", "claim_ttl_hours = 2160")).ttl_hours
-                == 2160
-        );
-        for keys in [
-            "claim_ttl_hours = 0",
-            "claim_ttl_hours = 2161",
-            "claim_ttl_hours = -5",
-            "claim_ttl_hours = \"a week\"",
-            "claim_gating = \"yes\"",
-        ] {
-            let toml_str = format!(
-                "{}\n{}",
-                issue_dispatch_toml("0 9 * * *", keys),
-                r#"
-[[scheduled_tasks]]
-name = "sibling"
-cron = "0 9 * * *"
-working_dir = "/work/space"
-command = "claude"
-prompt = "go"
-"#
-            );
-            let loaded = LoadedSchedules::parse(&toml_str);
-            assert_eq!(loaded.errors.len(), 1, "{keys}: {:?}", loaded.errors);
-            assert_eq!(loaded.errors[0].entry, Some(0), "{keys}");
-            assert_eq!(
-                loaded
-                    .tasks
-                    .iter()
-                    .map(|t| t.name.as_str())
-                    .collect::<Vec<_>>(),
-                vec!["sibling"],
-                "{keys}"
-            );
-        }
-    }
-
-    // PRD #421 M3.1 — a TTL the task's cron cannot keep current (the weekday
-    // cron's 72h weekend gap needs 145h) loads the task with gating turned
-    // OFF rather than rejecting it, and says why.
-    #[test]
-    fn issue_dispatch_turns_gating_off_when_the_ttl_cannot_cover_the_cron() {
-        let claim = loaded_claim(&issue_dispatch_toml(
-            "0 9 * * MON-FRI",
-            "claim_gating = true\nclaim_ttl_hours = 100",
-        ));
-        assert!(claim.gating, "the file's setting is kept");
-        assert!(!claim.gating_in_effect(), "but the gate is off");
-        let reason = claim.gating_off.expect("the reason is recorded");
-        assert!(
-            reason.contains("claim_ttl_hours = 100") && reason.contains("0 9 * * MON-FRI"),
-            "{reason}"
-        );
-        // Gating switched off needs no check, so records no reason.
-        let off = loaded_claim(&issue_dispatch_toml(
-            "0 9 * * MON-FRI",
-            "claim_ttl_hours = 100",
-        ));
-        assert_eq!(off.gating_off, None);
-    }
-
-    // PRD #421 M3.1 — the load-time "gating off" is never written back: a CLI
-    // edit that rewrites the file keeps the user's `claim_gating = true`, and
-    // keys left at their defaults stay out of the file.
-    #[test]
-    fn issue_dispatch_claim_keys_round_trip_without_the_load_time_verdict() {
-        let tasks = LoadedSchedules::parse(&issue_dispatch_toml(
-            "0 9 * * MON-FRI",
-            "claim_gating = true\nclaim_ttl_hours = 100",
-        ))
-        .tasks;
-        assert!(
-            tasks[0]
-                .issue_dispatch
-                .as_ref()
-                .unwrap()
-                .claim
-                .gating_off
-                .is_some()
-        );
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("schedules.toml");
-        crate::schedule_cli::write_atomic(&path, &tasks).expect("write schedules");
-        let written = std::fs::read_to_string(&path).unwrap();
-        assert!(
-            written.contains("claim_gating = true") && written.contains("claim_ttl_hours = 100"),
-            "{written}"
-        );
-        let reloaded = LoadedSchedules::load_from(&path);
-        assert!(reloaded.errors.is_empty(), "errors: {:?}", reloaded.errors);
-        assert_eq!(reloaded.tasks, tasks);
-
-        let defaults = LoadedSchedules::parse(&issue_dispatch_toml("0 9 * * *", "")).tasks;
-        crate::schedule_cli::write_atomic(&path, &defaults).expect("write schedules");
-        let written = std::fs::read_to_string(&path).unwrap();
-        assert!(!written.contains("claim_"), "{written}");
-    }
-
     // Issue #835 — a `shape` scalar round-trips through the file and is carried
-    // on the loaded task. The field sits BEFORE `issue_dispatch` in the struct
-    // precisely so it serializes ahead of any sub-table; this asserts the value
-    // survives a load, and `shape_round_trips_alongside_an_issue_dispatch_sibling`
-    // below covers the ordering half.
+    // on the loaded task.
     #[test]
     fn shape_round_trips_from_the_file() {
         for (raw, label) in [
@@ -7745,135 +7325,44 @@ shape = "{bad}"
         }
     }
 
-    // Issue #835 — `shape` alongside `issue_dispatch` is REJECTED rather than
-    // ignored. That task type resolves a shape per cloned repo, so a task-level
-    // one has nothing to apply to, and silently dropping a field the author wrote
-    // is the exact defect class #835 exists to remove.
+    /// Issue #222: an entry written for the removed scheduled issue dispatch is
+    /// refused by name, with or without a `command`. With one, serde would
+    /// otherwise drop the table and load an ordinary task that fires the
+    /// per-issue template as a plain prompt; without one, the error would blame
+    /// the missing command. A valid sibling still loads.
     #[test]
-    fn shape_is_rejected_alongside_issue_dispatch() {
-        let toml_str = r#"
-[[scheduled_tasks]]
-name = "issues"
-cron = "0 9 * * *"
-working_dir = "/work"
-prompt = "issue {{issue_number}}"
-shape = "single"
-
-[scheduled_tasks.issue_dispatch]
-repo = "vfarcic/dot-ai"
-"#;
-        let loaded = LoadedSchedules::parse(toml_str);
-        assert!(
-            loaded.tasks.is_empty(),
-            "the shape + issue_dispatch combination must not load"
-        );
-        let joined = loaded
-            .errors
-            .iter()
-            .map(|e| e.message.clone())
-            .collect::<Vec<_>>()
-            .join(" | ");
-        assert!(
-            joined.contains("shape") && joined.contains("issue_dispatch"),
-            "the error must name both fields so the author knows which to drop, got {joined:?}"
-        );
-    }
-
-    // Issue #835 — the ordering half of the round-trip: `shape` is a SCALAR and
-    // `issue_dispatch` serializes as a `[scheduled_tasks.issue_dispatch]`
-    // sub-table, so a scalar emitted after that table would land inside it and
-    // fail to re-load. Serialize a list holding both task kinds and read it back.
-    #[test]
-    fn shape_round_trips_alongside_an_issue_dispatch_sibling() {
-        let tasks = vec![
-            ScheduledTask {
-                name: "sweep".to_string(),
-                cron: "0 9 * * *".to_string(),
-                working_dir: "/work".to_string(),
-                command: Some("claude".to_string()),
-                prompt: "go".to_string(),
-                new_tab_per_fire: false,
-                enabled: true,
-                shape: Some("single".to_string()),
-                issue_dispatch: None,
-            },
-            ScheduledTask {
-                name: "issues".to_string(),
-                cron: "0 10 * * *".to_string(),
-                working_dir: "/work".to_string(),
-                command: None,
-                prompt: "issue {{issue_number}}".to_string(),
-                new_tab_per_fire: false,
-                enabled: true,
-                shape: None,
-                issue_dispatch: Some(IssueDispatchConfig {
-                    repo: "vfarcic/dot-ai".to_string(),
-                    max_per_run: 3,
-                    label: None,
-                    query: None,
-                    claim: Default::default(),
-                }),
-            },
-        ];
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("schedules.toml");
-        crate::schedule_cli::write_atomic(&path, &tasks).expect("write schedules");
-        let loaded = LoadedSchedules::load_from(&path);
-        assert!(loaded.errors.is_empty(), "errors: {:?}", loaded.errors);
-        assert_eq!(
-            loaded.tasks.len(),
-            2,
-            "both tasks must survive the round-trip"
-        );
-        assert_eq!(loaded.tasks[0].shape.as_deref(), Some("single"));
-        assert!(loaded.tasks[1].shape.is_none());
-        assert_eq!(
-            loaded.tasks[1]
-                .issue_dispatch
-                .as_ref()
-                .expect("sibling keeps its issue_dispatch table")
-                .repo,
-            "vfarcic/dot-ai"
-        );
-    }
-
-    /// A repo that is not an `owner/name` slug and a label starting with `-`
-    /// are both rejected at load time (the values flow into `gh`/`git` argv):
-    /// the entry is dropped with one per-entry error.
-    #[test]
-    fn issue_dispatch_rejects_a_repo_or_label_unsafe_for_argv() {
-        let cases = [
-            ("bad repo", "repo = \"ext::sh -c id\"", Some("owner/name")),
-            (
-                "bad label",
-                "repo = \"acme/widgets\"\nlabel = \"-rf\"",
-                None,
-            ),
-        ];
-        for (name, fields, message) in cases {
+    fn an_issue_dispatch_entry_is_refused_as_removed() {
+        for command in ["", "command = \"claude\"\n"] {
             let toml_str = format!(
                 r#"
 [[scheduled_tasks]]
-name = "{name}"
+name = "plain"
 cron = "0 9 * * *"
 working_dir = "/work/space"
-prompt = "Work on issue {{{{issue_number}}}}"
+command = "claude"
+prompt = "hello"
+
+[[scheduled_tasks]]
+name = "Issues acme/widgets"
+cron = "0 9 * * *"
+working_dir = "/work/space"
+{command}prompt = "Work on issue {{{{issue_number}}}}"
 
 [scheduled_tasks.issue_dispatch]
+repo = "acme/widgets"
 max_per_run = 3
-{fields}
 "#
             );
             let loaded = LoadedSchedules::parse(&toml_str);
-            assert!(loaded.tasks.is_empty(), "{name} must be rejected");
-            assert_eq!(loaded.errors.len(), 1, "{name}");
-            if let Some(message) = message {
-                assert!(
-                    loaded.errors[0].message.contains(message),
-                    "{name}: the error should explain the slug requirement: {:?}",
-                    loaded.errors[0].message
-                );
-            }
+            let names: Vec<_> = loaded.tasks.iter().map(|t| t.name.as_str()).collect();
+            assert_eq!(names, ["plain"], "command line {command:?}");
+            assert_eq!(loaded.errors.len(), 1, "{:?}", loaded.errors);
+            assert_eq!(loaded.errors[0].entry, Some(1));
+            let message = &loaded.errors[0].message;
+            assert!(
+                message.contains("Issues acme/widgets") && message.contains("issue dispatch"),
+                "the error must name the entry and the removed feature: {message:?}"
+            );
         }
     }
 

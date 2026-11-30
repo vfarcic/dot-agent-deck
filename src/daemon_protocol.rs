@@ -126,9 +126,9 @@ pub use crate::hook_binary::{
 
 // Issue #1674: the kept-worktree report `AttachResponse::kept_worktree` and
 // `BroadcastMsg::WorktreeKept` carry, re-exported as a wire type so a client
-// names it through the protocol module rather than `issue_dispatch_run`, which
-// also holds the daemon's dispatch and worktree logic.
-pub use crate::issue_dispatch_run::KeptWorktree;
+// names it through the protocol module rather than `crate::worktree`, which
+// also holds the daemon's worktree logic.
+pub use crate::worktree::KeptWorktree;
 // Issue #824: the element type of `AttachRequest::SetProjectRoleCommands`'s
 // `roles`, re-exported as a wire type so a client names it through the
 // protocol module rather than `project_config_write`, which also holds the
@@ -1973,7 +1973,7 @@ pub const CONTRACT_BREAKS: &[&str] = &[
     // now reads: `PrepareOrchestration` with `PROJECT_ERR_NOT_APPROVED`, the
     // prepared start's re-read, `delegate` (every delegate, since it hands the
     // worker the role's current prompt text), `pane restart`, `pane spawn`,
-    // `dispatch`, and a scheduled fire, Run now or issue dispatch. Every one of
+    // `dispatch`, and a scheduled fire or Run now. Every one of
     // those requests, and its refusal channel, is unchanged on the wire, and
     // the requests that read and grant an approval are capability-gated
     // (`CAP_PROJECT_TRUST`). What changed is which requests are refused, which
@@ -2402,7 +2402,7 @@ const CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 /// long as it needs, while here a human is holding `Ctrl+W` and waiting for a
 /// dialog. So it gets a deadline, and blowing it degrades the wording rather
 /// than dropping the warning (see
-/// [`crate::issue_dispatch_run::kept_worktree_preview`]).
+/// [`crate::worktree::kept_worktree_preview`]).
 ///
 /// 300 ms against a measured 0–40 ms for `git status --porcelain` on this
 /// repo's own worktree is two orders of magnitude of headroom for a cold page
@@ -2562,7 +2562,7 @@ pub enum AttachRequest {
         seed: Option<String>,
         /// PRD #1223 M7: start an AUTHORING agent — the daemon composes that
         /// kind's seed from [`crate::authoring_seeds`] (the text the TUI types
-        /// into its own `schedule` / `schedule: issues` / `dispatcher` agents,
+        /// into its own `schedule` / `dispatcher` agents,
         /// with this start's `cwd` as the directory it names) and posts it to
         /// the agent's inbox. `None` is today's start, unchanged.
         ///
@@ -2588,8 +2588,7 @@ pub enum AttachRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         authoring_kind: Option<crate::authoring_seeds::AuthoringKind>,
         /// Issue #1496: this start is an AUTHORING agent whose seed the CLIENT
-        /// delivers itself — the TUI's `schedule` / `schedule: issues` /
-        /// `dispatcher` options, which type their own seed once the agent is
+        /// delivers itself — the TUI's `schedule` / `dispatcher` options, which type their own seed once the agent is
         /// ready. The daemon composes and delivers nothing for it; it only
         /// records the kind once it has accepted the start, as it does for
         /// `authoring_kind`, so [`crate::agent_pty::AgentRecord::authoring_kind`]
@@ -3487,8 +3486,8 @@ pub enum AttachRequest {
         filter: Option<String>,
     },
     /// PRD #1223 M2: what a new-agent form needs to know about this deck — its
-    /// configured default command, the agent registry it was built with, its
-    /// experimental-flag state and the authoring kinds it can compose.
+    /// configured default command, the agent registry it was built with and
+    /// the authoring kinds it can compose.
     /// **Read-only.** The reply rides back on
     /// [`AttachResponse::new_agent_options`]; the shape is
     /// [`crate::new_agent_options::NewAgentOptions`].
@@ -4576,7 +4575,7 @@ pub struct AttachResponse {
     /// that is forward-compatible; the `PROTOCOL_VERSION` bump this shipped
     /// with is owed to the new REQUEST variant beside it, not to this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kept_worktree: Option<crate::issue_dispatch_run::KeptWorktree>,
+    pub kept_worktree: Option<crate::worktree::KeptWorktree>,
     /// Issue #1958: the other answer to
     /// [`AttachRequest::DispatchWorktreeClosePreview`] — the dispatched
     /// worktree the daemon has recorded for the panes being closed, whatever
@@ -5309,7 +5308,7 @@ pub async fn serve_attach(
     // resolve against an empty registry rather than needing a real one.
     let dummy_scheduler = Arc::new(crate::scheduler::Scheduler::with_stderr_notifier());
     let dummy_reuse = crate::spawn::new_reuse_registry();
-    let dummy_worktrees = crate::issue_dispatch_run::new_worktree_registry();
+    let dummy_worktrees = crate::worktree::new_worktree_registry();
     serve_attach_with_counter(
         listener,
         registry,
@@ -5342,7 +5341,7 @@ pub async fn serve_attach_with_counter(
     shutdown: Option<Arc<tokio::sync::Notify>>,
     scheduler: Arc<crate::scheduler::Scheduler>,
     reuse_registry: crate::spawn::ReuseRegistry,
-    worktree_registry: crate::issue_dispatch_run::WorktreeRegistry,
+    worktree_registry: crate::worktree::WorktreeRegistry,
 ) -> io::Result<()> {
     // PRD #1487: a server started this way records no install, so a
     // `restart-daemon` it is sent can drain (`ClientSpawns`) but never resolves
@@ -5378,7 +5377,7 @@ pub async fn serve_attach_with_restart(
     shutdown: Option<Arc<tokio::sync::Notify>>,
     scheduler: Arc<crate::scheduler::Scheduler>,
     reuse_registry: crate::spawn::ReuseRegistry,
-    worktree_registry: crate::issue_dispatch_run::WorktreeRegistry,
+    worktree_registry: crate::worktree::WorktreeRegistry,
     restart: Arc<crate::daemon_restart::RestartControl>,
 ) -> io::Result<()> {
     use std::sync::atomic::Ordering;
@@ -5517,7 +5516,7 @@ pub async fn run_attach_server_with_counter(
     info!("Attach protocol listening on {}", path.display());
     let dummy_scheduler = Arc::new(crate::scheduler::Scheduler::with_stderr_notifier());
     let dummy_reuse = crate::spawn::new_reuse_registry();
-    let dummy_worktrees = crate::issue_dispatch_run::new_worktree_registry();
+    let dummy_worktrees = crate::worktree::new_worktree_registry();
     serve_attach_with_counter(
         listener,
         registry,
@@ -6914,7 +6913,7 @@ pub(crate) async fn stop_agent_request(
     registry: &Arc<AgentPtyRegistry>,
     state: &SharedState,
     event_tx: &broadcast::Sender<BroadcastMsg>,
-    worktree_registry: &crate::issue_dispatch_run::WorktreeRegistry,
+    worktree_registry: &crate::worktree::WorktreeRegistry,
 ) -> (
     Result<Option<String>, String>,
     Option<crate::agent_pty::PaneCleanupHold>,
@@ -6928,8 +6927,8 @@ pub(crate) async fn stop_agent_request(
     // that role would still resolve the dead pane.
     // Capture the agent's record once, BEFORE close_agent removes it.
     // `pane_id_env` cleans up the daemon's per-pane role maps; the
-    // record's cwd/orchestration-cwd is how the PRD #120 M2.4 close
-    // watcher matches a dispatched issue agent to its worktree.
+    // record's cwd/orchestration-cwd is how the close watcher matches a
+    // dispatched agent to its worktree.
     //
     // Issue #454: read it through `agent_record_any`, NOT
     // `agent_records`. The latter filters out an agent whose child has
@@ -6991,7 +6990,7 @@ pub(crate) async fn stop_agent_request(
         .map(|hold| hold.pane_id().to_string());
     let dispatched_worktree = stopping_record
         .as_ref()
-        .and_then(crate::issue_dispatch_run::worktree_of_record);
+        .and_then(crate::worktree::worktree_of_record);
     // Issue #1958 (F1): a keep is latched HERE, before anything is
     // stopped and whatever else still runs in the tree, by taking the
     // registry entry. The deck's cleanups of a dispatched tree — a
@@ -7017,9 +7016,9 @@ pub(crate) async fn stop_agent_request(
     // removal is not undone, and the cleanup that owns it reports what
     // it did.
     let kept_on_request = if keep_worktree {
-        let kept = dispatched_worktree.as_deref().and_then(|worktree| {
-            crate::issue_dispatch_run::keep_on_request(worktree_registry, worktree)
-        });
+        let kept = dispatched_worktree
+            .as_deref()
+            .and_then(|worktree| crate::worktree::keep_on_request(worktree_registry, worktree));
         if kept.is_none() && dispatched_worktree.is_some() {
             tracing::info!(
                 agent_id = %id,
@@ -7051,8 +7050,8 @@ pub(crate) async fn stop_agent_request(
     .await;
     let outcome = match close_outcome {
         Ok(()) => {
-            // PRD #120 M2.4 + S1: if this agent was dispatched into a
-            // per-issue worktree, the tab close is its cleanup trigger.
+            // If this agent was dispatched into a worktree, the tab close
+            // is its cleanup trigger.
             // But a multi-role orchestration shares ONE worktree across
             // every role pane, so removing it on the first role's close
             // would nuke it under still-live siblings. `close_agent` has
@@ -7062,11 +7061,8 @@ pub(crate) async fn stop_agent_request(
             // preserved) and drop the registry entry. The child is already
             // reaped, so the worktree is no longer a live cwd. No-op for
             // ordinary agents and for earlier sibling-role closes.
-            // PRD #220: the removal POLICY travels with the registry
-            // entry, because this handler serves both producers and sees
-            // only a path — issue-dispatch needs the force removal its
-            // slot-reclaim model depends on, while a PRD #220 dispatch
-            // sibling must keep uncommitted work. See `RemovalPolicy`.
+            // PRD #220: a dispatched worktree that holds uncommitted work
+            // is kept. See `RemovalPolicy::KeepIfDirty`.
             //
             // Cleanup runs DETACHED, and the close is answered without
             // waiting for it. The agent is already stopped by this point,
@@ -7105,7 +7101,7 @@ pub(crate) async fn stop_agent_request(
                     let kept = if keep_worktree {
                         kept_on_request
                     } else {
-                        crate::issue_dispatch_run::cleanup_after_stop(
+                        crate::worktree::cleanup_after_stop(
                             &registry.agent_records_for_worktree_cleanup(),
                             &worktree_registry,
                             &worktree,
@@ -7278,7 +7274,7 @@ async fn handle_connection(
     shutdown: Option<Arc<tokio::sync::Notify>>,
     scheduler: Arc<crate::scheduler::Scheduler>,
     reuse_registry: crate::spawn::ReuseRegistry,
-    worktree_registry: crate::issue_dispatch_run::WorktreeRegistry,
+    worktree_registry: crate::worktree::WorktreeRegistry,
     restart: Arc<crate::daemon_restart::RestartControl>,
     host_metrics: Arc<crate::host_metrics::HostMetricsCache>,
     follow_on_frame: Option<(u8, Vec<u8>)>,
@@ -9178,7 +9174,6 @@ async fn handle_connection(
                 crate::daemon::schedule_callback_factory(
                     registry.clone(),
                     reuse_registry.clone(),
-                    worktree_registry.clone(),
                     event_tx.clone(),
                     state.clone(),
                 ),
@@ -9214,7 +9209,7 @@ async fn handle_connection(
         // no registry entry, and answers `ok = true` with `kept_worktree: None`
         // when the close would leave nothing.
         AttachRequest::DispatchWorktreeClosePreview { pane_ids } => {
-            let kept = crate::issue_dispatch_run::kept_worktree_preview(
+            let kept = crate::worktree::kept_worktree_preview(
                 &registry.agent_records(),
                 &worktree_registry,
                 &pane_ids,
@@ -9235,7 +9230,7 @@ async fn handle_connection(
                 .filter_map(|pane| registry.agent_id_for_pane_any(pane))
                 .filter_map(|id| registry.agent_record_any(&id))
                 .collect();
-            resp.dispatched_worktree = crate::issue_dispatch_run::dispatched_worktree_of_panes(
+            resp.dispatched_worktree = crate::worktree::dispatched_worktree_of_panes(
                 &owners,
                 &worktree_registry,
                 &pane_ids,
@@ -17016,7 +17011,7 @@ mod tests {
                         None,
                         Arc::new(crate::scheduler::Scheduler::with_stderr_notifier()),
                         crate::spawn::new_reuse_registry(),
-                        crate::issue_dispatch_run::new_worktree_registry(),
+                        crate::worktree::new_worktree_registry(),
                         restart,
                     )
                     .await;

@@ -63,7 +63,6 @@ Approvals are kept per user, on the machine the daemon runs on, in `project-trus
 Some work starts an orchestration, or a role of one, without you choosing it in a client:
 
 - a schedule firing, and **Run now**, for a schedule that opens an orchestration ([Schedules](scheduled-tasks.md));
-- a scheduled issue dispatch, before the issue's worktree runs any setup;
 - `dot-agent-deck dispatch` when it starts an orchestration, before the unit's worktree runs any setup ([Dispatcher Mode](dispatcher-mode.md));
 - an orchestrator's `delegate`, `pane restart` and `pane spawn` ([Orchestration](orchestration.md#commands)). An orchestration you started from a current client was approved then, so for it these are refused when its file changed since.
 
@@ -114,14 +113,6 @@ Where you see it:
 
 Approve from the review in the deck, or run the command it names from a terminal outside the deck, check the text it prints, and approve. The next fire, or the orchestrator's next try, then runs.
 
-A scheduled issue dispatch reuses the issue's existing branch, `agent/issue-<n>`, when an earlier dispatch left one in the schedule's clone. If that branch's `.dot-agent-deck.toml` differs from the approved one on the default branch, the issue is refused without an approve command and opens no review, because approving the branch's version would replace the default branch's approval:
-
-```text
-orchestration 'team' on the existing issue branch agent/issue-7 in /home/you/work/issues changed since you approved it (roles: coder (changed)): that branch's .dot-agent-deck.toml differs from the approved one, so nothing was started. Approving the branch's version would replace the default branch's approval, so bring the branch's .dot-agent-deck.toml back in line with the default branch, or, if its work is abandoned, delete the branch with: git -C /home/you/work/issues branch -D agent/issue-7 — the next fire then dispatches the issue fresh. Issues on the default branch keep dispatching.
-```
-
-Other issues, on the default branch, keep dispatching meanwhile.
-
 ### An orchestrator's instructions after compaction or `/clear`
 
 When the orchestrator's conversation is compacted, or you clear it with `/clear`, the deck sends the orchestrator its instructions again (its prompt, the workers and how to delegate); [Orchestration](orchestration.md#when-the-orchestrators-conversation-is-compacted-or-cleared) says when. For an orchestration started from the desktop app, by `dispatch` or by a schedule, it sends the instructions that were approved when the orchestration started, and nothing on this page applies. For one you opened in the TUI with `Ctrl+n`, the TUI sends them only when the orchestration is approved as its file now reads. If the file changed since you approved it, or the orchestration was never approved, nothing is sent and the TUI's status line says why, for example:
@@ -169,7 +160,7 @@ A saved orchestration the TUI can no longer find in its project, because the fil
 Nothing is approved yet the first time you run a release with this review, so:
 
 - each orchestration asks once, the first time you open it in either client, including the tabs the TUI recreates from your saved workspace;
-- schedules, issue dispatches and `dispatch` runs that open an orchestration are refused until you approve it once, by opening it in a client or with `dot-agent-deck trust approve`. For an issue-dispatch schedule, the project is the schedule's clone, which exists only after its first run, so expect the first fire to be refused and approve the clone with the command that refusal prints. Then `dot-agent-deck schedule run-now --name <name>` runs it again.
+- schedules and `dispatch` runs that open an orchestration are refused until you approve it once, by opening it in a client or with `dot-agent-deck trust approve`. Then `dot-agent-deck schedule run-now --name <name>` runs a refused schedule again.
 
 ### A daemon from an older release
 
@@ -199,7 +190,6 @@ The review is about the commands and instructions in a project's `.dot-agent-dec
 | What you see | Why | What to do |
 |---|---|---|
 | The review comes back every time you open one orchestration from a worktree | The worktree's file says something other than what you approved in the main checkout. | Review the difference, then approve it, or bring the file in line with the main checkout. |
-| An issue dispatch is refused because `the existing issue branch agent/issue-<n>` differs from the approved one | An earlier dispatch left that branch, and its `.dot-agent-deck.toml` changed. | Bring that branch's file back in line with the default branch, or delete the branch with the `git` command in the message; the next fire dispatches the issue again. |
 | A cancelled restore is offered again every time the TUI starts | An orchestration you did not approve stays in your saved workspace. | Approve it, or run `dot-agent-deck snapshot clear` to drop the saved workspace. |
 | A schedule's status is `refused`, or `schedule list` says `last fire refused` | The orchestration was never approved, or its file changed. | Approve from the review the deck opened in a client, or run the command in the message from a terminal outside the deck, then `schedule run-now`. |
 | An orchestrator says `delegate` or `pane restart` was refused as not approved | The orchestration's file changed after you started it. | Review the change in the review the deck opened and approve it, or approve with the command in the message, or revert the file. |

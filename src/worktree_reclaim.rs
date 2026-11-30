@@ -713,7 +713,7 @@ fn keep_if_it_holds_other_trees(verdict: Verdict, worktree: &Path) -> Verdict {
     match crate::nested_git_trees::git_trees_inside(
         worktree,
         crate::nested_git_trees::MAX_SCAN_ENTRIES,
-        crate::issue_dispatch_run::MAX_NESTED_WORKTREES_REPORTED,
+        crate::worktree::MAX_NESTED_WORKTREES_REPORTED,
         deadline,
     ) {
         Ok(found) if found.is_empty() => verdict,
@@ -1570,7 +1570,7 @@ mod tests {
         /// paths issue #1181 measured: `git`'s location discovery is steerable
         /// from the environment, and `GIT_DIR` and its siblings outrank both the
         /// `current_dir` this module passes and the `-C <dir>`
-        /// `issue_dispatch_run` and `dispatch` pass.
+        /// `crate::worktree` and `dispatch` pass.
         ///
         /// Real `git` and real repositories rather than a stub, for the reason
         /// `docs/develop/e2e-lanes.md` ("`--workspace` on all three aliases, and the
@@ -1764,21 +1764,20 @@ mod tests {
              resolve the DECOY, or this test stages nothing"
             );
 
-            // 1. CREATE — `issue_dispatch_run::create_worktree`, the only `git
+            // 1. CREATE — `worktree::create_worktree`, the only `git
             //    worktree add` in `src/`.
             let wt = sandbox.join("wt");
-            let created = crate::issue_dispatch_run::create_worktree(
+            let created = crate::worktree::create_worktree(
                 &clone,
                 &wt,
                 "agent/ambient-probe",
-                false,
                 crate::worktree_owner::Creator::dispatch("ambient"),
             )
             .await
             .expect("create_worktree must succeed against the clone");
             assert_eq!(
                 created,
-                crate::issue_dispatch_run::WorktreeCreation::Created,
+                crate::worktree::WorktreeCreation::Created,
                 "the worktree must have been created, not claimed or refused"
             );
             assert!(wt.is_dir(), "the worktree directory must exist");
@@ -1812,7 +1811,7 @@ mod tests {
             // 4. DELETE a branch — `dispatch.rs`'s rollback shape, through the
             //    helper it now goes through. `SHARED_BRANCH` exists in both
             //    repositories; the parent asserts the decoy's survived.
-            crate::issue_dispatch_run::run_git_status(&[
+            crate::worktree::run_git_status(&[
                 "-C",
                 &clone.to_string_lossy(),
                 "branch",
@@ -1827,26 +1826,22 @@ mod tests {
             remove_worktree_dir(&clone, &wt).expect("removing the clone's worktree must succeed");
             assert!(!wt.exists(), "the clone's worktree must be gone from disk");
 
-            // 6. DELETE a worktree — `issue_dispatch_run::remove_worktree`, the
+            // 6. DELETE a worktree — `worktree::remove_worktree`, the
             //    tab-close and rollback path, which is a different call site.
             let wt2 = sandbox.join("wt2");
-            let created2 = crate::issue_dispatch_run::create_worktree(
+            let created2 = crate::worktree::create_worktree(
                 &clone,
                 &wt2,
                 "agent/ambient-probe-2",
-                false,
                 crate::worktree_owner::Creator::dispatch("ambient"),
             )
             .await
             .expect("create_worktree must succeed the second time too");
-            assert_eq!(
-                created2,
-                crate::issue_dispatch_run::WorktreeCreation::Created
-            );
-            let kept = crate::issue_dispatch_run::remove_worktree(
+            assert_eq!(created2, crate::worktree::WorktreeCreation::Created);
+            let kept = crate::worktree::remove_worktree(
                 &wt2,
                 &clone,
-                crate::issue_dispatch_run::RemovalPolicy::Force,
+                crate::worktree::RemovalPolicy::Force,
             )
             .await;
             assert!(

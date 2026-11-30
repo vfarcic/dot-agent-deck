@@ -651,11 +651,10 @@ export interface NewAgentOption {
 
 /**
  * The authoring agents a deck can start (PRD #1223 M7) — the TUI's
- * `schedule`, `schedule: issues` and `dispatcher` Mode options, spelled as the
- * wire spells them. A closed set: the crate refuses any other value rather
+ * `schedule` and `dispatcher` Mode options, spelled as the wire spells them. A closed set: the crate refuses any other value rather
  * than starting a plain agent with no seed.
  */
-export type AuthoringKind = "schedule" | "schedule-issues" | "dispatcher";
+export type AuthoringKind = "schedule" | "dispatcher";
 
 /**
  * What the New agent form needs to know about one deck (PRD #1223 M4).
@@ -1540,8 +1539,8 @@ export interface AgentSession {
   spawnedAtMs?: number;
   /**
    * HONEST. Issue #1496 — the authoring kind the daemon recorded for this
-   * agent (`AgentRecord.authoring_kind`): a dispatcher, a schedule or a
-   * schedule-issues agent, which is otherwise an ordinary dashboard pane.
+   * agent (`AgentRecord.authoring_kind`): a dispatcher or a schedule agent,
+   * which is otherwise an ordinary dashboard pane.
    * Absent for every other agent and from a daemon predating the field.
    */
   authoringKind?: AuthoringKind;

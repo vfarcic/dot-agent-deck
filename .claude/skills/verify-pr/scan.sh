@@ -123,7 +123,7 @@ classify() {
     .github/*) echo CI_SECRETS ;;
     Cargo.toml | Cargo.lock | */Cargo.toml) echo DEPS ;;
     src/daemon*.rs | src/hook*.rs | src/connect.rs | src/remote.rs) echo PROTOCOL ;;
-    src/dispatch.rs | src/issue_dispatch*.rs | src/scheduler.rs) echo PROTOCOL ;;
+    src/dispatch.rs | src/worktree.rs | src/scheduler.rs) echo PROTOCOL ;;
     src/orchestrator_ext.rs | src/mode_manager.rs | src/spawn.rs) echo PROTOCOL ;;
     src/agent_pty.rs | src/agent_registry.rs | src/wrap.rs) echo PROTOCOL ;;
     src/*hooks_manage.rs | src/schedule_cli.rs | src/event.rs) echo PROTOCOL ;;

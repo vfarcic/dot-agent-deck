@@ -373,9 +373,9 @@ export interface DesktopAgentDto {
   spawnedAtMs?: number;
   /**
    * Issue #1496: the authoring kind the daemon recorded for this agent when it
-   * accepted the start — a dispatcher, a schedule or a schedule-issues agent —
-   * whichever client started it. Absent for every other agent and from a
-   * daemon predating the field, whose authoring agents read as single agents.
+   * accepted the start — a dispatcher or a schedule agent — whichever client
+   * started it. Absent for every other agent and from a daemon predating the
+   * field, whose authoring agents read as single agents.
    */
   authoringKind?: AuthoringKind;
   /**
@@ -2006,7 +2006,7 @@ export interface DesktopTerminalStateDto {
 type DesktopRunActionDto =
   | { type: "refresh" }
   | { type: "bootstrap"; startIfMissing?: boolean }
-  | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: "schedule" | "schedule-issues" | "dispatcher" }
+  | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: "schedule" | "dispatcher" }
   | { type: "start_orchestration"; deckId: string; path: string; orchestration: string; displayTitle?: string; configRevision?: string; rows?: number; cols?: number }
   | { type: "stop_agent"; deckId: string; agentId: string; incarnation?: string; keepWorktree?: boolean }
   | { type: "stop_orchestration"; deckId: string; roles: { agentId: string; name: string; incarnation?: string }[]; keepWorktree?: boolean }
@@ -4800,7 +4800,7 @@ class FixtureDeckBridge implements DeckBridge {
       kind: "deck",
       ...(defaultCommand === undefined ? {} : { defaultCommand }),
       agents: fixtureAgentRegistry(),
-      authoringKinds: ["schedule", "schedule-issues", "dispatcher"],
+      authoringKinds: ["schedule", "dispatcher"],
       ...remembered,
     };
   }

@@ -37,10 +37,9 @@ Whether there is anything to scroll depends on the agent; see [Scrolling back th
 | `1`–`9` | Jump to card N and focus its pane | Command mode |
 | `Ctrl+L` | Toggle the orchestration sidebar / pane split between 34/66 and 25/75, for every orchestration tab | Command mode, on an orchestration tab |
 | `Ctrl+Z` | Zoom the focused pane to the whole frame; again to restore. See [below](#ctrlz-zooms-the-focused-agent-pane). | Command mode, on the dashboard or an orchestration tab |
-| `Ctrl+E` | **Experimental, off by default.** Toggle the command-entry lock. See [below](#ctrle-locks-command-entry-to-the-orchestrator-pane). | Command mode, on an orchestration tab, with the `experimental` flag on |
 | `Ctrl+C` | In a pane: sent to the program (interrupt). In command mode, the directory picker or the New Agent form: opens the [quit dialog](#dialogs). | Both modes |
 
-While typing in a pane, a key that is not claimed (for example `Ctrl+T`, `Ctrl+W`, `Ctrl+L`, `Ctrl+Z` or `Ctrl+E`) is passed to the program in the pane. While the close confirmation is open, only its keys and `Ctrl+C` work.
+While typing in a pane, a key that is not claimed (for example `Ctrl+T`, `Ctrl+W`, `Ctrl+L` or `Ctrl+Z`) is passed to the program in the pane. While the close confirmation is open, only its keys and `Ctrl+C` work.
 
 ### Plain letters in command mode
 
@@ -52,11 +51,10 @@ In command mode you can drop the `Ctrl`: the letter alone does the same thing as
 | `n` | `Ctrl+N` | New agent. When the selected card shows **Needs Input**, `n` denies the permission request instead, as it always has. |
 | `w` | `Ctrl+W` | Close, with its confirmation |
 | `z` | `Ctrl+Z` | Zoom, on the dashboard or an orchestration tab |
-| `e` | `Ctrl+E` | Command-entry lock, only where `Ctrl+E` works (experimental flag on, orchestration tab) |
 
 `l` stays **next tab**, so the orchestration split keeps only `Ctrl+L`, and there is no plain `c`: quitting is always `Ctrl+C`. While you are typing in a pane, every letter goes to the program as before.
 
-A letter works only while its action is on its default `Ctrl+` key and no other action uses that letter. If you [remap](#customizing-keybindings) `new_pane`, `n` no longer starts an agent, and if you bind `d` to another action, `d` does that action instead. The help overlay (`?`) lists `d`, `n`, `w`, `t` and `z` beside their chords, for example `n / Ctrl+n`, and the bottom bar shows `d`, `n`, `w` and `t`; each drops a letter that a remap has taken away. `e` is listed in neither. The bar's `n/Ctrl+N` stays on **New Agent** even while the selected card shows **Needs Input**, where `n` denies instead.
+A letter works only while its action is on its default `Ctrl+` key and no other action uses that letter. If you [remap](#customizing-keybindings) `new_pane`, `n` no longer starts an agent, and if you bind `d` to another action, `d` does that action instead. The help overlay (`?`) lists `d`, `n`, `w`, `t` and `z` beside their chords, for example `n / Ctrl+n`, and the bottom bar shows `d`, `n`, `w` and `t`; each drops a letter that a remap has taken away. The bar's `n/Ctrl+N` stays on **New Agent** even while the selected card shows **Needs Input**, where `n` denies instead.
 
 It works the other way round too: in command mode, these commands, whose key is a plain letter, also answer to `Ctrl` with that letter.
 
@@ -83,16 +81,6 @@ On the dashboard or an orchestration tab, `Ctrl+Z` in command mode gives the foc
 - In a pane, `Ctrl+Z` is passed to the program (it suspends a job in a shell).
 - `1`–`9` while zoomed switches the zoom to that card's pane.
 - Zoom is per tab and is not saved: a new tab starts unzoomed, and reattaching shows the full view.
-
-### `Ctrl+E` locks command entry to the orchestrator pane
-
-> **Experimental, off unless you enable it.** Set `experimental = true` under `[features]` in `.dot-agent-deck.toml`, or run with `DOT_AGENT_DECK_EXPERIMENTAL=1` (the environment variable wins). With the flag off, `Ctrl+E` is passed to the pane like any other key.
-
-With the flag on, typing into a **worker** pane on an orchestration tab is locked. Keys still reach the orchestrator's pane; keys aimed at a worker are dropped and the bottom bar says `Pane locked — Ctrl+d then Ctrl+e to unlock`. Press `Ctrl+D`, then `Ctrl+E`: the deck reports `Pane entry: unlocked`, and you are still in command mode, so press `Ctrl+D` to type. Output and scrolling are not affected.
-
-- The lock is one setting for the whole deck, applied to every orchestration tab, and every deck starts locked.
-- A worker whose status is **Needs Input** accepts keys until that status clears. An agent that never reports Needs Input gets no such exception.
-- While locked, focus moves to a worker that starts waiting on you and back to the orchestrator afterwards; see [Focus follows the lock](orchestration.md#focus-follows-the-lock) and [Typing into a worker is locked by default](orchestration.md#typing-into-a-worker-is-locked-by-default-experimental).
 
 ## Tab Navigation
 
@@ -259,7 +247,7 @@ While filtering: `Enter` stops editing and keeps the filter, `Backspace` deletes
 | **Help overlay** | `?` | `?`, `Esc` or `q` closes it |
 | **Host of this deck** | `m` (or `Ctrl+M`) | `Esc`, `q`, `m` or `Ctrl+M` closes it |
 | **Restart notice** | `a`, or `[Agents]` in the footer, while the footer says the deck restarted | `Up` / `Down` (or `k` / `j`) and `PageUp` / `PageDown` scroll the list · `c` dismisses the notice · `Esc`, `q` or `a` closes the list and keeps the notice · when the list also counts interrupted items, `I` opens the **Interrupted work** list |
-| **Interrupted work** | `I`, or `[Show I]` on the row that counts interrupted items | `j` / `k` (or `Down` / `Up`) select an item · `Enter` opens its details, and in the details shows its kept reports' text, `n` / `p` paging through them · `r` reclaims the selected unit, orchestration or issue dispatch after a `y` / `n` question · `d` dismisses the selected item · `D` dismisses all after a `y` / `n` question · `Esc` or `q` goes back, and from the list closes it, as `I` does. `X` hides the row while the list is open. See [Interrupted Work](interrupted-work.md). |
+| **Interrupted work** | `I`, or `[Show I]` on the row that counts interrupted items | `j` / `k` (or `Down` / `Up`) select an item · `Enter` opens its details, and in the details shows its kept reports' text, `n` / `p` paging through them · `r` reclaims the selected unit or orchestration after a `y` / `n` question · `d` dismisses the selected item · `D` dismisses all after a `y` / `n` question · `Esc` or `q` goes back, and from the list closes it, as `I` does. `X` hides the row while the list is open. See [Interrupted Work](interrupted-work.md). |
 
 The **Quit**, **Close**, **Stop** and configuration confirmations discard keys you typed ahead that are still waiting to be read when they open, so such a key does not choose for you. `Down`, `Enter` and the Stop confirmation's `y` do nothing when they would move to or confirm a choice the dialog does not show in full, with its `>` marker and its whole name, such as one a small terminal cuts off or the dialog's buttons cover: press `Esc` to cancel, or make the terminal larger. A button works only when it is shown whole inside the dialog, so in a terminal too short to show the buttons inside it they do nothing. This applies to the TUI's dialogs. In a terminal that small, the Schedules manager's delete confirmation, the star prompt and the New Agent directory picker do not have this protection yet, so make the terminal larger before answering them.
 
@@ -308,12 +296,13 @@ Modifier and named-key names are case-insensitive (`ctrl+enter` equals `Ctrl+Ent
 | `dashboard` | `Ctrl+d` | Switch between command mode and the pane | Both modes |
 | `new_pane` | `Ctrl+n` | New agent | Both modes |
 | `close_pane` | `Ctrl+w` | Close the selected agent or orchestration tab, with confirmation | Command mode |
-| `toggle_orchestration_lock` | `Ctrl+e` | Toggle the command-entry lock (**experimental flag required**) | Command mode, orchestration tab |
 | `toggle_orchestration_split` | `Ctrl+l` | Toggle the orchestration split between 34/66 and 25/75 | Command mode, orchestration tab |
 | `toggle_zoom` | `Ctrl+z` | Zoom the focused pane; again to restore | Command mode, dashboard or orchestration tab |
 | `jump_1` … `jump_9` | `1` … `9` | Jump to card N and focus its pane | Command mode |
 
 `toggle_layout` (`Ctrl+t`), which switched between showing only the focused pane and showing every pane, has been removed: the focused agent's pane always fills the pane column. A file that still sets it keeps working; the TUI prints a warning that the line is ignored, and you can delete it.
+
+`toggle_orchestration_lock` (`Ctrl+e`), the orchestration typing lock that was only available with the experimental flag on, has been removed too: you can type into any agent pane on an orchestration tab, and the deck no longer moves focus between panes on its own. A file that still sets it keeps working; the TUI prints a warning that the line is ignored, and you can delete it.
 
 `[dashboard]` (command mode):
 
