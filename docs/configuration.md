@@ -214,7 +214,7 @@ Scheduled tasks are not in this file; they live in the global `schedules.toml` (
 
 ### Tell dispatchers what to show in Fleet
 
-`[fleet_view]` holds one key, `guidance`: text for the dispatchers that compose a [Fleet view](fleet-view.md) in this repository, saying what their views should hold. `dot-agent-deck fleet catalog` prints it at the end of the catalog, under **Guidance for this repository**, when a dispatcher runs it in this folder. The deck's request for a view never carries it.
+`[fleet_view]` holds one key, `guidance`: text for the dispatchers that compose a [Fleet view](fleet-view.md) in this repository, saying what their views should hold. `dot-agent-deck fleet catalog` prints it at the end of the catalog, under **Guidance for this repository**, when a dispatcher runs it in this folder.
 
 ```toml
 worker_response_timeout_minutes = 30   # top-level keys first

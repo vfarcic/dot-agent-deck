@@ -312,7 +312,7 @@ export function isIssueUrl(value: string): boolean {
  * `https://github.com/<owner>/<repo>/commit/<7 to 64 lowercase hex digits>`,
  * with no other segment, no query, no fragment, no login and no port other
  * than the default. The owner and repository follow GitHub's own ASCII
- * grammar (`github_refs::is_github_owner` / `is_github_repo_name`), and the
+ * grammar (`github_names::is_github_owner` / `is_github_repo_name`), and the
  * address must already be in the form URL parsing would leave it, apart from
  * the host's case and an explicit `:443`: an encoded slash, a non-ASCII
  * name, a dot segment or a backslash is refused rather than normalised into

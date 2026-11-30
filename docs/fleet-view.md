@@ -69,10 +69,10 @@ Every control in a view sends text to the dispatcher that composed it, and nothi
 
 If the deck is too busy to take a press within a few seconds, nothing is sent and the button says so; press it again. If it refuses a press for any other reason, the button says **Not sent** and why. While a press waits for its answer, its button is disabled, so a second click cannot send the text twice.
 
-If the deck took a press but its answer did not arrive, because it did not answer in time or the connection broke, the button says the press is **not confirmed**: it may have been sent. The button then stays disabled for that view, so you cannot send the text twice by accident, and it stays that way if you leave the Dashboard and come back. If the press was sent, it shows under the button as sent as soon as Fleet updates, and the button works again. Beside the message you have two choices, and neither has a time limit:
+If the deck took a press but its answer did not arrive, because it did not answer in time or the connection broke, the button says the press is **not confirmed**: it may have been sent. The button then stays disabled for that view, so you cannot send the text twice by accident, and it stays that way if you leave the Dashboard and come back. If the press was sent, it shows under the button as sent as soon as Fleet updates, and the message goes; the button then counts as pressed, like any press the deck took, and stays held with the other buttons of its decision until the dispatcher sends an updated view. Beside the message you have two choices, and neither has a time limit:
 
-- **Send again** shows the text it sends: the text of the press that was not confirmed, with the choices and typed text you had then, even if you have changed them since. It sends that text as a new press, so if the first one was sent too, the dispatcher gets it twice. Once the deck confirms it, the message goes and the button works again.
-- **I checked, clear this** sends nothing. Use it once you have checked the dispatcher's pane: when the text arrived, or when you want to press the button afresh, it removes the message and the button works again.
+- **Send again** shows the text it sends: the text of the press that was not confirmed, with the choices and typed text you had then, even if you have changed them since. It sends that text as a new press, so if the first one was sent too, the dispatcher gets it twice. Once the deck confirms it, the message goes and the button is pressed: it and the other buttons of its decision stay held until the dispatcher's next view.
+- **I checked, clear this** sends nothing. Use it once you have checked the dispatcher's pane: when the text arrived, or when you want to press the button afresh, it removes the message and the button works again, unless Fleet has meanwhile shown a press of it as sent, which keeps it pressed until the dispatcher's next view.
 
 A newer view from the dispatcher starts with its buttons enabled. When a press is refused, its **Not sent** line stays under the button until you press that button again, with the mouse or by voice.
 
@@ -129,7 +129,7 @@ Leave out issues a bot opened, such as Renovate's Dependency Dashboard.
 """
 ```
 
-`fleet catalog` prints it at the end of the catalog, under **Guidance for this repository**, so a dispatcher that reads the catalog reads it too. It reads `.dot-agent-deck.toml` in the folder the dispatcher runs it from, not a parent folder. The deck's request for a view never carries it. `fleet catalog` labels it as the repository's advice about composing the view, not a request from you. Write what to show and how to arrange it; the catalog's own rules still win, and a view that breaks them is still refused. Text past 8000 characters is cut. [Configuration](configuration.md#tell-dispatchers-what-to-show-in-fleet) has the details.
+`fleet catalog` prints it at the end of the catalog, under **Guidance for this repository**, so a dispatcher that reads the catalog reads it too. It reads `.dot-agent-deck.toml` in the folder the dispatcher runs it from, not a parent folder. `fleet catalog` labels it as the repository's advice about composing the view, not a request from you. Write what to show and how to arrange it; the catalog's own rules still win, and a view that breaks them is still refused. Text past 8000 characters is cut. [Configuration](configuration.md#tell-dispatchers-what-to-show-in-fleet) has the details.
 
 | `fleet send` exits with | Meaning |
 | --- | --- |
