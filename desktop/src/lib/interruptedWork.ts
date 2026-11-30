@@ -22,7 +22,7 @@ import { collidingChoiceEntry, ordinal, spokenWords } from "./voiceChoice";
 // The daemon's answers.
 // ---------------------------------------------------------------------------
 
-export type InterruptedItemKind = "unit" | "orchestration" | "issue_dispatch" | "agent";
+export type InterruptedItemKind = "unit" | "orchestration" | "agent";
 
 interface InterruptedLastEntry { kind: string; ts_ms: number }
 
@@ -54,8 +54,6 @@ export interface InterruptedItem {
   id: string;
   kind: InterruptedItemKind;
   name?: string | null;
-  issue?: number | null;
-  repo?: string | null;
   branch?: string | null;
   worktree?: string | null;
   launcher?: string | null;
@@ -417,7 +415,6 @@ export const LIST_INCOMPLETE = "The deck could not read its whole work journal, 
  * footer row says the same for its daemon.
  */
 export const INTERRUPTED_UNREAD = "The deck could not read its whole work journal, so some interrupted work may not be listed.";
-export const LABEL_ISSUE = "Issue";
 export const LABEL_BRANCH = "Branch";
 export const LABEL_WORKTREE = "Worktree";
 export const LABEL_FOLDER = "Folder";
@@ -473,7 +470,6 @@ export function kindLabel(kind: InterruptedItemKind | string): string {
   switch (kind) {
     case "unit": return "Unit";
     case "orchestration": return "Orchestration";
-    case "issue_dispatch": return "Issue dispatch";
     case "agent": return "Agent";
     default: return displayValue(kind);
   }
@@ -837,7 +833,7 @@ export function reportLines(body: string): string[] {
 // The list, as the TUI shows it.
 // ---------------------------------------------------------------------------
 
-/** The items in the order shown: work (units, orchestrations, issue dispatches) first, then plain agents ("Other agents", decision D1), each as the daemon listed it. */
+/** The items in the order shown: work (units and orchestrations) first, then plain agents ("Other agents", decision D1), each as the daemon listed it. */
 export function orderedItems(list: InterruptedList | undefined): InterruptedItem[] {
   if (!list) return [];
   return [...list.items.filter((item) => item.kind !== "agent"), ...list.items.filter((item) => item.kind === "agent")];

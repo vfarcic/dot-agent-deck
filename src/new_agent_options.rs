@@ -2,12 +2,12 @@
 //! start the agent on — what [`crate::daemon_protocol::AttachRequest::NewAgentOptions`]
 //! answers.
 //!
-//! The desktop's form needs four facts the TUI reads from its own process, and
-//! on a remote deck the desktop's process is the wrong place to read any of
-//! them: the configured default command lives in a file on the deck's host, the
-//! agent registry is whichever one the deck's build compiled in, and the
-//! experimental flag has meaning where the spawn happens. So the daemon answers
-//! for itself rather than the desktop computing an answer from its own build.
+//! The desktop's form needs facts the TUI reads from its own process, and on a
+//! remote deck the desktop's process is the wrong place to read any of them:
+//! the configured default command lives in a file on the deck's host, and the
+//! agent registry and the authoring kinds are whichever ones the deck's build
+//! compiled in. So the daemon answers for itself rather than the desktop
+//! computing an answer from its own build.
 
 use std::sync::{Arc, OnceLock};
 
@@ -146,26 +146,13 @@ pub struct NewAgentOptions {
     /// ([`crate::agent_registry::ALL`]), in registry order.
     #[serde(default)]
     pub agents: Vec<AgentOption>,
-    /// The daemon process's own experimental-flag state
-    /// ([`crate::features::experimental_enabled`]). A client may use it to
-    /// decide which surfaces to show for this deck; the daemon branches on
-    /// nothing here.
-    ///
-    /// Issue #193: the one surface a client gated on it, the desktop's
-    /// `schedule: issues` chip, graduated, and this build's desktop no longer
-    /// reads it. It stays on the wire unchanged because a desktop build from
-    /// before #193 still shows that chip only when this reads `true`; dropping
-    /// it would hide the chip from such a build even with the flag on.
-    #[serde(default)]
-    pub experimental: bool,
     /// The authoring kinds this daemon can compose a seed for — the values
     /// `StartAgent.authoring_kind` accepts ([`crate::authoring_seeds::AuthoringKind::ALL`],
-    /// in the TUI Mode cycler's order). Every kind this build knows, whatever
-    /// the experimental flag says: the flag never decided what the daemon can
-    /// do. Since issue #193 neither client hides `schedule-issues` on the flag
-    /// (a desktop build from before #193 hides it unless [`Self::experimental`]
-    /// is true). Empty from a daemon predating PRD #1223 M7, which is the
-    /// honest answer from one that cannot.
+    /// in the TUI Mode cycler's order). Every kind this build knows. Empty from
+    /// a daemon predating PRD #1223 M7, which is the honest answer from one
+    /// that cannot. A client offers only the kinds listed here, so a kind a
+    /// newer or older daemon lists that this build does not know is not offered
+    /// (issue #222: `schedule-issues`, which a daemon before it lists).
     #[serde(default)]
     pub authoring_kinds: Vec<String>,
     /// Issue #1540: the command this deck's New agent form last started, plain
@@ -208,21 +195,17 @@ pub struct AgentOption {
 /// could go stale. Read with [`DashboardConfig::load_bounded`], so a FIFO or an
 /// oversized file at the config path cannot hold the thread or its memory.
 pub fn for_this_daemon() -> NewAgentOptions {
-    compose(
-        &DashboardConfig::load_bounded(),
-        crate::features::experimental_enabled(),
-    )
+    compose(&DashboardConfig::load_bounded())
 }
 
-/// [`for_this_daemon`]'s projection, with its two inputs passed in so it is
-/// testable without a config file or the process-global flag. It touches the
-/// filesystem only to vet [`DashboardConfig::default_dir`].
-pub fn compose(config: &DashboardConfig, experimental: bool) -> NewAgentOptions {
+/// [`for_this_daemon`]'s projection, with its input passed in so it is
+/// testable without a config file. It touches the filesystem only to vet
+/// [`DashboardConfig::default_dir`].
+pub fn compose(config: &DashboardConfig) -> NewAgentOptions {
     NewAgentOptions {
         default_command: Some(config.default_command.clone()).filter(|c| !c.is_empty()),
         default_dir: usable_default_dir(&config.default_dir),
         agents: registry_agents(),
-        experimental,
         authoring_kinds: crate::authoring_seeds::AuthoringKind::ALL
             .iter()
             .map(|kind| kind.as_str().to_string())
@@ -297,13 +280,13 @@ mod tests {
         let reports = root.path().join("reports");
         std::fs::create_dir(&reports).unwrap();
         let canonical = std::fs::canonicalize(&reports).unwrap();
-        let options = compose(&config_with_dir(reports.to_str().unwrap()), false);
+        let options = compose(&config_with_dir(reports.to_str().unwrap()));
         assert_eq!(options.default_dir.as_deref(), canonical.to_str());
         // A spelling with `..` in it names the same directory and is reported
         // in its canonical form, which is what a listing request would accept.
         let dotted = root.path().join("reports").join("..").join("reports");
         assert_eq!(
-            compose(&config_with_dir(dotted.to_str().unwrap()), false).default_dir,
+            compose(&config_with_dir(dotted.to_str().unwrap())).default_dir,
             options.default_dir
         );
     }
@@ -328,7 +311,7 @@ mod tests {
         ] {
             let mut config = config_with_dir(raw);
             config.default_command = "claude".to_string();
-            let options = compose(&config, false);
+            let options = compose(&config);
             assert_eq!(options.default_dir, None, "{raw:?}");
             assert_eq!(
                 options.default_command.as_deref(),
@@ -363,8 +346,10 @@ mod tests {
     /// a reply from a daemon predating it deserialises with it `None`.
     #[test]
     fn the_wire_shape_omits_an_absent_default_dir_and_reads_one_from_an_older_daemon() {
-        let json = serde_json::to_value(compose(&config_with(""), false)).unwrap();
+        let json = serde_json::to_value(compose(&config_with(""))).unwrap();
         assert!(json.get("default_dir").is_none());
+        // An older daemon also sends the `experimental` field issue #222
+        // removed; it is ignored.
         let older: NewAgentOptions =
             serde_json::from_value(serde_json::json!({ "agents": [], "experimental": false }))
                 .unwrap();
@@ -376,7 +361,7 @@ mod tests {
     /// when it has one, and a reply from a daemon predating it reads as `None`.
     #[test]
     fn the_wire_shape_omits_an_absent_last_command_and_reads_one_from_an_older_daemon() {
-        let none = compose(&config_with(""), false);
+        let none = compose(&config_with(""));
         assert_eq!(none.last_command, None, "compose never fills it");
         let json = serde_json::to_value(&none).unwrap();
         assert!(json.get("last_command").is_none(), "None is not serialised");
@@ -524,9 +509,9 @@ mod tests {
 
     #[test]
     fn an_empty_default_command_is_absent_and_a_set_one_is_verbatim() {
-        assert_eq!(compose(&config_with(""), false).default_command, None);
+        assert_eq!(compose(&config_with("")).default_command, None);
         assert_eq!(
-            compose(&config_with("opencode --model x"), false)
+            compose(&config_with("opencode --model x"))
                 .default_command
                 .as_deref(),
             Some("opencode --model x")
@@ -534,28 +519,22 @@ mod tests {
     }
 
     #[test]
-    fn the_flag_is_reported_as_given_and_every_authoring_kind_is_offered_either_way() {
-        for experimental in [false, true] {
-            let options = compose(&config_with("claude"), experimental);
-            assert_eq!(options.experimental, experimental);
-            assert_eq!(
-                options.authoring_kinds,
-                ["schedule", "schedule-issues", "dispatcher"],
-                "PRD #1223 M7: the daemon lists every kind it can compose, whatever \
-                 its flag says"
-            );
-        }
+    fn every_authoring_kind_is_offered() {
+        assert_eq!(
+            compose(&config_with("claude")).authoring_kinds,
+            ["schedule", "dispatcher"],
+            "PRD #1223 M7: the daemon lists every kind it can compose"
+        );
     }
 
     #[test]
     fn the_wire_shape_lists_the_authoring_kinds_and_omits_an_absent_command() {
-        let json = serde_json::to_value(compose(&config_with(""), false)).unwrap();
+        let json = serde_json::to_value(compose(&config_with(""))).unwrap();
         assert!(json.get("default_command").is_none());
         assert_eq!(
             json["authoring_kinds"],
-            serde_json::json!(["schedule", "schedule-issues", "dispatcher"])
+            serde_json::json!(["schedule", "dispatcher"])
         );
-        assert_eq!(json["experimental"], serde_json::json!(false));
         assert_eq!(
             json["agents"][0],
             serde_json::json!({
@@ -565,6 +544,6 @@ mod tests {
             })
         );
         let back: NewAgentOptions = serde_json::from_value(json).unwrap();
-        assert_eq!(back, compose(&config_with(""), false));
+        assert_eq!(back, compose(&config_with("")));
     }
 }

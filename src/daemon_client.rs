@@ -1012,8 +1012,7 @@ pub struct StartAgentOptions {
     /// `AttachRequest::StartAgent.seed`; the daemon posts it as the pane's
     /// first inbox message, bound to the agent it just spawned, for every
     /// agent type (PRD #1666 S5), and refuses the start when it cannot. The
-    /// TUI sets it for a built-in option's seed (schedule, issue dispatch,
-    /// dispatcher) and for an orchestration's Pi start role (`tab.rs`). `None`
+    /// TUI sets it for a built-in option's seed (schedule, dispatcher) and for an orchestration's Pi start role (`tab.rs`). `None`
     /// omits the field from the wire payload.
     pub seed: Option<String>,
 }
@@ -1447,7 +1446,7 @@ impl DaemonCapabilities {
 pub struct WorktreeClosePreview {
     /// The dispatched worktree the close would leave behind holding
     /// uncommitted work (or whose state could not be checked in time).
-    pub kept_worktree: Option<crate::issue_dispatch_run::KeptWorktree>,
+    pub kept_worktree: Option<crate::worktree::KeptWorktree>,
     /// The dispatched worktree the panes own, whatever its state. Only a
     /// daemon that advertises [`crate::daemon_protocol::CAP_KEEP_WORKTREE`]
     /// answers it.
@@ -2383,8 +2382,8 @@ impl DaemonClient {
     }
 
     /// Issue #1496 — [`Self::start_form_agent`] for a form start whose agent
-    /// is an authoring agent the CALLER seeds itself (the TUI's `schedule`,
-    /// `schedule: issues` and `dispatcher` options): the start carries `kind`
+    /// is an authoring agent the CALLER seeds itself (the TUI's `schedule`
+    /// and `dispatcher` options): the start carries `kind`
     /// as `client_seeded_kind`, so the daemon records it on the agent's
     /// [`crate::agent_pty::AgentRecord::authoring_kind`] and every client can
     /// say what kind of agent it is. `None` is [`Self::start_form_agent`].
@@ -2677,8 +2676,8 @@ impl DaemonClient {
     }
 
     /// PRD #1223 M7 — start an AUTHORING agent: the daemon composes `kind`'s
-    /// seed (the text the TUI's own `schedule` / `schedule: issues` /
-    /// `dispatcher` option types in, naming `opts.cwd`) and delivers it once the
+    /// seed (the text the TUI's own `schedule` / `dispatcher` option types
+    /// in, naming `opts.cwd`) and delivers it once the
     /// agent is ready. Answers the new agent's id.
     ///
     /// **Withholds unless the daemon advertises
@@ -3099,6 +3098,58 @@ impl DaemonClient {
         )
         .await?;
         project_trust_answer(resp, "approve-project-trust")
+    }
+
+    /// Issue #824 — write the `command` (and, when given, `agent`) of each of
+    /// `roles` into orchestration `orchestration` of the project config in
+    /// `path`, provided the file is still the bytes `expected_revision` names
+    /// (the [`crate::project_trust::ProjectTrustView::config_revision`] of the
+    /// view the caller read) and the orchestration's text is approved. Answers
+    /// the trust view of the new text, which reads `changed` until the caller
+    /// approves it with [`Self::approve_project_trust`] — or `None` when the
+    /// daemon wrote the file but could not read the new text back, which the
+    /// caller reads again with [`Self::project_trust_state`]. A refusal is an
+    /// `Err` whose message leads with the daemon's code; nothing was written.
+    ///
+    /// **Withholds unless the daemon advertises
+    /// [`crate::daemon_protocol::CAP_PROJECT_ROLE_COMMANDS`]**, answering
+    /// [`GatedQuery::Unsupported`] without sending anything: an older daemon
+    /// cannot write a project config.
+    pub async fn set_project_role_commands(
+        &self,
+        path: &str,
+        orchestration: &str,
+        expected_revision: &str,
+        roles: Vec<crate::project_config_write::RoleCommandEdit>,
+    ) -> Result<GatedQuery<Option<crate::project_trust::ProjectTrustView>>, ClientError> {
+        if !self
+            .capabilities()
+            .await?
+            .supports(crate::daemon_protocol::CAP_PROJECT_ROLE_COMMANDS)
+        {
+            return Ok(GatedQuery::Unsupported);
+        }
+        let (mut rd, mut wr) = self.admitted_connect().await?;
+        let resp = issue_command(
+            &mut rd,
+            &mut wr,
+            &AttachRequest::SetProjectRoleCommands {
+                path: path.to_string(),
+                orchestration: orchestration.to_string(),
+                expected_revision: expected_revision.to_string(),
+                roles,
+            },
+        )
+        .await?;
+        if !resp.ok {
+            return Err(ClientError::Server(
+                resp.error
+                    .unwrap_or_else(|| "set-project-role-commands failed".to_string()),
+            ));
+        }
+        // Issue #824 (Qodo): `ok` with no view is a write whose new text the
+        // daemon could not read back — written, not refused.
+        Ok(GatedQuery::Answered(resp.project_trust))
     }
 
     /// Issue #2330 — the daemon's pending in-deck approval requests, from one
@@ -5027,7 +5078,7 @@ impl DaemonClient {
     pub async fn dispatch_worktree_close_preview(
         &self,
         pane_ids: Vec<String>,
-    ) -> Result<Option<crate::issue_dispatch_run::KeptWorktree>, ClientError> {
+    ) -> Result<Option<crate::worktree::KeptWorktree>, ClientError> {
         Ok(self.worktree_close_preview(pane_ids).await?.kept_worktree)
     }
 
@@ -5627,7 +5678,7 @@ impl EventSubscription {
                 None => return Ok(None),
                 Some((KIND_EVENT, payload)) => {
                     match serde_json::from_slice::<BroadcastMsg>(&payload) {
-                        // PRD #120 H1/M1/L2: validate the daemon-supplied
+                        // Validate the daemon-supplied
                         // orchestration surface at the wire boundary — BEFORE the
                         // render loop synthesizes a role vec sized to
                         // `max(role_index) + 1` (which a hostile/buggy index would
@@ -7139,7 +7190,7 @@ mod tests {
                         AttachResponse {
                             close_report: Some(crate::daemon_protocol::CloseReport::default()),
                             dispatched_worktree: Some("/w/unit".to_string()),
-                            kept_worktree: Some(crate::issue_dispatch_run::KeptWorktree {
+                            kept_worktree: Some(crate::worktree::KeptWorktree {
                                 path: "/w/unit".to_string(),
                                 confirmed_dirty: true,
                                 on_request: false,
@@ -8690,14 +8741,13 @@ mod tests {
         else {
             panic!("a daemon at this build advertises `new-agent-options`");
         };
-        // `default_command` and `experimental` are read from this process's
-        // config file and process-global flag, which other tests may move, so
-        // only the build-derived halves are pinned here; the e2e
-        // `newagent/options/001` pins the other two against a daemon it owns.
+        // `default_command` is read from this process's config file, which
+        // other tests may move, so only the build-derived halves are pinned
+        // here; the e2e `newagent/options/001` pins it against a daemon it owns.
         assert_eq!(options.agents, crate::new_agent_options::registry_agents());
         assert_eq!(
             options.authoring_kinds,
-            ["schedule", "schedule-issues", "dispatcher"],
+            ["schedule", "dispatcher"],
             "PRD #1223 M7: a daemon at this build composes every authoring kind"
         );
     }
@@ -9442,8 +9492,6 @@ mod tests {
                                 .unwrap(),
                                 kind: crate::interrupted_work::ItemKind::Unit,
                                 name: None,
-                                issue: None,
-                                repo: None,
                                 branch: None,
                                 worktree: None,
                                 launcher: None,
@@ -10145,10 +10193,7 @@ start = true
             panic!("a daemon at this build advertises `authoring-kind`");
         };
         let client_seeded = client
-            .start_client_seeded_form_agent(
-                start("issues-1496"),
-                Some(AuthoringKind::ScheduleIssues),
-            )
+            .start_client_seeded_form_agent(start("schedule-1496"), Some(AuthoringKind::Schedule))
             .await
             .expect("client-seeded form start")
             .agent_id;
@@ -10205,7 +10250,7 @@ start = true
         assert_eq!(kinds[&plain], None);
         assert_eq!(kinds[&unseeded_form], None);
         assert_eq!(kinds[&daemon_seeded], Some(AuthoringKind::Dispatcher));
-        assert_eq!(kinds[&client_seeded], Some(AuthoringKind::ScheduleIssues));
+        assert_eq!(kinds[&client_seeded], Some(AuthoringKind::Schedule));
 
         for id in kinds.keys() {
             registry.close_agent(id).unwrap();
@@ -10450,6 +10495,62 @@ start = true
                 "only the handshake may reach a daemon without the capability"
             );
         }
+    }
+
+    /// Issue #824: a daemon whose `Hello` does not name `project-role-commands`
+    /// — one advertising the trust verbs, and one advertising nothing — is
+    /// sent no write; the helper answers `Unsupported`. One that names it is
+    /// sent the frame.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn set_project_role_commands_is_withheld_unless_advertised() {
+        let edit = || {
+            vec![crate::project_config_write::RoleCommandEdit {
+                name: "coder".into(),
+                command: "claude".into(),
+                agent: None,
+            }]
+        };
+        for hello in [
+            hello_advertising(&[crate::daemon_protocol::CAP_PROJECT_TRUST]),
+            AttachResponse::hello(PROTOCOL_VERSION),
+        ] {
+            let (dir, path, server, ops) = restart_fake_daemon(hello).await;
+            let client = DaemonClient::new(path);
+            let result = client
+                .set_project_role_commands("/p", "o", "fnv1a128-0", edit())
+                .await
+                .expect("a withheld request is an outcome, not an error");
+            server.await.unwrap();
+            drop(dir);
+            assert_eq!(result, GatedQuery::Unsupported);
+            assert_eq!(
+                *ops.lock().unwrap(),
+                vec!["hello".to_string()],
+                "only the handshake may reach a daemon without the capability"
+            );
+        }
+
+        let (dir, path, server, ops) = restart_fake_daemon(hello_advertising(&[
+            crate::daemon_protocol::CAP_PROJECT_ROLE_COMMANDS,
+        ]))
+        .await;
+        let client = DaemonClient::new(path);
+        // The scripted daemon answers `ok` with no trust view: the daemon's
+        // way of saying the file was written but not read back (issue #824).
+        let result = client
+            .set_project_role_commands("/p", "o", "fnv1a128-0", edit())
+            .await;
+        server.await.unwrap();
+        drop(dir);
+        assert!(
+            matches!(result, Ok(GatedQuery::Answered(None))),
+            "{result:?}"
+        );
+        assert_eq!(
+            *ops.lock().unwrap(),
+            vec!["hello".to_string(), "set-project-role-commands".to_string()],
+        );
     }
 
     /// PRD #1487: with the capability, the helper decides from its own fresh

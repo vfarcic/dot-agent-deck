@@ -3,10 +3,8 @@
 //!
 //! The daemon writes `<worktree>/.dot-agent-deck/dispatch-task-<work id>.md`
 //! when it dispatches a unit, for `dot-agent-deck dispatch`
-//! ([`crate::dispatch::handle_dispatch`]) and for scheduled issue dispatch
-//! ([`crate::issue_dispatch_run`]), holding the task text exactly as the
-//! dispatcher gave it (for an issue, the prompt with its issue number
-//! substituted). The work id is the unit's work in the journal, so a reader
+//! ([`crate::dispatch::handle_dispatch`]), holding the task text exactly as
+//! the dispatcher gave it. The work id is the unit's work in the journal, so a reader
 //! joins the file to the journal by name. The text itself never goes into
 //! the journal.
 //!

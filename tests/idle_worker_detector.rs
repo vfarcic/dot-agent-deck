@@ -669,7 +669,7 @@ async fn start_attach_server(harness: &IdleHarness) -> AttachServer {
             None,
             Arc::new(dot_agent_deck::scheduler::Scheduler::with_stderr_notifier()),
             dot_agent_deck::spawn::new_reuse_registry(),
-            dot_agent_deck::issue_dispatch_run::new_worktree_registry(),
+            dot_agent_deck::worktree::new_worktree_registry(),
         )
         .await;
     });
@@ -1223,8 +1223,7 @@ fn idle_worker_007_timeout_resolution_precedence_and_bounds() {
     );
 
     // 2. The orchestration cwd is consulted BEFORE the worker cwd — they
-    //    diverge for PRD #120 issue-dispatch clones, whose worker panes get
-    //    their own checkout.
+    //    can differ.
     assert_eq!(
         worker_response_timeout(Some(&dir_str(&five)), Some(&dir_str(&nine))),
         Some(Duration::from_secs(5 * 60)),

@@ -1579,7 +1579,7 @@ impl dot_agent_deck::scheduler::Notifier for SilentNotifier {
 
 /// Scenario: bring the same `clear = true` orchestration up twice — once through
 /// the daemon's own dispatch spawn primitive (what `dot-agent-deck dispatch`,
-/// the scheduler and issue-dispatch all use) and once through the `StartAgent`
+/// and the scheduler both use) and once through the `StartAgent`
 /// shape the TUI's Ctrl+N path uses — then delegate to the worker on each. Both
 /// replacements must be launched with the same command, cwd, pane id, hook
 /// socket and shell, and both workers must physically receive the task pointer.
@@ -1589,7 +1589,7 @@ async fn dispatch_003_the_dispatch_and_startagent_paths_respawn_identically() {
     let daemon = common::spawn_inprocess_daemon().await;
 
     // --- the DISPATCH path: `crate::spawn::spawn`, exactly as the daemon's
-    // `dispatch` / scheduler / issue-dispatch producers call it.
+    // `dispatch` / scheduler producers call it.
     let dispatch_dir = common::race_safe_tempdir();
     let dispatch_log = dispatch_dir.path().join("launches.log");
     let dispatch_recorder = dispatch_dir.path().join("recorder.sh");

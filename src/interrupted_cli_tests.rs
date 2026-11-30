@@ -9,8 +9,6 @@ fn item(id: &str, kind: ItemKind, name: &str) -> InterruptedItem {
         id: WorkId::parse(id).unwrap(),
         kind,
         name: Some(name.to_string()),
-        issue: None,
-        repo: None,
         branch: (kind != ItemKind::Agent).then(|| format!("agent/dispatch-{name}")),
         worktree: Some(format!("/work/{name}")),
         launcher: (kind != ItemKind::Agent).then(|| "caller".to_string()),

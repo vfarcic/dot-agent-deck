@@ -2629,8 +2629,9 @@ outcome = "dispatch"
 
 # PRD #1223 — the rest of the New agent form by voice. `form = true` plants a
 # live form (it implies the dialog is open): Mode chips No mode, Orch:
-# billing-run, schedule and dispatcher — NO `schedule: issues`, because the
-# planted deck does not list that kind — and the picker auto, Claude Code,
+# billing-run, schedule and dispatcher — and a withheld `schedule: weekly`, a
+# stand-in for a chip the deck does not offer whose words contain an offered
+# chip's — and the picker auto, Claude Code,
 # OpenCode, Pi, Codex. Without it the form is not live, and each fill row must
 # say where it works rather than guess.
 [[fixtures]]
@@ -2662,7 +2663,7 @@ resolved_mode = "none"
 
 [[fixtures]]
 name = "choose-mode-not-offered"
-utterance = "set the mode to schedule issues"
+utterance = "set the mode to schedule weekly"
 screen = "overview"
 form = true
 action = "choose_mode"

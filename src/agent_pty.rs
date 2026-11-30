@@ -741,7 +741,7 @@ pub fn is_own_context_path(project_dir: &str, context_path: &str) -> bool {
         .is_some()
 }
 
-/// PRD #120 (H1/M1/L2): wire-boundary validation for the live
+/// Wire-boundary validation for the live
 /// [`OrchestrationSurface`] broadcast, mirroring [`validate_tab_membership`]
 /// for the reconnect path. The receive path
 /// (`EventSubscription::next_event` → `AppState::queue_orchestration_surface`
@@ -894,9 +894,10 @@ pub enum AgentPtyError {
     #[error("working directory {0:?} is not a directory")]
     CwdNotADirectory(String),
     /// A spawn's working directory lies inside a directory this daemon is
-    /// removing (issue #1612): an abandoned issue-dispatch worktree that
+    /// removing (issue #1612): a worktree that
     /// [`AgentPtyRegistry::hold_dir_for_removal`] found unused and is about to
-    /// delete. Started, the child would have its working directory deleted
+    /// delete (a dispatched unit's on close, or an interrupted item's on
+    /// reclaim). Started, the child would have its working directory deleted
     /// under it, so it is refused before the PTY is opened. The payload is the
     /// path as given.
     #[error("working directory {0:?} is being removed")]
@@ -2029,7 +2030,7 @@ fn spawn_with_dir(
     // PRD #20 blocker-3: apply the Wrapper integration strategy at the COMMON
     // spawn boundary. Every launch path that reaches a real child — fresh/plain
     // new-pane, plain RESTORE, orchestration role, scheduler single/role,
-    // issue-dispatch single/role, and respawn — funnels through here, so a
+    // dispatch single/role, and respawn — funnels through here, so a
     // Wrapper-strategy agent (Codex) is wrapped into
     // `dot-agent-deck wrap --agent <name> -- <command>` exactly once regardless
     // of which path created it. Prefer the caller's resolved identity (finding
@@ -4546,7 +4547,7 @@ pub struct RunningAgent {
     /// starts unblocked.
     pub quota_block: Option<u64>,
     /// Issue #1496: the authoring kind this agent was started as — a
-    /// dispatcher, a schedule or a schedule-issues agent — set by the
+    /// dispatcher or a schedule agent — set by the
     /// `StartAgent` handler once it has accepted such a start
     /// ([`AgentPtyRegistry::set_authoring_kind`]). `None` for every other
     /// agent. Per record, so a respawn — a new record with a new prompt —
@@ -4947,7 +4948,7 @@ pub struct AgentRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orchestrator_context_path: Option<String>,
     /// Issue #1496: the authoring kind this agent was started as — a
-    /// dispatcher, a schedule or a schedule-issues agent — copied from
+    /// dispatcher or a schedule agent — copied from
     /// [`RunningAgent::authoring_kind`]. A client reads it to say what kind of
     /// agent a dashboard card is, which it cannot tell from anything else on
     /// the record: an authoring agent is an ordinary dashboard pane.
@@ -11711,7 +11712,7 @@ fn path_within(path: &std::path::Path, dir: &std::path::Path) -> bool {
 
 /// Issue #1612: the working directories a spawn with these options roots
 /// itself in — its `cwd`, and an orchestration role's orchestration cwd, which
-/// is the worktree every role of an issue-dispatched orchestration shares.
+/// is the worktree every role of a dispatched orchestration shares.
 ///
 /// A relative one is resolved against the daemon's working directory, which is
 /// what the child's `chdir` resolves it against, so it matches a hold on the
@@ -11720,9 +11721,9 @@ fn path_within(path: &std::path::Path, dir: &std::path::Path) -> bool {
 /// then on the agent's record (Qodo on PR #1642). A spawn with no `cwd`
 /// records nothing for it: portable-pty starts it in its `HOME` on Unix, and in
 /// its `USERPROFILE` on Windows, or the daemon's own working directory when that
-/// is not a directory. The only directories held for removal are abandoned
-/// issue-dispatch worktrees inside the daemon's clones, which are none of those
-/// unless the daemon or its environment was pointed into one.
+/// is not a directory. The directories held for removal are dispatched units'
+/// worktrees and interrupted items' worktrees, which are none of those unless
+/// the daemon or its environment was pointed into one.
 ///
 /// PRD #1790 stage 2: each directory that resolves through a symlink or a
 /// `..` to another spelling is recorded in that canonical spelling too, so a
@@ -24069,8 +24070,8 @@ mod spawn_tests {
     use std::time::Duration;
 
     // ---------------------------------------------------------------------
-    // PRD #120 — validate_orchestration_surface (the live-surface wire path
-    // analogue of validate_tab_membership). H1/M1/L2 coverage.
+    // validate_orchestration_surface (the live-surface wire path analogue of
+    // validate_tab_membership).
     // ---------------------------------------------------------------------
 
     fn surface_role(role_index: usize, role_name: &str) -> OrchestrationSurfaceRole {

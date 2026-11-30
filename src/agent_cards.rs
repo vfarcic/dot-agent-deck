@@ -2640,7 +2640,7 @@ pub struct CardStore {
     /// one turn, so a publish can never land between them (review B4).
     serial: tokio::sync::Mutex<()>,
     broadcast: Mutex<Option<broadcast::Sender<BroadcastMsg>>>,
-    worktrees: Mutex<Option<crate::issue_dispatch_run::WorktreeRegistry>>,
+    worktrees: Mutex<Option<crate::worktree::WorktreeRegistry>>,
     /// Issue #2418: the deck's checks of the references reports name.
     references: crate::reference_check::ReferenceChecks,
 }
@@ -2684,7 +2684,7 @@ impl CardStore {
     pub fn install(
         &self,
         tx: broadcast::Sender<BroadcastMsg>,
-        worktrees: crate::issue_dispatch_run::WorktreeRegistry,
+        worktrees: crate::worktree::WorktreeRegistry,
     ) {
         *self.broadcast.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
         *self.worktrees.lock().unwrap_or_else(|e| e.into_inner()) = Some(worktrees);
@@ -3239,7 +3239,7 @@ async fn gather(
             let pane_id = record.pane_id_env.clone().unwrap_or_default();
             let summary = inbox.summary(&pane_id, &record.id);
             let has_worktree = worktrees.as_ref().is_some_and(|w| {
-                crate::issue_dispatch_run::worktree_of_record(&record).is_some_and(|path| {
+                crate::worktree::worktree_of_record(&record).is_some_and(|path| {
                     w.lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .contains_key(&path)

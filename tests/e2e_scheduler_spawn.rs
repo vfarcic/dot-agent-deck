@@ -34,6 +34,64 @@ use spec::spec;
 
 const PROMPT_MARKER: &str = "SCHEDPROMPTMARKER";
 
+/// The words of the one line an orchestrator receives when it is handed a
+/// composed context with a task in it (`orchestrator_prompt_line`).
+const CONTEXT_POINTER: &str = "and your task under `## Your task`";
+
+/// Issue #222: a scheduled fire that opens an orchestration hands its
+/// orchestrator (pane `pane_id`) the composed context, as `dispatch
+/// --orchestration` does: one line in its inbox pointing at a context file
+/// that carries the role instructions, the delegation protocol, the
+/// unattended-run notice and the task's prompt as the task. The raw prompt is
+/// never posted on its own. Returns the context file's text.
+fn assert_orchestrator_got_its_context(daemon: &common::DaemonProc, pane_id: &str) -> String {
+    assert!(
+        view::wait_for(
+            &daemon.attach_socket,
+            pane_id,
+            CONTEXT_POINTER,
+            Duration::from_secs(10),
+        ),
+        "the orchestrator must be pointed at its composed context, not handed the bare \
+         prompt; its inbox holds {:?}",
+        view::text(&daemon.attach_socket, pane_id)
+    );
+    assert_eq!(
+        view::count_containing(&daemon.attach_socket, pane_id, PROMPT_MARKER),
+        0,
+        "the prompt belongs inside the context file, not in the orchestrator's inbox"
+    );
+    let path = daemon
+        .agent_records()
+        .into_iter()
+        .find(|r| r.pane_id_env.as_deref() == Some(pane_id))
+        .and_then(|r| r.orchestrator_context_path)
+        .unwrap_or_else(|| {
+            panic!(
+                "the orchestrator's record must name the context file it was given, got {:?}",
+                daemon.agent_records()
+            )
+        });
+    let context = std::fs::read_to_string(&path)
+        .unwrap_or_else(|e| panic!("read the orchestrator context {path}: {e}"));
+    for section in [
+        "## Delegation protocol",
+        "## Unattended run",
+        "## Your task",
+    ] {
+        assert!(
+            context.contains(section),
+            "the context must carry {section:?}:\n{context}"
+        );
+    }
+    let task = &context[context.find("## Your task").unwrap()..];
+    assert!(
+        task.contains(PROMPT_MARKER),
+        "the task's prompt must be the context's task:\n{context}"
+    );
+    context
+}
+
 /// Build one `[[scheduled_tasks]]` block. `command` is written into the TOML
 /// when `Some` and omitted when `None`.
 fn task_block(name: &str, working_dir: &str, command: Option<&str>) -> String {
@@ -154,12 +212,14 @@ fn spawn_001_mkdir_and_uncreatable_path() {
 }
 
 /// Scenario: Register one task whose `working_dir` contains a
-/// `.dot-agent-deck.toml` with an `[[orchestrations]]` block (orchestrator role
-/// runs `cat`), and one task whose `working_dir` has no config. Fire both via
-/// run-now. Assert the orchestration fire produces an agent in the registry
-/// tagged as the `orchestrator` role of an orchestration tab and that the
-/// prompt is posted to its inbox; assert the plain fire produces a
-/// non-orchestration single-agent card with the prompt posted to its inbox.
+/// `.dot-agent-deck.toml` with an `[[orchestrations]]` block (an `orchestrator`
+/// and a `coder` role, both running `cat`), and one task whose `working_dir`
+/// has no config. Fire both via run-now. Assert the orchestration fire produces
+/// an `orchestrator` and a `coder` role pane, each named by its role, and that
+/// the orchestrator is pointed at a composed context listing the coder, the
+/// delegation protocol and the prompt as its task (issue #222); assert the plain
+/// fire produces a non-orchestration single-agent card with the prompt posted
+/// to its inbox.
 #[spec("scheduler/spawn/002")]
 #[test]
 fn spawn_002_orchestration_vs_single_agent() {
@@ -172,7 +232,9 @@ fn spawn_002_orchestration_vs_single_agent() {
     std::fs::write(
         orch_dir.join(".dot-agent-deck.toml"),
         "[[orchestrations]]\nname = \"digest\"\n\n\
-         [[orchestrations.roles]]\nname = \"orchestrator\"\ncommand = \"cat\"\nstart = true\n",
+         [[orchestrations.roles]]\nname = \"orchestrator\"\ncommand = \"cat\"\nstart = true\n\n\
+         [[orchestrations.roles]]\nname = \"coder\"\ncommand = \"cat\"\n\
+         description = \"Writes the code CODERDESCRIPTIONMARKER\"\n",
     )
     .expect("write orchestration config");
 
@@ -200,7 +262,7 @@ fn spawn_002_orchestration_vs_single_agent() {
 
     // Orchestration fire → orchestrator-role agent in an orchestration tab.
     daemon.run_now("orch").expect("run-now orch");
-    let records = daemon.wait_for_agent_count(1, Duration::from_secs(10));
+    let records = daemon.wait_for_agent_count(2, Duration::from_secs(10));
     let orchestrator = records.iter().find(|r| {
         matches!(
             &r.tab_membership,
@@ -210,17 +272,24 @@ fn spawn_002_orchestration_vs_single_agent() {
     let orchestrator = orchestrator.unwrap_or_else(|| {
         panic!("orchestration fire must spawn an `orchestrator` role pane, got {records:?}")
     });
+    // Each role pane is named by its role, not by the task: the name a
+    // reconnecting client titles the pane with.
+    let mut names: Vec<_> = records
+        .iter()
+        .map(|r| r.display_name.clone().unwrap_or_default())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["coder", "orchestrator"], "{records:?}");
+    let context = assert_orchestrator_got_its_context(
+        &daemon,
+        orchestrator
+            .pane_id_env
+            .as_deref()
+            .expect("the agent's pane id"),
+    );
     assert!(
-        view::wait_for(
-            &daemon.attach_socket,
-            orchestrator
-                .pane_id_env
-                .as_deref()
-                .expect("the agent's pane id"),
-            PROMPT_MARKER,
-            Duration::from_secs(10),
-        ),
-        "the prompt must be delivered to the orchestrator role pane"
+        context.contains("CODERDESCRIPTIONMARKER"),
+        "the context must list the coder among the available agents:\n{context}"
     );
 
     // Plain fire → single-agent (non-orchestration) card.
@@ -246,7 +315,7 @@ fn spawn_002_orchestration_vs_single_agent() {
 /// `[[orchestrations]]` — a roleless placeholder first, then `first-real`, then
 /// `chosen` carrying `default = true`, each spawnable role running `cat`. Fire it
 /// via run-now and assert the fire opens the `chosen` orchestration's tab and
-/// posts the prompt to its orchestrator role's inbox: not a single-agent card (which
+/// hands the prompt to its orchestrator role as its task: not a single-agent card (which
 /// the roleless slot-0 used to produce), and not `first-real` (which file order
 /// would produce).
 #[spec("scheduler/spawn/008")]
@@ -302,18 +371,15 @@ fn spawn_008_declared_default_orchestration_beats_slot_zero_and_file_order() {
             )
         })
         .expect("the chosen orchestration must bring up its start role");
-    assert!(
-        view::wait_for(
-            &daemon.attach_socket,
-            orchestrator
-                .pane_id_env
-                .as_deref()
-                .expect("the agent's pane id"),
-            PROMPT_MARKER,
-            Duration::from_secs(10),
-        ),
-        "and the scheduled prompt must actually reach it — selecting the right orchestration and \
-         then delivering nowhere is the same outage with a better-looking registry"
+    // And the scheduled prompt must actually reach it — selecting the right
+    // orchestration and then delivering nowhere is the same outage with a
+    // better-looking registry.
+    assert_orchestrator_got_its_context(
+        &daemon,
+        orchestrator
+            .pane_id_env
+            .as_deref()
+            .expect("the agent's pane id"),
     );
 }
 
@@ -631,14 +697,10 @@ fn spawn_009_declared_shape_overrides_the_target_dirs_config() {
                 daemon.agent_records()
             )
         });
-    assert!(
-        view::wait_for(
-            &daemon.attach_socket,
-            named.pane_id_env.as_deref().expect("the agent's pane id"),
-            PROMPT_MARKER,
-            Duration::from_secs(10),
-        ),
-        "the prompt must be delivered to the named orchestration's start role"
+    // The prompt reaches the named orchestration's start role, as its task.
+    assert_orchestrator_got_its_context(
+        &daemon,
+        named.pane_id_env.as_deref().expect("the agent's pane id"),
     );
 
     // `shape = "orchestration:nope"` → abandoned fire, surfaced, nothing spawned.
@@ -668,5 +730,86 @@ fn spawn_009_declared_shape_overrides_the_target_dirs_config() {
     assert!(
         daemon.is_alive_public(),
         "daemon must not crash on an unresolvable shape"
+    );
+}
+
+/// Scenario: Register one task whose `working_dir` defines a one-role
+/// orchestration (`orchestrator`, running `cat`), and fire it via run-now: one
+/// orchestrator comes up, handed its context. Fire it again with the same
+/// prompt: the fire goes into the same orchestration, with no new agent. Change
+/// the prompt with `schedule update` and fire once more: a second orchestration
+/// opens, and its orchestrator's context carries the new prompt as its task,
+/// so a later compaction cannot re-arm the first orchestrator's old task for
+/// the new prompt (issue #222).
+#[spec("scheduler/spawn/010")]
+#[test]
+fn spawn_010_a_changed_prompt_opens_a_new_orchestration_rather_than_reusing_one() {
+    const NEW_PROMPT: &str = "CHANGEDSCHEDPROMPT";
+    let scratch = common::harness_tempdir().expect("scratch tempdir");
+    let orch_dir = scratch.path().join("orch");
+    std::fs::create_dir_all(&orch_dir).expect("create orch dir");
+    std::fs::write(
+        orch_dir.join(".dot-agent-deck.toml"),
+        "[[orchestrations]]\nname = \"digest\"\n\n\
+         [[orchestrations.roles]]\nname = \"orchestrator\"\ncommand = \"cat\"\nstart = true\n",
+    )
+    .expect("write orchestration config");
+    let toml = task_block("orch", &orch_dir.to_string_lossy(), Some("cat"));
+    let daemon = common::spawn_daemon_serve(Some(&toml), "0");
+
+    daemon.run_now("orch").expect("first run-now");
+    let first = daemon.wait_for_agent_count(1, Duration::from_secs(10));
+    let first_pane = first[0].pane_id_env.clone().expect("the agent's pane id");
+    assert_orchestrator_got_its_context(&daemon, &first_pane);
+
+    // The same prompt: the fire reuses the orchestration it opened.
+    daemon.run_now("orch").expect("second run-now");
+    assert!(
+        view::wait_for(
+            &daemon.attach_socket,
+            &first_pane,
+            PROMPT_MARKER,
+            Duration::from_secs(10),
+        ),
+        "the second fire's prompt must be posted to the same orchestrator"
+    );
+    assert_eq!(
+        daemon.agent_records().len(),
+        1,
+        "a fire with the task the orchestrator already carries reuses its tab: {:?}",
+        daemon.agent_records()
+    );
+
+    // A changed prompt: a second orchestration, carrying the new task.
+    let out = daemon.run_schedule_cli(&["update", "--name", "orch", "--prompt", NEW_PROMPT]);
+    assert!(
+        out.status.success(),
+        "schedule update failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    daemon.run_now("orch").expect("third run-now");
+    let records = daemon.wait_for_agent_count(2, Duration::from_secs(10));
+    let second_pane = records
+        .iter()
+        .filter_map(|r| r.pane_id_env.clone())
+        .find(|pane| *pane != first_pane)
+        .expect("the changed prompt opens a second orchestrator");
+    let context = std::fs::read_to_string(
+        records
+            .iter()
+            .find(|r| r.pane_id_env.as_deref() == Some(second_pane.as_str()))
+            .and_then(|r| r.orchestrator_context_path.clone())
+            .expect("the second orchestrator's record names its context"),
+    )
+    .expect("read the second orchestrator's context");
+    let task = &context[context.find("## Your task").expect("a task section")..];
+    assert!(
+        task.contains(NEW_PROMPT) && !task.contains(PROMPT_MARKER),
+        "the new orchestrator's task must be the changed prompt:\n{context}"
+    );
+    assert_eq!(
+        view::count_containing(&daemon.attach_socket, &first_pane, NEW_PROMPT),
+        0,
+        "the changed prompt must not be posted into the first orchestrator"
     );
 }

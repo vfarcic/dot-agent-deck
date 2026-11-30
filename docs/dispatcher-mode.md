@@ -225,5 +225,5 @@ dot-agent-deck worktree reclaim     # remove the worktrees marked "remove": deck
 
 - [Orchestration](orchestration.md): define the teams a unit can start as
 - [Fleet View](fleet-view.md): the dispatcher's picture of its units and what needs you, acted on in the desktop app (experimental)
-- [Schedules](scheduled-tasks.md): start units on a timer, including one per open GitHub issue
+- [Schedules](scheduled-tasks.md): run a prompt on a timer, including one that has an agent [dispatch a repository's open issues](scheduled-tasks.md#work-through-a-repositorys-open-issues)
 - [Configuration](configuration.md): `default_command` and the rest of the settings

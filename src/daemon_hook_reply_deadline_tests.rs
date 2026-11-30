@@ -85,7 +85,7 @@ async fn a_peer_that_never_reads_loses_its_slot(line: String) {
                 event_tx,
                 Arc::new(AgentPtyRegistry::new()),
                 Arc::new(Notify::new()),
-                crate::issue_dispatch_run::new_worktree_registry(),
+                crate::worktree::new_worktree_registry(),
                 limits,
             )
             .await

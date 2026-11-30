@@ -44,7 +44,7 @@
 //!
 //! ## What makes the assertion robust rather than lucky
 //! The task the daemon writes into the context is a directive list-files
-//! command (CLAUDE.md rule 4's shape, copied from `scheduler/dispatch/013`), and the
+//! command (CLAUDE.md rule 4's shape), and the
 //! fixture ships a uniquely named [`SENTINEL`]. So the hard assertion is on one
 //! literal filename appearing in the coordinator's pane — never on prose the
 //! model composes. The sentinel is deliberately absent from the context file
@@ -55,8 +55,7 @@
 //! roles under `## Available agents`, so a solo coordinator has an empty list
 //! and nobody to delegate to. That keeps the run to a single cheap Haiku turn
 //! and keeps this test's claim ("the coordinator read the daemon's file")
-//! separate from the delegation chains `orchestration/route/001` and
-//! `scheduler/dispatch/013` already own.
+//! separate from the delegation chain `orchestration/route/001` already owns.
 //!
 //! Cost (Decision 23): one short interactive Haiku turn (read a file, run
 //! `ls -a`, print the listing) — well under the <$0.05/run bound. Flaky-tolerant

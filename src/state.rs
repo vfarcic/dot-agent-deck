@@ -607,12 +607,12 @@ pub fn placeholder_session_id(pane_id: &str) -> String {
     format!("pane-{pane_id}")
 }
 
-/// PRD #120 L1: cap on [`AppState::pending_orchestration_surfaces`]. The render
+/// Cap on [`AppState::pending_orchestration_surfaces`]. The render
 /// loop drains the queue one surface per frame, so a daemon flooding surface
 /// events faster than it drains can't grow the Vec unbounded — beyond this the
 /// OLDEST queued surface is dropped (the newer dispatch is the more relevant one
-/// to build). Sized well above any realistic concurrent-dispatch burst (a fire's
-/// `max_per_run` issue dispatches is single/low-double digits).
+/// to build). Sized well above any realistic burst of concurrent dispatches and
+/// scheduled fires.
 const MAX_PENDING_ORCHESTRATION_SURFACES: usize = 64;
 
 /// PRD #1666 part 2 (G-fix7d): cap on [`AppState::replaced_processes`]. Each
@@ -2270,8 +2270,8 @@ pub struct AppState {
     ///
     /// Daemon-only, like the map it belongs to.
     pub orchestration_superseded_contexts: HashMap<OrchestrationIdentity, Vec<std::path::PathBuf>>,
-    /// PRD #120: orchestrations the daemon spawned WHILE this TUI is attached
-    /// (the issue-dispatch path), queued for the TUI event loop to build into
+    /// Orchestrations the daemon spawned WHILE this TUI is attached (`dispatch
+    /// --orchestration`, a scheduled fire), queued for the TUI event loop to build into
     /// live tabs. The daemon publishes a
     /// [`BroadcastMsg::OrchestrationSurface`]; the event subscriber records it
     /// here (it has no access to the `TabManager` / pane controller), and the
@@ -2335,7 +2335,7 @@ pub struct AppState {
     /// message, so an older keep would only ever be overwritten unseen, and
     /// holding a queue of them would invite the unbounded growth
     /// `pending_orchestration_surfaces` needs a cap for.
-    pub pending_worktree_kept: Option<crate::issue_dispatch_run::KeptWorktree>,
+    pub pending_worktree_kept: Option<crate::worktree::KeptWorktree>,
     /// Issue #1965: orchestration roles whose agent exited, as the daemon
     /// announced them (`BroadcastMsg::RoleEnded`), for the render loop to put
     /// on their cards. Bounded at [`MAX_PENDING_ENDED_ROLES`]; the oldest goes
@@ -2954,8 +2954,8 @@ pub const MAX_WORKER_RESPONSE_TIMEOUT_MS: u64 = MAX_WORKER_RESPONSE_TIMEOUT_MINU
 /// 3. [`DEFAULT_WORKER_RESPONSE_TIMEOUT_MINUTES`].
 ///
 /// The orchestration cwd is preferred because that is where the
-/// `.dot-agent-deck.toml` *defining* the orchestration lives; PRD #120's
-/// issue-dispatch clones give worker panes their own divergent cwds. Reading
+/// `.dot-agent-deck.toml` *defining* the orchestration lives, and a worker
+/// pane's own cwd can differ from it. Reading
 /// the file per delegation (as `lookup_orchestration_role` already does) means
 /// an edited timeout takes effect on the next delegate without a respawn.
 ///
@@ -9747,14 +9747,14 @@ impl AppState {
         self.managed_pane_ids.insert(pane_id.to_string());
     }
 
-    /// PRD #120: record a daemon-spawned orchestration for the render loop to
+    /// Record a daemon-spawned orchestration for the render loop to
     /// build into a live tab. Called from the event subscriber, which receives
     /// the [`BroadcastMsg::OrchestrationSurface`] but cannot touch the
     /// `TabManager` / pane controller (those live on the TUI render thread).
     pub fn queue_orchestration_surface(&mut self, surface: OrchestrationSurface) {
         // PRD #1666 part 2 (G-fix6): the surface came on the stream open now.
         let learned_from = self.stream_incarnation.clone();
-        // PRD #120 L1: bound the queue. If it's already at the cap, drop the
+        // Bound the queue. If it's already at the cap, drop the
         // OLDEST entry to make room — a flood can't grow it unbounded, and the
         // freshest dispatch is the one most worth surfacing. Log the drop so it
         // stays observable.
@@ -9773,7 +9773,7 @@ impl AppState {
     /// Issue #717: record a worktree a close left on disk, for the render loop
     /// to put on the status line. Last-writer-wins for the reason in the
     /// field's docs.
-    pub fn queue_worktree_kept(&mut self, kept: crate::issue_dispatch_run::KeptWorktree) {
+    pub fn queue_worktree_kept(&mut self, kept: crate::worktree::KeptWorktree) {
         self.pending_worktree_kept = Some(kept);
     }
 
@@ -9954,7 +9954,7 @@ impl AppState {
     }
 
     /// Issue #717: take the pending kept-worktree report, if any.
-    pub fn take_worktree_kept(&mut self) -> Option<crate::issue_dispatch_run::KeptWorktree> {
+    pub fn take_worktree_kept(&mut self) -> Option<crate::worktree::KeptWorktree> {
         self.pending_worktree_kept.take()
     }
 
@@ -11096,7 +11096,7 @@ impl AppState {
     /// `AttachRequest::StartAgent` handler — the path a TUI-initiated (`Ctrl+N`)
     /// orchestration takes, and the ONLY path that went through it. An
     /// orchestration the daemon spawns *itself* (`dispatch --orchestration`, a
-    /// scheduled fire, issue dispatch) reaches `AgentPtyRegistry::spawn_agent`
+    /// scheduled fire) reaches `AgentPtyRegistry::spawn_agent`
     /// directly via [`crate::spawn::spawn`] and so never touched this state: its
     /// orchestrator was absent from `orchestrator_pane_ids`, and every
     /// `dot-agent-deck delegate` that orchestrator ran was dropped at the first
@@ -11171,8 +11171,8 @@ impl AppState {
     ///
     /// Called under the state write lock, so the check and the claim are one
     /// step: two concurrent starts of one title cannot both pass. The daemon's
-    /// own spawn paths ([`crate::spawn::spawn`] — dispatch, a scheduled fire,
-    /// issue dispatch) are admitted through this same check by
+    /// own spawn paths ([`crate::spawn::spawn`] — dispatch, a scheduled fire)
+    /// are admitted through this same check by
     /// [`Self::claim_dispatched_orchestration_title`], which suffixes a taken
     /// title rather than refusing (issue #1339). What this does NOT cover: a
     /// legacy client that sends no per-tab token is scoped by `(name, cwd)`, so
@@ -11230,7 +11230,7 @@ impl AppState {
     }
 
     /// Issue #1339: admit an orchestration the daemon spawns ITSELF (dispatch,
-    /// a scheduled fire, issue dispatch — [`crate::spawn::spawn`]) under a run
+    /// a scheduled fire — [`crate::spawn::spawn`]) under a run
     /// title no other live orchestration in `cwd` holds, and hold it for the
     /// spawn until [`Self::release_orchestration_title_claim`]. Returns the
     /// title the run must be stamped with (`None`: its canonical name).
@@ -11300,7 +11300,7 @@ impl AppState {
     }
 
     /// Issue #962: record the title an orchestration the daemon spawned ITSELF
-    /// is flying under (dispatch, a scheduled fire, issue dispatch — see
+    /// is flying under (dispatch, a scheduled fire — see
     /// [`crate::spawn::spawn`]), or restore it after a re-created pane put the
     /// identity back. No uniqueness check and no claim: a fresh spawn has
     /// already been admitted by [`Self::claim_dispatched_orchestration_title`]
@@ -11356,8 +11356,8 @@ impl AppState {
     /// Issue #962: the whole title record `identity` holds — title AND the
     /// orchestration cwd it is keyed under — for a path that must put it back
     /// later exactly as it was. The cwd matters: a re-create path knows only
-    /// the target pane's own cwd, which for an issue-dispatch clone is not the
-    /// orchestration's directory, and restoring under it would miskey the
+    /// the target pane's own cwd, which need not be the orchestration's
+    /// directory, and restoring under it would miskey the
     /// uniqueness check (Qodo, PR #1336).
     pub fn orchestration_title_record(
         &self,
@@ -11963,8 +11963,8 @@ impl AppState {
     /// PRD #126 + #140: the **orchestration** cwd for `orchestrator_pane_id` —
     /// the directory whose `.dot-agent-deck.toml` defines the orchestration, used
     /// to resolve `worker_response_timeout_minutes` before falling back to the
-    /// worker's own cwd (they diverge for PRD #120's issue-dispatch clones, which
-    /// is exactly why that fallback order exists).
+    /// worker's own cwd (the two can differ, which is why that fallback order
+    /// exists).
     ///
     /// Before PRD #140 this came straight out of `pane_orchestration_map`, whose
     /// value was a `(name, orchestration_cwd)` tuple. #140 replaced that value

@@ -392,7 +392,7 @@ async fn identity_008_a_title_is_keyed_by_resolved_title_and_cwd_and_freed_on_ex
     .expect("a title whose every pane has exited must be claimable again");
 
     // Issue #1339: the same holds for a run the daemon spawned ITSELF (a
-    // scheduled fire, `dispatch`, issue dispatch). It is admitted through the
+    // scheduled fire, `dispatch`). It is admitted through the
     // same check and holds its title while live — a client typing it is
     // refused — and its admission claim is released once its roles are
     // registered, so the title is free again once those roles exit rather

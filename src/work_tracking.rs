@@ -188,9 +188,6 @@ struct HeldLaunch {
     close_as: Option<CloseHow>,
     /// The orchestration's work it started, once that was opened.
     child: Option<WorkId>,
-    /// Its `opened` waits for a unit id (a dispatch): it is not written by
-    /// the first thing published under it, but once the unit is registered.
-    awaits_unit: bool,
 }
 
 struct UnitWork {
@@ -218,11 +215,11 @@ struct Book {
     early_ends: HashMap<String, AttemptEnd>,
     /// A dispatch's `opened`, held until its unit is registered.
     pending_units: HashMap<WorkId, Event>,
-    /// Launches (a dispatch, a scheduled issue dispatch) whose spawn has not
-    /// settled yet ([`WorkTracker::hold_launch`]).
+    /// Dispatches whose spawn has not settled yet
+    /// ([`WorkTracker::dispatch_held`]).
     launches: HashMap<WorkId, HeldLaunch>,
     /// An orchestration's work -> the launch work that closes when it ends
-    /// (a scheduled issue dispatch whose unit is an orchestration).
+    /// (a `dispatch` with no caller whose unit is an orchestration).
     close_with_child: HashMap<WorkId, WorkId>,
     /// Delegated task id -> its work.
     tasks: HashMap<String, Delegation>,
@@ -763,25 +760,15 @@ impl WorkTracker {
             {
                 launch.written = true;
                 launch.close_as.get_or_insert(CloseHow::OrchestrationEnded);
+                // The parent's `opened` waits for its unit id, so it is
+                // written once the unit is registered, not before this one.
                 launch.child = Some(work.clone());
-                // The parent's `opened` before the child's that names it,
-                // unless it waits for its unit id.
-                if !launch.awaits_unit
-                    && let Some(parent_opened) = book.pending_units.remove(parent)
-                {
-                    journal.record(parent_opened);
-                }
             }
             journal.record(opened);
         }
         if let Some(launch) = book.launches.get_mut(work) {
             launch.written = true;
             launch.close_as.get_or_insert(CloseHow::PaneClosed);
-            if !launch.awaits_unit
-                && let Some(opened) = book.pending_units.remove(work)
-            {
-                journal.record(opened);
-            }
         }
         if let Some(pane) = pane {
             book.panes.insert(pane.to_string(), work.clone());
@@ -1378,6 +1365,12 @@ impl WorkTracker {
 
     /// [`Self::dispatch_minted`] for a work id the caller minted earlier
     /// ([`Self::mint_launch`]), so the worktree it created could name it.
+    /// `None`, holding nothing, when there is no journal. Its `opened` is
+    /// held until the spawn settles: written once the unit is registered
+    /// ([`Self::unit_registered`] and [`Self::flush_open`]), by
+    /// [`Self::launch_succeeded`] or [`Self::launched_without_unit`] when the
+    /// spawn returns, and forgotten by [`Self::launch_failed`] when nothing of
+    /// it was written.
     pub fn dispatch_held(
         &self,
         work: WorkId,
@@ -1385,11 +1378,26 @@ impl WorkTracker {
         branch: &str,
         workspace: &Path,
     ) -> Option<WorkId> {
+        let journal = self.journal()?;
         let refs = Refs {
             branch: self.plain(branch),
             ..Refs::default()
         };
-        self.hold_launch_as(work, Launch::Dispatch, parent, refs, workspace)
+        // Resolved before the book's lock: it reads the filesystem.
+        let workspace = journal.workspace(workspace);
+        let mut book = self.book();
+        book.pending_units.insert(
+            work.clone(),
+            Event::Opened {
+                work: work.clone(),
+                launch: Launch::Dispatch,
+                parent: parent.cloned(),
+                refs: Box::new(refs),
+                workspace,
+            },
+        );
+        book.launches.insert(work.clone(), HeldLaunch::default());
+        Some(work)
     }
 
     /// A fresh work id for a launch that has not been held yet, or `None`
@@ -1458,59 +1466,6 @@ impl WorkTracker {
         book.pane_works.remove(work);
     }
 
-    /// Mint a launch's work — a `dispatch`, or a scheduled issue dispatch —
-    /// whose spawn is about to run, a child of `parent`. Its `opened` is held
-    /// until the spawn settles: written by the spawn once something of it is
-    /// published (or by [`Self::unit_registered`] and [`Self::flush_open`]
-    /// once a dispatch's unit id is known), by [`Self::launch_succeeded`] or
-    /// [`Self::launched_without_unit`] when the spawn returns, and forgotten by
-    /// [`Self::launch_failed`] when nothing of it was written.
-    pub fn hold_launch(
-        &self,
-        launch: Launch,
-        parent: Option<&WorkId>,
-        refs: Refs,
-        workspace: &Path,
-    ) -> Option<WorkId> {
-        let work = self.mint_launch()?;
-        self.hold_launch_as(work, launch, parent, refs, workspace)
-    }
-
-    /// [`Self::hold_launch`] for a work id the caller minted earlier
-    /// ([`Self::mint_launch`]). `None`, holding nothing, when there is no
-    /// journal.
-    pub fn hold_launch_as(
-        &self,
-        work: WorkId,
-        launch: Launch,
-        parent: Option<&WorkId>,
-        refs: Refs,
-        workspace: &Path,
-    ) -> Option<WorkId> {
-        let journal = self.journal()?;
-        // Resolved before the book's lock: it reads the filesystem.
-        let workspace = journal.workspace(workspace);
-        let mut book = self.book();
-        book.pending_units.insert(
-            work.clone(),
-            Event::Opened {
-                work: work.clone(),
-                launch,
-                parent: parent.cloned(),
-                refs: Box::new(refs),
-                workspace,
-            },
-        );
-        book.launches.insert(
-            work.clone(),
-            HeldLaunch {
-                awaits_unit: launch == Launch::Dispatch,
-                ..HeldLaunch::default()
-            },
-        );
-        Some(work)
-    }
-
     /// Launch `work`'s spawn succeeded and registered a unit: its `opened` is
     /// written if it is still held. It closes when that unit ends
     /// ([`Self::unit_ended`]).
@@ -1524,7 +1479,7 @@ impl WorkTracker {
     }
 
     /// Launch `work`'s spawn succeeded and registered no unit whose end
-    /// closes it — a scheduled issue dispatch, or a `dispatch` with no caller:
+    /// closes it — a `dispatch` with no caller:
     /// its `opened` is written if it is still held, and it closes with what
     /// it started — a single agent's pane (`pane_closed`, when that pane
     /// closes) or its orchestration (`orchestration_ended`, when that
@@ -1624,7 +1579,7 @@ impl WorkTracker {
                 how: CloseHow::OrchestrationEnded,
             });
         }
-        // A scheduled issue dispatch whose unit was this orchestration.
+        // A `dispatch` with no caller whose unit was this orchestration.
         if let Some(parent) = parent {
             journal.record(Event::Closed {
                 work: parent,

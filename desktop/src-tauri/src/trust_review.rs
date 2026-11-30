@@ -22,6 +22,15 @@
 //! multi-line fields arrive as one escaped string per line, split the way the
 //! TUI splits them. The webview renders all of it as plain text.
 //!
+//! One field is deliberately NOT escaped: each role's [`DesktopRoleEditable`]
+//! (issue #824), the raw name and command the role-commands editor edits and
+//! sends back. Escaping is not reversible (a tab shows as `\t`, and so does a
+//! literal backslash followed by `t`), so the editor cannot write a display
+//! string back without changing the command. Its raw command is offered only
+//! when the only character the escape would change is a tab, so what the
+//! editor shows is what the file holds; its raw name is an identity the
+//! editor sends back and never renders.
+//!
 //! # An older deck
 //!
 //! A deck that does not advertise the trust requests is older than this app and
@@ -33,8 +42,8 @@
 
 use dot_agent_deck::agent_pty::is_valid_display_name;
 use dot_agent_deck::daemon_client::GatedQuery;
-use dot_agent_deck::untrusted_text::escape_control_and_bidi;
-use serde::Serialize;
+use dot_agent_deck::untrusted_text::{escape_control_and_bidi, is_bidi_format_char};
+use serde::{Deserialize, Serialize};
 use tauri::{State, Webview};
 
 use crate::dto::{safe_message, validate_pasted_project_path};
@@ -112,6 +121,41 @@ pub struct DesktopTrustRole {
     /// One escaped string per line; absent when the role has none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt: Option<Vec<String>>,
+    /// Issue #824: the role as the role-commands editor edits it, raw.
+    pub edit: DesktopRoleEditable,
+}
+
+/// Issue #824: one role's name and command exactly as the config holds them,
+/// for the role-commands editor, beside the escaped twins the review shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopRoleEditable {
+    /// The role's name as the config spells it: the identity a save names.
+    /// Never rendered: the review's escaped `name` is what is shown.
+    pub name: String,
+    /// The role's command as the config spells it, when the editor can show
+    /// it as written: absent when the command holds a line break, another
+    /// control character than tab or a text-direction character, or the name
+    /// holds a control character. Such a role is edited in the file; the
+    /// daemon refuses to write a command or name with a control character
+    /// other than tab anyway.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+}
+
+/// What the escape would change, other than a tab: a control character or a
+/// text-direction character.
+fn shown_differently(c: char) -> bool {
+    (c.is_control() && c != '\t') || is_bidi_format_char(c)
+}
+
+/// The editable projection of one role (see [`DesktopRoleEditable`]).
+fn role_editable(name: &str, command: &str) -> DesktopRoleEditable {
+    let editable = !name.chars().any(char::is_control) && !command.chars().any(shown_differently);
+    DesktopRoleEditable {
+        name: name.to_string(),
+        command: editable.then(|| command.to_string()),
+    }
 }
 
 /// A multi-line config field, one escaped string per line — the TUI's split
@@ -149,6 +193,7 @@ macro_rules! review_from_view {
                     clear: role.text.clear,
                     description: role.text.description.as_deref().map(escaped_lines),
                     prompt: role.text.prompt_template.as_deref().map(escaped_lines),
+                    edit: role_editable(&role.text.name, &role.text.command),
                 })
                 .collect(),
             removed_roles: view
@@ -291,6 +336,170 @@ pub(crate) async fn desktop_approve_project_trust(
     approve_project_trust_on(&state, deck_id.as_deref(), &path, &orchestration, &digest).await
 }
 
+/// Issue #824: what the role-commands editor says, and keeps read-only, for a
+/// deck whose daemon cannot write a project's config (it does not advertise
+/// `project-role-commands`). Nothing is sent to such a deck.
+pub(crate) const ROLE_COMMANDS_UNSUPPORTED: &str = "This daemon cannot write project config, so \
+     the commands here are read-only. Upgrade the daemon, or edit the project's config file in \
+     an editor.";
+
+/// Issue #824 (Qodo): the code a role-commands save answers with when the
+/// deck wrote the file but could not read the new text back. It leads an
+/// `Err` so the webview's answer keeps one shape; the editor words it as
+/// saved, never as a refusal, and reads the project again.
+pub(crate) const ROLE_COMMANDS_SAVED_UNREAD: &str = "saved-unread";
+
+/// One role's new command, as the role-commands editor sends it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopRoleCommandEdit {
+    /// The role's name, as the deck's trust view named it.
+    pub name: String,
+    pub command: String,
+    /// Sent only when the user set it; absent leaves the role's `agent` as it
+    /// is.
+    #[serde(default)]
+    pub agent: Option<String>,
+}
+
+/// The deck a role-commands request names, and nothing else: an id this app
+/// does not observe is refused before any deck is contacted.
+async fn named_daemon(
+    state: &DesktopState,
+    deck_id: &str,
+) -> Result<std::sync::Arc<crate::daemon_bridge::TrustedDaemon>, String> {
+    let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    Ok(daemon)
+}
+
+/// [`desktop_project_role_commands_support`] minus the webview.
+pub(crate) async fn project_role_commands_support_on(
+    state: &DesktopState,
+    deck_id: &str,
+) -> Result<Option<String>, String> {
+    let daemon = named_daemon(state, deck_id).await?;
+    let capabilities = crate::daemon_bridge::bounded_reply(
+        "the capability handshake",
+        daemon.client.capabilities(),
+    )
+    .await?;
+    Ok(
+        (!capabilities.supports(dot_agent_deck::daemon_protocol::CAP_PROJECT_ROLE_COMMANDS))
+            .then(|| ROLE_COMMANDS_UNSUPPORTED.to_string()),
+    )
+}
+
+/// [`desktop_set_project_role_commands`] minus the webview.
+pub(crate) async fn set_project_role_commands_on(
+    state: &DesktopState,
+    deck_id: &str,
+    path: &str,
+    orchestration: &str,
+    expected_revision: &str,
+    roles: Vec<DesktopRoleCommandEdit>,
+) -> Result<DesktopProjectTrust, String> {
+    validate_target(path, orchestration)?;
+    if expected_revision.is_empty() || expected_revision.chars().any(char::is_control) {
+        return Err("the save names no revision of the config it was edited from".into());
+    }
+    if roles.is_empty() {
+        return Err("the save names no role to change".into());
+    }
+    let daemon = named_daemon(state, deck_id).await?;
+    let edits = roles
+        .into_iter()
+        .map(|role| dot_agent_deck::daemon_protocol::RoleCommandEdit {
+            name: role.name,
+            command: role.command,
+            agent: role.agent,
+        })
+        .collect();
+    // The deck's refusal as it composed it, code first (`stale-revision: …`),
+    // so the editor can word it by its code.
+    let write = async {
+        daemon
+            .client
+            .set_project_role_commands(path, orchestration, expected_revision, edits)
+            .await
+            .map_err(|error| match error {
+                dot_agent_deck::daemon_client::ClientError::Server(refusal) => refusal,
+                other => other.to_string(),
+            })
+    };
+    let answer = crate::daemon_bridge::bounded_reply("SetProjectRoleCommands", write).await?;
+    role_commands_answer(match answer {
+        GatedQuery::Answered(view) => {
+            GatedQuery::Answered(view.map(|view| review_from_view!(&view)))
+        }
+        GatedQuery::Unsupported => GatedQuery::Unsupported,
+    })
+}
+
+/// What a role-commands save answers the webview: the review of the new text,
+/// [`ROLE_COMMANDS_SAVED_UNREAD`] for a write the deck could not read back,
+/// or the read-only sentence for a deck that cannot write project config.
+fn role_commands_answer(
+    answer: GatedQuery<Option<DesktopProjectTrustView>>,
+) -> Result<DesktopProjectTrust, String> {
+    match answer {
+        GatedQuery::Answered(Some(review)) => Ok(DesktopProjectTrust::Review(review)),
+        GatedQuery::Answered(None) => Err(format!(
+            "{ROLE_COMMANDS_SAVED_UNREAD}: the deck wrote the file but could not read it back"
+        )),
+        GatedQuery::Unsupported => Ok(DesktopProjectTrust::Unsupported {
+            reason: ROLE_COMMANDS_UNSUPPORTED.to_string(),
+        }),
+    }
+}
+
+/// Issue #824: whether the deck `deck_id` names can write a project's role
+/// commands — `None` when it can, the sentence the editor shows when it
+/// cannot. Asks the deck for nothing but its capabilities.
+#[tauri::command]
+pub(crate) async fn desktop_project_role_commands_support(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+) -> Result<Option<String>, String> {
+    crate::ensure_main_webview(&webview)?;
+    project_role_commands_support_on(&state, &deck_id).await
+}
+
+/// Issue #824: write `roles`' commands into `orchestration` of the project
+/// in `path` on the deck `deck_id` names, from the config the editor read at
+/// `expected_revision`. The deck keeps every comment and refuses, writing
+/// nothing, when the file changed since (`stale-revision`), when the
+/// orchestration's current text is not approved (`not-approved`), and for the
+/// other codes the role-commands editor words. On success the answer is the
+/// review of the new text, which the editor offers to approve; a write whose
+/// new text the deck could not read back answers
+/// [`ROLE_COMMANDS_SAVED_UNREAD`]. Withheld from a
+/// deck that does not advertise `project-role-commands`, which answers
+/// [`DesktopProjectTrust::Unsupported`] with nothing sent.
+#[tauri::command]
+pub(crate) async fn desktop_set_project_role_commands(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+    path: String,
+    orchestration: String,
+    expected_revision: String,
+    roles: Vec<DesktopRoleCommandEdit>,
+) -> Result<DesktopProjectTrust, String> {
+    crate::ensure_main_webview(&webview)?;
+    set_project_role_commands_on(
+        &state,
+        &deck_id,
+        &path,
+        &orchestration,
+        &expected_revision,
+        roles,
+    )
+    .await
+}
+
 /// The refusal for a deck that raises no in-deck approval requests: it is
 /// older than this app, so it never asked, and there is nothing to decline.
 const NO_TRUST_REQUESTS: &str =
@@ -344,6 +553,30 @@ pub(crate) async fn desktop_deny_trust_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue #824 (Qodo). Scenario: the deck answers a role-commands save `ok`
+    /// with no view — it wrote the file but could not read it back. The
+    /// webview gets the `saved-unread` code, which the editor words as saved
+    /// (`desktop/src/lib/roleCommands.ts` carries the same code), never a
+    /// refusal.
+    #[test]
+    fn a_save_the_deck_could_not_read_back_answers_saved_unread() {
+        let answer = role_commands_answer(GatedQuery::Answered(None));
+        let error = answer.expect_err("not a review");
+        assert!(
+            error.starts_with(&format!("{ROLE_COMMANDS_SAVED_UNREAD}:")),
+            "{error}"
+        );
+        let editor = include_str!("../../src/lib/roleCommands.ts");
+        assert!(
+            editor.contains(&format!("\"{ROLE_COMMANDS_SAVED_UNREAD}\"")),
+            "roleCommands.ts must carry the code {ROLE_COMMANDS_SAVED_UNREAD:?}"
+        );
+        assert!(matches!(
+            role_commands_answer(GatedQuery::Unsupported),
+            Ok(DesktopProjectTrust::Unsupported { .. })
+        ));
+    }
 
     /// The words the webview's dialog shows must be the TUI's (CLAUDE.md rule
     /// 22). The TUI's live in `dot_agent_deck::trust_prompt`; the webview's
@@ -492,6 +725,51 @@ mod tests {
         assert_eq!(json["roles"][1]["start"], false);
         assert_eq!(json["roles"][1]["clear"], false);
         assert_eq!(json["roles"][0]["start"], true);
+        assert_eq!(json["roles"][0]["edit"]["name"], "orchestrator");
+        assert_eq!(json["roles"][0]["edit"]["command"], "cat");
+    }
+
+    /// Issue #824 review. Scenario: the role-commands editor is given each
+    /// role's raw name and command beside the escaped twins the review shows.
+    /// A tab and a literal backslash-t, which display the same, arrive apart;
+    /// quotes arrive as written; a command with a line break, another control
+    /// character or a text-direction character is not offered for editing;
+    /// and a name with unusual characters arrives raw, so a save still names
+    /// the role the config has.
+    #[test]
+    fn the_editor_gets_the_raw_text_the_review_escapes() {
+        let tab = role_editable("planner", "claude\t--model sonnet");
+        let literal = role_editable("planner", "claude\\t--model sonnet");
+        assert_eq!(
+            escape_control_and_bidi("claude\t--model sonnet"),
+            escape_control_and_bidi("claude\\t--model sonnet"),
+            "the display twins cannot tell them apart"
+        );
+        assert_eq!(tab.command.as_deref(), Some("claude\t--model sonnet"));
+        assert_eq!(literal.command.as_deref(), Some("claude\\t--model sonnet"));
+        assert_eq!(
+            role_editable("coder", r#"sh -c 'echo "it is"'"#)
+                .command
+                .as_deref(),
+            Some(r#"sh -c 'echo "it is"'"#)
+        );
+        for unshowable in ["first\nsecond", "a\rb", "a\u{1b}[2Jb", "a\u{202e}b", "a\0b"] {
+            assert_eq!(
+                role_editable("coder", unshowable).command,
+                None,
+                "{unshowable:?} is edited in the file"
+            );
+        }
+        let unusual = role_editable("r\u{f4}le \"x\" \u{202e}y", "cat");
+        assert_eq!(unusual.name, "r\u{f4}le \"x\" \u{202e}y");
+        assert_eq!(unusual.command.as_deref(), Some("cat"));
+        assert_eq!(role_editable("a\nb", "cat").command, None);
+
+        let json = serde_json::to_value(&tab).unwrap();
+        assert_eq!(json["name"], "planner");
+        assert_eq!(json["command"], "claude\t--model sonnet");
+        let json = serde_json::to_value(role_editable("notes", "a\nb")).unwrap();
+        assert!(json.get("command").is_none(), "{json}");
     }
 
     /// Escaped one line at a time, as the TUI draws them: an ESC and a bidi

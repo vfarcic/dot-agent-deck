@@ -166,10 +166,6 @@ fn render_item_paged(item: &InterruptedItem, page: Option<(usize, Option<usize>)
     }
     out.push('\n');
     let mut line = |label: &str, value: String| out.push_str(&format!("    {label}: {value}\n"));
-    if let Some(issue) = item.issue {
-        let repo = item.repo.as_deref().map(shown).unwrap_or_default();
-        line(words::LABEL_ISSUE, format!("{repo}#{issue}"));
-    }
     if let Some(branch) = &item.branch {
         line(words::LABEL_BRANCH, shown(branch));
     }

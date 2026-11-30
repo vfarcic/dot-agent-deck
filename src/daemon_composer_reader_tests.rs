@@ -427,7 +427,7 @@ impl Deck {
                     event_tx,
                     registry,
                     Arc::new(Notify::new()),
-                    crate::issue_dispatch_run::new_worktree_registry(),
+                    crate::worktree::new_worktree_registry(),
                 )
                 .await
             }

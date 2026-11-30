@@ -303,10 +303,10 @@ function messageOf(cause: unknown): string {
  *    enabled once a directory is chosen.
  *    Mode offers a plain agent; one `Orch: <name>` chip per orchestration the
  *    directory's project defines on that deck (PRD #1223 M6); and, on a deck
- *    that can compose their seeds, the TUI's `schedule`, `schedule: issues` and
- *    `dispatcher` authoring agents (PRD #1223 M7) — whose blank Command
- *    resolves the way the TUI's does, because a blank one would start the
- *    deck's default shell.
+ *    that can compose their seeds, the TUI's `schedule` and `dispatcher`
+ *    authoring agents (PRD #1223 M7) — whose blank Command resolves the way
+ *    the TUI's does, because a blank one would start the deck's default
+ *    shell.
  *
  * # An orchestration (PRD #1223 M6)
  *
