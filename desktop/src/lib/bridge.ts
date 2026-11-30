@@ -2767,12 +2767,15 @@ export function normalizeFleetViews(value: unknown): FleetViews | null {
   if (typeof value !== "object" || value === null) return null;
   const record = value as Record<string, unknown>;
   if (!Array.isArray(record.dispatchers) || !Array.isArray(record.unownedAgents)) return null;
+  /* Issue #2616 (audit round 2, N1) — the daemon process that answered this listing, stamped on every row it lists: a row's message field is keyed and sent by it. */
+  const incarnation = typeof record.incarnation === "string" && record.incarnation !== "" ? record.incarnation : undefined;
   const dispatchers = record.dispatchers.slice(0, FLEET_LIMITS.dispatchers).filter((row): row is FleetViews["dispatchers"][number] => {
     if (typeof row !== "object" || row === null) return false;
     const entry = row as Record<string, unknown>;
     return typeof entry.dispatcherPaneId === "string" && typeof entry.agentId === "string" && Array.isArray(entry.deliveries);
-  }).map((row) => ({
+  }).map(({ incarnation: _listed, ...row }) => ({
     ...row,
+    ...(incarnation !== undefined ? { incarnation } : {}),
     view: row.view && Array.isArray(row.view.messages) ? { ...row.view, messages: row.view.messages.slice(0, FLEET_LIMITS.messages) } : null,
     refused: typeof row.refused === "string" ? row.refused : null,
     checkedRefs: typeof row.checkedRefs === "object" && row.checkedRefs !== null ? row.checkedRefs : {},
@@ -2782,6 +2785,7 @@ export function normalizeFleetViews(value: unknown): FleetViews | null {
   }));
   return {
     ...(typeof record.deckId === "string" ? { deckId: record.deckId } : {}),
+    ...(incarnation !== undefined ? { incarnation } : {}),
     dispatchers,
     unownedAgents: record.unownedAgents.slice(0, FLEET_LIMITS.unownedAgents).filter((pane): pane is string => typeof pane === "string"),
   };
@@ -6817,7 +6821,8 @@ export class TauriDeckBridge implements DeckBridge {
     const target = deckId ?? this.selectedFleetDeck();
     if (target === undefined) throw new Error("no daemon is selected to send the message to");
     try {
-      const messageId = await invoke<string>("send_fleet_view_message", { deckId: target, dispatcherPaneId: request.dispatcherPaneId, expectedAgentId: request.expectedAgentId, text: request.text, requestId: request.requestId });
+      /* Audit round 2's N1: the daemon process whose listing drew the field, as inbox Retry and Cancel carry theirs; the backend sends bound to it. */
+      const messageId = await invoke<string>("send_fleet_view_message", { deckId: target, dispatcherPaneId: request.dispatcherPaneId, expectedAgentId: request.expectedAgentId, ...(request.incarnation !== undefined ? { incarnation: request.incarnation } : {}), text: request.text, requestId: request.requestId });
       return { messageId };
     } catch (error) {
       /* As a control's: an answer not read is not a refusal. */

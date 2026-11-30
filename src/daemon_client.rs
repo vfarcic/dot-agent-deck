@@ -4514,6 +4514,29 @@ impl DaemonClient {
         capability: &str,
     ) -> Result<Option<(TransportReadHalf, TransportWriteHalf, DaemonCapabilities)>, ClientError>
     {
+        Ok(self
+            .follow_on_connection_learning(capability)
+            .await?
+            .map(|(rd, wr, caps, _)| (rd, wr, caps)))
+    }
+
+    /// [`Self::follow_on_connection`], also answering which daemon process
+    /// the connection's own `Hello` named (issue #2616, audit round 2's N1):
+    /// a caller that hands on ids learned on the connection hands this
+    /// beside them, so a later request about them can be bound to it
+    /// ([`Self::bound_to`]).
+    async fn follow_on_connection_learning(
+        &self,
+        capability: &str,
+    ) -> Result<
+        Option<(
+            TransportReadHalf,
+            TransportWriteHalf,
+            DaemonCapabilities,
+            Incarnation,
+        )>,
+        ClientError,
+    > {
         let supported = |caps: &DaemonCapabilities| {
             caps.supports(capability) && caps.supports(crate::daemon_protocol::CAP_HELLO_FOLLOW_ON)
         };
@@ -4521,8 +4544,8 @@ impl DaemonClient {
             if !supported(&self.capabilities().await?) {
                 return Ok(None);
             }
-            let (rd, wr, caps, _) = self.protocol_hello(true).await?;
-            return Ok(supported(&caps).then_some((rd, wr, caps)));
+            let (rd, wr, caps, incarnation) = self.protocol_hello(true).await?;
+            return Ok(supported(&caps).then_some((rd, wr, caps, incarnation)));
         }
         let (mut rd, mut wr) = self.connect().await?;
         let hello = issue_command(
@@ -4543,7 +4566,8 @@ impl DaemonClient {
             ));
         }
         let caps = DaemonCapabilities::from_hello(&hello);
-        Ok(supported(&caps).then_some((rd, wr, caps)))
+        let incarnation = Incarnation::of_hello(&hello);
+        Ok(supported(&caps).then_some((rd, wr, caps, incarnation)))
     }
 
     /// PRD #2374: every live agent card, as the daemon computed it, in
@@ -4623,8 +4647,24 @@ impl DaemonClient {
     pub async fn list_fleet_views(
         &self,
     ) -> Result<GatedQuery<crate::fleet_view_store::FleetViewList>, ClientError> {
-        let Some((mut rd, mut wr, _)) = self
-            .follow_on_connection(crate::daemon_protocol::CAP_FLEET_VIEW)
+        Ok(match self.list_fleet_views_identified().await? {
+            GatedQuery::Answered((list, _)) => GatedQuery::Answered(list),
+            GatedQuery::Unsupported => GatedQuery::Unsupported,
+        })
+    }
+
+    /// [`Self::list_fleet_views`], with the daemon process whose `Hello`
+    /// answered on the listing's own connection (issue #2616, audit round
+    /// 2's N1). The desktop keeps it beside every dispatcher it lists and
+    /// binds that dispatcher's message to it ([`Self::bound_to`]), so a
+    /// restarted daemon that numbers a different dispatcher with the same
+    /// pane and agent id is sent nothing.
+    pub async fn list_fleet_views_identified(
+        &self,
+    ) -> Result<GatedQuery<(crate::fleet_view_store::FleetViewList, Incarnation)>, ClientError>
+    {
+        let Some((mut rd, mut wr, _, incarnation)) = self
+            .follow_on_connection_learning(crate::daemon_protocol::CAP_FLEET_VIEW)
             .await?
         else {
             return Ok(GatedQuery::Unsupported);
@@ -4637,7 +4677,7 @@ impl DaemonClient {
             ));
         }
         resp.fleet_views
-            .map(GatedQuery::Answered)
+            .map(|list| GatedQuery::Answered((list, incarnation)))
             .ok_or_else(|| ClientError::Malformed("list-fleet-views answered no list".into()))
     }
 

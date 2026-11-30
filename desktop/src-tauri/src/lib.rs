@@ -1991,12 +1991,17 @@ async fn fleet_views_list(
     let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
     let daemon = state.daemon.trusted(scope.endpoint()).await?;
     daemon.require_compatible()?;
-    match crate::daemon_bridge::bounded_reply("ListFleetViews", daemon.client.list_fleet_views())
-        .await?
+    match crate::daemon_bridge::bounded_reply(
+        "ListFleetViews",
+        daemon.client.list_fleet_views_identified(),
+    )
+    .await?
     {
-        GatedQuery::Answered(list) => {
-            Ok(Some(crate::dto::FleetViewsDto::new(scope.endpoint(), list)))
-        }
+        GatedQuery::Answered((list, incarnation)) => Ok(Some(crate::dto::FleetViewsDto::new(
+            scope.endpoint(),
+            list,
+            incarnation,
+        ))),
         GatedQuery::Unsupported => Ok(None),
     }
 }
@@ -2011,13 +2016,15 @@ async fn emit_fleet_views(app: &AppHandle, endpoint: &Endpoint, links: &DaemonLi
     if daemon.require_compatible().is_err() {
         return;
     }
-    if let Ok(GatedQuery::Answered(list)) =
-        crate::daemon_bridge::bounded_reply("ListFleetViews", daemon.client.list_fleet_views())
-            .await
+    if let Ok(GatedQuery::Answered((list, incarnation))) = crate::daemon_bridge::bounded_reply(
+        "ListFleetViews",
+        daemon.client.list_fleet_views_identified(),
+    )
+    .await
     {
         let _ = app.emit(
             "desktop://fleet-views",
-            crate::dto::FleetViewsDto::new(endpoint, list),
+            crate::dto::FleetViewsDto::new(endpoint, list, incarnation),
         );
     }
 }
@@ -2107,7 +2114,15 @@ async fn fleet_view_control(
 /// read as [`fleet_view_control`]'s, so an unanswered send starts with
 /// [`FLEET_CONTROL_UNANSWERED`]; a daemon that does not advertise
 /// `fleet-view-message` answers [`FLEET_VIEW_MESSAGE_UNSUPPORTED`].
+///
+/// Audit round 2's N1: `incarnation` is the daemon process whose listing
+/// drew the field ([`crate::dto::FleetViewsDto::incarnation`]), as
+/// [`desktop_inbox_action`]'s is the one that listed the tile. The message is
+/// sent bound to it, so a successor process that numbered another dispatcher
+/// with the same pane and agent id is sent nothing; one the listing did not
+/// name is refused the same way. It is never learned again at send time.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn send_fleet_view_message(
     webview: Webview,
     state: State<'_, DesktopState>,
@@ -2116,18 +2131,31 @@ async fn send_fleet_view_message(
     expected_agent_id: String,
     text: String,
     request_id: String,
+    incarnation: Option<String>,
 ) -> Result<String, String> {
     ensure_main_webview(&webview)?;
-    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
-    let daemon = state.daemon.trusted(scope.endpoint()).await?;
-    daemon.require_compatible()?;
     let request = dot_agent_deck::fleet_view_store::FleetMessageRequest {
         dispatcher_pane_id,
         expected_agent_id,
         text,
         request_id,
     };
-    fleet_message_answer(daemon.client.send_fleet_view_message(&request)).await
+    fleet_message_on(&state, &deck_id, &request, &Incarnation::from(incarnation)).await
+}
+
+/// [`send_fleet_view_message`] minus the webview: the message sent on a
+/// client bound to `incarnation`.
+async fn fleet_message_on(
+    state: &DesktopState,
+    deck_id: &str,
+    request: &dot_agent_deck::fleet_view_store::FleetMessageRequest,
+    incarnation: &Incarnation,
+) -> Result<String, String> {
+    let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    let client = daemon.client.bound_to(incarnation.clone());
+    fleet_message_answer(client.send_fleet_view_message(request)).await
 }
 
 /// Issue #2616: what a message send answers when the deck's daemon predates

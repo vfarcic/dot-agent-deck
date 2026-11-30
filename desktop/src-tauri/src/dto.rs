@@ -2950,6 +2950,15 @@ pub struct FleetViewsDto {
     pub dispatchers: Vec<FleetDispatcherDto>,
     /// The panes of the live agents that belong to no dispatcher.
     pub unowned_agents: Vec<String>,
+    /// Issue #2616 (audit round 2, N1): the daemon process whose `Hello`
+    /// answered on this listing's own connection, as [`DesktopAgent::incarnation`]
+    /// is for an agent listing. The webview keys each dispatcher's message
+    /// field by it and sends the message bound to it, so a restarted daemon
+    /// that numbers another dispatcher with the same pane and agent id
+    /// inherits no draft and is sent nothing. Absent from a daemon that names
+    /// no process, whose messages are then refused.
+    #[serde(skip_serializing_if = "Incarnation::is_unnamed")]
+    pub incarnation: Incarnation,
 }
 
 /// PRD #2557: one dispatcher's row of a [`FleetViewsDto`].
@@ -3351,8 +3360,12 @@ impl FleetViewsDto {
     pub(crate) fn new(
         endpoint: &Endpoint,
         list: dot_agent_deck::fleet_view_store::FleetViewList,
+        incarnation: Incarnation,
     ) -> Self {
-        Self::admit(deck_wire_id(endpoint), list)
+        Self {
+            incarnation,
+            ..Self::admit(deck_wire_id(endpoint), list)
+        }
     }
 
     /// PRD #2557 (review of 2026-11-28, round 6, B1/S1): the one boundary a
@@ -3380,6 +3393,7 @@ impl FleetViewsDto {
                 .filter(|pane| dot_agent_deck::agent_pty::is_valid_pane_id_env(pane))
                 .take(FLEET_MAX_UNOWNED_AGENTS)
                 .collect(),
+            incarnation: Incarnation::UNNAMED,
         }
     }
 }

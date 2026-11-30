@@ -2374,6 +2374,30 @@ fn decide(picked: &Picked<'_>, judged: &Judged<'_>) -> VoiceOutcome {
             // silent, which matters because a voice-only user cannot change
             // the deck once the dialog is open (#1263).
             Ok(param) => {
+                // Issue #2616 (audit round 2, N3): a Fleet message is sent at
+                // once, with no confirmation, so it never goes on a pick the
+                // model made between dispatchers the user's words cannot tell
+                // apart — such as one's unique id for a name both show.
+                if FLEET_DISPATCHER_ROWS.contains(&row.id.as_str())
+                    && param.kind == ParamKind::AgentRef
+                    && let Some(name) =
+                        fleet_dispatcher_shared_name(&param, transcript.text(), agents, decks)
+                {
+                    return VoiceOutcome::ParamUnresolved {
+                        sentence: heard(
+                            &transcript,
+                            &format!(
+                                "more than one dispatcher is called \u{201c}{}\u{201d}, so say which one, such as by its daemon",
+                                safe_message(&name)
+                            ),
+                        ),
+                        action: row.id.clone(),
+                        param: spec.name.clone(),
+                        spoken: spoken.to_string(),
+                        transcript,
+                        nothing_matched: false,
+                    };
+                }
                 if row.id == FILTER_DASHBOARD_ROW
                     || row.id == OPEN_PR_ROW
                     || row.id == SHOW_HOST_METRICS_ROW
@@ -2832,6 +2856,65 @@ fn mentioned(label: &str, transcript: &str, decks: &[VoiceDeck]) -> bool {
     content_words(label)
         .iter()
         .any(|word| !elsewhere.contains(word) && heard.word(word))
+}
+
+/// Issue #2616 (audit round 2, N3) — for a [`FLEET_DISPATCHER_ROWS`] row's
+/// resolved agent, a name it shows that the user said and that another
+/// dispatcher in reach shows too, or `None`.
+///
+/// Every agent answers to its id ([`spoken_names`]), so a model that returns
+/// one dispatcher's unique id for "tell Mercury …" resolves that dispatcher
+/// even while two show Mercury, and nothing in the user's words chose it. A
+/// dispatcher on another daemon does not count when the user also said the
+/// resolved agent's daemon ([`mentioned`]), which tells the two apart.
+fn fleet_dispatcher_shared_name(
+    param: &ResolvedParam,
+    transcript: &str,
+    agents: &[DesktopAgent],
+    decks: &[VoiceDeck],
+) -> Option<String> {
+    use dot_agent_deck::authoring_seeds::AuthoringKind;
+    let holding = decks.iter().find(|deck| deck.holds_agents);
+    let mut sets: Vec<(Option<&VoiceDeck>, &[DesktopAgent])> = vec![(holding, agents)];
+    sets.extend(
+        decks
+            .iter()
+            .filter(|deck| !deck.holds_agents && !deck.agents.0.is_empty())
+            .map(|deck| (Some(deck), deck.agents.0.as_slice())),
+    );
+    let at = match &param.deck_id {
+        None => 0,
+        Some(id) => sets
+            .iter()
+            .position(|(deck, _)| deck.is_some_and(|deck| &deck.id == id))?,
+    };
+    let (target_deck, target_set) = sets[at];
+    let target = target_set.iter().find(|agent| agent.id == param.value)?;
+    let shown = |agent: &DesktopAgent| -> Vec<String> {
+        spoken_names(agent)
+            .into_iter()
+            .filter(|name| name != &agent.id)
+            .map(|name| normalize(&name))
+            .filter(|name| !name.is_empty())
+            .collect()
+    };
+    let deck_said = target_deck.is_some_and(|deck| mentioned(&deck.label, transcript, decks));
+    let names = shown(target);
+    spoken_names(target)
+        .into_iter()
+        .filter(|name| name != &target.id && said(name, transcript))
+        .find(|name| {
+            let name = normalize(name);
+            names.contains(&name)
+                && sets.iter().enumerate().any(|(index, (_, set))| {
+                    (index == at || !deck_said)
+                        && set.iter().any(|agent| {
+                            !(index == at && agent.id == target.id)
+                                && matches!(agent.authoring_kind, Some(AuthoringKind::Dispatcher))
+                                && shown(agent).contains(&name)
+                        })
+                })
+        })
 }
 
 /// Whether the user SAID `spoken`: it has a content word ([`content_words`])

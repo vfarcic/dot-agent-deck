@@ -154,6 +154,22 @@ export type AgentTarget = { agentId: string };
  * Overview button still does nothing — instead of making the registry the place
  * that decides what an absent prop means.
  */
+
+/**
+ * Issue #2616 — the dispatcher a spoken Fleet message (or its restoration)
+ * names: the agent its `agent_ref` resolved to, and the deck that agent is on
+ * (audit round 2, N2): the deck the resolution named, else the one the
+ * utterance was resolved against. A target whose deck is `undefined` is
+ * refused rather than looked for on every deck. `transcript` is what the user
+ * said, against which a name more than one dispatcher shows is refused even
+ * when voice picked one of them by its id (N3).
+ */
+export interface FleetDispatcherTarget {
+  agentId: string;
+  deckId: string | undefined;
+  transcript?: string;
+}
+
 export type VoiceActionContext = {
   /** Replace the mounted screen, or overlay an agent's pane on it. */
   navigate: (view: DeckView) => void;
@@ -731,21 +747,21 @@ export type VoiceActionContext = {
    * Issue #2616 — send `text` to the dispatcher whose Fleet view's "Message
    * the dispatcher" field it is: the user's own words, exactly. A click passes
    * a context bound to its own field; voice the overview's, which sends to the
-   * dispatcher the user named (`dispatcher`: its agent id, and its deck where
-   * they named one), or to the one dispatcher Fleet shows when they named
-   * none, and refuses while it shows several and none was named.
+   * dispatcher the user named (`dispatcher`, {@link FleetDispatcherTarget}),
+   * or to the one dispatcher Fleet shows when they named none, and refuses
+   * while it shows several and none was named.
    */
-  messageFleetDispatcher: (text: string, dispatcher?: { agentId: string; deckId?: string }) => string | undefined | Promise<string | undefined>;
+  messageFleetDispatcher: (text: string, dispatcher?: FleetDispatcherTarget) => string | undefined | Promise<string | undefined>;
   /**
    * Issue #2616 (review finding R4) — put a message the deck could not
    * deliver back into its dispatcher's field, replacing what the user typed
    * since; nothing is sent. A click passes a context bound to its own field;
    * voice the overview's, which restores into the field of the dispatcher the
-   * user named (`dispatcher`: its agent id, and its deck where they named
-   * one), or of the one dispatcher with a message to restore when they named
-   * none. It answers why nothing was restored, or `undefined`.
+   * user named (`dispatcher`, {@link FleetDispatcherTarget}), or of the one
+   * dispatcher with a message to restore when they named none. It answers why
+   * nothing was restored, or `undefined`.
    */
-  restoreFleetMessage: (dispatcher?: { agentId: string; deckId?: string }) => string | undefined | void;
+  restoreFleetMessage: (dispatcher?: FleetDispatcherTarget) => string | undefined | void;
   /**
    * Issue #2616 — open what a checked reference of a Fleet view names, by its
    * words: an issue or pull request in the app's browser at the address the
@@ -2849,7 +2865,7 @@ export type VoiceDispatchTarget = AgentViewTarget & {
    * `agentId`/`deckId`, which fall back to what is on screen and so cannot
    * say "the user named none".
    */
-  fleetDispatcher?: { agentId: string; deckId?: string };
+  fleetDispatcher?: FleetDispatcherTarget;
   /**
    * Press Enter after {@link text} has been typed — the utterance ended with a
    * separate send sentence in typing mode (PR #1451 round 3), which Rust

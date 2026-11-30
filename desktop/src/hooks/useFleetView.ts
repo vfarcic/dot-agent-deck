@@ -47,6 +47,12 @@ const NOTHING_TO_RESTORE = "There is no message waiting to be restored: a messag
 const whichRestore = (count: number) => `${count} dispatchers on the Fleet view have a message to restore, so nothing was restored. Say which one, such as “restore my message to” and its name.`;
 const NOT_A_RESTORE_DISPATCHER = "That agent is not a dispatcher on the Fleet view, so nothing was restored. Say the name its view shows.";
 const AMBIGUOUS_RESTORE_DISPATCHER = "More than one dispatcher on the Fleet view has that name, so nothing was restored. Say its deck as well.";
+/* Issue #2616 (audit round 2, N2) — a named agent whose deck voice did not bind: it is never looked for on another deck. */
+const NO_TARGET_DECK = "Voice did not say which daemon that agent is on, so nothing was sent. Say its daemon as well, or type the message into the field under the dispatcher you mean.";
+const NO_RESTORE_DECK = "Voice did not say which daemon that agent is on, so nothing was restored. Say its daemon as well.";
+/* Issue #2616 (audit round 2, N3) — the name the user said is shown by more than one dispatcher, whichever one voice picked. */
+const sameNameDispatchers = (name: string) => `More than one dispatcher on the Fleet view is called “${displayText(name, DISPLAY_LIMITS.name)}”, so nothing was sent. Say which one, such as by its daemon, or type the message into the field under the one you mean.`;
+const sameNameRestore = (name: string) => `More than one dispatcher on the Fleet view is called “${displayText(name, DISPLAY_LIMITS.name)}”, so nothing was restored. Say which one, such as by its daemon.`;
 const MESSAGE_BLANK = "Type a message first; nothing was sent.";
 const NO_MESSAGING = "This window cannot send a message to a dispatcher.";
 const MESSAGE_UNCONFIRMED = "Not confirmed: the deck's answer did not arrive, so this may have been sent. If it was, it shows here as sent.";
@@ -79,7 +85,7 @@ export interface FleetViewState {
   voice: Partial<Pick<VoiceActionContext, "refreshFleetView" | "pressFleetControl" | "sendFleetControlAgain" | "dismissFleetUncertain" | "pickFleetChoice" | "unpickFleetChoice" | "clearFleetChoice" | "messageFleetDispatcher" | "restoreFleetMessage" | "openFleetReference" | "toggleFleetItem">>;
 }
 
-type FleetRuntime = Pick<DeckRuntimeState, "fleetViews" | "listFleetViews" | "requestFleetView" | "sendFleetControl" | "sendFleetViewMessage" | "fleetViewOpen" | "desktopFeatures" | "fleetPresses">;
+type FleetRuntime = Pick<DeckRuntimeState, "fleetViews" | "listFleetViews" | "requestFleetView" | "sendFleetControl" | "sendFleetViewMessage" | "fleetViewOpen" | "desktopFeatures" | "fleetPresses"> & Partial<Pick<DeckRuntimeState, "fleet">>;
 
 /** Issue #2616 (review round 2, B2) — the most messages one field follows at once; the oldest handled ones go first. */
 const MESSAGES_FOLLOWED = 32;
@@ -329,8 +335,10 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
     return { sending: mine.some((entry) => entry.state === "sending"), uncertain: last !== undefined, ...(last ? { uncertainText: last.text } : {}) };
   }, [controlOf, store]);
 
-  /* Issue #2616 — a dispatcher's message field is keyed by its deck, pane and agent: a new agent in the pane starts with an empty field. */
-  const messageKey = useCallback((deckId: string, dispatcher: FleetDispatcher) => `${deckId}\u0000${dispatcher.dispatcherPaneId}\u0000${dispatcher.agentId}`, []);
+  /* Issue #2616 (audit round 2, N1) — the daemon process whose listing drew a dispatcher's row: the row's own, stamped by the bridge, else its deck's listing's. */
+  const incarnationOf = useCallback((deckId: string, dispatcher: FleetDispatcher): string | undefined => dispatcher.incarnation ?? latest.current.fleetViews?.[deckId]?.incarnation, []);
+  /* Issue #2616 — a dispatcher's message field is keyed by its deck, pane and agent, and by the daemon process that listed it (audit round 2, N1): a new agent in the pane, or a restarted daemon's dispatcher under the same pane and agent id, starts with an empty field and no Restore message. */
+  const messageKey = useCallback((deckId: string, dispatcher: FleetDispatcher) => `${deckId}\u0000${dispatcher.dispatcherPaneId}\u0000${dispatcher.agentId}\u0000${incarnationOf(deckId, dispatcher) ?? ""}`, [incarnationOf]);
   const updateMessage = useCallback((key: string, change: (entry: MessageEntry) => MessageEntry) => setMessages((current) => {
     const next = new Map(current);
     next.set(key, change(current.get(key) ?? { draft: "", sending: false }));
@@ -347,7 +355,9 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
     const revision = dispatcher.view?.revision ?? 0;
     updateMessage(key, (entry) => ({ ...entry, sending: true, line: undefined }));
     try {
-      await send({ dispatcherPaneId: dispatcher.dispatcherPaneId, expectedAgentId: dispatcher.agentId, text, requestId }, ...deckArg(deckId, dispatcher.dispatcherPaneId));
+      /* Bound to the process that listed the row (audit round 2, N1): never learned again here, so a successor reusing the pane and agent id is sent nothing. */
+      const incarnation = incarnationOf(deckId, dispatcher);
+      await send({ dispatcherPaneId: dispatcher.dispatcherPaneId, expectedAgentId: dispatcher.agentId, ...(incarnation !== undefined ? { incarnation } : {}), text, requestId }, ...deckArg(deckId, dispatcher.dispatcherPaneId));
     } catch (error) {
       const line = isFleetControlUnanswered(error) ? MESSAGE_UNCONFIRMED : `Not sent: ${error instanceof Error ? error.message : String(error)}`;
       updateMessage(key, (entry) => ({ ...entry, sending: false, line, ...(isFleetControlUnanswered(error) ? { sent: followAlso(entry.sent, { requestId, revision, text, unconfirmed: true }) } : {}) }));
@@ -358,7 +368,7 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
     /* The receipt shows from the next listing; ask for it now rather than wait for the doorbell. */
     void latest.current.runtime.listFleetViews?.();
     return undefined;
-  }, [deckArg, messageKey, updateMessage]);
+  }, [deckArg, incarnationOf, messageKey, updateMessage]);
 
   /* Issue #2616 — each field's messages, reconciled with the deck's ledger
      as listings arrive, each by its own request id (review findings R4 and
@@ -374,9 +384,16 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
   useEffect(() => setMessages((current) => {
     let next: Map<string, MessageEntry> | undefined;
     for (const [key, entry] of current) {
+      const [deckId, pane, agentId, incarnation] = key.split("\u0000");
+      /* A field of a daemon process the deck's listing no longer names is gone with it (audit round 2, N1): its successor never shows it. */
+      const listedBy = fleetViews?.[deckId]?.incarnation;
+      if (listedBy !== undefined && listedBy !== incarnation) {
+        next ??= new Map(current);
+        next.delete(key);
+        continue;
+      }
       if (entry.sent === undefined || entry.sent.length === 0) continue;
-      const [deckId, pane, agentId] = key.split("\u0000");
-      const row = fleetViews?.[deckId]?.dispatchers.find((listed) => listed.dispatcherPaneId === pane && listed.agentId === agentId);
+      const row = fleetViews?.[deckId]?.dispatchers.find((listed) => listed.dispatcherPaneId === pane && listed.agentId === agentId && (listed.incarnation ?? listedBy ?? "") === incarnation);
       if (row === undefined) continue;
       const revision = row.view?.revision ?? 0;
       let changed = entry;
@@ -698,11 +715,20 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
        or to the one dispatcher Fleet shows when they named none. */
     messageFleetDispatcher: async (text, named) => {
       if (!latest.current.open) return FLEET_NOT_OPEN_MESSAGE;
-      const shownNow = Object.entries(latest.current.fleetViews ?? {}).flatMap(([deckId, views]) => views.dispatchers.map((dispatcher) => ({ deckId, dispatcher })));
+      const shownNow = dispatchersOnScreen(latest.current.fleetViews);
       if (shownNow.length === 0) return NO_MESSAGE_DISPATCHER;
-      const targets = named === undefined ? shownNow : shownNow.filter(({ deckId, dispatcher }) => dispatcher.agentId === named.agentId && (named.deckId === undefined || named.deckId === deckId));
+      if (named === undefined) {
+        if (shownNow.length > 1) return whichDispatcher(shownNow.length);
+        return sendMessage(shownNow[0].deckId, shownNow[0].dispatcher, text);
+      }
+      /* Audit round 2, N2: the named agent's own deck, never a search of the others. */
+      if (named.deckId === undefined) return NO_TARGET_DECK;
+      const targets = shownNow.filter(({ deckId, dispatcher }) => deckId === named.deckId && dispatcher.agentId === named.agentId);
       if (targets.length === 0) return NOT_A_FLEET_DISPATCHER;
-      if (targets.length > 1) return named === undefined ? whichDispatcher(targets.length) : AMBIGUOUS_DISPATCHER;
+      if (targets.length > 1) return AMBIGUOUS_DISPATCHER;
+      /* Audit round 2, N3: a message is sent at once, so a name the user said that more than one dispatcher shows refuses even when voice picked one of them by its id. */
+      const shared = sharedName(shownNow, targets[0], named.transcript, latest.current.runtime.fleet);
+      if (shared !== undefined) return sameNameDispatchers(shared);
       return sendMessage(targets[0].deckId, targets[0].dispatcher, text);
     },
     /* Issue #2616 (review round 2, S4) — "restore my message": the failed
@@ -711,13 +737,17 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
        exactly as its Restore message button does. Nothing is sent. */
     restoreFleetMessage: (named) => {
       if (!latest.current.open) return FLEET_NOT_OPEN_RESTORE;
-      const shownNow = Object.entries(latest.current.fleetViews ?? {}).flatMap(([deckId, views]) => views.dispatchers.map((dispatcher) => ({ deckId, dispatcher })));
+      const shownNow = dispatchersOnScreen(latest.current.fleetViews);
       if (shownNow.length === 0) return NO_RESTORE_DISPATCHER;
       const restorable = ({ deckId, dispatcher }: { deckId: string; dispatcher: FleetDispatcher }) => latest.current.messages.get(messageKey(deckId, dispatcher))?.recover !== undefined;
       if (named !== undefined) {
-        const targets = shownNow.filter(({ deckId, dispatcher }) => dispatcher.agentId === named.agentId && (named.deckId === undefined || named.deckId === deckId));
+        /* Audit round 2, N2 and N3, as for a message. */
+        if (named.deckId === undefined) return NO_RESTORE_DECK;
+        const targets = shownNow.filter(({ deckId, dispatcher }) => deckId === named.deckId && dispatcher.agentId === named.agentId);
         if (targets.length === 0) return NOT_A_RESTORE_DISPATCHER;
         if (targets.length > 1) return AMBIGUOUS_RESTORE_DISPATCHER;
+        const shared = sharedName(shownNow, targets[0], named.transcript, latest.current.runtime.fleet);
+        if (shared !== undefined) return sameNameRestore(shared);
         if (!restorable(targets[0])) return NOTHING_TO_RESTORE;
         restoreMessage(messageKey(targets[0].deckId, targets[0].dispatcher));
         return undefined;
@@ -767,6 +797,41 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
 }
 
 const EMPTY: ReadonlyMap<string, unknown> = new Map();
+
+type DispatcherOnScreen = { deckId: string; dispatcher: FleetDispatcher };
+
+/** Every dispatcher the Fleet view shows, on every deck. */
+function dispatchersOnScreen(fleetViews: Readonly<Record<string, FleetViews>> | undefined): DispatcherOnScreen[] {
+  return Object.entries(fleetViews ?? {}).flatMap(([deckId, views]) => views.dispatchers.map((dispatcher) => ({ deckId, dispatcher })));
+}
+
+/**
+ * Issue #2616 (audit round 2, N3) — the name `target` shows when another
+ * dispatcher on screen shows it too and the user said it (`transcript`, or
+ * taken as said when there is none), or `undefined`. Voice may have picked
+ * `target` by an id the model chose rather than by anything the user said, so
+ * a message, which is sent at once, does not go on that pick. A dispatcher on
+ * another daemon does not count when the user also said `target`'s daemon.
+ */
+function sharedName(shown: readonly DispatcherOnScreen[], target: DispatcherOnScreen, transcript: string | undefined, fleet: DeckRuntimeState["fleet"] | undefined): string | undefined {
+  const name = comparableWords(target.dispatcher.name);
+  if (name === "") return undefined;
+  const heard = transcript === undefined ? undefined : comparableWords(transcript);
+  if (heard !== undefined && !wholeWordsWithin(name, heard)) return undefined;
+  const saidTargetDeck = heard !== undefined && deckNames(fleet, target.deckId).some((deckName) => wholeWordsWithin(deckName, heard));
+  const rivals = shown.filter((other) => other !== target
+    && comparableWords(other.dispatcher.name) === name
+    && !(saidTargetDeck && other.deckId !== target.deckId));
+  return rivals.length > 0 ? target.dispatcher.name : undefined;
+}
+
+/** The words a deck is called by: its name, its address and the address's host. */
+function deckNames(fleet: DeckRuntimeState["fleet"] | undefined, deckId: string): string[] {
+  const connection = fleet?.find((deck) => deck.connection.deckId === deckId)?.connection;
+  if (connection === undefined) return [];
+  const host = connection.socketPath?.split("@").pop()?.split(":")[0];
+  return [connection.name, connection.socketPath, host].filter((text): text is string => typeof text === "string").map(comparableWords).filter((words) => words !== "");
+}
 
 /** Every ChoicePicker the Fleet view shows, on every deck. */
 function pickersOnScreen(fleetViews: Readonly<Record<string, FleetViews>> | undefined): (FleetPickerOnScreen & { deckId: string })[] {
