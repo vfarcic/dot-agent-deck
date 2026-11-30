@@ -106,14 +106,26 @@ export interface FleetMessageControls {
   restore?: (dispatcher: FleetDispatcher) => void;
 }
 
-/** Issue #2616 — one message a field sent: its request id, the revision shown then, its exact text, whether its non-delivery was already handled, and whether its answer was lost. */
+/** Issue #2616 (review round 3, R3-B1) — the outcome the deck's ledger once listed for a followed message, kept after the ledger's rolling window drops it. */
+export interface FleetSentOutcome {
+  state: "delivered" | "not_delivered";
+  sentAt: string;
+  detail?: string;
+}
+
+/** Issue #2616 — one message a field sent: its request id, the revision shown then, its exact text, whether its non-delivery was already handled, whether its answer was lost, and the definitive outcome a listing showed for it. */
 export interface FleetSentMessage {
   requestId: string;
   revision: number;
   text: string;
   settled?: boolean;
+  /** Its answer was lost and no listing has shown it yet: it may have been sent (review round 3, R3-B2: the warning is this request's own). */
   unconfirmed?: boolean;
+  outcome?: FleetSentOutcome;
 }
+
+/** Issue #2616 — what the message field says while a message it sent lost its answer and no listing has shown it since. */
+export const FLEET_MESSAGE_UNCONFIRMED = "Not confirmed: the deck's answer did not arrive, so this may have been sent. If it was, it shows here as sent.";
 
 /** Issue #2616 — one dispatcher's message field: a send in flight, why the last send was not sent, and every message it sent that is still followed. */
 export interface FleetMessageState {
@@ -1560,6 +1572,15 @@ function MessageField({ dispatcher, controls }: { dispatcher: FleetDispatcher; c
     : followed.some((sent) => sent.requestId === delivery.requestId && revision <= sent.revision)));
   const receipt = shownMessages.at(-1);
   const earlierFailures = shownMessages.slice(0, -1).filter((delivery) => delivery.state === "not_delivered");
+  /* A failure a listing showed and the ledger has since rolled out keeps its
+     Not sent line while the field still follows it (review round 3, R3-B1):
+     the field follows it until it is handled and the view moves on. */
+  const retainedFailures = followed.flatMap((sent) => sent.outcome?.state === "not_delivered" && !shownMessages.some((delivery) => delivery.requestId === sent.requestId)
+    ? [{ requestId: sent.requestId, sentAt: sent.outcome.sentAt, state: "not_delivered" as const, detail: sent.outcome.detail }]
+    : []);
+  const receipts = [...retainedFailures, ...earlierFailures, ...(receipt !== undefined ? [receipt] : [])];
+  /* Each unanswered message's warning is its own (review round 3, R3-B2): it stays until a listing shows that same request. */
+  const unconfirmed = followed.some((sent) => sent.unconfirmed === true);
   const name = displayText(dispatcher.name, DISPLAY_LIMITS.name) || "the dispatcher";
   const send = (): Promise<string | undefined> => message?.send(dispatcher, draft) ?? Promise.resolve(FLEET_CANNOT_MESSAGE);
   return (
@@ -1590,9 +1611,10 @@ function MessageField({ dispatcher, controls }: { dispatcher: FleetDispatcher; c
         ><span>Restore message</span></button>
       )}
       {state?.line !== undefined && <div className="fleet-delivery is-not_delivered" role="alert" data-testid={`fleet-view-message-not-sent-${domIdentity(dispatcher.dispatcherPaneId)}`}>{displayText(state.line, DISPLAY_LIMITS.message)}</div>}
-      {receipt !== undefined && (
+      {unconfirmed && <div className="fleet-delivery is-uncertain" role="alert" data-testid={`fleet-view-message-unconfirmed-${domIdentity(dispatcher.dispatcherPaneId)}`}>{FLEET_MESSAGE_UNCONFIRMED}</div>}
+      {receipts.length > 0 && (
         <div className="fleet-message-receipts" role="status" data-testid={`fleet-view-message-receipt-${domIdentity(dispatcher.dispatcherPaneId)}`}>
-          {[...earlierFailures, receipt].map((delivery) => (
+          {receipts.map((delivery) => (
             <div key={delivery.requestId} className={`fleet-delivery is-${domIdentity(delivery.state)}`}>
               <span className="fleet-delivery-state">Sent {fleetClock(delivery.sentAt)} · {own(DELIVERY_WORDS, delivery.state) ?? delivery.state.replace(/_/g, " ")}</span>
               {delivery.state === "not_delivered" && <span className="fleet-delivery-why">Not sent: {displayText(delivery.detail ?? "the dispatcher did not get it", DISPLAY_LIMITS.message)}</span>}

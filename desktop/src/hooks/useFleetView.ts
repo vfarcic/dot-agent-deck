@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
-import { FLEET_CONTROL_UNCERTAIN, comparableText, fleetDecisionOf, fleetDecisionTaken, fleetItemsOnScreen, fleetPressUncertain, comparableWords, cutRefusal, fitsCutText, fleetControlsOnScreen, fleetPickersOnScreen, fleetReferenceOf, fleetReferencesOnScreen, parseFleetView, parsedFleetView, partialMatchRefusal, resolveFleetPick, sameWords, symbolRefusal, voiceUnsaidSymbol, wholeWordsWithin, type FleetControlOnScreen, type FleetControlValues, type FleetDecisionState, type FleetDeckControls, type FleetMessageState, type FleetPickerOnScreen, type FleetSentMessage, type FleetPressState } from "../components/FleetView";
+import { FLEET_CONTROL_UNCERTAIN, FLEET_MESSAGE_UNCONFIRMED, comparableText, fleetDecisionOf, fleetDecisionTaken, fleetItemsOnScreen, fleetPressUncertain, comparableWords, cutRefusal, fitsCutText, fleetControlsOnScreen, fleetPickersOnScreen, fleetReferenceOf, fleetReferencesOnScreen, parseFleetView, parsedFleetView, partialMatchRefusal, resolveFleetPick, sameWords, symbolRefusal, voiceUnsaidSymbol, wholeWordsWithin, type FleetControlOnScreen, type FleetControlValues, type FleetDecisionState, type FleetDeckControls, type FleetMessageState, type FleetPickerOnScreen, type FleetSentMessage, type FleetPressState } from "../components/FleetView";
 import { isFleetControlUnanswered, newFleetRequestId } from "../lib/bridge";
 import { createFleetPressStore, type FleetControlIdentity } from "../lib/fleetPresses";
 import { DISPLAY_LIMITS, displayText } from "../lib/displayText";
@@ -55,7 +55,7 @@ const sameNameDispatchers = (name: string) => `More than one dispatcher on the F
 const sameNameRestore = (name: string) => `More than one dispatcher on the Fleet view is called “${displayText(name, DISPLAY_LIMITS.name)}”, so nothing was restored. Say which one, such as by its daemon.`;
 const MESSAGE_BLANK = "Type a message first; nothing was sent.";
 const NO_MESSAGING = "This window cannot send a message to a dispatcher.";
-const MESSAGE_UNCONFIRMED = "Not confirmed: the deck's answer did not arrive, so this may have been sent. If it was, it shows here as sent.";
+const MESSAGE_UNCONFIRMED = FLEET_MESSAGE_UNCONFIRMED;
 const noSuchReference = (text: string) => `Nothing on the Fleet view the deck checked is called “${displayText(text, DISPLAY_LIMITS.name)}”, so nothing was opened.`;
 const ambiguousReference = (text: string, count: number) => `${count} things on the Fleet view are called “${displayText(text, DISPLAY_LIMITS.name)}”, so nothing was opened. Click the one you mean.`;
 const noSuchItem = (text: string) => `No item on the Fleet view is called “${displayText(text, DISPLAY_LIMITS.name)}”, so nothing changed.`;
@@ -87,15 +87,26 @@ export interface FleetViewState {
 
 type FleetRuntime = Pick<DeckRuntimeState, "fleetViews" | "listFleetViews" | "requestFleetView" | "sendFleetControl" | "sendFleetViewMessage" | "fleetViewOpen" | "desktopFeatures" | "fleetPresses"> & Partial<Pick<DeckRuntimeState, "fleet">>;
 
-/** Issue #2616 (review round 2, B2) — the most messages one field follows at once; the oldest handled ones go first. */
+/** Issue #2616 (review round 2, B2) — past this many followed messages, the oldest handled ones go first. */
 const MESSAGES_FOLLOWED = 32;
 
-/** Issue #2616 (review round 2, B2) — `sent` followed beside every message the field already follows, never in place of one. */
+/** Issue #2616 — a followed message whose outcome needs nothing more from the field: delivered, or not delivered and already put back or offered. */
+const handledMessage = (message: FleetSentMessage) => message.outcome?.state === "delivered" || (message.outcome?.state === "not_delivered" && message.settled === true);
+
+/**
+ * Issue #2616 (review round 2, B2; round 3, R3-B1) — `sent` followed beside
+ * every message the field already follows, never in place of one. Past
+ * `MESSAGES_FOLLOWED`, only handled messages are dropped, oldest first: a
+ * message with no outcome yet, or a failure still waiting for the Restore
+ * slot, is never dropped, so it stays recoverable however many follow it.
+ * What bounds those is the user: one send at a time per field, each typed.
+ */
 function followAlso(followed: readonly FleetSentMessage[] | undefined, sent: FleetSentMessage): readonly FleetSentMessage[] {
   const all = [...(followed ?? []), sent];
   while (all.length > MESSAGES_FOLLOWED) {
-    const oldest = all.findIndex((message) => message.settled === true);
-    all.splice(oldest === -1 ? 0 : oldest, 1);
+    const oldest = all.findIndex(handledMessage);
+    if (oldest === -1) break;
+    all.splice(oldest, 1);
   }
   return all;
 }
@@ -360,7 +371,10 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
       await send({ dispatcherPaneId: dispatcher.dispatcherPaneId, expectedAgentId: dispatcher.agentId, ...(incarnation !== undefined ? { incarnation } : {}), text, requestId }, ...deckArg(deckId, dispatcher.dispatcherPaneId));
     } catch (error) {
       const line = isFleetControlUnanswered(error) ? MESSAGE_UNCONFIRMED : `Not sent: ${error instanceof Error ? error.message : String(error)}`;
-      updateMessage(key, (entry) => ({ ...entry, sending: false, line, ...(isFleetControlUnanswered(error) ? { sent: followAlso(entry.sent, { requestId, revision, text, unconfirmed: true }) } : {}) }));
+      /* An unanswered send's warning is drawn from its own followed request (review round 3, R3-B2), not from the field's one line. */
+      updateMessage(key, (entry) => (isFleetControlUnanswered(error)
+        ? { ...entry, sending: false, sent: followAlso(entry.sent, { requestId, revision, text, unconfirmed: true }) }
+        : { ...entry, sending: false, line }));
       if (isFleetControlUnanswered(error)) void latest.current.runtime.listFleetViews?.();
       return line;
     }
@@ -380,7 +394,11 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
      send is in flight, or another failed message already waits behind
      "Restore message", the non-delivery waits its turn rather than replace
      either. Each non-delivery is handled once, and a message is no longer
-     followed once it is handled and the dispatcher's view has moved past it. */
+     followed once it is handled and the dispatcher's view has moved past it.
+     A delivered or not-delivered outcome is kept with its request once a
+     listing shows it (round 3, R3-B1), so a failure still waiting for the
+     Restore slot is offered when the slot frees even after the ledger's
+     rolling window has dropped it. */
   useEffect(() => setMessages((current) => {
     let next: Map<string, MessageEntry> | undefined;
     for (const [key, entry] of current) {
@@ -400,17 +418,23 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
       const followed: FleetSentMessage[] = [];
       for (const sent of entry.sent) {
         const delivery = row.deliveries.find((listed) => listed.requestId === sent.requestId);
-        if (delivery === undefined) {
-          followed.push(sent);
+        let now = sent;
+        if (delivery !== undefined) {
+          /* Listed: the deck took it, so this request's own warning goes (round 3, R3-B2); another request's stays. */
+          if (now.unconfirmed === true) {
+            const { unconfirmed: _, ...rest } = now;
+            now = rest;
+          }
+          /* A definitive outcome is kept with the request, so the ledger's rolling window dropping it later undoes nothing (round 3, R3-B1). */
+          if (now.outcome === undefined && (delivery.state === "delivered" || delivery.state === "not_delivered")) {
+            now = { ...now, outcome: { state: delivery.state, sentAt: delivery.sentAt, ...(delivery.detail !== undefined ? { detail: delivery.detail } : {}) } };
+          }
+        }
+        if (now.outcome === undefined) {
+          followed.push(now);
           continue;
         }
-        let now = sent;
-        if (now.unconfirmed === true) {
-          if (changed.line === MESSAGE_UNCONFIRMED) changed = { ...changed, line: undefined };
-          const { unconfirmed: _, ...rest } = now;
-          now = rest;
-        }
-        if (delivery.state === "not_delivered" && now.settled !== true && !changed.sending) {
+        if (now.outcome.state === "not_delivered" && now.settled !== true && !changed.sending) {
           if (changed.draft === "") {
             changed = { ...changed, draft: now.text };
             now = { ...now, settled: true };
@@ -421,8 +445,7 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
             now = { ...now, settled: true };
           }
         }
-        const handled = delivery.state === "delivered" || (delivery.state === "not_delivered" && now.settled === true);
-        if (handled && revision > now.revision) continue;
+        if (handledMessage(now) && revision > now.revision) continue;
         followed.push(now);
       }
       if (followed.length !== entry.sent.length || followed.some((sent, index) => sent !== entry.sent![index])) changed = { ...changed, sent: followed };
