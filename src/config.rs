@@ -1684,8 +1684,8 @@ fn probe_for_write(target: &Path) -> Result<Option<std::fs::Metadata>, String> {
 /// and stays so while it is written; `still_as_read` runs after it is written
 /// and synced: an `Err` from it (the caller's file changed since it was read)
 /// removes the temp file and refuses. The probe then runs again, and a file
-/// whose [`FileStamp`] is no longer `expected`, or that now carries an ACL, is
-/// refused the same way (issue #824 audit A2). Then the temp file takes the mode the
+/// whose [`FileStamp`] is no longer `expected`, or that now carries an ACL
+/// [`has_extended_acl`] detects, is refused the same way (issue #824 audit A2). Then the temp file takes the mode the
 /// file had when it was read (a config this creates: `0600`; the process
 /// umask is not changed) and is renamed over the file. After the rename the folder is synced
 /// too, best effort, so that the new name reaches the disk; a failure there is
@@ -4312,7 +4312,10 @@ mod tests {
     /// an extended ACL entry, and a strict save is refused naming the ACL;
     /// then a config with none, in a folder with an inheritable entry, is
     /// refused naming the folder. Either way the file keeps its bytes and no
-    /// temp file is left.
+    /// temp file is left. Both entries only allow, so neither takes from this
+    /// user the write access the save's probe opens the config with (a `deny
+    /// write` entry would refuse that open before the ACL is looked at), nor
+    /// the right to delete the files when the temp folders are cleaned up.
     #[cfg(target_os = "macos")]
     #[test]
     fn a_strict_save_refuses_a_config_or_folder_with_an_extended_acl() {
@@ -4331,7 +4334,7 @@ mod tests {
         let dir = crate::test_temp::tempdir().unwrap();
         let path = dir.path().join("config.toml");
         std::fs::write(&path, old).unwrap();
-        if !chmod_a("everyone deny write", &path) {
+        if !chmod_a("everyone allow read", &path) {
             eprintln!(
                 "SKIP: chmod +a failed; the test file system ({}) may keep no ACL",
                 dir.path().display()
@@ -4346,7 +4349,9 @@ mod tests {
         let dir = crate::test_temp::tempdir().unwrap();
         let path = dir.path().join("config.toml");
         std::fs::write(&path, old).unwrap();
-        assert!(chmod_a("everyone allow read,file_inherit", dir.path()));
+        // `readattr` names a right of files and folders alike, so `chmod`
+        // takes it on the folder and the file inherits it unchanged.
+        assert!(chmod_a("everyone allow readattr,file_inherit", dir.path()));
         let err = write_config_strictly(&path, &path, new, stamp(&path), || Ok(())).unwrap_err();
         assert_eq!(err, FOLDER_GIVES_ACL);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), old);

@@ -828,6 +828,82 @@ describe("ControlDeck", () => {
     expect(screen.queryByText(/changed since it was read/)).toBeNull();
   });
 
+  /**
+   * Issue #824 re-review R1. Scenario: as above, the user saves a changed
+   * orchestrator command and approves it, but the project refreshes the save
+   * and the approval start stay unanswered; they activate from the Runs
+   * screen meanwhile. The one activation carries the revision the save wrote,
+   * taken from the deck's approved answer, and no stale refusal is shown.
+   */
+  it("activates with the saved revision while the project refresh is still pending", async () => {
+    let fileRevision = "revision-1";
+    let approvedRevision = "revision-1";
+    let command = "devbox run agent-orchestrator";
+    const view = (): ProjectTrust => ({
+      kind: "review",
+      project: "/home/dev/code/deck",
+      orchestration: "dot-agent-deck",
+      state: approvedRevision === fileRevision ? "approved" : "changed",
+      roles: [{ name: "orchestrator", command, start: true, clear: true, edit: { name: "orchestrator", command } }],
+      removedRoles: [],
+      digest: `digest-${fileRevision}`,
+      configRevision: fileRevision,
+    });
+    /* The first resolve (choosing the project) answers; every later one, the
+       refreshes after the save and after the approval, never does here. */
+    const resolveProject = vi.fn()
+      .mockImplementationOnce(async () => daemonResolvedProject("/home/dev/code/deck", "deck", [daemonOrchestration("dot-agent-deck", true, WORKFLOW_ROLES)], fileRevision))
+      .mockImplementation(() => new Promise<never>(() => {}));
+    const setProjectRoleCommands = vi.fn(async (_target: unknown, expected: string, roles: { name: string; command: string }[]) => {
+      if (expected !== fileRevision) throw new Error("stale-revision: changed");
+      command = roles[0].command;
+      fileRevision = "revision-2";
+      return view();
+    });
+    const approveProjectTrust = vi.fn(async () => {
+      approvedRevision = fileRevision;
+      return view();
+    });
+    const runAction = vi.fn(async (action: { type: string; configRevision?: string }) => {
+      if (action.type === "activate_orchestration" && action.configRevision !== fileRevision) throw new Error("stale-revision: the project config changed since it was read");
+      return { ok: true } as import("./types").DeckActionResult;
+    });
+    const live = liveWithProject({
+      resolveProject,
+      projectTrustState: vi.fn(async () => view()),
+      approveProjectTrust,
+      projectRoleCommandsSupport: vi.fn(async () => undefined),
+      setProjectRoleCommands,
+      runAction: runAction as unknown as DeckRuntimeState["runAction"],
+    });
+    render(<ControlDeck runtime={live} />);
+    await chooseTheOnlyProject();
+    fireEvent.click(screen.getByRole("button", { name: "Close orchestration editor" }));
+
+    fireEvent.keyDown(document.body, { key: "k", metaKey: true });
+    fireEvent.click(screen.getByRole("button", { name: /Open agent profiles/ }));
+    const field = await screen.findByLabelText("Command for orchestrator");
+    fireEvent.change(field, { target: { value: "devbox run agent-orchestrator --fast" } });
+    fireEvent.click(screen.getByTestId("role-commands-save"));
+    fireEvent.click(await screen.findByTestId("role-commands-reapprove"));
+    fireEvent.click(within(await screen.findByTestId("project-trust-dialog")).getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(approveProjectTrust).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.queryByTestId("project-trust-dialog")).toBeNull());
+    /* Both refreshes were asked for, and neither has answered. */
+    expect(resolveProject.mock.calls.length).toBeGreaterThanOrEqual(3);
+    fireEvent.click(screen.getByRole("button", { name: "Close agent profiles" }));
+
+    fireEvent.keyDown(document.body, { key: "k", metaKey: true });
+    fireEvent.click(screen.getByRole("button", { name: /Activate an orchestration/ }));
+    await waitFor(() => expect(screen.getByTestId("activate-orchestration")).toBeEnabled());
+    fireEvent.click(screen.getByTestId("activate-orchestration"));
+    fireEvent.click(screen.getAllByRole("button", { name: "Activate orchestration" }).at(-1)!);
+
+    await waitFor(() => expect(runAction).toHaveBeenCalledWith(expect.objectContaining({ type: "activate_orchestration", configRevision: "revision-2" })));
+    expect(runAction.mock.calls.filter(([action]) => action.type === "activate_orchestration")).toHaveLength(1);
+    expect(screen.queryByText(/changed since it was read/)).toBeNull();
+  });
+
   /** Scenario: Confirmation-gates live orchestration activation and keeps orchestrator as the start role. */
   it("confirmation-gates live orchestration activation and keeps orchestrator as the start role", async () => {
     const live = liveWithProject();

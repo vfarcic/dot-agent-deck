@@ -2942,7 +2942,10 @@ export function DeckSurface({ runtime, settings, onNavigate, openAgent, onCloseA
          */
         const trustTarget = { ...(deckId === undefined ? {} : { deckId }), path: config.cwd, orchestration: config.name };
         const checked = await trustReview.check(trustTarget, (approved) => activateLaunch(approvedConfig(config, approved), true, deckId), { deckName: launchDeckName });
-        if (checked.kind === "approved") await activateLaunch(config, false, deckId);
+        /* Issue #824 re-review R1: the revision the deck found approved, not
+           the one the project was resolved at, which a role-command save may
+           have moved while its refresh is still on its way. */
+        if (checked.kind === "approved") await activateLaunch(approvedConfig(config, checked.view), false, deckId);
         else if (checked.kind === "refused") setNotice(checked.reason);
       },
     });
@@ -2953,7 +2956,11 @@ export function DeckSurface({ runtime, settings, onNavigate, openAgent, onCloseA
    * activate with the config revision of THAT text (the deck's read when it
    * answered the approval), not the one the project was resolved at: after a
    * `trust-text-changed` refresh the two differ and the old one is refused as
-   * stale. A config that moves again afterwards is still refused.
+   * stale. Issue #824 re-review R1: an orchestration the deck answered
+   * `approved` for activates with the revision of that answer too, so a save
+   * from the role-commands editor whose project refresh has not landed yet
+   * does not send the revision from before the save. A config that moves
+   * again afterwards is still refused.
    */
   const approvedConfig = (config: OrchestrationLaunchConfig, approved: ProjectTrustView): OrchestrationLaunchConfig => (
     approved.configRevision === undefined ? config : { ...config, configRevision: approved.configRevision }

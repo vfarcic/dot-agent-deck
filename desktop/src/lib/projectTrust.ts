@@ -219,8 +219,14 @@ function messageOf(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
-/** What asking first decided. `review` means the dialog is now showing, and nothing has started. */
-export type TrustCheck = { kind: "approved" } | { kind: "review" } | { kind: "refused"; reason: string };
+/**
+ * What asking first decided. `review` means the dialog is now showing, and
+ * nothing has started. `approved` carries the deck's view it answered with,
+ * whose `configRevision` is the revision of the text it found approved: a
+ * caller that resolved the project earlier launches with that one (issue
+ * #824 re-review R1), since a save may have moved the file since.
+ */
+export type TrustCheck = { kind: "approved"; view: ProjectTrustView } | { kind: "review" } | { kind: "refused"; reason: string };
 
 /** What starts once the shown text is approved: given the deck's view of what it approved. */
 export type ApprovedStart = (approved: ProjectTrustView) => Promise<void> | void;
@@ -376,9 +382,9 @@ export function useProjectTrustReview(runtime: ProjectTrustRuntime) {
       return { kind: "refused", reason: `Nothing was started: the orchestration's approval could not be checked (${messageOf(cause)}).` };
     }
     if (answer.kind === "unsupported") return { kind: "refused", reason: answer.reason };
-    if (answer.state === "approved") return { kind: "approved" };
-    if (!mounted.current) return { kind: "refused", reason: RUNTIME_CANNOT_REVIEW };
     const { kind: _kind, ...view } = answer;
+    if (view.state === "approved") return { kind: "approved", view };
+    if (!mounted.current) return { kind: "refused", reason: RUNTIME_CANNOT_REVIEW };
     reviewsShown += 1;
     show({ id: reviewsShown, target, ...(display?.deckName === undefined ? {} : { deckName: display.deckName }), ...(display?.request === undefined ? {} : { request: display.request }), ...(display?.approveOnly ? { approveOnly: true } : {}), view, start, busy: false });
     return { kind: "review" };

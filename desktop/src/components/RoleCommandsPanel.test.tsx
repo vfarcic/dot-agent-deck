@@ -311,6 +311,52 @@ describe("RoleCommandsPanel edits the raw text (issue #824 review)", () => {
     fireEvent.click(screen.getByTestId("role-commands-save"));
     await waitFor(() => expect(runtime.setProjectRoleCommands).toHaveBeenCalledWith(TARGET, "revision-1", [{ name: "r‮x \"y\"", command: "cat -n" }]));
   });
+
+  /**
+   * Issue #824 re-review N1. Scenario: an orchestration's roles are named
+   * `constructor`, `toString` and `__proto__`, next to an ordinary `builder`.
+   * Each field opens on its own command with nothing marked changed; edits
+   * count, Undo changes puts them back, a stale save's Reload keeps them over
+   * the new text, and the save sends exactly the edited roles' commands.
+   */
+  it("keeps roles named like Object's own properties apart from them", async () => {
+    const role = (name: string, command: string) => ({ name, command, start: name === "constructor", clear: false, edit: { name, command } });
+    const PROTO = review({ roles: [role("constructor", "c1"), role("toString", "t1"), role("__proto__", "p1"), role("builder", "codex")] });
+    const runtime = runtimeWith({
+      projectTrustState: vi.fn(async () => PROTO),
+      setProjectRoleCommands: vi.fn(async () => { throw new Error("stale-revision: changed"); }),
+    });
+    renderPanel(runtime);
+    expect(await commandField("constructor")).toHaveValue("c1");
+    expect(await commandField("toString")).toHaveValue("t1");
+    expect(await commandField("__proto__")).toHaveValue("p1");
+    expect(screen.getByText("No changes")).toBeVisible();
+    expect(screen.getByTestId("role-commands-save")).toBeDisabled();
+
+    fireEvent.change(await commandField("__proto__"), { target: { value: "p2" } });
+    fireEvent.change(await commandField("constructor"), { target: { value: "c2" } });
+    expect(await commandField("__proto__")).toHaveValue("p2");
+    expect(screen.getByText("2 changed")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: /Undo changes/ }));
+    expect(await commandField("__proto__")).toHaveValue("p1");
+    expect(await commandField("constructor")).toHaveValue("c1");
+    expect(screen.getByText("No changes")).toBeVisible();
+
+    fireEvent.change(await commandField("__proto__"), { target: { value: "p2" } });
+    fireEvent.change(await commandField("toString"), { target: { value: "t2" } });
+    fireEvent.click(screen.getByTestId("role-commands-save"));
+    await waitFor(() => expect(runtime.setProjectRoleCommands).toHaveBeenCalledWith(TARGET, "revision-1", [{ name: "toString", command: "t2" }, { name: "__proto__", command: "p2" }]));
+    const refused = await screen.findByTestId("role-commands-refused");
+
+    vi.mocked(runtime.projectTrustState).mockResolvedValueOnce(review({ configRevision: "revision-2", roles: [role("constructor", "c3"), role("toString", "t1"), role("__proto__", "p1"), role("builder", "codex")] }));
+    fireEvent.click(within(refused).getByTestId("role-commands-reload"));
+    await waitFor(async () => expect(await commandField("constructor")).toHaveValue("c3"));
+    expect(await commandField("toString")).toHaveValue("t2");
+    expect(await commandField("__proto__")).toHaveValue("p2");
+    vi.mocked(runtime.setProjectRoleCommands).mockResolvedValueOnce(review({ state: "changed", configRevision: "revision-3" }));
+    fireEvent.click(screen.getByTestId("role-commands-save"));
+    await waitFor(() => expect(runtime.setProjectRoleCommands).toHaveBeenLastCalledWith(TARGET, "revision-2", [{ name: "toString", command: "t2" }, { name: "__proto__", command: "p2" }]));
+  });
 });
 
 describe("RoleCommandsPanel migration banner", () => {
@@ -364,6 +410,56 @@ describe("RoleCommandsPanel migration banner", () => {
     expect(await screen.findByTestId("role-commands-refused")).toHaveTextContent("are not approved as the file now reads");
     expect(window.localStorage.getItem(LEGACY_KEY)).not.toBeNull();
     expect(screen.getByTestId("role-commands-migration")).toBeVisible();
+  });
+
+  /**
+   * Issue #824 re-review N2. Scenario: a profile kept by an earlier version
+   * names a role with a text-direction character, and its saved command holds
+   * one and a control character; another names a role this orchestration
+   * lacks, also with one. The banner shows each as an escape, never the
+   * character itself, and Write to this orchestration still sends the raw
+   * name and command.
+   */
+  it("shows saved names and commands escaped, and writes them raw", async () => {
+    const name = "r\u202ex";
+    const stored = "run\u202e\u0007 it";
+    window.localStorage.setItem(LEGACY_KEY, JSON.stringify([
+      { ...STORED[0], id: "profile-bidi", roleId: name, role: name, command: stored, customCommand: stored },
+      { ...STORED[1], id: "gone", roleId: "g\u2066one", role: "Gone" },
+    ]));
+    const runtime = runtimeWith({ projectTrustState: vi.fn(async () => review({ roles: [{ name: "r\\u{202e}x", command: "claude", start: true, clear: false, edit: { name, command: "claude" } }] })) });
+    renderPanel(runtime);
+    const banner = await screen.findByTestId("role-commands-migration");
+    const row = within(banner).getByTestId("role-commands-migration-row");
+    expect(row.querySelector("strong")?.textContent).toBe("r\\u{202e}x");
+    expect(row).toHaveTextContent("Saved: run\\u{202e}\\u{7} it");
+    expect(within(banner).getByTestId("role-commands-migration-unused").textContent).toBe("Not used here: g\\u{2066}one.");
+    expect(banner.textContent).not.toMatch(/[\u202e\u2066\u0007]/);
+
+    fireEvent.click(within(banner).getByTestId("role-commands-write-saved"));
+    await waitFor(() => expect(runtime.setProjectRoleCommands).toHaveBeenCalledWith(TARGET, "revision-1", [{ name, command: stored }]));
+  });
+
+  /**
+   * Issue #824 re-review N1. Scenario: profiles kept for roles named
+   * `constructor` and `__proto__` match those roles of the orchestration,
+   * and one for `hasOwnProperty`, which it lacks, is listed as not used.
+   * Writing sends exactly the two matching commands.
+   */
+  it("matches saved profiles to roles named like Object's own properties", async () => {
+    const profile = (roleId: string, command: string) => ({ ...STORED[0], id: `profile-${roleId}`, roleId, role: roleId, command, customCommand: command });
+    window.localStorage.setItem(LEGACY_KEY, JSON.stringify([profile("constructor", "my-c"), profile("__proto__", "my-p"), profile("hasOwnProperty", "my-h")]));
+    const role = (name: string, command: string) => ({ name, command, start: name === "constructor", clear: false, edit: { name, command } });
+    const runtime = runtimeWith({ projectTrustState: vi.fn(async () => review({ roles: [role("constructor", "c1"), role("__proto__", "p1"), role("toString", "t1")] })) });
+    renderPanel(runtime);
+    const banner = await screen.findByTestId("role-commands-migration");
+    const rows = within(banner).getAllByTestId("role-commands-migration-row");
+    expect(rows.map((row) => row.querySelector("strong")?.textContent)).toEqual(["constructor", "__proto__"]);
+    expect(within(banner).getByTestId("role-commands-migration-unused")).toHaveTextContent("Not used here: hasOwnProperty");
+    expect(screen.getByText("No changes")).toBeVisible();
+
+    fireEvent.click(within(banner).getByTestId("role-commands-write-saved"));
+    await waitFor(() => expect(runtime.setProjectRoleCommands).toHaveBeenCalledWith(TARGET, "revision-1", [{ name: "constructor", command: "my-c" }, { name: "__proto__", command: "my-p" }]));
   });
 
   /** Scenario: with no profiles kept on this device, there is no banner. */

@@ -12,6 +12,7 @@ import {
   SAVED_NOTICE,
   WRITES_PROJECT_FILE,
   changedRoles,
+  draftOf,
   editableCommand,
   forgetLegacyProfiles,
   initialDrafts,
@@ -19,6 +20,7 @@ import {
   planLegacyProfiles,
   readLegacyProfiles,
   refusalSentence,
+  withDraft,
   type LegacyProfileCommand,
   type RoleCommandEdit,
   type RoleCommandsTarget,
@@ -264,9 +266,9 @@ export function RoleCommandsPanel({ open, onClose, runtime, deckId, allDecks = f
                   <ul>
                     {plan.matching.map((row) => (
                       <li key={row.role} data-testid="role-commands-migration-row">
-                        <strong>{row.role}</strong>
-                        <span>Saved: <code>{row.stored || "(empty)"}</code></span>
-                        <span>In the file: <code>{row.current}</code></span>
+                        <strong>{row.roleShown}</strong>
+                        <span>Saved: <code>{row.storedShown || "(empty)"}</code></span>
+                        <span>In the file: <code>{row.currentShown}</code></span>
                         {row.issue && <small className="command-error"><AlertTriangle size={11} /> {row.issue} It will not be written.</small>}
                       </li>
                     ))}
@@ -293,7 +295,7 @@ export function RoleCommandsPanel({ open, onClose, runtime, deckId, allDecks = f
                   return (
                     <label className="form-wide" key={key ?? `${index}\u0000${role.name}`} data-testid="role-commands-role">
                       <span>{role.name}{role.start ? <em className="start-role">START</em> : null}{role.agent !== undefined ? <small> · agent {role.agent}</small> : null}</span>
-                      <textarea aria-label={`Command for ${role.name}`} rows={2} value={editable ? drafts[key] ?? command : role.command} spellCheck={false} readOnly={!writable || !editable} onChange={(event) => { if (editable) setDrafts((current) => ({ ...current, [key]: event.target.value })); }} />
+                      <textarea aria-label={`Command for ${role.name}`} rows={2} value={editable ? draftOf(drafts, key) ?? command : role.command} spellCheck={false} readOnly={!writable || !editable} onChange={(event) => { if (editable) setDrafts((current) => withDraft(current, key, event.target.value)); }} />
                       {!editable && <small data-testid="role-commands-edit-in-file">{EDIT_IN_FILE}</small>}
                     </label>
                   );

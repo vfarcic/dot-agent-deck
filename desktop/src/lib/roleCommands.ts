@@ -1,4 +1,5 @@
 import { modeScopedKey } from "./bridge";
+import { escapeControlAndBidi } from "./displayText";
 import { normalizeAgentProfile, resolveProfileCommand } from "./profileCommands";
 import type { ProjectTrustRole, ProjectTrustView } from "./projectTrust";
 import type { AgentProfile } from "../types";
@@ -55,14 +56,39 @@ export function editableCommand(role: Pick<ProjectTrustRole, "edit">): string | 
   return role.edit?.command;
 }
 
+/*
+ * Issue #824 re-review N1: the drafts are keyed by role names the project
+ * spells, and `constructor`, `toString` and `__proto__` are valid ones. So a
+ * drafts record has no prototype, is only read by its own properties
+ * (`draftOf`) and is only written by copying (`withDraft`): an inherited
+ * property or the `__proto__` setter would otherwise stand in for a role.
+ */
+
+/** A drafts record with no prototype, holding `entries` as its own properties. */
+function draftRecord(entries: Iterable<readonly [string, string]> = []): Record<string, string> {
+  const record = Object.create(null) as Record<string, string>;
+  for (const [name, command] of entries) Object.defineProperty(record, name, { value: command, enumerable: true, writable: true, configurable: true });
+  return record;
+}
+
+/** The draft kept for role `name`, read as an own property only. */
+export function draftOf(drafts: Readonly<Record<string, string>>, name: string): string | undefined {
+  return Object.hasOwn(drafts, name) ? drafts[name] : undefined;
+}
+
+/** `drafts` with role `name`'s draft set to `command`, as a new record. */
+export function withDraft(drafts: Readonly<Record<string, string>>, name: string, command: string): Record<string, string> {
+  return draftRecord([...Object.entries(drafts), [name, command]]);
+}
+
 /** The commands the editor starts from: each editable role's, by its raw name, with `kept` laid over them. */
 export function initialDrafts(view: Pick<ProjectTrustView, "roles">, kept: Readonly<Record<string, string>> = {}): Record<string, string> {
-  const drafts: Record<string, string> = {};
+  const entries: [string, string][] = [];
   for (const role of view.roles) {
     const command = editableCommand(role);
-    if (role.edit && command !== undefined) drafts[role.edit.name] = kept[role.edit.name] ?? command;
+    if (role.edit && command !== undefined) entries.push([role.edit.name, draftOf(kept, role.edit.name) ?? command]);
   }
-  return drafts;
+  return draftRecord(entries);
 }
 
 /** The deck's refusal codes the editor words (`src/daemon_protocol.rs`). */
@@ -98,7 +124,7 @@ export function changedRoles(view: Pick<ProjectTrustView, "roles">, drafts: Read
   for (const role of view.roles) {
     const command = editableCommand(role);
     if (!role.edit || command === undefined) continue;
-    const draft = drafts[role.edit.name];
+    const draft = draftOf(drafts, role.edit.name);
     if (draft !== undefined && draft !== command) edits.push({ name: role.edit.name, command: draft });
   }
   return edits;
@@ -164,11 +190,31 @@ export function forgetLegacyProfiles(): void {
   }
 }
 
-/** The migration banner's rows for one orchestration: the profiles it can use, and the ones it cannot. */
+/**
+ * The migration banner's rows for one orchestration: the profiles it can use,
+ * and the ones it cannot. Issue #824 re-review N2: `role`, `stored` and
+ * `current` are raw, for matching and writing back, and are never rendered;
+ * the banner shows the `…Shown` twins, escaped the way the deck's review
+ * escapes config text.
+ */
 export interface LegacyProfilePlan {
   /** A stored command per role this orchestration has, beside the config's current one. */
-  matching: { role: string; stored: string; current: string; issue?: string }[];
-  /** Stored roles this orchestration does not have: listed, never written. */
+  matching: {
+    /** The role's raw name, which a write sends. */
+    role: string;
+    /** The review's escaped name for that role. */
+    roleShown: string;
+    /** The stored command, raw. */
+    stored: string;
+    /** The stored command, escaped. */
+    storedShown: string;
+    /** The config's current command, raw when the editor can edit it. */
+    current: string;
+    /** The review's escaped twin of the config's current command. */
+    currentShown: string;
+    issue?: string;
+  }[];
+  /** Stored roles this orchestration does not have, escaped: listed, never written. */
   unused: string[];
 }
 
@@ -179,12 +225,20 @@ export function planLegacyProfiles(stored: readonly LegacyProfileCommand[], view
     // Matched by the raw name the config spells, which is what a profile kept.
     const role = view.roles.find((candidate) => candidate.edit?.name === profile.role);
     if (!role) {
-      unused.push(profile.role);
+      unused.push(escapeControlAndBidi(profile.role));
       continue;
     }
     const current = editableCommand(role);
     const issue = profile.issue ?? (current === undefined ? EDIT_IN_FILE : undefined);
-    matching.push({ role: profile.role, stored: profile.command, current: current ?? role.command, ...(issue ? { issue } : {}) });
+    matching.push({
+      role: profile.role,
+      roleShown: role.name,
+      stored: profile.command,
+      storedShown: escapeControlAndBidi(profile.command),
+      current: current ?? role.command,
+      currentShown: role.command,
+      ...(issue ? { issue } : {}),
+    });
   }
   return { matching, unused };
 }
