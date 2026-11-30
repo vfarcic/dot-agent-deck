@@ -18576,7 +18576,25 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** desktop message entry, live agent response or standing-preference storage.
 - **Platform coverage:** mac+linux.
 
-#### desktop/fleet-view
+#### fleet-view/live
+
+##### fleet-view/live/001 — A real dispatcher follows repository guidance, composes version-two Items and revises its view after a control.
+- **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_fleet_view_live.rs`, `#![cfg(all(feature = "e2e", feature = "e2e-live"))]`): a real interactive dispatcher opened through the new-pane form's dispatcher mode, so it runs with the deck's real seed and its fleet line; the test sends what the desktop sends (`request-fleet-view {force:false,catalog_version:2}`, `fleet-control`) over the sandbox daemon's attach socket.
+- **Agent:** Claude Code on Haiku, through a launcher with `--allowedTools Bash Read Write`; imported credentials and per-folder trust seeded for the fixture directory.
+- **Asserts:** five ListFleetViews reads of an idle dispatcher add nothing to its inbox and set no request; an ordinary open asks the dispatcher with no view, and the deck's compose request bound to its agent is acknowledged; the dispatcher's own `fleet send` stores a catalog-version-two Item with a unique marker from `.dot-agent-deck.toml` guidance in its summary, a recommendation and a Delete action belonging to that Item; its issue DeckRef acquires the deck-checked title and canonical GitHub target from a read-only `gh issue view` stand-in; pressing `Delete <sentinel>` with its exact text reads delivered and the real dispatcher deletes the uniquely named file, then advances the view revision within a bounded wait without another refresh or message.
+- **Does not assert:** desktop drawing or opening the issue browser (desktop/fleet-view/017 covers that opener; this PTY/attach surface checks its deck-checked target); GitHub's real network lookup; the view's layout beyond its Item and action; that the first send was accepted (a refused send fixed and resent is the designed loop, and the test reports whether a refusal appeared on the dispatcher's screen).
+- **Platform coverage:** mac+linux, on a developer's machine only (lane 2 runs nowhere in CI).
+
+##### fleet-view/live/002 — A real dispatcher revises its version-two Item after a marked user message without changing repository guidance.
+- **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_fleet_view_live.rs`): the same interactive dispatcher setup and initial version-two composition as live/001, followed by the desktop's `send-fleet-view-message` request.
+- **Agent:** Claude Code on Haiku, with imported credentials and fixture-directory trust.
+- **Asserts:** the initial version-two Item follows repository guidance and has a deck-checked issue reference; the user's feedback reaches the dispatcher with the exact deck marker and appended updated-view line, is acknowledged and reads delivered; the dispatcher sends a newer version-two Item whose summary includes the requested message marker and preserves the repository guidance marker; the repository guidance file remains unchanged.
+- **Does not assert:** desktop field entry, receipt rendering, native browser opening, standing preferences or a real GitHub lookup.
+- **Platform coverage:** mac+linux, on a developer's machine only (lane 2 runs nowhere in CI).
+
+## Desktop Fleet view (webview)
+
+The desktop half of Fleet's first-use improvements (#2616). These are Vitest + Testing Library tests outside the Rust `#[spec]` scanner, named here by test title. IDs 017–023 are in `desktop/src/components/fleet-view-items.test.tsx`, 024 is in `desktop/src/lib/fleet-view-voice.test.ts`, 025–028 and 035 are in `desktop/src/components/AgentCardsVoice.test.tsx`, and 030–034 are in `desktop/src/components/fleet-view-pressed.test.tsx`; 029 is Playwright in `desktop/e2e/fleet-view.spec.ts`. Run `cd desktop && pnpm vitest run fleet-view src/components/AgentCardsVoice.test.tsx` and `pnpm test:browser fleet-view`. **Agent:** none. **Platform coverage:** jsdom on Node; Playwright on Chromium and WebKit.
 
 ##### desktop/fleet-view/017 — Checked issue and pull request titles open their in-app pages.
 - **Layer:** desktop jsdom (`desktop/src/components/fleet-view-items.test.tsx`).
@@ -18711,14 +18729,6 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** model command selection or real inbox delivery.
 - **Platform coverage:** browser-independent React behavior.
 
-#### fleet-view/live
-
-##### fleet-view/live/001 — A real dispatcher follows repository guidance, composes version-two Items and revises its view after a control and a user message.
-- **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_fleet_view_live.rs`, `#![cfg(all(feature = "e2e", feature = "e2e-live"))]`): a real interactive dispatcher opened through the new-pane form's dispatcher mode, so it runs with the deck's real seed and its fleet line; the test sends what the desktop sends (`request-fleet-view {force:false,catalog_version:2}`, `fleet-control`, `send-fleet-view-message`) over the sandbox daemon's attach socket.
-- **Agent:** Claude Code on Haiku, through a launcher with `--allowedTools Bash Read Write`; imported credentials and per-folder trust seeded for the fixture directory.
-- **Asserts:** five ListFleetViews reads of an idle dispatcher add nothing to its inbox and set no request; an ordinary open asks the dispatcher with no view, and the deck's compose request bound to its agent is acknowledged; the dispatcher's own `fleet send` stores a catalog-version-two Item with a unique marker from `.dot-agent-deck.toml` guidance in its summary, a recommendation and a Delete action belonging to that Item; its issue DeckRef acquires the deck-checked title and canonical GitHub target from a read-only `gh issue view` stand-in; pressing `Delete <sentinel>` with its exact text reads delivered and the real dispatcher deletes the uniquely named file, then advances the view revision within a bounded wait without another refresh or message; message arrives with the deck's fixed marker, is acknowledged and reads delivered, and the dispatcher sends a newer version-two Item whose summary includes the requested message marker and preserves the repository guidance marker; the repository guidance file remains unchanged.
-- **Does not assert:** desktop drawing or opening the issue browser (desktop/fleet-view/017 covers that opener; this PTY/attach surface checks its deck-checked target); GitHub's real network lookup; the view's layout beyond its Item and action; that the first send was accepted (a refused send fixed and resent is the designed loop, and the test reports whether a refusal appeared on the dispatcher's screen).
-- **Platform coverage:** mac+linux, on a developer's machine only (lane 2 runs nowhere in CI).
 
 ## Test Case Catalog — Failed tool calls (issue #1835)
 
