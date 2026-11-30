@@ -247,7 +247,7 @@ Each topic or pool name must be 1–64 lowercase letters, digits or hyphens, sta
 
 ## Turn on experimental features
 
-Some new surfaces ship behind one switch, `experimental`, which is off by default. In the TUI it enables, among others, the `Ctrl+e` command-entry lock in orchestration tabs; in the desktop app, the deck screen, the Projects, Orchestrations and Agent Profiles screens, and the Dashboard's [Fleet view](fleet-view.md).
+Some new surfaces ship behind one switch, `experimental`, which is off by default. In the TUI it adds an `experimental: on` label to the bottom row of the screen; in the desktop app, the deck screen, the Projects, Orchestrations and Agent Profiles screens, and the Dashboard's [Fleet view](fleet-view.md).
 
 For the TUI and the daemon, either set it in the project's `.dot-agent-deck.toml`:
 
@@ -262,7 +262,7 @@ or set `DOT_AGENT_DECK_EXPERIMENTAL=1` in the environment, which wins over the f
 - The daemon's value is fixed by where and how it was started. A daemon started from another directory, or before you set the variable, keeps its own value; stop it with `dot-agent-deck daemon stop` and relaunch.
 - The desktop app does not look for a project file. It reads `DOT_AGENT_DECK_EXPERIMENTAL`, or else the file named by `DOT_AGENT_DECK_FEATURES_CONFIG`, from its own environment once at startup, so set one of them before launching the app.
 
-Check it worked: with `DOT_AGENT_DECK_LOG` set (see [Environment variables](#environment-variables)), the log contains `experimental flag: ON` with the file it came from. In the TUI, `Ctrl+e` in an orchestration tab responds only when the flag is on.
+Check it worked: with `DOT_AGENT_DECK_LOG` set (see [Environment variables](#environment-variables)), the log contains `experimental flag: ON` with the file it came from. In the TUI, the `experimental: on` label shows on the bottom row only when the flag is on.
 
 ## Environment variables
 

@@ -320,9 +320,9 @@ fn hints_003_bar_reflects_mode_scoped_close() {
 }
 
 /// Scenario: Read which plain letter each command-mode action answers to under
-/// the default keybindings and under several remaps. `d`, `n`, `w`, `t`, `e`
-/// and `z` answer for their `Ctrl+` chords; the split toggle gets no `l` and
-/// nothing gets a `c`; remapping an action, or binding its letter to another
+/// the default keybindings and under several remaps. `d`, `n`, `w` and `z`
+/// answer for their `Ctrl+` chords; the split toggle gets no `l` and nothing
+/// gets a `c` or an `e`; remapping an action, or binding its letter to another
 /// action, takes the letter away.
 #[spec("keybindings/letters/001")]
 #[test]
@@ -332,7 +332,6 @@ fn letters_001_each_default_ctrl_action_has_its_plain_letter() {
         (KbAction::Dashboard, 'd'),
         (KbAction::NewPane, 'n'),
         (KbAction::ClosePane, 'w'),
-        (KbAction::ToggleOrchestrationLock, 'e'),
         (KbAction::ToggleZoom, 'z'),
     ] {
         assert_eq!(defaults.plain_alias(action), Some(letter), "{action:?}");
@@ -343,14 +342,17 @@ fn letters_001_each_default_ctrl_action_has_its_plain_letter() {
         None
     );
     assert_eq!(defaults.notation(KbAction::MoveRight), "l");
-    // Ctrl+C is the quit trigger, not an action, so no letter answers for it.
-    let c = KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE);
-    assert!(
-        dot_agent_deck::keybindings::ACTIONS
-            .iter()
-            .all(|spec| !defaults.matches_plain_alias(spec.action, &c)),
-        "no action answers to a plain c"
-    );
+    // Ctrl+C is the quit trigger, not an action, so no letter answers for it;
+    // and `e` named the orchestration typing lock, removed in issue #445.
+    for ch in ['c', 'e'] {
+        let key = KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE);
+        assert!(
+            dot_agent_deck::keybindings::ACTIONS
+                .iter()
+                .all(|spec| !defaults.matches_plain_alias(spec.action, &key)),
+            "no action answers to a plain {ch}"
+        );
+    }
     // Only actions that are not already letters get one.
     assert_eq!(defaults.plain_alias(KbAction::MoveDown), None);
 
@@ -380,25 +382,23 @@ fn letters_001_each_default_ctrl_action_has_its_plain_letter() {
     assert_eq!(conflict.plain_alias(KbAction::ClosePane), Some('w'));
 }
 
-/// Scenario: Press plain `d`, `w`, `z` and `e` in command mode and in a
-/// pane, through the same key resolution the live deck uses. In command mode
-/// each performs its `Ctrl+` chord's command; in a pane each letter is typed
-/// into the agent unchanged. Shift and Alt forms of a letter are not aliases,
-/// in every other mode no plain `d t w z e n` is a global command, and plain
-/// `t`, the removed layout toggle's letter, does nothing in command mode.
+/// Scenario: Press plain `d`, `w` and `z` in command mode and in a pane,
+/// through the same key resolution the live deck uses. In command mode each
+/// performs its `Ctrl+` chord's command; in a pane each letter is typed into
+/// the agent unchanged. Shift and Alt forms of a letter are not aliases, in
+/// every other mode no plain `d t w z e n` is a global command, and plain `t`
+/// and `e`, the removed layout toggle's and typing lock's letters, and
+/// `Ctrl+e`, do nothing in command mode.
 #[spec("keybindings/letters/002")]
 #[test]
 fn letters_002_plain_letters_act_in_command_mode_and_type_in_a_pane() {
     let config = KeybindingConfig::default();
-    let cases: [UiActionCase; 4] = [
+    let cases: [UiActionCase; 3] = [
         ('d', "back to the pane", |a| {
             matches!(a, UiAction::DetachToNormal)
         }),
         ('w', "close", |a| matches!(a, UiAction::CloseSelected)),
         ('z', "zoom", |a| matches!(a, UiAction::ToggleZoom)),
-        ('e', "orchestration lock", |a| {
-            matches!(a, UiAction::ToggleOrchestrationLock)
-        }),
     ];
     for (ch, label, expected) in cases {
         let key = KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE);
@@ -429,6 +429,12 @@ fn letters_002_plain_letters_act_in_command_mode_and_type_in_a_pane() {
     // PRD #312: `t` named the layout toggle, which is gone; it names nothing.
     let t = KeyEvent::new(KeyCode::Char('t'), KeyModifiers::NONE);
     assert!(key_action_for_mode(&config, UiMode::Normal, &t).is_none());
+    // Issue #445: neither do `e` and `Ctrl+e`, which toggled the removed
+    // orchestration typing lock.
+    for mods in [KeyModifiers::NONE, KeyModifiers::CONTROL] {
+        let e = KeyEvent::new(KeyCode::Char('e'), mods);
+        assert!(key_action_for_mode(&config, UiMode::Normal, &e).is_none());
+    }
 
     // In every other mode no plain letter is a global command: each is left
     // to that mode's own handler (a text field, a dialog), or, in a pane,
