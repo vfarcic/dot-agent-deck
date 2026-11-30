@@ -343,6 +343,12 @@ pub(crate) const ROLE_COMMANDS_UNSUPPORTED: &str = "This daemon cannot write pro
      the commands here are read-only. Upgrade the daemon, or edit the project's config file in \
      an editor.";
 
+/// Issue #824 (Qodo): the code a role-commands save answers with when the
+/// deck wrote the file but could not read the new text back. It leads an
+/// `Err` so the webview's answer keeps one shape; the editor words it as
+/// saved, never as a refusal, and reads the project again.
+pub(crate) const ROLE_COMMANDS_SAVED_UNREAD: &str = "saved-unread";
+
 /// One role's new command, as the role-commands editor sends it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -423,12 +429,29 @@ pub(crate) async fn set_project_role_commands_on(
             })
     };
     let answer = crate::daemon_bridge::bounded_reply("SetProjectRoleCommands", write).await?;
-    Ok(match answer {
-        GatedQuery::Answered(view) => DesktopProjectTrust::Review(review_from_view!(&view)),
-        GatedQuery::Unsupported => DesktopProjectTrust::Unsupported {
-            reason: ROLE_COMMANDS_UNSUPPORTED.to_string(),
-        },
+    role_commands_answer(match answer {
+        GatedQuery::Answered(view) => {
+            GatedQuery::Answered(view.map(|view| review_from_view!(&view)))
+        }
+        GatedQuery::Unsupported => GatedQuery::Unsupported,
     })
+}
+
+/// What a role-commands save answers the webview: the review of the new text,
+/// [`ROLE_COMMANDS_SAVED_UNREAD`] for a write the deck could not read back,
+/// or the read-only sentence for a deck that cannot write project config.
+fn role_commands_answer(
+    answer: GatedQuery<Option<DesktopProjectTrustView>>,
+) -> Result<DesktopProjectTrust, String> {
+    match answer {
+        GatedQuery::Answered(Some(review)) => Ok(DesktopProjectTrust::Review(review)),
+        GatedQuery::Answered(None) => Err(format!(
+            "{ROLE_COMMANDS_SAVED_UNREAD}: the deck wrote the file but could not read it back"
+        )),
+        GatedQuery::Unsupported => Ok(DesktopProjectTrust::Unsupported {
+            reason: ROLE_COMMANDS_UNSUPPORTED.to_string(),
+        }),
+    }
 }
 
 /// Issue #824: whether the deck `deck_id` names can write a project's role
@@ -450,7 +473,9 @@ pub(crate) async fn desktop_project_role_commands_support(
 /// nothing, when the file changed since (`stale-revision`), when the
 /// orchestration's current text is not approved (`not-approved`), and for the
 /// other codes the role-commands editor words. On success the answer is the
-/// review of the new text, which the editor offers to approve. Withheld from a
+/// review of the new text, which the editor offers to approve; a write whose
+/// new text the deck could not read back answers
+/// [`ROLE_COMMANDS_SAVED_UNREAD`]. Withheld from a
 /// deck that does not advertise `project-role-commands`, which answers
 /// [`DesktopProjectTrust::Unsupported`] with nothing sent.
 #[tauri::command]
@@ -528,6 +553,30 @@ pub(crate) async fn desktop_deny_trust_request(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Issue #824 (Qodo). Scenario: the deck answers a role-commands save `ok`
+    /// with no view — it wrote the file but could not read it back. The
+    /// webview gets the `saved-unread` code, which the editor words as saved
+    /// (`desktop/src/lib/roleCommands.ts` carries the same code), never a
+    /// refusal.
+    #[test]
+    fn a_save_the_deck_could_not_read_back_answers_saved_unread() {
+        let answer = role_commands_answer(GatedQuery::Answered(None));
+        let error = answer.expect_err("not a review");
+        assert!(
+            error.starts_with(&format!("{ROLE_COMMANDS_SAVED_UNREAD}:")),
+            "{error}"
+        );
+        let editor = include_str!("../../src/lib/roleCommands.ts");
+        assert!(
+            editor.contains(&format!("\"{ROLE_COMMANDS_SAVED_UNREAD}\"")),
+            "roleCommands.ts must carry the code {ROLE_COMMANDS_SAVED_UNREAD:?}"
+        );
+        assert!(matches!(
+            role_commands_answer(GatedQuery::Unsupported),
+            Ok(DesktopProjectTrust::Unsupported { .. })
+        ));
+    }
 
     /// The words the webview's dialog shows must be the TUI's (CLAUDE.md rule
     /// 22). The TUI's live in `dot_agent_deck::trust_prompt`; the webview's

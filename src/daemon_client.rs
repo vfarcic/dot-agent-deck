@@ -3106,7 +3106,10 @@ impl DaemonClient {
     /// (the [`crate::project_trust::ProjectTrustView::config_revision`] of the
     /// view the caller read) and the orchestration's text is approved. Answers
     /// the trust view of the new text, which reads `changed` until the caller
-    /// approves it with [`Self::approve_project_trust`].
+    /// approves it with [`Self::approve_project_trust`] — or `None` when the
+    /// daemon wrote the file but could not read the new text back, which the
+    /// caller reads again with [`Self::project_trust_state`]. A refusal is an
+    /// `Err` whose message leads with the daemon's code; nothing was written.
     ///
     /// **Withholds unless the daemon advertises
     /// [`crate::daemon_protocol::CAP_PROJECT_ROLE_COMMANDS`]**, answering
@@ -3118,7 +3121,7 @@ impl DaemonClient {
         orchestration: &str,
         expected_revision: &str,
         roles: Vec<crate::project_config_write::RoleCommandEdit>,
-    ) -> Result<GatedQuery<crate::project_trust::ProjectTrustView>, ClientError> {
+    ) -> Result<GatedQuery<Option<crate::project_trust::ProjectTrustView>>, ClientError> {
         if !self
             .capabilities()
             .await?
@@ -3138,7 +3141,15 @@ impl DaemonClient {
             },
         )
         .await?;
-        project_trust_answer(resp, "set-project-role-commands")
+        if !resp.ok {
+            return Err(ClientError::Server(
+                resp.error
+                    .unwrap_or_else(|| "set-project-role-commands failed".to_string()),
+            ));
+        }
+        // Issue #824 (Qodo): `ok` with no view is a write whose new text the
+        // daemon could not read back — written, not refused.
+        Ok(GatedQuery::Answered(resp.project_trust))
     }
 
     /// Issue #2330 — the daemon's pending in-deck approval requests, from one
@@ -10525,14 +10536,15 @@ start = true
         ]))
         .await;
         let client = DaemonClient::new(path);
-        // The scripted daemon answers `ok` with no trust view.
+        // The scripted daemon answers `ok` with no trust view: the daemon's
+        // way of saying the file was written but not read back (issue #824).
         let result = client
             .set_project_role_commands("/p", "o", "fnv1a128-0", edit())
             .await;
         server.await.unwrap();
         drop(dir);
         assert!(
-            matches!(result, Err(ClientError::Malformed(_))),
+            matches!(result, Ok(GatedQuery::Answered(None))),
             "{result:?}"
         );
         assert_eq!(
