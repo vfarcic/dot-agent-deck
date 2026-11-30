@@ -409,6 +409,16 @@ pub fn canonicalize_project_dir(path: &Path) -> Result<PathBuf, ProjectResolveEr
 /// separate `symlink_metadata` lookup from the open, which is a **narrower**
 /// guarantee than the Unix path's — stated here rather than papered over.
 pub fn read_config_file(path: &Path) -> Result<String, ProjectResolveError> {
+    read_config_file_stamped(path).map(|(text, _)| text)
+}
+
+/// [`read_config_file`], with the [`crate::config::FileStamp`] of the handle
+/// it read through (issue #824 audit A2): which file was read, with its mode,
+/// owner, group and links, taken from the same open as the bytes, so a writer
+/// can tell later whether the file it is about to replace is still that one.
+pub(crate) fn read_config_file_stamped(
+    path: &Path,
+) -> Result<(String, crate::config::FileStamp), ProjectResolveError> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -460,15 +470,16 @@ pub fn read_config_file(path: &Path) -> Result<String, ProjectResolveError> {
     // The source noun never reaches an arbitrary caller — `read_capped`'s
     // message is folded into `ProjectResolveError` and only the daemon-local
     // detail renders it — so it names the file rather than the caller's path.
-    crate::bounded_read::read_capped(file, MAX_PROJECT_CONFIG_BYTES, CONFIG_FILE_NAME).map_err(
-        |message| {
+    let stamp = crate::config::FileStamp::of(&metadata);
+    crate::bounded_read::read_capped(file, MAX_PROJECT_CONFIG_BYTES, CONFIG_FILE_NAME)
+        .map(|text| (text, stamp))
+        .map_err(|message| {
             if message.contains("-byte limit") {
                 ProjectResolveError::ConfigTooLarge
             } else {
                 ProjectResolveError::ConfigUnreadable(std::io::Error::other(message))
             }
-        },
-    )
+        })
 }
 
 /// An opaque revision identifier for one config file's exact bytes.

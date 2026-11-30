@@ -364,6 +364,168 @@ fn a_hand_edit_after_the_read_and_before_the_rename_is_refused() {
     assert_eq!(listing(&project.dir), before, "no staging file is left");
 }
 
+/// The names in `dir`, sorted.
+#[cfg(unix)]
+fn listing(dir: &std::path::Path) -> Vec<std::ffi::OsString> {
+    let mut names: Vec<_> = std::fs::read_dir(dir)
+        .expect("list the project")
+        .map(|entry| entry.expect("an entry").file_name())
+        .collect();
+    names.sort();
+    names
+}
+
+/// Run `change` on the config while the save stages its replacement (after
+/// the read and the first check, before the last check and the rename), then
+/// save one role command and answer the save's result and whether `change`
+/// ran in that window.
+#[cfg(unix)]
+fn save_with_change_while_staging(
+    project: &Project,
+    change: impl FnOnce(&std::path::Path) + 'static,
+) -> (Result<String, WriteError>, bool) {
+    let read = project.revision();
+    let ran = std::rc::Rc::new(std::cell::Cell::new(false));
+    {
+        let path = project.path();
+        let ran = ran.clone();
+        crate::config::on_next_staged_file(move |_staging| {
+            change(&path);
+            ran.set(true);
+        });
+    }
+    let result = set_role_commands(
+        &project.store,
+        &project.dir,
+        "mixed",
+        &read,
+        &[edit("coder", "claude")],
+    );
+    (result, ran.get())
+}
+
+/// Issue #824 audit A2. Scenario: while the save stages the new file, the
+/// user restricts the config with `chmod 0600` and leaves its bytes alone.
+/// The save is refused as `stale-revision` instead of publishing the mode it
+/// read (`0644`), so the file keeps `0600` and its bytes, and no staging file
+/// is left.
+#[cfg(unix)]
+#[test]
+fn a_chmod_while_the_save_stages_is_refused_and_kept() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let project = approved_project(FIXTURE);
+    std::fs::set_permissions(project.path(), std::fs::Permissions::from_mode(0o644)).unwrap();
+    let before = listing(&project.dir);
+    let (result, ran) = save_with_change_while_staging(&project, |path| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).expect("chmod");
+    });
+    assert!(ran, "the chmod landed while the new file was staged");
+    let err = result.expect_err("refused");
+    assert!(matches!(err, WriteError::StaleRevision), "{err:?}");
+    assert!(err.refusal().starts_with("stale-revision: "));
+    let mode = std::fs::metadata(project.path())
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600, "the user's chmod is kept");
+    assert_eq!(project.bytes(), FIXTURE);
+    assert_eq!(listing(&project.dir), before, "no staging file is left");
+}
+
+/// Issue #824 audit A2. Scenario: while the save stages the new file, the
+/// config is replaced by another file with the same bytes (written beside it
+/// and renamed over it, as many editors save). The save is refused as
+/// `stale-revision`, the file the user put there stays (same inode), and no
+/// staging file is left.
+#[cfg(unix)]
+#[test]
+fn an_identical_file_swapped_in_while_the_save_stages_is_refused_and_kept() {
+    use std::os::unix::fs::MetadataExt as _;
+    let project = approved_project(FIXTURE);
+    let before = listing(&project.dir);
+    let swapped_ino = std::rc::Rc::new(std::cell::Cell::new(0));
+    let (result, ran) = {
+        let swapped_ino = swapped_ino.clone();
+        save_with_change_while_staging(&project, move |path| {
+            let beside = path.with_file_name("editor-save.swp");
+            std::fs::write(&beside, FIXTURE).expect("write the same bytes beside it");
+            std::fs::rename(&beside, path).expect("swap it in");
+            swapped_ino.set(std::fs::metadata(path).unwrap().ino());
+        })
+    };
+    assert!(ran, "the swap landed while the new file was staged");
+    let err = result.expect_err("refused");
+    assert!(matches!(err, WriteError::StaleRevision), "{err:?}");
+    assert_eq!(project.bytes(), FIXTURE);
+    assert_eq!(
+        std::fs::metadata(project.path()).unwrap().ino(),
+        swapped_ino.get(),
+        "the swapped-in file stays"
+    );
+    assert_eq!(listing(&project.dir), before, "no staging file is left");
+}
+
+/// Issue #824 audit A2. Scenario: while the save stages the new file, the
+/// user gives the config a second hard link. The save is refused as
+/// `stale-revision` rather than splitting the two names, both names still
+/// hold the old bytes as one file, and no staging file is left.
+#[cfg(unix)]
+#[test]
+fn a_hard_link_added_while_the_save_stages_is_refused_and_kept() {
+    use std::os::unix::fs::MetadataExt as _;
+    let project = approved_project(FIXTURE);
+    let mut expected = listing(&project.dir);
+    let twin = project.dir.join("twin.toml");
+    let (result, ran) = {
+        let twin = twin.clone();
+        save_with_change_while_staging(&project, move |path| {
+            std::fs::hard_link(path, &twin).expect("add a hard link");
+        })
+    };
+    assert!(ran, "the link landed while the new file was staged");
+    let err = result.expect_err("refused");
+    assert!(matches!(err, WriteError::StaleRevision), "{err:?}");
+    assert_eq!(project.bytes(), FIXTURE);
+    let config = std::fs::metadata(project.path()).unwrap();
+    assert_eq!(config.nlink(), 2);
+    assert_eq!(config.ino(), std::fs::metadata(&twin).unwrap().ino());
+    expected.push("twin.toml".into());
+    expected.sort();
+    assert_eq!(listing(&project.dir), expected, "no staging file is left");
+}
+
+/// Issue #824 audit A1. Scenario: the project's config has an access ACL
+/// that denies its owning group what its mode's group bits (the ACL mask)
+/// show. Saving a role command is refused with `config-write-failed` naming
+/// the ACL and saying to edit the file by hand; the file keeps its bytes and
+/// no staging file is left.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_config_with_an_access_acl_is_refused() {
+    let project = approved_project(FIXTURE);
+    if let Err(e) = crate::config::set_test_posix_acl(&project.path(), false) {
+        if e.raw_os_error() == Some(libc::EOPNOTSUPP) {
+            eprintln!(
+                "SKIP: the test file system ({}) keeps no POSIX ACL: {e}",
+                project.dir.display()
+            );
+            return;
+        }
+        panic!("set the config's ACL: {e}");
+    }
+    let before = listing(&project.dir);
+    let err = project
+        .write("mixed", &[edit("coder", "claude")])
+        .expect_err("refused");
+    assert!(matches!(err, WriteError::WriteFailed(_)), "{err:?}");
+    let refusal = err.refusal();
+    assert!(refusal.starts_with("config-write-failed: "), "{refusal}");
+    assert!(refusal.contains("access control list"), "{refusal}");
+    assert!(refusal.contains("edit it by hand"), "{refusal}");
+    assert_eq!(project.bytes(), FIXTURE);
+    assert_eq!(listing(&project.dir), before, "no staging file is left");
+}
+
 #[test]
 fn an_orchestration_that_is_not_approved_is_refused() {
     let never = unapproved_project(FIXTURE);

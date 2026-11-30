@@ -40,11 +40,19 @@
 //! The client names the [`crate::project_resolve::config_revision`] it read;
 //! the write is refused with
 //! [`crate::daemon_protocol::PROJECT_ERR_STALE_REVISION`] when the file's
-//! bytes no longer hash to it, checked when the file is read and again after
-//! the replacement is written and synced, immediately before the rename
-//! ([`crate::config::write_config_strictly`]). Two writes through this
-//! function in one process are serialised. A hand edit saved between that last
+//! bytes no longer hash to it, checked when the file is read. After the
+//! replacement is written and synced, immediately before the rename
+//! ([`crate::config::write_config_strictly`]), the file is read again and must
+//! still have the same bytes and be the same file, with the same mode, owner,
+//! group and number of links, in the same folder (issue #824 audit A2);
+//! otherwise the write is refused the same way. Two writes through this
+//! function in one process are serialised. A change saved between that last
 //! check and the rename is not caught: editors take no lock.
+//!
+//! A config that carries an access control list, or whose folder gives new
+//! files one, is refused with
+//! [`crate::daemon_protocol::PROJECT_ERR_CONFIG_WRITE_FAILED`] (issue #824
+//! audit A1): the replacement would keep the file's mode but not its ACL.
 
 use std::path::Path;
 use std::sync::Mutex;
@@ -257,20 +265,16 @@ pub fn set_role_commands(
         .unwrap_or_else(|poisoned| poisoned.into_inner());
 
     let path = dir.join(CONFIG_FILE_NAME);
-    // The file as it is about to be read, judged without following a link: a
-    // symlinked config is refused here, and the stamp is what the write's
-    // probe compares the file it opens with.
-    let stamp = match std::fs::symlink_metadata(&path) {
-        Ok(meta) if meta.file_type().is_symlink() => return Err(symlink_refusal()),
-        Ok(meta) => crate::config::FileStamp::of(&meta),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err(WriteError::NoConfig),
-        Err(_) => return Err(WriteError::Unreadable),
-    };
-    let text = crate::project_resolve::read_config_file(&path).map_err(|e| match e {
-        ProjectResolveError::NoConfig => WriteError::NoConfig,
-        ProjectResolveError::ConfigIsSymlink => symlink_refusal(),
-        _ => WriteError::Unreadable,
-    })?;
+    // Which folder holds the file, and which file was read with its mode,
+    // owner, group and links, taken from the handle the bytes were read
+    // through: the last check before the rename compares all of it again.
+    let folder = crate::config::FileIdentity::of_folder(&path);
+    let (text, stamp) =
+        crate::project_resolve::read_config_file_stamped(&path).map_err(|e| match e {
+            ProjectResolveError::NoConfig => WriteError::NoConfig,
+            ProjectResolveError::ConfigIsSymlink => symlink_refusal(),
+            _ => WriteError::Unreadable,
+        })?;
     if crate::project_resolve::config_revision(&text) != expected_revision {
         return Err(WriteError::StaleRevision);
     }
@@ -304,12 +308,11 @@ pub fn set_role_commands(
 
     let stale = std::cell::Cell::new(false);
     crate::config::write_config_strictly(&path, &path, edited.as_bytes(), Some(stamp), || {
-        match crate::project_resolve::read_config_file(&path) {
-            Ok(now) if crate::project_resolve::config_revision(&now) == expected_revision => Ok(()),
-            _ => {
-                stale.set(true);
-                Err("it changed since it was read".to_string())
-            }
+        if still_as_read(&path, &text, stamp, folder) {
+            Ok(())
+        } else {
+            stale.set(true);
+            Err("it changed since it was read".to_string())
         }
     })
     .map_err(|reason| {
@@ -320,6 +323,27 @@ pub fn set_role_commands(
         }
     })?;
     Ok(crate::project_resolve::config_revision(&edited))
+}
+
+/// Whether the config at `path` is still exactly what the write read — the
+/// same bytes, the same file (device and inode) with the same mode, owner,
+/// group and number of links, in the same folder — checked by the strict save
+/// after the replacement is written and synced, just before the rename
+/// (issue #824 audit A2). A change visible when this runs refuses the write
+/// rather than being overwritten or undone: a hand edit, a `chmod`, a file
+/// swapped for one with the same bytes, a new hard link. A change made after
+/// it, before the rename, is not caught.
+fn still_as_read(
+    path: &Path,
+    text: &str,
+    stamp: crate::config::FileStamp,
+    folder: Option<crate::config::FileIdentity>,
+) -> bool {
+    crate::config::FileIdentity::of_folder(path) == folder
+        && matches!(
+            crate::project_resolve::read_config_file_stamped(path),
+            Ok((now, now_stamp)) if now == text && now_stamp == stamp
+        )
 }
 
 fn symlink_refusal() -> WriteError {

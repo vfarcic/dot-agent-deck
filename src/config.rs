@@ -1155,6 +1155,125 @@ impl FileStamp {
     }
 }
 
+/// Which file or folder a path names: device and inode, and nothing else, so
+/// a `chmod` or a new entry in a folder does not change it. Outside Unix
+/// every path has the same identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FileIdentity {
+    dev: u64,
+    ino: u64,
+}
+
+impl FileIdentity {
+    pub(crate) fn of(meta: &std::fs::Metadata) -> Self {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            Self {
+                dev: meta.dev(),
+                ino: meta.ino(),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = meta;
+            Self { dev: 0, ino: 0 }
+        }
+    }
+
+    /// The folder `target` sits in, when it is there.
+    pub(crate) fn of_folder(target: &Path) -> Option<Self> {
+        let folder = match target.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent,
+            _ => Path::new("."),
+        };
+        std::fs::metadata(folder).ok().map(|m| Self::of(&m))
+    }
+}
+
+/// Issue #824 audit A1: why [`write_config_strictly`] refuses a file that
+/// carries an access control list. The replacement would get the file's mode
+/// but not its ACL, and with an ACL the mode's group bits are the ACL's mask,
+/// not the owning group's own permissions, so the replacement could grant
+/// that group (or, with an inherited ACL, a named user) access the old file
+/// denied.
+pub(crate) const CONFIG_HAS_ACL: &str = "it has an access control list, which this editor does \
+     not keep when it replaces the file; edit it by hand";
+
+/// Issue #824 audit A1: why [`write_config_strictly`] refuses when the file
+/// it stages the replacement in got an access control list from its folder
+/// (a Linux default ACL, a macOS inheritable entry), which the published file
+/// would then carry instead of the old file's permissions.
+pub(crate) const FOLDER_GIVES_ACL: &str = "its folder gives new files an access control list, \
+     which this editor does not keep when it replaces the file; edit it by hand";
+
+/// Whether the file open in `file` carries an extended access ACL: on Linux a
+/// `system.posix_acl_access` attribute (the kernel stores none for an ACL the
+/// mode alone expresses), on macOS an extended ACL with at least one entry. A
+/// file system that supports no ACL answers `false`. Other ACL models (an
+/// NFSv4 ACL on Linux, Windows) and other Unix systems are not inspected, and
+/// answer `false`.
+#[cfg(target_os = "linux")]
+fn has_extended_acl(file: &std::fs::File) -> std::io::Result<bool> {
+    use std::os::fd::AsRawFd as _;
+    // SAFETY: `file` keeps the descriptor open for the call, the name is a
+    // NUL-terminated literal, and a null buffer of size 0 asks only for the
+    // attribute's size, so nothing is written through it.
+    let size = unsafe {
+        libc::fgetxattr(
+            file.as_raw_fd(),
+            c"system.posix_acl_access".as_ptr(),
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if size >= 0 {
+        return Ok(true);
+    }
+    let error = std::io::Error::last_os_error();
+    match error.raw_os_error() {
+        Some(libc::ENODATA | libc::EOPNOTSUPP) => Ok(false),
+        _ => Err(error),
+    }
+}
+
+/// See the Linux variant.
+#[cfg(target_os = "macos")]
+fn has_extended_acl(file: &std::fs::File) -> std::io::Result<bool> {
+    use std::os::fd::AsRawFd as _;
+    use std::os::raw::{c_int, c_void};
+    // libSystem's POSIX.1e ACL calls (acl(3)); the `libc` crate binds none.
+    unsafe extern "C" {
+        fn acl_get_fd_np(fd: c_int, kind: c_int) -> *mut c_void;
+        fn acl_get_entry(acl: *mut c_void, entry_id: c_int, entry: *mut *mut c_void) -> c_int;
+        fn acl_free(obj: *mut c_void) -> c_int;
+    }
+    const ACL_TYPE_EXTENDED: c_int = 0x0000_0100;
+    const ACL_FIRST_ENTRY: c_int = 0;
+    // SAFETY: `file` keeps the descriptor open for the call; the answer is
+    // either null or an ACL this function frees below.
+    let acl = unsafe { acl_get_fd_np(file.as_raw_fd(), ACL_TYPE_EXTENDED) };
+    if acl.is_null() {
+        let error = std::io::Error::last_os_error();
+        return match error.raw_os_error() {
+            Some(libc::ENOENT | libc::ENOTSUP | libc::EOPNOTSUPP) => Ok(false),
+            _ => Err(error),
+        };
+    }
+    let mut entry = std::ptr::null_mut();
+    // SAFETY: `acl` is the live ACL from above and `entry` a valid out
+    // pointer; the ACL is freed exactly once, after its last use.
+    let has_entry = unsafe { acl_get_entry(acl, ACL_FIRST_ENTRY, &mut entry) } == 0;
+    unsafe { acl_free(acl) };
+    Ok(has_entry)
+}
+
+/// See the Linux variant.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn has_extended_acl(_file: &std::fs::File) -> std::io::Result<bool> {
+    Ok(false)
+}
+
 /// Why a strict save refuses a config that is no longer what was read: the
 /// card-action editor's words, shared by [`write_config_strictly`]'s probe and
 /// the editor's last check.
@@ -1506,7 +1625,8 @@ const FOLDER_CHECK_MAX_LINKS: usize = 40;
 /// `O_NONBLOCK`, because a FIFO put in its place with no reader would hold the
 /// open (and the editor's lock) indefinitely, and `O_NOFOLLOW`, because
 /// `target` is already the end of its link chain. The handle must be a regular
-/// file; its metadata is answered. `None`: there is no file.
+/// file, and must carry no extended access ACL ([`has_extended_acl`], issue
+/// #824 audit A1); its metadata is answered. `None`: there is no file.
 fn probe_for_write(target: &Path) -> Result<Option<std::fs::Metadata>, String> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true);
@@ -1523,7 +1643,13 @@ fn probe_for_write(target: &Path) -> Result<Option<std::fs::Metadata>, String> {
             if !meta.is_file() {
                 return Err("it is not a regular file".to_string());
             }
-            Ok(Some(meta))
+            match has_extended_acl(&file) {
+                Ok(false) => Ok(Some(meta)),
+                Ok(true) => Err(CONFIG_HAS_ACL.to_string()),
+                Err(e) => Err(format!(
+                    "it cannot be checked for an access control list: {e}"
+                )),
+            }
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         #[cfg(unix)]
@@ -1550,10 +1676,16 @@ fn probe_for_write(target: &Path) -> Result<Option<std::fs::Metadata>, String> {
 /// Refused before anything is written: a folder on the path that other users
 /// can change ([`folder_others_can_change`], Unix), a file the write probe
 /// finds is not a regular file or is not the one read ([`probe_for_write`]).
+/// A file with an extended access ACL is refused at the probe, and a temp
+/// file that its folder gave an ACL is refused when it is created (issue #824
+/// audit A1, [`has_extended_acl`] says where an ACL is seen): the replacement
+/// keeps the file's mode but would not keep its ACL.
 /// The temp file is created owner-only (`0600` at the exclusive open, Unix)
 /// and stays so while it is written; `still_as_read` runs after it is written
 /// and synced: an `Err` from it (the caller's file changed since it was read)
-/// removes the temp file and refuses. Then the temp file takes the mode the
+/// removes the temp file and refuses. The probe then runs again, and a file
+/// whose [`FileStamp`] is no longer `expected`, or that now carries an ACL, is
+/// refused the same way (issue #824 audit A2). Then the temp file takes the mode the
 /// file had when it was read (a config this creates: `0600`; the process
 /// umask is not changed) and is renamed over the file. After the rename the folder is synced
 /// too, best effort, so that the new name reaches the disk; a failure there is
@@ -1603,6 +1735,56 @@ pub(crate) fn on_next_staged_file(hook: impl FnOnce(&std::fs::File) + 'static) {
     STAGED.with(|staged| *staged.borrow_mut() = Some(Box::new(hook)));
 }
 
+/// Test-only (issue #824 audit A1): give `path` the audit's POSIX ACL —
+/// `user::rw-, user:65534:r--, group::---, mask::r--, other::---`, so its mode
+/// reads `0640` while the owning group may not read it — as its access ACL,
+/// or, with `default`, as the default ACL of the folder `path` names (with
+/// `user::rwx`). An `Err` whose `raw_os_error` is `EOPNOTSUPP` means the file
+/// system keeps no ACL, and the caller skips.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn set_test_posix_acl(path: &Path, default: bool) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt as _;
+    const UNDEFINED: u32 = u32::MAX;
+    let owner_perm = if default { 7 } else { 6 };
+    // (tag, perm, id): ACL_USER_OBJ, ACL_USER, ACL_GROUP_OBJ, ACL_MASK,
+    // ACL_OTHER, in the tag order the kernel requires.
+    let entries: [(u16, u16, u32); 5] = [
+        (0x01, owner_perm, UNDEFINED),
+        (0x02, 4, 65534),
+        (0x04, 0, UNDEFINED),
+        (0x10, 4, UNDEFINED),
+        (0x20, 0, UNDEFINED),
+    ];
+    let mut value = 2u32.to_le_bytes().to_vec();
+    for (tag, perm, id) in entries {
+        value.extend_from_slice(&tag.to_le_bytes());
+        value.extend_from_slice(&perm.to_le_bytes());
+        value.extend_from_slice(&id.to_le_bytes());
+    }
+    let name = if default {
+        c"system.posix_acl_default"
+    } else {
+        c"system.posix_acl_access"
+    };
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: both strings are NUL-terminated and `value` outlives the call,
+    // which reads `value.len()` bytes from it.
+    let set = unsafe {
+        libc::setxattr(
+            path.as_ptr(),
+            name.as_ptr(),
+            value.as_ptr().cast(),
+            value.len(),
+            0,
+        )
+    };
+    if set == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
 /// [`write_config_strictly`] with the body write and sync supplied, so a test
 /// can make them fail.
 fn write_config_strictly_with(
@@ -1644,6 +1826,20 @@ fn write_config_strictly_with(
         let _ = std::fs::remove_file(&tmp);
         Err(reason)
     };
+    // Issue #824 audit A1: a staging file that came out of its exclusive
+    // create with an ACL got it from the folder, and would publish it.
+    match has_extended_acl(&file) {
+        Ok(false) => {}
+        Ok(true) => return discard(file, FOLDER_GIVES_ACL.to_string()),
+        Err(e) => {
+            return discard(
+                file,
+                format!(
+                    "the file made beside it cannot be checked for an access control list: {e}"
+                ),
+            );
+        }
+    }
     // The mode it is published with: the file's as read, or, for a config
     // this creates, owner-only (the staging file's own mode, set again here
     // in case the umask narrowed it further).
@@ -1681,6 +1877,15 @@ fn write_config_strictly_with(
     }
     if let Err(reason) = still_as_read() {
         return discard(file, reason);
+    }
+    // Issue #824 audit A2: the mode and owner published below are the ones
+    // read before staging, so the file must still have them (and still have
+    // no ACL), whatever the caller's own last check compared. This narrows
+    // the window; a change after it, before the rename, is not caught.
+    match probe_for_write(target) {
+        Ok(now) if now.as_ref().map(FileStamp::of) == expected => {}
+        Ok(_) => return discard(file, CONFIG_CHANGED_SINCE_READ.to_string()),
+        Err(reason) => return discard(file, reason),
     }
     if let Err(e) = file.set_permissions(published) {
         return discard(
@@ -4010,6 +4215,141 @@ mod tests {
 
         write_config_strictly(&path, &path, new, stamp(&path), || Ok(())).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), new);
+        assert!(temp_files_in(dir.path()).is_empty());
+    }
+
+    /// Issue #824 audit A1. Scenario: the config has the audit's ACL (mode
+    /// `0640`, but the owning group may not read it), then a strict save
+    /// runs. It is refused naming the ACL, because the replacement would keep
+    /// the mode and drop the ACL; the file keeps its bytes and its ACL, and no
+    /// temp file is left. Then the ACL is added only while the replacement is
+    /// staged, after the first check: the check before the rename refuses it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_strict_save_refuses_a_config_with_an_access_acl() {
+        let old = "default_command = \"old\"\n";
+        let new = b"default_command = \"new\"\n";
+        let dir = crate::test_temp::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, old).unwrap();
+        let stamp = |p: &Path| Some(FileStamp::of(&std::fs::metadata(p).unwrap()));
+        let has_acl = |p: &Path| has_extended_acl(&std::fs::File::open(p).unwrap()).unwrap();
+
+        let read = stamp(&path);
+        let staged_after_the_read =
+            std::rc::Rc::new(std::cell::RefCell::new(None::<std::io::Result<()>>));
+        {
+            let path = path.clone();
+            let slot = staged_after_the_read.clone();
+            on_next_staged_file(move |_| {
+                *slot.borrow_mut() = Some(set_test_posix_acl(&path, false));
+            });
+        }
+        let err = write_config_strictly(&path, &path, new, read, || Ok(())).unwrap_err();
+        match staged_after_the_read.borrow_mut().take() {
+            Some(Err(e)) if e.raw_os_error() == Some(libc::EOPNOTSUPP) => {
+                eprintln!(
+                    "SKIP: the test file system ({}) keeps no POSIX ACL: {e}",
+                    dir.path().display()
+                );
+                return;
+            }
+            Some(set) => set.unwrap(),
+            None => panic!("the staging hook did not run"),
+        }
+        assert_eq!(err, CONFIG_HAS_ACL, "an ACL added while staging is refused");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+        assert!(has_acl(&path), "the ACL stays");
+        assert!(temp_files_in(dir.path()).is_empty());
+
+        // The file now has the ACL from the start.
+        let err = write_config_strictly(&path, &path, new, stamp(&path), || Ok(())).unwrap_err();
+        assert_eq!(err, CONFIG_HAS_ACL);
+        assert!(err.contains("edit it by hand"), "{err}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+        assert!(has_acl(&path), "the ACL stays");
+        assert!(temp_files_in(dir.path()).is_empty());
+    }
+
+    /// Issue #824 audit A1. Scenario: a config with no ACL sits in a folder
+    /// that has a default ACL, which an exclusive create copies onto the
+    /// staging file. A strict save is refused naming the folder, the config
+    /// keeps its bytes and still has no ACL, and no temp file is left; a
+    /// config in a folder without one is still saved.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_strict_save_refuses_a_folder_whose_default_acl_new_files_inherit() {
+        let old = "default_command = \"old\"\n";
+        let new = b"default_command = \"new\"\n";
+        let dir = crate::test_temp::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, old).unwrap();
+        let stamp = |p: &Path| Some(FileStamp::of(&std::fs::metadata(p).unwrap()));
+        if let Err(e) = set_test_posix_acl(dir.path(), true) {
+            if e.raw_os_error() == Some(libc::EOPNOTSUPP) {
+                eprintln!(
+                    "SKIP: the test file system ({}) keeps no POSIX ACL: {e}",
+                    dir.path().display()
+                );
+                return;
+            }
+            panic!("set the folder's default ACL: {e}");
+        }
+        let err = write_config_strictly(&path, &path, new, stamp(&path), || Ok(())).unwrap_err();
+        assert_eq!(err, FOLDER_GIVES_ACL);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+        assert!(!has_extended_acl(&std::fs::File::open(&path).unwrap()).unwrap());
+        assert!(temp_files_in(dir.path()).is_empty());
+
+        let plain = crate::test_temp::tempdir().unwrap();
+        let path = plain.path().join("config.toml");
+        std::fs::write(&path, old).unwrap();
+        write_config_strictly(&path, &path, new, stamp(&path), || Ok(())).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), new);
+    }
+
+    /// Issue #824 audit A1, on macOS. Scenario: `chmod +a` gives the config
+    /// an extended ACL entry, and a strict save is refused naming the ACL;
+    /// then a config with none, in a folder with an inheritable entry, is
+    /// refused naming the folder. Either way the file keeps its bytes and no
+    /// temp file is left.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_strict_save_refuses_a_config_or_folder_with_an_extended_acl() {
+        let old = "default_command = \"old\"\n";
+        let new = b"default_command = \"new\"\n";
+        let stamp = |p: &Path| Some(FileStamp::of(&std::fs::metadata(p).unwrap()));
+        let chmod_a = |entry: &str, p: &Path| {
+            std::process::Command::new("/bin/chmod")
+                .arg("+a")
+                .arg(entry)
+                .arg(p)
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+
+        let dir = crate::test_temp::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, old).unwrap();
+        if !chmod_a("everyone deny write", &path) {
+            eprintln!(
+                "SKIP: chmod +a failed; the test file system ({}) may keep no ACL",
+                dir.path().display()
+            );
+            return;
+        }
+        let err = write_config_strictly(&path, &path, new, stamp(&path), || Ok(())).unwrap_err();
+        assert_eq!(err, CONFIG_HAS_ACL);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+        assert!(temp_files_in(dir.path()).is_empty());
+
+        let dir = crate::test_temp::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, old).unwrap();
+        assert!(chmod_a("everyone allow read,file_inherit", dir.path()));
+        let err = write_config_strictly(&path, &path, new, stamp(&path), || Ok(())).unwrap_err();
+        assert_eq!(err, FOLDER_GIVES_ACL);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
         assert!(temp_files_in(dir.path()).is_empty());
     }
 
