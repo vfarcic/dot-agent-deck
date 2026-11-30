@@ -1998,8 +1998,8 @@ impl TuiDeck {
     /// keystroke gated on a status update delivered over a SEPARATE async
     /// daemon round-trip (a hook-socket injection broadcast back to this
     /// attached client) there is no in-process signal a test can await instead
-    /// — unlike an in-process state flip (e.g. toggling the command-entry lock
-    /// via `Ctrl+e`, which is synchronous), the client may not yet have applied
+    /// — unlike an in-process state flip (e.g. toggling the split with
+    /// `Ctrl+l`, which is synchronous), the client may not yet have applied
     /// the broadcast the instant after it was sent. Repeatedly (re-)sends
     /// `bytes` until `needle` lands on the rendered grid or `timeout` elapses,
     /// so a keystroke sent slightly too early is simply retried rather than

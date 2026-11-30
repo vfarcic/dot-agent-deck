@@ -278,8 +278,7 @@ impl ContextPublications {
 /// Mode chip row is `[No mode] [Orch: remit-reassert] [schedule]`, so ONE
 /// Right selects the orchestration; selecting an orchestration hides the
 /// Command field, so a second Enter submits the form. Lands with the
-/// orchestrator (start) role focused in `PaneInput` mode. Mirrors
-/// `tests/e2e_orchestration_focus.rs::open_orchestration`.
+/// orchestrator (start) role focused in `PaneInput` mode.
 fn open_orchestration(deck: &TuiDeck) {
     deck.send_keys(b"\x0e"); // Ctrl+n -> directory picker
     deck.send_keys(b" "); // Space -> confirm current dir -> new-pane form
@@ -413,8 +412,7 @@ while IFS= read -r line; do
 done
 "#;
 
-/// The fixture's full daemon registry record for `role`. Mirrors
-/// `tests/e2e_orchestration_focus.rs::role_agent_record`.
+/// The fixture's full daemon registry record for `role`.
 fn role_agent_record(
     socket: &std::path::Path,
     role: &str,
@@ -438,8 +436,6 @@ fn role_agent_record(
 /// `ListAgents`/live-status join reports `SessionStatus::Compacting` for
 /// that pane — proof the daemon's state (not just the wire) reflects the
 /// change before the caller starts asserting on anything driven by it.
-/// Mirrors `tests/e2e_orchestration_focus.rs::inject_role_status`,
-/// specialized to the one event type this file needs.
 #[cfg(unix)]
 fn inject_compacting(
     deck: &TuiDeck,

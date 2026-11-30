@@ -55,10 +55,6 @@ pub enum Action {
     Dashboard,
     NewPane,
     ClosePane,
-    /// Toggle the deck-global command-entry lock — whether direct keystrokes
-    /// reach a focused non-orchestrator role pane's PTY. Claimed only on an
-    /// Orchestration tab in command mode (see `scope_orchestration_chord`).
-    ToggleOrchestrationLock,
     /// PRD #336: toggle the orchestration sidebar/pane-column split between
     /// the default 34/66 ratio and a narrower-sidebar 25/75. Global across
     /// orchestration tabs, though only pressable from one.
@@ -169,13 +165,6 @@ pub const ACTIONS: &[ActionSpec] = &[
         name: "close_pane",
         default: "Ctrl+w",
         description: "Close agent",
-    },
-    ActionSpec {
-        action: Action::ToggleOrchestrationLock,
-        section: Section::Global,
-        name: "toggle_orchestration_lock",
-        default: "Ctrl+e",
-        description: "Toggle orchestration command-entry lock",
     },
     ActionSpec {
         action: Action::ToggleOrchestrationSplit,
@@ -507,13 +496,22 @@ impl Action {
 /// instead)`. A config that still sets one keeps loading — the line is ignored
 /// like any unknown action — but its warning says the action is gone and why,
 /// rather than reading like a typo the user should go and correct.
-const REMOVED_ACTIONS: &[(Section, &str, &str)] = &[(
-    Section::Global,
-    "toggle_layout",
-    // PRD #312.
-    "the stacked/tiled layout toggle was removed: the focused agent always fills \
-     the pane column (zoom it with toggle_zoom, Ctrl+z by default); delete this line",
-)];
+const REMOVED_ACTIONS: &[(Section, &str, &str)] = &[
+    (
+        Section::Global,
+        "toggle_layout",
+        // PRD #312.
+        "the stacked/tiled layout toggle was removed: the focused agent always fills \
+         the pane column (zoom it with toggle_zoom, Ctrl+z by default); delete this line",
+    ),
+    (
+        Section::Global,
+        "toggle_orchestration_lock",
+        // Issue #445.
+        "the orchestration typing lock was removed: every agent pane on an orchestration \
+         tab takes what you type; delete this line",
+    ),
+];
 
 /// The note for an action name that [`REMOVED_ACTIONS`] lists, if it does.
 fn removed_action_note(section: Section, name: &str) -> Option<&'static str> {
@@ -526,8 +524,8 @@ fn removed_action_note(section: Section, name: &str) -> Option<&'static str> {
 /// The actions whose default `Ctrl+<letter>` chord also answers to the plain
 /// letter **in command mode** (PRD #1258): `d` (dashboard / back to the pane),
 /// `n` (new agent, unless the selected card is waiting for a permission answer,
-/// when `n` denies it as before), `w` (close, with its confirmation), `e`
-/// (orchestration lock, gated exactly as `Ctrl+E`) and `z` (zoom). In a pane every letter still goes to the agent, and the chords keep
+/// when `n` denies it as before), `w` (close, with its confirmation) and `z`
+/// (zoom). In a pane every letter still goes to the agent, and the chords keep
 /// working everywhere they did.
 ///
 /// Left out on purpose: the split toggle (`Ctrl+L`), because `l` is already
@@ -538,11 +536,10 @@ fn removed_action_note(section: Section, name: &str) -> Option<&'static str> {
 /// while it is still on its default chord — a remapped action gets none — and
 /// only while no other action is bound to that letter. Deny permission's `n`
 /// is the one binding that shares a letter instead of taking it.
-pub const PLAIN_LETTER_ALIASES: [Action; 5] = [
+pub const PLAIN_LETTER_ALIASES: [Action; 4] = [
     Action::Dashboard,
     Action::NewPane,
     Action::ClosePane,
-    Action::ToggleOrchestrationLock,
     Action::ToggleZoom,
 ];
 
@@ -1516,6 +1513,25 @@ new_pane = "Alt+n"
             KeybindingConfig::from_toml_str("[dashboard]\ntoggle_layout = \"x\"\n").unwrap();
         assert_eq!(warnings.len(), 1, "warnings: {warnings:?}");
         assert!(warnings[0].contains("unknown"), "{warnings:?}");
+    }
+
+    /// Issue #445: a config that still remaps the removed orchestration typing
+    /// lock keeps loading, its warning says the lock is gone, and `Ctrl+e` is
+    /// claimed by nothing, so it reaches the pane.
+    #[test]
+    fn removed_toggle_orchestration_lock_is_ignored_with_a_readable_warning() {
+        let (c, warnings) =
+            KeybindingConfig::from_toml_str("[global]\ntoggle_orchestration_lock = \"Alt+e\"\n")
+                .unwrap();
+        assert_eq!(warnings.len(), 1, "warnings: {warnings:?}");
+        let w = &warnings[0];
+        assert!(w.contains("[global] toggle_orchestration_lock"), "{w}");
+        assert!(w.contains("removed"), "{w}");
+        assert!(!w.contains("unknown"), "{w}");
+        assert_eq!(
+            c.action_for(&ev(KeyCode::Char('e'), KeyModifiers::CONTROL)),
+            None
+        );
     }
 
     #[test]

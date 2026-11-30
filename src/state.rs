@@ -2158,22 +2158,18 @@ pub struct AppState {
     /// event carrying no `agent_id` — i.e. by a producer that named no
     /// generation (issue #398, Greptile PR #443 finding #2).
     ///
-    /// Status is ordinarily just a display signal, but PRD #393 made one value
-    /// AUTHORITY-BEARING: a pane reporting `WaitingForInput` earns the
-    /// command-entry lock's carve-out and receives keystrokes that are
-    /// otherwise dropped. Before #398 an untagged report could not reach a
-    /// tagged session at all — it minted a rival, and
-    /// [`crate::ui::build_pane_status_for_gate`] then denied the pane for being
-    /// ambiguous. Removing the duplicate removed that incidental protection
-    /// too, so the denial is made explicit and intentional here rather than
+    /// Status is ordinarily just a display signal, but the deck also ACTS on
+    /// one value: a worker pane reporting `WaitingForInput` opens a waiting
+    /// episode that can notify its orchestrator
+    /// ([`Self::open_waiting_episode`]). Before #398 an untagged report could
+    /// not reach a tagged session at all — it minted a rival. Removing the
+    /// duplicate removed that incidental protection too, so the refusal to act
+    /// on an untagged status is made explicit and intentional here rather than
     /// being a side effect of a bug.
     ///
-    /// Only the GATE consults this. Cards, borders and tab colours keep showing
-    /// an untagged report as they always have — being unable to name a
+    /// Only that action consults this. Cards, borders and tab colours keep
+    /// showing an untagged report as they always have — being unable to name a
     /// generation makes a status untrustworthy to ACT on, not wrong to display.
-    /// Fails closed for legacy setups: a deck whose hooks are entirely pre-F9
-    /// gets no carve-out and reaches its panes with `Ctrl+d`, `Ctrl+e`, which is
-    /// the same trade [`crate::ui::build_pane_status_for_gate`] already makes.
     ///
     /// See #401 for the underlying reason a status report cannot be trusted on
     /// identity alone: the hook socket is unauthenticated.
@@ -5226,8 +5222,8 @@ impl AppState {
     ///   hold). The hook socket is unauthenticated, so a report that cannot
     ///   name the live generation does not get to start a notice about it;
     /// * the status was not set by an untagged producer
-    ///   ([`Self::untagged_status_panes`]) — the command-entry lock refuses to
-    ///   act on such a status, and so does this;
+    ///   ([`Self::untagged_status_panes`]), which cannot name the generation
+    ///   it speaks for;
     /// * the pane is an orchestration role pane with an outstanding commission
     ///   made to THIS agent — the delegation, not the status, is what makes this
     ///   orchestrator's business, and a later agent in the pane of a worker that
@@ -14761,8 +14757,8 @@ impl AppState {
         // `HashMap` by `pane_id`, so WHICH of the two statuses survived was
         // decided by `HashMap` iteration order and could differ between runs,
         // and the deck rendered two cards for one pane. The three consumers of
-        // that join (PRD #333 tab colour, PRD #373 focus steering, pane
-        // borders) each read an arbitrary one of the two.
+        // that join (PRD #333 tab colour, pane borders) each read an arbitrary
+        // one of the two.
         //
         // That shape is not malformed input. It is what PRD #110 deliberately
         // preserves for pre-F9 hook scripts, and what any producer emits when
@@ -21743,8 +21739,8 @@ mod tests {
     }
 
     /// Greptile PR #443 finding #2. Adoption gave an untagged producer a route
-    /// to a real session's status, and `WaitingForInput` is authority-bearing
-    /// (PRD #393). The pane is therefore marked, and a later TAGGED frame
+    /// to a real session's status, and the deck acts on `WaitingForInput`
+    /// (`open_waiting_episode`). The pane is therefore marked, and a later TAGGED frame
     /// clears the mark so one legacy event cannot poison the pane for good.
     #[test]
     fn untagged_status_marks_the_pane_and_a_tagged_frame_clears_it() {
