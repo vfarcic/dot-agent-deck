@@ -1053,6 +1053,7 @@ fn fleet_view_message_001_exact_targeted_message_tracks_acknowledgement() {
     let unit_before = ids(&test, &unit);
     let other_before = ids(&test, &other);
     let message = json!({"op":"send-fleet-view-message", "dispatcher_pane_id":dispatcher.id,
+        "expected_agent_id":dispatcher.agent,
         "text":CONTROL_TEXT, "request_id":"fleet-message-2616-dedupe"});
     let first = inbox::attach(&test.daemon, message.clone());
     assert_eq!(first["ok"], true, "SendFleetViewMessage: {first}");
@@ -1117,6 +1118,7 @@ fn fleet_view_message_001_exact_targeted_message_tracks_acknowledgement() {
         let refused = inbox::attach(
             &test.daemon,
             json!({"op":"send-fleet-view-message", "dispatcher_pane_id":dispatcher.id,
+                "expected_agent_id":dispatcher.agent,
                 "text":blank, "request_id":format!("fleet-message-blank-{}", blank.len())}),
         );
         assert_eq!(refused["ok"], false, "blank message: {refused}");
@@ -1151,6 +1153,108 @@ fn fleet_view_message_001_exact_targeted_message_tracks_acknowledgement() {
             "daemon must advertise {capability}: {hello}"
         );
     }
+}
+
+/// Scenario: Send a message to a dispatcher, then stop it and start a replacement in the same pane before it has composed any view. A stale field naming the old agent is refused without posting anything, and the old request id cannot be reused to send to the replacement; a fresh request bound to the replacement reaches only that agent.
+#[test]
+#[spec("fleet-view/message/002")]
+fn fleet_view_message_002_a_reused_pane_refuses_the_old_dispatchers_message() {
+    let test = FleetDeck::new(&[]);
+    let first = test.dispatcher("fleet-message-restart");
+    let pane_id = first.id.clone();
+    let old_agent = first.agent.clone();
+    let message = |agent: &str, request_id: &str| {
+        json!({"op":"send-fleet-view-message", "dispatcher_pane_id":pane_id,
+            "expected_agent_id":agent, "text":CONTROL_TEXT, "request_id":request_id})
+    };
+    let initial = inbox::attach(
+        &test.daemon,
+        message(&old_agent, "fleet-message-generation-dedupe"),
+    );
+    assert_eq!(initial["ok"], true, "initial generation: {initial}");
+    inbox::fetch(&test.daemon, &first, true);
+    drop(first);
+    assert!(
+        common::wait_until(common::load_scaled(WAIT), || {
+            list(&test)["dispatchers"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|row| row["dispatcher_pane_id"] != pane_id.as_str())
+        }),
+        "the old dispatcher must stop before pane reuse: {}",
+        list(&test)
+    );
+    let second = test.dispatcher("fleet-message-restart");
+    assert_eq!(second.id, pane_id, "the pane is reused");
+    assert_ne!(
+        second.agent, old_agent,
+        "the replacement has a new agent identity"
+    );
+    assert!(
+        entry(&test, &second)["view"].is_null(),
+        "identity binding works before a view exists"
+    );
+    let before = ids(&test, &second);
+    let stale = inbox::attach(
+        &test.daemon,
+        message(&old_agent, "fleet-message-stale-generation"),
+    );
+    assert_eq!(
+        stale["ok"], false,
+        "a message from the old dispatcher's field must be refused: {stale}"
+    );
+    let reason = stale["error"]
+        .as_str()
+        .expect("replacement refusal reason")
+        .to_lowercase();
+    assert!(
+        reason.contains("dispatcher")
+            && (reason.contains("changed")
+                || reason.contains("replaced")
+                || reason.contains("agent")),
+        "{stale}"
+    );
+    assert_eq!(
+        ids(&test, &second),
+        before,
+        "a stale field posts no trusted message to the replacement"
+    );
+
+    let reused = inbox::attach(
+        &test.daemon,
+        message(&second.agent, "fleet-message-generation-dedupe"),
+    );
+    assert_eq!(
+        reused["ok"], false,
+        "dedupe must include the expected agent identity: {reused}"
+    );
+    assert_eq!(
+        ids(&test, &second),
+        before,
+        "a cross-generation retry posts nothing"
+    );
+    let fresh = inbox::attach(
+        &test.daemon,
+        message(&second.agent, "fleet-message-new-generation"),
+    );
+    assert_eq!(fresh["ok"], true, "fresh replacement message: {fresh}");
+    let added: Vec<_> = messages(&test, &second)
+        .into_iter()
+        .filter(|message| !before.contains(&message["id"].as_str().unwrap().to_owned()))
+        .collect();
+    assert_eq!(
+        added.len(),
+        1,
+        "only the correctly addressed message is posted: {added:?}"
+    );
+    assert_eq!(added[0]["bind_agent"], second.agent);
+    assert_eq!(
+        message_body(&added[0]),
+        format!(
+            "Message from the user in Fleet: {CONTROL_TEXT}\nAfter acting on this press, send an updated fleet view with dot-agent-deck fleet send."
+        )
+    );
 }
 
 /// The `view_id` the listing gives `pane`'s stored view.

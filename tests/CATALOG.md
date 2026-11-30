@@ -18576,6 +18576,13 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** desktop message entry, live agent response or standing-preference storage.
 - **Platform coverage:** mac+linux.
 
+##### fleet-view/message/002 — A stale message field cannot address a replacement dispatcher in the same pane.
+- **Layer:** L2 headless daemon, attach and inbox, lane 1 (`tests/e2e_fleet_view.rs`).
+- **Agent:** two successive recording stand-in dispatchers in one pane.
+- **Asserts:** the message request carries `expected_agent_id`; after pane reuse, the old displayed identity is refused with a reason and posts no trusted message to the replacement, even before any view exists; the old request id cannot be reused for a different agent identity; a fresh request bound to the replacement posts exactly one correctly marked message to that agent.
+- **Does not assert:** desktop identity capture (desktop/fleet-view/023 and /025 cover it), real agent response or cross-user socket access.
+- **Platform coverage:** mac+linux.
+
 #### fleet-view/live
 
 ##### fleet-view/live/001 — A real dispatcher follows repository guidance, composes version-two Items and revises its view after a control.
@@ -18641,21 +18648,21 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 ##### desktop/fleet-view/023 — Messages target each dispatcher and retain receipts until that dispatcher's next revision.
 - **Layer:** desktop jsdom (`desktop/src/components/fleet-view-items.test.tsx`).
 - **Agent:** none; synthetic message request and listing updates.
-- **Asserts:** each of two stacked dispatchers' fields targets its own dispatcher with exact text; sending clears the field without locking it, and another message can be sent immediately with a fresh request id; the ledger drives a queued then `Sent HH:MM · delivered` receipt, which survives another dispatcher's revision and disappears at its own next revision even with the old ledger retained; refusal preserves the draft and visibly shows Not sent with the reason.
+- **Asserts:** each of two stacked dispatchers' fields targets its own displayed agent identity with exact text; sending clears the field without locking it, and another message can be sent immediately with a fresh request id; the ledger drives a queued then `Sent HH:MM · delivered` receipt, which survives another dispatcher's revision and disappears at its own next revision even with the old ledger retained; refusal preserves the draft and visibly shows Not sent with the reason. Queued non-delivery restores the exact sent text when the field is empty, preserves a newer draft and offers an explicit Restore message control; a late delivered listing clears Not confirmed, and reopening Fleet reconstructs a current-revision message receipt from the ledger without local send state.
 - **Does not assert:** daemon acknowledgement or standing preferences.
 - **Platform coverage:** browser-independent React behavior.
 
 ##### desktop/fleet-view/024 — Message, reference opening and Item details have voice commands.
 - **Layer:** desktop vitest (`desktop/src/lib/fleet-view-voice.test.ts`).
 - **Agent:** none.
-- **Asserts:** messageFleetDispatcher, openFleetReference and toggleFleetItem are voice enabled, each with one matching overview row in the embedded commands.toml.
+- **Asserts:** messageFleetDispatcher, openFleetReference and toggleFleetItem are voice enabled, each with one matching overview row in the embedded commands.toml; the message row accepts an `agent` target of kind `agent_ref` and exact dictated `text` of kind `reply_text`.
 - **Does not assert:** transcription or model command selection.
 - **Platform coverage:** browser-independent registry/table contract.
 
 ##### desktop/fleet-view/025 — Dictating a message sends its exact text to the dispatcher.
 - **Layer:** desktop jsdom (`desktop/src/components/AgentCardsVoice.test.tsx`), real shell, voice panel and dispatch seam.
 - **Agent:** none; microphone and resolved utterance stand-ins.
-- **Asserts:** `messageFleetDispatcher` / `message_fleet_dispatcher` supplies dictated text to an initially empty message field and sends it to its dispatcher through sendFleetViewMessage, without a PromptButton request; the field clears and stays usable.
+- **Asserts:** `messageFleetDispatcher` / `message_fleet_dispatcher` supplies dictated text to an initially empty message field and sends it to its dispatcher through sendFleetViewMessage, without a PromptButton request; the field clears and stays usable. A single dispatcher needs no target; an `agent_ref` targets either of two stacked dispatchers, on the same deck or different decks reusing a pane id, with exactly one send bound to the displayed agent identity and the correct deck; existing drafts remain intact.
 - **Does not assert:** transcription or model command selection.
 - **Platform coverage:** browser-independent React behavior.
 
@@ -18704,7 +18711,7 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 ##### desktop/fleet-view/032 — Sibling choices lock while other decisions stay usable.
 - **Layer:** desktop jsdom (`desktop/src/components/fleet-view-pressed.test.tsx`), real overview and renderer.
 - **Agent:** none; send acknowledgement and listing stand-ins.
-- **Asserts:** after a delivered press, the other actions of that Item or buttons of that card are disabled, without being marked as individually pressed; clicking a sibling sends nothing, while another Item or card remains enabled and sends its own action.
+- **Asserts:** a deferred press immediately disables the other actions of that Item or buttons of that card, while another decision stays usable; definitive refusal releases the choices, acceptance holds them until a newer revision. After a delivered press, siblings stay disabled without being marked as individually pressed; clicking a sibling sends nothing, while another Item or card can send its own action. An outer Card with its own buttons and two nested Card or Item decisions holds only the nearest decision's buttons, in both outer-to-inner and inner-to-outer directions.
 - **Does not assert:** real agent action or decisions spread across multiple cards.
 - **Platform coverage:** browser-independent React behavior.
 

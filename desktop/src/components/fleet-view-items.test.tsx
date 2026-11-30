@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentOverview } from "./AgentOverview";
-import { DEFAULT_DESKTOP_SETTINGS } from "../lib/bridge";
+import { DEFAULT_DESKTOP_SETTINGS, FleetControlUnanswered } from "../lib/bridge";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
 import { PrBrowserHostContext, type PrBrowserHost } from "../lib/prBrowser";
 import { COMPOSED_AT, DECK, PANE, SENT_AT, VIEW_ID, clockAt, fleetRuntime, fleetViews, messagesWith, type FleetViews } from "../test/fleetView";
@@ -200,7 +200,7 @@ describe("desktop/fleet-view — checked references, Items and message (issue #2
     fireEvent.change(within(article).getByRole("textbox", { name: MESSAGE_LABEL }), { target: { value: text } });
     await act(async () => { fireEvent.click(within(article).getByRole("button", { name: "Send" })); });
     expect(runtime.sendFleetViewMessage).toHaveBeenCalledTimes(1);
-    expect(runtime.sendFleetViewMessage).toHaveBeenCalledWith({ dispatcherPaneId: "second-dispatcher", text, requestId: expect.any(String) });
+    expect(runtime.sendFleetViewMessage).toHaveBeenCalledWith({ dispatcherPaneId: "second-dispatcher", expectedAgentId: "second", text, requestId: expect.any(String) });
     expect(runtime.sendFleetControl).not.toHaveBeenCalled();
     expect(field()).toHaveValue("");
     expect(field()).toBeEnabled();
@@ -208,7 +208,7 @@ describe("desktop/fleet-view — checked references, Items and message (issue #2
     expect(within(article).getByRole("button", { name: "Send" })).toBeEnabled();
     await act(async () => { fireEvent.click(within(article).getByRole("button", { name: "Send" })); });
     expect(runtime.sendFleetViewMessage).toHaveBeenCalledTimes(2);
-    expect(runtime.sendFleetViewMessage.mock.calls[1][0]).toEqual({ dispatcherPaneId: "second-dispatcher", text: "Another instruction immediately.", requestId: expect.any(String) });
+    expect(runtime.sendFleetViewMessage.mock.calls[1][0]).toEqual({ dispatcherPaneId: "second-dispatcher", expectedAgentId: "second", text: "Another instruction immediately.", requestId: expect.any(String) });
     expect(runtime.sendFleetViewMessage.mock.calls[1][0].requestId).not.toBe(runtime.sendFleetViewMessage.mock.calls[0][0].requestId);
     expect(field()).toHaveValue("");
 
@@ -216,7 +216,7 @@ describe("desktop/fleet-view — checked references, Items and message (issue #2
     fireEvent.change(within(firstArticle).getByRole("textbox", { name: MESSAGE_LABEL }), { target: { value: "Tell the first dispatcher." } });
     await act(async () => { fireEvent.click(within(firstArticle).getByRole("button", { name: "Send" })); });
     expect(runtime.sendFleetViewMessage).toHaveBeenCalledTimes(3);
-    expect(runtime.sendFleetViewMessage.mock.calls[2][0]).toEqual({ dispatcherPaneId: PANE, text: "Tell the first dispatcher.", requestId: expect.any(String) });
+    expect(runtime.sendFleetViewMessage.mock.calls[2][0]).toEqual({ dispatcherPaneId: PANE, expectedAgentId: "fleet-dispatcher", text: "Tell the first dispatcher.", requestId: expect.any(String) });
     const request = runtime.sendFleetViewMessage.mock.calls[1][0];
     expect(request.requestId.length).toBeGreaterThan(0);
     const next = structuredClone(views);
@@ -251,10 +251,85 @@ describe("desktop/fleet-view — checked references, Items and message (issue #2
     const draft = "Keep this draft — do not discard it.";
     fireEvent.change(field, { target: { value: draft } });
     await act(async () => { fireEvent.click(within(article).getByRole("button", { name: "Send" })); });
-    expect(runtime.sendFleetViewMessage).toHaveBeenCalledWith({ dispatcherPaneId: PANE, text: draft, requestId: expect.any(String) });
+    expect(runtime.sendFleetViewMessage).toHaveBeenCalledWith({ dispatcherPaneId: PANE, expectedAgentId: "fleet-dispatcher", text: draft, requestId: expect.any(String) });
     expect(field).toHaveValue(draft);
     expect(field).toBeEnabled();
     expect(within(article).getByRole("alert")).toHaveTextContent(/Not sent.*dispatcher closed before delivery/);
     expect(within(article).getByRole("button", { name: "Send" })).toBeEnabled();
+  });
+
+  /// Scenario: a message first queues, then the ledger reports that the dispatcher closed before delivery. Fleet restores its exact text to an empty field, preserves any newer draft, and offers Restore message to recover the failed text explicitly.
+  it.each([false, true])("desktop/fleet-view/023: queued non-delivery restores the sent message without losing a newer draft (%s)", async (newerDraft) => {
+    const views = fleetViews(messagesWith([]));
+    const runtime = { ...fleetRuntime(views), sendFleetViewMessage: vi.fn(async (_request: { requestId: string; text: string }) => ({ messageId: "m-queued-message" })) };
+    const tree = (current = views) => <AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: current } }} onNavigate={() => undefined} />;
+    const drawn = render(tree());
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    const article = () => screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
+    const field = () => within(article()).getByRole("textbox", { name: MESSAGE_LABEL });
+    const text = "  Keep the exact failed instruction — café.\nTry it again.  ";
+    fireEvent.change(field(), { target: { value: text } });
+    await act(async () => { fireEvent.click(within(article()).getByRole("button", { name: "Send" })); });
+    expect(field()).toHaveValue("");
+    const queued = structuredClone(views);
+    const delivery = { requestId: runtime.sendFleetViewMessage.mock.calls[0][0].requestId, sourceComponentId: "fleet-view-message", text, sentAt: SENT_AT, state: "queued" as const, revision: 7 };
+    queued.dispatchers[0].deliveries = [delivery];
+    drawn.rerender(tree(queued));
+    expect(within(article()).getByRole("status")).toHaveTextContent(/queued/);
+    const draft = "A newer instruction I am still writing.";
+    if (newerDraft) fireEvent.change(field(), { target: { value: draft } });
+    const failed = structuredClone(queued);
+    failed.dispatchers[0].deliveries = [{ ...delivery, state: "not_delivered", ...{ detail: "dispatcher closed before delivery" } }];
+    drawn.rerender(tree(failed));
+    expect(article()).toHaveTextContent(/Not sent.*dispatcher closed before delivery/);
+    await waitFor(() => expect(field()).toHaveValue(newerDraft ? draft : text));
+    if (newerDraft) {
+      await act(async () => { fireEvent.click(within(article()).getByRole("button", { name: "Restore message" })); });
+      expect(field()).toHaveValue(text);
+    }
+    expect(within(article()).getByRole("button", { name: "Send" })).toBeEnabled();
+    expect(runtime.sendFleetViewMessage).toHaveBeenCalledTimes(1);
+  });
+
+  /// Scenario: a send loses its answer but the next delivery listing confirms the same request arrived. The Not confirmed alert disappears, the delivered receipt remains, and leaving then reopening the overview reconstructs that receipt from the current revision's ledger.
+  it("desktop/fleet-view/023: a late delivered listing clears uncertainty and survives remount at the same revision", async () => {
+    const views = fleetViews(messagesWith([]));
+    const runtime = { ...fleetRuntime(views), sendFleetViewMessage: vi.fn(async (_request: { requestId: string; text: string }) => ({ messageId: "m-late-message" })) };
+    runtime.sendFleetViewMessage.mockRejectedValueOnce(new FleetControlUnanswered("the deck's answer was lost"));
+    const tree = (current = views) => <AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: current } }} onNavigate={() => undefined} />;
+    const drawn = render(tree());
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    const article = () => screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
+    const text = "Show what needs my decision.";
+    fireEvent.change(within(article()).getByRole("textbox", { name: MESSAGE_LABEL }), { target: { value: text } });
+    await act(async () => { fireEvent.click(within(article()).getByRole("button", { name: "Send" })); });
+    expect(within(article()).getByRole("alert")).toHaveTextContent(/not confirmed/i);
+    const delivered = structuredClone(views);
+    delivered.dispatchers[0].deliveries = [{ requestId: runtime.sendFleetViewMessage.mock.calls[0][0].requestId, sourceComponentId: "fleet-view-message", text, sentAt: SENT_AT, state: "delivered", ...{ revision: 7 } }];
+    drawn.rerender(tree(delivered));
+    expect(within(article()).getByRole("status")).toHaveTextContent(`Sent ${clockAt(SENT_AT)} · delivered`);
+    await waitFor(() => expect(within(article()).queryByRole("alert")).toBeNull());
+    drawn.unmount();
+    render(tree(delivered));
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    expect(within(article()).getByRole("status")).toHaveTextContent(`Sent ${clockAt(SENT_AT)} · delivered`);
+    expect(within(article()).queryByRole("alert")).toBeNull();
+    expect(runtime.sendFleetViewMessage).toHaveBeenCalledTimes(1);
+  });
+
+  /// Scenario: reopen Fleet with a delivered message already in the current revision's ledger and no local send state. Its delivered receipt appears immediately, then disappears when the dispatcher's next revision arrives even though the historical delivery remains listed.
+  it("desktop/fleet-view/023: reopening Fleet reconstructs only the current revision's message receipt", () => {
+    const views = fleetViews(messagesWith([]));
+    views.dispatchers[0].deliveries = [{ requestId: "restored-message", sourceComponentId: "fleet-view-message", text: "Keep this receipt", sentAt: SENT_AT, state: "delivered", ...{ revision: 7 } }];
+    const runtime = fleetRuntime(views);
+    const tree = (current = views) => <AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: current } }} onNavigate={() => undefined} />;
+    const drawn = render(tree());
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    const article = () => screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
+    expect(within(article()).getByRole("status")).toHaveTextContent(`Sent ${clockAt(SENT_AT)} · delivered`);
+    const newer = structuredClone(views);
+    newer.dispatchers[0].view!.revision += 1;
+    drawn.rerender(tree(newer));
+    expect(within(article()).queryByRole("status")).toBeNull();
   });
 });

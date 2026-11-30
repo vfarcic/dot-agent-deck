@@ -8,7 +8,7 @@ import { createFixtureSnapshot, FIXTURE_DAEMON_ID } from "../data/fixture";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
 import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures, type DesktopSettingsDto, type VoiceResultDto, type VoiceStatusDto } from "../lib/bridge";
 import { VOICE_ACTIONS } from "../lib/voiceActions";
-import { COMPOSED_AT, PANE, fleetRuntime, fleetViews, messagesWith } from "../test/fleetView";
+import { COMPOSED_AT, DECK, PANE, fleetRuntime, fleetViews, messagesWith } from "../test/fleetView";
 import type { AgentCardAction, AgentCardEntry, DeckActionResult, DeckRuntimeState } from "../types";
 
 vi.mock("./TerminalViewport", () => ({
@@ -216,13 +216,16 @@ async function speak(resolveVoice: ReturnType<typeof vi.fn>) {
 }
 
 /** The existing microphone/resolved-answer convention, with Fleet's real shell and renderer. */
-function renderFleetSpoken(invoke: string, action: string, text?: string, layout: "Item" | "Card" = "Item") {
+function renderFleetSpoken(invoke: string, action: string, text?: string, layout: "Item" | "Card" = "Item", messaging?: { stacked: "same-deck" | "different-decks"; target: "first" | "second" }) {
   let started = false;
   let delivered = false;
   const status = (state: VoiceStatusDto["state"]): VoiceStatusDto => ({ state, capturedMs: 900, maxMs: 30_000, capped: false, available: true, backend: "remote" });
   const outcome = {
     kind: "dispatch", transcript: `${action} ${text ?? ""}`, action, invoke,
-    params: text === undefined ? [] : [{ name: "text", kind: invoke === "messageFleetDispatcher" ? "command_text" : "card_action", spoken: text, value: text, label: text }],
+    params: [
+      ...(text === undefined ? [] : [{ name: "text", kind: invoke === "messageFleetDispatcher" ? "reply_text" : "card_action", spoken: text, value: text, label: text }]),
+      ...(messaging === undefined ? [] : [{ name: "agent", kind: "agent_ref", spoken: messaging.target === "first" ? "Fleet dispatcher" : "Second dispatcher", label: messaging.target === "first" ? "Fleet dispatcher" : "Second dispatcher", value: messaging.target === "first" ? "fleet-dispatcher" : "second-fleet-dispatcher", deckId: messaging.target === "second" && messaging.stacked === "different-decks" ? "other-fleet-deck" : DECK }]),
+    ],
     sentence: "Done.",
   } as VoiceResultDto["outcome"];
   const resolveVoice = vi.fn(async (): Promise<VoiceResultDto> => ({ outcome, resolveMs: null, backend: "stub" }));
@@ -240,8 +243,19 @@ function renderFleetSpoken(invoke: string, action: string, text?: string, layout
   Object.assign(views.dispatchers[0].view!, { catalogVersion: 2 });
   views.dispatchers[0].checkedRefs = { reference: { type: "reference", field: "reference", kind: "issue", claim: "o/r#7", repo: "o/r", number: 7, url: "https://github.com/o/r/issues/7", result: { status: "checked", title: "Fleet voice decision", state: "open", checked_at: COMPOSED_AT, stale: false } } };
   const sendFleetViewMessage = vi.fn(async (_request: { dispatcherPaneId: string; text: string; requestId: string }) => ({ messageId: "m-voice-message" }));
+  const base = fleetRuntime(views);
+  const second = { ...structuredClone(views.dispatchers[0]), dispatcherPaneId: messaging?.stacked === "different-decks" ? PANE : "second-fleet-pane", agentId: "second-fleet-dispatcher", name: "Second dispatcher" };
+  const secondAgent = { ...base.snapshot.agents[0], id: second.agentId, displayName: second.name, paneId: second.dispatcherPaneId, daemonId: messaging?.stacked === "different-decks" ? "other-fleet-deck" : DECK };
+  if (messaging?.stacked === "same-deck") {
+    views.dispatchers.push(second);
+    base.snapshot.agents.push(secondAgent);
+  }
+  if (messaging?.stacked === "different-decks") {
+    base.fleet.push({ ...base.snapshot, connection: { ...base.snapshot.connection, deckId: "other-fleet-deck", socketPath: "deploy@fleet-box" }, agents: [secondAgent] });
+    base.fleetViews["other-fleet-deck"] = { dispatchers: [second], unownedAgents: [] };
+  }
   const runtime = {
-    ...fleetRuntime(views), ...settingsStore(), sendFleetViewMessage, resolveVoice,
+    ...base, ...settingsStore(), sendFleetViewMessage, resolveVoice,
     voiceStatus: vi.fn(async () => { if (started && !delivered) { delivered = true; return status("done"); } return status(started ? "recording" : "idle"); }),
     voiceStart: vi.fn(async () => { started = true; return status("recording"); }),
     voiceStop: vi.fn(async () => ({ outcome: { kind: "heard" as const, transcript: "", sentence: "Heard." }, transcribeMs: null, backend: "remote" as const, audioMs: 900 })),
@@ -273,10 +287,32 @@ describe("desktop/fleet-view — spoken Item, reference and message controls", (
     expect(screen.getByRole("textbox", { name: "Message the dispatcher" })).toHaveValue("");
     await speak(resolveVoice);
     await waitFor(() => expect(sendFleetViewMessage).toHaveBeenCalledTimes(1));
-    expect(sendFleetViewMessage).toHaveBeenCalledWith({ dispatcherPaneId: PANE, text, requestId: expect.any(String) });
+    expect(sendFleetViewMessage).toHaveBeenCalledWith({ dispatcherPaneId: PANE, expectedAgentId: "fleet-dispatcher", text, requestId: expect.any(String) });
     expect(runtime.sendFleetControl).not.toHaveBeenCalled();
     expect(screen.getByRole("textbox", { name: "Message the dispatcher" })).toHaveValue("");
     expect(screen.getByRole("textbox", { name: "Message the dispatcher" })).toBeEnabled();
+  });
+
+  /// Scenario: with two dispatchers stacked on one deck or on different decks that reuse a pane id, speak a message naming either header's dispatcher through an agent reference. Exactly the dictated text reaches only that dispatcher's field target, including its deck and displayed agent identity, and the other draft remains untouched.
+  it.each([["same-deck", "first"], ["same-deck", "second"], ["different-decks", "first"], ["different-decks", "second"]] as const)("desktop/fleet-view/025: voice messages the %s stack's %s dispatcher", async (stacked, target) => {
+    const text = "Explain this decision — keep my exact words.";
+    const { resolveVoice, sendFleetViewMessage, runtime } = renderFleetSpoken("messageFleetDispatcher", "message_fleet_dispatcher", text, "Item", { stacked, target });
+    const articles = screen.getAllByTestId(/^fleet-view-dispatcher-/);
+    expect(articles).toHaveLength(2);
+    for (const article of articles) {
+      const name = within(article).getByTestId("fleet-view-header").textContent!.includes("Second dispatcher") ? "second" : "first";
+      fireEvent.change(within(article).getByRole("textbox", { name: "Message the dispatcher" }), { target: { value: `Keep the ${name} draft` } });
+    }
+    await speak(resolveVoice);
+    await waitFor(() => expect(sendFleetViewMessage, screen.queryByTestId("voice-report")?.textContent ?? "Waiting for the targeted voice message").toHaveBeenCalledTimes(1));
+    const request = { dispatcherPaneId: target === "first" || stacked === "different-decks" ? PANE : "second-fleet-pane", expectedAgentId: target === "first" ? "fleet-dispatcher" : "second-fleet-dispatcher", text, requestId: expect.any(String) };
+    if (stacked === "different-decks") expect(sendFleetViewMessage).toHaveBeenCalledWith(request, target === "first" ? DECK : "other-fleet-deck");
+    else expect(sendFleetViewMessage).toHaveBeenCalledWith(request);
+    expect(runtime.sendFleetControl).not.toHaveBeenCalled();
+    for (const article of articles) {
+      const name = within(article).getByTestId("fleet-view-header").textContent!.includes("Second dispatcher") ? "second" : "first";
+      expect(within(article).getByRole("textbox", { name: "Message the dispatcher" })).toHaveValue(`Keep the ${name} draft`);
+    }
   });
 
   /// Scenario: say Open Fleet voice decision while its checked reference is on screen. The app opens its own GitHub browser on that issue, just as clicking the reference does.

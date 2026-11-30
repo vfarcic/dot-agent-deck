@@ -13,6 +13,13 @@ const START = "Start this decision";
 const HOLD = "Hold this decision";
 const OTHER = "Act on another decision";
 
+function deferred() {
+  let resolve!: (result: { messageId: string }) => void;
+  let reject!: (reason: Error) => void;
+  const promise = new Promise<{ messageId: string }>((accept, refuse) => { resolve = accept; reject = refuse; });
+  return { promise, resolve, reject };
+}
+
 function decisionViews(kind: "Card" | "Item" = "Card") {
   const group = (id: string, actions: string[]) => kind === "Item"
     ? { id, component: kind, reference: `${id}-ref`, summary: id, recommendation: "Choose an action", actions, details: [] }
@@ -28,6 +35,20 @@ function decisionViews(kind: "Card" | "Item" = "Card") {
   (messages[1] as { updateComponents: { components: { children?: string[] }[] } }).updateComponents.components[0].children = ["first", "second"];
   const views = fleetViews(messages);
   Object.assign(views.dispatchers[0].view!, { catalogVersion: 2 });
+  return views;
+}
+
+function nestedDecisionViews(kind: "Card" | "Item") {
+  const views = decisionViews(kind);
+  const nodes = (views.dispatchers[0].view!.messages[1] as { updateComponents: { components: Record<string, unknown>[] } }).updateComponents.components;
+  nodes[0].children = ["outer"];
+  nodes.push(
+    { id: "outer", component: "Card", children: ["outer-start", "outer-hold", "first", "second"] },
+    { id: "outer-start", component: "PromptButton", agent: "dispatcher", text: "Act on outer decision" },
+    { id: "outer-hold", component: "PromptButton", agent: "dispatcher", text: "Hold outer decision" },
+    { id: "other-hold", component: "PromptButton", agent: "dispatcher", text: "Hold another decision" },
+  );
+  nodes.find((node) => node.id === "second")![kind === "Card" ? "children" : "actions"] = ["other", "other-hold"];
   return views;
 }
 
@@ -49,6 +70,53 @@ function withDelivery(views: FleetViews, requestId: string, state: "queued" | "d
 }
 
 describe("desktop/fleet-view — pressed decisions", () => {
+  /// Scenario: press Start while the deck's reply remains unresolved and try Hold on the same Card or Item. The sibling is immediately disabled while another decision stays usable; refusal releases both choices, and acceptance holds them until a newer view arrives.
+  it.each(["Card", "Item"] as const)("desktop/fleet-view/032: an in-flight %s press holds siblings through acceptance and releases on refusal", async (kind) => {
+    const views = decisionViews(kind);
+    const { runtime, update } = draw(views);
+    const refused = deferred();
+    runtime.sendFleetControl.mockImplementationOnce(() => refused.promise);
+    await click();
+    expect(button()).toBeDisabled();
+    expect(button(HOLD), "the first unresolved send must immediately hold its decision's sibling").toBeDisabled();
+    expect(button(OTHER)).toBeEnabled();
+    await click(HOLD);
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
+    await act(async () => { refused.reject(new Error("dispatcher closed before delivery")); });
+    expect(screen.getByTestId(`fleet-view-dispatcher-${PANE}`)).toHaveTextContent(/Not sent.*dispatcher closed before delivery/);
+    expect(button()).toBeEnabled();
+    expect(button(HOLD)).toBeEnabled();
+
+    const accepted = deferred();
+    runtime.sendFleetControl.mockImplementationOnce(() => accepted.promise);
+    await click();
+    expect(button(HOLD)).toBeDisabled();
+    await act(async () => { accepted.resolve({ messageId: "m-deferred-press" }); });
+    expect(button()).toHaveAttribute("aria-pressed", "true");
+    expect(button(HOLD)).toBeDisabled();
+    update(structuredClone(views));
+    expect(button(HOLD)).toBeDisabled();
+    const newer = structuredClone(views);
+    newer.dispatchers[0].view!.revision += 1;
+    update(newer);
+    await waitFor(() => expect(button()).toBeEnabled());
+    expect(button(HOLD)).toBeEnabled();
+    expect(button()).not.toHaveAttribute("aria-pressed", "true");
+  });
+
+  /// Scenario: an outer Card has its own two buttons and two nested Card or Item decisions with two buttons each. Pressing in either direction holds only the chosen decision's buttons and leaves all buttons of the other decisions usable.
+  it.each([["Card", "nested"], ["Card", "outer"], ["Item", "nested"], ["Item", "outer"]] as const)("desktop/fleet-view/032: nested %s decisions stay independent after a %s press", async (kind, direction) => {
+    const { runtime } = draw(nestedDecisionViews(kind));
+    await click(direction === "nested" ? START : "Act on outer decision");
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
+    const held = direction === "nested" ? [START, HOLD] : ["Act on outer decision", "Hold outer decision"];
+    const free = direction === "nested" ? ["Act on outer decision", "Hold outer decision", OTHER, "Hold another decision"] : [START, HOLD, OTHER, "Hold another decision"];
+    for (const label of held) expect(button(label), `${direction} press holds ${label}`).toBeDisabled();
+    for (const label of free) expect(button(label), `${direction} press leaves the independent ${label} usable`).toBeEnabled();
+    await click(free[0]);
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(2);
+  });
+
   /// Scenario: press Start and observe its queued receipt and then delivery in the same revision. Its accessible pressed mark and disabled state remain, with its shown wording unchanged and no claim that work is in progress.
   it.each(["queued", "delivered"] as const)("desktop/fleet-view/030: a %s press remains visibly pressed and disabled", async (state) => {
     const views = decisionViews();

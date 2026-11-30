@@ -67,4 +67,11 @@ describe("desktop/fleet-view — voice contract", () => {
     expect(matched.map((row) => row.id)).toEqual([rowId]);
     expect(matched[0].chunk).toMatch(/screens\s*=\s*\[[^\]]*"overview"/);
   });
+
+  /// Scenario: inspect the command offered for dictating a Fleet message while several dispatchers are shown. It accepts an agent reference named agent, resolved like other agent targets, and keeps the dictated text as a reply_text slice rather than a generated paraphrase.
+  it("desktop/fleet-view/024: a message command can name its dispatcher as well as dictate text", () => {
+    const row = rows.find((row) => row.id === "message_fleet_dispatcher")!;
+    expect(row.chunk).toMatch(/\[\[commands\.params\]\]\s*\n\s*name\s*=\s*"agent"\s*\n\s*kind\s*=\s*"agent_ref"/);
+    expect(row.chunk).toMatch(/\[\[commands\.params\]\]\s*\n\s*name\s*=\s*"text"\s*\n\s*kind\s*=\s*"reply_text"/);
+  });
 });
