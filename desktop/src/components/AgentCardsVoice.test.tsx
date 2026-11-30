@@ -216,7 +216,7 @@ async function speak(resolveVoice: ReturnType<typeof vi.fn>) {
 }
 
 /** The existing microphone/resolved-answer convention, with Fleet's real shell and renderer. */
-function renderFleetSpoken(invoke: string, action: string, text?: string, layout: "Item" | "Card" = "Item", messaging?: { stacked: "same-deck" | "different-decks"; target: "first" | "second"; decklessCollision?: boolean; sameName?: boolean }) {
+function renderFleetSpoken(invoke: string, action: string, text?: string, layout: "Item" | "Card" = "Item", messaging?: { stacked: "same-deck" | "different-decks"; target: "first" | "second"; decklessCollision?: boolean; sameName?: boolean; transcript?: string }) {
   let started = false;
   let delivered = false;
   const status = (state: VoiceStatusDto["state"]): VoiceStatusDto => ({ state, capturedMs: 900, maxMs: 30_000, capped: false, available: true, backend: "remote" });
@@ -240,7 +240,7 @@ function renderFleetSpoken(invoke: string, action: string, text?: string, layout
     // while the label and actual transcript still say Mercury.
     agent.spoken = agent.value;
     agent.label = "Mercury";
-    outcome.transcript = `tell Mercury ${text}`;
+    outcome.transcript = messaging.transcript ?? `tell Mercury ${text}`;
   }
   const resolveVoice = vi.fn(async (): Promise<VoiceResultDto> => ({ outcome, resolveMs: null, backend: "stub" }));
   const messages = messagesWith([
@@ -269,7 +269,7 @@ function renderFleetSpoken(invoke: string, action: string, text?: string, layout
     base.snapshot.agents.push(secondAgent);
   }
   if (messaging?.stacked === "different-decks") {
-    base.fleet.push({ ...base.snapshot, connection: { ...base.snapshot.connection, deckId: "other-fleet-deck", socketPath: "deploy@fleet-box" }, agents: [secondAgent] });
+    base.fleet.push({ ...base.snapshot, connection: { ...base.snapshot.connection, name: "Build fleet", deckId: "other-fleet-deck", socketPath: "deploy@fleet-box" }, agents: [secondAgent] });
     base.fleetViews["other-fleet-deck"] = { dispatchers: [second], unownedAgents: [] };
   }
   if (messaging?.decklessCollision) {
@@ -408,6 +408,29 @@ describe("desktop/fleet-view — spoken Item, reference and message controls", (
     expect(sendFleetViewMessage, report.textContent ?? "voice result").not.toHaveBeenCalled();
     expect(report).toHaveTextContent(/which|more than one|ambiguous/i);
     for (const field of screen.getAllByRole("textbox", { name: "Message the dispatcher" })) expect(field).toHaveValue("Keep this draft.");
+  });
+
+  /// Scenario: two daemons each show a dispatcher called Mercury, and voice resolves a message to the remote Mercury's unique id. Naming its daemon by name, address or host sends the exact message only there; omitting the daemon refuses and asks which Mercury, preserving both drafts in every case.
+  it.each([undefined, "Build fleet", "deploy@fleet-box", "fleet-box"])("desktop/fleet-view/025: a cross-daemon Mercury message uses the spoken daemon %s", async (daemon) => {
+    const text = "Start the next issue — preserve these words.";
+    const transcript = `tell Mercury${daemon === undefined ? "" : ` on ${daemon}`} ${text}`;
+    const { resolveVoice, sendFleetViewMessage, runtime } = renderFleetSpoken("messageFleetDispatcher", "message_fleet_dispatcher", text, "Item", { stacked: "different-decks", target: "second", sameName: true, transcript });
+    const articles = screen.getAllByTestId(/^fleet-view-dispatcher-/);
+    expect(articles).toHaveLength(2);
+    const fields = articles.map((article) => within(article).getByRole("textbox", { name: "Message the dispatcher" }));
+    fields.forEach((field, index) => fireEvent.change(field, { target: { value: `Keep draft ${index}.` } }));
+
+    await speak(resolveVoice);
+    const report = await screen.findByTestId("voice-report");
+    if (daemon === undefined) {
+      expect(sendFleetViewMessage, report.textContent ?? "voice result").not.toHaveBeenCalled();
+      expect(report).toHaveTextContent(/which|more than one|ambiguous/i);
+    } else {
+      await waitFor(() => expect(sendFleetViewMessage, report.textContent ?? "voice result").toHaveBeenCalledTimes(1));
+      expect(sendFleetViewMessage).toHaveBeenCalledWith({ dispatcherPaneId: PANE, expectedAgentId: "second-fleet-dispatcher", text, requestId: expect.any(String) }, "other-fleet-deck");
+    }
+    fields.forEach((field, index) => expect(field).toHaveValue(`Keep draft ${index}.`));
+    expect(runtime.sendFleetControl).not.toHaveBeenCalled();
   });
 
   /// Scenario: say Open Fleet voice decision while its checked reference is on screen. The app opens its own GitHub browser on that issue, just as clicking the reference does.

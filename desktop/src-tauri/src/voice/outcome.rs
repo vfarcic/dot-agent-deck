@@ -13690,7 +13690,8 @@ mod tests {
 
     /// Scenario: two dispatchers on screen are both named Mercury, and the
     /// user asks to message Mercury or restore its failed message. A model
-    /// returning either unique agent id must still ask which dispatcher.
+    /// returning either unique agent id must still ask which dispatcher;
+    /// across daemons, naming the target daemon selects only its Mercury.
     #[tokio::test]
     async fn voice_outcome_fleet_message_duplicate_name_cannot_be_chosen_by_model_id() {
         let mut agents = vec![
@@ -13740,6 +13741,65 @@ mod tests {
             "an ambiguous spoken dispatcher name must not silently dispatch through either model-selected id:\n{}",
             unsafe_choices.join("\n")
         );
+
+        let decks = two_daemons(vec![agents[1].clone()]);
+        for action in ["message_fleet_dispatcher", "restore_fleet_message"] {
+            for (target, daemon, deck_id) in [
+                ("1", "local deck", "deck-local"),
+                ("2", "build box", "deck-build"),
+            ] {
+                for name_daemon in [false, true] {
+                    let destination = if name_daemon {
+                        format!("Mercury on {daemon}")
+                    } else {
+                        "Mercury".to_string()
+                    };
+                    let said = if action == "message_fleet_dispatcher" {
+                        format!("tell {destination} start the next issue")
+                    } else {
+                        format!("restore {destination} message")
+                    };
+                    let mut answer = IntentAnswer::new(action).with_param("agent", target);
+                    if action == "message_fleet_dispatcher" {
+                        answer = answer.with_param("text", "start the next issue");
+                    }
+                    let outcome = run_on(&said, answer, &agents[..1], &decks).await;
+                    if name_daemon {
+                        let VoiceOutcome::Dispatch {
+                            action: resolved_action,
+                            params,
+                            ..
+                        } = &outcome
+                        else {
+                            panic!(
+                                "{said}: naming the daemon must select its Mercury: {outcome:?}"
+                            );
+                        };
+                        assert_eq!(resolved_action, action, "{said}");
+                        let agent = params.iter().find(|param| param.name == "agent").unwrap();
+                        assert_eq!(agent.value, target, "{said}");
+                        assert_eq!(agent.deck_id.as_deref(), Some(deck_id), "{said}");
+                        if action == "message_fleet_dispatcher" {
+                            assert!(
+                                params.iter().any(|param| param.name == "text"
+                                    && param.value == "start the next issue"),
+                                "{said}: {outcome:?}"
+                            );
+                        }
+                    } else {
+                        assert!(
+                            matches!(&outcome, VoiceOutcome::ParamUnresolved { .. }),
+                            "{said}, model target {target}: omitting the daemon must refuse the shared name: {outcome:?}"
+                        );
+                        let sentence = outcome.sentence().to_lowercase();
+                        assert!(
+                            sentence.contains("mercury") && sentence.contains("more than one"),
+                            "{said}: {outcome:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[tokio::test]
