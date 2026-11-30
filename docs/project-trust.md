@@ -9,7 +9,7 @@ This page covers both clients and the command line: what the review shows, how t
 The deck asks before it starts an orchestration that you have never approved, or whose text changed since you approved it:
 
 - **TUI:** when you pick an orchestration in the New Agent form (`Ctrl+n`) and press `Enter`, and when the TUI recreates an orchestration tab from your saved workspace (see [Restoring a saved workspace](#restoring-a-saved-workspace)).
-- **Desktop app:** when you press **Activate orchestration** in the [New agent](desktop/new-agent.md) dialog, or start an orchestration from the experimental deck screen.
+- **Desktop app:** when you press **Activate orchestration** in the [New agent](desktop/new-agent.md) dialog, or start an orchestration from the experimental deck screen or the experimental **Orchestrations** panel. Each of these runs the commands in the project's `.dot-agent-deck.toml`, the ones the review shows.
 
 An orchestration you approved, whose text has not changed, starts with no question, as it did before. Nothing from the orchestration starts while the review is open.
 
@@ -178,6 +178,10 @@ The review needs a daemon from this release or later:
 - **TUI:** against an older daemon, the TUI shows no review. It checks the approvals on the machine it runs on itself: an approved, unchanged orchestration starts, and any other is not started, with a message that the daemon is older and the command that approves it. Approve from a terminal with that command, then open the orchestration again.
 - **Desktop app:** against an older daemon, the app starts no orchestration on that daemon and says so, naming the command to run on the daemon's host. Upgrade that daemon ([Daemons](desktop/daemons.md)), or approve on its host and start the orchestration from the TUI there.
 
+## Changing a role's command from the desktop app
+
+With the `experimental` flag on, the desktop app's **Agent Profiles** panel changes the commands an orchestration's roles run by writing them into the project's `.dot-agent-deck.toml`. It saves only when the orchestration is approved as the file now reads, so approve the orchestration first if the panel says it is not. Saving changes the commands, so the review comes back for them: the panel offers **Review and approve** once the save is written, and the next start asks too if you skip it. Until you approve, the deck refuses to restart that orchestration's roles. The TUI has no such panel: edit the file, and the TUI asks for the review the next time you start the orchestration.
+
 An older TUI or desktop app against a daemon from this release cannot show the review either: the older desktop app's start fails, and an older TUI opens the orchestration but its agents' `delegate`, `pane restart`, `pane spawn` and `dispatch` are refused. Upgrade the client, or approve once with `dot-agent-deck trust approve`.
 
 ## What the review does not cover
@@ -188,7 +192,6 @@ The review is about the commands and instructions in a project's `.dot-agent-dec
 - **Where approvals are kept follows the daemon's environment.** The daemon reads its approvals from the state directory that `DOT_AGENT_DECK_STATE_DIR` or `XDG_STATE_HOME` points at when it starts. A daemon started from a shell that loaded a project's environment, for example a `devbox shell` whose init hook loads the project's `.env`, can therefore be pointed at an approvals file the project chose. Start the daemon from a shell of your own, not from inside a project's environment.
 - **What the approved commands run next.** The review shows a role's `command`, such as `devbox run agent-coder`. What that runs is decided by other files in the project, such as `devbox.json`, scripts and build files, and the deck does not review those. A dispatched unit's worktree setup (its `devbox` environment) is prepared only after the orchestration's approval is checked, but `devbox.json` itself is not reviewed.
 - **Commands you start yourself.** A single agent from the New Agent form runs the command you typed; `dot-agent-deck dispatch --command` runs the command it is given; a schedule's own `command` comes from your schedules file. None of these comes from a project file, so none is reviewed.
-- **The desktop app's own agent profiles.** Commands you set in the app's experimental agent profiles are your own settings and are not reviewed; the project prompts an orchestration started from the deck screen hands its agents are.
 - **A saved orchestrator prompt.** When the TUI restores an orchestration tab, the orchestrator's saved prompt is used again as long as the orchestration is approved as its file reads now.
 
 ## When it does not work
