@@ -29,7 +29,7 @@ import { AddDaemonOpener } from "./AddDaemonDialog";
 import type { DesktopSettingsState } from "../hooks/useDesktopSettings";
 import { VoiceNumber } from "./VoiceNumber";
 import { PullRequestBadge } from "./PullRequestBadge";
-import { OpenCardReference, OpenPullRequest } from "../lib/prBrowser";
+import { OpenCardReference, OpenFleetReference, OpenPullRequest } from "../lib/prBrowser";
 import { useNumberedList, useNumbersShown } from "../hooks/useVoiceNumbers";
 import { numberKey, type VoiceNumberedEntryDto, type VoiceNumberedSectionDto } from "../lib/voiceNumbers";
 import { agentSpokenName, orchestrationTitle } from "../lib/agentNames";
@@ -1961,7 +1961,15 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
      fleet views. Off, a remembered Fleet shows the table. */
   const fleetShown = desktopFeaturesOf(runtime).showFleetView && runtime.fleetViews !== undefined && decks.some((deck) => deck.connected && deck.snapshot.connection.fleetView === true);
   const cards = useAgentCardsView({ runtime, decks: cardDeckList, openAgent: openCardAgent, pane: agentPane, openReference: openCardReference, hiddenByFilter: cardHiddenByFilter, fleetShown });
-  const fleetView = useFleetView({ runtime, shown: fleetShown, open: cards.mode === "fleet" });
+  /* Issue #2616 — what a Fleet view's checked references open: the shell's browser for an issue, pull request or CI, and an agent's pane as the dashboard opens it. */
+  const openFleetReference = useContext(OpenFleetReference);
+  const openFleetAgent = useCallback((deckId: string, agentId: string): string | undefined => {
+    const agent = decks.find((deck) => deck.snapshot.connection.deckId === deckId)?.agents.find((candidate) => candidate.id === agentId);
+    if (!agent) return "That agent is no longer on its daemon, so nothing was opened.";
+    VOICE_ACTIONS.openAgent.run(voiceContext, { deckId: agent.daemonId, agentId: agent.id, from: "overview", incarnation: agent.incarnation });
+    return undefined;
+  }, [decks, voiceContext]);
+  const fleetView = useFleetView({ runtime, shown: fleetShown, open: cards.mode === "fleet", openAgent: openFleetAgent, openReference: openFleetReference });
   /* The cards on screen across the daemons, whichever view shows: the top
      bar's needs-you count and the "nothing needs you" note read them. */
   /* `cardsOfDeck` reads the cards, the decks and the filter, which are the memo's inputs. */

@@ -80,6 +80,14 @@ export interface FleetPressStore {
   reconcile: (fleetViews: Readonly<Record<string, FleetViews>> | undefined, decks?: ReadonlySet<string>) => void;
   /** The line a control's latest send left (why it was not sent), if any. */
   lineOf: (control: FleetControlIdentity) => string | undefined;
+  /**
+   * Issue #2616 — the request ids of the control's presses the deck took, in
+   * the view shown (its `viewId` and revision): answered as sent, or shown in
+   * a listing. Such a press marks the control pressed until the dispatcher's
+   * view moves past that revision, unless the listing shows it not delivered.
+   * Forgotten with its view or deck.
+   */
+  takenOf: (control: FleetControlIdentity) => readonly string[];
   /** A send of `text` on the control starts: its previous line goes. Answers the send's turn, for {@link lineAnswered}. */
   lineStarted: (control: FleetControlIdentity, text: string) => number;
   /** A send answered: its line is shown only while it is still the control's latest send. */
@@ -93,6 +101,15 @@ function fleetControlKey(control: FleetControlIdentity): string {
 
 export function createFleetPressStore(): FleetPressStore {
   const presses = new Map<string, FleetPress>();
+  /* Issue #2616 — the presses the deck took, by control: what marks a control pressed. */
+  const taken = new Map<string, { control: FleetControlIdentity; requestIds: string[] }>();
+  /* `press` and the presses it stands for were taken by the deck. */
+  const markTaken = (press: FleetPress) => {
+    const key = fleetControlKey(press);
+    const entry = taken.get(key) ?? { control: { deckId: press.deckId, pane: press.pane, agentId: press.agentId, viewId: press.viewId, revision: press.revision, sourceComponentId: press.sourceComponentId }, requestIds: [] };
+    const ids = [...entry.requestIds, ...(press.earlierRequestIds ?? []), press.requestId];
+    taken.set(key, { control: entry.control, requestIds: [...new Set(ids)].slice(-FLEET_LIMITS.deliveries) });
+  };
   const lines = new Map<string, { control: FleetControlIdentity; turn: number; text: string; line?: string }>();
   const listeners = new Set<() => void>();
   let changes = 0;
@@ -146,7 +163,10 @@ export function createFleetPressStore(): FleetPressStore {
       return press;
     },
     sent: (press) => {
-      if (held(press) && settleThrough(press)) changed();
+      if (!held(press)) return;
+      markTaken(press);
+      settleThrough(press);
+      changed();
     },
     refused: (press) => {
       if (held(press) && presses.delete(press.requestId)) changed();
@@ -198,7 +218,18 @@ export function createFleetPressStore(): FleetPressStore {
           continue;
         }
         const ids = new Set([press.requestId, ...(press.earlierRequestIds ?? [])]);
-        if (found.row?.deliveries.some((delivery) => ids.has(delivery.requestId)) === true && settleThrough(press)) dirty = true;
+        if (found.row?.deliveries.some((delivery) => ids.has(delivery.requestId)) === true) {
+          markTaken(press);
+          settleThrough(press);
+          dirty = true;
+        }
+      }
+      for (const [key, entry] of [...taken]) {
+        const found = rowOf(entry.control);
+        if (found === "removed" || (found && !found.shown)) {
+          taken.delete(key);
+          dirty = true;
+        }
       }
       for (const [key, entry] of [...lines]) {
         const found = rowOf(entry.control);
@@ -210,6 +241,7 @@ export function createFleetPressStore(): FleetPressStore {
       if (dirty) changed();
     },
     lineOf: (control) => lines.get(fleetControlKey(control))?.line,
+    takenOf: (control) => taken.get(fleetControlKey(control))?.requestIds ?? [],
     lineStarted: (control, text) => {
       turns += 1;
       const key = fleetControlKey(control);

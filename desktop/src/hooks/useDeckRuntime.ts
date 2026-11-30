@@ -20,7 +20,7 @@ import type { QuestionSelectionDto, QuestionTextSlotDto, VoiceQuestionTarget } f
 const EMPTY_TERMINAL_DATA: Record<string, TerminalBuffer> = {};
 import { acceptCardsSnapshot, reconcileCards, type CardsConnection } from "../lib/agentCards";
 import { useInterruptedWork } from "./useInterruptedWork";
-import { type AgentCardsSnapshot, type AgentCardTarget, type FleetControlRequest, type FleetViewRequestAnswer, type FleetViews, type AgentTarget, type CardActionOptions, type CardBatchOptions, type CardCatalogEdit, type CleanupWarningEntry, type DeckAction, type DeckFleet, type DeckListingOptions, type DeckRuntimeState, type DeckSnapshot, type DesktopFeatures, type InboxActionVerb, type RuntimeMode, type TerminalBuffer } from "../types";
+import { type AgentCardsSnapshot, type AgentCardTarget, type FleetControlRequest, type FleetViewMessageRequest, type FleetViewRequestAnswer, type FleetViews, type AgentTarget, type CardActionOptions, type CardBatchOptions, type CardCatalogEdit, type CleanupWarningEntry, type DeckAction, type DeckFleet, type DeckListingOptions, type DeckRuntimeState, type DeckSnapshot, type DesktopFeatures, type InboxActionVerb, type RuntimeMode, type TerminalBuffer } from "../types";
 
 /**
  * The snapshot a runtime starts with, before any deck has answered. Lifted out
@@ -776,6 +776,10 @@ export function useDeckRuntime(): DeckRuntimeState {
   const sendFleetControl = useMemo(() => (typeof bridge.sendFleetControl === "function"
     ? async (request: FleetControlRequest, deckId?: string) => bridge.sendFleetControl!(request, fleetDeckOf(request.dispatcherPaneId, deckId))
     : undefined), [bridge, fleetDeckOf]);
+  /* Issue #2616 — the "Message the dispatcher" field's send. */
+  const sendFleetViewMessage = useMemo(() => (typeof bridge.sendFleetViewMessage === "function"
+    ? async (request: FleetViewMessageRequest, deckId?: string) => bridge.sendFleetViewMessage!(request, fleetDeckOf(request.dispatcherPaneId, deckId))
+    : undefined), [bridge, fleetDeckOf]);
   /* PRD #2557 round 15 — the presses the deck has not confirmed live here,
      above the dashboard, so an unconfirmed press keeps its button disabled
      when the overview is left and opened again. Every listing settles what
@@ -843,6 +847,7 @@ export function useDeckRuntime(): DeckRuntimeState {
     ...(fleetViewOpen ? { fleetViewOpen } : {}),
     ...(requestFleetView ? { requestFleetView } : {}),
     ...(sendFleetControl ? { sendFleetControl, fleetPresses } : {}),
+    ...(sendFleetViewMessage ? { sendFleetViewMessage } : {}),
     ...(invokeCardAction ? { invokeCardAction } : {}),
     ...(invokeCardActionBatch ? { invokeCardActionBatch } : {}),
     ...(readCardCatalog ? { readCardCatalog } : {}),

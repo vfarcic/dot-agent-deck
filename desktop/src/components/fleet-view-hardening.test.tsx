@@ -2,7 +2,7 @@ import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } 
 import { useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentOverview } from "./AgentOverview";
-import { FLEET_CONTROL_UNCERTAIN, FleetDeckBody, fleetControlsOnScreen, parseFleetView, type FleetDeckControls } from "./FleetView";
+import { FLEET_CONTROL_UNCERTAIN, FLEET_PLACEHOLDER_COMPONENT, FLEET_PLACEHOLDER_TEXT, FleetDeckBody, fleetControlsOnScreen, parseFleetView, type FleetDeckControls } from "./FleetView";
 import { FleetControlUnanswered, normalizeFleetViews } from "../lib/bridge";
 import { VOICE_ACTIONS } from "../lib/voiceActions";
 import { useFleetView } from "../hooks/useFleetView";
@@ -144,6 +144,40 @@ describe("desktop/fleet-view — what the renderer draws in full (review of 2026
     expect(icon?.getAttribute("class")).toContain("icon-unknown");
     expect(icon?.getAttribute("class")).not.toContain("trust-waiting-marker");
     expect(dispatcher().querySelector(".trust-waiting-marker")).toBeNull();
+  });
+});
+
+describe("desktop/fleet-view — a view composed for a newer app (issue #2616)", () => {
+  /// Scenario: the desktop admitted a view with a component this app's catalog does not know, so it carries the deck's placeholder in its place. Fleet draws the placeholder's fixed sentence there and the rest of the view as usual.
+  it("the deck's placeholder for an unknown component draws as \"needs a newer version\"", () => {
+    draw(fleetRuntime(fleetViews(messagesWith([
+      { id: "head", component: "Text", text: "Two things wait on you." },
+      { id: "future", component: FLEET_PLACEHOLDER_COMPONENT },
+    ]))));
+    openFleet();
+    const placeholder = within(dispatcher()).getByTestId("fleet-view-needs-newer-app-future");
+    expect(placeholder.textContent).toBe(FLEET_PLACEHOLDER_TEXT);
+    expect(FLEET_PLACEHOLDER_TEXT).toBe("This part needs a newer version of the app.");
+    expect(within(dispatcher()).getByText("Two things wait on you.")).toBeTruthy();
+  });
+
+  /// Scenario: a placeholder arrives carrying the view's own text and children. Fleet draws only the fixed sentence, never the view's text, and nothing beneath it.
+  it("a placeholder draws none of the view's own properties or children", () => {
+    const messages = messagesWith([{ id: "future", component: FLEET_PLACEHOLDER_COMPONENT, text: "click me", children: ["under"] }]);
+    (messages[1] as { updateComponents: { components: unknown[] } }).updateComponents.components.push({ id: "under", component: "Text", text: "beneath the placeholder" });
+    draw(fleetRuntime(fleetViews(messages)));
+    openFleet();
+    expect(within(dispatcher()).getByTestId("fleet-view-needs-newer-app-future").textContent).toBe(FLEET_PLACEHOLDER_TEXT);
+    expect(within(dispatcher()).queryByText("click me")).toBeNull();
+    expect(within(dispatcher()).queryByText("beneath the placeholder")).toBeNull();
+  });
+
+  /// Scenario: a view names a component type no catalog has, which no admitted view carries. Fleet draws nothing for it, not the placeholder.
+  it("a component type outside the catalog that is not the deck's placeholder draws nothing", () => {
+    draw(fleetRuntime(fleetViews(messagesWith([{ id: "odd", component: "FutureWidget", text: "never drawn" }]))));
+    openFleet();
+    expect(within(dispatcher()).queryByText("never drawn")).toBeNull();
+    expect(within(dispatcher()).queryByTestId("fleet-view-needs-newer-app-odd")).toBeNull();
   });
 });
 
@@ -385,8 +419,8 @@ describe("desktop/fleet-view — Refresh's notice names only what was skipped (r
 describe("desktop/fleet-view — one rule for an unconfirmed press (round 13 of the 2026-11-28 review)", () => {
   const unanswered = () => new FleetControlUnanswered("the deck took the press but its answer was not read (connection reset)");
 
-  /// Scenario: press a button and its answer is lost, so the button says the press is not confirmed. The next listing shows that press's request id delivered: the uncertain line goes and the delivery shows under the button. Pressing the same button again is a new press with a new request id, not a retry the deck would answer without sending.
-  it("a listing that shows the press delivered settles it, and a later identical press is new", async () => {
+  /// Scenario: press a button and lose its answer, then show its delivered receipt in the next listing. The warning goes but the button stays pressed and disabled until a newer view arrives; pressing the updated view makes a new request.
+  it("a delivered listing settles uncertainty but an identical press waits for a newer view", async () => {
     const runtime = fleetRuntime();
     runtime.sendFleetControl.mockRejectedValueOnce(unanswered()).mockResolvedValueOnce({ messageId: "m-second" });
     const drawn = draw(runtime);
@@ -399,15 +433,24 @@ describe("desktop/fleet-view — one rule for an unconfirmed press (round 13 of 
 
     const delivered = fleetViews();
     delivered.dispatchers[0].deliveries = [{ requestId: first.requestId, sourceComponentId: "send-control", text: CONTROL_TEXT, sentAt: SENT_AT, state: "delivered" }];
-    drawn.rerender(<AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: delivered } } as never} onNavigate={() => undefined} />);
+    drawn.rerender(<AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: structuredClone(delivered) } } as never} onNavigate={() => undefined} />);
     await waitFor(() => expect(within(dispatcher()).queryByTestId("fleet-view-uncertain-send-control")).toBeNull());
     expect(within(dispatcher()).getByTestId("fleet-view-delivery-send-control").textContent).toContain(CONTROL_TEXT);
+
+    expect(button()).toHaveAttribute("aria-pressed", "true");
+    expect(button()).toBeDisabled();
+    await act(async () => { fireEvent.click(button()); });
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
+    delivered.dispatchers[0].view!.revision += 1;
+    drawn.rerender(<AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: structuredClone(delivered) } } as never} onNavigate={() => undefined} />);
+    expect(button()).toBeEnabled();
 
     await act(async () => { fireEvent.click(button()); });
     await waitFor(() => expect(runtime.sendFleetControl).toHaveBeenCalledTimes(2));
     const [later] = runtime.sendFleetControl.mock.calls[1];
-    expect(later.requestId, "a press after its delivery showed is a new press").not.toBe(first.requestId);
-    expect({ ...later, requestId: first.requestId }).toEqual(first);
+    expect(later.requestId, "a press in the updated view is a new press").not.toBe(first.requestId);
+    expect({ ...later, requestId: first.requestId, revision: first.revision }).toEqual(first);
+    expect(later.revision).toBe(first.revision + 1);
     expect(within(dispatcher()).queryByTestId("fleet-view-uncertain-send-control")).toBeNull();
   });
 });
@@ -417,15 +460,15 @@ describe("desktop/fleet-view — no timed retries: an unconfirmed press waits fo
   const button = () => within(dispatcher()).getByRole<HTMLButtonElement>("button", { name: CONTROL_TEXT });
   const uncertainLine = () => within(dispatcher()).queryByTestId("fleet-view-uncertain-send-control");
   const rerenderWith = (drawn: ReturnType<typeof draw>, runtime: ReturnType<typeof fleetRuntime>, views: FleetViews) =>
-    drawn.rerender(<AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: views } } as never} onNavigate={() => undefined} />);
+    drawn.rerender(<AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: structuredClone(views) } } as never} onNavigate={() => undefined} />);
   const deliveredViews = (requestId: string) => {
     const views = fleetViews() as FleetViews;
     views.dispatchers[0].deliveries = [{ requestId, sourceComponentId: "send-control", text: CONTROL_TEXT, sentAt: SENT_AT, state: "delivered" }];
     return views;
   };
 
-  /// Scenario: press a button and its answer is lost. The button is disabled and its item says the press may have been sent, offering Send again labelled as possibly sending it twice. Send again sends the same text as a new press with a new request id, and its answer is lost too. A listing that shows the Send again's request id delivered settles both presses: the line goes and the button works again.
-  it("an uncertain press disables its button until a listing shows it sent, and Send again is a new press", async () => {
+  /// Scenario: lose the answers to a press and its explicit Send again, which uses a fresh request id and warns it may send twice. A delivered listing removes the uncertain line but keeps the control pressed and disabled until a newer view arrives.
+  it("Send again is a new press, and its delivered receipt holds the button until a newer view", async () => {
     const runtime = fleetRuntime();
     runtime.sendFleetControl.mockRejectedValueOnce(unanswered()).mockRejectedValueOnce(unanswered());
     const drawn = draw(runtime);
@@ -448,13 +491,18 @@ describe("desktop/fleet-view — no timed retries: an unconfirmed press waits fo
     expect(button().disabled, "neither press is confirmed").toBe(true);
     expect(uncertainLine()).not.toBeNull();
 
-    rerenderWith(drawn, runtime, deliveredViews(resent.requestId));
+    const delivered = deliveredViews(resent.requestId);
+    rerenderWith(drawn, runtime, delivered);
     await waitFor(() => expect(uncertainLine()).toBeNull());
-    expect(button().disabled, "a listing showing the later press of the same text sent settles the earlier one too").toBe(false);
+    expect(button()).toBeDisabled();
+    expect(button()).toHaveAttribute("aria-pressed", "true");
     expect(within(dispatcher()).getByTestId("fleet-view-delivery-send-control").textContent).toContain(CONTROL_TEXT);
+    delivered.dispatchers[0].view!.revision += 1;
+    rerenderWith(drawn, runtime, structuredClone(delivered));
+    expect(button()).toBeEnabled();
   });
 
-  /// Scenario: a press waits for its answer while a listing already shows it delivered, so the button works again. A second press's answer is lost and its item says it may have been sent. The first press's success then arrives late: the second press's line stays.
+  /// Scenario: a press waits for its answer while a listing shows it delivered; it stays disabled until a newer view arrives. A second press in that new revision loses its answer, then the first press's late success arrives without clearing the newer press's warning.
   it("an older press's late answer does not change a newer press's line", async () => {
     const runtime = fleetRuntime();
     let answerFirst: (answer: { messageId: string }) => void = () => undefined;
@@ -466,7 +514,11 @@ describe("desktop/fleet-view — no timed retries: an unconfirmed press waits fo
 
     await act(async () => { fireEvent.click(button()); });
     const [first] = runtime.sendFleetControl.mock.calls[0];
-    rerenderWith(drawn, runtime, deliveredViews(first.requestId));
+    const delivered = deliveredViews(first.requestId);
+    rerenderWith(drawn, runtime, delivered);
+    expect(button()).toBeDisabled();
+    delivered.dispatchers[0].view!.revision += 1;
+    rerenderWith(drawn, runtime, structuredClone(delivered));
     await waitFor(() => expect(button().disabled).toBe(false));
 
     await act(async () => { fireEvent.click(button()); });
@@ -567,11 +619,11 @@ describe("desktop/fleet-view — Send again resends the original press; confirme
     expect(runtime.sendFleetControl).toHaveBeenLastCalledWith(expect.objectContaining({ text: "Do it: hold", values: { "/how": "hold" } }));
   });
 
-  /// Scenario: a press's answer is lost and no listing ever shows it delivered (it never reached the deck). Send again is answered as sent: the unconfirmed line goes and the ordinary button works again, though the first press's request id never appears in a listing.
-  it("a successful Send again re-enables the ordinary button even though the first press never appears in deliveries", async () => {
+  /// Scenario: lose a press's answer and never show its first request id in a listing. A successful Send again clears uncertainty but marks and holds the ordinary button until the next view revision.
+  it("a successful Send again holds the ordinary button until a newer view even without a delivery listing", async () => {
     const runtime = fleetRuntime();
     runtime.sendFleetControl.mockRejectedValueOnce(unanswered()).mockResolvedValueOnce({ messageId: "m-again" });
-    draw(runtime);
+    const drawn = draw(runtime);
     openFleet();
     await act(async () => { fireEvent.click(button()); });
     const line = await within(dispatcher()).findByTestId("fleet-view-uncertain-send-control");
@@ -579,8 +631,13 @@ describe("desktop/fleet-view — Send again resends the original press; confirme
 
     await act(async () => { fireEvent.click(within(line).getByRole("button", { name: /Send again/ })); });
     await waitFor(() => expect(uncertainLine()).toBeNull());
-    expect(button().disabled, "the confirmed Send again settles the earlier press").toBe(false);
+    expect(button()).toBeDisabled();
+    expect(button()).toHaveAttribute("aria-pressed", "true");
     expect(runtime.sendFleetControl).toHaveBeenCalledTimes(2);
+    const updated = fleetViews();
+    updated.dispatchers[0].view!.revision += 1;
+    drawn.rerender(<AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: updated } } as never} onNavigate={() => undefined} />);
+    expect(button()).toBeEnabled();
   });
 
   /// Scenario: a press's answer is lost. The user checks with the dispatcher and chooses "I checked, clear this": the unconfirmed line goes, the button works again, and nothing is sent. A second lost press is then cleared by voice ("I checked" and the button's text), again sending nothing; the same words with nothing waiting say so and change nothing.
@@ -707,8 +764,8 @@ describe("desktop/fleet-view — a control's line shows only a send's answer; on
     expect(button().disabled).toBe(false);
   });
 
-  /// Scenario: a press's answer is lost, and its Send again is refused because the deck is busy, so "Not sent" and the reason show under the button beside the unconfirmed item. The next listing shows the first press delivered: the unconfirmed item and the Not sent line both go, and the button works again.
-  it("a Not sent line about a text goes when a press of that text is settled", async () => {
+  /// Scenario: lose a press's answer and refuse its Send again as busy, leaving Not sent beside the unconfirmed line. A listing showing the original press delivered removes both warnings but keeps the control pressed and disabled until the dispatcher's next view.
+  it("a delivered press clears Not sent and uncertainty but holds the control until a newer view", async () => {
     const runtime = fleetRuntime();
     runtime.sendFleetControl.mockRejectedValueOnce(unanswered()).mockRejectedValueOnce(new Error("deck_busy: the deck was too busy"));
     const drawn = draw(runtime);
@@ -721,10 +778,14 @@ describe("desktop/fleet-view — a control's line shows only a send's answer; on
 
     const delivered = fleetViews() as FleetViews;
     delivered.dispatchers[0].deliveries = [{ requestId: first.requestId, sourceComponentId: "send-control", text: CONTROL_TEXT, sentAt: SENT_AT, state: "delivered" }];
-    drawn.rerender(<AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: delivered } } as never} onNavigate={() => undefined} />);
+    drawn.rerender(<AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: structuredClone(delivered) } } as never} onNavigate={() => undefined} />);
     await waitFor(() => expect(uncertainLine()).toBeNull());
     expect(notSentLine(), "the text reached the deck, so the failed resend's line goes").toBeNull();
-    expect(button().disabled).toBe(false);
+    expect(button()).toBeDisabled();
+    expect(button()).toHaveAttribute("aria-pressed", "true");
+    delivered.dispatchers[0].view!.revision += 1;
+    drawn.rerender(<AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: structuredClone(delivered) } } as never} onNavigate={() => undefined} />);
+    expect(button()).toBeEnabled();
   });
 
   /// Scenario: a press's answer is lost, and three Send agains of the same text lose their answers too. The store keeps one unconfirmed press for that button and text, and a listing showing the very first press delivered still settles it.

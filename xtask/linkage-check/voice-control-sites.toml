@@ -872,6 +872,12 @@ reason = "PRD #2557: a keystroke into a TextField of a dispatcher's Fleet view (
 
 [[site]]
 file = "desktop/src/components/FleetView.tsx"
+handler = "onChange"
+code = "(event) => message?.setDraft(dispatcher, event.target.value)"
+reason = "Issue #2616: a keystroke into a dispatcher's \"Message the dispatcher\" field, which only fills the field; nothing is sent until Send, which dispatches through `messageFleetDispatcher` (voice dictates the message and sends it in one utterance). A field is typed into, not spoken."
+
+[[site]]
+file = "desktop/src/components/FleetView.tsx"
 handler = "onClick"
 code = "() => controls.dismissNotice?.(dispatcher.dispatcherPaneId)"
 reason = "Dismisses one dispatcher's notice on the Fleet view that its Refresh did not ask it; a notification dismissal, not a capability. The Refresh itself dispatches through `refreshFleetView`."

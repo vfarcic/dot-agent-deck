@@ -779,6 +779,14 @@ export interface FleetControlRequest {
   requestId: string;
 }
 
+/** Issue #2616 — what the user typed in a dispatcher's "Message the dispatcher" field, as it goes to the deck. */
+export interface FleetViewMessageRequest {
+  dispatcherPaneId: string;
+  /** Exactly what the user typed. */
+  text: string;
+  requestId: string;
+}
+
 /** The deck's answer to a request for a fresh view. */
 export interface FleetViewRequestAnswer {
   asked: boolean;
@@ -2261,6 +2269,8 @@ export interface DeckRuntimeState {
   requestFleetView?: (dispatcherPaneId: string, force: boolean, deckId?: string) => Promise<FleetViewRequestAnswer>;
   /** PRD #2557 — send a pressed control's exact text to its dispatcher; `deckId` as for `requestFleetView`. */
   sendFleetControl?: (request: FleetControlRequest, deckId?: string) => Promise<{ messageId: string }>;
+  /** Issue #2616 — send what the user typed in a dispatcher's "Message the dispatcher" field to that dispatcher; `deckId` as for `requestFleetView`. */
+  sendFleetViewMessage?: (request: FleetViewMessageRequest, deckId?: string) => Promise<{ messageId: string }>;
   /**
    * PRD #2557 — the Fleet presses the deck has not confirmed, held here
    * rather than by the overview so that leaving the dashboard and coming back

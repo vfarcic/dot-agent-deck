@@ -1,9 +1,11 @@
 //! PRD #2557: the daemon's side of the fleet view — the views dispatchers
 //! composed, the requests the deck sent them, and the controls the user
-//! pressed — and the three attach requests and one hook message that reach
-//! it ([`list`], [`request`], [`control`], [`store`]).
+//! pressed and the messages the user wrote — and the four attach requests
+//! and one hook message that reach it ([`list`], [`request`], [`control`],
+//! [`message`], [`store`]).
 //!
-//! **Cost.** Only [`request`] and [`control`] send anything to an agent.
+//! **Cost.** Only [`request`], [`control`] and [`message`] send anything to
+//! an agent.
 //! Listing, storing a view, the watcher's [`tick`] and a dispatcher merely
 //! existing send nothing, and start no reference lookup beyond what a stored
 //! view names ([`WantedSource::FleetView`]).
@@ -57,6 +59,31 @@ pub const REQUEST_POST_REASON: &str = "fleet_view_request";
 /// The inbox reason of a control the user pressed in a fleet view.
 pub const CONTROL_POST_REASON: &str = "fleet_control";
 
+/// Issue #2616: the inbox reason of what the user wrote in the "Message the
+/// dispatcher" field under a dispatcher's fleet view.
+pub const MESSAGE_POST_REASON: &str = "fleet_view_message";
+
+/// Issue #2616: what starts the text of every message from the user in
+/// Fleet; the user's text follows it exactly as typed.
+pub const MESSAGE_MARKER: &str = "Message from the user in Fleet: ";
+
+/// Issue #2616: the `source_component_id` of a message's delivery in the
+/// ledger. Reserved: the validator refuses it as a component id, so no
+/// control of a view can share it.
+pub use crate::fleet_view::MESSAGE_SOURCE_ID;
+
+/// Issue #2616: the line the deck appends, after one newline, to the text a
+/// control press or a message delivers, so the dispatcher sends a newer view
+/// once it has acted and the desktop's pressed mark clears. The ledger keeps
+/// the user's text without it.
+pub const UPDATED_VIEW_LINE: &str =
+    "After acting on this press, send an updated fleet view with dot-agent-deck fleet send.";
+
+/// The body a press or a message delivers: `shown` and [`UPDATED_VIEW_LINE`].
+fn with_updated_view_line(shown: &str) -> String {
+    format!("{shown}\n{UPDATED_VIEW_LINE}")
+}
+
 /// The deliveries a dispatcher's row keeps, newest last.
 pub const MAX_DELIVERIES: usize = 16;
 
@@ -93,15 +120,20 @@ pub const CHANGE_REQUEST: &str = "request";
 /// dispatcher went away.
 pub const CHANGE_STATE: &str = "state";
 
-/// What the deck asks a dispatcher. Short on purpose: it names the two
-/// commands rather than carrying the catalog, so it works whatever the
-/// dispatcher's session still remembers (decision 6 of 2026-11-28).
-pub fn request_text() -> String {
+/// What the deck asks a dispatcher, for catalog version `version`. Short on
+/// purpose: it names the two commands rather than carrying the catalog, so
+/// it works whatever the dispatcher's session still remembers (decision 6 of
+/// 2026-11-28). The catalog command names the version (issue #2616), and the
+/// one added sentence says why it must be that one; the repository's own
+/// guidance is printed by that command, never carried here.
+pub fn request_text(version: u32) -> String {
     let bin = crate::platform::paths::binary_name();
+    let catalog = crate::fleet_view::catalog_command(version);
     format!(
         "The user opened the fleet view. Compose your fleet view of the work you are running \
-         and what needs the user: run \"{bin} fleet catalog\" for the components if you do not \
-         have them, then send it with \"{bin} fleet send --file <path>\". Act on nothing while \
+         and what needs the user: run \"{catalog}\" for the components if you do not \
+         have that version, then send it with \"{bin} fleet send --file <path>\". The deck \
+         refuses a component that catalog version does not list. Act on nothing while \
          composing."
     )
 }
@@ -186,6 +218,15 @@ pub struct FleetViewSnapshot {
     pub composed_at: DateTime<Utc>,
     /// The A2UI messages exactly as the dispatcher sent them.
     pub messages: Value,
+    /// Issue #2616: the catalog version the deck validated the view against,
+    /// the version its request named. A daemon that predates catalog
+    /// versions sends none, which reads as 1.
+    #[serde(default = "first_catalog_version")]
+    pub catalog_version: u32,
+}
+
+fn first_catalog_version() -> u32 {
+    crate::fleet_view::CATALOG_VERSION_FIRST
 }
 
 /// One control the user pressed, and where its text is now.
@@ -202,7 +243,9 @@ pub struct FleetDelivery {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
     pub message_id: String,
-    /// The revision of the view the control was pressed in.
+    /// The revision of the view the control was pressed in; for a message
+    /// ([`MESSAGE_SOURCE_ID`]), the revision shown when it was sent (0
+    /// before the first view).
     pub revision: u64,
 }
 
@@ -245,7 +288,17 @@ pub struct FleetViewRequestResult {
     pub asked_at: Option<DateTime<Utc>>,
 }
 
-/// The answer to `fleet-control`.
+/// Issue #2616: `send-fleet-view-message` as the attach socket receives it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FleetMessageRequest {
+    pub dispatcher_pane_id: String,
+    /// What the user typed, sent after [`MESSAGE_MARKER`] exactly as it is,
+    /// followed by [`UPDATED_VIEW_LINE`].
+    pub text: String,
+    pub request_id: String,
+}
+
+/// The answer to `fleet-control`, and to `send-fleet-view-message`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct FleetControlResult {
     /// The inbox message the text went in; the same for a repeated request id.
@@ -322,6 +375,12 @@ struct Slot {
     revision: u64,
     view: Option<StoredView>,
     asked: Option<Asked>,
+    /// Issue #2616: the catalog version a view from this dispatcher is
+    /// validated against: the lowest version named by the requests made
+    /// since it last answered, or, when none is pending, what its last
+    /// request named; [`crate::fleet_view::CATALOG_VERSION_FIRST`] before
+    /// any.
+    catalog_version: u32,
     deliveries: VecDeque<Delivery>,
 }
 
@@ -332,8 +391,23 @@ impl Slot {
             revision: 0,
             view: None,
             asked: None,
+            catalog_version: crate::fleet_view::CATALOG_VERSION_FIRST,
             deliveries: VecDeque::new(),
         }
+    }
+
+    /// Issue #2616: the version a request naming `requested` makes this
+    /// slot's. While a request is pending (asked and not answered, whether
+    /// or not it still dedupes) the lower of the two, so every app that
+    /// asked since the dispatcher last answered can draw its next view;
+    /// otherwise `requested` itself.
+    fn negotiate(&mut self, requested: u32) -> u32 {
+        self.catalog_version = if self.asked.is_some() {
+            self.catalog_version.min(requested)
+        } else {
+            requested
+        };
+        self.catalog_version
     }
 
     fn not_answering(&self, now: Instant, timeout: Duration) -> bool {
@@ -880,6 +954,7 @@ fn compute(
                     view_id: stored.view_id.clone(),
                     composed_at: stored.accepted_at,
                     messages: stored.view.messages.clone(),
+                    catalog_version: stored.view.catalog_version,
                 });
                 row.checked_refs = checked_refs(
                     &stored.view,
@@ -1088,14 +1163,25 @@ fn row_hash(row: &FleetDispatcher) -> u64 {
 /// `request-fleet-view`: ask the dispatcher in `pane_id` for a view, only if
 /// `force`, or it has none, or its view is older than [`max_age`] — and in
 /// every case only when no request younger than [`answer_timeout`] is still
-/// unanswered. The one code path besides [`control`] that sends an agent
-/// anything for this feature.
+/// unanswered. With [`control`] and [`message`], the code paths that send an
+/// agent anything for this feature.
+///
+/// Issue #2616: `catalog_version` is the catalog version the asking app
+/// draws (none: [`crate::fleet_view::CATALOG_VERSION_FIRST`]; past this
+/// build's latest: the latest). While a request is pending, a call naming a
+/// lower version lowers what the dispatcher's next view is validated
+/// against, and sends nothing more ([`Slot::negotiate`]).
 pub async fn request(
     registry: &Arc<AgentPtyRegistry>,
     state: &crate::state::SharedState,
     pane_id: &str,
     force: bool,
+    catalog_version: Option<u32>,
 ) -> Result<FleetViewRequestResult, String> {
+    use crate::fleet_view::{CATALOG_VERSION_FIRST, CATALOG_VERSION_LATEST};
+    let requested = catalog_version
+        .unwrap_or(CATALOG_VERSION_FIRST)
+        .clamp(CATALOG_VERSION_FIRST, CATALOG_VERSION_LATEST);
     let store = registry.fleet_views();
     let deadline = turn_deadline();
     let _turn = store
@@ -1110,9 +1196,15 @@ pub async fn request(
     };
     let agent_id = dispatcher.agent_id.clone();
     let now = Instant::now();
-    {
+    let version = {
         let mut inner = store.lock();
         let slot = inner.slot(pane_id, &agent_id);
+        // A pending request is lowered whether or not this call sends
+        // another; with none pending, only a request actually sent below
+        // sets the version.
+        if slot.asked.is_some() {
+            slot.negotiate(requested);
+        }
         if let Some(outstanding) = slot.outstanding(now, answer_timeout()) {
             return Ok(FleetViewRequestResult {
                 asked: false,
@@ -1129,20 +1221,30 @@ pub async fn request(
                 asked_at: slot.asked.map(|a| a.at),
             });
         }
-    }
+        if slot.asked.is_some() {
+            slot.catalog_version
+        } else {
+            requested
+        }
+    };
     crate::agent_cards::post_card_message(
         registry,
         pane_id,
         &agent_id,
         REQUEST_POST_REASON,
         "fleet view request".to_string(),
-        request_text(),
+        request_text(version),
     )?;
     let asked = Asked {
         at: Utc::now(),
         when: Instant::now(),
     };
-    store.lock().slot(pane_id, &agent_id).asked = Some(asked);
+    {
+        let mut inner = store.lock();
+        let slot = inner.slot(pane_id, &agent_id);
+        slot.catalog_version = version;
+        slot.asked = Some(asked);
+    }
     ring(registry, pane_id, Some(&agent_id), CHANGE_REQUEST);
     Ok(FleetViewRequestResult {
         asked: true,
@@ -1174,20 +1276,17 @@ fn sendable(text: &str) -> bool {
 /// `view_id` (revision `revision`). The text must be what that control shows:
 /// a PromptButton's text filled with `values`, each checked against the
 /// input bound to its path, or what the user typed in a TextField
-/// ([`crate::fleet_view::ValidatedView::check_control`]). A repeat of
-/// `request_id` answers the first press's message id and sends nothing again.
+/// ([`crate::fleet_view::ValidatedView::check_control`]). The delivered body
+/// ends with [`UPDATED_VIEW_LINE`]; the ledger keeps `text` alone. A repeat
+/// of `request_id` answers the first press's message id and sends nothing
+/// again.
 pub async fn control(
     registry: &Arc<AgentPtyRegistry>,
     state: &crate::state::SharedState,
     request: FleetControlRequest,
 ) -> Result<FleetControlResult, String> {
     let rid = request.request_id.as_str();
-    if rid.is_empty()
-        || rid.len() > MAX_REQUEST_ID_BYTES
-        || !rid
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
-    {
+    if !valid_request_id(rid) {
         return Err(format!(
             "request_id must be 1 to {MAX_REQUEST_ID_BYTES} letters, digits, '-', '_', '.' or ':'; nothing was sent"
         ));
@@ -1282,7 +1381,7 @@ pub async fn control(
         &agent_id,
         CONTROL_POST_REASON,
         format!("fleet control: {}", request.source_component_id),
-        request.text.clone(),
+        with_updated_view_line(&request.text),
     )?;
     {
         let mut inner = store.lock();
@@ -1294,6 +1393,135 @@ pub async fn control(
             sent_at: Utc::now(),
             message_id: message_id.clone(),
             revision: request.revision,
+            last: ("queued".to_string(), None),
+        });
+        while slot.deliveries.len() > MAX_DELIVERIES {
+            slot.deliveries.pop_front();
+        }
+        inner.remember_control(
+            request.request_id.clone(),
+            Remembered {
+                key,
+                message_id: message_id.clone(),
+                at: Instant::now(),
+            },
+        );
+    }
+    ring(registry, pane_id, Some(&agent_id), CHANGE_STATE);
+    Ok(FleetControlResult { message_id })
+}
+
+/// Whether `request_id` is one a control or a message may name: 1 to
+/// [`MAX_REQUEST_ID_BYTES`] letters, digits, `-`, `_`, `.` or `:`.
+fn valid_request_id(request_id: &str) -> bool {
+    !request_id.is_empty()
+        && request_id.len() <= MAX_REQUEST_ID_BYTES
+        && request_id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+}
+
+/// Issue #2616: why `text` may not be sent as a message from Fleet, or
+/// `None` when it may: the rule [`sendable`] applies to a control's text,
+/// with blank text named as such.
+fn message_refusal(text: &str) -> Option<String> {
+    if text.trim().is_empty() {
+        return Some("the message is empty; nothing was sent".to_string());
+    }
+    if sendable(text) {
+        return None;
+    }
+    let why = crate::fleet_view::first_forbidden_char(text)
+        .map(|c| format!(" (it has U+{:04X})", c as u32))
+        .unwrap_or_default();
+    Some(format!(
+        "a message must be 1 to {} characters with no control characters but newlines and tabs, and no text-direction or invisible characters{why}; nothing was sent",
+        crate::fleet_view::MAX_SENT_TEXT_CHARS
+    ))
+}
+
+/// Issue #2616: `send-fleet-view-message`: send what the user wrote in the
+/// "Message the dispatcher" field under the fleet view of the dispatcher in
+/// `request.dispatcher_pane_id` to that dispatcher's inbox only, bound to its
+/// live agent, as [`MESSAGE_MARKER`] followed by the text exactly as typed
+/// and [`UPDATED_VIEW_LINE`]. It is tracked in the dispatcher's delivery
+/// ledger under [`MESSAGE_SOURCE_ID`] with the user's text alone, as a
+/// control press is, and a repeat of `request_id` answers the first send's
+/// message id and sends nothing again. The dispatcher need not have a view
+/// yet, and the catalog version it is asked for is left as it was.
+pub async fn message(
+    registry: &Arc<AgentPtyRegistry>,
+    state: &crate::state::SharedState,
+    request: FleetMessageRequest,
+) -> Result<FleetControlResult, String> {
+    let rid = request.request_id.as_str();
+    if !valid_request_id(rid) {
+        return Err(format!(
+            "request_id must be 1 to {MAX_REQUEST_ID_BYTES} letters, digits, '-', '_', '.' or ':'; nothing was sent"
+        ));
+    }
+    let store = registry.fleet_views();
+    let deadline = turn_deadline();
+    let _turn = store
+        .take_turn(deadline)
+        .await
+        .map_err(DeckReadStalled::refusal)?;
+    // A message shares the controls' request-id memory; its key names the
+    // reserved source id, which no control's can.
+    let key = ControlKey {
+        pane_id: request.dispatcher_pane_id.clone(),
+        revision: 0,
+        view_id: None,
+        source_component_id: MESSAGE_SOURCE_ID.to_string(),
+        text: request.text.clone(),
+        values: BTreeMap::new(),
+    };
+    {
+        let mut inner = store.lock();
+        inner.forget_old_controls(Instant::now());
+        if let Some(seen) = inner.controls.get(rid) {
+            return if seen.key == key {
+                Ok(FleetControlResult {
+                    message_id: seen.message_id.clone(),
+                })
+            } else {
+                Err(
+                    "this request id was already used for a different control or message; nothing was sent"
+                        .to_string(),
+                )
+            };
+        }
+    }
+    if let Some(refusal) = message_refusal(&request.text) {
+        return Err(refusal);
+    }
+    let deck = bounded_gather(deadline, gather(registry, state))
+        .await
+        .map_err(DeckReadStalled::refusal)?;
+    let pane_id = request.dispatcher_pane_id.as_str();
+    let Some(dispatcher) = deck.dispatcher(pane_id) else {
+        return Err(not_a_dispatcher(pane_id));
+    };
+    let agent_id = dispatcher.agent_id.clone();
+    let message_id = crate::agent_cards::post_card_message(
+        registry,
+        pane_id,
+        &agent_id,
+        MESSAGE_POST_REASON,
+        "fleet view message".to_string(),
+        with_updated_view_line(&format!("{MESSAGE_MARKER}{}", request.text)),
+    )?;
+    {
+        let mut inner = store.lock();
+        let slot = inner.slot(pane_id, &agent_id);
+        let revision = slot.revision;
+        slot.deliveries.push_back(Delivery {
+            request_id: request.request_id.clone(),
+            source_component_id: MESSAGE_SOURCE_ID.to_string(),
+            text: request.text.clone(),
+            sent_at: Utc::now(),
+            message_id: message_id.clone(),
+            revision,
             last: ("queued".to_string(), None),
         });
         while slot.deliveries.len() > MAX_DELIVERIES {
@@ -1329,6 +1557,11 @@ pub const NOT_DISPATCHER_MESSAGE: &str = "only dispatchers compose a fleet view;
 /// pane's live dispatcher is read inside it, after any listing or
 /// publication ahead of it, so a publication by a generation replaced while
 /// it waited is refused rather than stored over its successor's slot.
+///
+/// Issue #2616: it is validated against the dispatcher's catalog version
+/// ([`Slot::catalog_version`]), read before the turn and read again inside
+/// it; when a request changed it in between, the view is validated again
+/// against the version read inside the turn.
 pub async fn store(
     registry: &Arc<AgentPtyRegistry>,
     state: &crate::state::SharedState,
@@ -1336,12 +1569,28 @@ pub async fn store(
     agent_id: &str,
     view: &str,
 ) -> crate::event::FleetViewSendReply {
-    let validated = crate::fleet_view::validate_view(view.as_bytes());
     let store = registry.fleet_views();
+    let version_now = |inner: &Inner| {
+        inner
+            .slots
+            .get(pane_id)
+            .filter(|s| s.agent_id == agent_id)
+            .map_or(crate::fleet_view::CATALOG_VERSION_FIRST, |s| {
+                s.catalog_version
+            })
+    };
+    let before = version_now(&store.lock());
+    let validated = crate::fleet_view::validate_view_at(view.as_bytes(), before);
     let outcome = store
         .turn(
             gather_with_deliveries(registry, state),
             |(deck, states), inner| {
+                let now = version_now(inner);
+                let validated = if now == before {
+                    validated
+                } else {
+                    crate::fleet_view::validate_view_at(view.as_bytes(), now)
+                };
                 let not_dispatcher = || {
                     crate::event::FleetViewSendReply::refused(
                         CODE_NOT_DISPATCHER,
@@ -1399,17 +1648,65 @@ mod tests {
 
     #[test]
     fn the_request_is_short_and_names_both_commands() {
-        let text = request_text();
-        assert!(text.len() < 1024, "{text}");
-        let bin = crate::platform::paths::binary_name();
-        assert!(text.contains(&format!("{bin} fleet catalog")), "{text}");
-        assert!(text.contains(&format!("{bin} fleet send --file")), "{text}");
-        // The catalog is not carried.
-        for c in crate::fleet_view::COMPONENTS {
-            if c.name.len() > 4 {
-                assert!(!text.contains(c.name), "{text} names {}", c.name);
+        for version in [1, 2] {
+            let text = request_text(version);
+            assert!(text.len() < 1024, "{text}");
+            let bin = crate::platform::paths::binary_name();
+            assert!(
+                text.contains(&format!("{bin} fleet catalog --catalog-version {version}")),
+                "{text}"
+            );
+            assert!(text.contains(&format!("{bin} fleet send --file")), "{text}");
+            // The catalog is not carried.
+            for c in crate::fleet_view::COMPONENTS {
+                if c.name.len() > 4 {
+                    assert!(!text.contains(c.name), "{text} names {}", c.name);
+                }
             }
         }
+        // Issue #2616: at most one sentence more than before versions.
+        let sentences = |t: &str| t.matches(". ").count();
+        assert_eq!(sentences(&request_text(2)), 3, "{}", request_text(2));
+    }
+
+    /// Issue #2616: while a request is pending, a request naming a lower
+    /// version lowers the slot's version and a higher one leaves it; with
+    /// none pending, a request sets it outright; an answer keeps it for an
+    /// unprompted send.
+    #[test]
+    fn a_pending_request_is_lowered_never_raised() {
+        let mut slot = Slot::new("7");
+        assert_eq!(slot.catalog_version, 1, "no request yet reads as version 1");
+        assert_eq!(slot.negotiate(2), 2, "nothing pending: set outright");
+        slot.asked = Some(Asked {
+            at: Utc::now(),
+            when: Instant::now(),
+        });
+        assert_eq!(slot.negotiate(2), 2);
+        assert_eq!(slot.negotiate(1), 1, "an older app lowers it");
+        assert_eq!(slot.negotiate(2), 1, "a newer app does not raise it");
+        // The dispatcher answers: the version stays for an unprompted send,
+        // and the next request sets it again.
+        slot.asked = None;
+        assert_eq!(slot.catalog_version, 1);
+        assert_eq!(slot.negotiate(2), 2);
+    }
+
+    /// Issue #2616: a blank message is refused as empty, and a message is held
+    /// to the control's length and character rules.
+    #[test]
+    fn message_text_must_be_sendable() {
+        for blank in ["", " ", "\n\t "] {
+            let why = message_refusal(blank).expect("blank is refused");
+            assert!(why.contains("empty"), "{why}");
+        }
+        assert_eq!(message_refusal("café, $HOME, `main`.\nDo not merge."), None);
+        assert_eq!(
+            message_refusal(&"a".repeat(crate::fleet_view::MAX_SENT_TEXT_CHARS)),
+            None
+        );
+        assert!(message_refusal(&"a".repeat(crate::fleet_view::MAX_SENT_TEXT_CHARS + 1)).is_some());
+        assert!(message_refusal("look\u{202e}here").is_some());
     }
 
     #[test]

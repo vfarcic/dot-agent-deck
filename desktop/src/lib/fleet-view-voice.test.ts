@@ -55,4 +55,16 @@ describe("desktop/fleet-view — voice contract", () => {
     expect(refusal({})).not.toMatch(/fleet/i);
     expect(refusal({ refreshFleetView: vi.fn() })).toBe("Say whether you want the table, the cards or the fleet.");
   });
+
+  /// Scenario: inspect the registry and embedded command table for message, checked-reference opening and Item details. Each control is voice enabled with one command on the overview, so the new click controls have spoken counterparts.
+  it.each([
+    ["messageFleetDispatcher", "message_fleet_dispatcher"],
+    ["openFleetReference", "open_fleet_reference"],
+    ["toggleFleetItem", "toggle_fleet_item"],
+  ])("desktop/fleet-view/024: %s is voice-enabled with its %s row", (action, rowId) => {
+    expect(registry[action]?.voice, `${action} must be voice: true`).toBe(true);
+    const matched = rows.filter((row) => row.invoke === action);
+    expect(matched.map((row) => row.id)).toEqual([rowId]);
+    expect(matched[0].chunk).toMatch(/screens\s*=\s*\[[^\]]*"overview"/);
+  });
 });

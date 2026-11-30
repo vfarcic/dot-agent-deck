@@ -234,6 +234,42 @@ pub fn is_issue_url(url: &Url) -> bool {
     }
 }
 
+/// Issue #2616: whether `url` is the page of one commit this browser may be
+/// opened on — the address the deck builds for a default branch's CI in a
+/// fleet view (`reference_check`'s `https://github.com/<key>/commit/<oid>`),
+/// where GitHub lists that commit's checks. Exactly
+/// `https://github.com/<owner>/<repo>/commit/<7 to 64 lowercase hex digits>`:
+/// no other segment, no trailing `/`, no query and no fragment, no login and
+/// no port other than the default. The same rule as the webview's
+/// `isCommitUrl`. Only the deck's checked address reaches it; the webview never
+/// opens an address a view supplies.
+pub fn is_commit_url(url: &Url) -> bool {
+    if url.scheme() != "https"
+        || !url
+            .host_str()
+            .is_some_and(|host| host.eq_ignore_ascii_case("github.com"))
+        || url.username() != ""
+        || url.password().is_some()
+        || url.port().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return false;
+    }
+    let segments: Vec<&str> = url
+        .path_segments()
+        .map(|parts| parts.collect())
+        .unwrap_or_default();
+    matches!(
+        segments.as_slice(),
+        [owner, repo, "commit", oid]
+            if !owner.is_empty()
+                && !repo.is_empty()
+                && (7..=64).contains(&oid.len())
+                && oid.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+    )
+}
+
 /// Whether `url`'s path starts `https://github.com/<owner>/<repo>/<section>/<number>`,
 /// with no login, port other than the default, or other host. It checks that
 /// prefix only: segments after the number, a query and a fragment pass, and
@@ -1230,8 +1266,11 @@ pub async fn open<R: Runtime>(
 ) -> Result<u64, String> {
     let bounds = bounds.checked()?;
     let url = Url::parse(url).map_err(|_| "That pull request address is not a URL.".to_string())?;
-    if !is_pull_request_url(&url) && !is_issue_url(&url) {
-        return Err("Only a pull request or an issue on github.com opens in the app.".into());
+    if !is_pull_request_url(&url) && !is_issue_url(&url) && !is_commit_url(&url) {
+        return Err(
+            "Only a pull request, an issue or a commit's checks on github.com open in the app."
+                .into(),
+        );
     }
     let _session = SESSION.lock().await;
     admit_open(&CLEARING)?;
@@ -2405,6 +2444,38 @@ mod tests {
             "https://github.com:8443/o/r/issues/1",
         ] {
             assert!(!is_issue_url(&url(bad)), "{bad}");
+        }
+    }
+
+    /// Scenario: ask whether commit addresses may open the in-app browser. Only a github.com commit's own page with a 7 to 64 digit lowercase hex id may, as the deck builds a default branch's CI address; a trailing segment or slash, a query, a fragment, an uppercase or non-hex id, another section, another site, plain http, a login or another port may not.
+    #[test]
+    fn a_default_branch_commit_opens_the_browser_too() {
+        let full = format!("https://github.com/o/r/commit/{}", "a".repeat(40));
+        for good in [
+            full.as_str(),
+            "https://github.com/vfarcic/dot-agent-deck/commit/abcdef0",
+            "https://github.com:443/o/r/commit/0123456789abcdef",
+        ] {
+            assert!(is_commit_url(&url(good)), "{good}");
+        }
+        let long = format!("https://github.com/o/r/commit/{}", "a".repeat(65));
+        for bad in [
+            "https://github.com/o/r/commit/abcdef",
+            long.as_str(),
+            "https://github.com/o/r/commit/ABCDEF0",
+            "https://github.com/o/r/commit/abcdefg",
+            "https://github.com/o/r/commit/abcdef0/",
+            "https://github.com/o/r/commit/abcdef0/checks",
+            "https://github.com/o/r/commit/abcdef0?x=1",
+            "https://github.com/o/r/commit/abcdef0#diff",
+            "https://github.com/o/r/commits/abcdef0",
+            "https://github.com/o/r/tree/abcdef0",
+            "https://github.com.evil.example/o/r/commit/abcdef0",
+            "http://github.com/o/r/commit/abcdef0",
+            "https://user:pass@github.com/o/r/commit/abcdef0",
+            "https://github.com:8443/o/r/commit/abcdef0",
+        ] {
+            assert!(!is_commit_url(&url(bad)), "{bad}");
         }
     }
 

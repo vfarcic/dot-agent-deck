@@ -2677,3 +2677,22 @@ button.pr-badge:hover, button.pr-badge:focus-visible { border-color: var(--teal-
 .fleet-delivery.is-delivered .fleet-delivery-state { color: var(--green); }
 .fleet-delivery.is-not_delivered, .fleet-delivery.is-uncertain { color: var(--red); }
 .fleet-sent { display: flex; flex-direction: column; gap: 4px; }
+/* Issue #2616 — a checked reference that opens what the deck checked, an Item, a pressed control, and the deck's message field. */
+.fleet-ref-title { color: var(--ink); font-weight: 650; overflow-wrap: anywhere; }
+.fleet-ref-open { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; max-width: 100%; padding: 1px 4px; margin: -1px -4px; border: 1px solid transparent; border-radius: 4px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.fleet-ref-open:hover { border-color: var(--line-strong); background: var(--paper-sunken); }
+.fleet-ref-open:hover .fleet-ref-title { text-decoration: underline; }
+.fleet-ref-open:focus-visible { outline: 2px solid var(--teal); outline-offset: 1px; }
+.fleet-item { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper-strong); }
+.fleet-item-summary { margin: 0; color: var(--ink); font-weight: 650; white-space: pre-wrap; overflow-wrap: anywhere; }
+.fleet-item-recommendation { margin: 0; color: var(--ink-soft); white-space: pre-wrap; overflow-wrap: anywhere; }
+.fleet-item-actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px; }
+.fleet-item-toggle { align-self: flex-start; }
+.fleet-item-details { display: flex; flex-direction: column; gap: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
+.fleet-item-details[hidden] { display: none; }
+.fleet-prompt-button[aria-pressed="true"] { opacity: 1; border-color: var(--teal-edge); background: var(--teal-wash); color: var(--teal-wash-ink); box-shadow: inset 0 0 0 1px var(--teal-edge); }
+.fleet-delivery-why { flex-basis: 100%; color: var(--red); }
+.fleet-message { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px 8px; padding-top: 10px; border-top: 1px dashed var(--line); }
+.fleet-message-field { flex: 1 1 260px; }
+.fleet-message-text { resize: vertical; min-height: 44px; white-space: pre-wrap; }
+.fleet-message .fleet-delivery { flex-basis: 100%; }

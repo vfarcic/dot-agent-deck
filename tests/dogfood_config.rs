@@ -66,6 +66,28 @@ fn the_repo_config_validates_without_errors() {
     );
 }
 
+/// Issue #2616: this repository gives its dispatchers fleet view guidance,
+/// and the `[fleet_view]` table swallows no top-level key: the timeout above
+/// the first table still applies.
+#[test]
+fn the_repo_config_carries_fleet_view_guidance_and_swallows_no_key() {
+    let config = dogfood_config();
+    assert!(
+        config.fleet_view.problems.is_empty(),
+        "{:?}",
+        config.fleet_view.problems
+    );
+    let guidance = config
+        .fleet_view
+        .guidance
+        .as_deref()
+        .expect("this repo's `[fleet_view] guidance`");
+    for skill in ["/dispatch-shape", "/issue-claim", "**Priority**"] {
+        assert!(guidance.contains(skill), "{skill}");
+    }
+    assert_eq!(config.worker_response_timeout_minutes, 120);
+}
+
 /// The three provider variants exist and `mixed` is the DECLARED default, not
 /// merely the first one written down (issue #704).
 #[test]

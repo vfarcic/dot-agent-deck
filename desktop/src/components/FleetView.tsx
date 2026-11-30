@@ -1,9 +1,9 @@
-import { useId, useMemo, type ReactNode } from "react";
+import { useId, useMemo, useState, type ReactNode } from "react";
 import { BellRing, Check, CircleHelp, Clock, Eye, FlaskConical, GitMerge, Package, Pause, Pin, Play, RefreshCw, Send, SquareTerminal, TriangleAlert, X, type LucideIcon } from "lucide-react";
 import { GitMergeIcon, IssueClosedIcon, IssueOpenedIcon, QuestionIcon, type Icon } from "@primer/octicons-react";
 
 import { cardStatusClass, cardStatusLabel, exactTextString } from "../lib/agentCards";
-import { checkedRefLabels, referenceView } from "../lib/agentCardsTree";
+import { checkedRefLabels, isCommitUrl, openableReference, referenceView } from "../lib/agentCardsTree";
 import { DISPLAY_LIMITS, clampAfter, clampText, codePointPrefix, displayText, displayTitle, domIdentity, sanitizeText } from "../lib/displayText";
 import { FLEET_LIMITS, FLEET_PREPROCESS_MARGIN, FLEET_TOO_LONG, fleetProse, fleetTypedProblem } from "../lib/fleetLimits";
 import { VOICE_ACTIONS } from "../lib/voiceActions";
@@ -28,8 +28,17 @@ import { PullRequestBadge } from "./PullRequestBadge";
 const FLEET_VIEW_COMPONENTS = [
   "Text", "Column", "Row", "List", "Card", "Divider", "Icon", "Stat", "Chip", "Progress", "Chart", "Board", "Lane", "Timeline",
   "DeckRef", "AgentRef", "ChoicePicker", "TextField", "PromptButton",
+  /* Catalog version 2 (issue #2616). */
+  "Item",
 ] as const;
-const KNOWN = new Set<string>(FLEET_VIEW_COMPONENTS);
+/**
+ * Issue #2616: what the desktop puts in place of a component its catalog does
+ * not know (`FLEET_PLACEHOLDER_COMPONENT` in `dto.rs`). The deck's own, not
+ * the view's: it is drawn as this sentence and nothing else.
+ */
+export const FLEET_PLACEHOLDER_COMPONENT = "NeedsNewerApp";
+export const FLEET_PLACEHOLDER_TEXT = "This part needs a newer version of the app.";
+const KNOWN = new Set<string>([...FLEET_VIEW_COMPONENTS, FLEET_PLACEHOLDER_COMPONENT]);
 
 /** What a press of a view's control or Refresh does, bound by the overview to the deck it is on. */
 export interface FleetDeckControls {
@@ -62,6 +71,58 @@ export interface FleetDeckControls {
   pressStateFor?: (dispatcher: FleetDispatcher, sourceComponentId: string) => FleetPressState | undefined;
   /** Why the control's latest press, by click or by voice, was not sent, until its next press starts. */
   lineFor?: (dispatcher: FleetDispatcher, sourceComponentId: string) => string | undefined;
+  /**
+   * Issue #2616 — whether the control was pressed in the view shown and the
+   * deck took the press (`pressed`), or another control of the same decision
+   * was (`held`). Either keeps it disabled until the dispatcher sends a newer
+   * view; a press the listing shows not delivered holds nothing.
+   */
+  decisionFor?: (dispatcher: FleetDispatcher, sourceComponentId: string) => FleetDecisionState | undefined;
+  /** Issue #2616 — open what a checked DeckRef or AgentRef names: the issue, pull request or CI page in the app's browser, or the agent's pane. Answers why not, or `undefined`. */
+  openReference?: (dispatcher: FleetDispatcher, componentId: string) => string | undefined;
+  /** Issue #2616 — whether an Item's details are shown. */
+  itemExpanded?: (dispatcher: FleetDispatcher, itemId: string) => boolean;
+  /** Issue #2616 — show or hide an Item's details. Answers why not, or `undefined`. */
+  toggleItem?: (dispatcher: FleetDispatcher, itemId: string) => string | undefined;
+  /** Issue #2616 — the "Message the dispatcher" field the deck draws under each dispatcher's view. */
+  message?: FleetMessageControls;
+}
+
+/** Issue #2616 — a control's decision in the view shown: it was pressed, or another control of its decision was. */
+export interface FleetDecisionState {
+  pressed: boolean;
+  held: boolean;
+}
+
+/** Issue #2616 — the "Message the dispatcher" field of each dispatcher, kept by the overview so voice can send what it dictates. */
+export interface FleetMessageControls {
+  draftFor: (dispatcher: FleetDispatcher) => string;
+  setDraft: (dispatcher: FleetDispatcher, text: string) => void;
+  /** Send exactly `text` to the dispatcher. Answers why not, or `undefined`. */
+  send: (dispatcher: FleetDispatcher, text: string) => Promise<string | undefined>;
+  stateFor: (dispatcher: FleetDispatcher) => FleetMessageState | undefined;
+}
+
+/** Issue #2616 — one dispatcher's message field: a send in flight, why the last send was not sent, and the last message sent and the revision shown then. */
+export interface FleetMessageState {
+  sending: boolean;
+  line?: string;
+  sent?: { requestId: string; revision: number };
+}
+
+/** Issue #2616 — the label of the deck's own message field under every dispatcher's view. */
+export const FLEET_MESSAGE_LABEL = "Message the dispatcher";
+
+/**
+ * Issue #2616 — the `sourceComponentId` of a message's delivery in a
+ * dispatcher's ledger (`MESSAGE_SOURCE_ID` in `src/fleet_view.rs`). The deck
+ * refuses it as a component id, so it never names a control.
+ */
+export const FLEET_MESSAGE_SOURCE_ID = "fleet-view-message";
+
+/** Issue #2616 — what voice says when a press would contradict a decision already taken in the view shown. */
+export function fleetDecisionTaken(text: string): string {
+  return `Nothing was sent: this decision was already pressed (“${displayText(text, DISPLAY_LIMITS.name)}” is part of it). Its buttons work again when the dispatcher sends an updated view.`;
 }
 
 /** A control's presses in the view shown: one awaits its answer (`sending`), or one's answer did not arrive (`uncertain`). */
@@ -365,7 +426,19 @@ function pendingText(template: string, values: ReadonlyMap<string, unknown>): st
  */
 const CONTAINERS = new Set(["Column", "Row", "List", "Card", "Board", "Lane"]);
 function drawsChild(parent: Component, child: Component): boolean {
-  return parent.component !== "Board" || child.component === "Lane";
+  if (parent.component === "Board") return child.component === "Lane";
+  /* Issue #2616 — an Item draws its reference only when it is a DeckRef or AgentRef, and only PromptButtons as its actions. */
+  if (parent.component === "Item") {
+    if (child.id === str(parent.reference)) return child.component === "DeckRef" || child.component === "AgentRef";
+    if (ids(parent.actions).includes(child.id)) return child.component === "PromptButton";
+  }
+  return true;
+}
+
+/** The ids a component draws under it, in order: a container's `children`; an Item's reference, actions and details (issue #2616). */
+function namedChildren(node: Component): string[] {
+  if (node.component === "Item") return [str(node.reference), ...ids(node.actions), ...ids(node.details)].filter((id) => id !== "");
+  return CONTAINERS.has(node.component) ? ids(node.children) : [];
 }
 
 /**
@@ -448,10 +521,10 @@ export function parseFleetView(messages: readonly unknown[] | undefined): Parsed
   for (let at = 0; at < queue.length; at++) {
     const id = queue[at];
     const node = byId.get(id) as Component;
-    if (!CONTAINERS.has(node.component)) continue;
+    if (!CONTAINERS.has(node.component) && node.component !== "Item") continue;
     const depth = depthOf.get(id) ?? 0;
     const admitted: string[] = [];
-    for (const child of ids(node.children)) {
+    for (const child of namedChildren(node)) {
       const childNode = byId.get(child);
       if (child === "root" || parentOf.has(child) || childNode === undefined || !drawsChild(node, childNode)) continue;
       if (depth + 1 > FLEET_LIMITS.depth || queue.length >= FLEET_LIMITS.components) {
@@ -480,6 +553,50 @@ export function parseFleetView(messages: readonly unknown[] | undefined): Parsed
     for (let at = kids.length - 1; at >= 0; at--) stack.push(kids[at]);
   }
   return { byId, data, parentOf, childrenOf, drawn, cut };
+}
+
+/**
+ * Issue #2616 — a dispatcher's messages parsed once per listing: the hook asks
+ * for every button's decision, and each asking would otherwise parse the view
+ * again. Keyed by the messages array, which a new listing replaces.
+ */
+const PARSED = new WeakMap<readonly unknown[], ParsedView>();
+export function parsedFleetView(messages: readonly unknown[] | undefined): ParsedView {
+  if (!Array.isArray(messages)) return parseFleetView(undefined);
+  const cached = PARSED.get(messages);
+  if (cached) return cached;
+  const parsed = parseFleetView(messages);
+  PARSED.set(messages, parsed);
+  return parsed;
+}
+
+/** Whether `ancestor` is one of the components `id` is drawn under. */
+function drawnUnder(view: ParsedView, id: string, ancestor: string): boolean {
+  let steps = 0;
+  for (let at = view.parentOf.get(id); at !== undefined && steps <= FLEET_LIMITS.depth + 1; at = view.parentOf.get(at), steps += 1) {
+    if (at === ancestor) return true;
+  }
+  return false;
+}
+
+/**
+ * Issue #2616 — the PromptButtons of the decision `buttonId` is part of in a
+ * parsed view: the actions of the Item it is an action of, or the buttons of
+ * the nearest Card it is drawn in; only itself when it is in neither. A press
+ * of one holds the others until the dispatcher's next view.
+ */
+export function fleetDecisionOf(view: ParsedView, buttonId: string): string[] {
+  let steps = 0;
+  for (let at = view.parentOf.get(buttonId); at !== undefined && steps <= FLEET_LIMITS.depth + 1; at = view.parentOf.get(at), steps += 1) {
+    const node = view.byId.get(at);
+    if (!node) break;
+    if (node.component === "Item" && view.parentOf.get(buttonId) === at && ids(node.actions).includes(buttonId)) {
+      const actions = ids(node.actions);
+      return drawnChildren(view, node).filter((id) => actions.includes(id) && view.byId.get(id)?.component === "PromptButton");
+    }
+    if (node.component === "Card") return promptButtons(view).map((button) => button.id).filter((id) => drawnUnder(view, id, at as string));
+  }
+  return [buttonId];
 }
 
 /** The children `node` draws: its admitted children ({@link ParsedView.childrenOf}). */
@@ -755,6 +872,108 @@ function asCardRef(id: string, fact: Record<string, unknown>): AgentCardCheckedR
   } as unknown as AgentCardCheckedRef;
 }
 
+/** Issue #2616 — what a checked DeckRef or AgentRef opens, and the words that name it. Only ever the deck's own fact, never what the view says. */
+export interface FleetReferenceTarget {
+  kind: "pull_request" | "issue" | "main_ci" | "agent";
+  /** The page the deck checked: a pull request, an issue, or the commit whose checks are the default branch's CI. */
+  url?: string;
+  number?: number;
+  /** The agent an AgentRef resolved to, on the dispatcher's deck. */
+  agentId?: string;
+  /** What the opener is called, as voice names it: the checked title, else the kind and number, `main CI`, or the agent's name. */
+  label: string;
+  /** Every set of words voice opens it by. */
+  names: string[];
+}
+
+/** A fact's field by either spelling: the desktop's camelCase or the wire's snake_case. */
+function factField(fact: Record<string, unknown> | undefined, camel: string, snake: string): string {
+  return str(fact?.[camel]) || str(fact?.[snake]);
+}
+
+/**
+ * Issue #2616 — what the DeckRef or AgentRef `componentId` of a dispatcher's
+ * view opens: a pull request or issue the deck checked, at the address it
+ * checked; the commit page of the default branch's CI the deck checked; or
+ * the live agent an AgentRef resolved to. `undefined` while it is not checked,
+ * could not be checked, or names something that opens nothing.
+ */
+export function fleetReferenceOf(dispatcher: FleetDispatcher, view: ParsedView, componentId: string): FleetReferenceTarget | undefined {
+  const node = view.byId.get(componentId);
+  const fact = own(dispatcher.checkedRefs as Readonly<Record<string, Record<string, unknown> | undefined>>, componentId);
+  if (!node || !fact || typeof fact !== "object") return undefined;
+  if (node.component === "AgentRef") {
+    const agentId = factField(fact, "agentId", "agent_id");
+    if (agentId === "" || str(fact.status) === "not_found") return undefined;
+    const name = str(fact.agent) || str(node.agent);
+    return { kind: "agent", agentId, label: name || agentId, names: [name].filter((entry) => entry !== "") };
+  }
+  if (node.component !== "DeckRef") return undefined;
+  const result = (typeof fact.result === "object" && fact.result !== null ? fact.result : {}) as Record<string, unknown>;
+  if (str(node.kind) === "main-ci") {
+    const url = str(result.url);
+    if (str(result.status) !== "checked" || !isCommitUrl(url)) return undefined;
+    const branch = str(result.branch) || "main";
+    return { kind: "main_ci", url, label: `${branch} CI`, names: [`${branch} CI`, "main CI", `${branch} checks`] };
+  }
+  const ref = asCardRef(componentId, fact);
+  if (!openableReference(ref)) return undefined;
+  const kind = str(fact.kind) === "issue" ? "issue" : "pull_request";
+  const title = str(result.title);
+  const word = kind === "issue" ? "issue" : "pull request";
+  return { kind, url: ref.url, number: ref.number, label: title || `${word} #${ref.number}`, names: [title, `${word} ${ref.number}`, `#${ref.number}`].filter((entry) => entry !== "") };
+}
+
+/** Issue #2616 — every reference on the Fleet view that opens something, by dispatcher and component: what voice's "open" matches its words against. */
+export function fleetReferencesOnScreen(dispatchers: readonly FleetDispatcher[]): { dispatcher: FleetDispatcher; componentId: string; target: FleetReferenceTarget }[] {
+  return dispatchers.flatMap((dispatcher) => {
+    const view = parsedFleetView(dispatcher.view?.messages);
+    return view.drawn.flatMap((id) => {
+      const target = fleetReferenceOf(dispatcher, view, id);
+      return target ? [{ dispatcher, componentId: id, target }] : [];
+    });
+  });
+}
+
+/** Issue #2616 — every Item on the Fleet view, with the words voice names it by: its reference's and its summary. */
+export function fleetItemsOnScreen(dispatchers: readonly FleetDispatcher[]): { dispatcher: FleetDispatcher; itemId: string; names: string[]; hasDetails: boolean }[] {
+  return dispatchers.flatMap((dispatcher) => {
+    const view = parsedFleetView(dispatcher.view?.messages);
+    return view.drawn.flatMap((id) => {
+      const node = view.byId.get(id);
+      if (!node || node.component !== "Item") return [];
+      const reference = fleetReferenceOf(dispatcher, view, str(node.reference));
+      return [{ dispatcher, itemId: id, names: [...(reference?.names ?? []), str(node.summary)].filter((entry) => entry !== ""), hasDetails: itemParts(view, node).details.length > 0 }];
+    });
+  });
+}
+
+/** An Item's drawn parts: its reference (when drawn), actions and details, each once. */
+function itemParts(view: ParsedView, node: Component): { reference: string | undefined; actions: string[]; details: string[] } {
+  const kids = drawnChildren(view, node);
+  const named = str(node.reference);
+  const reference = named !== "" && kids.includes(named) ? named : undefined;
+  const actions = ids(node.actions).filter((id) => id !== reference && kids.includes(id));
+  const details = ids(node.details).filter((id) => id !== reference && !actions.includes(id) && kids.includes(id));
+  return { reference, actions, details };
+}
+
+/** What a reference's opener says when nothing on this screen can open it. */
+const FLEET_CANNOT_OPEN = "This window cannot open what the Fleet view names.";
+
+/** A checked reference as a button that opens it: the deck's page or agent, never an address from the view. */
+function ReferenceOpener({ componentId, target, ctx, children }: { componentId: string; target: FleetReferenceTarget; ctx: DrawContext; children: ReactNode }) {
+  const what = target.kind === "agent" ? `the pane of ${displayText(target.label, DISPLAY_LIMITS.name)}` : target.kind === "main_ci" ? "the checks of the default branch's latest commit" : `${target.kind === "issue" ? "issue" : "pull request"} #${target.number ?? ""} in the app's browser`;
+  return (
+    <button
+      type="button"
+      className="fleet-ref-open"
+      title={`Open ${what}`}
+      onClick={() => VOICE_ACTIONS.openFleetReference.run({ openFleetReference: () => ctx.controls.openReference?.(ctx.dispatcher, componentId) ?? FLEET_CANNOT_OPEN }, { text: target.label })}
+    >{children}</button>
+  );
+}
+
 /** The deck's own fact for a pull request or issue a DeckRef names, with its verdict. */
 function ReferenceFact({ id, node, fact }: { id: string; node: Component; fact: Record<string, unknown> | undefined }) {
   const kind = str(node.kind) === "issue" ? "issue" : "pull_request";
@@ -776,9 +995,12 @@ function ReferenceFact({ id, node, fact }: { id: string; node: Component; fact: 
   const verdict = kind === "pull_request" ? own(VERDICT_WORDS, str(result.verdict)) : { text: str(result.state), tone: str(result.state) === "open" ? "info" : "muted" };
   const labels = detail === "badge" ? [] : checkedRefLabels(ref);
   const review = str(result.review).replace(/_/g, " ");
+  /* Issue #2616 — the title GitHub gave it, as the deck checked it; never a title the view supplies. */
+  const title = detail === "badge" ? "" : displayText(str(result.title), DISPLAY_LIMITS.message);
   return (
     <>
       {badge}
+      {title !== "" && <span className="fleet-ref-title">{title}</span>}
       {detail !== "badge" && verdict && verdict.text !== "" && <span className={`fleet-chip ${tone(verdict.tone)}`}>{verdict.text}</span>}
       {detail === "full" && kind === "pull_request" && review !== "" && <small className="fleet-ref-words">{review}</small>}
       {labels.map((label, at) => <IssueLabelChip key={`${label.name}-${at}`} label={label} testId="fleet-view-ref-label" />)}
@@ -835,6 +1057,8 @@ function DeliveryLine({ delivery }: { delivery: FleetDelivery }) {
       <span className="fleet-delivery-state">Sent {fleetClock(delivery.sentAt)} · {state}:</span>
       <span className="fleet-delivery-text"><ExactText text={text} /></span>
       <ExactTextNote text={text} />
+      {/* Issue #2616 — a press the dispatcher never got holds nothing: it says so, and why, and its control works again. */}
+      {delivery.state === "not_delivered" && <span className="fleet-delivery-why">Not sent: {displayText(delivery.detail ?? "the dispatcher did not get it", DISPLAY_LIMITS.message)}</span>}
     </div>
   );
 }
@@ -859,6 +1083,9 @@ function PromptButton({ node, ctx }: { node: Component; ctx: DrawContext }) {
   /* The deck's answer to the latest send of this control, by click or by voice, when it was not sent (round 16: a new send clears it, and so do a settled press of its text and a dismissal). */
   const refusal = ctx.controls.lineFor?.(ctx.dispatcher, node.id);
   const state = ctx.controls.pressStateFor?.(ctx.dispatcher, node.id);
+  /* Issue #2616 — a press the deck took holds this control, and the other controls of its decision, until the dispatcher's next view. */
+  const decision = ctx.controls.decisionFor?.(ctx.dispatcher, node.id);
+  const taken = decision?.pressed === true || decision?.held === true;
   const press = () => ctx.controls.press(ctx.dispatcher, node.id, text ?? "", fleetPromptValues(template, ctx.values));
   const sendAgain = ctx.controls.sendAgain;
   const dismiss = ctx.controls.dismissUncertain;
@@ -870,10 +1097,11 @@ function PromptButton({ node, ctx }: { node: Component; ctx: DrawContext }) {
         type="button"
         className={`button ${node.primary === true ? "primary" : "secondary"} compact fleet-prompt-button`}
         /* A press in flight, or one not confirmed, holds the button: nothing is sent twice unless Send again says so. */
-        disabled={text === undefined || state?.sending === true || state?.uncertain === true}
+        disabled={text === undefined || state?.sending === true || state?.uncertain === true || taken}
+        aria-pressed={decision?.pressed === true ? true : undefined}
         /* The text as the button shows it, markers included, whitespace collapsed as a browser computes a name; the button itself shows the text exactly, line breaks included. */
         aria-label={exactTextString(shown).replace(/\s+/g, " ").trim()}
-        title={problem !== undefined ? problem : text === undefined ? "Choose or type what this needs first; the button then shows exactly the text it sends." : `Sends exactly this text to ${displayText(ctx.dispatcher.name, DISPLAY_LIMITS.name) || "the dispatcher"}, the dispatcher that composed this view`}
+        title={problem !== undefined ? problem : decision?.pressed === true ? "Pressed. It works again when the dispatcher sends an updated view." : decision?.held === true ? "Another choice of this decision was pressed. It works again when the dispatcher sends an updated view." : text === undefined ? "Choose or type what this needs first; the button then shows exactly the text it sends." : `Sends exactly this text to ${displayText(ctx.dispatcher.name, DISPLAY_LIMITS.name) || "the dispatcher"}, the dispatcher that composed this view`}
         onClick={() => VOICE_ACTIONS.pressFleetControl.run({ pressFleetControl: press }, { text })}
       ><ExactText text={shown} /></button>
       <ExactTextNote text={shown} />
@@ -1004,6 +1232,51 @@ function TextField({ node, ctx }: { node: Component; ctx: DrawContext }) {
 }
 
 /**
+ * Issue #2616 — an Item: the decision about one thing, drawn as the deck's
+ * checked reference to it, a one-line summary, the dispatcher's
+ * recommendation, the actions beside them, and details the user opens with
+ * Details (closed at first). The view says what each part is; this only
+ * places them.
+ */
+function Item({ node, ctx }: { node: Component; ctx: DrawContext }) {
+  const [openHere, setOpenHere] = useState(false);
+  const { reference, actions, details } = itemParts(ctx.view, node);
+  const held = ctx.controls.itemExpanded !== undefined && ctx.controls.toggleItem !== undefined;
+  const expanded = held ? ctx.controls.itemExpanded?.(ctx.dispatcher, node.id) === true : openHere;
+  const toggle = (): string | undefined => {
+    if (held) return ctx.controls.toggleItem?.(ctx.dispatcher, node.id);
+    setOpenHere((open) => !open);
+    return undefined;
+  };
+  const named = reference === undefined ? undefined : fleetReferenceOf(ctx.dispatcher, ctx.view, reference);
+  const label = named?.label ?? words(node.summary, DISPLAY_LIMITS.name);
+  const detailsId = `${ctx.group}:${node.id}:details`;
+  return (
+    <section className="fleet-item" data-testid={`fleet-view-item-${domIdentity(node.id)}`}>
+      {reference !== undefined && <div className="fleet-item-ref"><Node id={reference} ctx={ctx} /></div>}
+      <p className="fleet-item-summary"><Prose text={prose(node.summary, FLEET_LIMITS.text)} /></p>
+      {node.recommendation !== undefined && str(node.recommendation) !== "" && <p className="fleet-item-recommendation"><Prose text={prose(node.recommendation, FLEET_LIMITS.text)} /></p>}
+      {actions.length > 0 && <div className="fleet-item-actions">{actions.map((id) => <Node key={id} id={id} ctx={ctx} />)}</div>}
+      {details.length > 0 && (
+        <>
+          <button
+            type="button"
+            className="button secondary compact fleet-item-toggle"
+            aria-expanded={expanded}
+            aria-controls={detailsId}
+            title={expanded ? "Hide the details" : "Show the details"}
+            onClick={() => VOICE_ACTIONS.toggleFleetItem.run({ toggleFleetItem: toggle }, { text: label })}
+          >Details</button>
+          <div className="fleet-item-details" id={detailsId} hidden={!expanded} data-testid={`fleet-view-item-details-${domIdentity(node.id)}`}>
+            {details.map((id) => <Node key={id} id={id} ctx={ctx} />)}
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+/**
  * One component and what it draws. Only components the parse admitted to the
  * drawn tree are drawn, each once (`ParsedView.childrenOf`, bounded in size
  * and depth), so the recursion is as deep and as wide as that tree and no
@@ -1109,29 +1382,41 @@ function Node({ id, ctx }: { id: string; ctx: DrawContext }): ReactNode {
       const items = bounded(node.items, FLEET_LIMITS.timelineItems).filter((item): item is Record<string, unknown> => typeof item === "object" && item !== null);
       return <ol className="fleet-timeline">{items.map((item, at) => <li key={at}><i className={`fleet-dot ${tone(item.tone)}`} /><time>{words(item.time, DISPLAY_LIMITS.name)}</time><span className="fleet-timeline-text"><Prose text={prose(item.text, FLEET_LIMITS.timelineText)} /></span></li>)}</ol>;
     }
-    case "DeckRef":
+    case "DeckRef": {
+      /* Issue #2616 — a reference the deck checked opens the page it checked. */
+      const target = fleetReferenceOf(ctx.dispatcher, ctx.view, node.id);
+      const fact = str(node.kind) === "main-ci" ? <MainCiFact fact={own(facts, node.id)} /> : <ReferenceFact id={node.id} node={node} fact={own(facts, node.id)} />;
       return (
         <span className="fleet-ref" data-testid={`fleet-view-ref-${node.id}`}>
-          {str(node.kind) === "main-ci" ? <MainCiFact fact={own(facts, node.id)} /> : <ReferenceFact id={node.id} node={node} fact={own(facts, node.id)} />}
+          {target ? <ReferenceOpener componentId={node.id} target={target} ctx={ctx}>{fact}</ReferenceOpener> : fact}
         </span>
       );
+    }
     case "AgentRef": {
       const fact = own(facts, node.id);
       const status = str(fact?.status);
-      return (
-        <span className="fleet-agent" data-testid={`fleet-view-ref-${node.id}`}>
+      const target = fleetReferenceOf(ctx.dispatcher, ctx.view, node.id);
+      const body = (
+        <>
           <strong>{words(node.agent, DISPLAY_LIMITS.name)}</strong>
           {fact === undefined
             ? <small className="fleet-ref-words">checking…</small>
             : status === "not_found"
               ? <span className="fleet-chip tone-muted">not on this daemon</span>
               : <span className={`status-label ${cardStatusClass(status)}`}>{cardStatusLabel(status)}</span>}
+        </>
+      );
+      return (
+        <span className="fleet-agent" data-testid={`fleet-view-ref-${node.id}`}>
+          {target ? <ReferenceOpener componentId={node.id} target={target} ctx={ctx}>{body}</ReferenceOpener> : body}
         </span>
       );
     }
+    case "Item": return <Item node={node} ctx={ctx} />;
     case "ChoicePicker": return <ChoicePicker node={node} ctx={ctx} />;
     case "TextField": return <TextField node={node} ctx={ctx} />;
     case "PromptButton": return <PromptButton node={node} ctx={ctx} />;
+    case FLEET_PLACEHOLDER_COMPONENT: return <p className="fleet-text-run v-caption tone-muted fleet-needs-newer-app" data-testid={`fleet-view-needs-newer-app-${domIdentity(node.id)}`}>{FLEET_PLACEHOLDER_TEXT}</p>;
     default: return null;
   }
 }
@@ -1168,9 +1453,60 @@ function DeckLine({ dispatcher, controls }: { dispatcher: FleetDispatcher; contr
   );
 }
 
+/**
+ * Issue #2616 — "Message the dispatcher": the deck's own field under every
+ * dispatcher's view, outside what the dispatcher composed, so no view can
+ * leave it out. What the user types goes to this dispatcher as their message
+ * from Fleet, exactly as typed. A send clears the field and never locks it;
+ * its receipt stays until the dispatcher's next view. A send that fails keeps
+ * the text and says why.
+ */
+function MessageField({ dispatcher, controls }: { dispatcher: FleetDispatcher; controls: FleetDeckControls }) {
+  const message = controls.message;
+  const draft = message?.draftFor(dispatcher) ?? "";
+  const state = message?.stateFor(dispatcher);
+  const blank = draft.trim() === "";
+  const revision = dispatcher.view?.revision ?? 0;
+  const sent = state?.sent;
+  const receipt = sent !== undefined && revision <= sent.revision ? dispatcher.deliveries.find((delivery) => delivery.requestId === sent.requestId) : undefined;
+  const name = displayText(dispatcher.name, DISPLAY_LIMITS.name) || "the dispatcher";
+  const send = (): Promise<string | undefined> => message?.send(dispatcher, draft) ?? Promise.resolve(FLEET_CANNOT_MESSAGE);
+  return (
+    <div className="fleet-message" data-testid={`fleet-view-message-${domIdentity(dispatcher.dispatcherPaneId)}`}>
+      <label className="fleet-field fleet-message-field">
+        <span className="fleet-input-label">{FLEET_MESSAGE_LABEL}</span>
+        <textarea
+          className="fleet-text fleet-message-text"
+          rows={2}
+          value={draft}
+          placeholder={`Tell ${name} anything: an instruction, or what this view should show`}
+          onChange={(event) => message?.setDraft(dispatcher, event.target.value)}
+        />
+      </label>
+      <button
+        type="button"
+        className="button primary compact fleet-message-send"
+        disabled={message === undefined || blank || state?.sending === true}
+        title={`Sends exactly what you typed to ${name}`}
+        onClick={() => VOICE_ACTIONS.messageFleetDispatcher.run({ messageFleetDispatcher: send }, { text: draft })}
+      ><Send size={13} aria-hidden="true" /><span>Send</span></button>
+      {state?.line !== undefined && <div className="fleet-delivery is-not_delivered" role="alert" data-testid={`fleet-view-message-not-sent-${domIdentity(dispatcher.dispatcherPaneId)}`}>{displayText(state.line, DISPLAY_LIMITS.message)}</div>}
+      {receipt !== undefined && (
+        <div className={`fleet-delivery is-${domIdentity(receipt.state)}`} role="status" data-testid={`fleet-view-message-receipt-${domIdentity(dispatcher.dispatcherPaneId)}`}>
+          <span className="fleet-delivery-state">Sent {fleetClock(receipt.sentAt)} · {own(DELIVERY_WORDS, receipt.state) ?? receipt.state.replace(/_/g, " ")}</span>
+          {receipt.state === "not_delivered" && <span className="fleet-delivery-why">Not sent: {displayText(receipt.detail ?? "the dispatcher did not get it", DISPLAY_LIMITS.message)}</span>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** What the message field says when nothing on this screen can send it. */
+const FLEET_CANNOT_MESSAGE = "This window cannot send a message to a dispatcher.";
+
 /** One dispatcher: the deck's line, then the view it composed. */
 function DispatcherView({ dispatcher, controls, values, setValue }: { dispatcher: FleetDispatcher; controls: FleetDeckControls; values: ReadonlyMap<string, unknown>; setValue: (path: string, value: unknown) => void }) {
-  const view = useMemo(() => parseFleetView(dispatcher.view?.messages), [dispatcher.view?.messages]);
+  const view = useMemo(() => parsedFleetView(dispatcher.view?.messages), [dispatcher.view?.messages]);
   const instance = useId();
   const merged = useMemo(() => {
     const next = new Map(view.data);
@@ -1188,7 +1524,8 @@ function DispatcherView({ dispatcher, controls, values, setValue }: { dispatcher
   /* A control's delivery is drawn under its button; one whose button the
      current view no longer has is listed after the view. */
   const drawn = new Set(promptButtons(view).map((button) => button.id));
-  const orphaned = [...new Map(dispatcher.deliveries.slice(-FLEET_LIMITS.deliveries).filter((delivery) => !drawn.has(delivery.sourceComponentId)).map((delivery) => [delivery.sourceComponentId, delivery])).values()];
+  /* A message's receipt is drawn under the message field, never as a control's. */
+  const orphaned = [...new Map(dispatcher.deliveries.slice(-FLEET_LIMITS.deliveries).filter((delivery) => !drawn.has(delivery.sourceComponentId) && delivery.sourceComponentId !== FLEET_MESSAGE_SOURCE_ID).map((delivery) => [delivery.sourceComponentId, delivery])).values()];
   return (
     <article className="fleet-dispatcher" data-testid={`fleet-view-dispatcher-${dispatcher.dispatcherPaneId}`} aria-label={`Fleet view of ${displayText(dispatcher.name, DISPLAY_LIMITS.name) || "the dispatcher"}`}>
       <DeckLine dispatcher={dispatcher} controls={controls} />
@@ -1198,6 +1535,7 @@ function DispatcherView({ dispatcher, controls, values, setValue }: { dispatcher
         ? <div className="fleet-surface"><Node id="root" ctx={ctx} />{view.cut && <p className="fleet-empty" role="note" data-testid="fleet-view-cut">Part of this view is not drawn: it is larger or deeper than Fleet draws. Ask the dispatcher for a smaller view.</p>}</div>
         : <p className="fleet-empty">This dispatcher has not sent a view yet. Opening Fleet asked it for one; it shows here when it arrives.</p>}
       {orphaned.length > 0 && <div className="fleet-sent">{orphaned.map((delivery) => <DeliveryLine key={delivery.requestId} delivery={delivery} />)}</div>}
+      <MessageField dispatcher={dispatcher} controls={controls} />
     </article>
   );
 }

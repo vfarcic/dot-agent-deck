@@ -144,6 +144,62 @@ pub struct ProjectConfig {
     /// rather than on them, index-aligned, so the many places that build a
     /// role or an orchestration by hand need not know about the inbox.
     pub inbox: InboxConfig,
+    /// Issue #2616: the `[fleet_view]` table — what this repository tells a
+    /// dispatcher composing its fleet view. Absent means nothing to add.
+    pub fleet_view: FleetViewConfig,
+}
+
+/// Issue #2616: `[fleet_view]`, as written.
+///
+/// Read leniently on purpose: a wrong shape here is reported (by
+/// `dot-agent-deck validate` and by `fleet catalog`) rather than failing the
+/// whole file, because the daemon re-reads this file on every delegate and a
+/// typo in a dispatcher's guidance must not stop an orchestration.
+///
+/// ⚠️ TOML placement: `[fleet_view]` is a table, so every line after its
+/// header up to the next header belongs to it. A top-level key such as
+/// `worker_response_timeout_minutes` written below it becomes
+/// `fleet_view.worker_response_timeout_minutes` and stops applying;
+/// [`FleetViewConfig::problems`] names such a key so `validate` can say so.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FleetViewConfig {
+    /// `guidance`: prose `dot-agent-deck fleet catalog` prints at its end,
+    /// for the dispatcher composing a view in this repository. `None` when
+    /// absent, blank or not text.
+    pub guidance: Option<String>,
+    /// What is wrong with the table as written: a `guidance` that is not
+    /// text, or a key this table does not take.
+    pub problems: Vec<String>,
+}
+
+impl FleetViewConfig {
+    fn from_raw(raw: Option<toml::Value>) -> Self {
+        let mut out = Self::default();
+        let Some(raw) = raw else {
+            return out;
+        };
+        let toml::Value::Table(table) = raw else {
+            out.problems
+                .push("`fleet_view` must be a table (`[fleet_view]`)".to_string());
+            return out;
+        };
+        for (key, value) in table {
+            match (key.as_str(), value) {
+                ("guidance", toml::Value::String(text)) => {
+                    if !text.trim().is_empty() {
+                        out.guidance = Some(text);
+                    }
+                }
+                ("guidance", _) => out
+                    .problems
+                    .push("`guidance` must be text, such as `guidance = \"\"\"…\"\"\"`".to_string()),
+                (other, _) => out.problems.push(format!(
+                    "`[fleet_view]` takes only `guidance`, not `{other}`. A top-level key written below `[fleet_view]` belongs to that table and is ignored; move it above the first table header"
+                )),
+            }
+        }
+        out
+    }
 }
 
 /// PRD #1666: what [`ProjectConfig::inbox`] holds, as written (after
@@ -456,6 +512,9 @@ struct RawProjectConfig {
     /// PRD #1666: `[dispatch] subscribe`.
     #[serde(default)]
     dispatch: Option<RawDispatch>,
+    /// Issue #2616: `[fleet_view]`, any shape; see [`FleetViewConfig`].
+    #[serde(default)]
+    fleet_view: Option<toml::Value>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -542,6 +601,7 @@ impl TryFrom<RawProjectConfig> for ProjectConfig {
                 orchestrations: subscriptions,
                 dispatch: raw.dispatch.and_then(|d| d.subscribe).unwrap_or_default(),
             },
+            fleet_view: FleetViewConfig::from_raw(raw.fleet_view),
         })
     }
 }
@@ -2149,5 +2209,92 @@ agent = "codx"
             rendered.contains("3 | bogus"),
             "the offending line is still quoted under its gutter; got {rendered:?}"
         );
+    }
+
+    // --- Issue #2616: `[fleet_view]` ---
+
+    /// A `[fleet_view]` table's `guidance` is read, multi-line text intact.
+    #[test]
+    fn fleet_view_guidance_is_read_from_its_table() {
+        let config = parse(
+            "worker_response_timeout_minutes = 30\n\n[fleet_view]\nguidance = \"\"\"\nShow each issue's shape.\nLeave out bot issues.\n\"\"\"\n",
+        );
+        assert_eq!(
+            config.fleet_view.guidance.as_deref(),
+            Some("Show each issue's shape.\nLeave out bot issues.\n")
+        );
+        assert!(config.fleet_view.problems.is_empty());
+        assert_eq!(config.worker_response_timeout_minutes, 30);
+    }
+
+    /// No table, an empty table, or blank guidance all mean nothing to add.
+    #[test]
+    fn fleet_view_guidance_absent_or_blank_is_none() {
+        for toml in [
+            "",
+            "[fleet_view]\n",
+            "[fleet_view]\nguidance = \"  \\n \"\n",
+        ] {
+            let config = parse(toml);
+            assert_eq!(config.fleet_view, FleetViewConfig::default(), "{toml:?}");
+        }
+    }
+
+    /// `[fleet_view]` after the orchestrations is its own table and leaves
+    /// them intact: a table header ends the one before it.
+    #[test]
+    fn fleet_view_after_the_orchestrations_leaves_them_intact() {
+        let config = parse(&format!(
+            "{}[fleet_view]\nguidance = \"g\"\n",
+            orch_toml("team", true)
+        ));
+        assert_eq!(config.orchestrations.len(), 1);
+        assert_eq!(config.orchestrations[0].roles.len(), 2);
+        assert_eq!(config.fleet_view.guidance.as_deref(), Some("g"));
+    }
+
+    /// The TOML ordering hazard: a top-level key written BELOW `[fleet_view]`
+    /// belongs to that table, so it silently stops applying. The parse keeps
+    /// working (a dispatcher's guidance must never break delegation) and the
+    /// table names the swallowed key, which `validate` reports.
+    #[test]
+    fn fleet_view_names_a_top_level_key_it_swallowed() {
+        let config = parse("[fleet_view]\nguidance = \"g\"\nworker_response_timeout_minutes = 5\n");
+        assert_eq!(
+            config.worker_response_timeout_minutes, DEFAULT_WORKER_RESPONSE_TIMEOUT_MINUTES,
+            "the key belongs to [fleet_view], not to the file"
+        );
+        assert_eq!(config.fleet_view.guidance.as_deref(), Some("g"));
+        assert_eq!(config.fleet_view.problems.len(), 1);
+        assert!(
+            config.fleet_view.problems[0].contains("worker_response_timeout_minutes")
+                && config.fleet_view.problems[0].contains("above the first table header"),
+            "{:?}",
+            config.fleet_view.problems
+        );
+        let issues = crate::config_validation::validate_config(&config);
+        assert!(
+            issues.iter().any(|i| i.scope == "[fleet_view]"
+                && i.message.contains("worker_response_timeout_minutes")),
+            "{issues:?}"
+        );
+    }
+
+    /// A wrong shape is reported, not a parse error: the rest of the file
+    /// still loads.
+    #[test]
+    fn fleet_view_of_the_wrong_shape_is_reported_not_fatal() {
+        let config = parse(&format!(
+            "[fleet_view]\nguidance = 5\n\n{}",
+            orch_toml("team", true)
+        ));
+        assert_eq!(config.fleet_view.guidance, None);
+        assert_eq!(config.fleet_view.problems.len(), 1);
+        assert!(config.fleet_view.problems[0].contains("`guidance` must be text"));
+        assert_eq!(config.orchestrations.len(), 1);
+
+        let config = parse("fleet_view = \"not a table\"\n");
+        assert_eq!(config.fleet_view.guidance, None);
+        assert!(config.fleet_view.problems[0].contains("must be a table"));
     }
 }

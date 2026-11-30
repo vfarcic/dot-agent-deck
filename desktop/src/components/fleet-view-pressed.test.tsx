@@ -1,0 +1,138 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { AgentOverview } from "./AgentOverview";
+import { FLEET_CONTROL_UNCERTAIN } from "./FleetView";
+import { FleetControlUnanswered } from "../lib/bridge";
+import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
+import { DECK, PANE, SENT_AT, fleetRuntime, fleetViews, messagesWith, type FleetViews } from "../test/fleetView";
+
+beforeEach(() => { window.localStorage.clear(); setDashboardFilter(clearDashboardFilter()); });
+afterEach(() => { cleanup(); window.localStorage.clear(); });
+
+const START = "Start this decision";
+const HOLD = "Hold this decision";
+const OTHER = "Act on another decision";
+
+function decisionViews(kind: "Card" | "Item" = "Card") {
+  const group = (id: string, actions: string[]) => kind === "Item"
+    ? { id, component: kind, reference: `${id}-ref`, summary: id, recommendation: "Choose an action", actions, details: [] }
+    : { id, component: kind, children: actions };
+  const messages = messagesWith([
+    group("first", ["start", "hold"]), group("second", ["other"]),
+    { id: "first-ref", component: "AgentRef", agent: "fleet-dispatcher" },
+    { id: "second-ref", component: "AgentRef", agent: "fleet-dispatcher" },
+    { id: "start", component: "PromptButton", agent: "dispatcher", text: START },
+    { id: "hold", component: "PromptButton", agent: "dispatcher", text: HOLD },
+    { id: "other", component: "PromptButton", agent: "dispatcher", text: OTHER },
+  ]);
+  (messages[1] as { updateComponents: { components: { children?: string[] }[] } }).updateComponents.components[0].children = ["first", "second"];
+  const views = fleetViews(messages);
+  Object.assign(views.dispatchers[0].view!, { catalogVersion: 2 });
+  return views;
+}
+
+function draw(views = decisionViews()) {
+  const runtime = fleetRuntime(views);
+  const tree = (current: FleetViews) => <AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: current } }} onNavigate={() => undefined} />;
+  const drawn = render(tree(views));
+  fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+  return { runtime, update: (current: FleetViews) => drawn.rerender(tree(current)) };
+}
+
+const button = (text = START) => within(screen.getByTestId(`fleet-view-dispatcher-${PANE}`)).getByRole("button", { name: text });
+const click = async (text = START) => { await act(async () => { fireEvent.click(button(text)); }); };
+function withDelivery(views: FleetViews, requestId: string, state: "queued" | "delivered" | "not_delivered") {
+  const next = structuredClone(views);
+  next.dispatchers[0].deliveries = [{ requestId, sourceComponentId: "start", text: START, sentAt: SENT_AT, state }];
+  if (state === "not_delivered") Object.assign(next.dispatchers[0].deliveries[0], { detail: "dispatcher closed before delivery" });
+  return next;
+}
+
+describe("desktop/fleet-view — pressed decisions", () => {
+  /// Scenario: press Start and observe its queued receipt and then delivery in the same revision. Its accessible pressed mark and disabled state remain, with its shown wording unchanged and no claim that work is in progress.
+  it.each(["queued", "delivered"] as const)("desktop/fleet-view/030: a %s press remains visibly pressed and disabled", async (state) => {
+    const views = decisionViews();
+    const { runtime, update } = draw(views);
+    await click();
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
+    update(withDelivery(views, runtime.sendFleetControl.mock.calls[0][0].requestId, state));
+    await waitFor(() => expect(screen.getByTestId("fleet-view-delivery-start")).toHaveTextContent(state));
+    expect(button()).toHaveTextContent(START);
+    expect(screen.getByTestId(`fleet-view-dispatcher-${PANE}`)).not.toHaveTextContent(/working on it/i);
+    expect(button()).toHaveAttribute("aria-pressed", "true");
+    expect(button()).toBeDisabled();
+    await click();
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
+  });
+
+  /// Scenario: a delivered Start decision remains on screen when a newer revision arrives with identical controls. The new revision clears the pressed mark and enables the same choice again, despite the older delivery remaining in the ledger.
+  it("desktop/fleet-view/031: a newer view revision clears the pressed decision", async () => {
+    const views = decisionViews();
+    const { runtime, update } = draw(views);
+    await click();
+    const delivered = withDelivery(views, runtime.sendFleetControl.mock.calls[0][0].requestId, "delivered");
+    update(delivered);
+    expect(button()).toHaveAttribute("aria-pressed", "true");
+    expect(button()).toBeDisabled();
+    const newer = structuredClone(delivered);
+    newer.dispatchers[0].view!.revision += 1;
+    update(newer);
+    await waitFor(() => expect(button()).toBeEnabled());
+    expect(button()).not.toHaveAttribute("aria-pressed", "true");
+    expect(button(HOLD)).toBeEnabled();
+    await click();
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(2);
+    expect(runtime.sendFleetControl.mock.calls[1][0]).toEqual(expect.objectContaining({ revision: 8 }));
+  });
+
+  /// Scenario: press Start among two actions on the same Item or card and have its delivery settle. Hold on that decision is disabled and sends nothing, while a different Item or card can still send its own action.
+  it.each(["Card", "Item"] as const)("desktop/fleet-view/032: only the pressed %s's choices are locked", async (kind) => {
+    const views = decisionViews(kind);
+    const { runtime, update } = draw(views);
+    expect(button(HOLD)).toBeEnabled();
+    expect(button(OTHER)).toBeEnabled();
+    await click();
+    update(withDelivery(views, runtime.sendFleetControl.mock.calls[0][0].requestId, "delivered"));
+    expect(button(HOLD)).toBeDisabled();
+    expect(button(HOLD)).not.toHaveAttribute("aria-pressed", "true");
+    expect(button(OTHER)).toBeEnabled();
+    await click(HOLD);
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
+    await click(OTHER);
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(2);
+    expect(runtime.sendFleetControl.mock.calls[1][0].sourceComponentId).toBe("other");
+  });
+
+  /// Scenario: Start is refused by the deck or accepted but not delivered. Fleet shows Not sent with the reason, leaves both choices enabled without a pressed mark, and permits a fresh press.
+  it.each(["refused", "not_delivered"] as const)("desktop/fleet-view/033: a %s press leaves its decision usable", async (outcome) => {
+    const views = decisionViews();
+    const { runtime, update } = draw(views);
+    if (outcome === "refused") runtime.sendFleetControl.mockRejectedValueOnce(new Error("dispatcher closed before delivery"));
+    await click();
+    if (outcome === "not_delivered") update(withDelivery(views, runtime.sendFleetControl.mock.calls[0][0].requestId, "not_delivered"));
+    await waitFor(() => expect(screen.getByTestId(`fleet-view-dispatcher-${PANE}`)).toHaveTextContent(/Not sent.*dispatcher closed before delivery/));
+    expect(button()).not.toHaveAttribute("aria-pressed", "true");
+    expect(button()).toBeEnabled();
+    expect(button(HOLD)).toBeEnabled();
+    await click();
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(2);
+    expect(runtime.sendFleetControl.mock.calls[1][0].requestId).not.toBe(runtime.sendFleetControl.mock.calls[0][0].requestId);
+  });
+
+  /// Scenario: Start's answer is lost, so its current Not confirmed warning holds that button with explicit Send again and clear choices. Clearing sends nothing and makes it usable, without presenting the uncertain send as a confirmed press or work in progress.
+  it("desktop/fleet-view/034: an unconfirmed press keeps explicit resend and clear handling", async () => {
+    const { runtime } = draw();
+    runtime.sendFleetControl.mockRejectedValueOnce(new FleetControlUnanswered("the deck's answer was lost"));
+    await click();
+    const warning = await screen.findByTestId("fleet-view-uncertain-start");
+    expect(warning).toHaveTextContent(FLEET_CONTROL_UNCERTAIN);
+    expect(button()).toBeDisabled();
+    expect(button()).not.toHaveAttribute("aria-pressed", "true");
+    expect(within(warning).getByRole("button", { name: /Send again/ })).toBeEnabled();
+    expect(screen.getByTestId(`fleet-view-dispatcher-${PANE}`)).not.toHaveTextContent(/working on it/i);
+    await act(async () => { fireEvent.click(within(warning).getByRole("button", { name: "I checked, clear this" })); });
+    expect(button()).toBeEnabled();
+    expect(screen.queryByTestId("fleet-view-uncertain-start")).toBeNull();
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
+  });
+});

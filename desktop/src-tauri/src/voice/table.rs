@@ -166,8 +166,9 @@ impl fmt::Display for Screen {
 /// transcript by its names. [`ParamKind::CardAction`] is the label of one of a
 /// card's actions as the user said it, held to the transcript as filter text
 /// is; the webview matches it against that card's actions. [`ParamKind::ReplyText`]
-/// is a reply to a card's agent, held to the transcript as a command is and
-/// taken from the transcript's own slice, so the words sent are the user's.
+/// is a reply to a card's agent, or (issue #2616) a message to a Fleet
+/// dispatcher, held to the transcript as a command is and taken from the
+/// transcript's own slice, so the words sent are the user's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ParamKind {
@@ -1263,10 +1264,11 @@ pub fn table() -> &'static CommandTable {
 }
 
 /// PRD #2557 — the rows only the agent dashboard's Fleet view serves: its
-/// Refresh, its buttons and its choices. While the Fleet view is hidden
+/// Refresh, its buttons and its choices, and (issue #2616) its message field,
+/// its checked references and its Items' details. While the Fleet view is hidden
 /// (`show_desktop_fleet_view()` off) [`table_for`] leaves them out, so neither
 /// the discovery overlay nor the Commands backend sees them.
-pub const FLEET_VIEW_ROWS: [&str; 7] = [
+pub const FLEET_VIEW_ROWS: [&str; 10] = [
     "refresh_fleet_view",
     "press_fleet_control",
     "send_fleet_control_again",
@@ -1274,6 +1276,9 @@ pub const FLEET_VIEW_ROWS: [&str; 7] = [
     "pick_fleet_choice",
     "unpick_fleet_choice",
     "clear_fleet_choice",
+    "message_fleet_dispatcher",
+    "open_fleet_reference",
+    "toggle_fleet_item",
 ];
 
 /// The row that switches the dashboard's view, whose wording names the Fleet
@@ -1625,6 +1630,18 @@ mod tests {
                 ("pick_fleet_choice", "pickFleetChoice", vec!["overview"]),
                 ("unpick_fleet_choice", "unpickFleetChoice", vec!["overview"]),
                 ("clear_fleet_choice", "clearFleetChoice", vec!["overview"]),
+                // Issue #2616: the Fleet view's message field, references and Items.
+                (
+                    "message_fleet_dispatcher",
+                    "messageFleetDispatcher",
+                    vec!["overview"]
+                ),
+                (
+                    "open_fleet_reference",
+                    "openFleetReference",
+                    vec!["overview"]
+                ),
+                ("toggle_fleet_item", "toggleFleetItem", vec!["overview"]),
                 (
                     "show_agent_card",
                     "showAgentCard",
@@ -2737,6 +2754,9 @@ mod tests {
                 "pick_fleet_choice",
                 "unpick_fleet_choice",
                 "clear_fleet_choice",
+                "message_fleet_dispatcher",
+                "open_fleet_reference",
+                "toggle_fleet_item",
                 "show_agent_card",
                 "next_needs_you_card",
                 "filter_needs_you_cards",
@@ -3960,7 +3980,7 @@ mod tests {
     }
 
     /// Scenario (PRD #2557, round 18): the table voice uses in a window
-    /// without the Fleet view has none of its seven rows, and the view switch
+    /// without the Fleet view has none of its rows, and the view switch
     /// describes and refuses with two views and no word of the fleet; every
     /// other row is the shipped one, in the shipped order. With the Fleet view
     /// shown it is the shipped table itself.

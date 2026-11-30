@@ -8,6 +8,7 @@ import { createFixtureSnapshot, FIXTURE_DAEMON_ID } from "../data/fixture";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
 import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures, type DesktopSettingsDto, type VoiceResultDto, type VoiceStatusDto } from "../lib/bridge";
 import { VOICE_ACTIONS } from "../lib/voiceActions";
+import { COMPOSED_AT, PANE, fleetRuntime, fleetViews, messagesWith } from "../test/fleetView";
 import type { AgentCardAction, AgentCardEntry, DeckActionResult, DeckRuntimeState } from "../types";
 
 vi.mock("./TerminalViewport", () => ({
@@ -213,6 +214,117 @@ async function speak(resolveVoice: ReturnType<typeof vi.fn>) {
   await act(async () => { fireEvent.click(screen.getByTestId("voice-trigger")); });
   await waitFor(() => expect(resolveVoice).toHaveBeenCalledTimes(1));
 }
+
+/** The existing microphone/resolved-answer convention, with Fleet's real shell and renderer. */
+function renderFleetSpoken(invoke: string, action: string, text?: string, layout: "Item" | "Card" = "Item") {
+  let started = false;
+  let delivered = false;
+  const status = (state: VoiceStatusDto["state"]): VoiceStatusDto => ({ state, capturedMs: 900, maxMs: 30_000, capped: false, available: true, backend: "remote" });
+  const outcome = {
+    kind: "dispatch", transcript: `${action} ${text ?? ""}`, action, invoke,
+    params: text === undefined ? [] : [{ name: "text", kind: invoke === "messageFleetDispatcher" ? "command_text" : "card_action", spoken: text, value: text, label: text }],
+    sentence: "Done.",
+  } as VoiceResultDto["outcome"];
+  const resolveVoice = vi.fn(async (): Promise<VoiceResultDto> => ({ outcome, resolveMs: null, backend: "stub" }));
+  const messages = messagesWith([
+    layout === "Item"
+      ? { id: "item", component: "Item", reference: "reference", summary: "Review the view", recommendation: "Show the details", actions: ["hold", "start"], details: ["detail"] }
+      : { id: "item", component: "Card", children: ["hold", "start"] },
+    { id: "reference", component: "DeckRef", kind: "issue", repo: "o/r", number: 7 },
+    { id: "hold", component: "PromptButton", agent: "dispatcher", text: "Hold this item" },
+    { id: "start", component: "PromptButton", agent: "dispatcher", text: "Start this item" },
+    { id: "detail", component: "Text", text: "FLEET-VOICE-DETAIL: show the review evidence here." },
+  ]);
+  (messages[1] as { updateComponents: { components: { children?: string[] }[] } }).updateComponents.components[0].children = ["item"];
+  const views = fleetViews(messages);
+  Object.assign(views.dispatchers[0].view!, { catalogVersion: 2 });
+  views.dispatchers[0].checkedRefs = { reference: { type: "reference", field: "reference", kind: "issue", claim: "o/r#7", repo: "o/r", number: 7, url: "https://github.com/o/r/issues/7", result: { status: "checked", title: "Fleet voice decision", state: "open", checked_at: COMPOSED_AT, stale: false } } };
+  const sendFleetViewMessage = vi.fn(async (_request: { dispatcherPaneId: string; text: string; requestId: string }) => ({ messageId: "m-voice-message" }));
+  const runtime = {
+    ...fleetRuntime(views), ...settingsStore(), sendFleetViewMessage, resolveVoice,
+    voiceStatus: vi.fn(async () => { if (started && !delivered) { delivered = true; return status("done"); } return status(started ? "recording" : "idle"); }),
+    voiceStart: vi.fn(async () => { started = true; return status("recording"); }),
+    voiceStop: vi.fn(async () => ({ outcome: { kind: "heard" as const, transcript: "", sentence: "Heard." }, transcribeMs: null, backend: "remote" as const, audioMs: 900 })),
+    voiceCancel: vi.fn(async () => status("idle")),
+  };
+  window.localStorage.setItem(MODE_KEY, "fleet");
+  render(createElement(DeckShell, { runtime, initialView: { kind: "overview" } }));
+  fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+  return { runtime, resolveVoice, sendFleetViewMessage };
+}
+
+describe("desktop/fleet-view — spoken Item, reference and message controls", () => {
+  beforeEach(() => {
+    window.history.replaceState({}, "", "/?fixture=1&experimental=1");
+    window.localStorage.clear();
+    window.sessionStorage.clear();
+    setDashboardFilter(clearDashboardFilter());
+    vi.stubGlobal("matchMedia", vi.fn((query: string) => ({
+      matches: false, media: query, onchange: null, addListener: vi.fn(), removeListener: vi.fn(),
+      addEventListener: vi.fn(), removeEventListener: vi.fn(), dispatchEvent: vi.fn(),
+    })));
+  });
+  afterEach(() => { cleanup(); vi.unstubAllGlobals(); window.localStorage.clear(); });
+
+  /// Scenario: with the dispatcher's message field empty, dictate a message and ask to send it. The spoken command sends the dictated text to that dispatcher through the same request as a click and clears the field without locking it.
+  it("desktop/fleet-view/025: a dictated message sends exact text to its dispatcher", async () => {
+    const text = "Explain what needs me — keep this wording.";
+    const { resolveVoice, sendFleetViewMessage, runtime } = renderFleetSpoken("messageFleetDispatcher", "message_fleet_dispatcher", text);
+    expect(screen.getByRole("textbox", { name: "Message the dispatcher" })).toHaveValue("");
+    await speak(resolveVoice);
+    await waitFor(() => expect(sendFleetViewMessage).toHaveBeenCalledTimes(1));
+    expect(sendFleetViewMessage).toHaveBeenCalledWith({ dispatcherPaneId: PANE, text, requestId: expect.any(String) });
+    expect(runtime.sendFleetControl).not.toHaveBeenCalled();
+    expect(screen.getByRole("textbox", { name: "Message the dispatcher" })).toHaveValue("");
+    expect(screen.getByRole("textbox", { name: "Message the dispatcher" })).toBeEnabled();
+  });
+
+  /// Scenario: say Open Fleet voice decision while its checked reference is on screen. The app opens its own GitHub browser on that issue, just as clicking the reference does.
+  it("desktop/fleet-view/026: a spoken reference opens the checked issue in the app", async () => {
+    const { resolveVoice } = renderFleetSpoken("openFleetReference", "open_fleet_reference", "Fleet voice decision");
+    await speak(resolveVoice);
+    const frame = await screen.findByTestId("pr-browser");
+    expect(frame).toHaveAccessibleName(/Issue #7/);
+  });
+
+  /// Scenario: say Details for Fleet voice decision while its Item is collapsed, then click Details to collapse it again. The detail appears after the spoken command and is hidden again after the click, with no prompt sent.
+  it("desktop/fleet-view/027: spoken Item details expand the same detail the click collapses", async () => {
+    const { resolveVoice, runtime } = renderFleetSpoken("toggleFleetItem", "toggle_fleet_item", "Fleet voice decision");
+    const detail = "FLEET-VOICE-DETAIL: show the review evidence here.";
+    const before = screen.queryByText(detail);
+    if (before) expect(before).not.toBeVisible();
+    await speak(resolveVoice);
+    await waitFor(() => expect(screen.getByText(detail)).toBeVisible());
+    const toggle = screen.getByRole("button", { name: /details/i });
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(toggle);
+    const collapsed = screen.queryByText(detail);
+    if (collapsed) expect(collapsed).not.toBeVisible();
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(runtime.sendFleetControl).not.toHaveBeenCalled();
+  });
+
+  /// Scenario: say Press Hold this item while that prompt is nested in an Item's actions. The same exact text as the visible button reaches the dispatcher once.
+  it("desktop/fleet-view/028: an Item's action can be pressed by voice", async () => {
+    const { resolveVoice, runtime } = renderFleetSpoken("pressFleetControl", "press_fleet_control", "Hold this item");
+    const text = screen.getByRole("button", { name: "Hold this item" }).textContent;
+    await speak(resolveVoice);
+    await waitFor(() => expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1));
+    expect(runtime.sendFleetControl).toHaveBeenCalledWith(expect.objectContaining({ dispatcherPaneId: PANE, sourceComponentId: "hold", text }));
+  });
+
+  /// Scenario: click Hold on a card, then speak a press for that same choice or its contradictory sibling. The voice answer refuses it because a decision was already pressed and needs an updated view, and sends no second control.
+  it.each(["Hold this item", "Start this item"])("desktop/fleet-view/035: voice refuses the already pressed decision's %s", async (text) => {
+    const { resolveVoice, runtime } = renderFleetSpoken("pressFleetControl", "press_fleet_control", text, "Card");
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Hold this item" })); });
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
+    await speak(resolveVoice);
+    const answer = await screen.findByTestId("voice-report");
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(answer).toHaveTextContent(/already pressed/i));
+    expect(answer).toHaveTextContent(/(?:updated|newer|next) view/i);
+  });
+});
 
 function runCardAction(agentId: string, label: string, transcript: string, deckId?: string): VoiceResultDto["outcome"] {
   return {

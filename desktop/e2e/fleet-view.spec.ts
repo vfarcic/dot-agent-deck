@@ -99,4 +99,47 @@ test("desktop/fleet-view/016 — a PromptButton sends its label exactly and show
   expect((await calls(page)).controls).toHaveLength(1);
 });
 
+for (const width of [375, 1440]) {
+  /// Scenario: open Fleet in a narrow or wide browser and push a version-two Item through the existing fixture. Its summary and message field are visible, its details start hidden, and clicking Details expands and collapses them without horizontal overflow.
+  test(`desktop/fleet-view/029 — Item details and deck message at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 1000 });
+    await dashboard(page, true);
+    await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+    const pane = await page.evaluate(() => {
+      const hook = window.__dadFixtureFleetView;
+      const next = hook.snapshot();
+      const row = next.dispatchers[0];
+      Object.assign(row.view!, { catalogVersion: 2 });
+      row.view!.messages = [
+        { version: "1.0", createSurface: { surfaceId: "fleet", catalogId: "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json" } },
+        { version: "1.0", updateComponents: { surfaceId: "fleet", components: [
+          { id: "root", component: "Column", children: ["item"] },
+          { id: "item", component: "Item", reference: "reference", summary: "A browser-visible decision", recommendation: "Hold until review completes", actions: ["hold"], details: ["detail"] },
+          { id: "reference", component: "DeckRef", kind: "issue", repo: "o/r", number: 7 },
+          { id: "hold", component: "PromptButton", agent: "dispatcher", text: "Hold this browser item" },
+          { id: "detail", component: "Text", text: "BROWSER-ITEM-DETAIL: review evidence stays here." },
+        ] } },
+      ];
+      row.checkedRefs = { reference: { type: "reference", kind: "issue", field: "reference", claim: "o/r#7", repo: "o/r", number: 7, url: "https://github.com/o/r/issues/7", result: { status: "checked", title: "Browser checked decision", state: "open", stale: false } } };
+      hook.push(next);
+      return row.dispatcherPaneId;
+    });
+    const dispatcher = page.getByTestId(`fleet-view-dispatcher-${pane}`);
+    await expect(dispatcher.getByText("A browser-visible decision", { exact: true })).toBeVisible();
+    const field = dispatcher.getByRole("textbox", { name: "Message the dispatcher" });
+    await field.scrollIntoViewIfNeeded();
+    await expect(field).toBeVisible();
+    const detail = dispatcher.getByText("BROWSER-ITEM-DETAIL: review evidence stays here.", { exact: true });
+    await expect(detail).toBeHidden();
+    const toggle = dispatcher.getByRole("button", { name: /details/i });
+    await toggle.click();
+    await expect(detail).toBeVisible();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await toggle.click();
+    await expect(detail).toBeHidden();
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  });
+}
+
 test.use({ timezoneId: "UTC" });

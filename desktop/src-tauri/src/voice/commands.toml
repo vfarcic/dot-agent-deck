@@ -3037,6 +3037,75 @@ try_saying  = "clear {text}"
   name = "text"
   kind = "card_action"
 
+# Issue #2616 — the deck's own "Message the dispatcher" field under each
+# dispatcher's Fleet view: the user's words, dictated, go to that dispatcher
+# exactly as said, as their message from Fleet. `reply_text` is the
+# transcript's own slice, so what reaches the dispatcher is what the user
+# said, never the model's retelling of it. It runs nothing.
+[[commands]]
+id          = "message_fleet_dispatcher"
+description = """Send a message to the dispatcher whose view the agent dashboard's Fleet view shows, as the
+"Message the dispatcher" field under its view does: an instruction ("start the next issue") or
+feedback about the view ("show each pull request on its own"). Use when the user says "message the
+dispatcher <words>", "tell the dispatcher <words>" or "send the dispatcher <words>" while the Fleet
+view is shown. Set `text` to the words of the message exactly as the user said them, without the
+introducing words ("message the dispatcher"). Pressing a button of the view is
+`press_fleet_control`; typing into an agent's terminal is not this one."""
+invoke      = "messageFleetDispatcher"
+screens     = ["overview"]
+unavailable_hint = "a dispatcher is messaged from the agent dashboard's Fleet view"
+report      = "Sent your message to the dispatcher."
+asks_to     = "send a message to the dispatcher of the Fleet view"
+try_saying  = "tell the dispatcher {text}"
+
+  [[commands.params]]
+  name = "text"
+  kind = "reply_text"
+
+# Issue #2616 — an issue, pull request, default branch CI or agent a
+# dispatcher's Fleet view names, opened by its words: the deck's own check of
+# it decides what opens (the page it checked in the app's browser, or the
+# agent's pane), never an address the view supplies.
+[[commands]]
+id          = "open_fleet_reference"
+description = """Open an issue, a pull request, the main branch's CI or an agent that a dispatcher's view on the
+agent dashboard's Fleet view names: an issue or pull request opens in the app's own browser, CI opens
+its checks, and an agent opens its pane. Use when the user says "open <its title>", "open issue
+<number>", "open pull request <number>", "open main CI" or "open <agent's name>" while the Fleet view
+is shown. Set `text` to the words the user named it by, exactly as said, without punctuation such as
+`#`. Opening an agent's pull request from the table or its card is `open_pr`; a reference on an
+agent's card is not this one."""
+invoke      = "openFleetReference"
+screens     = ["overview"]
+unavailable_hint = "a Fleet view's references are opened on the agent dashboard's Fleet view"
+report      = "Opened {text}."
+asks_to     = "open what a Fleet view names"
+try_saying  = "open {text}"
+
+  [[commands.params]]
+  name = "text"
+  kind = "card_action"
+
+# Issue #2616 — an Item's details, closed at first, shown or hidden by the
+# words of its reference or summary. Sends nothing.
+[[commands]]
+id          = "toggle_fleet_item"
+description = """Show or hide the details of one item on the agent dashboard's Fleet view, as its Details button
+does. Use when the user says "details for <item>", "show the details of <item>" or "hide the details
+of <item>" while the Fleet view is shown. Set `text` to the words naming the item, its title or its
+summary, exactly as the user said them. It sends nothing to the dispatcher. Opening the item's issue
+or pull request is `open_fleet_reference`."""
+invoke      = "toggleFleetItem"
+screens     = ["overview"]
+unavailable_hint = "a Fleet view's items are opened on the agent dashboard's Fleet view"
+report      = "Toggled the details of {text}."
+asks_to     = "show or hide the details of an item on the Fleet view"
+try_saying  = "details for {text}"
+
+  [[commands.params]]
+  name = "text"
+  kind = "card_action"
+
 [[commands]]
 id          = "show_agent_card"
 description = """Open one agent's CARD: that agent's pane on its Card tab, showing what the agent

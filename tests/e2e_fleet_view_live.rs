@@ -4,17 +4,20 @@
 //! live interactive Claude Code dispatcher on Haiku, opened through the
 //! new-pane form's dispatcher mode as a user opens one, so it runs with the
 //! deck's real dispatcher seed and its fleet line. The test then plays the
-//! desktop: it opens Fleet with `RequestFleetView {force: false}`, waits for
-//! the dispatcher to compose and send a view with the real `fleet catalog` and
-//! `fleet send` commands, presses one of the view's PromptButtons with
-//! `FleetControl`, and checks the dispatcher acted on the pressed text on disk.
+//! desktop: it opens Fleet at catalog version two, waits for the dispatcher
+//! to compose an Item following repository guidance with the real `fleet catalog`
+//! and `fleet send` commands, checks the Item's deck-checked issue reference,
+//! presses its PromptButton and sends view message that produces a new revision.
 //!
 //! Lane 2: on the developer's own credentials, nowhere in CI (CLAUDE.md
 //! rule 5). The daemon is the harness's sandbox daemon, never the production
-//! one. Cost: three short Haiku turns (the directive, the composition and the
-//! pressed control) besides the seed.
+//! one. Cost: four short Haiku turns (the directive, the composition, the
+//! pressed control and the message) besides the seed. GitHub's issue lookup
+//! alone is a read-only stand-in; the dispatcher is a real interactive agent.
 
 dot_agent_deck_test_harness::link!();
+#[path = "support/inbox_doorbell.rs"]
+mod inbox;
 #[path = "support/inbox_view.rs"]
 mod inbox_view;
 
@@ -25,10 +28,13 @@ use common::TuiDeck;
 use dot_agent_deck::daemon_protocol::AttachRequest;
 use dot_agent_deck::fleet_view_store::{FleetDispatcher, FleetViewList};
 use dot_agent_deck::inbox::{Sender, StateName};
-use serde_json::Value;
+use serde_json::{Value, json};
 use spec::spec;
 
 const HAIKU_MODEL: &str = "claude-haiku-4-5-20251001";
+const ISSUE_REPO: &str = "fleet-tests/live-view";
+const ISSUE_NUMBER: u32 = 26160;
+const ISSUE_TITLE: &str = "Decide whether to keep the live fleet sentinel";
 /// The opening of the deck's dispatcher seed, which tells its message apart.
 const DISPATCHER_SEED_OPENING: &str = "You are an ordinary assistant";
 /// The deck's reason on the compose request it posts.
@@ -69,6 +75,37 @@ fn write_launcher(dir: &Path) -> String {
     format!("sh {}", script.display())
 }
 
+/// The issue monitor gets a deterministic read-only answer without borrowing
+/// a GitHub login; unrecognised commands fail rather than hitting GitHub.
+fn write_issue_lookup(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
+    let bin = dir.join("bin");
+    std::fs::create_dir(&bin).expect("create the issue lookup directory");
+    let gh = bin.join("gh");
+    let answer = json!({
+        "number": ISSUE_NUMBER, "state": "OPEN", "title": ISSUE_TITLE,
+        "url": format!("https://github.com/{ISSUE_REPO}/issues/{ISSUE_NUMBER}"),
+        "labels": []
+    });
+    std::fs::write(
+        &gh,
+        format!(
+            r#"#!/bin/sh
+case "$*" in
+  'issue view {ISSUE_NUMBER} --repo {ISSUE_REPO} --json number,state,title,url,labels')
+    printf '%s\n' {answer} ;;
+  *) exit 97 ;;
+esac
+"#,
+            answer = shell_quote(&answer.to_string()),
+        ),
+    )
+    .expect("write the issue lookup stand-in");
+    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755))
+        .expect("make the issue lookup executable");
+    bin
+}
+
 /// A file name no earlier run left behind.
 fn unique_sentinel() -> String {
     let nanos = std::time::SystemTime::now()
@@ -95,14 +132,18 @@ fn dispatcher_entry(deck: &TuiDeck, pane: &str) -> Option<FleetDispatcher> {
         .find(|d| d.dispatcher_pane_id == pane)
 }
 
-/// Every PromptButton in a stored view, as `(id, text)`.
-fn prompt_buttons(messages: &Value) -> Vec<(String, String)> {
+fn components(messages: &Value) -> impl Iterator<Item = &Value> {
     messages
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(|m| m["updateComponents"]["components"].as_array())
         .flatten()
+}
+
+/// Every PromptButton in a stored view, as `(id, text)`.
+fn prompt_buttons(messages: &Value) -> Vec<(String, String)> {
+    components(messages)
         .filter(|c| c["component"] == "PromptButton")
         .filter_map(|c| Some((c["id"].as_str()?.to_owned(), c["text"].as_str()?.to_owned())))
         .collect()
@@ -124,9 +165,9 @@ fn pane_screen(deck: &TuiDeck, agent: &str) -> String {
     parser.screen().contents()
 }
 
-/// Scenario: Open a real interactive Haiku dispatcher through the new-pane form's dispatcher mode and tell it about one pending decision, a uniquely named file it must keep or delete; a few fleet listings while it is idle must send it nothing.
-/// Then open Fleet with an ordinary request: the request must reach the dispatcher, which must compose and send a view the deck stores with a PromptButton for the decision.
-/// Press that view's Delete button as the user: the delivery must read delivered, and the dispatcher must delete the file.
+/// Scenario: Open a real interactive Haiku dispatcher in a repository whose guidance asks for an Item with a unique summary marker, and tell it about an issue's pending keep-or-delete decision; idle fleet listings must send it nothing.
+/// Request catalog version two and check the stored Item, its recommendation and the deck-checked issue reference, then press Delete and observe the delivered control, deleted sentinel file and a newer view without another refresh or message.
+/// Send marked message through the desktop's daemon request and check that it reaches the dispatcher, reads delivered and produces a newer version-two view containing the requested message marker.
 #[spec("fleet-view/live/001")]
 #[test]
 fn fleet_view_live_001_real_dispatcher_composes_the_view_and_acts_on_a_pressed_control() {
@@ -134,6 +175,7 @@ fn fleet_view_live_001_real_dispatcher_composes_the_view_and_acts_on_a_pressed_c
 
     let scratch = common::race_safe_tempdir();
     let launcher = write_launcher(scratch.path());
+    let lookup_bin = write_issue_lookup(scratch.path());
     let config = scratch.path().join("config.toml");
     std::fs::write(
         &config,
@@ -147,17 +189,34 @@ fn fleet_view_live_001_real_dispatcher_composes_the_view_and_acts_on_a_pressed_c
     let deck = TuiDeck::builder()
         .impersonating_pane_signals()
         .with_pty_size(220, 60)
-        .with_env("DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS", "900")
+        .with_env("DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS", "1500")
         .with_imported_claude_credentials()
         .with_claude_trust_workdir()
         .with_env("DOT_AGENT_DECK_CONFIG", config.to_string_lossy())
         // The dispatcher's `dot-agent-deck fleet …` must be the branch build.
-        .with_env("PATH", common::path_with_binary_dir())
+        .with_env(
+            "PATH",
+            format!(
+                "{}:{}",
+                lookup_bin.display(),
+                common::path_with_binary_dir()
+            ),
+        )
         .launch_with_fixture("minimal");
     deck.wait_for_string("No active agents");
     common::commit_fixture_repo(deck.workdir());
 
     let sentinel_name = unique_sentinel();
+    let guidance_marker = format!("guidance-{sentinel_name}");
+    let guidance = format!(
+        "Represent each issue as an Item with its DeckRef, a short summary, a recommendation \
+         and the decision's PromptButtons in actions. Include {guidance_marker} in the Item summary."
+    );
+    std::fs::write(
+        deck.workdir().join(".dot-agent-deck.toml"),
+        format!("[fleet_view]\nguidance = \"\"\"{guidance}\"\"\"\n"),
+    )
+    .expect("write repository fleet guidance before opening the dispatcher");
     let sentinel = deck.workdir().join(&sentinel_name);
     std::fs::write(
         &sentinel,
@@ -229,16 +288,23 @@ fn fleet_view_live_001_real_dispatcher_composes_the_view_and_acts_on_a_pressed_c
 
     // The user tells the dispatcher about its one pending decision.
     let directive = format!(
-        "You are a dispatcher with exactly one pending decision for me, the user: whether to keep or \
-         delete the file {sentinel_name} in this directory. Do not touch that file now, do not \
+        "You are a dispatcher with exactly one pending decision for me, the user: issue \
+         {ISSUE_REPO}#{ISSUE_NUMBER} asks whether to keep or delete the file {sentinel_name} \
+         in this directory. Do not touch that file now, do not \
          dispatch anything, and reply only with the word ready. Later the deck will ask you for \
-         a fleet view. When it does, follow its request, and in the view put a Card for this \
-         decision with a Text explaining it and exactly two PromptButtons with agent dispatcher, \
+         a fleet view. When it does, run the catalog command it names and follow the repository \
+         guidance printed there. Name the issue with a DeckRef of kind issue, repo {ISSUE_REPO} \
+         and number {ISSUE_NUMBER}, and offer exactly two PromptButtons with agent dispatcher, \
          one whose text is exactly: Delete {sentinel_name} and one whose text is exactly: Keep \
          {sentinel_name} (plain text, no placeholders). If fleet send refuses the view, fix what \
          it names and send it again. After that, if a message arrives whose text is Delete \
-         {sentinel_name}, delete that file yourself with Bash rm and do nothing else; if it is \
-         Keep {sentinel_name}, leave the file alone."
+         {sentinel_name}, delete that file yourself with Bash rm and follow the deck's appended \
+         instructions about the view; if it is \
+         Keep {sentinel_name}, leave the file alone. When the deck delivers a message starting \
+         with Message from the user in Fleet:, follow the user's instruction or view feedback \
+         according to what it says, using the same catalog and repository guidance; \
+         keep the issue reference and update the decision summary to reflect the deleted file. \
+         Do not store view feedback as a standing preference or change the repository guidance."
     );
     deck.send_keys(directive.as_bytes());
     deck.send_keys(b"\r");
@@ -272,23 +338,18 @@ fn fleet_view_live_001_real_dispatcher_composes_the_view_and_acts_on_a_pressed_c
     );
 
     // The user opens Fleet: exactly what the desktop sends on open.
-    let response = common::attach_request_on(
-        deck.attach_socket_path(),
-        &AttachRequest::RequestFleetView {
-            dispatcher_pane_id: pane.clone(),
-            force: false,
-        },
-    )
-    .expect("RequestFleetView over the attach socket");
-    assert!(
-        response.ok,
-        "RequestFleetView refused: {:?}",
-        response.error
+    // Raw JSON keeps the additive request buildable before the daemon changes.
+    // The stored version below proves the field was honoured.
+    let response = inbox::attach(
+        &deck,
+        json!({"op": "request-fleet-view", "dispatcher_pane_id": pane,
+                "force": false, "catalog_version": 2}),
     );
-    let asked = response
-        .fleet_view_request
-        .expect("RequestFleetView answers fleet_view_request");
-    assert!(asked.asked, "a dispatcher with no view must be asked");
+    assert_eq!(response["ok"], true, "RequestFleetView refused: {response}");
+    assert_eq!(
+        response["fleet_view_request"]["asked"], true,
+        "a dispatcher with no view must be asked: {response}"
+    );
 
     // The request reached the dispatcher: the deck's message, bound to its
     // agent, acknowledged.
@@ -351,6 +412,62 @@ fn fleet_view_live_001_real_dispatcher_composes_the_view_and_acts_on_a_pressed_c
         !entry.not_answering,
         "an answered request is not marked not answering"
     );
+    assert_eq!(
+        serde_json::to_value(&view).expect("serialize stored view")["catalog_version"],
+        2,
+        "the stored view must record the requested catalog version"
+    );
+    let item = components(&view.messages)
+        .find(|component| component["component"] == "Item")
+        .unwrap_or_else(|| {
+            panic!(
+                "repository guidance must produce an Item: {}",
+                view.messages
+            )
+        });
+    assert!(
+        item["summary"]
+            .as_str()
+            .is_some_and(|summary| summary.contains(&guidance_marker)),
+        "the Item summary must use the unique marker from repository guidance: {item}"
+    );
+    assert!(
+        item["recommendation"]
+            .as_str()
+            .is_some_and(|text| !text.trim().is_empty()),
+        "the Item must recommend a next step: {item}"
+    );
+    let reference_id = item["reference"].as_str().expect("Item reference child id");
+    let reference = components(&view.messages)
+        .find(|component| component["id"] == reference_id)
+        .expect("the Item names an existing reference component");
+    assert_eq!(reference["component"], "DeckRef", "{reference}");
+    assert_eq!(reference["kind"], "issue", "{reference}");
+    assert_eq!(reference["repo"], ISSUE_REPO, "{reference}");
+    assert_eq!(reference["number"], ISSUE_NUMBER, "{reference}");
+
+    // Opening a reference is desktop-only. At this headless attach surface,
+    // assert the Item's actual reference has the deck-checked title and target
+    // the desktop opens; desktop/fleet-view/017 covers the visible opener.
+    const CHECK_WAIT: Duration = Duration::from_secs(30);
+    assert!(
+        common::wait_until(CHECK_WAIT, || {
+            dispatcher_entry(&deck, &pane).is_some_and(|entry| {
+                let checked = serde_json::to_value(&entry.checked_refs)
+                    .expect("serialize checked references");
+                let fact = &checked[reference_id];
+                fact["type"] == "reference"
+                    && fact["repo"] == ISSUE_REPO
+                    && fact["number"] == ISSUE_NUMBER
+                    && fact["result"]["status"] == "checked"
+                    && fact["result"]["title"] == ISSUE_TITLE
+                    && fact["url"]
+                        == format!("https://github.com/{ISSUE_REPO}/issues/{ISSUE_NUMBER}")
+            })
+        }),
+        "the Item's reference never had a checked title and target: {:?}",
+        dispatcher_entry(&deck, &pane).map(|entry| entry.checked_refs)
+    );
 
     // Press the Delete button as the user, with its exact text.
     let (button_id, text) = prompt_buttons(&view.messages)
@@ -366,6 +483,12 @@ fn fleet_view_live_001_real_dispatcher_composes_the_view_and_acts_on_a_pressed_c
                 view.messages
             )
         });
+    assert!(
+        item["actions"]
+            .as_array()
+            .is_some_and(|actions| actions.contains(&json!(button_id))),
+        "the Delete action belongs to its Item: {item}"
+    );
     assert!(sentinel.is_file(), "nothing acts before the user presses");
     let request_id = format!("fleet-view-live-001-{}", std::process::id());
     let response = common::attach_request_on(
@@ -411,5 +534,92 @@ fn fleet_view_live_001_real_dispatcher_composes_the_view_and_acts_on_a_pressed_c
          Screen:\n{}",
         EFFECT_WAIT.as_secs(),
         pane_screen(&deck, &agent)
+    );
+
+    // No refresh or message is sent between the press and this check: the
+    // press itself must ask the dispatcher to repaint its settled decision.
+    const REPAINT_WAIT: Duration = Duration::from_secs(150);
+    assert!(
+        common::wait_until(REPAINT_WAIT, || {
+            dispatcher_entry(&deck, &pane)
+                .and_then(|entry| entry.view)
+                .is_some_and(|updated| updated.revision > view.revision)
+        }),
+        "after acting on the delivered Delete press, the dispatcher must send a newer view \
+         within {}s without another refresh or message.\nEntry: {:?}\nScreen:\n{}",
+        REPAINT_WAIT.as_secs(),
+        dispatcher_entry(&deck, &pane),
+        pane_screen(&deck, &agent)
+    );
+
+    settle("the pressed control");
+    let before_message = dispatcher_entry(&deck, &pane)
+        .and_then(|entry| entry.view)
+        .expect("the view remains after the control");
+    let message_marker = format!("message-{sentinel_name}");
+    let message_text = format!(
+        "Improve this view now: include {message_marker} in the Item summary and explain \
+         that the user chose to delete the file. Keep its recommendation, issue reference \
+         and the repository guidance marker. Send the revised view; store no standing preference."
+    );
+    let message_request_id = format!("fleet-view-live-message-{}", std::process::id());
+    let response = inbox::attach(
+        &deck,
+        json!({"op": "send-fleet-view-message", "dispatcher_pane_id": pane,
+                "text": message_text, "request_id": message_request_id}),
+    );
+    assert_eq!(
+        response["ok"], true,
+        "SendFleetViewMessage refused: {response}"
+    );
+
+    let marked_message = format!(
+        "Message from the user in Fleet: {message_text}\nAfter acting on this press, send an updated fleet view with dot-agent-deck fleet send."
+    );
+    assert!(
+        common::wait_until(DELIVERY_WAIT, || {
+            inbox_view::messages(deck.attach_socket_path(), &pane)
+                .into_iter()
+                .any(|message| {
+                    matches!(message.from, Sender::Deck { .. })
+                        && message.bind_agent.as_deref() == Some(agent.as_str())
+                        && message.text.as_deref() == Some(marked_message.as_str())
+                        && message.state == StateName::Acknowledged
+                })
+                && dispatcher_entry(&deck, &pane).is_some_and(|entry| {
+                    entry.deliveries.iter().any(|delivery| {
+                        delivery.request_id == message_request_id
+                            && delivery.text == message_text
+                            && delivery.state == "delivered"
+                    })
+                })
+        }),
+        "marked message must reach the dispatcher and read delivered.\nInbox: {:?}\nScreen:\n{}",
+        inbox_view::messages(deck.attach_socket_path(), &pane),
+        pane_screen(&deck, &agent)
+    );
+    assert!(
+        common::wait_until(VIEW_WAIT, || {
+            dispatcher_entry(&deck, &pane).and_then(|entry| entry.view).is_some_and(|updated| {
+                updated.revision > before_message.revision
+                    && serde_json::to_value(&updated).expect("serialize updated view")["catalog_version"] == 2
+                    && components(&updated.messages).any(|component| {
+                        component["component"] == "Item"
+                            && component["summary"].as_str().is_some_and(|summary| {
+                                summary.contains(&message_marker) && summary.contains(&guidance_marker)
+                            })
+                    })
+            })
+        }),
+        "message must produce a newer version-two Item with the requested summary marker.\n\
+         Entry: {:?}\nScreen:\n{}",
+        dispatcher_entry(&deck, &pane),
+        pane_screen(&deck, &agent)
+    );
+    assert_eq!(
+        std::fs::read_to_string(deck.workdir().join(".dot-agent-deck.toml"))
+            .expect("read repository guidance after message"),
+        format!("[fleet_view]\nguidance = \"\"\"{guidance}\"\"\"\n"),
+        "view message must not rewrite repository guidance"
     );
 }

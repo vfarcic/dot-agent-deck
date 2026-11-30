@@ -53,6 +53,7 @@ import type { HandoffEdge,
   AgentCardEntry,
   AgentCardsSnapshot,
   FleetControlRequest,
+  FleetViewMessageRequest,
   FleetViewRequestAnswer,
   FleetViews,
   AgentCardTarget,
@@ -2643,6 +2644,14 @@ export interface DeckBridge {
    */
   sendFleetControl?(request: FleetControlRequest, deckId?: string): Promise<{ messageId: string }>;
   /**
+   * Issue #2616 — send what the user typed in a dispatcher's "Message the
+   * dispatcher" field to that dispatcher (`send_fleet_view_message`); a
+   * repeated `requestId` sends nothing again. Rejects with the daemon's
+   * reason when it refuses, and with {@link FleetControlUnanswered} when its
+   * answer was not read.
+   */
+  sendFleetViewMessage?(request: FleetViewMessageRequest, deckId?: string): Promise<{ messageId: string }>;
+  /**
    * PRD #2374 — invoke one action of one card (`agent_card_invoke`). The
    * daemon resolves, refuses and performs it; `actionToken` is the version of
    * the action the user was shown, and the daemon refuses a changed one
@@ -3650,6 +3659,8 @@ class FixtureDeckBridge implements DeckBridge {
    */
   private fleetViewsState?: FleetViews;
   private fleetCalls: { requests: { dispatcherPaneId: string; force: boolean }[]; controls: FleetControlRequest[] } = { requests: [], controls: [] };
+  /** Issue #2616 — the messages sent from the scene's "Message the dispatcher" fields. */
+  private fleetMessages: FleetViewMessageRequest[] = [];
   private fleetViewListeners = new Set<(views: FleetViews) => void>();
   private fleetViews(): FleetViews | null {
     if (this.fixtureState !== "docs" || !fleetViewScene()) return null;
@@ -3698,6 +3709,22 @@ class FixtureDeckBridge implements DeckBridge {
     const next = structuredClone(views);
     const target = next.dispatchers.find((candidate) => candidate.dispatcherPaneId === request.dispatcherPaneId)!;
     target.deliveries = [...target.deliveries, { requestId: request.requestId, sourceComponentId: request.sourceComponentId, text: request.text, sentAt: new Date().toISOString(), state: "queued", messageId, revision: request.revision }];
+    this.pushFleetViews(next);
+    return { messageId };
+  }
+  /* Issue #2616 — as the deck does: blank text is refused, and the message's delivery is listed under the deck's own source id. */
+  async sendFleetViewMessage(request: FleetViewMessageRequest): Promise<{ messageId: string }> {
+    const views = this.fleetViews();
+    const row = views?.dispatchers.find((candidate) => candidate.dispatcherPaneId === request.dispatcherPaneId);
+    if (!views || !row) throw new Error(`no dispatcher is listed in pane ${request.dispatcherPaneId}`);
+    if (request.text.trim() === "") throw new Error("the message is empty; nothing was sent");
+    const repeat = row.deliveries.find((delivery) => delivery.requestId === request.requestId);
+    if (repeat) return { messageId: repeat.messageId ?? "m-fixture-fleet-message" };
+    this.fleetMessages.push({ ...request });
+    const messageId = `m-fixture-fleet-message-${this.fleetMessages.length}`;
+    const next = structuredClone(views);
+    const target = next.dispatchers.find((candidate) => candidate.dispatcherPaneId === request.dispatcherPaneId)!;
+    target.deliveries = [...target.deliveries, { requestId: request.requestId, sourceComponentId: "fleet-view-message", text: request.text, sentAt: new Date().toISOString(), state: "queued", messageId, revision: target.view?.revision ?? 0 }];
     this.pushFleetViews(next);
     return { messageId };
   }
@@ -6778,6 +6805,20 @@ export class TauriDeckBridge implements DeckBridge {
       return { messageId };
     } catch (error) {
       /* Unanswered is not refused: say so with its own type, without the code in the words shown. */
+      if (isFleetControlUnanswered(error)) throw new FleetControlUnanswered(String(error instanceof Error ? error.message : error).slice(FLEET_CONTROL_UNANSWERED.length + 1).trim());
+      throw error;
+    }
+  }
+
+  async sendFleetViewMessage(request: FleetViewMessageRequest, deckId?: string): Promise<{ messageId: string }> {
+    const invoke = await this.getInvoke();
+    const target = deckId ?? this.selectedFleetDeck();
+    if (target === undefined) throw new Error("no daemon is selected to send the message to");
+    try {
+      const messageId = await invoke<string>("send_fleet_view_message", { deckId: target, dispatcherPaneId: request.dispatcherPaneId, text: request.text, requestId: request.requestId });
+      return { messageId };
+    } catch (error) {
+      /* As a control's: an answer not read is not a refusal. */
       if (isFleetControlUnanswered(error)) throw new FleetControlUnanswered(String(error instanceof Error ? error.message : error).slice(FLEET_CONTROL_UNANSWERED.length + 1).trim());
       throw error;
     }

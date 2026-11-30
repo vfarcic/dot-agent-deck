@@ -23,6 +23,29 @@ const WAIT: Duration = Duration::from_secs(15);
 const ROUND_THREE: &str = include_str!("fixtures/fleet_view/dispatcher_view.json");
 const CONTROL_TEXT: &str =
     "Keep the user's words: café, $HOME, `main`.\nDo not merge; ask me first.";
+const GUIDANCE: &str = "fleet-guidance-2616-sentinel: explain why this work needs me.";
+
+fn repo_guidance(test: &FleetDeck) {
+    std::fs::write(
+        test.daemon.cwd().join(".dot-agent-deck.toml"),
+        format!("[fleet_view]\nguidance = \"\"\"{GUIDANCE}\"\"\"\n"),
+    )
+    .unwrap();
+}
+
+fn item_view() -> Value {
+    let mut composition = view();
+    composition[1]["updateComponents"]["components"] = json!([
+        {"id":"root", "component":"Column", "children":["item"]},
+        {"id":"item", "component":"Item", "reference":"item-ref",
+         "summary":"A decision needs you", "recommendation":"Hold this issue",
+         "actions":["item-action"], "details":["item-details"]},
+        {"id":"item-ref", "component":"DeckRef", "kind":"issue", "number":2616},
+        {"id":"item-action", "component":"PromptButton", "agent":"dispatcher", "text":"Hold issue 2616"},
+        {"id":"item-details", "component":"Text", "text":"Details stay available when expanded."}
+    ]);
+    composition
+}
 
 struct FleetDeck {
     daemon: common::DaemonProc,
@@ -225,10 +248,21 @@ fn entry(test: &FleetDeck, pane: &Pane) -> Value {
 }
 
 fn request(test: &FleetDeck, dispatcher: &Pane, force: bool) -> Value {
-    let reply = inbox::attach(
-        &test.daemon,
-        json!({"op":"request-fleet-view", "dispatcher_pane_id":dispatcher.id, "force":force}),
-    );
+    request_version(test, dispatcher, force, None)
+}
+
+fn request_version(
+    test: &FleetDeck,
+    dispatcher: &Pane,
+    force: bool,
+    version: Option<u32>,
+) -> Value {
+    let mut payload =
+        json!({"op":"request-fleet-view", "dispatcher_pane_id":dispatcher.id, "force":force});
+    if let Some(version) = version {
+        payload["catalog_version"] = json!(version);
+    }
+    let reply = inbox::attach(&test.daemon, payload);
     assert_eq!(reply["ok"], true, "RequestFleetView: {reply}");
     assert!(
         reply["fleet_view_request"]["asked"].is_boolean(),
@@ -275,7 +309,7 @@ fn timestamp(value: &Value) -> chrono::DateTime<chrono::FixedOffset> {
         .expect("timestamp is RFC3339")
 }
 
-/// Scenario: Run fleet catalog in an isolated home with neither socket present. It exits successfully and prints the input, reference and board components without starting a daemon.
+/// Scenario: Run fleet catalog in an isolated home with neither socket present. It prints the version-one input, reference and board components without Item, repository guidance or starting a daemon.
 #[test]
 #[spec("fleet-view/cli/001")]
 fn fleet_view_cli_001_catalog_needs_no_daemon() {
@@ -305,9 +339,122 @@ fn fleet_view_cli_001_catalog_needs_no_daemon() {
         assert!(text.contains(name), "catalog lacks {name}: {text}");
     }
     assert!(
+        text.contains("/fleet/v1/catalog.json"),
+        "default is version 1: {text}"
+    );
+    assert!(!text.contains("`Item`"), "version 1 must omit Item: {text}");
+    assert!(
+        !text.contains("Guidance for this repository"),
+        "a folder without guidance has no guidance heading: {text}"
+    );
+    assert!(
         !hook.exists() && !attach.exists(),
         "catalog must not spawn a daemon"
     );
+}
+
+/// Scenario: Print both catalog versions from a folder with unique repository guidance, then request an unknown version. Both supported catalogs end with the guidance, only version two offers Item, and the unknown version is refused with a reason.
+#[test]
+#[spec("fleet-view/cli/002")]
+fn fleet_view_cli_002_catalog_versions_and_repository_guidance() {
+    let dir = common::harness_tempdir().unwrap();
+    std::fs::write(
+        dir.path().join(".dot-agent-deck.toml"),
+        format!("[fleet_view]\nguidance = \"\"\"{GUIDANCE}\"\"\"\n"),
+    )
+    .unwrap();
+    let catalog = |extra: &[&str]| {
+        Command::new(common::contained_deck_binary())
+            .args(["fleet", "catalog"])
+            .args(extra)
+            .env_clear()
+            .env("PATH", "/usr/bin:/bin")
+            .env("HOME", dir.path())
+            .env("DOT_AGENT_DECK_STATE_DIR", dir.path().join("state"))
+            .current_dir(dir.path())
+            .output()
+            .unwrap()
+    };
+    // Exercise the new flag first, so the initial RED identifies its absence.
+    let second = catalog(&["--catalog-version", "2"]);
+    assert_eq!(
+        second.status.code(),
+        Some(0),
+        "version 2: {}",
+        describe(&second)
+    );
+    let second_text = String::from_utf8_lossy(&second.stdout);
+    assert!(
+        second_text.contains("`Item`"),
+        "version 2 offers Item: {second_text}"
+    );
+    for output in [catalog(&[]), catalog(&["--catalog-version", "1"]), second] {
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "catalog: {}",
+            describe(&output)
+        );
+        let text = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            text.contains("Guidance for this repository"),
+            "guidance heading: {text}"
+        );
+        assert!(
+            text.trim_end().ends_with(GUIDANCE),
+            "guidance ends the catalog: {text}"
+        );
+    }
+    let first = catalog(&[]);
+    assert!(!String::from_utf8_lossy(&first.stdout).contains("`Item`"));
+    let unknown = catalog(&["--catalog-version", "999"]);
+    assert!(
+        !unknown.status.success(),
+        "unknown version accepted: {}",
+        describe(&unknown)
+    );
+    let reason = describe(&unknown).to_lowercase();
+    assert!(
+        reason.contains("999")
+            && reason.contains("version")
+            && (reason.contains("unknown")
+                || reason.contains("unsupported")
+                || reason.contains("not supported")),
+        "unknown catalog version needs a reason: {reason}"
+    );
+}
+
+/// Scenario: Ask for version one and submit a view containing Item, then ask for version two and submit the same view. The first send is refused with the component and both versions and stores nothing; the second is listed unchanged with its catalog version.
+#[test]
+#[spec("fleet-view/send/005")]
+fn fleet_view_send_005_item_requires_the_requested_catalog_version() {
+    let test = FleetDeck::new(&[]);
+    let dispatcher = test.dispatcher("fleet-versioned-send");
+    assert_eq!(request(&test, &dispatcher, false)["asked"], true);
+    let composition = item_view();
+    let refused = send(&test, &dispatcher, &composition);
+    assert_eq!(
+        refused.status.code(),
+        Some(1),
+        "version 1 Item: {}",
+        describe(&refused)
+    );
+    let reason = describe(&refused);
+    assert!(
+        reason.contains("Item") && reason.contains("version 2") && reason.contains("version 1"),
+        "Item refusal must name its version and the requested version: {reason}"
+    );
+    assert!(entry(&test, &dispatcher)["view"].is_null());
+    // Answer the pending v1 request before starting an independent v2 round.
+    accepted(&test, &dispatcher, &view(), 1);
+    assert_eq!(
+        request_version(&test, &dispatcher, true, Some(2))["asked"],
+        true
+    );
+    accepted(&test, &dispatcher, &composition, 2);
+    let stored = entry(&test, &dispatcher);
+    assert_eq!(stored["view"]["messages"], composition);
+    assert_eq!(stored["view"]["catalog_version"], 2);
 }
 
 /// Scenario: A dispatcher submits the real round-three composition through fleet send --file. The CLI acknowledges revision one and the attach listing returns the original messages, author and publication time.
@@ -705,6 +852,62 @@ fn fleet_view_request_001_only_target_dispatcher_is_asked_and_requests_dedupe() 
     assert_eq!(ids(&test, &other), other_before);
 }
 
+/// Scenario: Ask one dispatcher for catalog version two and another without a version, from a repository with guidance. Their short inbox requests name versions two and one without embedding the guidance; a lower-version request before the first dispatcher answers sends no second message and causes Item to be refused.
+#[test]
+#[spec("fleet-view/request/004")]
+fn fleet_view_request_004_catalog_version_is_named_and_lowered_while_pending() {
+    let test = FleetDeck::new(&[]);
+    let dispatcher = test.dispatcher("fleet-version-two");
+    let legacy = test.dispatcher("fleet-default-version");
+    repo_guidance(&test);
+    for (pane, version) in [(&dispatcher, Some(2)), (&legacy, None)] {
+        let before = ids(&test, pane);
+        let result = request_version(&test, pane, false, version);
+        assert_eq!(result["asked"], true);
+        let added: Vec<_> = messages(&test, pane)
+            .into_iter()
+            .filter(|m| !before.contains(&m["id"].as_str().unwrap().to_owned()))
+            .collect();
+        assert_eq!(added.len(), 1, "one compose request: {added:?}");
+        let text = message_body(&added[0]);
+        let command = format!("fleet catalog --catalog-version {}", version.unwrap_or(1));
+        assert!(
+            text.contains(&command),
+            "request must name {command}: {text}"
+        );
+        assert!(text.len() < 1024, "keep the request short: {text}");
+        assert!(
+            !text.contains(GUIDANCE),
+            "repository guidance belongs in the catalog: {text}"
+        );
+    }
+    let before_lowering = ids(&test, &dispatcher);
+    let lowered = request_version(&test, &dispatcher, false, Some(1));
+    assert_eq!(
+        lowered["asked"], false,
+        "pending request still deduplicates"
+    );
+    assert_eq!(
+        ids(&test, &dispatcher),
+        before_lowering,
+        "lowering sends no second message"
+    );
+    // Observe negotiation through the CLI's refusal, rather than slot internals.
+    let refused = send(&test, &dispatcher, &item_view());
+    assert_eq!(
+        refused.status.code(),
+        Some(1),
+        "lowered request: {}",
+        describe(&refused)
+    );
+    let reason = describe(&refused);
+    assert!(
+        reason.contains("Item") && reason.contains("version 2") && reason.contains("version 1"),
+        "pending version must lower to the oldest viewing app: {reason}"
+    );
+    assert!(entry(&test, &dispatcher)["view"].is_null());
+}
+
 /// Scenario: A recently submitted view does not trigger another compose request, but Refresh does. After the dispatcher answers Refresh, the small configured maximum age elapses and an ordinary open asks once again.
 #[test]
 #[spec("fleet-view/request/002")]
@@ -758,7 +961,7 @@ fn fleet_view_request_003_unanswered_marker_clears_on_publication() {
     assert_eq!(ids(&test, &dispatcher), after_request);
 }
 
-/// Scenario: Press a PromptButton containing punctuation, Unicode and a newline, then retry the same request id. The dispatcher's inbox receives the exact text once and the fleet listing tracks that delivery through acknowledgement.
+/// Scenario: Press a PromptButton containing punctuation, Unicode and a newline, then retry the same request id. The dispatcher's inbox receives that unchanged text once with a final request to send an updated view after acting, while the fleet listing keeps only the shown text and tracks delivery through acknowledgement.
 #[test]
 #[spec("fleet-view/control/001")]
 fn fleet_view_control_001_exact_text_delivery_and_request_id_dedupe() {
@@ -770,6 +973,18 @@ fn fleet_view_control_001_exact_text_delivery_and_request_id_dedupe() {
     let other_before = ids(&test, &other);
     // Since the 2026-11-28 review a control names the view it was pressed in.
     let view_id = view_id_of(&test, &dispatcher);
+    let shown = entry(&test, &dispatcher)["view"]["messages"]
+        .as_array()
+        .expect("stored view messages")
+        .iter()
+        .filter_map(|message| message["updateComponents"]["components"].as_array())
+        .flatten()
+        .find(|component| component["id"] == "send-control")
+        .expect("shown PromptButton")["text"]
+        .as_str()
+        .expect("shown button text")
+        .to_owned();
+    assert_eq!(shown, CONTROL_TEXT, "the view's shown text is unchanged");
     let control = json!({"op":"fleet-control", "dispatcher_pane_id":dispatcher.id,
         "revision":1, "view_id":view_id, "source_component_id":"send-control", "text":CONTROL_TEXT,
         "request_id":"fleet-control-2557-dedupe"});
@@ -791,7 +1006,14 @@ fn fleet_view_control_001_exact_text_delivery_and_request_id_dedupe() {
         "one control delivery despite retry: {added:?}"
     );
     assert_eq!(added[0]["id"], id);
-    assert_eq!(message_body(&added[0]), CONTROL_TEXT);
+    const UPDATE_REQUEST: &str =
+        "After acting on this press, send an updated fleet view with dot-agent-deck fleet send.";
+    assert_eq!(
+        message_body(&added[0]),
+        format!("{shown}\n{UPDATE_REQUEST}"),
+        "deliver the exact shown text followed by one final updated-view request line"
+    );
+    assert_eq!(message_body(&added[0]).lines().last(), Some(UPDATE_REQUEST));
     assert_eq!(added[0]["bind_agent"], dispatcher.agent);
     assert_eq!(ids(&test, &other), other_before);
     let current = entry(&test, &dispatcher);
@@ -817,6 +1039,120 @@ fn fleet_view_control_001_exact_text_delivery_and_request_id_dedupe() {
     );
 }
 
+/// Scenario: Send a message containing Unicode, punctuation and a newline to one dispatcher, then retry its request id. Its marked body asks for an updated view and reaches only that dispatcher once, acknowledgement updates the ledger, and blank messages are refused. Sending the message preserves the dispatcher's remembered catalog version.
+#[test]
+#[spec("fleet-view/message/001")]
+fn fleet_view_message_001_exact_targeted_message_tracks_acknowledgement() {
+    let mut test = FleetDeck::new(&[]);
+    let dispatcher = test.dispatcher("fleet-message");
+    let other = test.dispatcher("other-dispatcher");
+    let unit = test.unit(&dispatcher);
+    request_version(&test, &dispatcher, false, Some(2));
+    accepted(&test, &dispatcher, &view(), 1);
+    let before = ids(&test, &dispatcher);
+    let unit_before = ids(&test, &unit);
+    let other_before = ids(&test, &other);
+    let message = json!({"op":"send-fleet-view-message", "dispatcher_pane_id":dispatcher.id,
+        "text":CONTROL_TEXT, "request_id":"fleet-message-2616-dedupe"});
+    let first = inbox::attach(&test.daemon, message.clone());
+    assert_eq!(first["ok"], true, "SendFleetViewMessage: {first}");
+    let id = first["fleet_view_message"]["message_id"]
+        .as_str()
+        .expect("SendFleetViewMessage message id");
+    let again = inbox::attach(&test.daemon, message);
+    assert_eq!(again["ok"], true, "repeated message: {again}");
+    assert_eq!(again["fleet_view_message"]["message_id"], id);
+    let added: Vec<_> = messages(&test, &dispatcher)
+        .into_iter()
+        .filter(|m| !before.contains(&m["id"].as_str().unwrap().to_owned()))
+        .collect();
+    assert_eq!(
+        added.len(),
+        1,
+        "one message delivery despite retry: {added:?}"
+    );
+    assert_eq!(added[0]["id"], id);
+    assert!(matches!(
+        serde_json::from_value::<dot_agent_deck::inbox::Sender>(added[0]["from"].clone())
+            .expect("message sender"),
+        dot_agent_deck::inbox::Sender::Deck { .. }
+    ));
+    assert_eq!(
+        message_body(&added[0]),
+        format!(
+            "Message from the user in Fleet: {CONTROL_TEXT}\nAfter acting on this press, send an updated fleet view with dot-agent-deck fleet send."
+        )
+    );
+    assert_eq!(added[0]["bind_agent"], dispatcher.agent);
+    assert_eq!(ids(&test, &unit), unit_before);
+    assert_eq!(ids(&test, &other), other_before);
+    let current = entry(&test, &dispatcher);
+    let deliveries = current["deliveries"]
+        .as_array()
+        .expect("message delivery ledger");
+    assert_eq!(deliveries.len(), 1, "{current}");
+    assert_eq!(deliveries[0]["request_id"], "fleet-message-2616-dedupe");
+    assert_eq!(deliveries[0]["message_id"], id);
+    assert_eq!(deliveries[0]["text"], CONTROL_TEXT);
+    timestamp(&deliveries[0]["sent_at"]);
+    assert!(matches!(
+        deliveries[0]["state"].as_str(),
+        Some("queued" | "delivered" | "uncertain" | "not_delivered")
+    ));
+    inbox::fetch(&test.daemon, &dispatcher, true);
+    assert!(
+        common::wait_until(common::load_scaled(WAIT), || {
+            entry(&test, &dispatcher)["deliveries"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|d| {
+                    d["request_id"] == "fleet-message-2616-dedupe" && d["state"] == "delivered"
+                })
+        }),
+        "acknowledged message must read delivered"
+    );
+    let after = ids(&test, &dispatcher);
+    for blank in ["", " \n\t "] {
+        let refused = inbox::attach(
+            &test.daemon,
+            json!({"op":"send-fleet-view-message", "dispatcher_pane_id":dispatcher.id,
+                "text":blank, "request_id":format!("fleet-message-blank-{}", blank.len())}),
+        );
+        assert_eq!(refused["ok"], false, "blank message: {refused}");
+        let reason = refused["error"]
+            .as_str()
+            .expect("blank message reason")
+            .to_lowercase();
+        assert!(
+            reason.contains("empty") || reason.contains("blank"),
+            "{refused}"
+        );
+    }
+    assert_eq!(
+        ids(&test, &dispatcher),
+        after,
+        "blank message sends nothing"
+    );
+    // No new catalog request: Item is valid only if the message preserved v2.
+    accepted(&test, &dispatcher, &item_view(), 2);
+    assert_eq!(entry(&test, &dispatcher)["view"]["catalog_version"], 2);
+    let hello = inbox::attach(
+        &test.daemon,
+        json!({"op":"hello", "client_version":dot_agent_deck::daemon_protocol::PROTOCOL_VERSION}),
+    );
+    assert_eq!(hello["ok"], true, "Hello: {hello}");
+    for capability in ["fleet-view-message", "fleet-view-catalog-versions"] {
+        assert!(
+            hello["capabilities"]
+                .as_array()
+                .expect("daemon capabilities")
+                .contains(&json!(capability)),
+            "daemon must advertise {capability}: {hello}"
+        );
+    }
+}
+
 /// The `view_id` the listing gives `pane`'s stored view.
 fn view_id_of(test: &FleetDeck, pane: &Pane) -> String {
     let row = entry(test, pane);
@@ -827,7 +1163,7 @@ fn view_id_of(test: &FleetDeck, pane: &Pane) -> String {
         .to_owned()
 }
 
-/// Scenario: A dispatcher publishes a view; it is stopped and a new dispatcher starts in the same pane and publishes the same view, again as revision one. Pressing the old view's button, with the same revision, component id and text, is refused and sends nothing, as is a press naming no view; the new view's press is delivered.
+/// Scenario: A dispatcher publishes a view; it is stopped and a new dispatcher starts in the same pane and publishes the same view, again as revision one. Pressing the old view's button, with the same revision, component id and text, is refused and sends nothing, as is a press naming no view; the new view's press delivers its shown text followed by one newline and the request to send an updated fleet view after acting.
 #[test]
 #[spec("fleet-view/control/002")]
 fn fleet_view_control_002_a_press_in_a_replaced_dispatchers_view_is_refused() {
@@ -894,10 +1230,15 @@ fn fleet_view_control_002_a_press_in_a_replaced_dispatchers_view_is_refused() {
         .filter(|m| !before.contains(&m["id"].as_str().unwrap().to_owned()))
         .collect();
     assert_eq!(added.len(), 1, "{added:?}");
-    assert_eq!(message_body(&added[0]), CONTROL_TEXT);
+    assert_eq!(
+        message_body(&added[0]),
+        format!(
+            "{CONTROL_TEXT}\nAfter acting on this press, send an updated fleet view with dot-agent-deck fleet send."
+        )
+    );
 }
 
-/// Scenario: A dispatcher publishes a view with a hold-or-merge picker, a text field and buttons using them. A press whose picker value is not one of the offered options, and a press of twelve adjacent text placeholders whose final letter is missing, are both refused at once and send nothing; the picker's button with an offered option is delivered with exactly its filled text.
+/// Scenario: A dispatcher publishes a view with a hold-or-merge picker, a text field and buttons using them. A press whose picker value is not one of the offered options, and a press of twelve adjacent text placeholders whose final letter is missing, are both refused at once and send nothing; the picker's button with an offered option delivers exactly its filled text followed by one newline and the request to send an updated fleet view after acting.
 #[test]
 #[spec("fleet-view/control/003")]
 fn fleet_view_control_003_values_are_checked_against_the_views_inputs() {
@@ -966,5 +1307,8 @@ fn fleet_view_control_003_values_are_checked_against_the_views_inputs() {
         .filter(|m| !before.contains(&m["id"].as_str().unwrap().to_owned()))
         .collect();
     assert_eq!(added.len(), 1, "{added:?}");
-    assert_eq!(message_body(&added[0]), "Do merge now");
+    assert_eq!(
+        message_body(&added[0]),
+        "Do merge now\nAfter acting on this press, send an updated fleet view with dot-agent-deck fleet send."
+    );
 }

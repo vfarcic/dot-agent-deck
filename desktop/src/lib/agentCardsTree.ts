@@ -306,6 +306,25 @@ export function isIssueUrl(value: string): boolean {
   return /^\/[^/]+\/[^/]+\/issues\/[1-9][0-9]*\/?$/.test(url.pathname);
 }
 
+/**
+ * Issue #2616 — whether `value` is the page of one commit on github.com, as the
+ * deck builds the address of a default branch's CI: exactly
+ * `https://github.com/<owner>/<repo>/commit/<7 to 64 lowercase hex digits>`,
+ * with no other segment, no query, no fragment, no login and no port other
+ * than the default. The same rule as `pr_browser::is_commit_url`.
+ */
+export function isCommitUrl(value: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "https:" || url.hostname.toLowerCase() !== "github.com" || url.port !== "" || url.username !== "" || url.password !== "") return false;
+  if (url.search !== "" || url.hash !== "" || value.includes("?") || value.includes("#")) return false;
+  return /^\/[^/]+\/[^/]+\/commit\/[0-9a-f]{7,64}$/.test(url.pathname);
+}
+
 /** The address a checked reference opens, when it is a github.com pull request or issue page. */
 export function referenceUrl(ref: Pick<AgentCardCheckedRef, "url">): string | undefined {
   return ref.url !== undefined && (isPullRequestUrl(ref.url) || isIssueUrl(ref.url)) ? ref.url : undefined;

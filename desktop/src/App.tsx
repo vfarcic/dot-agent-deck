@@ -53,9 +53,10 @@ import { ProfilesPanel, ProjectsPanel, OrchestrationPanel } from "./components/C
 import { SettingsSheet } from "./components/SettingsSheet";
 import { VoiceControlPanel, type AgentIncarnation, type VoicePane } from "./components/VoiceControlPanel";
 import { PullRequestBrowser, pullRequestBrowserCovered, type PullRequestBrowserSession } from "./components/PullRequestBrowser";
-import { OpenCardReference, OpenPullRequest, PrBrowserHostContext, type CardReferenceTarget } from "./lib/prBrowser";
+import { OpenCardReference, OpenFleetReference, OpenPullRequest, PrBrowserHostContext, type CardReferenceTarget, type FleetReferenceTarget } from "./lib/prBrowser";
 import { cardListing } from "./lib/agentCards";
-import { openableReference } from "./lib/agentCardsTree";
+import { isCommitUrl, isIssueUrl, openableReference } from "./lib/agentCardsTree";
+import { isPullRequestUrl } from "./lib/pullRequest";
 import { LocalUpgradeFlow } from "./components/LocalUpgradeFlow";
 import { SelfUpgradeBanner, SelfUpgradeRailButton, noticeOf } from "./components/SelfUpgradeNotice";
 import { tauriSelfUpgradeApi } from "./lib/selfUpgrade";
@@ -183,6 +184,10 @@ const CARD_REFERENCE_GONE = "That card is no longer on its daemon, so its page w
 const CARD_REFERENCE_DECK_SILENT = "That card's daemon is not answering, so its page was not opened.";
 /** Issue #2418 — …when the card no longer carries that reference as the deck checked it. */
 const cardReferenceChanged = (name: string, what: string) => `${name}'s card no longer shows that ${what} as the deck checked it, so it was not opened.`;
+/** Issue #2616 — what opening a Fleet view's checked reference answers when its daemon is not answering, its dispatcher is gone, or its check changed. */
+const FLEET_REFERENCE_DECK_SILENT = "That dispatcher's daemon is not answering, so the page was not opened.";
+const FLEET_REFERENCE_GONE = "That dispatcher is no longer on the Fleet view, so the page was not opened.";
+const FLEET_REFERENCE_CHANGED = "The deck's check of that no longer names this page, so it was not opened.";
 /** PRD #1401 — "open it in the browser" with no pull request open. */
 const PULL_REQUEST_NONE_OPEN = "No pull request is open.";
 /** PRD #1401 — a spoken scroll while one of the app's dialogs is over the pull request. */
@@ -270,6 +275,11 @@ const PICK_FLEET_CHOICE_INVOKE: keyof typeof VOICE_ACTIONS = "pickFleetChoice";
 const UNPICK_FLEET_CHOICE_INVOKE: keyof typeof VOICE_ACTIONS = "unpickFleetChoice";
 /** PRD #2557 — a Fleet ChoicePicker's clear, which takes its `card_action` param as the choice's label (or "picks"). */
 const CLEAR_FLEET_CHOICE_INVOKE: keyof typeof VOICE_ACTIONS = "clearFleetChoice";
+/** Issue #2616 — a Fleet view's checked reference opened, and an Item's details shown or hidden, each by the `card_action` words that name it. */
+const OPEN_FLEET_REFERENCE_INVOKE: keyof typeof VOICE_ACTIONS = "openFleetReference";
+const TOGGLE_FLEET_ITEM_INVOKE: keyof typeof VOICE_ACTIONS = "toggleFleetItem";
+/** Issue #2616 — a message to a Fleet dispatcher, which takes the user's own words (`reply_text`, the transcript's slice) as its text. */
+const MESSAGE_FLEET_DISPATCHER_INVOKE: keyof typeof VOICE_ACTIONS = "messageFleetDispatcher";
 /* PRD #2374 decision 2026-11-24 — the card actions editor's rows that name an action by its label. */
 const CARD_ACTION_EDITOR_INVOKES: readonly (keyof typeof VOICE_ACTIONS)[] = ["editCardAction", "removeCardAction"];
 /*
@@ -1158,6 +1168,28 @@ export function DeckShell({ runtime, orchestrationPlatformIssue, initialView = {
       else setPrBrowser(admitted.show);
       return undefined;
     },
+    /* Issue #2616 — an issue, pull request or default branch CI a Fleet view
+       names, at the address the deck checked. Opened only while the
+       dispatcher's listing still holds that very fact: the address the view
+       itself gives is never read, and one the deck did not build is refused
+       here as well as by the host. */
+    openCheckedFleetReference: (target) => {
+      const deck = runtime.fleet.find((entry) => entry.connection.deckId === target.deckId);
+      if (deck?.connection.status !== "connected") return FLEET_REFERENCE_DECK_SILENT;
+      const row = runtime.fleetViews?.[target.deckId]?.dispatchers.find((candidate) => candidate.dispatcherPaneId === target.dispatcherPaneId && candidate.agentId === target.agentId);
+      if (!row) return FLEET_REFERENCE_GONE;
+      const fact = Object.prototype.hasOwnProperty.call(row.checkedRefs, target.componentId) ? row.checkedRefs[target.componentId] as Record<string, unknown> | undefined : undefined;
+      const result = (typeof fact?.result === "object" && fact.result !== null ? fact.result : {}) as Record<string, unknown>;
+      const checked = result.status === "checked";
+      const holds = target.kind === "main_ci"
+        ? checked && result.url === target.url && isCommitUrl(target.url)
+        : checked && fact?.url === target.url && fact?.number === target.number && fact?.kind === target.kind && (target.kind === "issue" ? isIssueUrl(target.url) : isPullRequestUrl(target.url));
+      if (!holds) return FLEET_REFERENCE_CHANGED;
+      const admitted = admitPrBrowser(prBrowser, prBrowserRequest, { deckId: target.deckId, agentId: row.agentId, agentLabel: row.name, number: target.number ?? 0, url: target.url, kind: target.kind, over: view }, prBrowserOpened);
+      if (admitted.switchTo) setPrBrowserRequest(admitted.switchTo);
+      else setPrBrowser(admitted.show);
+      return undefined;
+    },
     /* Closed only once the system browser has the page: a hand-off that
        failed leaves it here, with the reason under the toolbar, so the user
        still has it and can try again. */
@@ -1171,7 +1203,7 @@ export function DeckShell({ runtime, orchestrationPlatformIssue, initialView = {
     },
     closePullRequest: closePrBrowser,
     pullRequestBack: () => { if (prBrowser) void onPrBrowserPage(prBrowser.opened, prBrowserHost.back()); },
-  }), [closePrBrowser, forgetPrBrowser, onPrBrowserPage, prBrowser, prBrowserHost, prBrowserRequest, runtime.agentCards, runtime.fleet, view]);
+  }), [closePrBrowser, forgetPrBrowser, onPrBrowserPage, prBrowser, prBrowserHost, prBrowserRequest, runtime.agentCards, runtime.fleet, runtime.fleetViews, view]);
   /* The page has moved to `request`, or failed to: the toolbar names it only
      once the host has it there, and a failure is said under the toolbar of
      the pull request still on screen. The host runs its calls in order, so a
@@ -1522,6 +1554,8 @@ export function DeckShell({ runtime, orchestrationPlatformIssue, initialView = {
        Filter box's text, and `reply_text`, the transcript's own slice like the
        Command field's), not as `filter_text` / `command_text`. */
     const namedCardAction = outcome.params.find((param) => param.kind === "card_action");
+    /* Issue #2616 — a message's words, the transcript's own slice. */
+    const messageText = outcome.params.find((param) => param.kind === "reply_text");
     const target: VoiceDispatchTarget = {
       /* The dictation pair targets the pane on SCREEN — its row declares no
          agent param and is `screens = ["agent"]`, so `agentView` is defined
@@ -1577,6 +1611,10 @@ export function DeckShell({ runtime, orchestrationPlatformIssue, initialView = {
       ...((outcome.invoke === PRESS_FLEET_CONTROL_INVOKE || outcome.invoke === SEND_FLEET_CONTROL_AGAIN_INVOKE || outcome.invoke === DISMISS_FLEET_UNCERTAIN_INVOKE) && namedCardAction ? { text: namedCardAction.value } : {}),
       /* PRD #2557 — the words of a Fleet picker's option(s), held to the transcript the same way. */
       ...((outcome.invoke === PICK_FLEET_CHOICE_INVOKE || outcome.invoke === UNPICK_FLEET_CHOICE_INVOKE || outcome.invoke === CLEAR_FLEET_CHOICE_INVOKE) && namedCardAction ? { text: namedCardAction.value } : {}),
+      /* Issue #2616 — the words naming a Fleet view's reference or Item, held to the transcript the same way. */
+      ...((outcome.invoke === OPEN_FLEET_REFERENCE_INVOKE || outcome.invoke === TOGGLE_FLEET_ITEM_INVOKE) && namedCardAction ? { text: namedCardAction.value } : {}),
+      /* Issue #2616 — a dictated message: the user's own words, exactly. */
+      ...(outcome.invoke === MESSAGE_FLEET_DISPATCHER_INVOKE && (messageText ?? commandText) ? { text: (messageText ?? commandText)!.value } : {}),
       ...((outcome.invoke === RUN_CARD_ACTION_INVOKE || outcome.invoke === RUN_CARD_ACTION_BATCH_INVOKE || outcome.invoke === RUN_SELECTION_BATCH_INVOKE || CARD_ACTION_EDITOR_INVOKES.includes(outcome.invoke as keyof typeof VOICE_ACTIONS)) && namedCardAction ? { cardActionLabel: namedCardAction.value } : {}),
     };
     let moved = false;
@@ -1870,6 +1908,7 @@ export function DeckShell({ runtime, orchestrationPlatformIssue, initialView = {
   return (
     <OpenPullRequest.Provider value={openPullRequest}>
     <OpenCardReference.Provider value={pullRequestContext.openCheckedReference}>
+    <OpenFleetReference.Provider value={pullRequestContext.openCheckedFleetReference}>
     <VoiceOn.Provider value={voiceOn}>
       <AddDaemonOpener.Provider value={openAddDaemon}>
       <VoiceNumberingContext.Provider value={numbering}>
@@ -1914,6 +1953,7 @@ export function DeckShell({ runtime, orchestrationPlatformIssue, initialView = {
       </VoiceNumberingContext.Provider>
       </AddDaemonOpener.Provider>
     </VoiceOn.Provider>
+    </OpenFleetReference.Provider>
     </OpenCardReference.Provider>
     </OpenPullRequest.Provider>
   );
