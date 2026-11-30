@@ -458,6 +458,18 @@ slow-timeout = { period = "60s", terminate-after = 15 }
 filter = 'test(interrupted_028_a_real_agents_unit_is_listed_and_reclaimed_after_a_restart)'
 slow-timeout = { period = "60s", terminate-after = 8 }
 
+# PRD #2557: `fleet-view/live/002`-`005` drive real Codex, OpenCode, Pi and
+# Devin dispatchers through the same steps as `fleet-view/live/001`: the seed
+# and the decision (up to 180s each), three settles (up to 120s each), the
+# compose request (120s), the composed view (300s), the pressed control's
+# delivery (120s) and its effect on disk (180s). The default 3 x 60s window
+# would kill a slow run before its assertion prints the dispatcher's screen;
+# 900s matches the file's pinned pane/daemon lifetime. Keyed by the BINARY
+# name, so keep it in lockstep with a rename of the file.
+[[profile.default.overrides]]
+filter = 'binary(e2e_fleet_view_agents_live)'
+slow-timeout = { period = "60s", terminate-after = 15 }
+
 # Issue #2260: `dispatch/return/030` adds a second unit turn (the update)
 # after the real dispatch and report. Its phase waits are dispatcher ready
 # (120s), settle (90s), unit start (90s), report (210s), unit settle (60s),
