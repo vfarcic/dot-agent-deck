@@ -3802,10 +3802,10 @@ pub enum AttachRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         catalog_version: Option<u32>,
     },
-    /// Issue #2616: the user wrote `text` in the "Message the dispatcher"
-    /// field under the fleet view of the dispatcher in `dispatcher_pane_id`:
-    /// send it to that dispatcher only, marked as the user's message from
-    /// Fleet, and track it in its
+    /// Issue #2616: the client says the user wrote `text` in the "Message
+    /// the dispatcher" field under the fleet view of the dispatcher in
+    /// `dispatcher_pane_id`: send it to that dispatcher only, marked as the
+    /// user's message from Fleet, and track it in its
     /// delivery ledger. `request_id` names the send, so a repeat answers the
     /// first send's message id and sends nothing again
     /// ([`crate::fleet_view_store::message`]). The reply rides back on

@@ -1061,17 +1061,28 @@ desktopScenario("fleet-view-reference-browser", async (page) => {
   await expect(browser).toContainText("#412");
 });
 
-// Merge #412 pressed: it is marked pressed, Hold #412 beside it is held, and
-// the other Items' buttons stay usable; the press's receipt is under it.
+// Merge #412 pressed: it shows a check and a Pressed tag, Hold #412 beside it
+// is faded and dashed, and the other Items' buttons stay usable; the press's
+// receipt is under the Item's row of buttons, so Hold #412 has not moved.
 desktopScenario("fleet-view-pressed", async (page) => {
   const dispatcher = await openFleetItems(page);
   const item = dispatcher.getByTestId("fleet-view-item-item-pr");
+  const hold = item.getByRole("button", { name: "Hold #412" });
+  const before = await hold.boundingBox();
   await item.getByRole("button", { name: "Merge #412" }).click();
-  await expect(item.getByRole("button", { name: "Merge #412" })).toHaveAttribute("aria-pressed", "true");
-  await expect(item.getByRole("button", { name: "Merge #412" })).toBeDisabled();
-  await expect(item.getByRole("button", { name: "Hold #412" })).toBeDisabled();
+  const merge = item.getByRole("button", { name: "Merge #412" });
+  await expect(merge).toHaveAttribute("aria-pressed", "true");
+  await expect(merge).toBeDisabled();
+  await expect(merge.locator(".fleet-prompt-pressed-mark")).toBeVisible();
+  await expect(hold).toBeDisabled();
+  await expect(hold).toHaveClass(/is-held/);
   await expect(dispatcher.getByRole("button", { name: "Start #418 as one agent" })).toBeEnabled();
-  await expect(dispatcher.getByTestId("fleet-view-delivery-pr-merge")).toBeVisible();
+  const receipt = dispatcher.getByTestId("fleet-view-delivery-pr-merge");
+  await expect(receipt).toBeVisible();
+  await expect(item.locator(".fleet-row-receipts").getByTestId("fleet-view-delivery-pr-merge")).toBeVisible();
+  // Only the pressed button's own tag may move its neighbour; the receipt does not.
+  const after = await hold.boundingBox();
+  expect(Math.abs((after?.y ?? 0) - (before?.y ?? 0))).toBeLessThan(2);
 });
 
 // A message typed under the view and sent: the field is empty and ready for

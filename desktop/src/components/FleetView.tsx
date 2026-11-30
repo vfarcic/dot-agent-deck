@@ -995,12 +995,18 @@ function ReferenceFact({ id, node, fact }: { id: string; node: Component; fact: 
   const verdict = kind === "pull_request" ? own(VERDICT_WORDS, str(result.verdict)) : { text: str(result.state), tone: str(result.state) === "open" ? "info" : "muted" };
   const labels = detail === "badge" ? [] : checkedRefLabels(ref);
   const review = str(result.review).replace(/_/g, " ");
-  /* Issue #2616 — the title GitHub gave it, as the deck checked it; never a title the view supplies. */
-  const title = detail === "badge" ? "" : displayText(str(result.title), DISPLAY_LIMITS.message);
+  /*
+   * Issue #2616 — the title GitHub gave it, as the deck checked it; never a
+   * title the view supplies. A badge shows it too, cut to one short line with
+   * the whole title kept in the text (so in the opener's accessible name) and
+   * in its tooltip (review of 2026-11-30, finding R5: decision 4 has no badge
+   * exception).
+   */
+  const title = displayText(str(result.title), DISPLAY_LIMITS.message);
   return (
     <>
       {badge}
-      {title !== "" && <span className="fleet-ref-title">{title}</span>}
+      {title !== "" && <span className={detail === "badge" ? "fleet-ref-title is-compact" : "fleet-ref-title"} title={detail === "badge" ? displayTitle(str(result.title)) : undefined}>{title}</span>}
       {detail !== "badge" && verdict && verdict.text !== "" && <span className={`fleet-chip ${tone(verdict.tone)}`}>{verdict.text}</span>}
       {detail === "full" && kind === "pull_request" && review !== "" && <small className="fleet-ref-words">{review}</small>}
       {labels.map((label, at) => <IssueLabelChip key={`${label.name}-${at}`} label={label} testId="fleet-view-ref-label" />)}
@@ -1074,7 +1080,8 @@ function DeliveryLine({ delivery }: { delivery: FleetDelivery }) {
  * policy accepts (the ZWJ of `👨‍👩‍👧`) is drawn as a marker too, but the
  * button stays sendable.
  */
-function PromptButton({ node, ctx }: { node: Component; ctx: DrawContext }) {
+/** What a PromptButton and its receipt lines both read: the text it sends, and what the deck says about its latest press. */
+function promptModel(node: Component, ctx: DrawContext) {
   const { template } = promptTemplate(node);
   const text = fleetPromptText(template, ctx.values);
   const problem = text === undefined ? fleetPromptProblem(template, ctx.values) : undefined;
@@ -1085,26 +1092,50 @@ function PromptButton({ node, ctx }: { node: Component; ctx: DrawContext }) {
   const state = ctx.controls.pressStateFor?.(ctx.dispatcher, node.id);
   /* Issue #2616 — a press the deck took holds this control, and the other controls of its decision, until the dispatcher's next view. */
   const decision = ctx.controls.decisionFor?.(ctx.dispatcher, node.id);
-  const taken = decision?.pressed === true || decision?.held === true;
-  const press = () => ctx.controls.press(ctx.dispatcher, node.id, text ?? "", fleetPromptValues(template, ctx.values));
-  const sendAgain = ctx.controls.sendAgain;
-  const dismiss = ctx.controls.dismissUncertain;
   /* What Send again sends: the unconfirmed press's own text, never what the inputs show now (round 15). */
   const again = state?.uncertainText === undefined ? undefined : clampText(state.uncertainText, FLEET_LIMITS.sentText);
+  return { template, text, problem, shown, delivery, refusal, state, decision, again };
+}
+
+/**
+ * A PromptButton. Where buttons sit side by side (an Item's actions, a Row, a
+ * horizontal List) the container draws it `bare` and draws its receipt lines
+ * under the whole row ({@link RowReceipts}), so a receipt never widens the
+ * button's slot and shifts its siblings (issue #2616, the pressed-state
+ * review). Elsewhere the lines are drawn under the button itself.
+ */
+function PromptButton({ node, ctx, bare = false }: { node: Component; ctx: DrawContext; bare?: boolean }) {
+  const { template, text, problem, shown, decision, state } = promptModel(node, ctx);
+  const pressed = decision?.pressed === true;
+  const held = !pressed && decision?.held === true;
+  const taken = pressed || held;
+  const press = () => ctx.controls.press(ctx.dispatcher, node.id, text ?? "", fleetPromptValues(template, ctx.values));
   return (
     <div className="fleet-prompt">
       <button
         type="button"
-        className={`button ${node.primary === true ? "primary" : "secondary"} compact fleet-prompt-button`}
+        className={`button ${node.primary === true ? "primary" : "secondary"} compact fleet-prompt-button${pressed ? " is-pressed" : held ? " is-held" : ""}`}
         /* A press in flight, or one not confirmed, holds the button: nothing is sent twice unless Send again says so. */
         disabled={text === undefined || state?.sending === true || state?.uncertain === true || taken}
-        aria-pressed={decision?.pressed === true ? true : undefined}
+        aria-pressed={pressed ? true : undefined}
         /* The text as the button shows it, markers included, whitespace collapsed as a browser computes a name; the button itself shows the text exactly, line breaks included. */
         aria-label={exactTextString(shown).replace(/\s+/g, " ").trim()}
-        title={problem !== undefined ? problem : decision?.pressed === true ? "Pressed. It works again when the dispatcher sends an updated view." : decision?.held === true ? "Another choice of this decision was pressed. It works again when the dispatcher sends an updated view." : text === undefined ? "Choose or type what this needs first; the button then shows exactly the text it sends." : `Sends exactly this text to ${displayText(ctx.dispatcher.name, DISPLAY_LIMITS.name) || "the dispatcher"}, the dispatcher that composed this view`}
+        title={problem !== undefined ? problem : pressed ? "Pressed. It works again when the dispatcher sends an updated view." : held ? "Another choice of this decision was pressed. It works again when the dispatcher sends an updated view." : text === undefined ? "Choose or type what this needs first; the button then shows exactly the text it sends." : `Sends exactly this text to ${displayText(ctx.dispatcher.name, DISPLAY_LIMITS.name) || "the dispatcher"}, the dispatcher that composed this view`}
         onClick={() => VOICE_ACTIONS.pressFleetControl.run({ pressFleetControl: press }, { text })}
-      ><ExactText text={shown} /></button>
+      >{pressed && <Check className="fleet-prompt-pressed-mark" size={13} strokeWidth={3} aria-hidden="true" />}<span className="fleet-prompt-text"><ExactText text={shown} /></span></button>
       <ExactTextNote text={shown} />
+      {!bare && <PromptReceipts node={node} ctx={ctx} />}
+    </div>
+  );
+}
+
+/** A PromptButton's receipt lines: why it cannot send, a refusal, an unconfirmed press with its choices, and the latest delivery. */
+function PromptReceipts({ node, ctx }: { node: Component; ctx: DrawContext }) {
+  const { problem, refusal, state, delivery, again } = promptModel(node, ctx);
+  const sendAgain = ctx.controls.sendAgain;
+  const dismiss = ctx.controls.dismissUncertain;
+  return (
+    <>
       {problem !== undefined && <div className="fleet-delivery is-not_delivered" role="alert" data-testid={`fleet-view-unsendable-${domIdentity(node.id)}`}>{problem}</div>}
       {refusal !== undefined && <div className="fleet-delivery is-not_delivered" role="alert" data-testid={`fleet-view-not-sent-${domIdentity(node.id)}`}>{refusal}</div>}
       {state?.uncertain === true && (
@@ -1133,8 +1164,29 @@ function PromptButton({ node, ctx }: { node: Component; ctx: DrawContext }) {
         </div>
       )}
       {delivery && <DeliveryLine delivery={delivery} />}
-    </div>
+    </>
   );
+}
+
+/** Whether `id` is a PromptButton, which a side-by-side container draws bare. */
+function isPromptButton(view: ParsedView, id: string): boolean {
+  return view.byId.get(id)?.component === "PromptButton";
+}
+
+/** Whether a PromptButton has any receipt line to draw. */
+function hasReceipt(node: Component, ctx: DrawContext): boolean {
+  const { problem, refusal, state, delivery } = promptModel(node, ctx);
+  return problem !== undefined || refusal !== undefined || state?.uncertain === true || delivery !== undefined;
+}
+
+/** The receipt lines of the PromptButtons among `ids`, under the row they sit in, in the row's order; nothing when none has one. */
+function RowReceipts({ ids: row, ctx }: { ids: readonly string[]; ctx: DrawContext }) {
+  const prompts = row.flatMap((id) => {
+    const node = ctx.view.byId.get(id);
+    return node && node.component === "PromptButton" && hasReceipt(node, ctx) ? [node] : [];
+  });
+  if (prompts.length === 0) return null;
+  return <div className="fleet-row-receipts">{prompts.map((node) => <PromptReceipts key={node.id} node={node} ctx={ctx} />)}</div>;
 }
 
 /*
@@ -1256,7 +1308,8 @@ function Item({ node, ctx }: { node: Component; ctx: DrawContext }) {
       {reference !== undefined && <div className="fleet-item-ref"><Node id={reference} ctx={ctx} /></div>}
       <p className="fleet-item-summary"><Prose text={prose(node.summary, FLEET_LIMITS.text)} /></p>
       {node.recommendation !== undefined && str(node.recommendation) !== "" && <p className="fleet-item-recommendation"><Prose text={prose(node.recommendation, FLEET_LIMITS.text)} /></p>}
-      {actions.length > 0 && <div className="fleet-item-actions">{actions.map((id) => <Node key={id} id={id} ctx={ctx} />)}</div>}
+      {actions.length > 0 && <div className="fleet-item-actions">{actions.map((id) => <Node key={id} id={id} ctx={ctx} bare />)}</div>}
+      {actions.length > 0 && <RowReceipts ids={actions} ctx={ctx} />}
       {details.length > 0 && (
         <>
           <button
@@ -1282,7 +1335,7 @@ function Item({ node, ctx }: { node: Component; ctx: DrawContext }) {
  * and depth), so the recursion is as deep and as wide as that tree and no
  * more (review finding 8; round 4).
  */
-function Node({ id, ctx }: { id: string; ctx: DrawContext }): ReactNode {
+function Node({ id, ctx, bare = false }: { id: string; ctx: DrawContext; bare?: boolean }): ReactNode {
   const node = ctx.view.byId.get(id);
   if (!node || (id !== "root" && !ctx.view.parentOf.has(id))) return null;
   const children = (list: string[]) => list.map((child) => <Node key={child} id={child} ctx={ctx} />);
@@ -1297,17 +1350,23 @@ function Node({ id, ctx }: { id: string; ctx: DrawContext }): ReactNode {
       return <Tag className={`fleet-text-run v-${variant} ${tone(node.tone)}`}><Prose text={prose(node.text, FLEET_LIMITS.text)} /></Tag>;
     }
     case "Column": return <div className={`fleet-column ${gap}`}>{children(kids)}</div>;
-    case "Row":
-      return (
+    case "Row": {
+      const row = (
         <div className={`fleet-row ${gap} align-${oneOf(node.align, ["start", "center", "end"], "center")}${node.wrap === false ? " no-wrap" : ""}`}>
           {kids.map((child) => {
             const weight = Number(ctx.view.byId.get(child)?.weight);
-            return <div key={child} className="fleet-cell" style={weight > 0 ? { flex: `${weight} 1 0`, minWidth: 0 } : undefined}><Node id={child} ctx={ctx} /></div>;
+            return <div key={child} className="fleet-cell" style={weight > 0 ? { flex: `${weight} 1 0`, minWidth: 0 } : undefined}><Node id={child} ctx={ctx} bare={isPromptButton(ctx.view, child)} /></div>;
           })}
         </div>
       );
-    case "List":
-      return <div className={`fleet-list dir-${oneOf(node.direction, ["vertical", "horizontal"], "vertical")}`}>{kids.map((child) => <div key={child} className="fleet-list-item"><Node id={child} ctx={ctx} /></div>)}</div>;
+      /* Issue #2616 — buttons side by side keep their slots: their receipts go under the row. */
+      return kids.some((child) => isPromptButton(ctx.view, child)) ? <div className="fleet-row-block">{row}<RowReceipts ids={kids} ctx={ctx} /></div> : row;
+    }
+    case "List": {
+      const horizontal = oneOf(node.direction, ["vertical", "horizontal"], "vertical") === "horizontal";
+      const list = <div className={`fleet-list dir-${horizontal ? "horizontal" : "vertical"}`}>{kids.map((child) => <div key={child} className="fleet-list-item"><Node id={child} ctx={ctx} bare={horizontal && isPromptButton(ctx.view, child)} /></div>)}</div>;
+      return horizontal && kids.some((child) => isPromptButton(ctx.view, child)) ? <div className="fleet-row-block">{list}<RowReceipts ids={kids} ctx={ctx} /></div> : list;
+    }
     case "Card": return <section className={`fleet-card ${tone(node.tone)}`}>{children(kids)}</section>;
     case "Divider": return <hr className="fleet-divider" />;
     case "Icon": {
@@ -1415,7 +1474,7 @@ function Node({ id, ctx }: { id: string; ctx: DrawContext }): ReactNode {
     case "Item": return <Item node={node} ctx={ctx} />;
     case "ChoicePicker": return <ChoicePicker node={node} ctx={ctx} />;
     case "TextField": return <TextField node={node} ctx={ctx} />;
-    case "PromptButton": return <PromptButton node={node} ctx={ctx} />;
+    case "PromptButton": return <PromptButton node={node} ctx={ctx} bare={bare} />;
     case FLEET_PLACEHOLDER_COMPONENT: return <p className="fleet-text-run v-caption tone-muted fleet-needs-newer-app" data-testid={`fleet-view-needs-newer-app-${domIdentity(node.id)}`}>{FLEET_PLACEHOLDER_TEXT}</p>;
     default: return null;
   }

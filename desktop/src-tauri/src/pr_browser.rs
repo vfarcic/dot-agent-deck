@@ -57,6 +57,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use dot_agent_deck::github_refs::{is_github_owner, is_github_repo_name};
 use serde::Deserialize;
 use tauri::webview::{NewWindowResponse, PageLoadEvent, PlatformWebview, WebviewBuilder};
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager, Runtime, Url, WebviewUrl};
@@ -234,16 +235,26 @@ pub fn is_issue_url(url: &Url) -> bool {
     }
 }
 
-/// Issue #2616: whether `url` is the page of one commit this browser may be
+/// Issue #2616: whether `raw` is the page of one commit this browser may be
 /// opened on — the address the deck builds for a default branch's CI in a
 /// fleet view (`reference_check`'s `https://github.com/<key>/commit/<oid>`),
 /// where GitHub lists that commit's checks. Exactly
 /// `https://github.com/<owner>/<repo>/commit/<7 to 64 lowercase hex digits>`:
 /// no other segment, no trailing `/`, no query and no fragment, no login and
-/// no port other than the default. The same rule as the webview's
-/// `isCommitUrl`. Only the deck's checked address reaches it; the webview never
-/// opens an address a view supplies.
-pub fn is_commit_url(url: &Url) -> bool {
+/// no port other than the default. The owner and repository must pass the
+/// deck's own GitHub predicates ([`is_github_owner`], [`is_github_repo_name`]),
+/// and the address must already be in the form parsing leaves it, apart from
+/// the scheme's and host's case and an explicit `:443`: an encoded slash, a
+/// non-ASCII name, a dot segment or a backslash is refused rather than
+/// normalised into another page (audit of issue #2616, finding S4). It reads
+/// the address as written for that reason, not a parsed [`Url`]. The same
+/// rule as the webview's `isCommitUrl`; `desktop/src/lib/commitUrlCases.json`
+/// is the matrix both are tested against. Only the deck's checked address
+/// reaches it; the webview never opens an address a view supplies.
+pub fn is_commit_url(raw: &str) -> bool {
+    let Ok(url) = Url::parse(raw) else {
+        return false;
+    };
     if url.scheme() != "https"
         || !url
             .host_str()
@@ -256,6 +267,14 @@ pub fn is_commit_url(url: &Url) -> bool {
     {
         return false;
     }
+    // The address as written, not as parsing repaired it.
+    let Some(rest) = strip_prefix_ignore_ascii_case(raw, "https://github.com") else {
+        return false;
+    };
+    let rest = strip_prefix_ignore_ascii_case(rest, ":443").unwrap_or(rest);
+    if rest.contains('\\') || rest != url.path() {
+        return false;
+    }
     let segments: Vec<&str> = url
         .path_segments()
         .map(|parts| parts.collect())
@@ -263,11 +282,17 @@ pub fn is_commit_url(url: &Url) -> bool {
     matches!(
         segments.as_slice(),
         [owner, repo, "commit", oid]
-            if !owner.is_empty()
-                && !repo.is_empty()
+            if is_github_owner(owner)
+                && is_github_repo_name(repo)
                 && (7..=64).contains(&oid.len())
                 && oid.bytes().all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
     )
+}
+
+fn strip_prefix_ignore_ascii_case<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    s.get(..prefix.len())
+        .filter(|head| head.eq_ignore_ascii_case(prefix))
+        .map(|_| &s[prefix.len()..])
 }
 
 /// Whether `url`'s path starts `https://github.com/<owner>/<repo>/<section>/<number>`,
@@ -1265,8 +1290,9 @@ pub async fn open<R: Runtime>(
     bounds: Bounds,
 ) -> Result<u64, String> {
     let bounds = bounds.checked()?;
+    let raw = url;
     let url = Url::parse(url).map_err(|_| "That pull request address is not a URL.".to_string())?;
-    if !is_pull_request_url(&url) && !is_issue_url(&url) && !is_commit_url(&url) {
+    if !is_pull_request_url(&url) && !is_issue_url(&url) && !is_commit_url(raw) {
         return Err(
             "Only a pull request, an issue or a commit's checks on github.com open in the app."
                 .into(),
@@ -2447,35 +2473,22 @@ mod tests {
         }
     }
 
-    /// Scenario: ask whether commit addresses may open the in-app browser. Only a github.com commit's own page with a 7 to 64 digit lowercase hex id may, as the deck builds a default branch's CI address; a trailing segment or slash, a query, a fragment, an uppercase or non-hex id, another section, another site, plain http, a login or another port may not.
+    /// Scenario: ask whether commit addresses may open the in-app browser. Every address in the matrix the webview's `isCommitUrl` is tested against gets the same answer here: a github.com commit page with a GitHub owner and repository name and a 7 to 64 digit lowercase hex id opens, with the host in any case and an explicit default port; an encoded slash, a non-ASCII name, a dot segment, a backslash, a login, another port, a query, a fragment or any other shape does not.
     #[test]
     fn a_default_branch_commit_opens_the_browser_too() {
-        let full = format!("https://github.com/o/r/commit/{}", "a".repeat(40));
-        for good in [
-            full.as_str(),
-            "https://github.com/vfarcic/dot-agent-deck/commit/abcdef0",
-            "https://github.com:443/o/r/commit/0123456789abcdef",
-        ] {
-            assert!(is_commit_url(&url(good)), "{good}");
+        #[derive(Deserialize)]
+        struct Cases {
+            accept: Vec<String>,
+            refuse: Vec<String>,
         }
-        let long = format!("https://github.com/o/r/commit/{}", "a".repeat(65));
-        for bad in [
-            "https://github.com/o/r/commit/abcdef",
-            long.as_str(),
-            "https://github.com/o/r/commit/ABCDEF0",
-            "https://github.com/o/r/commit/abcdefg",
-            "https://github.com/o/r/commit/abcdef0/",
-            "https://github.com/o/r/commit/abcdef0/checks",
-            "https://github.com/o/r/commit/abcdef0?x=1",
-            "https://github.com/o/r/commit/abcdef0#diff",
-            "https://github.com/o/r/commits/abcdef0",
-            "https://github.com/o/r/tree/abcdef0",
-            "https://github.com.evil.example/o/r/commit/abcdef0",
-            "http://github.com/o/r/commit/abcdef0",
-            "https://user:pass@github.com/o/r/commit/abcdef0",
-            "https://github.com:8443/o/r/commit/abcdef0",
-        ] {
-            assert!(!is_commit_url(&url(bad)), "{bad}");
+        let cases: Cases =
+            serde_json::from_str(include_str!("../../src/lib/commitUrlCases.json")).unwrap();
+        assert!(!cases.accept.is_empty() && !cases.refuse.is_empty());
+        for good in &cases.accept {
+            assert!(is_commit_url(good), "should open: {good:?}");
+        }
+        for bad in &cases.refuse {
+            assert!(!is_commit_url(bad), "should be refused: {bad:?}");
         }
     }
 

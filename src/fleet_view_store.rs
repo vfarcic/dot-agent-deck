@@ -1,6 +1,7 @@
 //! PRD #2557: the daemon's side of the fleet view — the views dispatchers
-//! composed, the requests the deck sent them, and the controls the user
-//! pressed and the messages the user wrote — and the four attach requests
+//! composed, the requests the deck sent them, and the controls pressed and
+//! messages written in a client's Fleet view, as that attach client reports
+//! them (provenance: [`message`]) — and the four attach requests
 //! and one hook message that reach it ([`list`], [`request`], [`control`],
 //! [`message`], [`store`]).
 //!
@@ -59,12 +60,14 @@ pub const REQUEST_POST_REASON: &str = "fleet_view_request";
 /// The inbox reason of a control the user pressed in a fleet view.
 pub const CONTROL_POST_REASON: &str = "fleet_control";
 
-/// Issue #2616: the inbox reason of what the user wrote in the "Message the
-/// dispatcher" field under a dispatcher's fleet view.
+/// Issue #2616: the inbox reason of what an attach client sends as written in
+/// the "Message the dispatcher" field under a dispatcher's fleet view.
 pub const MESSAGE_POST_REASON: &str = "fleet_view_message";
 
 /// Issue #2616: what starts the text of every message from the user in
-/// Fleet; the user's text follows it exactly as typed.
+/// Fleet; the text the client sent follows it exactly. "From the user" is
+/// the attach client's assertion, not something the daemon verifies (see
+/// [`message`]).
 pub const MESSAGE_MARKER: &str = "Message from the user in Fleet: ";
 
 /// Issue #2616: the `source_component_id` of a message's delivery in the
@@ -1440,8 +1443,9 @@ fn message_refusal(text: &str) -> Option<String> {
     ))
 }
 
-/// Issue #2616: `send-fleet-view-message`: send what the user wrote in the
-/// "Message the dispatcher" field under the fleet view of the dispatcher in
+/// Issue #2616: `send-fleet-view-message`: send the text an attach client
+/// says the user wrote in the "Message the dispatcher" field under the fleet
+/// view of the dispatcher in
 /// `request.dispatcher_pane_id` to that dispatcher's inbox only, bound to its
 /// live agent, as [`MESSAGE_MARKER`] followed by the text exactly as typed
 /// and [`UPDATED_VIEW_LINE`]. It is tracked in the dispatcher's delivery
@@ -1449,6 +1453,14 @@ fn message_refusal(text: &str) -> Option<String> {
 /// control press is, and a repeat of `request_id` answers the first send's
 /// message id and sends nothing again. The dispatcher need not have a view
 /// yet, and the catalog version it is asked for is left as it was.
+///
+/// **Provenance (audit of issue #2616, finding S2).** The daemon cannot tell
+/// who wrote the text: "from the user" is the requesting client's assertion
+/// over the attach socket, whose boundary is the OS user
+/// (`docs/develop/hook-provenance.md`, `docs/develop/execution-authority.md`),
+/// so any process of that uid that reaches the socket gets the same trusted
+/// envelope. It is not proof of a gesture in the desktop's field. A future
+/// attach client trusted less than the user must be refused this request.
 pub async fn message(
     registry: &Arc<AgentPtyRegistry>,
     state: &crate::state::SharedState,

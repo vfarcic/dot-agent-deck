@@ -234,6 +234,7 @@ Leave out issues a bot opened, such as Renovate's Dependency Dashboard.
 - **Only `guidance`.** Any other key in the table, or a `guidance` that is not text, is reported by `validate` and `fleet catalog` as a warning. The rest of the file still loads, and orchestrations keep working.
 - **Plain text, up to 8000 characters.** Longer text is cut, with a note saying so. Control characters and characters that change the reading direction are removed.
 - **The catalog wins.** Guidance says what to show and how to arrange it. A view that breaks the catalog's rules is still refused, whatever the guidance says.
+- **Read a repository's guidance before you trust it.** A dispatcher reads it as advice from whoever maintains the repository, labelled as such rather than as a request from you, but an agent can still be swayed by what it says, so review the guidance of a repository you did not write before you run a dispatcher there on its own.
 - **Read when the catalog is printed**, so an edit applies to the next `fleet catalog` without restarting anything. It is read from `.dot-agent-deck.toml` in the folder `fleet catalog` runs in, not from a parent folder.
 
 ### Subscribe to announcements and job pools

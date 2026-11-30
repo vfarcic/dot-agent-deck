@@ -37,6 +37,7 @@ A pull request, an issue or an agent that the dispatcher names in its view is dr
 
 - **A pull request** shows its title as GitHub has it, its state and the deck's word for it: merged, closed, draft, conflicts with `main`, CI failing, changes requested, CI running, needs a person, needs review, or ready to merge. "Needs a person" comes from a label such as `needs-human-eye`, and the pull request's labels are shown with it.
 - **An issue** shows its title as GitHub has it, whether it is open or closed, and its labels.
+- **A reference drawn as a small badge** still shows the title next to it, cut to one short line; hover over it, or let a screen reader read it, for the whole title.
 - **`main`'s CI** shows whether the checks on the newest commit of the repository's default branch are passing, failing or running.
 - **An agent** shows its live status, as in the Table view.
 
@@ -62,9 +63,9 @@ When the deck asks a dispatcher for a view, it asks for the components your app 
 
 Every control in a view sends text to the dispatcher that composed it, and nothing else: no control runs a command, and none reaches another agent. The dispatcher picks the control that fits each decision: a button for an answer it can predict (merge it, hold it), choices or checkboxes when you can pick several things, and a text box for anything it cannot predict.
 
-**A button shows exactly the text it sends.** Its label is the text. When it includes what you picked in the view's choices or typed in its text box, the app shows the finished text before it goes. After you press it, the item shows the text that was sent, when, and whether it was delivered to the dispatcher or is waiting in its inbox. A press acts only on the view you made it in: if the dispatcher has sent a newer view or was restarted in the meantime, nothing is sent and the button says so; press again in the view now shown.
+**A button shows exactly the text it sends.** Its label is the text. When it includes what you picked in the view's choices or typed in its text box, the app shows the finished text before it goes. After you press it, the text that was sent, when, and whether it was delivered to the dispatcher or is waiting in its inbox appear under the row of buttons, so the buttons beside it do not move. A press acts only on the view you made it in: if the dispatcher has sent a newer view or was restarted in the meantime, nothing is sent and the button says so; press again in the view now shown.
 
-**A pressed button stays pressed until the dispatcher answers with an updated view.** It is marked as pressed and disabled, and so are the other buttons of the same decision: the other buttons of the same item, or the other buttons of the same card when the view does not use items. Pressing **Merge** on one pull request's item therefore holds that item's **Hold** too, while the buttons of every other item stay usable. The text a press sends ends with a line asking the dispatcher to send an updated view once it has acted, and when that view arrives its buttons are enabled again. If it does not come, press **Refresh**. A button whose press was **Not sent** is not held: press it again. A press, by mouse or by voice, of a button that is held sends nothing and says why.
+**A pressed button stays pressed until the dispatcher answers with an updated view.** It shows a check and a **Pressed** tag and cannot be pressed again, and the other buttons of the same decision are faded with a dashed border and disabled: the other buttons of the same item, or the other buttons of the same card when the view does not use items. Pressing **Merge** on one pull request's item therefore holds that item's **Hold** too, while the buttons of every other item stay usable. The text a press sends ends with a line asking the dispatcher to send an updated view once it has acted, and when that view arrives its buttons are enabled again. If it does not come, press **Refresh**. A button whose press was **Not sent** is not held: press it again. A press, by mouse or by voice, of a button that is held sends nothing and says why.
 
 If the deck is too busy to take a press within a few seconds, nothing is sent and the button says so; press it again. If it refuses a press for any other reason, the button says **Not sent** and why. While a press waits for its answer, its button is disabled, so a second click cannot send the text twice.
 
@@ -128,7 +129,7 @@ Leave out issues a bot opened, such as Renovate's Dependency Dashboard.
 """
 ```
 
-`fleet catalog` prints it at the end of the catalog, under **Guidance for this repository**, so a dispatcher that reads the catalog reads it too. It reads `.dot-agent-deck.toml` in the folder the dispatcher runs it from, not a parent folder. The deck's request for a view never carries it. Write what to show and how to arrange it; the catalog's own rules still win, and a view that breaks them is still refused. Text past 8000 characters is cut. [Configuration](configuration.md#tell-dispatchers-what-to-show-in-fleet) has the details.
+`fleet catalog` prints it at the end of the catalog, under **Guidance for this repository**, so a dispatcher that reads the catalog reads it too. It reads `.dot-agent-deck.toml` in the folder the dispatcher runs it from, not a parent folder. The deck's request for a view never carries it. `fleet catalog` labels it as the repository's advice about composing the view, not a request from you. Write what to show and how to arrange it; the catalog's own rules still win, and a view that breaks them is still refused. Text past 8000 characters is cut. [Configuration](configuration.md#tell-dispatchers-what-to-show-in-fleet) has the details.
 
 | `fleet send` exits with | Meaning |
 | --- | --- |
