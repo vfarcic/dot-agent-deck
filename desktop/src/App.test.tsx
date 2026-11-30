@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { approvedProjectTrust } from "./test/projectTrust";
 import { APPROVE_AND_START, REVIEW_DECK_CHANGED, reviewDeckChangedNotice, TRUST_TITLE, type ProjectTrust, type ProjectTrustTarget } from "./lib/projectTrust";
 import { deckName } from "./lib/displayText";
-import { createFixtureSnapshot, DEFAULT_PROFILES, FIXTURE_DAEMON_ID } from "./data/fixture";
+import { createFixtureSnapshot, FIXTURE_DAEMON_ID } from "./data/fixture";
 import { agentKey } from "./lib/agentKey";
 import { WINDOWS_ORCHESTRATION_BLOCK_REASON } from "./lib/platform";
 import { DEFAULT_DESKTOP_SETTINGS, DEFAULT_VOICE_SETTINGS, fixtureDesktopFeatures, type DesktopSettingsDto } from "./lib/bridge";
@@ -121,7 +121,7 @@ function runtime(overrides: Partial<DeckRuntimeState> = {}): DeckRuntimeState {
 
 /**
  * PRD #819 M6: a live runtime whose daemon knows one project offering the
- * `dot-agent-deck` orchestration with the six roles the default profiles carry.
+ * `dot-agent-deck` orchestration with six roles.
  *
  * Every launch test needs this now, and that IS the milestone: a launch is
  * `(daemon, project, workflow)` in that order, so there is no workflow to
@@ -374,44 +374,36 @@ describe("ControlDeck", () => {
   });
 
   /**
-   * Scenario: open the orchestration editor with only the old preview key saved.
-   * Its rows keep the saved role order and the app writes that order under the new key.
+   * Issue #824. Scenario: an earlier version left a role order under both the
+   * orchestration key and the legacy workflow key. Mounting the deck removes
+   * both, and the Orchestrations sheet lists the roles in the config's order.
    */
-  it("migrates the saved orchestration preview order from the legacy key", async () => {
-    const order = ["release", "tester", "auditor", "reviewer", "coder", "orchestrator"];
-    window.localStorage.setItem("dot-agent-deck.desktop.workflow-preview.v1.fixture", JSON.stringify({ order }));
+  it("removes the retired role-order keys on startup", async () => {
+    window.localStorage.setItem("dot-agent-deck.desktop.workflow-preview.v1.fixture", JSON.stringify({ order: ["release", "coder"] }));
+    window.localStorage.setItem("dot-agent-deck.desktop.orchestration-preview.v1.fixture", JSON.stringify({ order: ["release", "coder"] }));
     render(<ControlDeck runtime={runtime()} />);
 
-    await waitFor(() => expect(JSON.parse(window.localStorage.getItem("dot-agent-deck.desktop.orchestration-preview.v1.fixture") ?? "null")).toEqual({ order }));
-    fireEvent.click(screen.getByRole("button", { name: "Orchestrations" }));
-    const editor = await screen.findByTestId("orchestration-editor");
-    const visibleOrder = Array.from(editor.querySelectorAll(".orchestration-editor-row strong"), (role) => role.firstChild?.textContent?.toLowerCase());
-    expect(visibleOrder).toEqual(order);
+    await waitFor(() => expect(window.localStorage.getItem("dot-agent-deck.desktop.orchestration-preview.v1.fixture")).toBeNull());
+    expect(window.localStorage.getItem("dot-agent-deck.desktop.workflow-preview.v1.fixture")).toBeNull();
   });
 
   /**
-   * Scenario: start from a saved profile draft that lacks the Release profile, reset the profiles to their defaults, and open the orchestration editor.
-   * The restored Release row joins the saved order, and its Move up and Move down buttons reorder it.
+   * Issue #824. Scenario: choose the project and open Orchestrations. Its
+   * roles are listed in the order the project's config gives them, with the
+   * start role marked, and nothing on the sheet reorders, enables or skips a
+   * role.
    */
-  it("lets a profile restored by a reset move in the orchestration order", async () => {
-    window.localStorage.setItem("dot-agent-deck.desktop.agent-profiles.v1.fixture", JSON.stringify(DEFAULT_PROFILES.filter((profile) => profile.id !== "release")));
-    render(<ControlDeck runtime={runtime()} />);
-    fireEvent.click(screen.getByTestId("open-agent-profiles"));
-    fireEvent.click(screen.getByRole("button", { name: /Coder/ }));
-    fireEvent.click(screen.getByRole("button", { name: /Reset defaults/ }));
-    fireEvent.click(screen.getByRole("button", { name: "Close agent profiles" }));
+  it("lists the orchestration's roles in the config's order, with nothing to reorder", async () => {
+    const live = liveWithProject();
+    render(<ControlDeck runtime={live} />);
+    await chooseTheOnlyProject();
 
-    fireEvent.click(screen.getByRole("button", { name: "Orchestrations" }));
     const editor = await screen.findByTestId("orchestration-editor");
-    const visibleOrder = () => Array.from(editor.querySelectorAll(".orchestration-editor-row strong"), (role) => role.firstChild?.textContent?.toLowerCase());
-    expect(visibleOrder()).toEqual(["orchestrator", "coder", "reviewer", "auditor", "tester", "release"]);
-
-    fireEvent.click(within(editor).getByRole("button", { name: "Move Release up" }));
-    fireEvent.click(within(editor).getByRole("button", { name: "Move Release up" }));
-    expect(visibleOrder()).toEqual(["orchestrator", "coder", "reviewer", "release", "auditor", "tester"]);
-    fireEvent.click(within(editor).getByRole("button", { name: "Move Release down" }));
-    expect(visibleOrder()).toEqual(["orchestrator", "coder", "reviewer", "auditor", "release", "tester"]);
-    await waitFor(() => expect(JSON.parse(window.localStorage.getItem("dot-agent-deck.desktop.orchestration-preview.v1.fixture") ?? "null")).toEqual({ order: ["orchestrator", "coder", "reviewer", "auditor", "release", "tester"] }));
+    const rows = Array.from(editor.querySelectorAll(".orchestration-editor-row strong"), (role) => role.firstChild?.textContent?.toLowerCase());
+    expect(rows).toEqual(WORKFLOW_ROLES);
+    expect(within(editor).queryByRole("button", { name: /^Move / })).toBeNull();
+    expect(within(editor).queryByRole("checkbox")).toBeNull();
+    expect(screen.getByTestId("orchestration-from-config")).toHaveTextContent("come from the project's .dot-agent-deck.toml");
   });
 
   /** Scenario: the command palette describes the Projects screen with the canonical project and orchestration names. */
@@ -742,76 +734,28 @@ describe("ControlDeck", () => {
     expect(screen.getByLabelText("Absolute project directory")).toHaveValue("");
   });
 
-  it("edits agent profiles locally and clearly marks the draft as not written to TOML", () => {
-    render(<ControlDeck runtime={runtime()} />);
-    fireEvent.click(screen.getByTestId("open-agent-profiles"));
-    fireEvent.click(screen.getByRole("button", { name: /Coder/ }));
-    fireEvent.change(screen.getByLabelText("Provider"), { target: { value: "Anthropic" } });
-    expect(screen.getByLabelText("CLI")).toHaveValue("claude");
-    expect((screen.getByLabelText("Generated launch command") as HTMLTextAreaElement).value).toContain("'claude' --model");
-    fireEvent.change(screen.getByLabelText("Provider"), { target: { value: "OpenAI" } });
-    fireEvent.change(screen.getByLabelText("Model"), { target: { value: "gpt-5.6-sol-fast" } });
-    expect((screen.getByLabelText("Generated launch command") as HTMLTextAreaElement).value).toContain("--model gpt-5.6-sol-fast");
-    expect(screen.getByTestId("agent-profiles-panel")).toHaveTextContent("Local draft");
-    expect(screen.getByRole("button", { name: /Coder/ })).toHaveTextContent("LOCAL");
-    expect(window.localStorage.getItem("dot-agent-deck.desktop.agent-profiles.v1.fixture")).toContain("gpt-5.6-sol-fast");
-  });
-
-  /** Scenario: Launches the provider-derived command after CLI, model, effort, and permission edits. */
-  it("launches the provider-derived command after CLI, model, effort, and permission edits", async () => {
+  /**
+   * Issue #824. Scenario: activate the project's orchestration from the Runs
+   * screen. The confirmation says each role runs the command in the
+   * project's .dot-agent-deck.toml, and the activation carries no command of
+   * its own: the deck runs the configured ones.
+   */
+  it("activates with the project's configured commands and sends none of its own", async () => {
     const live = liveWithProject();
     render(<ControlDeck runtime={live} />);
     await chooseTheOnlyProject();
-    fireEvent.click(screen.getByRole("button", { name: "Close orchestration editor" }));
-    fireEvent.click(screen.getByTestId("open-agent-profiles"));
-    fireEvent.click(screen.getByRole("button", { name: /Coder/ }));
-    fireEvent.change(screen.getByLabelText("CLI"), { target: { value: "/Applications/Codex Nightly/bin/codex" } });
-    fireEvent.change(screen.getByLabelText("Model"), { target: { value: "gpt-5.6-sol-fast" } });
-    fireEvent.change(screen.getByLabelText("Reasoning effort"), { target: { value: "high" } });
-    fireEvent.change(screen.getByLabelText("Permission mode"), { target: { value: "full-access" } });
-    fireEvent.click(screen.getByRole("button", { name: "Close agent profiles" }));
-
-    fireEvent.click(screen.getByRole("button", { name: "Orchestrations" }));
     fireEvent.click(screen.getByTestId("activate-orchestration"));
-    expect(screen.getByRole("alertdialog")).toHaveTextContent("All 6 commands are generated from the current provider, CLI, model, effort, and permission fields.");
+    expect(screen.getByRole("alertdialog")).toHaveTextContent("This starts 6 live CLI agents");
+    expect(screen.getByRole("alertdialog")).toHaveTextContent("Each role runs the command the project's .dot-agent-deck.toml gives it");
     expect(screen.getByRole("alertdialog")).toHaveTextContent("briefs the orchestrator, which then waits for you to type the task into its pane");
-    expect(screen.getByRole("alertdialog")).toHaveTextContent("Among generated commands, 1 role runs unrestricted");
     fireEvent.click(screen.getAllByRole("button", { name: "Activate orchestration" }).at(-1)!);
 
     await waitFor(() => {
       const launch = vi.mocked(live.runAction).mock.calls[0]?.[0];
-      expect(launch).toMatchObject({ type: "activate_orchestration" });
-      if (launch?.type !== "activate_orchestration") throw new Error("expected orchestration activation");
+      expect(launch).toMatchObject({ type: "activate_orchestration", name: "dot-agent-deck" });
       expect(launch).not.toHaveProperty("taskPrompt");
-      expect(launch.roles.find((role) => role.role === "coder")?.command).toBe("'/Applications/Codex Nightly/bin/codex' --model gpt-5.6-sol-fast --sandbox danger-full-access --ask-for-approval on-request -c model_reasoning_effort=high");
-    });
-  });
-
-  /** Scenario: Requires an explicit advanced toggle for a custom command and calls out the bypass at launch. */
-  it("requires an explicit advanced toggle for a custom command and calls out the bypass at launch", async () => {
-    const live = liveWithProject();
-    render(<ControlDeck runtime={live} />);
-    await chooseTheOnlyProject();
-    fireEvent.click(screen.getByRole("button", { name: "Close orchestration editor" }));
-    fireEvent.click(screen.getByTestId("open-agent-profiles"));
-    fireEvent.click(screen.getByRole("button", { name: /Coder/ }));
-    fireEvent.change(screen.getByLabelText("Permission mode"), { target: { value: "full-access" } });
-    fireEvent.click(screen.getByLabelText("Use advanced custom command override"));
-    fireEvent.change(screen.getByLabelText("Custom launch command"), { target: { value: "devbox run agent-coder" } });
-    expect(screen.getByTestId("agent-profiles-panel")).toHaveTextContent("Permissions are unmanaged here and must be encoded and reviewed in that command.");
-    fireEvent.click(screen.getByRole("button", { name: "Close agent profiles" }));
-
-    fireEvent.click(screen.getByRole("button", { name: "Orchestrations" }));
-    fireEvent.click(screen.getByTestId("activate-orchestration"));
-    expect(screen.getByRole("alertdialog")).toHaveTextContent("1 explicit custom command override bypasses those fields");
-    expect(screen.getByRole("alertdialog")).toHaveTextContent("Custom commands may carry arbitrary permissions and are not covered by structured permission claims.");
-    expect(screen.getByRole("alertdialog")).not.toHaveTextContent("role runs unrestricted");
-    fireEvent.click(screen.getAllByRole("button", { name: "Activate orchestration" }).at(-1)!);
-
-    await waitFor(() => {
-      const launch = vi.mocked(live.runAction).mock.calls[0]?.[0];
-      if (launch?.type !== "activate_orchestration") throw new Error("expected orchestration activation");
-      expect(launch.roles.find((role) => role.role === "coder")?.command).toBe("devbox run agent-coder");
+      expect(launch).not.toHaveProperty("roles");
+      expect(launch).not.toHaveProperty("roleCount");
     });
   });
 
@@ -832,7 +776,6 @@ describe("ControlDeck", () => {
       name: "dot-agent-deck",
       cwd: "/home/dev/code/deck",
       configRevision: "revision-1",
-      roles: expect.arrayContaining([expect.objectContaining({ role: "orchestrator", start: true }), expect.objectContaining({ role: "coder", start: false })]),
     })));
   });
 
@@ -1143,12 +1086,6 @@ describe("ControlDeck", () => {
   });
 
   /**
-   * The role sets have to agree, and the daemon is the authority on what the
-   * orchestration's roles are. A project whose orchestration does not carry a role
-   * the enabled profiles supply is refused here, before the launch, and the
-   * message names the mismatch rather than restating a hardcoded six.
-   */
-  /**
    * PRD #819 audit fix (P2, finding 1) at the UI seam.
    *
    * Scenario: the daemon offers a project whose canonical path carries an
@@ -1392,44 +1329,19 @@ describe("ControlDeck", () => {
     expect(vi.mocked(live.resolveProject).mock.calls.length).toBe(resolvesAfterPick);
   });
 
-  /** Scenario: Refuses to launch when the enabled profiles do not match the orchestration's roles. */
-  it("refuses to launch when the enabled profiles do not match the orchestration's roles", async () => {
-    const live = liveWithProject({
-      resolveProject: vi.fn(async () => daemonResolvedProject(
-        "/home/dev/code/deck",
-        "deck",
-        [daemonOrchestration("pair", true, ["orchestrator", "coder"])],
-        "revision-2",
-      )),
-    });
-    render(<ControlDeck runtime={live} />);
-    await chooseTheOnlyProject();
-
-    expect(screen.getByTestId("orchestration-role-mismatch")).toHaveTextContent("pair defines orchestrator, coder");
-    expect(screen.getByTestId("orchestration-role-mismatch")).toHaveTextContent("Not in this orchestration: reviewer");
-    expect(screen.getByTestId("activate-orchestration")).toBeDisabled();
-    expect(live.runAction).not.toHaveBeenCalled();
-  });
-
   /**
    * PRD #819, Greptile P1(b): THE START ROLE IS THE ORCHESTRATION'S TO DECLARE.
    *
    * This screen assumed the role named `orchestrator` always starts, so an
-   * orchestration that marks any other role as its start role was offered as a
-   * ready-to-launch button and then refused three layers down —
-   * `order_orchestration_roles` compares every submitted start marker against the
-   * daemon's projection, and since the P1(a) fix the daemon refuses the spawn
-   * itself with `preparation-mismatch`.
-   *
+   * orchestration that marks any other role as its start role was mislabelled.
    * The projection has carried `start` per role all along (`event::ProjectRole`)
    * precisely so a client need not guess. Here the daemon says `coder` starts
-   * and `orchestrator` does not, and the launch has to say the same. The START
-   * badge is asserted alongside the submitted markers because they are two
-   * readings of one fact: a screen that submitted the right marker while
-   * labelling the wrong row would be lying about which agent is the orchestrator.
+   * and `orchestrator` does not, and the START badge has to say the same.
+   * Since issue #824 the launch names no roles at all: the deck starts the
+   * role its config marks.
    */
-  /** Scenario: Submits the start marker the orchestration declares rather than assuming `orchestrator`. */
-  it("submits the start marker the orchestration declares rather than assuming `orchestrator`", async () => {
+  /** Scenario: Marks the start role the orchestration declares rather than assuming `orchestrator`, and activates it. */
+  it("marks the start role the orchestration declares rather than assuming `orchestrator`", async () => {
     const live = liveWithProject({
       resolveProject: vi.fn(async () => daemonResolvedProject(
         "/home/dev/code/deck",
@@ -1443,25 +1355,20 @@ describe("ControlDeck", () => {
 
     const startBadges = [...document.querySelectorAll(".start-role")];
     expect(startBadges).toHaveLength(1);
-    expect(startBadges[0].parentElement?.textContent).toContain("Coder");
+    expect(startBadges[0].parentElement?.textContent).toContain("coder");
 
     expect(screen.getByTestId("activate-orchestration")).toBeEnabled();
     fireEvent.click(screen.getByTestId("activate-orchestration"));
     fireEvent.click(screen.getAllByRole("button", { name: "Activate orchestration" }).at(-1)!);
 
-    await waitFor(() => {
-      const launch = vi.mocked(live.runAction).mock.calls[0]?.[0];
-      if (launch?.type !== "activate_orchestration") throw new Error("expected orchestration activation");
-      expect(launch.roles.find((role) => role.role === "coder")?.start).toBe(true);
-      expect(launch.roles.find((role) => role.role === "orchestrator")?.start).toBe(false);
-      expect(launch.roles.filter((role) => role.start)).toHaveLength(1);
-    });
+    // The deck starts the role its config marks: the launch names no roles.
+    await waitFor(() => expect(live.runAction).toHaveBeenCalledWith(expect.objectContaining({ type: "activate_orchestration", name: "dot-agent-deck" })));
   });
 
   /**
    * PRD #819, Greptile P1(b), the other half: an orchestration that marks NO
-   * role as its start role cannot be launched from this app at all —
-   * `validate_desktop_coordinator` has nothing to make the orchestrator out of.
+   * role as its start role cannot be launched from this app at all — the deck
+   * has no orchestrator to start.
    * Refuse it here, naming the orchestration, rather than enabling a button whose
    * only outcome is a bridge error after the confirmation dialog.
    */

@@ -216,6 +216,12 @@ interface ReviewRequest {
 export interface ReviewDisplay {
   deckName?: string;
   request?: ReviewRequest;
+  /**
+   * Issue #824 — the review the role-commands editor offers after a save:
+   * approving records the approval and starts nothing, so its button is
+   * Approve rather than Approve and start.
+   */
+  approveOnly?: boolean;
 }
 
 /** The review on screen: what it shows, and what approving it starts. */
@@ -227,6 +233,8 @@ export interface ShownReview {
   deckName?: string;
   /** Issue #2330 — set when the deck asked for this review: Deny declines the request, and approving starts nothing. */
   request?: ReviewRequest;
+  /** Issue #824 — approving starts nothing: the role-commands editor's review after a save. */
+  approveOnly?: boolean;
   view: ProjectTrustView;
   start: ApprovedStart;
   busy: boolean;
@@ -353,7 +361,7 @@ export function useProjectTrustReview(runtime: ProjectTrustRuntime) {
     if (!mounted.current) return { kind: "refused", reason: RUNTIME_CANNOT_REVIEW };
     const { kind: _kind, ...view } = answer;
     reviewsShown += 1;
-    show({ id: reviewsShown, target, ...(display?.deckName === undefined ? {} : { deckName: display.deckName }), ...(display?.request === undefined ? {} : { request: display.request }), view, start, busy: false });
+    show({ id: reviewsShown, target, ...(display?.deckName === undefined ? {} : { deckName: display.deckName }), ...(display?.request === undefined ? {} : { request: display.request }), ...(display?.approveOnly ? { approveOnly: true } : {}), view, start, busy: false });
     return { kind: "review" };
   }, [runtime, show]);
 

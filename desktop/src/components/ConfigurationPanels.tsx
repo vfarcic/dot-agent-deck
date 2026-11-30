@@ -1,25 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { useOverlaySheet } from "../hooks/useInertBackground";
-import {
-  AlertTriangle,
-  ArrowDown,
-  ArrowUp,
-  Bot,
-  Check,
-  FolderCheck,
-  FolderGit2,
-  GripVertical,
-  RefreshCw,
-  RotateCcw,
-  Save,
-  SlidersHorizontal,
-  X,
-} from "lucide-react";
-import { defaultCliForProvider, permissionModeLabel, permissionModeOptions, resolveProfileCommand } from "../lib/profileCommands";
+import { AlertTriangle, Bot, Check, FolderCheck, FolderGit2, RefreshCw, X } from "lucide-react";
 import type { DaemonProjectsState } from "../hooks/useDaemonProjects";
 import { SelectDeckNote } from "./SelectDeckNote";
 import { ORCHESTRATION_TITLE_TAKEN, RUN_NAME_UNUSABLE, SAME_DIRECTORY_ORCHESTRATION, directoryLabel, isUsableRunName, orchestrationRunTitle, suggestOrchestrationName } from "../lib/newAgent";
-import type { AgentProfile, DaemonResolvedProject, Provider, RuntimeMode, OrchestrationLaunchConfig } from "../types";
+import type { DaemonResolvedProject, RuntimeMode, OrchestrationLaunchConfig } from "../types";
 
 /**
  * PRD #819 M6: the project PICKER, and nothing else.
@@ -139,170 +124,8 @@ export function ProjectsPanel({ open, state, onClose, onConfigureOrchestration, 
   );
 }
 
-interface ProfilesPanelProps {
-  open: boolean;
-  profiles: AgentProfile[];
-  onClose: () => void;
-  onUpdate: (id: string, updates: Partial<AgentProfile>) => void;
-  onReset: () => void;
-  onSaved: () => void;
-}
-
-export function ProfilesPanel({ open, profiles, onClose, onUpdate, onReset, onSaved }: ProfilesPanelProps) {
-  const [selectedId, setSelectedId] = useState(profiles[0]?.id);
-  useEffect(() => {
-    if (!profiles.some((profile) => profile.id === selectedId)) setSelectedId(profiles[0]?.id);
-  }, [profiles, selectedId]);
-  const sheet = useOverlaySheet<HTMLElement>(open, onClose);
-  if (!open) return null;
-  const profile = profiles.find((candidate) => candidate.id === selectedId);
-  const commandResolution = profile ? resolveProfileCommand(profile) : undefined;
-
-  return (
-    <div className={sheet.raised ? "sheet-backdrop is-raised" : "sheet-backdrop"} role="presentation" onMouseDown={onClose}>
-      <section
-        ref={sheet.ref}
-        tabIndex={-1}
-        className="config-sheet profiles-sheet"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="profiles-title"
-        data-testid="agent-profiles-panel"
-        onMouseDown={(event) => event.stopPropagation()}
-      >
-        <header className="sheet-header">
-          <div>
-            <span className="eyebrow">EXECUTION CONFIGURATION</span>
-            <h2 id="profiles-title">Agent profiles</h2>
-            <p>Generate a launch command from structured fields or explicitly opt into an unmanaged custom command.</p>
-          </div>
-          <button className="icon-button" aria-label="Close agent profiles" onClick={onClose}><X size={18} /></button>
-        </header>
-
-        <div className="local-only-notice">
-          <AlertTriangle size={15} />
-          <span><strong>Local draft</strong> — edits persist on this device but are not written to <code>.dot-agent-deck.toml</code> yet.</span>
-        </div>
-
-        <div className="profiles-layout">
-          <nav className="profile-list" aria-label="Agent profiles">
-            {profiles.map((item) => (
-              <button key={item.id} className={item.id === selectedId ? "is-active" : ""} onClick={() => setSelectedId(item.id)}>
-                <span className={`profile-enabled ${item.enabled ? "is-enabled" : ""}`}><Bot size={15} /></span>
-                <span><strong>{item.role}</strong><small>{item.cli} · {item.model}</small></span>
-                {!item.savedToProject && <em>LOCAL</em>}
-              </button>
-            ))}
-          </nav>
-
-          {profile ? (
-            <form className="profile-form" onSubmit={(event) => { event.preventDefault(); onSaved(); }}>
-              <div className="form-heading">
-                <div><span>ROLE PROFILE</span><h3>{profile.role}</h3></div>
-                <label className="switch-field">
-                  <input type="checkbox" checked={profile.enabled} onChange={(event) => onUpdate(profile.id, { enabled: event.target.checked })} />
-                  <span aria-hidden="true" />
-                  Enabled in loop
-                </label>
-              </div>
-
-              <div className="form-grid">
-                <label>
-                  <span>Role name</span>
-                  <input value={profile.role} onChange={(event) => onUpdate(profile.id, { role: event.target.value })} />
-                </label>
-                <label>
-                  <span>Provider</span>
-                  <select value={profile.provider} onChange={(event) => {
-                    const provider = event.target.value as Provider;
-                    onUpdate(profile.id, {
-                      provider,
-                      cli: defaultCliForProvider(provider),
-                      commandMode: provider === "Custom" ? "custom" : "generated",
-                    });
-                  }}>
-                    <option>OpenAI</option><option>Anthropic</option><option>OpenCode</option><option>Custom</option>
-                  </select>
-                </label>
-                <label>
-                  <span>CLI</span>
-                  <input value={profile.cli} spellCheck={false} onChange={(event) => onUpdate(profile.id, { cli: event.target.value })} />
-                </label>
-                <label>
-                  <span>Model</span>
-                  <input value={profile.model} spellCheck={false} onChange={(event) => onUpdate(profile.id, { model: event.target.value })} />
-                </label>
-                <label>
-                  <span>Reasoning effort</span>
-                  <select value={profile.effort} onChange={(event) => onUpdate(profile.id, { effort: event.target.value as AgentProfile["effort"] })}>
-                    <option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option><option value="xhigh">Extra high</option>
-                  </select>
-                </label>
-                <label>
-                  <span>Permission mode</span>
-                  <select aria-label="Permission mode" value={profile.permissionMode} onChange={(event) => onUpdate(profile.id, { permissionMode: event.target.value as AgentProfile["permissionMode"] })}>
-                    {permissionModeOptions(profile.provider).map((option) => (
-                      <option key={option.value} value={option.value}>{option.label}</option>
-                    ))}
-                  </select>
-                  <small className="field-hint">
-                    {permissionModeOptions(profile.provider).find((option) => option.value === profile.permissionMode)?.detail}
-                  </small>
-                </label>
-                <div className="form-wide command-control">
-                  <label className="command-override-toggle">
-                    <input
-                      type="checkbox"
-                      checked={profile.commandMode === "custom"}
-                      disabled={profile.provider === "Custom"}
-                      onChange={(event) => onUpdate(profile.id, { commandMode: event.target.checked ? "custom" : "generated" })}
-                    />
-                    <span>Use advanced custom command override</span>
-                  </label>
-                  {profile.commandMode === "custom" ? (
-                    <label>
-                      <span>Custom launch command</span>
-                      <textarea aria-label="Custom launch command" rows={3} value={profile.customCommand ?? ""} spellCheck={false} onChange={(event) => onUpdate(profile.id, { customCommand: event.target.value })} />
-                      <small className="command-warning"><AlertTriangle size={11} /> Runs as an exact shell command and bypasses every provider field above. Permissions may be arbitrary and must be reviewed in this command. Never paste API keys or tokens here.</small>
-                    </label>
-                  ) : (
-                    <label>
-                      <span>Generated launch command</span>
-                      <textarea aria-label="Generated launch command" rows={3} value={commandResolution?.command ?? ""} spellCheck={false} readOnly />
-                      <small>Read-only preview. Provider, CLI, model, effort, and permission changes regenerate this command.</small>
-                    </label>
-                  )}
-                  {commandResolution?.issue && <small className="command-error"><AlertTriangle size={11} /> {commandResolution.issue}</small>}
-                  {commandResolution?.note && <small className="command-note">{commandResolution.note}</small>}
-                </div>
-              </div>
-
-              <div className="profile-summary">
-                <SlidersHorizontal size={15} />
-                {commandResolution?.source === "custom"
-                  ? <span><strong>{profile.role}</strong> will launch the exact custom command. Permissions are unmanaged here and must be encoded and reviewed in that command.</span>
-                  : <span><strong>{profile.role}</strong> will launch the {profile.provider} command generated from these fields, running in <strong>{permissionModeLabel(profile.provider, profile.permissionMode)}</strong>.</span>}
-              </div>
-
-              <footer className="sheet-footer">
-                <button type="button" className="button secondary" onClick={onReset}><RotateCcw size={14} /> Reset defaults</button>
-                <div>
-                  <span>Auto-saved locally</span>
-                  <button type="submit" className="button primary"><Save size={14} /> Confirm draft</button>
-                </div>
-              </footer>
-            </form>
-          ) : <div className="configuration-empty">No agent profile selected.</div>}
-        </div>
-      </section>
-    </div>
-  );
-}
-
 interface OrchestrationPanelProps {
   open: boolean;
-  profiles: AgentProfile[];
-  order: string[];
   mode: RuntimeMode;
   /**
    * The resolved project this launch runs in, or `undefined` for none chosen.
@@ -318,8 +141,6 @@ interface OrchestrationPanelProps {
   project?: DaemonResolvedProject;
   onChooseProject: () => void;
   onClose: () => void;
-  onToggle: (id: string) => void;
-  onMove: (id: string, direction: -1 | 1) => void;
   onLaunch: (config: OrchestrationLaunchConfig) => void;
   platformIssue?: string;
   /**
@@ -342,8 +163,7 @@ interface OrchestrationPanelProps {
    * **All Decks** is selected (#1083). A workflow launches on ONE deck, so the
    * launch form is replaced by "Select a deck" and Launch stays disabled rather
    * than targeting the local deck, which is what "the selected deck" resolves
-   * to underneath All Decks. The role order below is a local draft and stays
-   * editable.
+   * to underneath All Decks.
    */
   allDecks?: boolean;
   /**
@@ -362,7 +182,7 @@ interface OrchestrationPanelProps {
   deckId?: string;
 }
 
-export function OrchestrationPanel({ open, profiles, order, mode, project, onChooseProject, onClose, onToggle, onMove, onLaunch, platformIssue, capabilityIssue, allDecks = false, liveTitles = [], liveDirectories = [], deckId }: OrchestrationPanelProps) {
+export function OrchestrationPanel({ open, mode, project, onChooseProject, onClose, onLaunch, platformIssue, capabilityIssue, allDecks = false, liveTitles = [], liveDirectories = [], deckId }: OrchestrationPanelProps) {
   const orchestrations = project?.orchestrations ?? [];
   const [name, setName] = useState("");
   /*
@@ -416,53 +236,27 @@ export function OrchestrationPanel({ open, profiles, order, mode, project, onCho
   const cwd = project?.path ?? "";
   const cwdDisplay = project?.displayPath ?? "";
   const orchestration = orchestrations.find((candidate) => candidate.name === name);
-  const ordered = [...order.map((id) => profiles.find((profile) => profile.id === id)).filter((profile): profile is AgentProfile => Boolean(profile)), ...profiles.filter((profile) => !order.includes(profile.id))];
-  const enabled = ordered.filter((profile) => profile.enabled);
-  const resolved = enabled.map((profile) => ({ profile, resolution: resolveProfileCommand(profile) }));
-  const invalidCommands = resolved.filter(({ resolution }) => resolution.issue);
-  /*
-   * PRD #819 Greptile P1(b): the START ROLE IS THE ORCHESTRATION'S TO DECLARE,
-   * and this screen used to assume it was always the one called `orchestrator`.
-   * A project can mark any role as the start role, so an orchestration whose
-   * start role is named anything else looked ready to launch here and was then
-   * refused three layers down — `order_orchestration_roles` compares every submitted
-   * start marker against the daemon's projection, and since the audit fix the
-   * daemon refuses the spawn itself with `preparation-mismatch`.
-   *
-   * The data to get this right has been on the wire all along: `ProjectRole`
-   * carries `start` per role precisely so a client need not guess. So the
-   * markers submitted below are the projected ones, keyed by role NAME (the
-   * identity, not the escaped twin), and an orchestration that declares no start
-   * role at all is refused UP FRONT with a reason rather than offered as a
-   * button that cannot work.
-   */
   const startRoleNames = new Set((orchestration?.roles ?? []).filter((role) => role.start).map((role) => role.name));
-  const roles = resolved.map(({ profile, resolution }) => ({ role: profile.roleId, command: resolution.command, start: startRoleNames.has(profile.roleId) }));
-  // The required set is now the ORCHESTRATION's own role list, straight off the
-  // daemon's projection, rather than a sentence naming six roles this app
-  // happened to ship defaults for. The daemon refuses a mismatch either way;
-  // saying so here is what stops the refusal arriving as a surprise.
-  const requiredRoles = orchestration?.roles.map((role) => role.name) ?? [];
-  // The same list for the mismatch banner, escaped. The identity list above is
-  // what the comparisons run on; this one only ever reaches a text node.
-  const requiredRoleLabels = orchestration?.roles.map((role) => role.displayName) ?? [];
-  const missingRoles = requiredRoles.filter((role) => !roles.some((candidate) => candidate.role === role));
-  const extraRoles = roles.filter((role) => !requiredRoles.includes(role.role)).map((role) => role.role);
+  /*
+   * Issue #824: the roles are the ORCHESTRATION's own, in its config's order,
+   * straight off the daemon's projection, and each runs the command the
+   * project's `.dot-agent-deck.toml` gives it. There used to be desktop agent
+   * profiles here, matched to the roles by name, enabled and reordered on this
+   * device; the order changed nothing at launch and the commands were ones no
+   * review had shown, so both are gone.
+   */
+  const roles = orchestration?.roles ?? [];
   /*
    * An orchestration that marks no role as its start role cannot be launched
-   * from this app at all: `validate_desktop_coordinator` has nothing to make the
-   * orchestrator out of and refuses. Say so here, where the user can see which
+   * from this app at all: the deck has no orchestrator to start and refuses. Say so here, where the user can see which
    * orchestration it is, rather than letting it arrive as a bridge error after the
-   * confirmation dialog.
-   *
-   * The trailing `roles.some` is a separate condition rather than a second
-   * banner: it holds whenever the required and enabled sets agree, so the
-   * missing/extra banner is already explaining any case it could catch.
+   * confirmation dialog. The start role is the orchestration's to declare
+   * (`ProjectRole.start`), so it is read off the projection, never guessed.
    */
   const startRoleIssue = orchestration && !startRoleNames.size
     ? `${orchestration.displayName} marks no role as its start role, so there is no orchestrator to activate. Mark one of its roles \`start = true\` in the project's .dot-agent-deck.toml.`
     : undefined;
-  const allRequiredRolesEnabled = Boolean(orchestration) && !missingRoles.length && !extraRoles.length && !startRoleIssue && roles.some((role) => role.start);
+  const launchable = Boolean(orchestration) && roles.length > 0 && !startRoleIssue;
   /*
    * Issue #1044 — the TUI's two Name rules, against the selected deck's live
    * orchestrations. The title a launch would actually take (the Name, or the
@@ -482,17 +276,15 @@ export function OrchestrationPanel({ open, profiles, order, mode, project, onCho
   const runNameUnusable = runName !== "" && !isUsableRunName(runName);
   // There is no task field (issue #1310): the orchestration starts as-is and the
   // user types the task into the orchestrator's pane, the ordinary TUI habit.
-  const canLaunch = mode === "live" && !allDecks && !platformIssue && !capabilityIssue && Boolean(project) && name.trim().length > 0 && cwd.startsWith("/") && !titleTaken && !runNameUnusable && allRequiredRolesEnabled && invalidCommands.length === 0;
-  const customCommandCount = resolved.filter(({ resolution }) => resolution.source === "custom").length;
-  const generatedFullAccessCount = resolved.filter(({ profile, resolution }) => resolution.source === "generated" && profile.permissionMode === "full-access").length;
+  const canLaunch = mode === "live" && !allDecks && !platformIssue && !capabilityIssue && Boolean(project) && name.trim().length > 0 && cwd.startsWith("/") && !titleTaken && !runNameUnusable && launchable;
   return (
     <div className={sheet.raised ? "sheet-backdrop is-raised" : "sheet-backdrop"} role="presentation" onMouseDown={onClose}>
       <section ref={sheet.ref} tabIndex={-1} className="config-sheet orchestration-sheet" role="dialog" aria-modal="true" aria-labelledby="orchestration-editor-title" data-testid="orchestration-editor" onMouseDown={(event) => event.stopPropagation()}>
         <header className="sheet-header">
-          <div><span className="eyebrow">LOOP CONFIGURATION</span><h2 id="orchestration-editor-title">Orchestration order</h2><p>Shape the role sequence used by the cockpit preview.</p></div>
+          <div><span className="eyebrow">LOOP CONFIGURATION</span><h2 id="orchestration-editor-title">Orchestrations</h2><p>Activate one of the project&apos;s orchestrations. Its roles start in the order its config lists them.</p></div>
           <button className="icon-button" aria-label="Close orchestration editor" onClick={onClose}><X size={18} /></button>
         </header>
-        <div className="local-only-notice"><AlertTriangle size={15} /><span><strong>Local ordering</strong> — role order is a desktop draft. Activation uses these commands but does not rewrite project TOML.</span></div>
+        <div className="local-only-notice" data-testid="orchestration-from-config"><FolderCheck size={15} /><span><strong>From the project</strong> — the roles, their order and their commands come from the project&apos;s .dot-agent-deck.toml. Change a role&apos;s command in Agent profiles.</span></div>
         {mode === "live" && allDecks && (
           <SelectDeckNote testId="orchestration-select-deck" className="sheet-select-deck" title="Select a daemon to activate an orchestration">
             <p>An orchestration activates on one daemon, and All daemons is every daemon at once — so there is no daemon here to activate it on.</p>
@@ -529,28 +321,21 @@ export function OrchestrationPanel({ open, profiles, order, mode, project, onCho
             {platformIssue && <small data-testid="orchestration-platform-issue"><AlertTriangle size={12} /> {platformIssue}</small>}
             {/* PRD #741 M8: the daemon does not advertise the verbs an activation needs. */}
             {capabilityIssue && <small data-testid="orchestration-capability-issue"><AlertTriangle size={12} /> {capabilityIssue}</small>}
-            {orchestration && (missingRoles.length > 0 || extraRoles.length > 0) && <small data-testid="orchestration-role-mismatch"><AlertTriangle size={12} /> {orchestration.displayName} defines {requiredRoleLabels.join(", ") || "no roles"}.{missingRoles.length ? ` Enable a profile for: ${missingRoles.join(", ")}.` : ""}{extraRoles.length ? ` Not in this orchestration: ${extraRoles.join(", ")}.` : ""}</small>}
             {startRoleIssue && <small data-testid="orchestration-no-start-role"><AlertTriangle size={12} /> {startRoleIssue}</small>}
-            {invalidCommands.length > 0 && <small><AlertTriangle size={12} /> Fix the launch command for: {invalidCommands.map(({ profile }) => profile.role).join(", ")}.</small>}
           </div>
         )}
-        <div className="orchestration-editor-list">
-          {ordered.map((profile, index) => (
-            <div className={`orchestration-editor-row ${profile.enabled ? "" : "is-disabled"}`} key={profile.id}>
-              <GripVertical size={16} aria-hidden="true" />
+        <div className="orchestration-editor-list" data-testid="orchestration-roles">
+          {roles.map((role, index) => (
+            <div className="orchestration-editor-row" key={role.name}>
               <span className="orchestration-order">{String(index + 1).padStart(2, "0")}</span>
-              <div><strong>{profile.role}{profile.enabled && startRoleNames.has(profile.roleId) ? <em className="start-role">START</em> : null}{profile.commandMode === "custom" ? <em className="custom-command-badge">CUSTOM CMD</em> : null}</strong><small><code>{profile.roleId}</code> · {profile.commandMode === "custom" ? "exact shell command · permissions unmanaged" : `${profile.cli} · ${profile.model}`}</small></div>
-              <label className="compact-check"><input type="checkbox" checked={profile.enabled} onChange={() => onToggle(profile.id)} /><span>{profile.enabled ? <Check size={12} /> : null}</span><em>{profile.enabled ? "Enabled" : "Skipped"}</em></label>
-              <div className="order-buttons">
-                <button aria-label={`Move ${profile.role} up`} disabled={index === 0} onClick={() => onMove(profile.id, -1)}><ArrowUp size={14} /></button>
-                <button aria-label={`Move ${profile.role} down`} disabled={index === ordered.length - 1} onClick={() => onMove(profile.id, 1)}><ArrowDown size={14} /></button>
-              </div>
+              <div><strong>{role.displayName}{role.start ? <em className="start-role">START</em> : null}</strong></div>
             </div>
           ))}
+          {orchestration && !roles.length && <div className="configuration-empty">{orchestration.displayName} defines no roles.</div>}
         </div>
         <footer className="sheet-footer orchestration-footer">
-          <span>{enabled.length} active roles · {ordered.length - enabled.length} skipped</span>
-          {mode === "live" ? <button className="button primary" data-testid="activate-orchestration" disabled={!canLaunch} onClick={() => onLaunch({ name, cwd, displayName: orchestration?.displayName ?? name, displayPath: cwdDisplay, ...(runName !== "" ? { displayTitle: runName } : {}), roles, rows: 32, cols: 120, customCommandCount, generatedFullAccessCount, configRevision: project?.configRevision })}><Bot size={14} /> Activate orchestration</button> : <button className="button primary" onClick={onClose}><Check size={14} /> Use preview</button>}
+          <span>{roles.length} {roles.length === 1 ? "role" : "roles"}</span>
+          {mode === "live" ? <button className="button primary" data-testid="activate-orchestration" disabled={!canLaunch} onClick={() => onLaunch({ name, cwd, displayName: orchestration?.displayName ?? name, displayPath: cwdDisplay, ...(runName !== "" ? { displayTitle: runName } : {}), roleCount: roles.length, rows: 32, cols: 120, configRevision: project?.configRevision })}><Bot size={14} /> Activate orchestration</button> : <button className="button primary" onClick={onClose}><Check size={14} /> Use preview</button>}
         </footer>
       </section>
     </div>

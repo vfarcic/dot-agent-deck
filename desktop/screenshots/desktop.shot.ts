@@ -670,6 +670,61 @@ desktopScenario("project-trust", async (page) => {
   await expect(dialog.getByRole("button", { name: "Approve and start" })).toBeVisible();
 });
 
+/**
+ * Issue #824 — open the Agent Profiles panel (experimental) on `demo-project`,
+ * resolved in the Projects sheet from its pasted path, as a user can. `?roleCommands=` is the
+ * preview's switch for these scenes (`FixtureDeckBridge.roleCommandsMode`).
+ */
+async function roleCommandsEditor(page: Page, mode = "1"): Promise<Locator> {
+  await page.goto(`/?fixture=1&state=docs&experimental=1&roleCommands=${mode}`);
+  await expect(page.getByRole("complementary", { name: "Primary navigation" })).toBeVisible();
+  await page.getByTestId("open-projects").click();
+  await page.getByLabel("Project directory").fill("/home/dev/demo-project");
+  await page.getByTestId("resolve-project").click();
+  await expect(page.getByTestId("selected-project")).toBeVisible();
+  await page.getByRole("button", { name: "Close projects" }).click();
+  await page.getByTestId("open-agent-profiles").click();
+  const panel = page.getByTestId("agent-profiles-panel");
+  await expect(panel.getByTestId("role-commands-role")).toHaveCount(2);
+  return panel;
+}
+
+desktopScenario("role-commands", async (page) => {
+  const panel = await roleCommandsEditor(page);
+  await expect(panel.getByLabel("Command for planner")).toHaveValue("claude");
+  await expect(panel.getByTestId("role-commands-writes-file")).toBeVisible();
+});
+
+// Commands an earlier version kept on this device: the planner's matches a
+// role of `demo-loop`, the release one does not.
+desktopScenario("role-commands-migration", async (page) => {
+  await page.addInitScript(() => {
+    const profile = (id: string, command: string) => ({ id, roleId: id, role: id, provider: "Custom", cli: "sh", model: "", effort: "medium", commandMode: "custom", command, customCommand: command, permissionMode: "default", enabled: true, savedToProject: false });
+    window.localStorage.setItem("dot-agent-deck.desktop.agent-profiles.v1.fixture", JSON.stringify([profile("planner", "claude --model opus --permission-mode plan"), profile("release", "devbox run release")]));
+  });
+  const panel = await roleCommandsEditor(page);
+  const banner = panel.getByTestId("role-commands-migration");
+  await expect(banner.getByTestId("role-commands-migration-row")).toHaveCount(1);
+  await expect(banner.getByTestId("role-commands-migration-unused")).toHaveText("Not used here: release.");
+});
+
+desktopScenario("role-commands-saved", async (page) => {
+  const panel = await roleCommandsEditor(page);
+  await panel.getByLabel("Command for builder").fill("codex --model gpt-5.6-sol --sandbox workspace-write");
+  await panel.getByTestId("role-commands-save").click();
+  await expect(panel.getByTestId("role-commands-saved")).toBeVisible();
+  await expect(panel.getByTestId("role-commands-reapprove")).toBeVisible();
+  await expect(panel.getByLabel("Command for builder")).toHaveValue("codex --model gpt-5.6-sol --sandbox workspace-write");
+});
+
+desktopScenario("role-commands-refused", async (page) => {
+  const panel = await roleCommandsEditor(page, "stale");
+  await panel.getByLabel("Command for builder").fill("codex --model gpt-5.6-sol --sandbox workspace-write");
+  await panel.getByTestId("role-commands-save").click();
+  await expect(panel.getByTestId("role-commands-refused")).toContainText("changed since it was read");
+  await expect(panel.getByTestId("role-commands-reload")).toBeVisible();
+});
+
 // PRD #2174 — the star reminder the TUI `star-prompt` image shows, on a launch
 // it shows at (`?star=1`), over the empty dashboard.
 desktopScenario("star-prompt", async (page) => {

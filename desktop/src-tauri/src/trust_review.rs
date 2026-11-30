@@ -295,8 +295,8 @@ pub(crate) async fn desktop_approve_project_trust(
 /// deck whose daemon cannot write a project's config (it does not advertise
 /// `project-role-commands`). Nothing is sent to such a deck.
 pub(crate) const ROLE_COMMANDS_UNSUPPORTED: &str = "This daemon cannot write project config, so \
-     the commands here are read-only. Upgrade the daemon, or edit the project's \
-     .dot-agent-deck.toml in an editor.";
+     the commands here are read-only. Upgrade the daemon, or edit the project's config file in \
+     an editor.";
 
 /// One role's new command, as the role-commands editor sends it.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]

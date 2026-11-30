@@ -606,90 +606,6 @@ reason = "Projects sheet (experimental; its opener `openProjects` is `no_voice`)
 file = "desktop/src/components/ConfigurationPanels.tsx"
 handler = "onMouseDown"
 code = "onClose"
-reason = "Agent profiles sheet (experimental; its opener `openAgentProfiles` is `no_voice`): backdrop, a dismissal."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onClick"
-code = "onClose"
-reason = "Agent profiles sheet (experimental; its opener `openAgentProfiles` is `no_voice`): close X, a dismissal."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onClick"
-code = "() => setSelectedId(item.id)"
-reason = "Agent profiles sheet (experimental; its opener `openAgentProfiles` is `no_voice`): selects a role profile to edit; follows the sheet's classification."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onSubmit"
-code = "(event) => { event.preventDefault(); onSaved(); }"
-reason = "Agent profiles sheet (experimental; its opener `openAgentProfiles` is `no_voice`): Confirm draft submits the profile form; part of a typed form."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onChange"
-code = "(event) => onUpdate(profile.id, { enabled: event.target.checked })"
-reason = "Agent profiles sheet (experimental; its opener `openAgentProfiles` is `no_voice`): Enabled in loop checkbox: a per-field profile edit."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onChange"
-code = "(event) => onUpdate(profile.id, { role: event.target.value })"
-reason = "Agent profiles sheet (experimental; its opener `openAgentProfiles` is `no_voice`): typing a role name: field editing."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onChange"
-code = '(event) => { const provider = event.target.value as Provider; onUpdate(profile.id, { provider, cli: defaultCliForProvider(provider), commandMode: provider === "Custom" ? "custom" : "generated", }); }'
-reason = "Agent profiles sheet (experimental; its opener `openAgentProfiles` is `no_voice`): Provider select: a per-field profile edit."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onChange"
-code = "(event) => onUpdate(profile.id, { cli: event.target.value })"
-reason = "Agent profiles sheet (experimental; its opener `openAgentProfiles` is `no_voice`): typing a CLI: field editing."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onChange"
-code = "(event) => onUpdate(profile.id, { model: event.target.value })"
-reason = "Agent profiles sheet (experimental; its opener `openAgentProfiles` is `no_voice`): typing a model: field editing."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onChange"
-code = '(event) => onUpdate(profile.id, { effort: event.target.value as AgentProfile["effort"] })'
-reason = "Agent profiles sheet (experimental; its opener `openAgentProfiles` is `no_voice`): Reasoning effort select: a per-field profile edit."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onChange"
-code = '(event) => onUpdate(profile.id, { permissionMode: event.target.value as AgentProfile["permissionMode"] })'
-reason = "Agent profiles sheet (experimental; its opener `openAgentProfiles` is `no_voice`): Permission mode select: a per-field profile edit, and a permission change kept off a possibly misheard utterance."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onChange"
-code = '(event) => onUpdate(profile.id, { commandMode: event.target.checked ? "custom" : "generated" })'
-reason = "Agent profiles sheet (experimental; its opener `openAgentProfiles` is `no_voice`): custom command override checkbox: a per-field profile edit that bypasses provider safety fields; kept manual."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onChange"
-code = "(event) => onUpdate(profile.id, { customCommand: event.target.value })"
-reason = "Agent profiles sheet (experimental; its opener `openAgentProfiles` is `no_voice`): typing a custom launch command: field editing."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onClick"
-code = "onReset"
-reason = "Agent profiles sheet (experimental; its opener `openAgentProfiles` is `no_voice`): Reset defaults discards profile edits; follows the sheet's classification."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onMouseDown"
-code = "onClose"
 reason = "Orchestration editor (experimental; its opener `openOrchestrationOrder` is `no_voice`): backdrop, a dismissal."
 
 [[site]]
@@ -718,26 +634,8 @@ reason = "Orchestration editor (experimental; its opener `openOrchestrationOrder
 
 [[site]]
 file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onChange"
-code = "() => onToggle(profile.id)"
-reason = "Orchestration editor (experimental; its opener `openOrchestrationOrder` is `no_voice`): a role's Enabled/Skipped checkbox: a per-field edit of the launch form."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
 handler = "onClick"
-code = "() => onMove(profile.id, -1)"
-reason = "Orchestration editor (experimental; its opener `openOrchestrationOrder` is `no_voice`): Move a role up: a per-field edit of the launch form."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onClick"
-code = "() => onMove(profile.id, 1)"
-reason = "Orchestration editor (experimental; its opener `openOrchestrationOrder` is `no_voice`): Move a role down: a per-field edit of the launch form."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onClick"
-code = '() => onLaunch({ name, cwd, displayName: orchestration?.displayName ?? name, displayPath: cwdDisplay, ...(runName !== "" ? { displayTitle: runName } : {}), roles, rows: 32, cols: 120, customCommandCount, generatedFullAccessCount, configRevision: project?.configRevision })'
+code = '() => onLaunch({ name, cwd, displayName: orchestration?.displayName ?? name, displayPath: cwdDisplay, ...(runName !== "" ? { displayTitle: runName } : {}), roleCount: roles.length, rows: 32, cols: 120, configRevision: project?.configRevision })'
 reason = "Orchestration editor (experimental; its opener `openOrchestrationOrder` is `no_voice`): Activate orchestration launches the configured run; follows the editor's classification."
 
 [[site]]
@@ -746,6 +644,74 @@ handler = "onClick"
 code = "onClose"
 reason = "Orchestration editor (experimental; its opener `openOrchestrationOrder` is `no_voice`): the fixture-mode footer's Use preview, which only closes the editor: a dismissal."
 
+
+# --- desktop/src/components/RoleCommandsPanel.tsx ---
+
+[[site]]
+file = "desktop/src/components/RoleCommandsPanel.tsx"
+handler = "onMouseDown"
+code = "onClose"
+reason = "Agent profiles sheet, the role-commands editor (experimental; its opener `openAgentProfiles` is `no_voice`, issue #824): backdrop, a dismissal."
+
+[[site]]
+file = "desktop/src/components/RoleCommandsPanel.tsx"
+handler = "onClick"
+code = "onClose"
+reason = "Agent profiles sheet, the role-commands editor (experimental; its opener `openAgentProfiles` is `no_voice`, issue #824): close X, a dismissal."
+
+[[site]]
+file = "desktop/src/components/RoleCommandsPanel.tsx"
+handler = "onClick"
+code = "onChooseProject"
+reason = "Agent profiles sheet, the role-commands editor (experimental; its opener `openAgentProfiles` is `no_voice`, issue #824): Choose one forwards `onChooseProject`, which App.tsx wires to VOICE_ACTIONS.openProjects."
+
+[[site]]
+file = "desktop/src/components/RoleCommandsPanel.tsx"
+handler = "onSubmit"
+code = "(event) => { event.preventDefault(); save(); }"
+reason = "Agent profiles sheet, the role-commands editor (experimental; its opener `openAgentProfiles` is `no_voice`, issue #824): Save to project submits the typed command fields; part of a typed form, and a write to a git-tracked file kept off a possibly misheard utterance."
+
+[[site]]
+file = "desktop/src/components/RoleCommandsPanel.tsx"
+handler = "onChange"
+code = "(event) => setName(event.target.value)"
+reason = "Agent profiles sheet, the role-commands editor (experimental; its opener `openAgentProfiles` is `no_voice`, issue #824): the orchestration picker: a selection inside the sheet; follows the sheet's classification."
+
+[[site]]
+file = "desktop/src/components/RoleCommandsPanel.tsx"
+handler = "onChange"
+code = "(event) => setDrafts((current) => ({ ...current, [role.name]: event.target.value }))"
+reason = "Agent profiles sheet, the role-commands editor (experimental; its opener `openAgentProfiles` is `no_voice`, issue #824): typing a role's command: field editing."
+
+[[site]]
+file = "desktop/src/components/RoleCommandsPanel.tsx"
+handler = "onClick"
+code = "reset"
+reason = "Agent profiles sheet, the role-commands editor (experimental; its opener `openAgentProfiles` is `no_voice`, issue #824): Undo changes discards the typed edits; follows the sheet's classification."
+
+[[site]]
+file = "desktop/src/components/RoleCommandsPanel.tsx"
+handler = "onClick"
+code = "reload"
+reason = "Agent profiles sheet, the role-commands editor (experimental; its opener `openAgentProfiles` is `no_voice`, issue #824): Reload re-reads the project's commands after a stale save; follows the sheet's classification."
+
+[[site]]
+file = "desktop/src/components/RoleCommandsPanel.tsx"
+handler = "onClick"
+code = "reapprove"
+reason = "Agent profiles sheet, the role-commands editor (experimental; its opener `openAgentProfiles` is `no_voice`, issue #824): Review and approve opens the project-commands review, whose own Approve is the registry's `approveProjectCommands`; this only opens it, as the Runs launch's Activate does."
+
+[[site]]
+file = "desktop/src/components/RoleCommandsPanel.tsx"
+handler = "onClick"
+code = "writeLegacy"
+reason = "Agent profiles sheet, the role-commands editor (experimental; its opener `openAgentProfiles` is `no_voice`, issue #824): the migration banner's Write to this orchestration: a one-time move of commands an earlier version kept on this device into a git-tracked file; kept manual."
+
+[[site]]
+file = "desktop/src/components/RoleCommandsPanel.tsx"
+handler = "onClick"
+code = "forgetLegacy"
+reason = "Agent profiles sheet, the role-commands editor (experimental; its opener `openAgentProfiles` is `no_voice`, issue #824): the migration banner's Forget saved commands: deletes device-local data once; kept off a possibly misheard utterance."
 # --- desktop/src/components/ConfirmDialog.tsx ---
 
 [[site]]

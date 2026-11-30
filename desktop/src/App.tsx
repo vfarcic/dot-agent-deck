@@ -49,7 +49,8 @@ import { AddDaemonDialog, AddDaemonOpener } from "./components/AddDaemonDialog";
 import { HandoffRail } from "./components/HandoffRail";
 import { DeckAttention } from "./components/DeckAttention";
 import { SelectDeckNote } from "./components/SelectDeckNote";
-import { ProfilesPanel, ProjectsPanel, OrchestrationPanel } from "./components/ConfigurationPanels";
+import { ProjectsPanel, OrchestrationPanel } from "./components/ConfigurationPanels";
+import { RoleCommandsPanel } from "./components/RoleCommandsPanel";
 import { SettingsSheet } from "./components/SettingsSheet";
 import { VoiceControlPanel, type AgentIncarnation, type VoicePane } from "./components/VoiceControlPanel";
 import { PullRequestBrowser, pullRequestBrowserCovered, type PullRequestBrowserSession } from "./components/PullRequestBrowser";
@@ -69,7 +70,6 @@ import { localUpgradeAtStart, upgradeKindOf, upgradeOffered } from "./lib/upgrad
 import { ConnectionDetail } from "./components/ConnectionDetail";
 import { HookBinaryNotices } from "./components/HookBinaryNotice";
 import { ORCHESTRATION_TITLE_TAKEN, liveOrchestrationDirectories, liveOrchestrationTitles } from "./lib/newAgent";
-import { useAgentProfiles } from "./hooks/useAgentProfiles";
 import { useDeckRuntime } from "./hooks/useDeckRuntime";
 import { stopDaemonConfirmCopy, stopDaemonOffer } from "./lib/stopDaemon";
 import { useDaemonProjects } from "./hooks/useDaemonProjects";
@@ -109,6 +109,7 @@ import { showHeldTrustRequest, type TrustRequestNotice } from "./lib/trustReques
 import { chooseShownStarPrompt, useStarPrompt } from "./lib/starPrompt";
 import { chooseShownAntigravityNotice, useAntigravityNotice } from "./lib/antigravityNotice";
 import { approveShownReview, isNotApproved, reviewDeckChangedNotice, useProjectTrustReview, type ProjectTrustView } from "./lib/projectTrust";
+import type { RoleCommandsTarget } from "./lib/roleCommands";
 import type { VoiceDirectoriesDto, VoiceNewAgentDto, VoiceOutcomeDto } from "./lib/bridge";
 import { desktopFeaturesOf } from "./types";
 import type { AgentSession, AgentTarget, CleanupWarningEntry, DeckAction, DeckRuntimeState, DeckSnapshot, DeckView, EvidenceItem, PanelTab, OrchestrationLaunchConfig } from "./types";
@@ -118,22 +119,32 @@ import { agentSpokenName } from "./lib/agentNames";
 import { questionAgentName } from "./lib/voiceQuestion";
 import { PAGE_UP, PANE_AGENT_GONE, PANE_COVERED, PANE_SCROLLING_DOWN, PANE_SCROLLING_UP, PANE_TERMINAL_HIDDEN, paneScrollFailed, scrollAgentPane } from "./lib/paneScroll";
 import { getTerminal } from "./lib/terminalRegistry";
-import { planStoredRoleOrder, reconcileRoleOrder } from "./lib/roleOrder";
 
 /** Issue #2454: how many times one open of an agent is reported before giving up. */
 export const AGENT_OPENED_ATTEMPTS = 3;
 /** Issue #2454: the wait before a failed report of an open is sent again. */
 export const AGENT_OPENED_RETRY_MS = 2000;
 
-const ORCHESTRATION_STORAGE_KEY = modeScopedKey("dot-agent-deck.desktop.orchestration-preview.v1");
 /**
- * Where the saved role order lived before issue #1045 renamed the desktop's
- * "workflow" to the TUI's "orchestration". Read once, when the new key holds
- * nothing, so an order saved by an older build survives the rename; a value
- * that validates is written to {@link ORCHESTRATION_STORAGE_KEY} in normalized
- * form and the legacy key removed (`planStoredRoleOrder`).
+ * Issue #824 — where earlier versions kept the Orchestrations sheet's role
+ * order (and, before issue #1045 renamed "workflow" to "orchestration", the
+ * legacy key). The order never changed what an activation ran — the crate put
+ * every launch into the config's order — so it is not migrated: both keys are
+ * removed once at startup ({@link removeRetiredStorageKeys}) and nothing reads
+ * or writes them.
  */
+const ORCHESTRATION_STORAGE_KEY = modeScopedKey("dot-agent-deck.desktop.orchestration-preview.v1");
 const LEGACY_WORKFLOW_STORAGE_KEY = modeScopedKey("dot-agent-deck.desktop.workflow-preview.v1");
+
+/** Issue #824 — remove the retired role-order keys. Storage that cannot be written keeps them, which costs nothing: nothing reads them. */
+export function removeRetiredStorageKeys(): void {
+  try {
+    window.localStorage.removeItem(ORCHESTRATION_STORAGE_KEY);
+    window.localStorage.removeItem(LEGACY_WORKFLOW_STORAGE_KEY);
+  } catch {
+    // Nothing reads them, so a failed removal changes nothing.
+  }
+}
 
 /**
  * The daemon's stable refusal codes this screen recognises, matched as CODES
@@ -2385,7 +2396,6 @@ export function DeckSurface({ runtime, settings, orchestrationPlatformIssue = de
   const shownPaneTab = paneAgentId === undefined ? "terminal" : shownPanelTab(tabOf(snapshot.agents.find((agent) => agent.id === paneAgentId)), features.showAgentDetails);
   useEffect(() => { paneTabChanged.current?.(shownPaneTab); }, [shownPaneTab]);
   useEffect(() => () => { paneTabChanged.current?.("terminal"); }, []);
-  const { profiles, updateProfile, resetProfiles } = useAgentProfiles(snapshot.profiles);
   /*
    * PRD #819 M6: the projects come from the daemon and nothing is remembered.
    * `useProjects` used to seed a `localStorage` list from the desktop's own
@@ -2466,7 +2476,6 @@ export function DeckSurface({ runtime, settings, orchestrationPlatformIssue = de
   // sit open while another run takes the title (PR #1333 review).
   const orchestrationLiveTitlesRef = useRef(orchestrationLiveTitles);
   orchestrationLiveTitlesRef.current = orchestrationLiveTitles;
-  const [profileOrder, setProfileOrder] = useState<string[]>([]); // voice-registry-exempt: the orchestration editor's draft role order, edited inside that panel
 
   useEffect(() => {
     if (!selectedAgentId || !snapshot.agents.some((agent) => agent.id === selectedAgentId)) {
@@ -2481,41 +2490,8 @@ export function DeckSurface({ runtime, settings, orchestrationPlatformIssue = de
     }
   }, [selectedEvidenceId, snapshot.evidence]);
 
-  useEffect(() => {
-    if (!profiles.length || profileOrder.length) return;
-    try {
-      const current = window.localStorage.getItem(ORCHESTRATION_STORAGE_KEY);
-      const plan = planStoredRoleOrder(current, current === null ? window.localStorage.getItem(LEGACY_WORKFLOW_STORAGE_KEY) : null);
-      if (plan.write !== undefined) window.localStorage.setItem(ORCHESTRATION_STORAGE_KEY, plan.write);
-      if (plan.removeLegacy) window.localStorage.removeItem(LEGACY_WORKFLOW_STORAGE_KEY);
-      setProfileOrder(reconcileRoleOrder(plan.order, profiles.map((profile) => profile.id)));
-    } catch {
-      setProfileOrder(profiles.map((profile) => profile.id));
-    }
-  }, [profileOrder.length, profiles]);
-
-  // The seed above runs once, so a profile that joins later — `resetProfiles`
-  // restoring a default the stored draft lacked — would render at the end of
-  // the editor without being in the order `moveStage` indexes, and its Move
-  // buttons would do nothing. Keep the order naming exactly the profiles that
-  // exist whenever they change (PR #1342 review).
-  useEffect(() => {
-    const ids = profiles.map((profile) => profile.id);
-    setProfileOrder((current) => {
-      if (!current.length) return current;
-      const next = reconcileRoleOrder(current, ids);
-      return next.length === current.length && next.every((id, index) => id === current[index]) ? current : next;
-    });
-  }, [profiles]);
-
-  useEffect(() => {
-    if (!profileOrder.length) return;
-    try {
-      window.localStorage.setItem(ORCHESTRATION_STORAGE_KEY, JSON.stringify({ order: profileOrder }));
-    } catch {
-      // Keep the orchestration preview usable when storage is unavailable.
-    }
-  }, [profileOrder]);
+  /* Issue #824: the role order earlier versions kept is retired, once, here. */
+  useEffect(() => { removeRetiredStorageKeys(); }, []);
 
   /**
    * Every tile currently rendering a terminal (PRD #745 M7). `AgentTile` mounts
@@ -2765,18 +2741,6 @@ export function DeckSurface({ runtime, settings, orchestrationPlatformIssue = de
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [selectedEvidenceId, shownTiles, snapshot.evidence]);
 
-  const moveStage = (id: string, direction: -1 | 1) => {
-    setProfileOrder((current) => {
-      const all = current.length ? current : profiles.map((profile) => profile.id);
-      const index = all.indexOf(id);
-      const target = index + direction;
-      if (index < 0 || target < 0 || target >= all.length) return all;
-      const next = [...all];
-      [next[index], next[target]] = [next[target], next[index]];
-      return next;
-    });
-  };
-
   const requestStop = () => {
     if (!selectedAgent) {
       const deckId = snapshot.connection.deckId;
@@ -2931,22 +2895,27 @@ export function DeckSurface({ runtime, settings, orchestrationPlatformIssue = de
     setNotice(said.message, said.detail);
   }, [shownTrustReview, orchestrationDeckId, cancelTrustReview]);
 
+  /*
+   * Issue #824 — after the role-commands editor saved, the review of the new
+   * text, through the same review the Runs launch uses. Approving records the
+   * approval and starts nothing.
+   */
+  const reapproveRoleCommands = (target: RoleCommandsTarget) => {
+    void trustReview.check(target, () => setNotice(`The new commands of ${displayText(target.orchestration, DISPLAY_LIMITS.name)} are approved.`), { deckName: deckName(snapshot.connection), approveOnly: true }).then((checked) => {
+      if (checked.kind === "approved") setNotice("These commands are already approved.");
+      else if (checked.kind === "refused") setNotice(checked.reason);
+    });
+  };
+
   const requestLaunch = (config: OrchestrationLaunchConfig) => {
     /* The deck this launch is for: the one selected when Activate is pressed. */
     const deckId = orchestrationDeckId;
     const launchDeckName = deckName(snapshot.connection);
-    const generatedCount = config.roles.length - config.customCommandCount;
-    const commandCopy = config.customCommandCount > 0
-      ? `${generatedCount} commands are generated from their current profile fields; ${config.customCommandCount} explicit custom command override${config.customCommandCount === 1 ? " bypasses" : "s bypass"} those fields. Custom commands may carry arbitrary permissions and are not covered by structured permission claims.`
-      : `All ${generatedCount} commands are generated from the current provider, CLI, model, effort, and permission fields.`;
-    const accessCopy = config.generatedFullAccessCount > 0
-      ? ` Among generated commands, ${config.generatedFullAccessCount} role${config.generatedFullAccessCount === 1 ? " runs" : "s run"} unrestricted — Claude Code with bypassPermissions, or Codex with no sandbox — so ${config.generatedFullAccessCount === 1 ? "it acts" : "they act"} without asking.`
-      : "";
     setConfirm({
       title: `Activate ${config.displayName}?`,
       // The orchestrator is briefed — the daemon's context names its role and
       // team — and then waits for the user to type the task into its pane.
-      body: `This starts ${config.roles.length} live CLI agents in ${config.displayPath} and briefs the orchestrator, which then waits for you to type the task into its pane.${config.displayTitle ? ` The run is named ${displayText(config.displayTitle, DISPLAY_LIMITS.name)}.` : ""} ${commandCopy}${accessCopy} Activating does not rewrite project TOML.`,
+      body: `This starts ${config.roleCount} live CLI agents in ${config.displayPath} and briefs the orchestrator, which then waits for you to type the task into its pane.${config.displayTitle ? ` The run is named ${displayText(config.displayTitle, DISPLAY_LIMITS.name)}.` : ""} Each role runs the command the project's .dot-agent-deck.toml gives it, once you have approved those commands.`,
       label: "Activate orchestration",
       busyLabel: "Activating…",
       action: async () => {
@@ -2994,14 +2963,14 @@ export function DeckSurface({ runtime, settings, orchestrationPlatformIssue = de
       return;
     }
     try {
-      // The display twins come off with the two counts: they exist for the
+      // The display twins come off with the role count: they exist for the
       // dialog and the notice, and the daemon gets the identities alone
       // (PRD #819 audit fix).
-      const { customCommandCount: _customCommandCount, generatedFullAccessCount: _generatedFullAccessCount, displayName: _displayName, displayPath: _displayPath, ...launch } = config;
+      const { roleCount: _roleCount, displayName: _displayName, displayPath: _displayPath, ...launch } = config;
       await runtime.runAction({ type: "activate_orchestration", ...launch, ...(deckId === undefined ? {} : { deckId }) });
       setOverlay("orchestration", false);
       await runtime.reconnect();
-      setNotice(`${config.displayName} activated with ${config.roles.length} configured roles.`);
+      setNotice(`${config.displayName} activated with ${config.roleCount} configured roles.`);
     } catch (cause) {
       /*
        * PRD #1223 audit V2 — FIRST, ahead of every refusal-code translation
@@ -3134,8 +3103,8 @@ export function DeckSurface({ runtime, settings, orchestrationPlatformIssue = de
        all five fields follow the one flag today; if they ever diverge, those
        doors need gates of their own. */
     ...(features.showProjects ? [{ label: "Manage projects", hint: "Choose projects & orchestrations", icon: FolderGit2, run: () => VOICE_ACTIONS.openProjects.run(voiceContext) }] : []),
-    ...(features.showAgentProfiles ? [{ label: "Open agent profiles", hint: "Configure models & permissions", icon: Bot, run: () => VOICE_ACTIONS.openAgentProfiles.run(voiceContext) }] : []),
-    ...(features.showOrchestrations ? [{ label: "Edit orchestration order", hint: "Enable, skip, or reorder roles", icon: Network, run: () => VOICE_ACTIONS.openOrchestrationOrder.run(voiceContext) }] : []),
+    ...(features.showAgentProfiles ? [{ label: "Open agent profiles", hint: "Edit the command each role runs", icon: Bot, run: () => VOICE_ACTIONS.openAgentProfiles.run(voiceContext) }] : []),
+    ...(features.showOrchestrations ? [{ label: "Activate an orchestration", hint: "Start a project's orchestration with its configured roles", icon: Network, run: () => VOICE_ACTIONS.openOrchestrationOrder.run(voiceContext) }] : []),
     { label: "Open settings", hint: "Appearance and other app preferences", icon: Settings2, run: () => VOICE_ACTIONS.openSettings.run(voiceContext) },
     { label: evidenceOpen ? "Hide events drawer" : "Show events drawer", hint: "Toggle transition events", icon: PanelRight, run: () => VOICE_ACTIONS.toggleEvidenceDrawer.run(voiceContext) },
     ...snapshot.agents.map((agent, index) => ({ label: `Focus ${tileVoiceName(agent)}`, hint: `Shortcut ${index + 1}`, icon: SquareTerminal, run: () => VOICE_ACTIONS.focusAgent.run(voiceContext, { agentId: agent.id }) })),
@@ -3338,8 +3307,8 @@ export function DeckSurface({ runtime, settings, orchestrationPlatformIssue = de
         onConfigureOrchestration={() => { setOverlay("projects", false); VOICE_ACTIONS.openOrchestrationOrder.run(voiceContext); }}
         allDecks={allDecks}
       />
-      <ProfilesPanel open={profilesOpen} profiles={profiles} onClose={() => setOverlay("profiles", false)} onUpdate={updateProfile} onReset={resetProfiles} onSaved={() => setNotice("Agent profile draft saved locally. Project TOML is unchanged.")} />
-      <OrchestrationPanel key={activeProject?.path ?? "runtime-orchestration"} open={orchestrationOpen} profiles={profiles} order={profileOrder} mode={mode} project={activeProject} onChooseProject={() => { setOverlay("orchestration", false); VOICE_ACTIONS.openProjects.run(voiceContext); }} onClose={() => setOverlay("orchestration", false)} onToggle={(id) => { const profile = profiles.find((item) => item.id === id); if (profile) updateProfile(id, { enabled: !profile.enabled }); }} onMove={moveStage} onLaunch={requestLaunch} platformIssue={orchestrationPlatformIssue} capabilityIssue={snapshot.connection.projectActionsReason} allDecks={allDecks} liveTitles={orchestrationLiveTitles} liveDirectories={orchestrationLiveDirectories} deckId={orchestrationDeckId} />
+      <RoleCommandsPanel open={profilesOpen} onClose={() => setOverlay("profiles", false)} runtime={runtime} deckId={orchestrationDeckId} allDecks={allDecks} project={activeProject} onChooseProject={() => { setOverlay("profiles", false); VOICE_ACTIONS.openProjects.run(voiceContext); }} liveDirectories={orchestrationLiveDirectories} onReapprove={reapproveRoleCommands} />
+      <OrchestrationPanel key={activeProject?.path ?? "runtime-orchestration"} open={orchestrationOpen} mode={mode} project={activeProject} onChooseProject={() => { setOverlay("orchestration", false); VOICE_ACTIONS.openProjects.run(voiceContext); }} onClose={() => setOverlay("orchestration", false)} onLaunch={requestLaunch} platformIssue={orchestrationPlatformIssue} capabilityIssue={snapshot.connection.projectActionsReason} allDecks={allDecks} liveTitles={orchestrationLiveTitles} liveDirectories={orchestrationLiveDirectories} deckId={orchestrationDeckId} />
       {paletteOpen && <CommandPalette commands={commandItems} onClose={() => setPaletteOpen(false)} />}
       {helpOpen && <ShortcutHelp onClose={() => setHelpOpen(false)} />}
       {confirm && <ConfirmDialog state={confirm} onClose={() => setConfirm(undefined)} />}
@@ -3580,7 +3549,7 @@ function LoadingDeck() {
 }
 
 function EmptyDeck({ onReconnect, onProfiles }: { onReconnect: () => void; onProfiles: () => void }) {
-  return <div className="empty-deck"><Blocks size={28} /><h3>No active agent surfaces</h3><p>Connect to a running daemon or prepare agent profiles before activating an orchestration.</p><div><button className="button secondary" onClick={onProfiles}><Bot size={14} /> Configure agents</button><button className="button primary" onClick={onReconnect}><RefreshCw size={14} /> Reconnect</button></div></div>;
+  return <div className="empty-deck"><Blocks size={28} /><h3>No active agent surfaces</h3><p>Connect to a running daemon, or check the commands your orchestration's roles run, before activating it.</p><div><button className="button secondary" onClick={onProfiles}><Bot size={14} /> Configure agents</button><button className="button primary" onClick={onReconnect}><RefreshCw size={14} /> Reconnect</button></div></div>;
 }
 
 function CommandPalette({ commands, onClose }: { commands: { label: string; hint: string; icon: typeof Bot; run: () => void }[]; onClose: () => void }) {

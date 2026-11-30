@@ -7921,10 +7921,8 @@ async fn desktop_run_action(
             result_agent_id = Some(started.start_agent_id);
             result_agent_incarnation = Some(started.incarnation);
             result_agent_ids = started.agent_ids;
-            result_message = Some(
-                "Orchestration activated with the commands in the project's .dot-agent-deck.toml."
-                    .into(),
-            );
+            result_message =
+                Some("Orchestration activated with the commands in the project's config.".into());
         }
         DesktopAction::StopAgent {
             deck_id,

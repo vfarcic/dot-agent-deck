@@ -1726,7 +1726,6 @@ export function createFixtureSnapshot(state: FixtureState = "connected"): DeckSn
       { id: "dlg-demo-1", toRole: "Tester", orchestration: "dot-agent-deck", taskPreview: "Write the failing bridge test for listener disposal.", status: "failed", respawned: false, reason: "worker respawn failed: command not found", at: "14:33:07" },
     ],
     evidence: state === "empty" || docs ? [] : evidence.map((item) => ({ ...item })),
-    profiles: DEFAULT_PROFILES.map((profile) => ({ ...profile })),
     // The docs scenarios show the host panel the dashboard now carries; the
     // other single-deck states stay as the unit tests were written against.
     ...(docs ? { hostMetrics: fixtureHostMetrics("local") } : {}),

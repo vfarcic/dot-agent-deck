@@ -60,6 +60,10 @@ import { VOICE_ACTIONS } from "../lib/voiceActions";
  * `Esc` does nothing for {@link REQUEST_KEYS_ARM_MS} after it is drawn, and a
  * held key's repeats never answer it: a key typed into whatever was open
  * before cannot decline it by accident (the star reminder's guard).
+ *
+ * **A review after a save** (issue #824, `review.approveOnly`) is the one the
+ * role-commands editor offers for the commands it just wrote: its approve
+ * button is **Approve**, because approving starts nothing.
  */
 export function ProjectTrustDialog({ review, onApprove, onCancel }: { review: ShownReview; onApprove: (token: string) => void; onCancel: () => string | void }) {
   const { view } = review;
@@ -173,7 +177,7 @@ export function ProjectTrustDialog({ review, onApprove, onCancel }: { review: Sh
       {review.error && <p className="trust-error" role="alert" data-testid="project-trust-error">{review.error}</p>}
       <div>
         <button className="button secondary" disabled={asked !== undefined && review.busy} onClick={() => VOICE_ACTIONS.cancelProjectCommands.run({ cancelProjectCommands: onCancel })}>{asked === undefined ? CANCEL : DENY}</button>
-        <button className="button danger" disabled={review.busy} onClick={() => VOICE_ACTIONS.approveProjectCommands.run({ approveProjectCommands: approveHere })}>{review.busy ? APPROVING : asked === undefined ? APPROVE_AND_START : APPROVE}</button>
+        <button className="button danger" disabled={review.busy} onClick={() => VOICE_ACTIONS.approveProjectCommands.run({ approveProjectCommands: approveHere })}>{review.busy ? APPROVING : asked === undefined && !review.approveOnly ? APPROVE_AND_START : APPROVE}</button>
       </div>
     </section>
   </div>;

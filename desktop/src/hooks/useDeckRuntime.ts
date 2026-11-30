@@ -7,6 +7,7 @@ import { voiceDeckStep } from "../lib/newAgent";
 import { agentKey, boundAgentKey } from "../lib/agentKey";
 import { LaunchCleanupError } from "../lib/actionError";
 import type { ProjectTrustTarget } from "../lib/projectTrust";
+import type { RoleCommandEdit, RoleCommandsTarget } from "../lib/roleCommands";
 import type { StarChoice } from "../lib/starPrompt";
 import type { NoticeChoice } from "../lib/antigravityNotice";
 import { applyTerminalChunk } from "../lib/terminalBuffer";
@@ -464,6 +465,10 @@ export function useDeckRuntime(): DeckRuntimeState {
   const approveProjectTrust = useCallback((target: ProjectTrustTarget, digest: string) => bridge.approveProjectTrust(target, digest), [bridge]);
   // Issue #2330: declining a request the deck raised. A bridge without it
   // leaves it absent, and the app shows no request.
+  // Issue #824: the role-commands editor's support check and write. A bridge
+  // without them leaves them absent, and the editor stays read-only.
+  const projectRoleCommandsSupport = useMemo(() => (typeof bridge.projectRoleCommandsSupport === "function" ? (deckId: string) => bridge.projectRoleCommandsSupport!(deckId) : undefined), [bridge]);
+  const setProjectRoleCommands = useMemo(() => (typeof bridge.setProjectRoleCommands === "function" ? (target: RoleCommandsTarget, expectedRevision: string, roles: RoleCommandEdit[]) => bridge.setProjectRoleCommands!(target, expectedRevision, roles) : undefined), [bridge]);
   const denyTrustRequest = useMemo(() => (typeof bridge.denyTrustRequest === "function" ? (deckId: string, id: number, digest: string) => bridge.denyTrustRequest!(deckId, id, digest) : undefined), [bridge]);
   // PRD #2174: the star reminder. A bridge without the calls (some test
   // doubles) leaves both absent, and the app never shows the reminder.
@@ -862,6 +867,8 @@ export function useDeckRuntime(): DeckRuntimeState {
     newAgentOrchestrations,
     projectTrustState,
     approveProjectTrust,
+    ...(projectRoleCommandsSupport ? { projectRoleCommandsSupport } : {}),
+    ...(setProjectRoleCommands ? { setProjectRoleCommands } : {}),
     ...(denyTrustRequest ? { denyTrustRequest } : {}),
     ...(starPromptLaunch ? { starPromptLaunch } : {}),
     ...(starPromptChoose ? { starPromptChoose } : {}),

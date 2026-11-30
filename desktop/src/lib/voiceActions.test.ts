@@ -794,7 +794,7 @@ describe("VOICE_ACTIONS", () => {
   it.each([
     [/Manage projects/, "projects-panel"],
     [/Open agent profiles/, "agent-profiles-panel"],
-    [/Edit orchestration order/, "orchestration-editor"],
+    [/Activate an orchestration/, "orchestration-editor"],
     [/Open settings/, "settings-panel"],
   ])("dispatches the %s palette entry through the registry", (label, testId) => {
     renderDeck();

@@ -1,0 +1,285 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { AlertTriangle, FileCode2, RefreshCw, RotateCcw, Save, ShieldCheck, X } from "lucide-react";
+
+import { useOverlaySheet } from "../hooks/useInertBackground";
+import type { ProjectTrust, ProjectTrustTarget, ProjectTrustView } from "../lib/projectTrust";
+import {
+  LIVE_ORCHESTRATION_WARNING,
+  NOTHING_TO_SAVE,
+  RELOAD,
+  REVIEW_AND_APPROVE,
+  SAVED_NOTICE,
+  WRITES_PROJECT_FILE,
+  changedRoles,
+  forgetLegacyProfiles,
+  legacyEdits,
+  planLegacyProfiles,
+  readLegacyProfiles,
+  refusalSentence,
+  type LegacyProfileCommand,
+  type RoleCommandEdit,
+  type RoleCommandsTarget,
+} from "../lib/roleCommands";
+import type { DaemonResolvedProject } from "../types";
+import { SelectDeckNote } from "./SelectDeckNote";
+
+/** The three deck calls the editor makes. A runtime without the last two keeps it read-only. */
+export interface RoleCommandsRuntime {
+  projectTrustState?: (target: ProjectTrustTarget) => Promise<ProjectTrust>;
+  projectRoleCommandsSupport?: (deckId: string) => Promise<string | undefined>;
+  setProjectRoleCommands?: (target: RoleCommandsTarget, expectedRevision: string, roles: RoleCommandEdit[]) => Promise<ProjectTrust>;
+}
+
+interface RoleCommandsPanelProps {
+  open: boolean;
+  onClose: () => void;
+  runtime: RoleCommandsRuntime;
+  /** The selected deck's wire id: every read and write names it. */
+  deckId?: string;
+  /** **All Decks** is selected: a project lives on one deck, so the sheet asks for one. */
+  allDecks?: boolean;
+  /** The project chosen in the Projects sheet, whose orchestrations are offered. */
+  project?: DaemonResolvedProject;
+  onChooseProject: () => void;
+  /** The directories orchestrations live on this deck run in, for the warning. */
+  liveDirectories?: readonly string[];
+  /** Offer the review of the saved text, through the app's trust review. */
+  onReapprove: (target: RoleCommandsTarget) => void;
+}
+
+const READ_ONLY_RUNTIME = "This app cannot write project config here, so the commands are read-only.";
+
+/** What the sheet holds for one orchestration, as the deck last answered. */
+type Loaded =
+  | { kind: "loading" }
+  | { kind: "view"; view: ProjectTrustView }
+  | { kind: "unavailable"; reason: string };
+
+/** What the last save said: a notice, or a refusal and whether Reload is offered. */
+type Outcome =
+  | { kind: "saved"; target: RoleCommandsTarget }
+  | { kind: "nothing" }
+  | { kind: "refused"; sentence: string; reload: boolean };
+
+function messageOf(cause: unknown): string {
+  return cause instanceof Error ? cause.message : String(cause);
+}
+
+/**
+ * Issue #824 — the Agent profiles sheet, now an editor of one orchestration's
+ * role commands, kept in the project's `.dot-agent-deck.toml` rather than on
+ * this device.
+ *
+ * It reads the roles through the deck's review of the project's commands, so
+ * it shows the commands exactly as an activation would run them, and saves the
+ * ones the user changed through the deck, which keeps the file's comments and
+ * refuses when the file changed since it was read. A save changes the
+ * commands, so they need approving again before they run: the sheet offers
+ * that review once the save is written.
+ *
+ * While the agent profiles an earlier version kept on this device still
+ * exist, a banner lists the ones this orchestration can use beside its current
+ * commands, with **Write to this orchestration** and **Forget saved commands**.
+ */
+export function RoleCommandsPanel({ open, onClose, runtime, deckId, allDecks = false, project, onChooseProject, liveDirectories = [], onReapprove }: RoleCommandsPanelProps) {
+  const orchestrations = project?.orchestrations ?? [];
+  const [name, setName] = useState("");
+  const [loaded, setLoaded] = useState<Loaded>({ kind: "loading" });
+  const [support, setSupport] = useState<string | undefined>();
+  const [drafts, setDrafts] = useState<Record<string, string>>({}); // voice-registry-exempt: the command fields' text, typed into the form
+  const [saving, setSaving] = useState(false);
+  const [outcome, setOutcome] = useState<Outcome>();
+  const [legacy, setLegacy] = useState<LegacyProfileCommand[] | undefined>(() => readLegacyProfiles());
+  /* The read this sheet is waiting for: an answer to an older one is dropped. */
+  const reads = useRef(0);
+  const sheet = useOverlaySheet<HTMLElement>(open, onClose);
+
+  useEffect(() => {
+    if (orchestrations.some((orchestration) => orchestration.name === name)) return;
+    setName(orchestrations.find((orchestration) => orchestration.default)?.name ?? orchestrations[0]?.name ?? "");
+  }, [name, orchestrations]);
+
+  const target: RoleCommandsTarget | undefined = deckId !== undefined && project && name ? { deckId, path: project.path, orchestration: name } : undefined;
+  const targetKey = target ? `${target.deckId}\u0000${target.path}\u0000${target.orchestration}` : "";
+  /* The target as this render names it, read by a load that resumes later. */
+  const targetRef = useRef(target);
+  targetRef.current = target;
+
+  /** Read the orchestration's roles again; `kept` are commands the user changed, laid over what is read. */
+  const load = useCallback(async (kept: Readonly<Record<string, string>>) => {
+    const target = targetRef.current;
+    if (!target) return;
+    const read = ++reads.current;
+    setLoaded({ kind: "loading" });
+    const supported = runtime.projectRoleCommandsSupport && runtime.setProjectRoleCommands
+      ? runtime.projectRoleCommandsSupport(target.deckId).catch((cause: unknown) => messageOf(cause))
+      : Promise.resolve(READ_ONLY_RUNTIME);
+    let answer: Loaded;
+    try {
+      if (!runtime.projectTrustState) throw new Error(READ_ONLY_RUNTIME);
+      const trust = await runtime.projectTrustState(target);
+      answer = trust.kind === "unsupported" ? { kind: "unavailable", reason: trust.reason } : { kind: "view", view: (({ kind: _kind, ...view }) => view)(trust) };
+    } catch (cause) {
+      answer = { kind: "unavailable", reason: `The daemon could not show this orchestration's commands (${messageOf(cause)}).` };
+    }
+    const reason = await supported;
+    if (read !== reads.current) return;
+    setSupport(reason);
+    setLoaded(answer);
+    if (answer.kind === "view") {
+      setDrafts(Object.fromEntries(answer.view.roles.map((role) => [role.name, kept[role.name] ?? role.command])));
+    }
+    // `targetKey` names the target the ref holds, so a new one is a new load.
+  }, [targetKey, runtime]);
+
+  useEffect(() => {
+    if (!open || !targetKey) return;
+    setOutcome(undefined);
+    void load({});
+  }, [open, targetKey, load]);
+
+  if (!open) return null;
+
+  const view = loaded.kind === "view" ? loaded.view : undefined;
+  const writable = view !== undefined && support === undefined && !saving;
+  const edits = view ? changedRoles(view, drafts) : [];
+  const live = project !== undefined && liveDirectories.includes(project.path);
+  const plan = view && legacy ? planLegacyProfiles(legacy, view) : undefined;
+
+  const write = async (roles: RoleCommandEdit[]) => {
+    if (!target || !view || !runtime.setProjectRoleCommands) return false;
+    if (!roles.length) {
+      setOutcome({ kind: "nothing" });
+      return false;
+    }
+    const revision = view.configRevision;
+    if (revision === undefined) {
+      setOutcome({ kind: "refused", sentence: "Nothing was saved: this daemon did not say which version of the file it read. Reload, then save again.", reload: true });
+      return false;
+    }
+    setSaving(true);
+    setOutcome(undefined);
+    try {
+      const answer = await runtime.setProjectRoleCommands(target, revision, roles);
+      if (answer.kind === "unsupported") {
+        setSupport(answer.reason);
+        return false;
+      }
+      const { kind: _kind, ...next } = answer;
+      setLoaded({ kind: "view", view: next });
+      setDrafts(Object.fromEntries(next.roles.map((role) => [role.name, role.command])));
+      setOutcome(next.state === "approved" ? { kind: "nothing" } : { kind: "saved", target });
+      return true;
+    } catch (cause) {
+      const said = refusalSentence(messageOf(cause), target.orchestration);
+      setOutcome({ kind: "refused", sentence: said.sentence, reload: said.reload });
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const save = () => { void write(edits); };
+  /* Reload keeps what the user changed, so a stale save can be made again on the new text. */
+  const reload = () => { setOutcome(undefined); void load(view ? Object.fromEntries(changedRoles(view, drafts).map((edit) => [edit.name, edit.command])) : {}); };
+  const reset = () => { if (view) setDrafts(Object.fromEntries(view.roles.map((role) => [role.name, role.command]))); };
+  const writeLegacy = () => { if (plan) void write(legacyEdits(plan)); };
+  const forgetLegacy = () => { forgetLegacyProfiles(); setLegacy(readLegacyProfiles()); };
+  const reapprove = () => { if (outcome?.kind === "saved") onReapprove(outcome.target); };
+
+  return (
+    <div className={sheet.raised ? "sheet-backdrop is-raised" : "sheet-backdrop"} role="presentation" onMouseDown={onClose}>
+      <section ref={sheet.ref} tabIndex={-1} className="config-sheet profiles-sheet role-commands-sheet" role="dialog" aria-modal="true" aria-labelledby="profiles-title" data-testid="agent-profiles-panel" onMouseDown={(event) => event.stopPropagation()}>
+        <header className="sheet-header">
+          <div>
+            <span className="eyebrow">ROLE COMMANDS</span>
+            <h2 id="profiles-title">Agent profiles</h2>
+            <p>The command each role of an orchestration runs, as the project&apos;s .dot-agent-deck.toml sets it.</p>
+          </div>
+          <button className="icon-button" aria-label="Close agent profiles" onClick={onClose}><X size={18} /></button>
+        </header>
+
+        {allDecks ? (
+          <SelectDeckNote testId="role-commands-select-deck" className="sheet-select-deck" title="Select a daemon to edit its projects' commands">
+            <p>A project&apos;s commands are kept in its .dot-agent-deck.toml on one daemon&apos;s machine, and All daemons is every daemon at once.</p>
+            <p className="overview-note-hint">Close this sheet and choose a daemon in the Daemon selector.</p>
+          </SelectDeckNote>
+        ) : !project ? (
+          <div className="configuration-empty" data-testid="role-commands-needs-project">
+            <AlertTriangle size={15} /> No project chosen. <button type="button" className="link-button" onClick={onChooseProject}>Choose one</button> — its orchestrations are listed here.
+          </div>
+        ) : (
+          <form className="profile-form role-commands-form" onSubmit={(event) => { event.preventDefault(); save(); }}>
+            <div className="form-heading">
+              <div><span>PROJECT</span><h3>{project.displayName}</h3><small>{project.displayPath}</small></div>
+              <label><span>Orchestration</span><select aria-label="Orchestration" value={name} onChange={(event) => setName(event.target.value)} disabled={!orchestrations.length || saving}>{orchestrations.length ? orchestrations.map((candidate) => <option key={candidate.name} value={candidate.name}>{candidate.displayName}{candidate.default ? " (default)" : ""}</option>) : <option value="">No orchestration available</option>}</select></label>
+            </div>
+
+            <div className="local-only-notice" data-testid="role-commands-writes-file"><FileCode2 size={15} /><span>{WRITES_PROJECT_FILE}</span></div>
+            {live && <div className="local-only-notice" role="note" data-testid="role-commands-live-warning"><AlertTriangle size={15} /><span>{LIVE_ORCHESTRATION_WARNING}</span></div>}
+            {support !== undefined && <div className="local-only-notice" data-testid="role-commands-read-only"><AlertTriangle size={15} /><span>{support}</span></div>}
+
+            {plan && (
+              <div className="role-commands-migration" data-testid="role-commands-migration">
+                <strong>Commands saved on this device by an earlier version</strong>
+                <p>They were kept on this device and are no longer used. Write the ones this orchestration has into the project&apos;s .dot-agent-deck.toml, or forget them.</p>
+                {plan.matching.length > 0 ? (
+                  <ul>
+                    {plan.matching.map((row) => (
+                      <li key={row.role} data-testid="role-commands-migration-row">
+                        <strong>{row.role}</strong>
+                        <span>Saved: <code>{row.stored || "(empty)"}</code></span>
+                        <span>In the file: <code>{row.current}</code></span>
+                        {row.issue && <small className="command-error"><AlertTriangle size={11} /> {row.issue} It will not be written.</small>}
+                      </li>
+                    ))}
+                  </ul>
+                ) : <p data-testid="role-commands-migration-none">None of them is a role of this orchestration.</p>}
+                {plan.unused.length > 0 && <p data-testid="role-commands-migration-unused">Not used here: {plan.unused.join(", ")}.</p>}
+                <div className="role-commands-migration-actions">
+                  <button type="button" className="button secondary" onClick={forgetLegacy} data-testid="role-commands-forget">Forget saved commands</button>
+                  <button type="button" className="button primary" onClick={writeLegacy} disabled={!writable || legacyEdits(plan).length === 0} data-testid="role-commands-write-saved">Write to this orchestration</button>
+                </div>
+              </div>
+            )}
+
+            {loaded.kind === "loading" && <div className="configuration-empty" data-testid="role-commands-loading">Asking the daemon…</div>}
+            {loaded.kind === "unavailable" && <div className="configuration-empty" role="alert" data-testid="role-commands-unavailable"><AlertTriangle size={15} /> {loaded.reason}</div>}
+            {view && (
+              <div className="form-grid role-commands-list">
+                {view.roles.map((role) => (
+                  <label className="form-wide" key={role.name} data-testid="role-commands-role">
+                    <span>{role.name}{role.start ? <em className="start-role">START</em> : null}{role.agent !== undefined ? <small> · agent {role.agent}</small> : null}</span>
+                    <textarea aria-label={`Command for ${role.name}`} rows={2} value={drafts[role.name] ?? role.command} spellCheck={false} readOnly={!writable} onChange={(event) => setDrafts((current) => ({ ...current, [role.name]: event.target.value }))} />
+                  </label>
+                ))}
+              </div>
+            )}
+
+            {outcome?.kind === "saved" && (
+              <div className="role-commands-outcome" role="status" data-testid="role-commands-saved">
+                <ShieldCheck size={15} /><span>{SAVED_NOTICE}</span>
+                <button type="button" className="button secondary" onClick={reapprove} data-testid="role-commands-reapprove">{REVIEW_AND_APPROVE}</button>
+              </div>
+            )}
+            {outcome?.kind === "nothing" && <div className="role-commands-outcome" role="status" data-testid="role-commands-nothing">{NOTHING_TO_SAVE}</div>}
+            {outcome?.kind === "refused" && (
+              <div className="role-commands-outcome command-error" role="alert" data-testid="role-commands-refused">
+                <AlertTriangle size={15} /><span>{outcome.sentence}</span>
+                {outcome.reload && <button type="button" className="button secondary" onClick={reload} data-testid="role-commands-reload"><RefreshCw size={14} /> {RELOAD}</button>}
+              </div>
+            )}
+
+            <footer className="sheet-footer">
+              <button type="button" className="button secondary" onClick={reset} disabled={!edits.length || saving}><RotateCcw size={14} /> Undo changes</button>
+              <div>
+                <span>{edits.length ? `${edits.length} changed` : "No changes"}</span>
+                <button type="submit" className="button primary" disabled={!writable || !edits.length} data-testid="role-commands-save"><Save size={14} /> {saving ? "Saving…" : "Save to project"}</button>
+              </div>
+            </footer>
+          </form>
+        )}
+      </section>
+    </div>
+  );
+}

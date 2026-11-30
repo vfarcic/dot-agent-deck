@@ -956,6 +956,21 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 .profile-form .command-override-toggle input:disabled { cursor: not-allowed; }
 .profile-form .command-override-toggle > span { color: var(--muted); font-size: var(--text-sm); letter-spacing: 0; text-transform: none; }
 .command-warning, .command-error { display: flex; align-items: center; gap: 5px; color: var(--red) !important; }
+/* Issue #824 — the Agent Profiles sheet as a role-commands editor. */
+.role-commands-form .form-heading label { min-width: 220px; }
+.role-commands-list { padding: 16px 28px; }
+.role-commands-list label > span .start-role { margin-left: 6px; padding: 2px 4px; border-radius: 2px; color: var(--teal); background: var(--teal-soft); font-style: normal; letter-spacing: .08em; }
+.role-commands-list label > span small { margin-left: 6px; color: var(--muted); font-size: var(--text-xs); letter-spacing: 0; text-transform: none; }
+.role-commands-migration { margin: 12px 28px 0; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--amber-edge); border-radius: 4px; color: var(--ink); background: var(--amber-soft); }
+.role-commands-migration p { margin: 0; color: var(--ink-soft); }
+.role-commands-migration ul { margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; list-style: none; }
+.role-commands-migration li { display: grid; grid-template-columns: minmax(90px, auto) 1fr; gap: 2px 12px; }
+.role-commands-migration li > span, .role-commands-migration li > small { grid-column: 2; }
+.role-commands-migration code { font-family: "JetBrains Mono", monospace; font-size: var(--text-sm); overflow-wrap: anywhere; }
+.role-commands-migration-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.role-commands-outcome { margin: 0 28px 12px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.role-commands-outcome > span { flex: 1 1 320px; }
+.role-commands-outcome.command-error { align-items: flex-start; }
 .command-note { color: var(--muted); font-size: var(--text-sm); }
 .profile-summary { margin: 0 18px 18px; padding: 10px; display: flex; gap: 8px; border: 1px solid var(--teal-edge); border-radius: 4px; color: var(--teal-wash-ink); background: var(--teal-wash); font-size: var(--text-base); }
 .profile-summary code { font-size: var(--text-sm); }
