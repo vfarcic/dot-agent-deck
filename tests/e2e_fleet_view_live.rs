@@ -184,8 +184,37 @@ struct LiveFleet {
     view: FleetViewSnapshot,
 }
 
-const VIEW_WAIT: Duration = Duration::from_secs(180);
-const DELIVERY_WAIT: Duration = Duration::from_secs(60);
+// Every wait a scenario can sit in, in seconds. Their worst-case sum must fit
+// inside the nextest window `.config/nextest.toml` gives live/001 and live/006
+// (15 x 60 s = 900 s), which equals the deck's pinned lifetime below, so a slow
+// run fails on its own assertion instead of being killed. The shared setup
+// waits for: the dashboard and the four new-pane form steps at the harness's
+// 30 each (150), ready 90, settle 30, the directive's submission (the harness's
+// 20, load-scaled to at most 120), settle 30, the idle listing 15, request 45,
+// composed view 120 and reference check 20: 620. live/001 adds delivery 45,
+// effect 60 and repaint 90; live/006 adds settle 30, delivery 45 and revised
+// view 120. Each comes to 815 s, leaving 85 s for spawning the deck and Claude
+// Code, credential imports and socket round trips. Valid runs on 2026-11-30
+// took 52-63 s end to end, with the view stored 13-15 s after the request.
+/// The seeded dispatcher showing and its seed read acknowledged.
+const READY_WAIT: Duration = Duration::from_secs(90);
+/// The most a settle waits for the dispatcher's pane to go quiet; past it the
+/// scenario warns and goes on.
+const SETTLE_WAIT: Duration = Duration::from_secs(30);
+/// The read-only listing window; it ends after 1.5 s and five listings.
+const LISTING_WAIT: Duration = Duration::from_secs(15);
+/// The deck's compose request read acknowledged.
+const REQUEST_WAIT: Duration = Duration::from_secs(45);
+/// A stored view with a PromptButton, and live/006's revised view.
+const VIEW_WAIT: Duration = Duration::from_secs(120);
+/// The Item's reference reading checked.
+const CHECK_WAIT: Duration = Duration::from_secs(20);
+/// The pressed control, or live/006's message, read delivered.
+const DELIVERY_WAIT: Duration = Duration::from_secs(45);
+/// The dispatcher deleting the sentinel after the press.
+const EFFECT_WAIT: Duration = Duration::from_secs(60);
+/// The newer view the press asks for.
+const REPAINT_WAIT: Duration = Duration::from_secs(90);
 
 fn settle_dispatcher(deck: &TuiDeck, agent: &str, what: &str) {
     if !common::wait_until_panes_settled(
@@ -193,9 +222,12 @@ fn settle_dispatcher(deck: &TuiDeck, agent: &str, what: &str) {
         &[agent.to_owned()],
         Duration::from_millis(1500),
         Duration::from_secs(8),
-        Duration::from_secs(45),
+        SETTLE_WAIT,
     ) {
-        eprintln!("warning: the dispatcher pane did not settle after {what} within 45s");
+        eprintln!(
+            "warning: the dispatcher pane did not settle after {what} within {}s",
+            SETTLE_WAIT.as_secs()
+        );
     }
 }
 
@@ -263,7 +295,6 @@ fn compose_live_fleet() -> LiveFleet {
     deck.wait_for_absence("[Submit]");
 
     // The seed acknowledged names the dispatcher's agent and pane.
-    const READY_WAIT: Duration = Duration::from_secs(90);
     let seed = || {
         inbox_view::all_messages(deck.attach_socket_path())
             .into_iter()
@@ -343,7 +374,7 @@ fn compose_live_fleet() -> LiveFleet {
     let listing_started = Instant::now();
     let listings = std::cell::Cell::new(0);
     assert!(
-        common::wait_until(Duration::from_secs(30), || {
+        common::wait_until(LISTING_WAIT, || {
             let listed = dispatcher_entry(&deck, &pane).expect("still listed");
             assert!(
                 listed.asked_at.is_none(),
@@ -376,7 +407,6 @@ fn compose_live_fleet() -> LiveFleet {
 
     // The request reached the dispatcher: the deck's message, bound to its
     // agent, acknowledged.
-    const REQUEST_WAIT: Duration = Duration::from_secs(60);
     let request_reached = || {
         inbox_view::messages(deck.attach_socket_path(), &pane)
             .into_iter()
@@ -471,7 +501,6 @@ fn compose_live_fleet() -> LiveFleet {
     // Opening a reference is desktop-only. At this headless attach surface,
     // assert the Item's actual reference has the deck-checked title and target
     // the desktop opens; desktop/fleet-view/017 covers the visible opener.
-    const CHECK_WAIT: Duration = Duration::from_secs(30);
     assert!(
         common::wait_until(CHECK_WAIT, || {
             dispatcher_entry(&deck, &pane).is_some_and(|entry| {
@@ -580,7 +609,6 @@ fn fleet_view_live_001_real_dispatcher_composes_the_view_and_acts_on_a_pressed_c
     );
 
     // The observable effect: the dispatcher acted on the pressed text.
-    const EFFECT_WAIT: Duration = Duration::from_secs(90);
     assert!(
         common::wait_until(EFFECT_WAIT, || !sentinel.exists()),
         "the dispatcher never deleted {sentinel_name} within {}s of the pressed control.\n\
@@ -591,7 +619,6 @@ fn fleet_view_live_001_real_dispatcher_composes_the_view_and_acts_on_a_pressed_c
 
     // No refresh or message is sent between the press and this check: the
     // press itself must ask the dispatcher to repaint its settled decision.
-    const REPAINT_WAIT: Duration = Duration::from_secs(120);
     assert!(
         common::wait_until(REPAINT_WAIT, || {
             dispatcher_entry(deck, pane)
