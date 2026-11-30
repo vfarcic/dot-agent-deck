@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
-import { FLEET_CONTROL_UNCERTAIN, FLEET_MESSAGE_UNCONFIRMED, comparableText, fleetDecisionOf, fleetDecisionTaken, fleetItemsOnScreen, fleetPressUncertain, comparableWords, cutRefusal, fitsCutText, fleetControlsOnScreen, fleetPickersOnScreen, fleetReferenceOf, fleetReferencesOnScreen, parseFleetView, parsedFleetView, partialMatchRefusal, resolveFleetPick, sameWords, symbolRefusal, voiceUnsaidSymbol, wholeWordsWithin, type FleetControlOnScreen, type FleetControlValues, type FleetDecisionState, type FleetDeckControls, type FleetMessageState, type FleetPickerOnScreen, type FleetSentMessage, type FleetPressState } from "../components/FleetView";
+import { FLEET_CONTROL_UNCERTAIN, FLEET_MESSAGE_UNCONFIRMED, comparableText, fleetDecisionOf, fleetDecisionTaken, fleetItemsOnScreen, fleetPressUncertain, comparableWords, cutRefusal, fitsCutText, fleetControlsOnScreen, fleetPickersOnScreen, fleetReferenceOf, fleetReferencesOnScreen, parseFleetView, parsedFleetView, partialMatchRefusal, resolveFleetPick, sameWords, symbolRefusal, voiceUnsaidSymbol, wholeWordsWithin, type FleetControlOnScreen, type FleetControlValues, type FleetDecisionState, type FleetDeckControls, type FleetMessageState, type FleetPickerOnScreen, type FleetSentMessage, type FleetSentOutcome, type FleetPressState } from "../components/FleetView";
 import { isFleetControlUnanswered, newFleetRequestId } from "../lib/bridge";
 import { createFleetPressStore, type FleetControlIdentity } from "../lib/fleetPresses";
 import { DISPLAY_LIMITS, displayText } from "../lib/displayText";
@@ -114,7 +114,17 @@ function followAlso(followed: readonly FleetSentMessage[] | undefined, sent: Fle
 /** Issue #2616 — one dispatcher's message field: what is typed, and its send's state. */
 interface MessageEntry extends FleetMessageState {
   draft: string;
+  /** Issue #2616 (review round 4, R4-B1) — the request whose text `recover` offers, so a later listing showing that request delivered withdraws the offer. */
+  recoverRequestId?: string;
 }
+
+/** Issue #2616 (review round 4, R4-B1) — the definitive outcome a delivery listing states, or `undefined` while it is still on its way. */
+function listedOutcome(delivery: { state: string; sentAt: string; detail?: string }): FleetSentOutcome | undefined {
+  if (delivery.state !== "delivered" && delivery.state !== "not_delivered") return undefined;
+  return { state: delivery.state, sentAt: delivery.sentAt, ...(delivery.detail !== undefined ? { detail: delivery.detail } : {}) };
+}
+
+const sameOutcome = (a: FleetSentOutcome | undefined, b: FleetSentOutcome) => a !== undefined && a.state === b.state && a.sentAt === b.sentAt && a.detail === b.detail;
 
 /** What the user picked or typed for one dispatcher, and the view (`viewId` and revision) it was done in. */
 interface Held {
@@ -378,7 +388,7 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
       if (isFleetControlUnanswered(error)) void latest.current.runtime.listFleetViews?.();
       return line;
     }
-    updateMessage(key, (entry) => ({ draft: entry.draft === text ? "" : entry.draft, sending: false, sent: followAlso(entry.sent, { requestId, revision, text }), ...(entry.recover !== undefined ? { recover: entry.recover } : {}) }));
+    updateMessage(key, (entry) => ({ draft: entry.draft === text ? "" : entry.draft, sending: false, sent: followAlso(entry.sent, { requestId, revision, text }), ...(entry.recover !== undefined ? { recover: entry.recover } : {}), ...(entry.recoverRequestId !== undefined ? { recoverRequestId: entry.recoverRequestId } : {}) }));
     /* The receipt shows from the next listing; ask for it now rather than wait for the doorbell. */
     void latest.current.runtime.listFleetViews?.();
     return undefined;
@@ -395,10 +405,14 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
      "Restore message", the non-delivery waits its turn rather than replace
      either. Each non-delivery is handled once, and a message is no longer
      followed once it is handled and the dispatcher's view has moved past it.
-     A delivered or not-delivered outcome is kept with its request once a
-     listing shows it (round 3, R3-B1), so a failure still waiting for the
+     The latest delivered or not-delivered outcome a listing shows is kept
+     with its request (round 3, R3-B1), so a failure still waiting for the
      Restore slot is offered when the slot frees even after the ledger's
-     rolling window has dropped it. */
+     rolling window has dropped it. A later listing replaces it (round 4,
+     R4-B1): the inbox records a late acknowledgement after MaxDeliver, so a
+     message listed not delivered can be listed delivered next, and then it
+     is neither offered nor shown as Not sent, and an offer already standing
+     for that request is withdrawn. */
   useEffect(() => setMessages((current) => {
     let next: Map<string, MessageEntry> | undefined;
     for (const [key, entry] of current) {
@@ -425,10 +439,14 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
             const { unconfirmed: _, ...rest } = now;
             now = rest;
           }
-          /* A definitive outcome is kept with the request, so the ledger's rolling window dropping it later undoes nothing (round 3, R3-B1). */
-          if (now.outcome === undefined && (delivery.state === "delivered" || delivery.state === "not_delivered")) {
-            now = { ...now, outcome: { state: delivery.state, sentAt: delivery.sentAt, ...(delivery.detail !== undefined ? { detail: delivery.detail } : {}) } };
-          }
+          /* The latest definitive outcome is kept with the request, so the ledger's rolling window dropping it later undoes nothing (round 3, R3-B1), while a later listing still corrects it (round 4, R4-B1). */
+          const outcome = listedOutcome(delivery);
+          if (outcome !== undefined && !sameOutcome(now.outcome, outcome)) now = { ...now, outcome };
+        }
+        /* Delivered after all (round 4, R4-B1): the offer to restore this same request is withdrawn; what the field holds stays. */
+        if (now.outcome?.state === "delivered" && changed.recoverRequestId === now.requestId) {
+          const { recover: _recover, recoverRequestId: _id, ...rest } = changed;
+          changed = rest;
         }
         if (now.outcome === undefined) {
           followed.push(now);
@@ -440,8 +458,9 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
             now = { ...now, settled: true };
           } else if (changed.draft === now.text) {
             now = { ...now, settled: true };
-          } else if (changed.recover === undefined || changed.recover === now.text) {
-            changed = { ...changed, recover: now.text };
+          } else if (changed.recover === undefined) {
+            /* The offer names its request (round 4, R4-B1). Another failure with the same text waits rather than share it: restoring puts that text in the field, which settles it, and a delivery withdrawing this offer leaves it to take the slot. */
+            changed = { ...changed, recover: now.text, recoverRequestId: now.requestId };
             now = { ...now, settled: true };
           }
         }
@@ -460,7 +479,7 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
   /* Issue #2616 (R4) — "Restore message": the failed message replaces what the field holds. Nothing is sent. */
   const restoreMessage = useCallback((key: string) => updateMessage(key, (entry) => {
     if (entry.recover === undefined) return entry;
-    const { recover, ...rest } = entry;
+    const { recover, recoverRequestId: _id, ...rest } = entry;
     return { ...rest, draft: recover };
   }), [updateMessage]);
 
