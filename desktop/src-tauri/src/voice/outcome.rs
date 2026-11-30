@@ -13595,17 +13595,67 @@ mod tests {
 
     // -- dispatch ----------------------------------------------------------
 
-    /// Scenario: Fleet shows one dispatcher and the user says to tell the
-    /// dispatcher to start the next issue without naming an agent. Native
-    /// resolution dispatches the exact message with no agent target.
+    /// Scenario: Fleet shows one dispatcher and the user dictates a message
+    /// or clears its message warning without naming an agent. Native resolution
+    /// dispatches with no target, preserving message text only for a send.
     #[tokio::test]
     async fn voice_outcome_fleet_message_unnamed_dispatcher_is_optional() {
-        let said = "tell the dispatcher start the next issue";
-        for target in [None, Some("")] {
-            let mut answer = IntentAnswer::new("message_fleet_dispatcher")
-                .with_param("text", "start the next issue");
-            if let Some(target) = target {
-                answer = answer.with_param("agent", target);
+        for (action, invoke, said) in [
+            (
+                "message_fleet_dispatcher",
+                "messageFleetDispatcher",
+                "tell the dispatcher start the next issue",
+            ),
+            (
+                "dismiss_fleet_message_warning",
+                "dismissFleetMessageWarning",
+                "I checked, clear the dispatcher message warning",
+            ),
+        ] {
+            for target in [None, Some("")] {
+                let mut answer = IntentAnswer::new(action);
+                if action == "message_fleet_dispatcher" {
+                    answer = answer.with_param("text", "start the next issue");
+                }
+                if let Some(target) = target {
+                    answer = answer.with_param("agent", target);
+                }
+                let resolver = StubResolver::new().answering(said, answer);
+                let agents = vec![agent(
+                    "release-dispatcher",
+                    Some("Release dispatcher"),
+                    "claude_code",
+                )];
+                let outcome = run(&resolver, Screen::Overview, &agents, said).await;
+                assert!(
+                    matches!(&outcome, VoiceOutcome::Dispatch { action: actual, invoke: actual_invoke, params, .. }
+                    if actual == action && actual_invoke == invoke
+                    && !params.iter().any(|param| param.name == "agent")
+                    && (action != "message_fleet_dispatcher" || params.iter().any(|param| param.name == "text" && param.value == "start the next issue"))),
+                    "an unnamed single dispatcher must receive {action} with no agent: {outcome:?}"
+                );
+            }
+        }
+    }
+
+    /// Scenario: name the release dispatcher in a spoken message or warning
+    /// dismissal. Native resolution preserves that target rather than using
+    /// the sole-dispatcher fallback, and only a send carries message text.
+    #[tokio::test]
+    async fn voice_outcome_fleet_message_named_dispatcher_resolves() {
+        for (action, said) in [
+            (
+                "message_fleet_dispatcher",
+                "tell Release dispatcher start the next issue",
+            ),
+            (
+                "dismiss_fleet_message_warning",
+                "I checked, clear Release dispatcher message warning",
+            ),
+        ] {
+            let mut answer = IntentAnswer::new(action).with_param("agent", "Release dispatcher");
+            if action == "message_fleet_dispatcher" {
+                answer = answer.with_param("text", "start the next issue");
             }
             let resolver = StubResolver::new().answering(said, answer);
             let agents = vec![agent(
@@ -13615,45 +13665,18 @@ mod tests {
             )];
             let outcome = run(&resolver, Screen::Overview, &agents, said).await;
             assert!(
-                matches!(&outcome, VoiceOutcome::Dispatch { action, invoke, params, .. }
-                    if action == "message_fleet_dispatcher" && invoke == "messageFleetDispatcher"
-                    && !params.iter().any(|param| param.name == "agent")
-                    && params.iter().any(|param| param.name == "text" && param.value == "start the next issue")),
-                "an unnamed single dispatcher must receive a Dispatch with exact text and no agent: {outcome:?}"
+                matches!(&outcome, VoiceOutcome::Dispatch { action: actual, params, .. }
+                if actual == action
+                && params.iter().any(|param| param.name == "agent" && param.value == "release-dispatcher")
+                && (action != "message_fleet_dispatcher" || params.iter().any(|param| param.name == "text" && param.value == "start the next issue"))),
+                "a named dispatcher must retain its resolved target for {action}: {outcome:?}"
             );
         }
     }
 
-    /// Scenario: name the release dispatcher in a spoken Fleet message.
-    /// Native resolution preserves its resolved agent identity alongside the
-    /// exact dictated message instead of using the unnamed-dispatcher fallback.
-    #[tokio::test]
-    async fn voice_outcome_fleet_message_named_dispatcher_resolves() {
-        let said = "tell Release dispatcher start the next issue";
-        let resolver = StubResolver::new().answering(
-            said,
-            IntentAnswer::new("message_fleet_dispatcher")
-                .with_param("agent", "Release dispatcher")
-                .with_param("text", "start the next issue"),
-        );
-        let agents = vec![agent(
-            "release-dispatcher",
-            Some("Release dispatcher"),
-            "claude_code",
-        )];
-        let outcome = run(&resolver, Screen::Overview, &agents, said).await;
-        assert!(
-            matches!(&outcome, VoiceOutcome::Dispatch { action, params, .. }
-                if action == "message_fleet_dispatcher"
-                && params.iter().any(|param| param.name == "agent" && param.value == "release-dispatcher")
-                && params.iter().any(|param| param.name == "text" && param.value == "start the next issue")),
-            "a named dispatcher must keep its resolved target and exact message: {outcome:?}"
-        );
-    }
-
-    /// Scenario: speak a Fleet message naming an unknown or ambiguous agent
-    /// while a dispatcher is available. Resolution refuses the named target;
-    /// it never drops the target and sends to the sole dispatcher instead.
+    /// Scenario: a message, restore or warning dismissal names an unknown or
+    /// ambiguous agent while one dispatcher is available. Resolution refuses
+    /// rather than dropping the target and falling back to that dispatcher.
     #[tokio::test]
     async fn voice_outcome_fleet_message_unknown_or_ambiguous_target_is_not_dropped() {
         let agents = vec![
@@ -13665,33 +13688,42 @@ mod tests {
             agent("first-reviewer", Some("Reviewer"), "claude_code"),
             agent("second-reviewer", Some("Reviewer"), "claude_code"),
         ];
-        for target in ["Missing dispatcher", "Reviewer"] {
-            let said = format!("tell {target} start the next issue");
-            let resolver = StubResolver::new().answering(
-                &said,
-                IntentAnswer::new("message_fleet_dispatcher")
-                    .with_param("agent", target)
-                    .with_param("text", "start the next issue"),
-            );
-            let outcome = run(&resolver, Screen::Overview, &agents, &said).await;
-            assert!(
-                !matches!(&outcome, VoiceOutcome::Dispatch { .. }),
-                "an explicitly named unresolved target {target:?} must refuse rather than dispatch without an agent: {outcome:?}"
-            );
-            assert!(
-                outcome
-                    .sentence()
-                    .to_lowercase()
-                    .contains(&target.to_lowercase()),
-                "the refusal must identify the target the user needs to correct: {outcome:?}"
-            );
+        for action in [
+            "message_fleet_dispatcher",
+            "restore_fleet_message",
+            "dismiss_fleet_message_warning",
+        ] {
+            for target in ["Missing dispatcher", "Reviewer"] {
+                let said = format!("{action} {target}");
+                let mut answer = IntentAnswer::new(action).with_param("agent", target);
+                if action == "message_fleet_dispatcher" {
+                    answer = answer.with_param("text", "start the next issue");
+                }
+                let resolver = StubResolver::new().answering(&said, answer);
+                let outcome = run(&resolver, Screen::Overview, &agents, &said).await;
+                assert!(
+                    matches!(
+                        &outcome,
+                        VoiceOutcome::ParamUnresolved { .. } | VoiceOutcome::ParamAmbiguous { .. }
+                    ),
+                    "a supplied unresolved target must refuse for {action}, {target}: {outcome:?}"
+                );
+                assert!(
+                    outcome
+                        .sentence()
+                        .to_lowercase()
+                        .contains(&target.to_lowercase()),
+                    "the refusal must identify the target: {outcome:?}"
+                );
+            }
         }
     }
 
-    /// Scenario: two dispatchers on screen are both named Mercury, and the
-    /// user asks to message Mercury or restore its failed message. A model
-    /// returning either unique agent id must still ask which dispatcher;
-    /// across daemons, naming the target daemon selects only its Mercury.
+    /// Scenario: two on-screen dispatchers share Mercury and a message or
+    /// restore names it, with a daemon qualification, a daemon also named
+    /// Mercury, or a daemon named only in the message body. Either model id
+    /// refuses and asks the user to type under their intended dispatcher;
+    /// a single Mercury still resolves.
     #[tokio::test]
     async fn voice_outcome_fleet_message_duplicate_name_cannot_be_chosen_by_model_id() {
         let mut agents = vec![
@@ -13702,104 +13734,75 @@ mod tests {
             dispatcher.authoring_kind =
                 Some(dot_agent_deck::authoring_seeds::AuthoringKind::Dispatcher);
         }
-        let mut unsafe_choices = Vec::new();
-        for (action, said) in [
-            (
-                "message_fleet_dispatcher",
-                "tell Mercury start the next issue",
-            ),
-            ("restore_fleet_message", "restore Mercury message"),
-        ] {
-            for (index, target) in ["1", "2"].into_iter().enumerate() {
-                let mut answer = IntentAnswer::new(action).with_param("agent", target);
-                if action == "message_fleet_dispatcher" {
-                    answer = answer.with_param("text", "start the next issue");
-                }
-                let resolver = StubResolver::new().answering(said, answer);
-                let control = run(&resolver, Screen::Overview, &agents[index..=index], said).await;
-                assert!(
-                    matches!(&control, VoiceOutcome::Dispatch { .. }),
-                    "control: one Mercury must still resolve for {action}, model target {target}: {control:?}"
-                );
-                let outcome = run(&resolver, Screen::Overview, &agents, said).await;
-                if matches!(&outcome, VoiceOutcome::Dispatch { .. }) {
-                    unsafe_choices.push(format!("{action}, model target {target}: {outcome:?}"));
-                } else {
-                    let sentence = outcome.sentence().to_lowercase();
-                    assert!(
-                        sentence.contains("mercury")
-                            && (sentence.contains("more than one")
-                                || sentence.contains("which")
-                                || sentence.contains("ambiguous")),
-                        "the refusal must ask the user to disambiguate Mercury: {outcome:?}"
-                    );
-                }
-            }
-        }
-        assert!(
-            unsafe_choices.is_empty(),
-            "an ambiguous spoken dispatcher name must not silently dispatch through either model-selected id:\n{}",
-            unsafe_choices.join("\n")
-        );
-
-        let decks = two_daemons(vec![agents[1].clone()]);
+        let mut violations = Vec::new();
         for action in ["message_fleet_dispatcher", "restore_fleet_message"] {
-            for (target, daemon, deck_id) in [
-                ("1", "local deck", "deck-local"),
-                ("2", "build box", "deck-build"),
-            ] {
-                for name_daemon in [false, true] {
-                    let destination = if name_daemon {
+            for (index, target) in ["1", "2"].into_iter().enumerate() {
+                for scenario in [
+                    "same-deck",
+                    "unqualified",
+                    "qualified",
+                    "daemon-name-collision",
+                    "body-mention",
+                ] {
+                    let daemon = if target == "1" {
+                        "local deck"
+                    } else {
+                        "build box"
+                    };
+                    let destination = if scenario == "qualified" {
                         format!("Mercury on {daemon}")
                     } else {
                         "Mercury".to_string()
                     };
+                    let text = if scenario == "body-mention" {
+                        "inspect build box logs"
+                    } else {
+                        "start the next issue"
+                    };
                     let said = if action == "message_fleet_dispatcher" {
-                        format!("tell {destination} start the next issue")
+                        format!("tell {destination} {text}")
                     } else {
                         format!("restore {destination} message")
                     };
                     let mut answer = IntentAnswer::new(action).with_param("agent", target);
                     if action == "message_fleet_dispatcher" {
-                        answer = answer.with_param("text", "start the next issue");
+                        answer = answer.with_param("text", text);
                     }
-                    let outcome = run_on(&said, answer, &agents[..1], &decks).await;
-                    if name_daemon {
-                        let VoiceOutcome::Dispatch {
-                            action: resolved_action,
-                            params,
-                            ..
-                        } = &outcome
-                        else {
-                            panic!(
-                                "{said}: naming the daemon must select its Mercury: {outcome:?}"
-                            );
-                        };
-                        assert_eq!(resolved_action, action, "{said}");
-                        let agent = params.iter().find(|param| param.name == "agent").unwrap();
-                        assert_eq!(agent.value, target, "{said}");
-                        assert_eq!(agent.deck_id.as_deref(), Some(deck_id), "{said}");
-                        if action == "message_fleet_dispatcher" {
-                            assert!(
-                                params.iter().any(|param| param.name == "text"
-                                    && param.value == "start the next issue"),
-                                "{said}: {outcome:?}"
-                            );
-                        }
+                    let resolver = StubResolver::new().answering(&said, answer.clone());
+                    if scenario == "same-deck" {
+                        let control =
+                            run(&resolver, Screen::Overview, &agents[index..=index], &said).await;
+                        assert!(
+                            matches!(&control, VoiceOutcome::Dispatch { .. }),
+                            "control: a unique Mercury still resolves: {control:?}"
+                        );
+                    }
+                    let outcome = if scenario == "same-deck" {
+                        run(&resolver, Screen::Overview, &agents, &said).await
                     } else {
-                        assert!(
-                            matches!(&outcome, VoiceOutcome::ParamUnresolved { .. }),
-                            "{said}, model target {target}: omitting the daemon must refuse the shared name: {outcome:?}"
-                        );
-                        let sentence = outcome.sentence().to_lowercase();
-                        assert!(
-                            sentence.contains("mercury") && sentence.contains("more than one"),
-                            "{said}: {outcome:?}"
-                        );
+                        let mut decks = two_daemons(vec![agents[1].clone()]);
+                        if scenario == "daemon-name-collision" {
+                            decks[1].label = "Mercury".to_string();
+                        }
+                        run_on(&said, answer, &agents[..1], &decks).await
+                    };
+                    let sentence = outcome.sentence().to_lowercase();
+                    if !matches!(&outcome, VoiceOutcome::ParamUnresolved { .. })
+                        || !sentence.contains("more than one dispatcher is called")
+                        || !sentence.contains("type")
+                    {
+                        violations.push(format!(
+                            "{scenario}, {action}, model target {target}, {said:?}: {outcome:?}"
+                        ));
                     }
                 }
             }
         }
+        assert!(
+            violations.is_empty(),
+            "shared spoken names must refuse and ask the user to type under the intended dispatcher:\n{}",
+            violations.join("\n")
+        );
     }
 
     #[tokio::test]

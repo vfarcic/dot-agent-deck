@@ -517,6 +517,33 @@ describe("desktop/fleet-view — checked references, Items and message (issue #2
     expect(runtime.sendFleetViewMessage).toHaveBeenCalledTimes(newerUnanswered ? 2 : 1);
   });
 
+  /// Scenario: two unanswered messages leave warnings on each of two dispatcher fields. Clicking I checked, clear this clears only that field's warnings, preserves both drafts, and sends nothing; a later unanswered message warns again.
+  it("desktop/fleet-view/023: checking a message warning clears only that field without sending", async () => {
+    const views = fleetViews(messagesWith([]));
+    views.dispatchers.push({ ...structuredClone(views.dispatchers[0]), dispatcherPaneId: "second-message-pane", agentId: "second-dispatcher", name: "Second dispatcher" });
+    const runtime = { ...fleetRuntime(views), sendFleetViewMessage: vi.fn(async (_request: { requestId: string; text: string }) => { throw new FleetControlUnanswered("answer lost"); }) };
+    render(<AgentOverview runtime={runtime} onNavigate={() => undefined} />);
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    const articles = screen.getAllByTestId(/^fleet-view-dispatcher-/);
+    for (const article of articles) {
+      for (const text of ["First uncertain message", "Second uncertain message"]) {
+        fireEvent.change(within(article).getByRole("textbox", { name: MESSAGE_LABEL }), { target: { value: text } });
+        await act(async () => { fireEvent.click(within(article).getByRole("button", { name: "Send" })); });
+      }
+      expect(within(article).getByRole("alert")).toHaveTextContent(/not confirmed/i);
+    }
+    runtime.sendFleetViewMessage.mockClear();
+    fireEvent.click(within(articles[0]).getByRole("button", { name: "I checked, clear this" }));
+    await waitFor(() => expect(within(articles[0]).queryByRole("alert")).toBeNull());
+    expect(within(articles[1]).getByRole("alert")).toHaveTextContent(/not confirmed/i);
+    articles.forEach((article) => expect(within(article).getByRole("textbox", { name: MESSAGE_LABEL })).toHaveValue("Second uncertain message"));
+    expect(runtime.sendFleetViewMessage).not.toHaveBeenCalled();
+    expect(runtime.sendFleetControl).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(within(articles[0]).getByRole("button", { name: "Send" })); });
+    expect(within(articles[0]).getByRole("alert")).toHaveTextContent(/not confirmed/i);
+    expect(runtime.sendFleetViewMessage).toHaveBeenCalledTimes(1);
+  });
+
   /// Scenario: reopen Fleet with a delivered message already in the current revision's ledger and no local send state. Its delivered receipt appears immediately, then disappears when the dispatcher's next revision arrives even though the historical delivery remains listed.
   it("desktop/fleet-view/023: reopening Fleet reconstructs only the current revision's message receipt", () => {
     const views = fleetViews(messagesWith([]));

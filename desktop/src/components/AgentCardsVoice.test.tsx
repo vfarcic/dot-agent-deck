@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { approvedProjectTrust } from "../test/projectTrust";
 import { createFixtureSnapshot, FIXTURE_DAEMON_ID } from "../data/fixture";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
-import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures, type DesktopSettingsDto, type VoiceResultDto, type VoiceStatusDto } from "../lib/bridge";
+import { DEFAULT_DESKTOP_SETTINGS, FleetControlUnanswered, fixtureDesktopFeatures, type DesktopSettingsDto, type VoiceResultDto, type VoiceStatusDto } from "../lib/bridge";
 import { VOICE_ACTIONS } from "../lib/voiceActions";
 import { COMPOSED_AT, DECK, PANE, SENT_AT, fleetRuntime, fleetViews, messagesWith } from "../test/fleetView";
 import type { AgentCardAction, AgentCardEntry, DeckActionResult, DeckRuntimeState } from "../types";
@@ -216,7 +216,7 @@ async function speak(resolveVoice: ReturnType<typeof vi.fn>) {
 }
 
 /** The existing microphone/resolved-answer convention, with Fleet's real shell and renderer. */
-function renderFleetSpoken(invoke: string, action: string, text?: string, layout: "Item" | "Card" = "Item", messaging?: { stacked: "same-deck" | "different-decks"; target: "first" | "second"; decklessCollision?: boolean; sameName?: boolean; transcript?: string }) {
+function renderFleetSpoken(invoke: string, action: string, text?: string, layout: "Item" | "Card" = "Item", messaging?: { stacked: "same-deck" | "different-decks"; target: "first" | "second"; decklessCollision?: boolean; sameName?: boolean; transcript?: string; daemonName?: string; absentIncarnation?: boolean }) {
   let started = false;
   let delivered = false;
   const status = (state: VoiceStatusDto["state"]): VoiceStatusDto => ({ state, capturedMs: 900, maxMs: 30_000, capped: false, available: true, backend: "remote" });
@@ -241,6 +241,9 @@ function renderFleetSpoken(invoke: string, action: string, text?: string, layout
     agent.spoken = agent.value;
     agent.label = "Mercury";
     outcome.transcript = messaging.transcript ?? `tell Mercury ${text}`;
+  }
+  if (outcome.kind === "dispatch" && messaging?.absentIncarnation) {
+    Object.assign(outcome.params.find((param) => param.kind === "agent_ref")!, { incarnation: undefined });
   }
   const resolveVoice = vi.fn(async (): Promise<VoiceResultDto> => ({ outcome, resolveMs: null, backend: "stub" }));
   const messages = messagesWith([
@@ -276,6 +279,15 @@ function renderFleetSpoken(invoke: string, action: string, text?: string, layout
     base.snapshot.agents.push({ ...secondAgent, daemonId: DECK, paneId: "ordinary-worker-pane", displayName: "Ordinary worker" });
     base.fleet[1].agents = [];
     base.fleetViews["other-fleet-deck"] = { dispatchers: [], unownedAgents: [] };
+  }
+  for (const snapshot of base.fleet) {
+    snapshot.connection.incarnation = "fleet-voice-process";
+    snapshot.agents.forEach((agent) => { agent.incarnation = "fleet-voice-process"; });
+  }
+  if (messaging?.daemonName) base.fleet[1].connection.name = messaging.daemonName;
+  for (const listing of Object.values(base.fleetViews)) {
+    Object.assign(listing, { incarnation: "fleet-voice-process" });
+    listing.dispatchers.forEach((dispatcher) => Object.assign(dispatcher, { incarnation: "fleet-voice-process" }));
   }
   const runtime = {
     ...base, ...settingsStore(), sendFleetViewMessage, resolveVoice,
@@ -314,7 +326,7 @@ describe("desktop/fleet-view — spoken Item, reference and message controls", (
     expect(screen.getByRole("textbox", { name: "Message the dispatcher" })).toHaveValue("");
     await speak(resolveVoice);
     await waitFor(() => expect(sendFleetViewMessage).toHaveBeenCalledTimes(1));
-    expect(sendFleetViewMessage).toHaveBeenCalledWith({ dispatcherPaneId: PANE, expectedAgentId: "fleet-dispatcher", text, requestId: expect.any(String) });
+    expect(sendFleetViewMessage).toHaveBeenCalledWith({ dispatcherPaneId: PANE, expectedAgentId: "fleet-dispatcher", incarnation: "fleet-voice-process", text, requestId: expect.any(String) });
     expect(runtime.sendFleetControl).not.toHaveBeenCalled();
     expect(screen.getByRole("textbox", { name: "Message the dispatcher" })).toHaveValue("");
     expect(screen.getByRole("textbox", { name: "Message the dispatcher" })).toBeEnabled();
@@ -368,7 +380,7 @@ describe("desktop/fleet-view — spoken Item, reference and message controls", (
     }
     await speak(resolveVoice);
     await waitFor(() => expect(sendFleetViewMessage, screen.queryByTestId("voice-report")?.textContent ?? "Waiting for the targeted voice message").toHaveBeenCalledTimes(1));
-    const request = { dispatcherPaneId: target === "first" || stacked === "different-decks" ? PANE : "second-fleet-pane", expectedAgentId: target === "first" ? "fleet-dispatcher" : "second-fleet-dispatcher", text, requestId: expect.any(String) };
+    const request = { dispatcherPaneId: target === "first" || stacked === "different-decks" ? PANE : "second-fleet-pane", expectedAgentId: target === "first" ? "fleet-dispatcher" : "second-fleet-dispatcher", incarnation: "fleet-voice-process", text, requestId: expect.any(String) };
     if (stacked === "different-decks") expect(sendFleetViewMessage).toHaveBeenCalledWith(request, target === "first" ? DECK : "other-fleet-deck");
     else expect(sendFleetViewMessage).toHaveBeenCalledWith(request);
     expect(runtime.sendFleetControl).not.toHaveBeenCalled();
@@ -410,8 +422,8 @@ describe("desktop/fleet-view — spoken Item, reference and message controls", (
     for (const field of screen.getAllByRole("textbox", { name: "Message the dispatcher" })) expect(field).toHaveValue("Keep this draft.");
   });
 
-  /// Scenario: two daemons each show a dispatcher called Mercury, and voice resolves a message to the remote Mercury's unique id. Naming its daemon by name, address or host sends the exact message only there; omitting the daemon refuses and asks which Mercury, preserving both drafts in every case.
-  it.each([undefined, "Build fleet", "deploy@fleet-box", "fleet-box"])("desktop/fleet-view/025: a cross-daemon Mercury message uses the spoken daemon %s", async (daemon) => {
+  /// Scenario: two daemons each show Mercury, and voice resolves a message to one unique id, with or without a daemon name, address or host. Every shared-name case refuses and asks the user to type under the intended dispatcher, preserving both drafts and sending nothing.
+  it.each([undefined, "Build fleet", "deploy@fleet-box", "fleet-box"])("desktop/fleet-view/025: a cross-daemon Mercury message refuses even with spoken daemon %s", async (daemon) => {
     const text = "Start the next issue — preserve these words.";
     const transcript = `tell Mercury${daemon === undefined ? "" : ` on ${daemon}`} ${text}`;
     const { resolveVoice, sendFleetViewMessage, runtime } = renderFleetSpoken("messageFleetDispatcher", "message_fleet_dispatcher", text, "Item", { stacked: "different-decks", target: "second", sameName: true, transcript });
@@ -422,14 +434,89 @@ describe("desktop/fleet-view — spoken Item, reference and message controls", (
 
     await speak(resolveVoice);
     const report = await screen.findByTestId("voice-report");
-    if (daemon === undefined) {
-      expect(sendFleetViewMessage, report.textContent ?? "voice result").not.toHaveBeenCalled();
-      expect(report).toHaveTextContent(/which|more than one|ambiguous/i);
-    } else {
-      await waitFor(() => expect(sendFleetViewMessage, report.textContent ?? "voice result").toHaveBeenCalledTimes(1));
-      expect(sendFleetViewMessage).toHaveBeenCalledWith({ dispatcherPaneId: PANE, expectedAgentId: "second-fleet-dispatcher", text, requestId: expect.any(String) }, "other-fleet-deck");
-    }
+    expect(sendFleetViewMessage, report.textContent ?? "voice result").not.toHaveBeenCalled();
+    expect(report).toHaveTextContent(/more than one dispatcher is called/i);
+    expect(report).toHaveTextContent(/type/i);
     fields.forEach((field, index) => expect(field).toHaveValue(`Keep draft ${index}.`));
+    expect(runtime.sendFleetControl).not.toHaveBeenCalled();
+  });
+
+  /// Scenario: two daemons each show Mercury, and a daemon either is also called Mercury or is mentioned only inside the dictated message. Neither mention chooses a recipient; either model-selected id refuses and leaves both message fields untouched.
+  it.each([["Mercury", "start the next issue"], ["Build fleet", "inspect Build fleet logs"]].flatMap(([daemonName, text]) => (["first", "second"] as const).map((target) => ({ daemonName, text, target }))))("desktop/fleet-view/025: a daemon mention cannot choose $target Mercury ($daemonName, $text)", async ({ daemonName, text, target }) => {
+    const { resolveVoice, sendFleetViewMessage } = renderFleetSpoken("messageFleetDispatcher", "message_fleet_dispatcher", text, "Item", { stacked: "different-decks", target, sameName: true, daemonName, transcript: `tell Mercury ${text}` });
+    const fields = screen.getAllByRole("textbox", { name: "Message the dispatcher" });
+    fields.forEach((field) => fireEvent.change(field, { target: { value: "Keep my draft." } }));
+    await speak(resolveVoice);
+    const report = await screen.findByTestId("voice-report");
+    expect(sendFleetViewMessage, report.textContent ?? "voice result").not.toHaveBeenCalled();
+    expect(report).toHaveTextContent(/more than one dispatcher is called/i);
+    expect(report).toHaveTextContent(/type/i);
+    fields.forEach((field) => expect(field).toHaveValue("Keep my draft."));
+  });
+
+  /// Scenario: a named message or restore is still resolving while Fleet lists a same-id replacement, before the general agent snapshot changes. A changed or absent held process refuses without sending or replacing the successor's draft; the matching-process control still sends or restores the intended text.
+  it.each((["message", "restore"] as const).flatMap((operation) => (["matching", "changed", "absent"] as const).map((identity) => ({ operation, identity }))))("desktop/fleet-view/025: outstanding named $operation requires its held incarnation ($identity)", async ({ operation, identity }) => {
+    const text = "Only the dispatcher I named may receive this.";
+    const { runtime, resolveVoice, sendFleetViewMessage, updateFleetViews } = renderFleetSpoken(operation === "message" ? "messageFleetDispatcher" : "restoreFleetMessage", operation === "message" ? "message_fleet_dispatcher" : "restore_fleet_message", operation === "message" ? text : undefined, "Item", { stacked: "same-deck", target: "first", absentIncarnation: identity === "absent" });
+    const answer = await resolveVoice.getMockImplementation()!();
+    let finishVoice!: (answer: VoiceResultDto) => void;
+    resolveVoice.mockImplementationOnce(() => new Promise<VoiceResultDto>((resolve) => { finishVoice = resolve; }));
+    await speak(resolveVoice);
+    const next = structuredClone(runtime.fleetViews[DECK]);
+    if (identity === "changed") {
+      Object.assign(next, { incarnation: "successor-process" });
+      next.dispatchers.forEach((dispatcher) => Object.assign(dispatcher, { incarnation: "successor-process" }));
+      next.dispatchers[0].name = "Vega successor";
+    }
+    updateFleetViews(DECK, next);
+    const article = () => screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
+    const field = () => within(article()).getByRole("textbox", { name: "Message the dispatcher" });
+    const failedText = "This process's own failed message.";
+    if (operation === "restore") {
+      fireEvent.change(field(), { target: { value: failedText } });
+      await act(async () => { fireEvent.click(within(article()).getByRole("button", { name: "Send" })); });
+      const failed = structuredClone(next);
+      failed.dispatchers[0].deliveries = [{ requestId: sendFleetViewMessage.mock.calls[0][0].requestId, sourceComponentId: "fleet-view-message", text: failedText, sentAt: SENT_AT, state: "not_delivered" }];
+      fireEvent.change(field(), { target: { value: "Keep this process's draft." } });
+      updateFleetViews(DECK, failed);
+      expect(within(article()).getByRole("button", { name: "Restore message" })).toBeEnabled();
+    } else fireEvent.change(field(), { target: { value: "Keep this process's draft." } });
+    sendFleetViewMessage.mockClear();
+    await act(async () => { finishVoice(answer); });
+    const report = await screen.findByTestId("voice-report");
+    if (identity === "matching") {
+      if (operation === "message") expect(sendFleetViewMessage).toHaveBeenCalledWith(expect.objectContaining({ text, incarnation: "fleet-voice-process" }));
+      else expect(field()).toHaveValue(failedText);
+    } else {
+      expect(sendFleetViewMessage, report.textContent ?? "voice result").not.toHaveBeenCalled();
+      expect(field()).toHaveValue("Keep this process's draft.");
+      expect(report).toHaveTextContent(/changed|restart|process|incarnation|identify|identified/i);
+    }
+    if (operation === "restore") expect(sendFleetViewMessage).not.toHaveBeenCalled();
+    expect(runtime.sendFleetControl).not.toHaveBeenCalled();
+  });
+
+  /// Scenario: lost answers leave two warnings in one message field and a warning in a different dispatcher's field. Speaking the dismissal for the sole or named dispatcher clears only its warnings, preserves drafts, and sends nothing.
+  it.each(["sole", "named"] as const)("desktop/fleet-view/025: spoken dismissal clears the %s dispatcher's message warnings without sending", async (target) => {
+    const { runtime, resolveVoice, sendFleetViewMessage } = renderFleetSpoken("dismissFleetMessageWarning", "dismiss_fleet_message_warning", undefined, "Item", target === "sole" ? undefined : { stacked: "same-deck", target: "second" });
+    sendFleetViewMessage.mockRejectedValue(new FleetControlUnanswered("answer lost"));
+    const articles = screen.getAllByTestId(/^fleet-view-dispatcher-/);
+    const selected = articles[target === "sole" ? 0 : 1];
+    for (const article of articles) {
+      for (const text of ["First uncertain message", "Second uncertain message"]) {
+        fireEvent.change(within(article).getByRole("textbox", { name: "Message the dispatcher" }), { target: { value: text } });
+        await act(async () => { fireEvent.click(within(article).getByRole("button", { name: "Send" })); });
+      }
+      expect(within(article).getByRole("alert")).toHaveTextContent(/not confirmed/i);
+    }
+    sendFleetViewMessage.mockClear();
+    await speak(resolveVoice);
+    await waitFor(() => expect(within(selected).queryByRole("alert")).toBeNull());
+    for (const article of articles) {
+      expect(within(article).getByRole("textbox", { name: "Message the dispatcher" })).toHaveValue("Second uncertain message");
+      if (article !== selected) expect(within(article).getByRole("alert")).toHaveTextContent(/not confirmed/i);
+    }
+    expect(sendFleetViewMessage).not.toHaveBeenCalled();
     expect(runtime.sendFleetControl).not.toHaveBeenCalled();
   });
 

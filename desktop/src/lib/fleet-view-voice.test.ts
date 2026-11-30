@@ -56,10 +56,11 @@ describe("desktop/fleet-view — voice contract", () => {
     expect(refusal({ refreshFleetView: vi.fn() })).toBe("Say whether you want the table, the cards or the fleet.");
   });
 
-  /// Scenario: inspect the registry and embedded command table for message, message restoration, checked-reference opening and Item details. Each control is voice enabled with one command on the overview, so the click controls have spoken counterparts.
+  /// Scenario: inspect the registry and embedded command table for message, message restoration, message warning dismissal, checked-reference opening and Item details. Each control is voice enabled with one command on the overview, so the click controls have spoken counterparts.
   it.each([
     ["messageFleetDispatcher", "message_fleet_dispatcher"],
     ["restoreFleetMessage", "restore_fleet_message"],
+    ["dismissFleetMessageWarning", "dismiss_fleet_message_warning"],
     ["openFleetReference", "open_fleet_reference"],
     ["toggleFleetItem", "toggle_fleet_item"],
   ])("desktop/fleet-view/024: %s is voice-enabled with its %s row", (action, rowId) => {
@@ -79,11 +80,11 @@ describe("desktop/fleet-view — voice contract", () => {
     expect(row.chunk).toMatch(/\[\[commands\.params\]\]\s*\n\s*name\s*=\s*"text"\s*\n\s*kind\s*=\s*"reply_text"/);
   });
 
-  /// Scenario: inspect the spoken restore command. It accepts an optional dispatcher target and no message text, restoring an existing failed message for editing rather than dictating and sending a replacement.
-  it("desktop/fleet-view/024: restore takes only an optional dispatcher target", () => {
-    const row = rows.find((row) => row.id === "restore_fleet_message");
-    expect(row, "Restore message has a native voice row").toBeDefined();
-    expect(row!.invoke).toBe("restoreFleetMessage");
+  /// Scenario: inspect the spoken restore and message warning dismissal commands. Each accepts an optional dispatcher target and no message text, changing only the selected field without sending a replacement.
+  it.each([["restore_fleet_message", "restoreFleetMessage"], ["dismiss_fleet_message_warning", "dismissFleetMessageWarning"]])("desktop/fleet-view/024: %s takes only an optional dispatcher target", (id, invoke) => {
+    const row = rows.find((row) => row.id === id);
+    expect(row, `${id} has a native voice row`).toBeDefined();
+    expect(row!.invoke).toBe(invoke);
     const params = row!.chunk.split("[[commands.params]]").slice(1);
     expect(params).toHaveLength(1);
     expect(params[0]).toMatch(/name\s*=\s*"agent"/);
