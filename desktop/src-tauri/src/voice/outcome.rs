@@ -196,9 +196,10 @@ pub const FILTER_DASHBOARD_ROW: &str = "filter_dashboard";
 /// an optional param's value is, so a wrong one is audible.
 pub const OPEN_PR_ROW: &str = "open_pr";
 /// Issue #2616 — the Fleet view's dispatcher rows: a message dictated to a
-/// dispatcher and the restoration of one that was not sent. Their `agent` is
-/// optional, because with one dispatcher on screen the user names none and the
-/// Fleet view addresses the only one it shows.
+/// dispatcher, the restoration of one that was not sent, and the dismissal of
+/// a message field's Not confirmed warning. Their `agent` is optional, because
+/// with one dispatcher on screen the user names none and the Fleet view
+/// addresses the only one it shows.
 ///
 /// Named for what no column carries: a dispatcher the user DID name that
 /// matches nothing or several REFUSES the row instead of being dropped, since
@@ -206,7 +207,11 @@ pub const OPEN_PR_ROW: &str = "open_pr";
 /// than the one the user asked for. One that resolves is named in a note of
 /// its own ("Agent: …."), the way [`OPEN_PR_ROW`]'s is, so a wrong one is
 /// audible.
-const FLEET_DISPATCHER_ROWS: [&str; 2] = ["message_fleet_dispatcher", "restore_fleet_message"];
+const FLEET_DISPATCHER_ROWS: [&str; 3] = [
+    "message_fleet_dispatcher",
+    "restore_fleet_message",
+    "dismiss_fleet_message_warning",
+];
 /// PR #1672 — the Host button's row: a daemon's Host figures, a read-only
 /// popover on the agent dashboard (PRD #1258).
 ///
@@ -2377,7 +2382,9 @@ fn decide(picked: &Picked<'_>, judged: &Judged<'_>) -> VoiceOutcome {
                 // Issue #2616 (audit round 2, N3): a Fleet message is sent at
                 // once, with no confirmation, so it never goes on a pick the
                 // model made between dispatchers the user's words cannot tell
-                // apart — such as one's unique id for a name both show.
+                // apart — such as one's unique id for a name both show. Audit
+                // round 3 (N5): nothing else the user says tells them apart
+                // either, a daemon included, so the field is the way.
                 if FLEET_DISPATCHER_ROWS.contains(&row.id.as_str())
                     && param.kind == ParamKind::AgentRef
                     && let Some(name) =
@@ -2387,8 +2394,9 @@ fn decide(picked: &Picked<'_>, judged: &Judged<'_>) -> VoiceOutcome {
                         sentence: heard(
                             &transcript,
                             &format!(
-                                "more than one dispatcher is called \u{201c}{}\u{201d}, so say which one, such as by its daemon",
-                                safe_message(&name)
+                                "more than one dispatcher is called \u{201c}{}\u{201d}, so {}",
+                                safe_message(&name),
+                                shared_dispatcher_way(&row.id)
                             ),
                         ),
                         action: row.id.clone(),
@@ -2858,15 +2866,32 @@ fn mentioned(label: &str, transcript: &str, decks: &[VoiceDeck]) -> bool {
         .any(|word| !elsewhere.contains(word) && heard.word(word))
 }
 
+/// Issue #2616 (audit round 3, N5) — what a refusal of a shared dispatcher
+/// name tells the user to do instead, for the [`FLEET_DISPATCHER_ROWS`] row
+/// `row`: act in the field under the dispatcher they mean, which is drawn
+/// under exactly one.
+fn shared_dispatcher_way(row: &str) -> &'static str {
+    match row {
+        "restore_fleet_message" => {
+            "nothing was restored: press Restore message, or type the message, in the field under the dispatcher you mean"
+        }
+        "dismiss_fleet_message_warning" => {
+            "nothing was cleared: choose \u{201c}I checked, clear this\u{201d} in the field under the dispatcher you mean, or type there"
+        }
+        _ => "nothing was sent: type the message into the field under the dispatcher you mean",
+    }
+}
+
 /// Issue #2616 (audit round 2, N3) — for a [`FLEET_DISPATCHER_ROWS`] row's
 /// resolved agent, a name it shows that the user said and that another
 /// dispatcher in reach shows too, or `None`.
 ///
 /// Every agent answers to its id ([`spoken_names`]), so a model that returns
 /// one dispatcher's unique id for "tell Mercury …" resolves that dispatcher
-/// even while two show Mercury, and nothing in the user's words chose it. A
-/// dispatcher on another daemon does not count when the user also said the
-/// resolved agent's daemon ([`mentioned`]), which tells the two apart.
+/// even while two show Mercury, and nothing in the user's words chose it.
+/// A dispatcher on another daemon counts too, whatever daemon the user named
+/// (audit round 3, N5): the words that name a daemon cannot be told apart from
+/// the dispatcher's name or the message itself, so naming one chooses nothing.
 fn fleet_dispatcher_shared_name(
     param: &ResolvedParam,
     transcript: &str,
@@ -2888,7 +2913,7 @@ fn fleet_dispatcher_shared_name(
             .iter()
             .position(|(deck, _)| deck.is_some_and(|deck| &deck.id == id))?,
     };
-    let (target_deck, target_set) = sets[at];
+    let (_, target_set) = sets[at];
     let target = target_set.iter().find(|agent| agent.id == param.value)?;
     let shown = |agent: &DesktopAgent| -> Vec<String> {
         spoken_names(agent)
@@ -2898,7 +2923,6 @@ fn fleet_dispatcher_shared_name(
             .filter(|name| !name.is_empty())
             .collect()
     };
-    let deck_said = target_deck.is_some_and(|deck| mentioned(&deck.label, transcript, decks));
     let names = shown(target);
     spoken_names(target)
         .into_iter()
@@ -2907,12 +2931,11 @@ fn fleet_dispatcher_shared_name(
             let name = normalize(name);
             names.contains(&name)
                 && sets.iter().enumerate().any(|(index, (_, set))| {
-                    (index == at || !deck_said)
-                        && set.iter().any(|agent| {
-                            !(index == at && agent.id == target.id)
-                                && matches!(agent.authoring_kind, Some(AuthoringKind::Dispatcher))
-                                && shown(agent).contains(&name)
-                        })
+                    set.iter().any(|agent| {
+                        !(index == at && agent.id == target.id)
+                            && matches!(agent.authoring_kind, Some(AuthoringKind::Dispatcher))
+                            && shown(agent).contains(&name)
+                    })
                 })
         })
 }

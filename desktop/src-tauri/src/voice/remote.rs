@@ -908,6 +908,7 @@ mod tests {
                 "clear_fleet_choice",
                 "message_fleet_dispatcher",
                 "restore_fleet_message",
+                "dismiss_fleet_message_warning",
                 "open_fleet_reference",
                 "toggle_fleet_item",
                 "show_agent_card",

@@ -2958,7 +2958,8 @@ last press was not confirmed, without sending anything, so the button can be pre
 only when the user says "I checked <the button's text>", "I checked, clear <text>" or "dismiss
 <text>" while the Fleet view is shown. Set `text` to the words of the button's text exactly as the
 user said them, without punctuation such as `#`. Sending the text again is
-`send_fleet_control_again`; emptying a choice is `clear_fleet_choice`."""
+`send_fleet_control_again`; emptying a choice is `clear_fleet_choice`; a "Message the dispatcher"
+field's warning is `dismiss_fleet_message_warning`."""
 invoke      = "dismissFleetUncertain"
 screens     = ["overview"]
 unavailable_hint = "a Fleet view's unconfirmed presses are cleared on the agent dashboard's Fleet view"
@@ -3089,6 +3090,32 @@ unavailable_hint = "a message that was not sent is restored on the agent dashboa
 report      = "Restored your message to the dispatcher. It was not sent."
 asks_to     = "put a Fleet message that was not sent back into its field"
 try_saying  = "restore my message"
+
+  [[commands.params]]
+  name = "agent"
+  kind = "agent_ref"
+  optional = true
+
+# Issue #2616 — "I checked, clear this" on the "Not confirmed" warning of a
+# "Message the dispatcher" field: the user checked whether the dispatcher got
+# a message whose answer was lost, and the field's warnings go. Nothing is
+# sent and what the field holds stays.
+[[commands]]
+id          = "dismiss_fleet_message_warning"
+description = """Clear the "Not confirmed" warning under a dispatcher's "Message the dispatcher" field on the agent
+dashboard's Fleet view, as the warning's "I checked, clear this" button does: the user checked whether the
+dispatcher got the message, and every such warning in that one field goes. Nothing is sent and the field
+keeps what it holds. Use when the user says "I checked, clear the message warning", "clear the message
+warning" or "dismiss the message warning" while the Fleet view is shown. When the Fleet view shows several
+dispatchers and the user names one ("clear the message warning of the release dispatcher"), set `agent` to
+that dispatcher the way `open_agent` does; leave `agent` empty when they name none. Clearing a button's
+unconfirmed press is `dismiss_fleet_uncertain`."""
+invoke      = "dismissFleetMessageWarning"
+screens     = ["overview"]
+unavailable_hint = "a message warning is cleared on the agent dashboard's Fleet view"
+report      = "Cleared the message warning. Nothing was sent."
+asks_to     = "clear the Not confirmed warning of a Fleet message field"
+try_saying  = "clear the message warning"
 
   [[commands.params]]
   name = "agent"

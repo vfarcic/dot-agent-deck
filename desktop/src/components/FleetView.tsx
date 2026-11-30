@@ -104,6 +104,8 @@ export interface FleetMessageControls {
   stateFor: (dispatcher: FleetDispatcher) => FleetMessageState | undefined;
   /** Issue #2616 (R4) — put the message the deck could not deliver back into the field, replacing what is typed there. */
   restore?: (dispatcher: FleetDispatcher) => void;
+  /** Issue #2616 — "I checked, clear this": the field's Not confirmed warnings go and nothing is sent. Answers why not, or `undefined`. */
+  dismissWarning?: (dispatcher: FleetDispatcher) => string | undefined;
 }
 
 /** Issue #2616 (review round 3, R3-B1) — the outcome the deck's ledger once listed for a followed message, kept after the ledger's rolling window drops it. */
@@ -125,7 +127,7 @@ export interface FleetSentMessage {
 }
 
 /** Issue #2616 — what the message field says while a message it sent lost its answer and no listing has shown it since. */
-export const FLEET_MESSAGE_UNCONFIRMED = "Not confirmed: the deck's answer did not arrive, so this may have been sent. If it was, it shows here as sent.";
+export const FLEET_MESSAGE_UNCONFIRMED = "Not confirmed: the deck's answer did not arrive, so this may have been sent. If it was, it shows here as sent. Once you have checked, “I checked, clear this” clears this warning and sends nothing.";
 
 /** Issue #2616 — one dispatcher's message field: a send in flight, why the last send was not sent, and every message it sent that is still followed. */
 export interface FleetMessageState {
@@ -1611,7 +1613,19 @@ function MessageField({ dispatcher, controls }: { dispatcher: FleetDispatcher; c
         ><span>Restore message</span></button>
       )}
       {state?.line !== undefined && <div className="fleet-delivery is-not_delivered" role="alert" data-testid={`fleet-view-message-not-sent-${domIdentity(dispatcher.dispatcherPaneId)}`}>{displayText(state.line, DISPLAY_LIMITS.message)}</div>}
-      {unconfirmed && <div className="fleet-delivery is-uncertain" role="alert" data-testid={`fleet-view-message-unconfirmed-${domIdentity(dispatcher.dispatcherPaneId)}`}>{FLEET_MESSAGE_UNCONFIRMED}</div>}
+      {unconfirmed && (
+        <div className="fleet-delivery is-uncertain" role="alert" data-testid={`fleet-view-message-unconfirmed-${domIdentity(dispatcher.dispatcherPaneId)}`}>
+          <span>{FLEET_MESSAGE_UNCONFIRMED}</span>
+          {message?.dismissWarning !== undefined && (
+            <button
+              type="button"
+              className="button secondary compact fleet-dismiss-uncertain"
+              title="Sends nothing. Use it once you have checked whether the dispatcher got the message: every Not confirmed warning of this field goes, and what the field holds stays."
+              onClick={() => VOICE_ACTIONS.dismissFleetMessageWarning.run({ dismissFleetMessageWarning: () => message.dismissWarning?.(dispatcher) })}
+            >{FLEET_DISMISS_UNCERTAIN}</button>
+          )}
+        </div>
+      )}
       {receipts.length > 0 && (
         <div className="fleet-message-receipts" role="status" data-testid={`fleet-view-message-receipt-${domIdentity(dispatcher.dispatcherPaneId)}`}>
           {receipts.map((delivery) => (

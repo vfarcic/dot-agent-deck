@@ -168,6 +168,13 @@ export interface FleetDispatcherTarget {
   agentId: string;
   deckId: string | undefined;
   transcript?: string;
+  /**
+   * Audit round 3 (N6) — the daemon process the agent was listed by when the
+   * utterance was declared (`bindAgentParams`). A send or restore refuses
+   * unless the Fleet row it acts on was listed by this same process, and
+   * refuses when it is absent: a restarted daemon reuses agent ids.
+   */
+  incarnation?: string;
 }
 
 export type VoiceActionContext = {
@@ -762,6 +769,16 @@ export type VoiceActionContext = {
    * nothing was restored, or `undefined`.
    */
   restoreFleetMessage: (dispatcher?: FleetDispatcherTarget) => string | undefined | void;
+  /**
+   * Issue #2616 — "I checked, clear this" on a "Message the dispatcher"
+   * field's Not confirmed warning: every such warning in that one field goes,
+   * and nothing is sent. A click passes a context bound to its own field;
+   * voice the overview's, which clears the field of the dispatcher the user
+   * named (`dispatcher`, {@link FleetDispatcherTarget}), or of the one
+   * dispatcher whose field warns when they named none. It answers why nothing
+   * was cleared, or `undefined`.
+   */
+  dismissFleetMessageWarning: (dispatcher?: FleetDispatcherTarget) => string | undefined | void;
   /**
    * Issue #2616 — open what a checked reference of a Fleet view names, by its
    * words: an issue or pull request in the app's browser at the address the
@@ -1819,6 +1836,19 @@ export const VOICE_ACTIONS = {
     needs: ["restoreFleetMessage"],
     run: (context: Pick<VoiceActionContext, "restoreFleetMessage"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "fleetDispatcher">) => {
       const refused = context.restoreFleetMessage(target?.fleetDispatcher);
+      if (typeof refused === "string") context.reportRefused?.(refused);
+    },
+  },
+  /* Issue #2616 — "I checked, clear this" under a dispatcher's message field
+     whose answer was lost: the user checked whether the dispatcher got it,
+     and the field's Not confirmed warnings go. Nothing is sent, and what the
+     field holds stays. */
+  dismissFleetMessageWarning: {
+    label: "Clear a dispatcher message field's Not confirmed warning",
+    voice: true,
+    needs: ["dismissFleetMessageWarning"],
+    run: (context: Pick<VoiceActionContext, "dismissFleetMessageWarning"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "fleetDispatcher">) => {
+      const refused = context.dismissFleetMessageWarning(target?.fleetDispatcher);
       if (typeof refused === "string") context.reportRefused?.(refused);
     },
   },
@@ -3007,7 +3037,7 @@ export type PullRequestContext = Pick<VoiceActionContext, "openPullRequest" | "o
 export type VoiceOverviewContext = Pick<VoiceActionContext, "openNewAgent" | "closeNewAgent" | "openDirectory" | "goToParentDirectory" | "useThisDirectory" | "filterDirectories" | "clearDirectoryFilter" | NewAgentFormMember | "confirmStopAgent" | "confirmCloseOrchestration" | "confirmGenerateConfig" | "scrollDashboard" | "revealAgent" | "showHostMetrics" | "closeHostMetrics" | "showDashboardCounters" | "closeDashboardCounters" | "showInterruptedWork" | "hideInterruptedWork" | "interruptedDialog" | AgentCardMember>;
 
 /** PRD #2374 — the agent cards' members, served by the overview. */
-type AgentCardMember = "setOverviewMode" | "refreshFleetView" | "pressFleetControl" | "sendFleetControlAgain" | "dismissFleetUncertain" | "pickFleetChoice" | "unpickFleetChoice" | "clearFleetChoice" | "messageFleetDispatcher" | "restoreFleetMessage" | "openFleetReference" | "toggleFleetItem" | "showAgentCard" | "stepAgentCard" | "setNeedsYouFilter" | "closeCardReview" | "runCardAction" | "confirmCardAction" | "toggleOverviewRowMenu" | "setCardTree" | "openCardReference" | "runCardActionBatch" | "clearCardSelection" | "toggleCardSelected" | "runSelectionBatch" | "sendCardBatch" | "closeCardBatch" | CardActionsEditorMember;
+type AgentCardMember = "setOverviewMode" | "refreshFleetView" | "pressFleetControl" | "sendFleetControlAgain" | "dismissFleetUncertain" | "pickFleetChoice" | "unpickFleetChoice" | "clearFleetChoice" | "messageFleetDispatcher" | "restoreFleetMessage" | "dismissFleetMessageWarning" | "openFleetReference" | "toggleFleetItem" | "showAgentCard" | "stepAgentCard" | "setNeedsYouFilter" | "closeCardReview" | "runCardAction" | "confirmCardAction" | "toggleOverviewRowMenu" | "setCardTree" | "openCardReference" | "runCardActionBatch" | "clearCardSelection" | "toggleCardSelected" | "runSelectionBatch" | "sendCardBatch" | "closeCardBatch" | CardActionsEditorMember;
 
 /** PRD #2374 decision 2026-11-24 — the card actions editor's members, served by the overview. */
 /** PR #2491 decision 2026-11-25 — "open card actions" with several daemons and none named: the sentence, and the daemons to choose from. */
