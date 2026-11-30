@@ -469,3 +469,224 @@ describe("RoleCommandsPanel migration banner", () => {
     expect(screen.queryByTestId("role-commands-migration")).toBeNull();
   });
 });
+
+/** The deck's agents, as `newAgentOptions` answers them. */
+const DECK_AGENTS = { kind: "deck" as const, authoringKinds: [], agents: [{ id: "claude", displayName: "Claude Code" }, { id: "opencode", displayName: "OpenCode" }, { id: "codex", displayName: "Codex" }] };
+
+/** A review whose planner declares `claude` and whose builder declares none. */
+function reviewWithAgents(): ProjectTrust {
+  return review({
+    roles: [
+      { name: "planner", command: "claude", agent: "claude", edit: { name: "planner", command: "claude" }, start: true, clear: false },
+      { name: "builder", command: "codex", edit: { name: "builder", command: "codex" }, start: false, clear: true },
+    ],
+  });
+}
+
+async function agentField(role: string) {
+  return (await screen.findByLabelText(`Agent for ${role}`)) as HTMLSelectElement;
+}
+
+describe("RoleCommandsPanel agent selector (issue #824, Greptile P1)", () => {
+  /**
+   * Scenario: open the sheet on an orchestration whose planner declares
+   * claude. Each role's Agent selector offers the deck's agents and shows the
+   * declared one (or Not declared). Change the planner's command to a codex
+   * command and its agent to Codex, and Save: the planner is sent with
+   * `agent = "codex"` beside its new command.
+   */
+  it("sends the role's agent when the user chose another one", async () => {
+    const runtime = { ...runtimeWith({ projectTrustState: vi.fn(async () => reviewWithAgents()) }), newAgentOptions: vi.fn(async () => DECK_AGENTS) };
+    renderPanel(runtime);
+    const planner = await agentField("planner");
+    await waitFor(() => expect(within(planner).getAllByRole("option").map((option) => option.getAttribute("value"))).toEqual(["claude", "opencode", "codex"]));
+    expect(planner).toHaveValue("claude");
+    expect(await agentField("builder")).toHaveValue("");
+    expect(within(await agentField("builder")).getByRole("option", { name: "Not declared" })).toBeInTheDocument();
+    expect(runtime.newAgentOptions).toHaveBeenCalledWith(DECK);
+
+    fireEvent.change(await commandField("planner"), { target: { value: "codex --full-auto" } });
+    fireEvent.change(planner, { target: { value: "codex" } });
+    expect(screen.getByText("1 changed")).toBeVisible();
+    fireEvent.click(screen.getByTestId("role-commands-save"));
+    await waitFor(() => expect(runtime.setProjectRoleCommands).toHaveBeenCalledWith(TARGET, "revision-1", [{ name: "planner", command: "codex --full-auto", agent: "codex" }]));
+  });
+
+  /** Scenario: a role whose agent alone changed is saved with its command as it is, and the agent. */
+  it("saves a changed agent with the unchanged command", async () => {
+    const runtime = { ...runtimeWith({ projectTrustState: vi.fn(async () => reviewWithAgents()) }), newAgentOptions: vi.fn(async () => DECK_AGENTS) };
+    renderPanel(runtime);
+    const builder = await agentField("builder");
+    await waitFor(() => expect(within(builder).getAllByRole("option")).toHaveLength(4));
+    fireEvent.change(builder, { target: { value: "codex" } });
+    fireEvent.click(screen.getByTestId("role-commands-save"));
+    await waitFor(() => expect(runtime.setProjectRoleCommands).toHaveBeenCalledWith(TARGET, "revision-1", [{ name: "builder", command: "codex", agent: "codex" }]));
+  });
+
+  /**
+   * Scenario: the user picks another agent, then picks the declared one
+   * again, and changes only the command. Nothing about the agent is sent.
+   */
+  it("sends no agent when the choice is the declared one", async () => {
+    const runtime = { ...runtimeWith({ projectTrustState: vi.fn(async () => reviewWithAgents()) }), newAgentOptions: vi.fn(async () => DECK_AGENTS) };
+    renderPanel(runtime);
+    const planner = await agentField("planner");
+    await waitFor(() => expect(within(planner).getAllByRole("option")).toHaveLength(3));
+    fireEvent.change(planner, { target: { value: "opencode" } });
+    fireEvent.change(planner, { target: { value: "claude" } });
+    expect(screen.getByText("No changes")).toBeVisible();
+    fireEvent.change(await commandField("planner"), { target: { value: "claude --model opus" } });
+    fireEvent.click(screen.getByTestId("role-commands-save"));
+    await waitFor(() => expect(runtime.setProjectRoleCommands).toHaveBeenCalledWith(TARGET, "revision-1", [{ name: "planner", command: "claude --model opus" }]));
+  });
+
+  /** Scenario: without the deck's agent list the selector offers only what the role declares, and is still read. */
+  it("offers only the declared agent when the deck's agents cannot be read", async () => {
+    const runtime = { ...runtimeWith({ projectTrustState: vi.fn(async () => reviewWithAgents()) }), newAgentOptions: vi.fn(async () => { throw new Error("no answer"); }) };
+    renderPanel(runtime);
+    await commandField("planner");
+    await waitFor(() => expect(runtime.newAgentOptions).toHaveBeenCalled());
+    expect(within(await agentField("planner")).getAllByRole("option").map((option) => option.getAttribute("value"))).toEqual(["claude"]);
+  });
+});
+
+describe("RoleCommandsPanel when the save's outcome is not known (issue #824, Qodo)", () => {
+  /**
+   * Scenario: the save gets no answer the editor can read — the app gave up
+   * waiting, or the connection was lost. The sheet does not say nothing was
+   * saved: it says the outcome is not known, keeps the edit and offers Reload.
+   */
+  it.each([
+    "SetProjectRoleCommands: the deck did not answer within 15 s",
+    "the connection to the daemon was lost",
+  ])("says the outcome of %s is not known and offers Reload", async (message) => {
+    const runtime = runtimeWith({ setProjectRoleCommands: vi.fn(async () => { throw new Error(message); }) });
+    renderPanel(runtime);
+    fireEvent.change(await commandField("builder"), { target: { value: "codex --fast" } });
+    fireEvent.click(screen.getByTestId("role-commands-save"));
+    const said = await screen.findByTestId("role-commands-refused");
+    expect(said).toHaveTextContent("It is not known whether the commands were saved");
+    expect(said).not.toHaveTextContent("Nothing was saved");
+    expect(within(said).getByTestId("role-commands-reload")).toBeVisible();
+    expect(await commandField("builder")).toHaveValue("codex --fast");
+  });
+
+  /**
+   * Scenario: the daemon wrote the file but could not read the new text
+   * back. The sheet says it was saved and needs approving, tells the app, and
+   * reads the project again for the new text.
+   */
+  it("says a write the daemon could not read back was saved, and reads the file again", async () => {
+    const onSaved = vi.fn();
+    const runtime = runtimeWith({ setProjectRoleCommands: vi.fn(async () => { throw new Error("saved-unread: the deck wrote the file but could not read it back"); }) });
+    render(<RoleCommandsPanel open onClose={vi.fn()} runtime={runtime} deckId={DECK} project={PROJECT} onChooseProject={vi.fn()} onReapprove={vi.fn()} onSaved={onSaved} />);
+    fireEvent.change(await commandField("builder"), { target: { value: "codex --fast" } });
+    vi.mocked(runtime.projectTrustState).mockResolvedValueOnce(review({ state: "changed", configRevision: "revision-2", roles: [{ name: "planner", command: "claude", edit: { name: "planner", command: "claude" }, start: true, clear: false }, { name: "builder", command: "codex --fast", edit: { name: "builder", command: "codex --fast" }, start: false, clear: true }] }));
+    fireEvent.click(screen.getByTestId("role-commands-save"));
+    expect(await screen.findByTestId("role-commands-saved")).toHaveTextContent("could not read the new text back");
+    expect(screen.queryByTestId("role-commands-refused")).toBeNull();
+    expect(onSaved).toHaveBeenCalledWith(TARGET);
+    await waitFor(() => expect(runtime.projectTrustState).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByText("No changes")).toBeVisible());
+    expect(screen.getByTestId("role-commands-saved")).toBeVisible();
+  });
+});
+
+describe("RoleCommandsPanel keeps the user's edits (issue #824, Greptile P2)", () => {
+  const STORED_PLANNER = [
+    { id: "profile-planner", roleId: "planner", role: "Planner", provider: "Custom", cli: "sh", model: "", effort: "medium", commandMode: "custom", command: "my-planner --go", customCommand: "my-planner --go", permissionMode: "default", enabled: true, savedToProject: false },
+  ];
+
+  /**
+   * Scenario: the user types a new builder command, then writes a saved
+   * planner command from the migration banner. The write names only the
+   * planner; once it is written the builder's typed command is still in the
+   * form, laid over the new text, and can be saved next.
+   */
+  it("keeps typed commands of roles a migration write did not name", async () => {
+    window.localStorage.setItem(LEGACY_KEY, JSON.stringify(STORED_PLANNER));
+    const runtime = runtimeWith({
+      setProjectRoleCommands: vi.fn(async () => review({ state: "changed", configRevision: "revision-2", roles: [{ name: "planner", command: "my-planner --go", edit: { name: "planner", command: "my-planner --go" }, start: true, clear: false }, { name: "builder", command: "codex", edit: { name: "builder", command: "codex" }, start: false, clear: true }] })),
+    });
+    renderPanel(runtime);
+    fireEvent.change(await commandField("builder"), { target: { value: "codex --typed" } });
+    fireEvent.click(within(await screen.findByTestId("role-commands-migration")).getByTestId("role-commands-write-saved"));
+    await waitFor(() => expect(runtime.setProjectRoleCommands).toHaveBeenCalledWith(TARGET, "revision-1", [{ name: "planner", command: "my-planner --go" }]));
+    expect(await screen.findByTestId("role-commands-saved")).toBeVisible();
+    expect(await commandField("planner")).toHaveValue("my-planner --go");
+    expect(await commandField("builder")).toHaveValue("codex --typed");
+    expect(screen.getByText("1 changed")).toBeVisible();
+
+    vi.mocked(runtime.setProjectRoleCommands).mockResolvedValueOnce(review({ state: "changed", configRevision: "revision-3" }));
+    fireEvent.click(screen.getByTestId("role-commands-save"));
+    await waitFor(() => expect(runtime.setProjectRoleCommands).toHaveBeenLastCalledWith(TARGET, "revision-2", [{ name: "builder", command: "codex --typed" }]));
+  });
+
+  /**
+   * Scenario: a save is refused as stale and Reload's read fails. The sheet
+   * keeps the text it showed and the user's edit, says the read failed, and
+   * offers Retry; Retry reads again, and the edit is laid over the new text.
+   */
+  it("keeps the last text and the edits when Reload fails, and offers Retry", async () => {
+    const runtime = runtimeWith({
+      setProjectRoleCommands: vi.fn(async () => { throw new Error("stale-revision: the project config changed since it was read"); }),
+    });
+    renderPanel(runtime);
+    fireEvent.change(await commandField("builder"), { target: { value: "codex --fast" } });
+    fireEvent.click(screen.getByTestId("role-commands-save"));
+    const refused = await screen.findByTestId("role-commands-refused");
+
+    vi.mocked(runtime.projectTrustState).mockRejectedValueOnce(new Error("the connection to the daemon was lost"));
+    fireEvent.click(within(refused).getByTestId("role-commands-reload"));
+    const failed = await screen.findByTestId("role-commands-reload-failed");
+    expect(failed).toHaveTextContent("could not be read again");
+    expect(failed).toHaveTextContent("the connection to the daemon was lost");
+    expect(screen.queryByTestId("role-commands-unavailable")).toBeNull();
+    expect(await commandField("builder")).toHaveValue("codex --fast");
+    expect(await commandField("planner")).toHaveValue("claude");
+
+    vi.mocked(runtime.projectTrustState).mockResolvedValueOnce(review({ configRevision: "revision-9", roles: [{ name: "planner", command: "claude --new", edit: { name: "planner", command: "claude --new" }, start: true, clear: false }, { name: "builder", command: "codex", edit: { name: "builder", command: "codex" }, start: false, clear: true }] }));
+    fireEvent.click(within(failed).getByTestId("role-commands-retry"));
+    await waitFor(async () => expect(await commandField("planner")).toHaveValue("claude --new"));
+    expect(screen.queryByTestId("role-commands-reload-failed")).toBeNull();
+    expect(await commandField("builder")).toHaveValue("codex --fast");
+    vi.mocked(runtime.setProjectRoleCommands).mockResolvedValueOnce(review({ state: "changed", configRevision: "revision-10" }));
+    fireEvent.click(screen.getByTestId("role-commands-save"));
+    await waitFor(() => expect(runtime.setProjectRoleCommands).toHaveBeenLastCalledWith(TARGET, "revision-9", [{ name: "builder", command: "codex --fast" }]));
+  });
+});
+
+describe("RoleCommandsPanel migration agent (issue #824, Greptile P1)", () => {
+  const codexProfile = { id: "profile-planner", roleId: "planner", role: "Planner", provider: "OpenAI", cli: "codex", model: "gpt-5", effort: "medium", commandMode: "custom", command: "codex --full-auto", customCommand: "codex --full-auto", permissionMode: "default", enabled: true, savedToProject: false };
+
+  /**
+   * Scenario: a saved planner profile launched codex, and the planner
+   * declares claude. The banner row says the agent will be codex and the
+   * write sends it beside the command.
+   */
+  it("writes the agent a saved profile names when the role declares another", async () => {
+    window.localStorage.setItem(LEGACY_KEY, JSON.stringify([codexProfile]));
+    const runtime = { ...runtimeWith({ projectTrustState: vi.fn(async () => reviewWithAgents()) }), newAgentOptions: vi.fn(async () => DECK_AGENTS) };
+    renderPanel(runtime);
+    const banner = await screen.findByTestId("role-commands-migration");
+    await waitFor(() => expect(within(banner).getByTestId("role-commands-migration-agent")).toHaveTextContent("Agent: codex (the file declares claude)."));
+    fireEvent.click(within(banner).getByTestId("role-commands-write-saved"));
+    await waitFor(() => expect(runtime.setProjectRoleCommands).toHaveBeenCalledWith(TARGET, "revision-1", [{ name: "planner", command: "codex --full-auto", agent: "codex" }]));
+  });
+
+  /**
+   * Scenario: the saved profile's CLI and provider name two different
+   * agents, so it names no one agent: the row says the agent stays as
+   * declared, and the write sends none.
+   */
+  it("leaves the agent alone when the saved profile names none or two", async () => {
+    window.localStorage.setItem(LEGACY_KEY, JSON.stringify([{ ...codexProfile, provider: "Anthropic" }]));
+    const runtime = { ...runtimeWith({ projectTrustState: vi.fn(async () => reviewWithAgents()) }), newAgentOptions: vi.fn(async () => DECK_AGENTS) };
+    renderPanel(runtime);
+    const banner = await screen.findByTestId("role-commands-migration");
+    await waitFor(() => expect(runtime.newAgentOptions).toHaveBeenCalled());
+    expect(within(banner).getByTestId("role-commands-migration-agent")).toHaveTextContent("Agent stays claude: the saved profile does not name one agent.");
+    fireEvent.click(within(banner).getByTestId("role-commands-write-saved"));
+    await waitFor(() => expect(runtime.setProjectRoleCommands).toHaveBeenCalledWith(TARGET, "revision-1", [{ name: "planner", command: "codex --full-auto" }]));
+  });
+});

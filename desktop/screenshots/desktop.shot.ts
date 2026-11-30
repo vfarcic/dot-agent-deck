@@ -696,6 +696,10 @@ async function roleCommandsEditor(page: Page, mode = "1"): Promise<Locator> {
   await page.getByTestId("open-agent-profiles").click();
   const panel = page.getByTestId("agent-profiles-panel");
   await expect(panel.getByTestId("role-commands-role")).toHaveCount(2);
+  // The Agent selectors offer the deck's agents once its list is read.
+  await expect(panel.getByLabel("Agent for planner").locator("option[value=codex]")).toHaveCount(1);
+  await expect(panel.getByLabel("Agent for planner")).toHaveValue("claude");
+  await expect(panel.getByLabel("Agent for builder")).toHaveValue("codex");
   return panel;
 }
 
@@ -706,15 +710,17 @@ desktopScenario("role-commands", async (page) => {
 });
 
 // Commands an earlier version kept on this device: the planner's matches a
-// role of `demo-loop`, the release one does not.
+// role of `demo-loop` and names the agent it already declares, the release one
+// does not match.
 desktopScenario("role-commands-migration", async (page) => {
   await page.addInitScript(() => {
-    const profile = (id: string, command: string) => ({ id, roleId: id, role: id, provider: "Custom", cli: "sh", model: "", effort: "medium", commandMode: "custom", command, customCommand: command, permissionMode: "default", enabled: true, savedToProject: false });
+    const profile = (id: string, command: string) => ({ id, roleId: id, role: id, provider: "Anthropic", cli: command.split(" ")[0], model: "", effort: "medium", commandMode: "custom", command, customCommand: command, permissionMode: "default", enabled: true, savedToProject: false });
     window.localStorage.setItem("dot-agent-deck.desktop.agent-profiles.v1.fixture", JSON.stringify([profile("planner", "claude --model opus --permission-mode plan"), profile("release", "devbox run release")]));
   });
   const panel = await roleCommandsEditor(page);
   const banner = panel.getByTestId("role-commands-migration");
   await expect(banner.getByTestId("role-commands-migration-row")).toHaveCount(1);
+  await expect(banner.getByTestId("role-commands-migration-agent")).toHaveText("Agent stays claude, as the saved profile names.");
   await expect(banner.getByTestId("role-commands-migration-unused")).toHaveText("Not used here: release.");
 });
 
@@ -772,6 +778,7 @@ desktopScenario("role-commands-review", async (page) => {
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole("button", { name: "Approve", exact: true })).toBeVisible();
   await expect(dialog.getByRole("button", { name: "Approve and start" })).toHaveCount(0);
+  await expect(dialog.getByTestId("project-trust-intro")).toHaveText(/^Approving lets the next start/);
   await expect(dialog).toContainText("codex --model gpt-5.6-sol --sandbox workspace-write");
 });
 

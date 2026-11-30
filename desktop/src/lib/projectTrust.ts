@@ -27,6 +27,12 @@ export const NOT_APPROVED_BEFORE = "not approved before";
 export const CHANGED_SINCE_APPROVAL = "changed since you approved it";
 /** The sentence above the roles, the TUI prompt's. */
 export const TRUST_INTRO = "Starting it runs these commands and gives these prompts to its agents. Approve only what you trust.";
+/**
+ * The sentence above the roles in the review after a role-commands save
+ * (issue #824), whose Approve starts nothing: approving is what lets a later
+ * start run them.
+ */
+export const TRUST_INTRO_APPROVE_ONLY = "Approving lets the next start of this orchestration run these commands and give these prompts to its agents. Approve only what you trust.";
 /** The approve button, the TUI's `a approve and start`. */
 export const APPROVE_AND_START = "Approve and start";
 /** The approve button while the approval is under way. */

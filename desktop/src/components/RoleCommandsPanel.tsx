@@ -7,32 +7,47 @@ import {
   EDIT_IN_FILE,
   LIVE_ORCHESTRATION_WARNING,
   NOTHING_TO_SAVE,
+  NO_AGENT_DECLARED,
   RELOAD,
+  RETRY,
   REVIEW_AND_APPROVE,
   SAVED_NOTICE,
+  SAVED_UNREAD_NOTICE,
   WRITES_PROJECT_FILE,
   changedRoles,
+  declaredAgent,
   draftOf,
+  draftsOf,
   editableCommand,
   forgetLegacyProfiles,
   initialDrafts,
+  isSavedUnread,
   legacyEdits,
   planLegacyProfiles,
   readLegacyProfiles,
   refusalSentence,
+  reloadFailedSentence,
+  unwrittenDrafts,
   withDraft,
   type LegacyProfileCommand,
+  type RoleAgentChoice,
   type RoleCommandEdit,
   type RoleCommandsTarget,
 } from "../lib/roleCommands";
-import type { DaemonResolvedProject } from "../types";
+import type { DaemonResolvedProject, NewAgentOptions } from "../types";
 import { SelectDeckNote } from "./SelectDeckNote";
 
-/** The three deck calls the editor makes. A runtime without the last two keeps it read-only. */
+/**
+ * The deck calls the editor makes. A runtime without the second and third
+ * keeps it read-only; one without `newAgentOptions` offers no other agent
+ * than each role declares.
+ */
 export interface RoleCommandsRuntime {
   projectTrustState?: (target: ProjectTrustTarget) => Promise<ProjectTrust>;
   projectRoleCommandsSupport?: (deckId: string) => Promise<string | undefined>;
   setProjectRoleCommands?: (target: RoleCommandsTarget, expectedRevision: string, roles: RoleCommandEdit[]) => Promise<ProjectTrust>;
+  /** The deck's agents, which the New agent form offers too: the Agent selector's choices. */
+  newAgentOptions?: (deckId: string) => Promise<NewAgentOptions>;
 }
 
 interface RoleCommandsPanelProps {
@@ -64,12 +79,26 @@ type Loaded =
 
 /** What the last save said: a notice, or a refusal and whether Reload is offered. */
 type Outcome =
-  | { kind: "saved"; target: RoleCommandsTarget }
+  | { kind: "saved"; target: RoleCommandsTarget; unread?: boolean }
   | { kind: "nothing" }
   | { kind: "refused"; sentence: string; reload: boolean };
 
 function messageOf(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
+}
+
+/** The agents a deck's New agent options name, as the Agent selector offers them. */
+function agentChoices(options: NewAgentOptions): RoleAgentChoice[] {
+  const agents = options.kind === "deck" ? options.agents : options.desktopAgents;
+  return agents.map((agent) => ({ id: agent.id, displayName: agent.displayName }));
+}
+
+/** The user's changes as drafts: commands and agents, by raw role name. */
+function keptOf(edits: readonly RoleCommandEdit[]): { commands: Record<string, string>; agents: Record<string, string> } {
+  return {
+    commands: Object.fromEntries(edits.map((edit) => [edit.name, edit.command])),
+    agents: Object.fromEntries(edits.flatMap((edit) => (edit.agent ? [[edit.name, edit.agent]] : []))),
+  };
 }
 
 /**
@@ -89,7 +118,9 @@ function messageOf(cause: unknown): string {
  * commands, with **Write to this orchestration** and **Forget saved commands**.
  *
  * It edits each role's raw text (`edit`), never the escaped display string,
- * and a role whose command it cannot show as written is read-only here. Every
+ * and a role whose command it cannot show as written is read-only here. Each
+ * role's Agent selector offers the deck's agents; a role's `agent` is sent
+ * only when the user chose another one. Every
  * read and save belongs to the session that started it — one open sheet on
  * one target (deck, project, orchestration) — and an answer that arrives
  * after the sheet closed or moved to another target changes nothing.
@@ -100,7 +131,13 @@ export function RoleCommandsPanel({ open, onClose, runtime, deckId, allDecks = f
   const [loaded, setLoaded] = useState<Loaded>({ kind: "loading" });
   const [support, setSupport] = useState<string | undefined>();
   const [drafts, setDrafts] = useState<Record<string, string>>({}); // voice-registry-exempt: the command fields' text, typed into the form
+  const [agentDrafts, setAgentDrafts] = useState<Record<string, string>>({}); // voice-registry-exempt: the Agent selectors' choices, picked in the form
+  const [agents, setAgents] = useState<RoleAgentChoice[]>([]);
   const [saving, setSaving] = useState(false);
+  /* A Reload under way: the last text and the user's changes stay shown. */
+  const [reloading, setReloading] = useState(false);
+  /* Why the last Reload failed, with the last text still shown. */
+  const [reloadError, setReloadError] = useState<string>();
   const [outcome, setOutcome] = useState<Outcome>();
   const [legacy, setLegacy] = useState<LegacyProfileCommand[] | undefined>(() => readLegacyProfiles());
   /* The read this sheet is waiting for: an answer to an older one is dropped. */
@@ -129,17 +166,27 @@ export function RoleCommandsPanel({ open, onClose, runtime, deckId, allDecks = f
   const runtimeRef = useRef(runtime);
   runtimeRef.current = runtime;
 
-  /** Read the orchestration's roles again; `kept` are commands the user changed, laid over what is read. */
-  const load = async (kept: Readonly<Record<string, string>>) => {
+  /**
+   * Read the orchestration's roles again; `kept` are the commands and agents
+   * the user changed, laid over what is read. A Reload (`again`) keeps the
+   * text it has while it reads, and keeps it, with the user's changes, when
+   * the read fails, offering Retry (issue #824, Greptile).
+   */
+  const load = async (kept: ReturnType<typeof keptOf>, again = false) => {
     const target = targetRef.current;
     if (!target) return;
     const runtime = runtimeRef.current;
     const mine = session.current;
     const read = ++reads.current;
-    setLoaded({ kind: "loading" });
+    if (again) setReloading(true);
+    else setLoaded({ kind: "loading" });
+    setReloadError(undefined);
     const supported = runtime.projectRoleCommandsSupport && runtime.setProjectRoleCommands
       ? runtime.projectRoleCommandsSupport(target.deckId).catch((cause: unknown) => messageOf(cause))
       : Promise.resolve(READ_ONLY_RUNTIME);
+    const offered = runtime.newAgentOptions
+      ? runtime.newAgentOptions(target.deckId).then(agentChoices, () => undefined)
+      : Promise.resolve(undefined);
     let answer: Loaded;
     try {
       if (!runtime.projectTrustState) throw new Error(READ_ONLY_RUNTIME);
@@ -148,33 +195,52 @@ export function RoleCommandsPanel({ open, onClose, runtime, deckId, allDecks = f
     } catch (cause) {
       answer = { kind: "unavailable", reason: `The daemon could not show this orchestration's commands (${messageOf(cause)}).` };
     }
-    const reason = await supported;
+    const [reason, choices] = await Promise.all([supported, offered]);
     if (read !== reads.current || mine !== session.current) return;
+    setReloading(false);
+    if (choices) setAgents(choices);
+    if (again && answer.kind === "unavailable") {
+      // The sheet still holds the text it read before and the user's changes.
+      setReloadError(reloadFailedSentence(answer.reason));
+      return;
+    }
     setSupport(reason);
     setLoaded(answer);
-    if (answer.kind === "view") setDrafts(initialDrafts(answer.view, kept));
+    if (answer.kind === "view") {
+      setDrafts(initialDrafts(answer.view, kept.commands));
+      setAgentDrafts(draftsOf(kept.agents));
+    }
   };
   const loadRef = useRef(load);
   loadRef.current = load;
+  /** The user's changes to roles `written` does not name, as {@link load} keeps them. */
+  function unwrittenKept(written: readonly RoleCommandEdit[]): ReturnType<typeof keptOf> {
+    const current = loaded.kind === "view" ? changedRoles(loaded.view, drafts, agentDrafts) : [];
+    const kept = keptOf(current);
+    return { commands: unwrittenDrafts(kept.commands, written), agents: unwrittenDrafts(kept.agents, written) };
+  }
 
   useEffect(() => {
     // A new session: whatever the last one was waiting for no longer lands.
     session.current += 1;
     reads.current += 1;
     setSaving(false);
+    setReloading(false);
+    setReloadError(undefined);
     setOutcome(undefined);
     if (!open || !targetKey) return;
     setDrafts({});
-    void loadRef.current({});
+    setAgentDrafts({});
+    void loadRef.current({ commands: {}, agents: {} });
   }, [open, targetKey]);
 
   if (!open) return null;
 
   const view = loaded.kind === "view" ? loaded.view : undefined;
-  const writable = view !== undefined && support === undefined && !saving;
-  const edits = view ? changedRoles(view, drafts) : [];
+  const writable = view !== undefined && support === undefined && !saving && !reloading;
+  const edits = view ? changedRoles(view, drafts, agentDrafts) : [];
   const live = project !== undefined && liveDirectories.includes(project.path);
-  const plan = view && legacy ? planLegacyProfiles(legacy, view) : undefined;
+  const plan = view && legacy ? planLegacyProfiles(legacy, view, agents) : undefined;
 
   const write = async (roles: RoleCommandEdit[]) => {
     if (!target || !view || !runtime.setProjectRoleCommands) return false;
@@ -203,14 +269,29 @@ export function RoleCommandsPanel({ open, onClose, runtime, deckId, allDecks = f
       // The save's answer is the newest read of this target: an older read
       // still under way must not replace it.
       reads.current += 1;
+      setReloading(false);
+      setReloadError(undefined);
       setLoaded({ kind: "view", view: next });
-      setDrafts(initialDrafts(next));
+      // Changes to roles this write did not name stay in the form (a
+      // migration write names only the saved profiles' roles).
+      const kept = unwrittenKept(roles);
+      setDrafts(initialDrafts(next, kept.commands));
+      setAgentDrafts(draftsOf(kept.agents));
       setOutcome(next.state === "approved" ? { kind: "nothing" } : { kind: "saved", target });
       onSaved?.(target);
       return true;
     } catch (cause) {
       if (mine !== session.current) return false;
-      const said = refusalSentence(messageOf(cause), target.orchestration);
+      const message = messageOf(cause);
+      if (isSavedUnread(message)) {
+        // Written, but the daemon could not read the new text back: say it
+        // was saved, and read the file again for the new text.
+        setOutcome({ kind: "saved", target, unread: true });
+        onSaved?.(target);
+        void load(unwrittenKept(roles), true);
+        return true;
+      }
+      const said = refusalSentence(message, target.orchestration);
       setOutcome({ kind: "refused", sentence: said.sentence, reload: said.reload });
       return false;
     } finally {
@@ -220,8 +301,10 @@ export function RoleCommandsPanel({ open, onClose, runtime, deckId, allDecks = f
 
   const save = () => { void write(edits); };
   /* Reload keeps what the user changed, so a stale save can be made again on the new text. */
-  const reload = () => { setOutcome(undefined); void load(view ? Object.fromEntries(changedRoles(view, drafts).map((edit) => [edit.name, edit.command])) : {}); };
-  const reset = () => { if (view) setDrafts(initialDrafts(view)); };
+  const reload = () => { setOutcome(undefined); void load(keptOf(edits), true); };
+  /* Retry after a failed Reload: the save's notice, if any, stays. */
+  const retry = () => { void load(keptOf(edits), true); };
+  const reset = () => { if (view) { setDrafts(initialDrafts(view)); setAgentDrafts({}); } };
   const writeLegacy = () => { if (plan) void write(legacyEdits(plan)); };
   const forgetLegacy = () => { forgetLegacyProfiles(); setLegacy(readLegacyProfiles()); };
   const reapprove = () => { if (outcome?.kind === "saved") onReapprove(outcome.target); };
@@ -269,6 +352,7 @@ export function RoleCommandsPanel({ open, onClose, runtime, deckId, allDecks = f
                         <strong>{row.roleShown}</strong>
                         <span>Saved: <code>{row.storedShown || "(empty)"}</code></span>
                         <span>In the file: <code>{row.currentShown}</code></span>
+                        {!row.issue && <span data-testid="role-commands-migration-agent">{row.agentNote}</span>}
                         {row.issue && <small className="command-error"><AlertTriangle size={11} /> {row.issue} It will not be written.</small>}
                       </li>
                     ))}
@@ -292,20 +376,38 @@ export function RoleCommandsPanel({ open, onClose, runtime, deckId, allDecks = f
                   const key = role.edit?.name;
                   const command = editableCommand(role);
                   const editable = key !== undefined && command !== undefined;
+                  const declared = declaredAgent(role);
+                  const chosen = editable ? draftOf(agentDrafts, key) ?? declared : declared;
                   return (
-                    <label className="form-wide" key={key ?? `${index}\u0000${role.name}`} data-testid="role-commands-role">
-                      <span>{role.name}{role.start ? <em className="start-role">START</em> : null}{role.agent !== undefined ? <small> · agent {role.agent}</small> : null}</span>
-                      <textarea aria-label={`Command for ${role.name}`} rows={2} value={editable ? draftOf(drafts, key) ?? command : role.command} spellCheck={false} readOnly={!writable || !editable} onChange={(event) => { if (editable) setDrafts((current) => withDraft(current, key, event.target.value)); }} />
-                      {!editable && <small data-testid="role-commands-edit-in-file">{EDIT_IN_FILE}</small>}
-                    </label>
+                    <div className="form-wide role-commands-role" key={key ?? `${index}\u0000${role.name}`} data-testid="role-commands-role">
+                      <label>
+                        <span>{role.name}{role.start ? <em className="start-role">START</em> : null}</span>
+                        <textarea aria-label={`Command for ${role.name}`} rows={2} value={editable ? draftOf(drafts, key) ?? command : role.command} spellCheck={false} readOnly={!writable || !editable} onChange={(event) => { if (editable) setDrafts((current) => withDraft(current, key, event.target.value)); }} />
+                        {!editable && <small data-testid="role-commands-edit-in-file">{EDIT_IN_FILE}</small>}
+                      </label>
+                      <label className="role-commands-agent">
+                        <span>Agent</span>
+                        <select aria-label={`Agent for ${role.name}`} value={chosen} disabled={!writable || !editable} onChange={(event) => { if (editable) setAgentDrafts((current) => withDraft(current, key, event.target.value)); }}>
+                          {declared === "" && <option value="">{NO_AGENT_DECLARED}</option>}
+                          {declared !== "" && !agents.some((agent) => agent.id === declared) && <option value={declared}>{declared}</option>}
+                          {agents.map((agent) => <option key={agent.id} value={agent.id}>{agent.displayName} ({agent.id})</option>)}
+                        </select>
+                      </label>
+                    </div>
                   );
                 })}
               </div>
             )}
 
+            {reloadError !== undefined && (
+              <div className="role-commands-outcome command-error" role="alert" data-testid="role-commands-reload-failed">
+                <AlertTriangle size={15} /><span>{reloadError}</span>
+                <button type="button" className="button secondary" onClick={retry} data-testid="role-commands-retry"><RefreshCw size={14} /> {RETRY}</button>
+              </div>
+            )}
             {outcome?.kind === "saved" && (
               <div className="role-commands-outcome" role="status" data-testid="role-commands-saved">
-                <ShieldCheck size={15} /><span>{SAVED_NOTICE}</span>
+                <ShieldCheck size={15} /><span>{outcome.unread ? SAVED_UNREAD_NOTICE : SAVED_NOTICE}</span>
                 <button type="button" className="button secondary" onClick={reapprove} data-testid="role-commands-reapprove">{REVIEW_AND_APPROVE}</button>
               </div>
             )}

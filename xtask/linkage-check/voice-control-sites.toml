@@ -685,6 +685,12 @@ reason = "Agent profiles sheet, the role-commands editor (experimental; its open
 
 [[site]]
 file = "desktop/src/components/RoleCommandsPanel.tsx"
+handler = "onChange"
+code = "(event) => { if (editable) setAgentDrafts((current) => withDraft(current, key, event.target.value)); }"
+reason = "Agent profiles sheet, the role-commands editor (experimental; its opener `openAgentProfiles` is `no_voice`, issue #824): choosing a role's agent beside its command: field editing in a typed form, saved only by Save to project; follows the sheet's classification."
+
+[[site]]
+file = "desktop/src/components/RoleCommandsPanel.tsx"
 handler = "onClick"
 code = "reset"
 reason = "Agent profiles sheet, the role-commands editor (experimental; its opener `openAgentProfiles` is `no_voice`, issue #824): Undo changes discards the typed edits; follows the sheet's classification."
@@ -693,7 +699,13 @@ reason = "Agent profiles sheet, the role-commands editor (experimental; its open
 file = "desktop/src/components/RoleCommandsPanel.tsx"
 handler = "onClick"
 code = "reload"
-reason = "Agent profiles sheet, the role-commands editor (experimental; its opener `openAgentProfiles` is `no_voice`, issue #824): Reload re-reads the project's commands after a stale save; follows the sheet's classification."
+reason = "Agent profiles sheet, the role-commands editor (experimental; its opener `openAgentProfiles` is `no_voice`, issue #824): Reload re-reads the project's commands after a stale save or a save whose outcome is not known; follows the sheet's classification."
+
+[[site]]
+file = "desktop/src/components/RoleCommandsPanel.tsx"
+handler = "onClick"
+code = "retry"
+reason = "Agent profiles sheet, the role-commands editor (experimental; its opener `openAgentProfiles` is `no_voice`, issue #824): Retry re-reads the project's commands after a failed Reload; follows the sheet's classification."
 
 [[site]]
 file = "desktop/src/components/RoleCommandsPanel.tsx"

@@ -946,6 +946,7 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 /* Issue #824 — the Agent Profiles sheet as a role-commands editor. */
 .role-commands-form .form-heading label { min-width: 220px; }
 .role-commands-list { padding: 16px 28px; }
+.role-commands-role { display: grid; grid-template-columns: minmax(0, 1fr) minmax(160px, 220px); gap: 12px; align-items: start; }
 .role-commands-list label > span .start-role { margin-left: 6px; padding: 2px 4px; border-radius: 2px; color: var(--teal); background: var(--teal-soft); font-style: normal; letter-spacing: .08em; }
 .role-commands-list label > span small { margin-left: 6px; color: var(--muted); font-size: var(--text-xs); letter-spacing: 0; text-transform: none; }
 .role-commands-migration { margin: 12px 28px 0; padding: 12px 14px; display: flex; flex-direction: column; gap: 8px; border: 1px solid var(--amber-edge); border-radius: 4px; color: var(--ink); background: var(--amber-soft); }
@@ -1477,6 +1478,7 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
   .project-library nav > button { min-width: 210px; }
   .form-grid { grid-template-columns: 1fr; }
   .form-wide { grid-column: auto; }
+  .role-commands-role { grid-template-columns: 1fr; }
   .sheet-footer > div > span { display: none; }
   .orchestration-editor-row { grid-template-columns: 25px minmax(0, 1fr); }
   .orchestration-launch-form { grid-template-columns: 1fr; }

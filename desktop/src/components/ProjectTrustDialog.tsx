@@ -24,6 +24,7 @@ import {
   START_LABEL,
   START_TRUE,
   TRUST_INTRO,
+  TRUST_INTRO_APPROVE_ONLY,
   TRUST_TITLE,
   trustStateWords,
   type ShownReview,
@@ -158,7 +159,7 @@ export function ProjectTrustDialog({ review, onApprove, onCancel }: { review: Sh
         {view.configDir && <div className="trust-field"><span className="trust-label">Config in:</span> <span className="trust-value">{view.configDir}</span></div>}
         <div className="trust-field"><span className="trust-label">Orchestration:</span> <span className="trust-value" data-testid="project-trust-orchestration">{view.orchestration}</span></div>
         <div className="trust-field"><span className="trust-label">State:</span> <strong className="trust-mark" data-testid="project-trust-state">{trustStateWords(view)}</strong></div>
-        <p className="trust-intro">{TRUST_INTRO}</p>
+        <p className="trust-intro" data-testid="project-trust-intro">{review.approveOnly ? TRUST_INTRO_APPROVE_ONLY : TRUST_INTRO}</p>
         {view.roles.map((role, index) => (
           <div className="trust-role" key={`${index}-${role.name}`} data-testid="project-trust-role">
             <div className="trust-field"><span className="trust-label">Role:</span> <strong className="trust-value">{role.name}</strong>{role.change && <strong className="trust-mark" data-testid="project-trust-role-change"> {role.change}</strong>}</div>

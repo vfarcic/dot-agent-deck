@@ -566,6 +566,12 @@ export const FIXTURE_ROLE_COMMANDS: Readonly<Record<string, string>> = {
   builder: "codex",
 };
 
+/** The `agent` each of `demo-loop`'s roles declares on a fixture deck (issue #824's Agent selector). */
+export const FIXTURE_ROLE_AGENTS: Readonly<Record<string, string>> = {
+  planner: "claude",
+  builder: "codex",
+};
+
 /**
  * The agent registry a fixture deck reports, shaped as `new-agent-options`
  * reports the real one: each entry's first basename as the id, its label, its

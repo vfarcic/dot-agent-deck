@@ -1,4 +1,4 @@
-import { createFixtureCardCatalog, createFixtureFleet, fixtureFleetViews, fleetViewScene, docsAgentCards, docsBatchAgentCards, docsBatchExecuteFailure, fleetAgentCards, treeAgentCards, DOCS_TRUST_ORCHESTRATION, DOCS_TRUST_REMOVED_ROLES, DOCS_TRUST_ROLES, createFixtureStartedAgent, FIXTURE_RESTART_AFTER_MS, restartedFixtureSnapshot, FIXTURE_APP_VERSION, FIXTURE_DAEMON_VERSION, FIXTURE_UPGRADE_STEP_MS, FIXTURE_DEFAULT_COMMANDS, FIXTURE_HOMES, fixtureAgentRegistry, fixtureDirectoryTree, fixtureProjectOrchestrations, FIXTURE_ROLE_COMMANDS, fixtureVoiceCommands, nextFixtureAgentId, fixtureVoiceHeard, fixtureVoiceScript, fixtureVoiceStatus, fixtureVoiceTranscription, resolveFixtureQuestion, resolveFixtureVoice, FIXTURE_REMOTE_DAEMON_ID, type FixtureState } from "../data/fixture";
+import { createFixtureCardCatalog, createFixtureFleet, fixtureFleetViews, fleetViewScene, docsAgentCards, docsBatchAgentCards, docsBatchExecuteFailure, fleetAgentCards, treeAgentCards, DOCS_TRUST_ORCHESTRATION, DOCS_TRUST_REMOVED_ROLES, DOCS_TRUST_ROLES, createFixtureStartedAgent, FIXTURE_RESTART_AFTER_MS, restartedFixtureSnapshot, FIXTURE_APP_VERSION, FIXTURE_DAEMON_VERSION, FIXTURE_UPGRADE_STEP_MS, FIXTURE_DEFAULT_COMMANDS, FIXTURE_HOMES, fixtureAgentRegistry, fixtureDirectoryTree, fixtureProjectOrchestrations, FIXTURE_ROLE_AGENTS, FIXTURE_ROLE_COMMANDS, fixtureVoiceCommands, nextFixtureAgentId, fixtureVoiceHeard, fixtureVoiceScript, fixtureVoiceStatus, fixtureVoiceTranscription, resolveFixtureQuestion, resolveFixtureVoice, FIXTURE_REMOTE_DAEMON_ID, type FixtureState } from "../data/fixture";
 import { voicePagesDirectory, voicePagesOrchestrations } from "../data/fixtureCrowded";
 import { actionErrorFrom, LaunchCleanupError, startDaemonErrorFrom } from "./actionError";
 import { PartialSettingsSaveError, partialSettingsSave } from "./settingsError";
@@ -3874,7 +3874,7 @@ class FixtureDeckBridge implements DeckBridge {
    */
   private roleCommandsMode = "";
   /** Issue #824 — the commands saved in this preview, per deck, project and orchestration, and each one's revision and approved revision. */
-  private roleCommandEdits = new Map<string, { commands: Record<string, string>; revision: number; approved: number }>();
+  private roleCommandEdits = new Map<string, { commands: Record<string, string>; agents?: Record<string, string>; revision: number; approved: number }>();
   /** PRD #2174 — whether the star reminder was answered in this preview. */
   private starAnswered = false;
   /** PRD #1223 M4 — the command each fixture deck last started a plain agent with, as the live crate keeps it: per deck, in memory. */
@@ -4843,9 +4843,10 @@ class FixtureDeckBridge implements DeckBridge {
       state: changed ? "changed" : "approved",
       roles: roles.map((role) => {
         const command = edited?.commands[role.name] ?? FIXTURE_ROLE_COMMANDS[role.name] ?? "";
-        const moved = changed && command !== (FIXTURE_ROLE_COMMANDS[role.name] ?? "");
+        const agent = edited?.agents?.[role.name] ?? FIXTURE_ROLE_AGENTS[role.name];
+        const moved = changed && (command !== (FIXTURE_ROLE_COMMANDS[role.name] ?? "") || agent !== FIXTURE_ROLE_AGENTS[role.name]);
         // The crate's raw twin (`DesktopRoleEditable`): the fixture's text needs no escaping.
-        return { name: role.name, ...(moved ? { change: "changed" as const } : {}), command, start: role.start, clear: true, edit: { name: role.name, command } };
+        return { name: role.name, ...(moved ? { change: "changed" as const } : {}), command, ...(agent === undefined ? {} : { agent }), start: role.start, clear: true, edit: { name: role.name, command } };
       }),
       removedRoles: [],
       digest: `fixture-digest-${revision}`,
@@ -4886,8 +4887,12 @@ class FixtureDeckBridge implements DeckBridge {
       throw new Error("stale-revision: the project config changed since it was read, so nothing was written; read it again and redo the change");
     }
     const commands = { ...edited.commands };
-    roles.forEach((role) => { commands[role.name] = role.command; });
-    this.roleCommandEdits.set(key, { commands, revision: edited.revision + 1, approved: edited.approved });
+    const agents = { ...edited.agents };
+    roles.forEach((role) => {
+      commands[role.name] = role.command;
+      if (role.agent !== undefined) agents[role.name] = role.agent;
+    });
+    this.roleCommandEdits.set(key, { commands, agents, revision: edited.revision + 1, approved: edited.approved });
     return this.projectTrustState(target);
   }
 
