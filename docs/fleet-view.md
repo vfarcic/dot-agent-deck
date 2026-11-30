@@ -54,10 +54,10 @@ A dispatcher usually shows each thing that needs you as an **item**: one pull re
 - **What it is about**: the pull request, issue, `main`'s CI or agent, with the deck's own badge and title, which you can click to open.
 - **Why it is here**: the dispatcher's one-line summary.
 - **What it recommends**: the dispatcher's recommendation, when it has one.
-- **Its buttons**: the next actions, on the item itself, so a button always acts on the thing beside it.
+- **Its buttons**: the next actions the dispatcher offers, shown on the item beside its summary and what it is about.
 - **Details**: anything more the dispatcher has to say, such as a unit's progress or a timeline. Details are closed at first; press **Details** to show them, and again to hide them. Fleet remembers which items you opened while the view stays the same.
 
-When the deck asks a dispatcher for a view, it asks for the components your app can draw, so you see items only from a deck and an app that both have them. If two copies of the app of different versions both ask one dispatcher for a view, it composes for the older one, and the newer one shows the same view. If a view ever holds a part your app cannot draw, that part reads "This part needs a newer version of the app." and the rest of the view is drawn as usual; upgrade the app to see it.
+When the deck asks a dispatcher for a view, it asks for the components your app can draw, so you see items only from a deck and an app that both have them. When copies of the app of different versions ask one dispatcher for a view before it has answered, the deck asks for a view the older one can draw. If a view ever holds a part your app cannot draw, that part reads "This part needs a newer version of the app." and the rest of the view is drawn as usual; upgrade the app to see it.
 
 ## Act on it
 

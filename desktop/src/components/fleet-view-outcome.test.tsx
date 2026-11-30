@@ -112,4 +112,40 @@ describe("desktop/fleet-view — a message's latest outcome (issue #2616, review
     expect(article()).not.toHaveTextContent(/Not sent: max_deliver/);
     expect(runtime.sendFleetViewMessage).toHaveBeenCalledTimes(1);
   });
+
+  /// Scenario: B is sent at revision 7 and listed not delivered (out of attempts) while a newer draft fills the field, so Restore message offers it; the dispatcher then publishes revision 8 with B still not delivered, and a later listing shows B delivered. The offer is withdrawn across the revision change and the newer draft stays.
+  it("desktop/fleet-view/023: a later delivery withdraws the restore offer after the view has moved on", async () => {
+    const views = fleetViews(messagesWith([]));
+    const runtime = { ...fleetRuntime(views), sendFleetViewMessage: vi.fn(async (_request: { requestId: string; text: string }) => ({ messageId: "m-accepted" })) };
+    const tree = (current: FleetViews = views) => <AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: current } }} onNavigate={() => undefined} />;
+    const drawn = render(tree());
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    const article = () => screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
+    const field = () => within(article()).getByRole("textbox", { name: MESSAGE_LABEL });
+    const restore = () => within(article()).queryByRole("button", { name: "Restore message" });
+    fireEvent.change(field(), { target: { value: "Late B across revisions." } });
+    await act(async () => { fireEvent.click(within(article()).getByRole("button", { name: "Send" })); });
+    const draft = "Newer draft C stays across revisions.";
+    fireEvent.change(field(), { target: { value: draft } });
+    const [[request]] = runtime.sendFleetViewMessage.mock.calls;
+    const listing = (state: "delivered" | "not_delivered", viewRevision: number) => {
+      const next = structuredClone(views);
+      next.dispatchers[0].view!.revision = viewRevision;
+      const delivery = { ...request, sourceComponentId: "fleet-view-message", sentAt: SENT_AT, revision: 7, state, ...(state === "not_delivered" ? { detail: "max_deliver" } : {}) };
+      next.dispatchers[0].deliveries = [delivery];
+      return next;
+    };
+    drawn.rerender(tree(listing("not_delivered", 7)));
+    expect(restore()).toBeEnabled();
+    expect(field()).toHaveValue(draft);
+    // The dispatcher publishes revision 8 while B is still listed not delivered: the offer stands.
+    drawn.rerender(tree(listing("not_delivered", 8)));
+    expect(restore()).toBeEnabled();
+    expect(field()).toHaveValue(draft);
+    // The inbox records B's late acknowledgement.
+    drawn.rerender(tree(listing("delivered", 8)));
+    expect(restore(), "a delivery after the view moved on still withdraws the offer to restore that message").toBeNull();
+    expect(field()).toHaveValue(draft);
+    expect(runtime.sendFleetViewMessage).toHaveBeenCalledTimes(1);
+  });
 });

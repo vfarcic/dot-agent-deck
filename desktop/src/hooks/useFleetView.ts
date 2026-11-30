@@ -435,11 +435,26 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
         next.delete(key);
         continue;
       }
-      if (entry.sent === undefined || entry.sent.length === 0) continue;
+      if ((entry.sent === undefined || entry.sent.length === 0) && entry.recoverRequestId === undefined) continue;
       const row = fleetViews?.[deckId]?.dispatchers.find((listed) => listed.dispatcherPaneId === pane && listed.agentId === agentId && (listed.incarnation ?? listedBy ?? "") === incarnation);
       if (row === undefined) continue;
       const revision = row.view?.revision ?? 0;
       let changed = entry;
+      /* The offer outlives its followed request once the view moves past it (review round 5, B1), so it is checked against the row's own listing: delivered after all withdraws it, whatever is still followed. */
+      if (changed.recoverRequestId !== undefined) {
+        const offered = row.deliveries.find((listed) => listed.requestId === changed.recoverRequestId);
+        if (offered !== undefined && listedOutcome(offered)?.state === "delivered") {
+          const { recover: _recover, recoverRequestId: _id, ...rest } = changed;
+          changed = rest;
+        }
+      }
+      if (entry.sent === undefined || entry.sent.length === 0) {
+        if (changed !== entry) {
+          next ??= new Map(current);
+          next.set(key, changed);
+        }
+        continue;
+      }
       const followed: FleetSentMessage[] = [];
       for (const sent of entry.sent) {
         const delivery = row.deliveries.find((listed) => listed.requestId === sent.requestId);
