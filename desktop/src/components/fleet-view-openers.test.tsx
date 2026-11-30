@@ -120,7 +120,8 @@ describe("desktop/fleet-view — what a checked reference opens (issue #2616, PR
   });
   afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks(); window.localStorage.clear(); });
 
-  it("an issue reference the deck checked at its own repository's pull request page opens on click", async () => {
+  /// Scenario: click an issue reference checked at its own repository's pull request page. The in-app browser opens that checked page without a stale-reference warning.
+  it("desktop/fleet-view/026: an issue reference the deck checked at its own repository's pull request page opens on click", async () => {
     const url = `https://github.com/${REPO}/pull/7`;
     const { host } = drawShell(referenceViews(issueFact(url)));
     await act(async () => { fireEvent.click(opener(screen.getByTestId("fleet-view-ref-reference"))); });
@@ -129,7 +130,8 @@ describe("desktop/fleet-view — what a checked reference opens (issue #2616, PR
     expect(screen.queryByText(/no longer names this page/)).toBeNull();
   });
 
-  it("the same issue reference opens by voice", async () => {
+  /// Scenario: speak the checked issue title when GitHub resolved it to a pull request page. The in-app browser opens that checked page.
+  it("desktop/fleet-view/026: the same issue reference opens by voice", async () => {
     const url = `https://github.com/${REPO}/pull/7`;
     const { host, resolveVoice } = drawSpoken(referenceViews(issueFact(url)), TITLE);
     await act(async () => { fireEvent.click(screen.getByTestId("voice-trigger")); });
@@ -138,19 +140,21 @@ describe("desktop/fleet-view — what a checked reference opens (issue #2616, PR
     await waitFor(() => expect(host.open).toHaveBeenCalledWith(url, expect.any(Object)));
   });
 
-  it("a GitHub repository name in another case is the same repository", async () => {
+  /// Scenario: click a checked issue reference whose pull request URL uses another case for the repository name. The in-app browser opens the checked URL.
+  it("desktop/fleet-view/026: a GitHub repository name in another case is the same repository", async () => {
     const url = "https://github.com/O/R/pull/7";
     const { host } = drawShell(referenceViews(issueFact(url)));
     await act(async () => { fireEvent.click(opener(screen.getByTestId("fleet-view-ref-reference"))); });
     await waitFor(() => expect(host.open).toHaveBeenCalledWith(url, expect.any(Object)));
   });
 
+  /// Scenario: attempt to open an issue reference checked at a mismatched or nested pull request page. The app offers no successful browser navigation.
   it.each([
     ["another number", `https://github.com/${REPO}/pull/8`, {}],
     ["another repository", "https://github.com/someone/else/pull/7", {}],
     ["a repository the check does not name", `https://github.com/${REPO}/pull/7`, { repo: "" }],
     ["a page below the pull request", `https://github.com/${REPO}/pull/7/files`, {}],
-  ] as const)("an issue reference checked at a pull request page with %s is refused", async (_case, url, overrides) => {
+  ] as const)("desktop/fleet-view/026: an issue reference checked at a pull request page with %s is refused", async (_case, url, overrides) => {
     const { host } = drawShell(referenceViews(issueFact(url, overrides)));
     const reference = screen.getByTestId("fleet-view-ref-reference");
     const button = reference.matches("button, a[href], [role=button], [role=link]") ? reference : within(reference).queryByRole("button") ?? within(reference).queryByRole("link");
@@ -159,7 +163,8 @@ describe("desktop/fleet-view — what a checked reference opens (issue #2616, PR
     expect(host.open).not.toHaveBeenCalled();
   });
 
-  it("the default branch's CI is titled by the branch the deck checked", async () => {
+  /// Scenario: click the checked CI reference for a repository whose default branch is trunk. The in-app browser names trunk and opens the checked commit page.
+  it("desktop/fleet-view/019: the default branch's CI is titled by the branch the deck checked", async () => {
     const { views, url } = mainCiViews("trunk");
     const { host } = drawShell(views);
     await act(async () => { fireEvent.click(opener(screen.getByTestId("fleet-view-ref-main"))); });
@@ -170,7 +175,8 @@ describe("desktop/fleet-view — what a checked reference opens (issue #2616, PR
     await waitFor(() => expect(host.open).toHaveBeenCalledWith(url, expect.any(Object)));
   });
 
-  it("with no branch in the check, the title names the default branch without guessing it", async () => {
+  /// Scenario: click a checked CI reference that has no branch name. The browser title says default branch without guessing main.
+  it("desktop/fleet-view/019: with no branch in the check, the title names the default branch without guessing it", async () => {
     const { views } = mainCiViews(undefined);
     drawShell(views);
     await act(async () => { fireEvent.click(opener(screen.getByTestId("fleet-view-ref-main"))); });

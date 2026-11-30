@@ -261,7 +261,7 @@ function renderFleetSpoken(invoke: string, action: string, text?: string, layout
   views.dispatchers[0].checkedRefs = { reference: { type: "reference", field: "reference", kind: "issue", claim: "o/r#7", repo: "o/r", number: 7, url: "https://github.com/o/r/issues/7", result: { status: "checked", title: "Fleet voice decision", state: "open", checked_at: COMPOSED_AT, stale: false } } };
   const sendFleetViewMessage = vi.fn(async (_request: { dispatcherPaneId: string; text: string; requestId: string }) => ({ messageId: "m-voice-message" }));
   const base = fleetRuntime(views);
-  if (navigation) base.desktopFeatures = { ...DEFAULT_DESKTOP_FEATURES, ...base.desktopFeatures, showDeck: true };
+  if (navigation) base.desktopFeatures = { ...(base.desktopFeatures ?? DEFAULT_DESKTOP_FEATURES), showDeck: true };
   const second = { ...structuredClone(views.dispatchers[0]), dispatcherPaneId: messaging?.stacked === "different-decks" ? PANE : "second-fleet-pane", agentId: "second-fleet-dispatcher", name: "Second dispatcher" };
   const secondAgent = { ...base.snapshot.agents[0], id: second.agentId, displayName: second.name, paneId: second.dispatcherPaneId, daemonId: messaging?.stacked === "different-decks" ? "other-fleet-deck" : DECK };
   if (messaging?.sameName) {

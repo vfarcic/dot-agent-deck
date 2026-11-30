@@ -18618,9 +18618,10 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 - **Platform coverage:** browser-independent React behavior.
 
 ##### desktop/fleet-view/019 — Main CI opens the deck-checked commit checks page.
-- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-items.test.tsx`).
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-items.test.tsx`, `desktop/src/components/fleet-view-openers.test.tsx`).
 - **Agent:** none; synthetic checked commit and native browser host.
 - **Asserts:** main's CI state is visible and its accessible opener hands the deck's repository/commit URL to the browser host, ignoring a composition URL.
+- **Default branch title:** the browser names the branch the deck checked, including `trunk`; when the check names no branch, it says default branch without guessing `main`.
 - **Does not assert:** live workflow retrieval or GitHub's page contents.
 - **Platform coverage:** browser-independent React behavior.
 
@@ -18674,9 +18675,10 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 - **Platform coverage:** browser-independent React behavior.
 
 ##### desktop/fleet-view/026 — A spoken Fleet reference opens the checked issue in the app.
-- **Layer:** desktop jsdom (`desktop/src/components/AgentCardsVoice.test.tsx`), real shell, voice panel and dispatch seam.
+- **Layer:** desktop jsdom (`desktop/src/components/AgentCardsVoice.test.tsx`, `desktop/src/components/fleet-view-openers.test.tsx`), real shell, voice panel and dispatch seam.
 - **Agent:** none; microphone and resolved utterance stand-ins.
 - **Asserts:** opening a reference by its checked title shows the issue's in-app GitHub browser.
+- **Issue resolved to pull request:** click and voice open the checked pull request page when its repository and number match the issue reference, allowing case differences in repository names. A different number or repository, an absent checked repository, or a nested pull request page is refused.
 - **Collapsed Details:** a checked reference inside Details is refused by voice with an instruction to open Details, and opens normally once its Details is expanded.
 - **Does not assert:** native page loading, transcription or model command selection.
 - **Platform coverage:** browser-independent React behavior.
