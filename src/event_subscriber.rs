@@ -213,8 +213,8 @@ pub async fn run(client: DaemonClient, state: SharedState, config: SubscriberCon
                             applied(&event);
                         }
                     }
-                    // PRD #120: a daemon-spawned orchestration (issue
-                    // dispatch). Queue it for the render loop, which owns
+                    // A daemon-spawned orchestration (`dispatch
+                    // --orchestration`, a scheduled fire). Queue it for the render loop, which owns
                     // the TabManager + pane controller and builds the
                     // live tab. The subscriber task can't touch those.
                     Ok(Some(BroadcastMsg::OrchestrationSurface(surface))) => {

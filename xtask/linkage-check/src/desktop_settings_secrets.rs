@@ -720,10 +720,14 @@ const PINNED_TS_FIELDS: [(&str, &str, &str); 37] = [
 /// exists to force: the guard reddened on the merge that brought #827's pin and
 /// #819's deletion together, which is the mechanism working rather than failing.
 ///
-/// Issue #1045 renamed the desktop's "workflow" to the TUI's "orchestration", so
-/// the role-order key moved to `ORCHESTRATION_STORAGE_KEY`. The old one stays
-/// pinned as `LEGACY_WORKFLOW_STORAGE_KEY` because `App.tsx` still reads it once,
-/// to migrate a saved order, and then removes it.
+/// Issue #824 retired the role order (`ORCHESTRATION_STORAGE_KEY`, and the
+/// pre-#1045 `LEGACY_WORKFLOW_STORAGE_KEY`): nothing reads or writes either any
+/// more, and both stay pinned only because `App.tsx`'s one-shot startup cleanup
+/// removes them, and a `removeItem` names a key like any other access. Delete
+/// both entries with that cleanup. The agent profiles key
+/// (`LEGACY_PROFILES_KEY`, in `src/lib/roleCommands.ts`) is read only by the
+/// role-commands editor's migration banner and removed only by its Forget; the
+/// app no longer writes it. Delete it with the banner.
 const PINNED_STORAGE_KEYS: [(&str, &str, bool); 8] = [
     (
         "FIXTURE_SETTINGS_KEY",
@@ -745,8 +749,9 @@ const PINNED_STORAGE_KEYS: [(&str, &str, bool); 8] = [
         "dot-agent-deck.desktop.workflow-preview.v1",
         true,
     ),
+    // Issue #824: read only by the migration banner, removed by its Forget.
     (
-        "STORAGE_KEY",
+        "LEGACY_PROFILES_KEY",
         "dot-agent-deck.desktop.agent-profiles.v1",
         true,
     ),

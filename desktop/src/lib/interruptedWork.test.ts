@@ -30,7 +30,7 @@ const COPIED = [
   "REFUSED_AMBIGUOUS", "REFUSED_PLAIN_AGENT", "REFUSED_NO_WORKTREE", "REFUSED_NOT_LINKED_WORKTREE", "REFUSED_BRANCH_MISMATCH", "REFUSED_NOT_OWNED", "REFUSED_NEWER_RUN",
   "REFUSED_OWNER_UNCONFIRMED",
   "REFUSED_STILL_IN_USE", "REFUSED_IN_USE_UNKNOWN", "REFUSED_NOT_RECORDED", "REFUSED_UNKNOWN",
-  "NOTHING_INTERRUPTED", "LIST_INCOMPLETE", "LIST_REFRESH_FAILED", "INTERRUPTED_UNREAD", "LABEL_ISSUE", "LABEL_BRANCH", "LABEL_WORKTREE", "LABEL_FOLDER", "LABEL_STARTED_BY", "LABEL_LAST_ENTRY",
+  "NOTHING_INTERRUPTED", "LIST_INCOMPLETE", "LIST_REFRESH_FAILED", "INTERRUPTED_UNREAD", "LABEL_BRANCH", "LABEL_WORKTREE", "LABEL_FOLDER", "LABEL_STARTED_BY", "LABEL_LAST_ENTRY",
   "LABEL_GIT", "LABEL_REPORT", "LABEL_PROGRESS", "ITEM_CUT", "LABEL_NESTED_WORKTREE", "REPORT_CUT", "REPORT_UNREADABLE", "NOTHING_DISMISSED",
   "UNSUPPORTED", "DAEMON_FAILED", "DISMISS_STOPPED_REPLACED", "DISMISS_STOPPED_FAILED",
   "RESTORE_ACTION", "RESTORE_AND_CONTINUE", "RESTORE_ONLY", "START_OVER",
@@ -63,8 +63,7 @@ describe("the interrupted work wording", () => {
     expect(words.dismissAllQuestion(3)).toBe("Dismiss all: 3 interrupted items from before the restart? [y/N]");
     expect(rust).toContain('"{DISMISS_ALL_ACTION}: {}? [y/N] "');
     expect(words.kindLabel("unit")).toBe("Unit");
-    expect(words.kindLabel("issue_dispatch")).toBe("Issue dispatch");
-    expect(rust).toContain('ItemKind::IssueDispatch => "Issue dispatch"');
+    expect(rust).toContain('ItemKind::Unit => "Unit"');
     expect(words.progressLine({ attempts: 3, roles: ["orchestrator", "coder"], delegations: 4, delegations_done: 2 })).toBe("3 attempts; roles orchestrator, coder; 2 of 4 delegations done");
     expect(words.progressLine({ attempts: 1, delegations: 1, delegations_done: 0 })).toBe("1 attempt; 0 of 1 delegation done");
     expect(rust).toContain('"{} of {} {noun} done"');

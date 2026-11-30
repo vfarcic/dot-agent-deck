@@ -33,9 +33,9 @@ dot-agent-deck config get default_command     # prints: claude
 What it affects:
 
 - **TUI, `Ctrl+n` New Agent form:** the **Command** field is pre-filled with `default_command`. When `default_command` is empty, it is pre-filled with the deck's last command (below); with neither, it starts blank. A blank command starts your shell. The field is only pre-filled, never run until you submit.
-- **TUI, the schedule, `schedule: issues` and dispatcher modes:** a blank **Command** becomes `default_command`, or `claude` when that is empty, because these modes need an agent rather than a shell. The Schedules manager's **Add** and **Edit** pre-fill **Command** the same way.
+- **TUI, the schedule and dispatcher modes:** a blank **Command** becomes `default_command`, or `claude` when that is empty, because these modes need an agent rather than a shell. The Schedules manager's **Add** and **Edit** pre-fill **Command** the same way.
 - **Desktop app, New agent:** the **Command** field is pre-filled with the chosen daemon's `default_command`, else that deck's last command (below), else blank. A blank command starts the daemon's default shell for a plain agent; for the schedule and dispatcher modes a blank command becomes `default_command`, or `claude` when that is empty.
-- **Daemon:** a scheduled issue-dispatch task with no `command` starts `default_command`, or Claude Code when it is empty. A single-agent `dot-agent-deck dispatch` starts the same command as the agent that dispatched it, and `default_command` (or Claude Code) only when that agent was started with no command or with one that only opens a shell. The daemon reads the file each time, so no restart is needed.
+- **Daemon:** a single-agent `dot-agent-deck dispatch` starts the same command as the agent that dispatched it, and `default_command` (or Claude Code) only when that agent was started with no command or with one that only opens a shell. The daemon reads the file each time, so no restart is needed.
 
 The **last command** is the most recent command started from a New Agent form on that deck, from the TUI or the desktop app. The deck remembers it on its own host, so it survives restarting the TUI, the app or the daemon, and both clients offer the same one. Each deck remembers its own last command. When the TUI attaches to a deck that has none yet, it hands that deck the command the TUI last started, from whichever deck that was, so a deck can start out offering a command first used on another. A deck from a release before this one does not remember it: there the TUI offers the last command it started (kept in `session.toml`) and the desktop app the last command it started on that deck since the app was opened.
 
@@ -273,7 +273,7 @@ Each topic or pool name must be 1–64 lowercase letters, digits or hyphens, sta
 
 ## Turn on experimental features
 
-Some new surfaces ship behind one switch, `experimental`, which is off by default. In the TUI it enables, among others, the `Ctrl+e` command-entry lock in orchestration tabs; in the desktop app, the deck screen, the Projects, Orchestrations and Agent Profiles screens, and the Dashboard's [Fleet view](fleet-view.md).
+Some new surfaces ship behind one switch, `experimental`, which is off by default. In the TUI it adds an `experimental: on` label to the bottom row of the screen; in the desktop app, the deck screen, the Projects, Orchestrations and Agent Profiles screens, and the Dashboard's [Fleet view](fleet-view.md).
 
 For the TUI and the daemon, either set it in the project's `.dot-agent-deck.toml`:
 
@@ -288,7 +288,7 @@ or set `DOT_AGENT_DECK_EXPERIMENTAL=1` in the environment, which wins over the f
 - The daemon's value is fixed by where and how it was started. A daemon started from another directory, or before you set the variable, keeps its own value; stop it with `dot-agent-deck daemon stop` and relaunch.
 - The desktop app does not look for a project file. It reads `DOT_AGENT_DECK_EXPERIMENTAL`, or else the file named by `DOT_AGENT_DECK_FEATURES_CONFIG`, from its own environment once at startup, so set one of them before launching the app.
 
-Check it worked: with `DOT_AGENT_DECK_LOG` set (see [Environment variables](#environment-variables)), the log contains `experimental flag: ON` with the file it came from. In the TUI, `Ctrl+e` in an orchestration tab responds only when the flag is on.
+Check it worked: with `DOT_AGENT_DECK_LOG` set (see [Environment variables](#environment-variables)), the log contains `experimental flag: ON` with the file it came from. In the TUI, the `experimental: on` label shows on the bottom row only when the flag is on.
 
 ## Environment variables
 

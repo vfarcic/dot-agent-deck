@@ -1544,9 +1544,9 @@ describe("TauriDeckBridge", () => {
   it("carries the daemon's recorded authoring kind through unchanged, and absence as absence", async () => {
     const { mapDesktopSnapshot } = await import("./bridge");
     const reported = structuredClone(snapshot);
-    reported.agents[0].authoringKind = "schedule-issues";
+    reported.agents[0].authoringKind = "schedule";
 
-    expect(mapDesktopSnapshot(reported).agents[0]?.authoringKind).toBe("schedule-issues");
+    expect(mapDesktopSnapshot(reported).agents[0]?.authoringKind).toBe("schedule");
     expect(mapDesktopSnapshot(structuredClone(snapshot)).agents[0]?.authoringKind).toBeUndefined();
   });
 
@@ -2165,7 +2165,7 @@ describe("FixtureDeckBridge scenarios", () => {
     await bridge.connect();
     for (const deckId of [FIXTURE_REMOTE_DAEMON_ID, FIXTURE_DAEMON_ID]) {
       const options = await bridge.newAgentOptions(deckId);
-      expect(options).toMatchObject({ authoringKinds: ["schedule", "schedule-issues", "dispatcher"] });
+      expect(options).toMatchObject({ authoringKinds: ["schedule", "dispatcher"] });
       expect(options).not.toHaveProperty("experimental");
     }
     const started = await bridge.runAction({ type: "start_agent", deckId: FIXTURE_REMOTE_DAEMON_ID, command: "claude", cwd: "/home/build/scratch", displayName: "scratch", authoringKind: "dispatcher" });

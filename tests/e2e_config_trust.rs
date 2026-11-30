@@ -19,9 +19,8 @@
 //!   controls from project-chosen names.
 //!
 //! Every role command is a token-free stand-in (`env TRUST_ROLE=<role> cat`,
-//! `sleep 600`). `config-trust/schedule/002`, `/004` and `/006` live in
-//! `e2e_issue_dispatch.rs` beside the `gh` stub they need, and `config-trust/live/001` in
-//! `e2e_config_trust_live.rs` (lane 2).
+//! `sleep 600`). `config-trust/live/001` lives in `e2e_config_trust_live.rs`
+//! (lane 2).
 
 dot_agent_deck_test_harness::link!();
 #[path = "support/inbox_view.rs"]

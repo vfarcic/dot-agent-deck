@@ -53,7 +53,6 @@ fn journal_restore_001_single_agents_offer_resume_from_the_latest_session() {
     for (launch, kind) in [
         (Launch::Pane, ItemKind::Agent),
         (Launch::Dispatch, ItemKind::Unit),
-        (Launch::IssueDispatch, ItemKind::IssueDispatch),
     ] {
         // PRD #1790 stage 3 (#2492): Codex is a documented gap, listed with
         // the other gaps in `journal/restore/002`.
@@ -212,11 +211,7 @@ fn journal_restore_002_gaps_start_over_and_teams_wait_for_orchestration_restore(
         );
     }
 
-    for launch in [
-        Launch::Orchestration,
-        Launch::Dispatch,
-        Launch::IssueDispatch,
-    ] {
+    for launch in [Launch::Orchestration, Launch::Dispatch] {
         let mut j = Journal::default();
         let w = work(1);
         j.opened(&w, launch, None, Refs::default(), None);
@@ -757,48 +752,14 @@ fn a_dispatch_with_an_orchestration_child_rolls_up_to_one_unit_item() {
     );
 }
 
+/// Issue #222: a daemon from before scheduled issue dispatch was removed can
+/// still list an `issue_dispatch` item. This build reads that kind as an
+/// agent rather than failing the whole list over it.
 #[test]
-fn a_scheduled_issue_dispatch_names_its_issue_and_schedule() {
-    let mut j = Journal::default();
-    let fire = work(1);
-    j.opened(
-        &fire,
-        Launch::ScheduleFire,
-        None,
-        Refs {
-            schedule: Some("nightly".into()),
-            ..Refs::default()
-        },
-        None,
-    )
-    .closed(&fire, CloseHow::FireDone);
-    let issue = work(2);
-    let a = attempt(OLD, 2);
-    j.opened(
-        &issue,
-        Launch::IssueDispatch,
-        Some(&fire),
-        Refs {
-            issue: Some(7),
-            repo: Some("owner/name".into()),
-            branch: Some("agent/issue-7".into()),
-            ..Refs::default()
-        },
-        Some("/home/someone/code/issue-7"),
-    )
-    .started(&issue, &a)
-    .ended(&issue, &a, EndHow::Interrupted);
-
-    let list = derive_in(&j, Vec::new(), &[]);
-    assert_eq!(ids(&list), vec![issue]);
-    let item = &list.items[0];
-    assert_eq!(item.kind, ItemKind::IssueDispatch);
-    assert_eq!(
-        (item.issue, item.repo.as_deref()),
-        (Some(7), Some("owner/name"))
-    );
-    assert_eq!(item.launcher.as_deref(), Some("nightly"));
-    assert_eq!(item.worktree.as_deref(), Some("/home/someone/code/issue-7"));
+fn an_issue_dispatch_item_from_an_older_daemon_reads_as_an_agent() {
+    let kind: ItemKind = serde_json::from_value(serde_json::json!("issue_dispatch")).unwrap();
+    assert_eq!(kind, ItemKind::Agent);
+    assert_eq!(serde_json::to_value(ItemKind::Agent).unwrap(), "agent");
 }
 
 #[test]
@@ -961,13 +922,11 @@ fn the_list_serialises_with_the_agreed_field_names() {
             "agents",
             "branch",
             "id",
-            "issue",
             "kind",
             "last_entry",
             "launcher",
             "name",
             "progress",
-            "repo",
             "reports",
             "worktree"
         ]
@@ -1361,8 +1320,6 @@ fn heavy_item(n: u64, reports: usize) -> InterruptedItem {
         id: work(n),
         kind: ItemKind::Unit,
         name: Some(ugly(MAX_FIELD_BYTES * 3)),
-        issue: Some(n),
-        repo: Some(ugly(MAX_FIELD_BYTES)),
         branch: Some(ugly(MAX_FIELD_BYTES)),
         worktree: Some(ugly(MAX_FIELD_BYTES)),
         launcher: Some(ugly(MAX_FIELD_BYTES)),

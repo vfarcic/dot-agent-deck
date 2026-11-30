@@ -22,8 +22,8 @@
 //!
 //! Works roll up to one **item** per root work. From a work, the walk goes up
 //! its `parent` while the step stays inside one piece of work: a delegation
-//! into its orchestration, and an orchestration into the dispatch or
-//! scheduled issue dispatch that started it. Any other parent (the
+//! into its orchestration, and an orchestration into the dispatch that
+//! started it. Any other parent (the
 //! dispatcher's pane or orchestration, a scheduled fire) is the item's
 //! **launcher**, not part of it. An item is listed when a work under it is
 //! interrupted and no work under it has a live attempt, or when it carries a
@@ -63,10 +63,11 @@ pub enum ItemKind {
     Unit,
     /// An orchestration started from a client or by a scheduled fire.
     Orchestration,
-    /// A scheduled issue dispatch.
-    IssueDispatch,
     /// A plain agent: a pane, or a scheduled fire's pane, or a work whose
-    /// `opened` is not in the read.
+    /// `opened` is not in the read. Also what a kind this build does not know
+    /// reads as, such as the `issue_dispatch` items a daemon from before issue
+    /// #222 lists, so one such item does not fail the whole list.
+    #[serde(other)]
     Agent,
 }
 
@@ -102,11 +103,6 @@ pub struct InterruptedItem {
     /// orchestration's name.
     #[serde(default)]
     pub name: Option<String>,
-    #[serde(default)]
-    pub issue: Option<u64>,
-    /// `owner/name`.
-    #[serde(default)]
-    pub repo: Option<String>,
     #[serde(default)]
     pub branch: Option<String>,
     /// The absolute path of the directory the work ran in (a dispatched
@@ -838,7 +834,6 @@ pub const LIST_REFRESH_FAILED: &str = "The list could not be refreshed, so it ma
 pub const INTERRUPTED_UNREAD: &str =
     "The deck could not read its whole work journal, so some interrupted work may not be listed.";
 /// The labels of an item's facts.
-pub const LABEL_ISSUE: &str = "Issue";
 pub const LABEL_BRANCH: &str = "Branch";
 /// A dispatched unit's or an orchestration's directory.
 pub const LABEL_WORKTREE: &str = "Worktree";
@@ -913,7 +908,6 @@ pub fn kind_label(kind: ItemKind) -> &'static str {
     match kind {
         ItemKind::Unit => "Unit",
         ItemKind::Orchestration => "Orchestration",
-        ItemKind::IssueDispatch => "Issue dispatch",
         ItemKind::Agent => "Agent",
     }
 }
@@ -1910,7 +1904,6 @@ fn cut_fields(item: &mut InterruptedItem) {
     let mut cut = false;
     for field in [
         &mut item.name,
-        &mut item.repo,
         &mut item.branch,
         &mut item.worktree,
         &mut item.launcher,
@@ -2341,11 +2334,7 @@ impl<'a> Index<'a> {
             let parent_launch = self.opened.get(parent).map(|o| o.launch);
             let continues = matches!(
                 (opened.launch, parent_launch),
-                (Launch::Delegation, _)
-                    | (
-                        Launch::Orchestration,
-                        Some(Launch::Dispatch | Launch::IssueDispatch)
-                    )
+                (Launch::Delegation, _) | (Launch::Orchestration, Some(Launch::Dispatch))
             );
             if !continues || !visited.insert(parent) {
                 return (current, Some(parent));
@@ -2485,7 +2474,6 @@ impl<'a> Index<'a> {
         let opened = self.opened.get(root);
         let kind = match opened.map(|o| o.launch) {
             Some(Launch::Dispatch) => ItemKind::Unit,
-            Some(Launch::IssueDispatch) => ItemKind::IssueDispatch,
             Some(Launch::Orchestration | Launch::Delegation) => ItemKind::Orchestration,
             Some(Launch::Pane | Launch::ScheduleFire) | None => ItemKind::Agent,
         };
@@ -2497,10 +2485,6 @@ impl<'a> Index<'a> {
         let first_ref = |pick: &dyn Fn(&Refs) -> Option<String>| {
             ordered.iter().find_map(|w| refs_of(w).and_then(pick))
         };
-        let issue = ordered
-            .iter()
-            .find_map(|w| refs_of(w).and_then(|r| r.issue));
-        let repo = first_ref(&|r| r.repo.clone());
         let branch = first_ref(&|r| r.branch.clone());
         let orchestration = first_ref(&|r| r.orchestration.clone());
         let root_record_name = self
@@ -2512,7 +2496,6 @@ impl<'a> Index<'a> {
             ItemKind::Unit => root_record_name
                 .or(orchestration)
                 .or_else(|| root_refs.and_then(|r| r.unit_id.clone())),
-            ItemKind::IssueDispatch => root_record_name.or(orchestration),
             ItemKind::Orchestration => orchestration.or_else(|| {
                 ordered.iter().find_map(|w| {
                     self.records_of(w)
@@ -2550,8 +2533,6 @@ impl<'a> Index<'a> {
             id: root.clone(),
             kind,
             name,
-            issue,
-            repo,
             branch,
             worktree,
             launcher,
@@ -2595,7 +2576,7 @@ impl<'a> Index<'a> {
         let single = !team
             && match kind {
                 ItemKind::Agent => true,
-                ItemKind::Unit | ItemKind::IssueDispatch => attempts.len() == 1,
+                ItemKind::Unit => attempts.len() == 1,
                 ItemKind::Orchestration => false,
             };
         let omitted = attempts.len().saturating_sub(MAX_ITEM_AGENTS);

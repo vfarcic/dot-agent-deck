@@ -3782,7 +3782,7 @@ describe("the rest of the New agent form, by voice (PRD #1223)", () => {
       declareVoiceScreen,
       runAction: vi.fn(async () => ({ ok: true }) as DeckActionResult),
       listDirectories: vi.fn(async (_deckId: string, path?: string) => (path === "/home/dev/billing" ? BILLING : HOME)),
-      newAgentOptions: vi.fn(async () => ({ kind: "deck" as const, defaultCommand: "bash", agents: AGENTS, authoringKinds: options.authoringKinds ?? ["schedule", "schedule-issues", "dispatcher"] })),
+      newAgentOptions: vi.fn(async () => ({ kind: "deck" as const, defaultCommand: "bash", agents: AGENTS, authoringKinds: options.authoringKinds ?? ["schedule", "dispatcher"] })),
       newAgentOrchestrations: vi.fn(async (_deckId: string, path: string) => ({
         kind: "project" as const,
         path,
@@ -3824,7 +3824,7 @@ describe("the rest of the New agent form, by voice (PRD #1223)", () => {
     voice.deliver("mode dispatcher");
     await completeUtterance();
 
-    expect(declarations.at(-1)?.form?.modes.map((mode) => mode.label)).toEqual(["No mode", "Orch: review", "schedule", "schedule: issues", "dispatcher"]);
+    expect(declarations.at(-1)?.form?.modes.map((mode) => mode.label)).toEqual(["No mode", "Orch: review", "schedule", "dispatcher"]);
     expect(pressedMode()).toBe("dispatcher");
     expect(screen.getByTestId("voice-report")).toHaveTextContent("Mode: dispatcher.");
     expect(deck.runAction).not.toHaveBeenCalled();
@@ -3851,42 +3851,42 @@ describe("the rest of the New agent form, by voice (PRD #1223)", () => {
   });
 
   /**
-   * Scenario: on a daemon that cannot compose the `schedule: issues` seed (it
-   * does not list the kind), that chip is not offered. It is absent from the
-   * declaration, so "mode schedule: issues" is refused as not offered and the
-   * Mode is left alone.
+   * Scenario: on a daemon that cannot compose the `dispatcher` seed (it does
+   * not list the kind), that chip is not offered. It is absent from the
+   * declaration, so "mode dispatcher" is refused as not offered and the Mode
+   * is left alone.
    */
   it("refuses a chip the form does not offer", async () => {
     const voice = microphone([]);
-    const { deck, declarations } = formDeck(voice, { authoringKinds: ["schedule", "dispatcher"] });
+    const { deck, declarations } = formDeck(voice, { authoringKinds: ["schedule"] });
     render(<DeckShell runtime={deck} initialView={{ kind: "overview" }} />);
     await turnVoiceOn();
     await openForm();
 
-    voice.deliver("mode schedule: issues");
+    voice.deliver("mode dispatcher");
     await completeUtterance();
 
-    expect(declarations.at(-1)?.form?.modes.some((mode) => mode.id === "schedule-issues")).toBe(false);
-    expect(declarations.at(-1)?.form?.withheldModes).toEqual([{ id: "schedule-issues", label: "schedule: issues" }]);
-    expect(screen.getByTestId("voice-report")).toHaveTextContent("no mode the New agent form offers matches “schedule: issues”");
+    expect(declarations.at(-1)?.form?.modes.some((mode) => mode.id === "dispatcher")).toBe(false);
+    expect(declarations.at(-1)?.form?.withheldModes).toEqual([{ id: "dispatcher", label: "dispatcher" }]);
+    expect(screen.getByTestId("voice-report")).toHaveTextContent("no mode the New agent form offers matches “dispatcher”");
     expect(pressedMode()).toBe("none");
   });
 
   /**
-   * Scenario: on a daemon that lists the kind, the same chip IS declared with
-   * no experimental flag involved (issue #193), and choosing it works.
+   * Scenario: on a daemon that lists every authoring kind, the declaration
+   * withholds no mode, and choosing the schedule chip works.
    */
-  it("offers schedule: issues whenever the daemon can compose it", async () => {
+  it("withholds no chip when the daemon can compose every authoring kind", async () => {
     const voice = microphone([]);
     const { deck, declarations } = formDeck(voice);
     render(<DeckShell runtime={deck} initialView={{ kind: "overview" }} />);
     await turnVoiceOn();
     await openForm();
 
-    voice.deliver("mode schedule: issues");
+    voice.deliver("mode schedule");
     await completeUtterance();
 
-    expect(pressedMode()).toBe("schedule-issues");
+    expect(pressedMode()).toBe("schedule");
     expect(declarations.at(-1)?.form?.withheldModes).toEqual([]);
   });
 

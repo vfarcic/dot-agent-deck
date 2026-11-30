@@ -27,7 +27,7 @@ function agent(id: string, overrides: Partial<FilterAgent> = {}): FilterAgent {
 const agents: FilterAgent[] = [
   agent("dispatcher", { tab: { kind: "mode", name: "dispatcher" }, status: "working", agentType: "codex" }),
   agent("schedule", { tab: { kind: "mode", name: "schedule" }, status: "thinking", agentType: "open_code" }),
-  agent("issues", { tab: { kind: "mode", name: "schedule: issues" }, status: "waiting_for_input", agentType: "pi" }),
+  agent("nightly", { tab: { kind: "mode", name: "schedule: nightly" }, status: "waiting_for_input", agentType: "pi" }),
   agent("tester", { daemonId: "build-box", tab: { kind: "orchestration", name: "Release pipeline", roleName: "quality-checker", roleIndex: 1, isStartRole: false, orchestrationId: "run-a" }, status: "blocked", cwd: "/repos/dashboard-project", lastUserPrompt: "Fix the scroll sentinel" }),
   agent("single", { daemonId: "build-box", status: "error", agentType: "codex" }),
   agent("idle"),
@@ -42,10 +42,10 @@ function ids(active: DashboardFilter, input = agents) {
 }
 
 describe("dashboard filter", () => {
-  /// Scenario: select each kind against a fleet containing mode tabs, an orchestration role and plain agents. A schedule filter must not accidentally include the separate schedule: issues mode.
+  /// Scenario: select each kind against a fleet containing mode tabs, an orchestration role and plain agents. A schedule filter must not accidentally include a different mode whose name merely starts with schedule.
   it.each([
     ["dispatcher", ["dispatcher"]], ["schedule", ["schedule"]],
-    ["schedule-issues", ["issues"]], ["orchestration", ["tester"]],
+    ["orchestration", ["tester"]],
     ["single", ["single", "idle"]],
   ] as const)("shows only the %s kind", (kind, expected) => {
     expect(ids(filter({ kinds: [kind] }))).toEqual(expected);
@@ -54,7 +54,7 @@ describe("dashboard filter", () => {
   /// Scenario: select each user-facing status using the daemon's original facts. Thinking and Working, and Idle and Needs input, must remain independently selectable.
   it.each([
     ["working", "dispatcher"], ["thinking", "schedule"],
-    ["waiting_for_input", "issues"], ["idle", "idle"],
+    ["waiting_for_input", "nightly"], ["idle", "idle"],
     ["blocked", "tester"], ["error", "single"],
   ] as const)("shows only agents with status %s", (status, expected) => {
     expect(ids(filter({ statuses: [status] }))).toEqual([expected]);
@@ -63,7 +63,7 @@ describe("dashboard filter", () => {
   /// Scenario: choose Claude Code, Codex, OpenCode and Pi in turn. Agents are matched by their daemon-reported type rather than inferred from a label or binary name.
   it.each([
     ["claude_code", ["tester", "idle"]], ["codex", ["dispatcher", "single"]],
-    ["open_code", ["schedule"]], ["pi", ["issues"]],
+    ["open_code", ["schedule"]], ["pi", ["nightly"]],
   ] as const)("shows only agent type %s", (agentType, expected) => {
     expect(ids(filter({ agentTypes: [agentType] }))).toEqual(expected);
   });
@@ -153,17 +153,15 @@ describe("dashboard filter kinds follow what the daemon recorded", () => {
   const fleet: FilterAgent[] = [
     agent("dispatcher", { authoringKind: "dispatcher" }),
     agent("schedule", { authoringKind: "schedule" }),
-    agent("issues", { authoringKind: "schedule-issues" }),
     agent("legacy-dispatcher", { tab: { kind: "mode", name: "dispatcher" } }),
     agent("role", { tab: { kind: "orchestration", name: "Release", roleName: "coder", roleIndex: 0, isStartRole: true, orchestrationId: "run-b" } }),
     agent("plain"),
   ];
 
-  /// Scenario: filter a fleet of dashboard panes the daemon recorded as a dispatcher, a schedule and a schedule-issues agent, beside a legacy dispatcher mode pane, an orchestration role and a plain agent. Each authoring kind shows its own agents, Single agents shows only the plain one, and Orchestration roles only the role.
+  /// Scenario: filter a fleet of dashboard panes the daemon recorded as a dispatcher and a schedule agent, beside a legacy dispatcher mode pane, an orchestration role and a plain agent. Each authoring kind shows its own agents, Single agents shows only the plain one, and Orchestration roles only the role.
   it.each([
     ["dispatcher", ["dispatcher", "legacy-dispatcher"]],
     ["schedule", ["schedule"]],
-    ["schedule-issues", ["issues"]],
     ["single", ["plain"]],
     ["orchestration", ["role"]],
   ] as const)("shows only the %s kind", (kind, expected) => {

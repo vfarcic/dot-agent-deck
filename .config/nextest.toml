@@ -438,8 +438,9 @@ slow-timeout = { period = "60s", terminate-after = 6 }
 filter = 'test(close_verb_008_real_dispatcher_closes_its_reported_single_unit)'
 slow-timeout = { period = "60s", terminate-after = 15 }
 
-# PRD #2557: each live Fleet test starts a real Haiku dispatcher, composes
-# a guided version-two Item, and either presses its control or sends a message.
+# PRD #2557: `fleet-view/live/001` and `/006` each start a real Haiku
+# dispatcher, compose a guided version-two Item, and either press its control
+# or send a message.
 # The shared setup budgets seed 90s, two settles 45s each, prompt submission
 # 20s (load-scaled), request 60s, composition 180s and reference lookup 30s.
 # The press adds delivery 60s,
@@ -451,7 +452,7 @@ filter = 'test(fleet_view_live_001_real_dispatcher_composes_the_view_and_acts_on
 slow-timeout = { period = "60s", terminate-after = 15 }
 
 [[profile.default.overrides]]
-filter = 'test(fleet_view_live_002_real_dispatcher_revises_the_view_after_a_user_message)'
+filter = 'test(fleet_view_live_006_real_dispatcher_revises_the_view_after_a_user_message)'
 slow-timeout = { period = "60s", terminate-after = 15 }
 
 # PRD #1790 stage 2: `journal/interrupted/028` waits up to 240s for a real
@@ -462,6 +463,18 @@ slow-timeout = { period = "60s", terminate-after = 15 }
 [[profile.default.overrides]]
 filter = 'test(interrupted_028_a_real_agents_unit_is_listed_and_reclaimed_after_a_restart)'
 slow-timeout = { period = "60s", terminate-after = 8 }
+
+# PRD #2557: `fleet-view/live/002`-`005` drive real Codex, OpenCode, Pi and
+# Devin dispatchers through the compose-and-press steps of `fleet-view/live/001`: the seed
+# and the decision (up to 180s each), three settles (up to 120s each), the
+# compose request (120s), the composed view (300s), the pressed control's
+# delivery (120s) and its effect on disk (180s). The default 3 x 60s window
+# would kill a slow run before its assertion prints the dispatcher's screen;
+# 900s matches the file's pinned pane/daemon lifetime. Keyed by the BINARY
+# name, so keep it in lockstep with a rename of the file.
+[[profile.default.overrides]]
+filter = 'binary(e2e_fleet_view_agents_live)'
+slow-timeout = { period = "60s", terminate-after = 15 }
 
 # Issue #2260: `dispatch/return/030` adds a second unit turn (the update)
 # after the real dispatch and report. Its phase waits are dispatcher ready

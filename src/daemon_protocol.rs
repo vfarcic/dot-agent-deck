@@ -126,9 +126,15 @@ pub use crate::hook_binary::{
 
 // Issue #1674: the kept-worktree report `AttachResponse::kept_worktree` and
 // `BroadcastMsg::WorktreeKept` carry, re-exported as a wire type so a client
-// names it through the protocol module rather than `issue_dispatch_run`, which
-// also holds the daemon's dispatch and worktree logic.
-pub use crate::issue_dispatch_run::KeptWorktree;
+// names it through the protocol module rather than `crate::worktree`, which
+// also holds the daemon's worktree logic.
+pub use crate::worktree::KeptWorktree;
+// Issue #824: the element type of `AttachRequest::SetProjectRoleCommands`'s
+// `roles`, re-exported as a wire type so a client names it through the
+// protocol module rather than `project_config_write`, which also holds the
+// daemon's file-writing logic (and which the desktop's project boundary does
+// not let it import).
+pub use crate::project_config_write::RoleCommandEdit;
 
 use crate::agent_pty::{AgentPtyRegistry, AgentRecord, SpawnOptions};
 use crate::agent_pty::{DOT_AGENT_DECK_PANE_ID, is_valid_pane_id_env};
@@ -986,6 +992,20 @@ pub const CAP_PROJECT_TRUST: &str = "project-trust";
 /// every platform: neither the raise nor the dispatch arm is `#[cfg]`-gated.
 pub const CAP_TRUST_REQUESTS: &str = "trust-requests";
 
+/// Capability string for issue #824's write of a project orchestration's role
+/// `command` and `agent` values into its `.dot-agent-deck.toml`:
+/// [`AttachRequest::SetProjectRoleCommands`].
+///
+/// A new request variant that every sender withholds until the daemon names
+/// this (CLAUDE.md rule 18's second rung), so no [`PROTOCOL_VERSION`] bump: an
+/// older daemon has no such variant and would refuse it with the generic
+/// `malformed request: …`. The reply reuses the existing optional
+/// [`AttachResponse::project_trust`]. Held by
+/// [`crate::daemon_client::DaemonClient::set_project_role_commands`], so no
+/// call site checks it itself. Advertised on every platform: the dispatch arm
+/// is not `#[cfg]`-gated.
+pub const CAP_PROJECT_ROLE_COMMANDS: &str = "project-role-commands";
+
 /// Issue #2330: one pending in-deck approval request — an attempt to start
 /// `orchestration` of `project` was refused because its text (the one
 /// `digest` names) is not the approved text, and the daemon asks a client to
@@ -1555,7 +1575,8 @@ fn invalid_client_id_message() -> String {
 /// not `#[cfg]`-gated, and neither is issue #1555's
 /// [`CAP_SUBSCRIBE_EVENTS_WITH_SNAPSHOT`] nor PRD #1497's [`CAP_TURN_REPLIES`].
 /// PRD #1487's [`CAP_RESTART_DAEMON`] is on both lists: its dispatch arm is
-/// not `#[cfg]`-gated either. PRD #1258's [`CAP_HOST_METRICS`] is on the Unix
+/// not `#[cfg]`-gated either, and neither is issue #824's
+/// [`CAP_PROJECT_ROLE_COMMANDS`]. PRD #1258's [`CAP_HOST_METRICS`] is on the Unix
 /// list only: its dispatch arm refuses the verb elsewhere.
 #[cfg(unix)]
 pub const DAEMON_CAPABILITIES: &[&str] = &[
@@ -1591,6 +1612,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_KEEP_WORKTREE,
     CAP_PROJECT_TRUST,
     CAP_TRUST_REQUESTS,
+    CAP_PROJECT_ROLE_COMMANDS,
     CAP_AGENT_CARDS,
     CAP_AGENT_CARDS_TREE,
     CAP_AGENT_CARDS_BATCH,
@@ -1631,6 +1653,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_KEEP_WORKTREE,
     CAP_PROJECT_TRUST,
     CAP_TRUST_REQUESTS,
+    CAP_PROJECT_ROLE_COMMANDS,
     CAP_AGENT_CARDS,
     CAP_AGENT_CARDS_TREE,
     CAP_AGENT_CARDS_BATCH,
@@ -1974,7 +1997,7 @@ pub const CONTRACT_BREAKS: &[&str] = &[
     // now reads: `PrepareOrchestration` with `PROJECT_ERR_NOT_APPROVED`, the
     // prepared start's re-read, `delegate` (every delegate, since it hands the
     // worker the role's current prompt text), `pane restart`, `pane spawn`,
-    // `dispatch`, and a scheduled fire, Run now or issue dispatch. Every one of
+    // `dispatch`, and a scheduled fire or Run now. Every one of
     // those requests, and its refusal channel, is unchanged on the wire, and
     // the requests that read and grant an approval are capability-gated
     // (`CAP_PROJECT_TRUST`). What changed is which requests are refused, which
@@ -2169,6 +2192,27 @@ pub const PROJECT_ERR_NOT_APPROVED: &str = "not-approved";
 /// text that is no longer what the config says, so nothing was approved. The
 /// remedy is to fetch the trust state again and show the user the new text.
 pub const PROJECT_ERR_TRUST_TEXT_CHANGED: &str = "trust-text-changed";
+
+/// Issue #824: an [`AttachRequest::SetProjectRoleCommands`] could not replace
+/// the project's `.dot-agent-deck.toml`, so nothing was written: a read-only
+/// file or folder, a full disk, a file that cannot be swapped in one step, or
+/// a symlinked config, which is refused rather than written through. The
+/// sentence after the code names the reason and never quotes file content.
+pub const PROJECT_ERR_CONFIG_WRITE_FAILED: &str = "config-write-failed";
+
+/// Issue #824: an [`AttachRequest::SetProjectRoleCommands`] named a role the
+/// orchestration has but its own `[[orchestrations]]` block does not list —
+/// one inherited only through `extends` — so nothing was written. The
+/// sentence names the role (the client's own value). A role the block lists
+/// as a patch entry is written there instead.
+pub const PROJECT_ERR_ROLE_NOT_IN_BLOCK: &str = "role-not-in-block";
+
+/// Issue #824: an [`AttachRequest::SetProjectRoleCommands`] that cannot be
+/// written as asked — an empty or over-long value, a control character, too
+/// many or duplicate roles, a role the orchestration does not have, or a file
+/// layout the write does not edit (an inline `roles = [...]` array) — so
+/// nothing was written.
+pub const PROJECT_ERR_INVALID_ROLE_COMMANDS: &str = "invalid";
 
 /// Issue #1233 item 4: the daemon did not finish a
 /// [`AttachRequest::PrepareOrchestration`] within
@@ -2382,7 +2426,7 @@ const CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 /// long as it needs, while here a human is holding `Ctrl+W` and waiting for a
 /// dialog. So it gets a deadline, and blowing it degrades the wording rather
 /// than dropping the warning (see
-/// [`crate::issue_dispatch_run::kept_worktree_preview`]).
+/// [`crate::worktree::kept_worktree_preview`]).
 ///
 /// 300 ms against a measured 0–40 ms for `git status --porcelain` on this
 /// repo's own worktree is two orders of magnitude of headroom for a cold page
@@ -2542,7 +2586,7 @@ pub enum AttachRequest {
         seed: Option<String>,
         /// PRD #1223 M7: start an AUTHORING agent — the daemon composes that
         /// kind's seed from [`crate::authoring_seeds`] (the text the TUI types
-        /// into its own `schedule` / `schedule: issues` / `dispatcher` agents,
+        /// into its own `schedule` / `dispatcher` agents,
         /// with this start's `cwd` as the directory it names) and posts it to
         /// the agent's inbox. `None` is today's start, unchanged.
         ///
@@ -2568,8 +2612,7 @@ pub enum AttachRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         authoring_kind: Option<crate::authoring_seeds::AuthoringKind>,
         /// Issue #1496: this start is an AUTHORING agent whose seed the CLIENT
-        /// delivers itself — the TUI's `schedule` / `schedule: issues` /
-        /// `dispatcher` options, which type their own seed once the agent is
+        /// delivers itself — the TUI's `schedule` / `dispatcher` options, which type their own seed once the agent is
         /// ready. The daemon composes and delivers nothing for it; it only
         /// records the kind once it has accepted the start, as it does for
         /// `authoring_kind`, so [`crate::agent_pty::AgentRecord::authoring_kind`]
@@ -3467,8 +3510,8 @@ pub enum AttachRequest {
         filter: Option<String>,
     },
     /// PRD #1223 M2: what a new-agent form needs to know about this deck — its
-    /// configured default command, the agent registry it was built with, its
-    /// experimental-flag state and the authoring kinds it can compose.
+    /// configured default command, the agent registry it was built with and
+    /// the authoring kinds it can compose.
     /// **Read-only.** The reply rides back on
     /// [`AttachResponse::new_agent_options`]; the shape is
     /// [`crate::new_agent_options::NewAgentOptions`].
@@ -3529,6 +3572,41 @@ pub enum AttachRequest {
         path: String,
         orchestration: String,
         digest: String,
+    },
+    /// Issue #824: write the `command` (and, when sent, `agent`) of each of
+    /// `roles` into orchestration `orchestration` of the project config in
+    /// `path`, keeping every comment, blank line and key order of the file
+    /// ([`crate::project_config_write`]). Role order is never written.
+    ///
+    /// Refused, with the file's bytes unchanged, with
+    /// [`PROJECT_ERR_STALE_REVISION`] when the file no longer hashes to
+    /// `expected_revision` (checked at the read and again just before the
+    /// file is replaced), [`PROJECT_ERR_NOT_APPROVED`] unless the
+    /// orchestration's current text is the approved text (PRD #1885: only text
+    /// the user approved can be edited), [`PROJECT_ERR_ROLE_NOT_IN_BLOCK`] for
+    /// a role the orchestration's own block does not list,
+    /// [`PROJECT_ERR_CONFIG_WRITE_FAILED`] when the file cannot be replaced or
+    /// is a symlink, [`PROJECT_ERR_INVALID_ROLE_COMMANDS`] for a request that
+    /// cannot be written as asked, and [`PROJECT_ERR_UNRESOLVED`] as
+    /// [`Self::ProjectTrustState`] is. On success the reply's
+    /// [`AttachResponse::project_trust`] is the trust view of the new text —
+    /// its `config_revision` the new revision, its state `changed` when a byte
+    /// moved — which the client approves with [`Self::ApproveProjectTrust`].
+    /// An `ok` reply with no `project_trust` means the file WAS written but
+    /// its new text could not be read back: the client reads it again with
+    /// [`Self::ProjectTrustState`] rather than reporting nothing saved.
+    ///
+    /// The hook socket has no such verb. **Withheld unless the daemon
+    /// advertises [`CAP_PROJECT_ROLE_COMMANDS`]**: an older daemon has no such
+    /// variant.
+    SetProjectRoleCommands {
+        /// An absolute path to the directory holding `.dot-agent-deck.toml`.
+        path: String,
+        orchestration: String,
+        /// The [`crate::project_trust::ProjectTrustView::config_revision`] the
+        /// client last read.
+        expected_revision: String,
+        roles: Vec<crate::project_config_write::RoleCommandEdit>,
     },
     /// Issue #2330: the user declined in-deck approval request `id`
     /// ([`TrustRequest`]), shown with text `digest`. A request with that id
@@ -4551,7 +4629,7 @@ pub struct AttachResponse {
     /// that is forward-compatible; the `PROTOCOL_VERSION` bump this shipped
     /// with is owed to the new REQUEST variant beside it, not to this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kept_worktree: Option<crate::issue_dispatch_run::KeptWorktree>,
+    pub kept_worktree: Option<crate::worktree::KeptWorktree>,
     /// Issue #1958: the other answer to
     /// [`AttachRequest::DispatchWorktreeClosePreview`] — the dispatched
     /// worktree the daemon has recorded for the panes being closed, whatever
@@ -5289,7 +5367,7 @@ pub async fn serve_attach(
     // resolve against an empty registry rather than needing a real one.
     let dummy_scheduler = Arc::new(crate::scheduler::Scheduler::with_stderr_notifier());
     let dummy_reuse = crate::spawn::new_reuse_registry();
-    let dummy_worktrees = crate::issue_dispatch_run::new_worktree_registry();
+    let dummy_worktrees = crate::worktree::new_worktree_registry();
     serve_attach_with_counter(
         listener,
         registry,
@@ -5322,7 +5400,7 @@ pub async fn serve_attach_with_counter(
     shutdown: Option<Arc<tokio::sync::Notify>>,
     scheduler: Arc<crate::scheduler::Scheduler>,
     reuse_registry: crate::spawn::ReuseRegistry,
-    worktree_registry: crate::issue_dispatch_run::WorktreeRegistry,
+    worktree_registry: crate::worktree::WorktreeRegistry,
 ) -> io::Result<()> {
     // PRD #1487: a server started this way records no install, so a
     // `restart-daemon` it is sent can drain (`ClientSpawns`) but never resolves
@@ -5358,7 +5436,7 @@ pub async fn serve_attach_with_restart(
     shutdown: Option<Arc<tokio::sync::Notify>>,
     scheduler: Arc<crate::scheduler::Scheduler>,
     reuse_registry: crate::spawn::ReuseRegistry,
-    worktree_registry: crate::issue_dispatch_run::WorktreeRegistry,
+    worktree_registry: crate::worktree::WorktreeRegistry,
     restart: Arc<crate::daemon_restart::RestartControl>,
 ) -> io::Result<()> {
     use std::sync::atomic::Ordering;
@@ -5497,7 +5575,7 @@ pub async fn run_attach_server_with_counter(
     info!("Attach protocol listening on {}", path.display());
     let dummy_scheduler = Arc::new(crate::scheduler::Scheduler::with_stderr_notifier());
     let dummy_reuse = crate::spawn::new_reuse_registry();
-    let dummy_worktrees = crate::issue_dispatch_run::new_worktree_registry();
+    let dummy_worktrees = crate::worktree::new_worktree_registry();
     serve_attach_with_counter(
         listener,
         registry,
@@ -6894,7 +6972,7 @@ pub(crate) async fn stop_agent_request(
     registry: &Arc<AgentPtyRegistry>,
     state: &SharedState,
     event_tx: &broadcast::Sender<BroadcastMsg>,
-    worktree_registry: &crate::issue_dispatch_run::WorktreeRegistry,
+    worktree_registry: &crate::worktree::WorktreeRegistry,
 ) -> (
     Result<Option<String>, String>,
     Option<crate::agent_pty::PaneCleanupHold>,
@@ -6908,8 +6986,8 @@ pub(crate) async fn stop_agent_request(
     // that role would still resolve the dead pane.
     // Capture the agent's record once, BEFORE close_agent removes it.
     // `pane_id_env` cleans up the daemon's per-pane role maps; the
-    // record's cwd/orchestration-cwd is how the PRD #120 M2.4 close
-    // watcher matches a dispatched issue agent to its worktree.
+    // record's cwd/orchestration-cwd is how the close watcher matches a
+    // dispatched agent to its worktree.
     //
     // Issue #454: read it through `agent_record_any`, NOT
     // `agent_records`. The latter filters out an agent whose child has
@@ -6971,7 +7049,7 @@ pub(crate) async fn stop_agent_request(
         .map(|hold| hold.pane_id().to_string());
     let dispatched_worktree = stopping_record
         .as_ref()
-        .and_then(crate::issue_dispatch_run::worktree_of_record);
+        .and_then(crate::worktree::worktree_of_record);
     // Issue #1958 (F1): a keep is latched HERE, before anything is
     // stopped and whatever else still runs in the tree, by taking the
     // registry entry. The deck's cleanups of a dispatched tree — a
@@ -6997,9 +7075,9 @@ pub(crate) async fn stop_agent_request(
     // removal is not undone, and the cleanup that owns it reports what
     // it did.
     let kept_on_request = if keep_worktree {
-        let kept = dispatched_worktree.as_deref().and_then(|worktree| {
-            crate::issue_dispatch_run::keep_on_request(worktree_registry, worktree)
-        });
+        let kept = dispatched_worktree
+            .as_deref()
+            .and_then(|worktree| crate::worktree::keep_on_request(worktree_registry, worktree));
         if kept.is_none() && dispatched_worktree.is_some() {
             tracing::info!(
                 agent_id = %id,
@@ -7031,8 +7109,8 @@ pub(crate) async fn stop_agent_request(
     .await;
     let outcome = match close_outcome {
         Ok(()) => {
-            // PRD #120 M2.4 + S1: if this agent was dispatched into a
-            // per-issue worktree, the tab close is its cleanup trigger.
+            // If this agent was dispatched into a worktree, the tab close
+            // is its cleanup trigger.
             // But a multi-role orchestration shares ONE worktree across
             // every role pane, so removing it on the first role's close
             // would nuke it under still-live siblings. `close_agent` has
@@ -7042,11 +7120,8 @@ pub(crate) async fn stop_agent_request(
             // preserved) and drop the registry entry. The child is already
             // reaped, so the worktree is no longer a live cwd. No-op for
             // ordinary agents and for earlier sibling-role closes.
-            // PRD #220: the removal POLICY travels with the registry
-            // entry, because this handler serves both producers and sees
-            // only a path — issue-dispatch needs the force removal its
-            // slot-reclaim model depends on, while a PRD #220 dispatch
-            // sibling must keep uncommitted work. See `RemovalPolicy`.
+            // PRD #220: a dispatched worktree that holds uncommitted work
+            // is kept. See `RemovalPolicy::KeepIfDirty`.
             //
             // Cleanup runs DETACHED, and the close is answered without
             // waiting for it. The agent is already stopped by this point,
@@ -7085,7 +7160,7 @@ pub(crate) async fn stop_agent_request(
                     let kept = if keep_worktree {
                         kept_on_request
                     } else {
-                        crate::issue_dispatch_run::cleanup_after_stop(
+                        crate::worktree::cleanup_after_stop(
                             &registry.agent_records_for_worktree_cleanup(),
                             &worktree_registry,
                             &worktree,
@@ -7258,7 +7333,7 @@ async fn handle_connection(
     shutdown: Option<Arc<tokio::sync::Notify>>,
     scheduler: Arc<crate::scheduler::Scheduler>,
     reuse_registry: crate::spawn::ReuseRegistry,
-    worktree_registry: crate::issue_dispatch_run::WorktreeRegistry,
+    worktree_registry: crate::worktree::WorktreeRegistry,
     restart: Arc<crate::daemon_restart::RestartControl>,
     host_metrics: Arc<crate::host_metrics::HostMetricsCache>,
     follow_on_frame: Option<(u8, Vec<u8>)>,
@@ -9181,7 +9256,6 @@ async fn handle_connection(
                 crate::daemon::schedule_callback_factory(
                     registry.clone(),
                     reuse_registry.clone(),
-                    worktree_registry.clone(),
                     event_tx.clone(),
                     state.clone(),
                 ),
@@ -9217,7 +9291,7 @@ async fn handle_connection(
         // no registry entry, and answers `ok = true` with `kept_worktree: None`
         // when the close would leave nothing.
         AttachRequest::DispatchWorktreeClosePreview { pane_ids } => {
-            let kept = crate::issue_dispatch_run::kept_worktree_preview(
+            let kept = crate::worktree::kept_worktree_preview(
                 &registry.agent_records(),
                 &worktree_registry,
                 &pane_ids,
@@ -9238,7 +9312,7 @@ async fn handle_connection(
                 .filter_map(|pane| registry.agent_id_for_pane_any(pane))
                 .filter_map(|id| registry.agent_record_any(&id))
                 .collect();
-            resp.dispatched_worktree = crate::issue_dispatch_run::dispatched_worktree_of_panes(
+            resp.dispatched_worktree = crate::worktree::dispatched_worktree_of_panes(
                 &owners,
                 &worktree_registry,
                 &pane_ids,
@@ -9571,6 +9645,55 @@ async fn handle_connection(
                                      commands or prompts changed since they were shown, so \
                                      nothing was approved; show the new text and ask again"
                                 )))
+                            }
+                        }
+                    })
+                    .await,
+                ),
+            };
+            write_resp(&mut stream, &resp).await?
+        }
+        // Issue #824: write a project orchestration's role commands, on the
+        // bounded project pool, under one project permit.
+        AttachRequest::SetProjectRoleCommands {
+            path,
+            orchestration,
+            expected_revision,
+            roles,
+        } => {
+            let checked = validate_project_path(&path).and_then(|()| {
+                crate::project_config_write::validate_edits(&expected_revision, &roles)
+                    .map_err(|e| e.refusal())
+            });
+            let resp = match checked {
+                Err(message) => AttachResponse::err(message),
+                Ok(()) => role_commands_reply(
+                    crate::project_resolve::run_bounded(move || {
+                        let dir = trust_config_dir(&path)?;
+                        let store = crate::project_trust::TrustStore::default_location();
+                        match crate::project_config_write::set_role_commands(
+                            &store,
+                            &dir,
+                            &orchestration,
+                            &expected_revision,
+                            &roles,
+                        ) {
+                            Ok(_) => {
+                                tracing::info!(
+                                    project = %dir.display(),
+                                    orchestration = %orchestration,
+                                    roles = roles.len(),
+                                    "a client wrote role commands into the project config"
+                                );
+                                Ok(role_commands_written(&dir, || {
+                                    trust_view_now(&dir, &orchestration)
+                                }))
+                            }
+                            Err(e) => {
+                                if let crate::project_config_write::WriteError::Store(reason) = &e {
+                                    warn!(reason = %reason, "role-command write: the approval store could not be used");
+                                }
+                                Err(crate::project_trust::TrustError::Config(e.refusal()))
                             }
                         }
                     })
@@ -10133,6 +10256,70 @@ fn trust_view_now(
     view.config_revision = Some(revision);
     Ok(view)
 }
+
+/// Issue #824 (Qodo): what a [`AttachRequest::SetProjectRoleCommands`] that
+/// wrote the file answers — the trust view of the new text, or, when that text
+/// could not be read back, only that the write happened.
+#[derive(Debug)]
+enum RoleCommandsWritten {
+    View(crate::project_trust::ProjectTrustView),
+    /// The file was replaced, but reading it back failed. The reply must not
+    /// be a refusal: a client would tell the user nothing was saved.
+    Unread,
+}
+
+/// Issue #824 (Qodo): read the new text back after a role-command write that
+/// succeeded. A failing read is logged and becomes [`RoleCommandsWritten::Unread`]
+/// rather than a refusal, because the file was already written.
+fn role_commands_written(
+    dir: &std::path::Path,
+    reread: impl FnOnce() -> Result<
+        crate::project_trust::ProjectTrustView,
+        crate::project_trust::TrustError,
+    >,
+) -> RoleCommandsWritten {
+    match reread() {
+        Ok(view) => RoleCommandsWritten::View(view),
+        Err(e) => {
+            warn!(
+                project = %dir.display(),
+                reason = ?e,
+                "role-command write: the file was written, but its new text could not be read back"
+            );
+            RoleCommandsWritten::Unread
+        }
+    }
+}
+
+/// Issue #824: the reply to [`AttachRequest::SetProjectRoleCommands`]. A
+/// refusal and a written view answer as [`project_trust_reply`] does; a write
+/// whose new text could not be read back answers `ok` with no
+/// [`AttachResponse::project_trust`], so the client knows it was written and
+/// reads the project again.
+fn role_commands_reply(
+    outcome: Result<
+        Result<RoleCommandsWritten, crate::project_trust::TrustError>,
+        crate::project_resolve::ProjectResolveError,
+    >,
+) -> AttachResponse {
+    match outcome {
+        Ok(Ok(RoleCommandsWritten::Unread)) => AttachResponse::ok(),
+        Ok(Ok(RoleCommandsWritten::View(view))) => project_trust_reply(Ok(Ok(view))),
+        Ok(Err(e)) => project_trust_reply(Ok(Err(e))),
+        // The blocking write did not finish as a task (it panicked or was
+        // cancelled), so whether the file was replaced is not known. Said
+        // without a refusal code, which a client words as "nothing was saved".
+        Err(e) => {
+            warn!(reason = %e, "role-command write could not complete");
+            AttachResponse::err(ROLE_COMMANDS_OUTCOME_UNKNOWN)
+        }
+    }
+}
+
+/// Issue #824 (Qodo): a role-command write that did not finish as a task. No
+/// refusal code leads it, because nothing says the file was left alone.
+const ROLE_COMMANDS_OUTCOME_UNKNOWN: &str =
+    "the daemon could not finish the write, so whether the file changed is not known";
 
 /// PRD #1885: the reply to a trust request.
 fn project_trust_reply(
@@ -11920,6 +12107,78 @@ mod tests {
         assert_ne!(second.config_revision, first.config_revision);
         assert_eq!(second.config_revision, relisted.config_revision);
         assert_eq!(second.roles[0].text.command, "sh ./agent.sh");
+    }
+
+    /// Issue #824 (Qodo). Scenario: a role-command write replaced the file,
+    /// then reading the new text back failed. The reply is `ok` with no trust
+    /// view, never a refusal: a client that read a refusal would tell the user
+    /// nothing was saved while the file holds the new commands.
+    #[test]
+    fn a_role_command_write_whose_reread_fails_answers_ok_without_a_view() {
+        let dir = std::path::Path::new("/project");
+        let written = role_commands_written(dir, || {
+            Err(crate::project_trust::TrustError::Config(format!(
+                "{PROJECT_ERR_UNRESOLVED}: that project's config could not be read"
+            )))
+        });
+        assert!(
+            matches!(written, RoleCommandsWritten::Unread),
+            "{written:?}"
+        );
+        let resp = role_commands_reply(Ok(Ok(written)));
+        assert!(resp.ok, "{resp:?}");
+        assert_eq!(resp.error, None);
+        assert_eq!(resp.project_trust, None);
+    }
+
+    /// Issue #824 (Qodo). Scenario: the write and its read-back both succeed,
+    /// or the write is refused before anything is written. The first answers
+    /// the new text's view; the second answers the refusal code, as before.
+    #[test]
+    fn a_role_command_write_answers_its_view_or_its_refusal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = crate::project_resolve::canonicalize_project_dir(tmp.path()).unwrap();
+        std::fs::write(
+            dir.join(crate::project_config::CONFIG_FILE_NAME),
+            "[[orchestrations]]\nname = \"team\"\n\n[[orchestrations.roles]]\nname = \"orchestrator\"\ncommand = \"cat\"\nstart = true\n",
+        )
+        .unwrap();
+        let written = role_commands_written(&dir, || trust_view_now(&dir, "team"));
+        let resp = role_commands_reply(Ok(Ok(written)));
+        assert!(resp.ok, "{resp:?}");
+        let view = resp.project_trust.expect("a view of the new text");
+        assert_eq!(view.roles[0].text.command, "cat");
+
+        let refused = role_commands_reply(Ok(Err(crate::project_trust::TrustError::Config(
+            format!("{PROJECT_ERR_STALE_REVISION}: the project config changed"),
+        ))));
+        assert!(!refused.ok);
+        assert!(
+            refused
+                .error
+                .as_deref()
+                .is_some_and(|e| e.starts_with(PROJECT_ERR_STALE_REVISION)),
+            "{refused:?}"
+        );
+    }
+
+    /// Issue #824 (Qodo). Scenario: the blocking write did not finish as a
+    /// task, so nothing says whether the file changed. The reply carries no
+    /// refusal code a client words as "nothing was saved".
+    #[test]
+    fn a_role_command_write_that_did_not_finish_names_no_refusal_code() {
+        let resp = role_commands_reply(Err(crate::project_resolve::ProjectResolveError::Internal));
+        assert!(!resp.ok);
+        let error = resp.error.expect("an error");
+        assert_eq!(error, ROLE_COMMANDS_OUTCOME_UNKNOWN);
+        for code in [
+            PROJECT_ERR_UNRESOLVED,
+            PROJECT_ERR_STALE_REVISION,
+            PROJECT_ERR_CONFIG_WRITE_FAILED,
+            PROJECT_ERR_INVALID_ROLE_COMMANDS,
+        ] {
+            assert!(!error.starts_with(code), "{error}");
+        }
     }
     use spec::spec;
 
@@ -16972,7 +17231,7 @@ mod tests {
                         None,
                         Arc::new(crate::scheduler::Scheduler::with_stderr_notifier()),
                         crate::spawn::new_reuse_registry(),
-                        crate::issue_dispatch_run::new_worktree_registry(),
+                        crate::worktree::new_worktree_registry(),
                         restart,
                     )
                     .await;

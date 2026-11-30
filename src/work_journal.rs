@@ -448,7 +448,6 @@ pub enum Launch {
     Delegation,
     Dispatch,
     ScheduleFire,
-    IssueDispatch,
 }
 
 /// How an attempt ended.
@@ -581,11 +580,6 @@ pub enum ShimOutcome {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Refs {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub issue: Option<u64>,
-    /// `owner/name`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub repo: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pr: Option<u64>,
@@ -606,9 +600,8 @@ pub struct Refs {
 }
 
 impl Refs {
-    fn strings(&self) -> [(&'static str, Option<&str>); 9] {
+    fn strings(&self) -> [(&'static str, Option<&str>); 8] {
         [
-            ("refs.repo", self.repo.as_deref()),
             ("refs.branch", self.branch.as_deref()),
             ("refs.task_id", self.task_id.as_deref()),
             ("refs.unit_id", self.unit_id.as_deref()),

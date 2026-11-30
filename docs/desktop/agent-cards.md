@@ -238,6 +238,7 @@ A save is refused, with nothing written, when:
 - the lock file beside the configuration file, `.dot-agent-deck-config.lock`, is not safe to use: the editor and `config set` both refuse and name it, along with the reason. The daemon and `config set` make that file themselves, readable only by you; one that another user made, that others can read or write, that has another hard link, or that is not a regular file (a link, for example) is not used. Remove it if you did not make it, or ask whoever owns it to, then try again;
 - a folder on the path to the file, including a folder that holds a link on that path, is one that another user can change, so the file could be swapped while it is saved. The message names the folder and the reason; follow it, or keep the configuration in folders only you can change;
 - the file cannot be replaced in one step: it has another hard link, or its folder does not let the daemon create a file beside it. Edit the file by hand, or move it somewhere the daemon can replace it;
+- the file has a POSIX access control list on Linux (the kind `setfacl` sets) or an extended one on macOS (the kind `chmod +a` sets), or its folder gives new files one: the saved file would not keep it. Edit the file by hand, or remove the access control list if you do not need it;
 - the configuration path is a link whose target is missing, or is not a regular file.
 
 A daemon from an earlier release cannot be edited from the app: the editor says so and offers no changes for it. Upgrade that daemon, or edit its file as below.

@@ -608,9 +608,9 @@ fn fleet_view_live_001_real_dispatcher_composes_the_view_and_acts_on_a_pressed_c
 
 /// Scenario: Open a real interactive Haiku dispatcher and request a version-two Item following repository guidance, then send view feedback through the desktop's message request.
 /// Check that the exact marked body with the appended updated-view line is acknowledged and reads delivered, and that the dispatcher sends a newer version-two Item with the requested summary while leaving repository guidance unchanged.
-#[spec("fleet-view/live/002")]
+#[spec("fleet-view/live/006")]
 #[test]
-fn fleet_view_live_002_real_dispatcher_revises_the_view_after_a_user_message() {
+fn fleet_view_live_006_real_dispatcher_revises_the_view_after_a_user_message() {
     skip_unless!(common::check_claude_available());
     let fixture = compose_live_fleet();
     let LiveFleet {

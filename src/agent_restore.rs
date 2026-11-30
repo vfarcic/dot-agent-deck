@@ -1390,8 +1390,7 @@ fn check_agent(
         session,
         old_session: report.map(|report| report.session.to_string()),
         program,
-        wants_task: want == Want::StartOver
-            && matches!(item.kind, ItemKind::Unit | ItemKind::IssueDispatch),
+        wants_task: want == Want::StartOver && item.kind == ItemKind::Unit,
     })
 }
 

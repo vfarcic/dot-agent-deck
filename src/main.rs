@@ -583,19 +583,6 @@ enum ScheduleAction {
         /// config-derived behaviour.
         #[arg(long)]
         shape: Option<String>,
-        // PRD #120: issue-dispatch knobs. When `--repo` is present this `add`
-        // authors an ISSUE-DISPATCH task (writes `[scheduled_tasks.issue_dispatch]`,
-        // and `--command` is optional — the per-issue command comes from each
-        // cloned repo's config). `--repo` is validated as a strict `owner/name`
-        // slug.
-        #[arg(long)]
-        repo: Option<String>,
-        #[arg(long = "max-per-run")]
-        max_per_run: Option<usize>,
-        #[arg(long)]
-        label: Option<String>,
-        #[arg(long)]
-        query: Option<String>,
     },
     /// Update fields of an existing schedule. Rename is forbidden — there is no
     /// name-change flag; `name` selects the schedule to edit.
@@ -5140,38 +5127,19 @@ async fn run_schedule_cli(action: ScheduleAction) -> ExitCode {
             new_tab_per_fire,
             enabled,
             shape,
-            repo,
-            max_per_run,
-            label,
-            query,
-        } => {
-            // PRD #120: `--repo` turns this into an issue-dispatch `add`. Build
-            // the sub-table here (defaulting `max_per_run` to the documented 3
-            // when omitted); `schedule_cli::add` validates the slug + relaxes the
-            // `--command` requirement.
-            use dot_agent_deck::config::{IssueDispatchConfig, default_max_per_run};
-            let issue_dispatch = repo.map(|repo| IssueDispatchConfig {
-                repo,
-                max_per_run: max_per_run.unwrap_or_else(default_max_per_run),
-                label,
-                query,
-                claim: Default::default(),
-            });
-            schedule_cli::add(
-                &mut tasks,
-                schedule_cli::AddArgs {
-                    name,
-                    cron,
-                    working_dir,
-                    command,
-                    prompt,
-                    new_tab_per_fire,
-                    enabled,
-                    shape,
-                    issue_dispatch,
-                },
-            )
-        }
+        } => schedule_cli::add(
+            &mut tasks,
+            schedule_cli::AddArgs {
+                name,
+                cron,
+                working_dir,
+                command,
+                prompt,
+                new_tab_per_fire,
+                enabled,
+                shape,
+            },
+        ),
         ScheduleAction::Update {
             name,
             cron,

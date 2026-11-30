@@ -3,7 +3,7 @@ import { History, X } from "lucide-react";
 import { OVERLAY_LAYER, overlayAbove, useInertBackground } from "../hooks/useInertBackground";
 import type { InterruptedDeck, InterruptedWorkRuntime } from "../hooks/useInterruptedWork";
 import {
-  DAEMON_FAILED, DISMISS_ACTION, DISMISS_ALL_ACTION, INTERRUPTED_NO_NEXT_PAGE, INTERRUPTED_UNREAD, INTERRUPTED_NO_PREVIOUS_PAGE, INTERRUPTED_NO_REPORTS, INTERRUPTED_WAIT, INTERRUPTED_WORK_TITLE, ITEM_CUT, LABEL_BRANCH, LABEL_GIT, LABEL_ISSUE,
+  DAEMON_FAILED, DISMISS_ACTION, DISMISS_ALL_ACTION, INTERRUPTED_NO_NEXT_PAGE, INTERRUPTED_UNREAD, INTERRUPTED_NO_PREVIOUS_PAGE, INTERRUPTED_NO_REPORTS, INTERRUPTED_WAIT, INTERRUPTED_WORK_TITLE, ITEM_CUT, LABEL_BRANCH, LABEL_GIT,
   LABEL_LAST_ENTRY, LABEL_NESTED_WORKTREE, LABEL_PROGRESS, LABEL_REPORT, LABEL_STARTED_BY, LABEL_WORKTREE, LIST_INCOMPLETE, LIST_REFRESH_FAILED, MAX_SHOWN_REPORTS, NOTHING_INTERRUPTED, OTHER_AGENTS_GROUP, RECLAIM_ACTION, RECLAIM_EXPLANATION,
   REFUSED_NOT_LISTED, REFUSED_PLAIN_AGENT, REPORT_CUT, REPORT_UNREADABLE, UNSUPPORTED,
   LABEL_AGENT, LABEL_ATTEMPT, LABEL_FOLDER, RESTORE_ACTION, RESTORE_AND_CONTINUE, RESTORE_AND_CONTINUE_EXPLANATION, RESTORE_ONLY, RESTORE_ONLY_EXPLANATION, RESTORE_UNSUPPORTED, START_OVER, NO_AGENT_TO_RESTORE,
@@ -793,7 +793,6 @@ function DetailsView({ view, item, busy, registry }: { view: Extract<View, { kin
     <div className="interrupted-details" data-testid="interrupted-details-view">
       <h3>{itemName(item)} · {kindLabel(item.kind)}</h3>
       <dl>
-        {typeof item.issue === "number" && fact(LABEL_ISSUE, `${displayValue(item.repo ?? "")}#${item.issue}`)}
         {item.branch && fact(LABEL_BRANCH, displayValue(item.branch))}
         {item.worktree && fact(directoryLabel(item), displayValue(item.worktree))}
         {item.launcher && fact(LABEL_STARTED_BY, displayValue(item.launcher))}

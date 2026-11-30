@@ -60,12 +60,12 @@ description = "Close dispatched units, one agent or a whole orchestration with d
 [[page]]
 slug = "interrupted-work"
 title = "Interrupted Work"
-description = "What a deck restart left behind — units, orchestrations, issue dispatches, other agents and the reports nobody received — and how to list it, reclaim its worktrees and dismiss it from the TUI, the desktop app, voice or the CLI."
+description = "What a deck restart left behind — units, orchestrations, other agents and the reports nobody received — and how to list it, reclaim its worktrees and dismiss it from the TUI, the desktop app, voice or the CLI."
 
 [[page]]
 slug = "scheduled-tasks"
 title = "Schedules"
-description = "Run a prompt on a cron schedule, or dispatch agents onto open GitHub issues: set up, check, troubleshoot, plus the full schedules.toml, cron and schedule CLI reference."
+description = "Run a prompt on a cron schedule, including one that has an agent dispatch a repository's open issues: set up, check, troubleshoot, plus the full schedules.toml, cron and schedule CLI reference."
 
 [[page]]
 slug = "daemon-service"

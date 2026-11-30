@@ -384,7 +384,7 @@ impl OrchestrationConfig {
     /// show an empty label.
     pub fn synthesize_from_bucket_metadata(name: &str, slots: &[SynthesisRoleSlot]) -> Self {
         let max_index = slots.iter().map(|s| s.role_index).max().unwrap_or(0);
-        // PRD #120 H1 (defense in depth): the wire-boundary validators
+        // Defense in depth: the wire-boundary validators
         // (`validate_tab_membership` for reconnect, `validate_orchestration_surface`
         // for the live-surface path) cap `role_index` at
         // `ORCHESTRATION_ROLE_INDEX_MAX`, but guard here too so a direct/internal
@@ -1012,7 +1012,7 @@ impl DefaultOrchestration<'_> {
 /// They did not always. `dispatch`'s bare `--orchestration=` form took the first
 /// **role-bearing** block, while `decide_target` — the SCHEDULED-TASK path — took
 /// the first **entry** and fell through to a single-agent card if that entry
-/// happened to be roleless. So a bare dispatch and a scheduled `issue_dispatch`
+/// happened to be roleless. So a bare dispatch and a scheduled task
 /// rooted at the same repo could open different things, and in the roleless-slot-0
 /// case the scheduler opened no orchestration at all while `--list-targets` was
 /// still offering one. Two rules for one question is a bug whatever either rule
@@ -1865,7 +1865,7 @@ start = true
         assert_eq!(cfg.name, "o");
     }
 
-    // PRD #120 H1 (defense in depth): a pathological role_index that slips past
+    // Defense in depth: a pathological role_index that slips past
     // the wire-boundary validators must NOT size a giant placeholder vec
     // (`usize::MAX + 1` panics in debug; a billion-element vec OOMs). The clamp
     // bounds role_count and the bounds-checked slot loop skips the over-cap

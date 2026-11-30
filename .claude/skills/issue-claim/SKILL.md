@@ -16,7 +16,7 @@ This is where the claim on an issue is defined for every skill in this repo that
 
 **Assignment was also never released**, which this skill now does: a unit that stopped without a PR left its issue assigned to the runner indefinitely (#1786 was still assigned on 2026-11-18, its work merged under `Refs`).
 
-**The label is not the deck's own claim.** A scheduled issue dispatch (`src/issue_dispatch.rs`) claims with the `agent-deck/claimed` label and a claim comment, which the product writes and reads; this skill does not read or write that label, and the product does not read `in-progress`. [`docs/develop/work-identity.md`](../../../docs/develop/work-identity.md) lists both ledgers.
+**The label is the skills' own, not the product's.** The deck does not read or write `in-progress`; claiming an issue is a convention of these skills alone.
 
 ## Identity and the label
 

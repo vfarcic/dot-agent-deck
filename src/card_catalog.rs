@@ -19,6 +19,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::config::FileIdentity;
+
 /// The most fields a resolved catalog keeps; extras are dropped with an error.
 pub const MAX_CATALOG_FIELDS: usize = 64;
 /// The most actions a resolved catalog keeps; extras are dropped with an error.
@@ -1461,42 +1463,6 @@ fn update_entry(catalog: &mut toml_edit::Table, action: &CatalogActionInput) -> 
         .expect("an entry was found");
     write_entry(table, action);
     Ok(())
-}
-
-/// Which folder a path names, so a later look can tell whether it is the same
-/// one: the device and inode on Unix (elsewhere every folder compares equal).
-/// The file itself is compared by its [`crate::config::FileStamp`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct FileIdentity {
-    dev: u64,
-    ino: u64,
-}
-
-impl FileIdentity {
-    fn of(meta: &std::fs::Metadata) -> Self {
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::MetadataExt as _;
-            Self {
-                dev: meta.dev(),
-                ino: meta.ino(),
-            }
-        }
-        #[cfg(not(unix))]
-        {
-            let _ = meta;
-            Self { dev: 0, ino: 0 }
-        }
-    }
-
-    /// The folder `target` sits in, when it is there.
-    fn of_folder(target: &std::path::Path) -> Option<Self> {
-        let folder = match target.parent() {
-            Some(parent) if !parent.as_os_str().is_empty() => parent,
-            _ => std::path::Path::new("."),
-        };
-        std::fs::metadata(folder).ok().map(|m| Self::of(&m))
-    }
 }
 
 /// The user config as an edit read it: the file a write must replace (the

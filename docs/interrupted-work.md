@@ -1,6 +1,6 @@
 # Interrupted Work
 
-When the deck daemon restarts, the agents it was running stop. The units a dispatcher started, the orchestrations, the scheduled issue dispatches and the agents you opened yourself leave their branches, worktrees and reports behind, and the restarted deck no longer runs any of them. **Interrupted work** is the list of what a restart left behind, so you can pick up where it stopped, clean up the worktrees you no longer need, and read the reports nobody received. You can also bring a stopped agent back with its conversation ([Restore an agent](#restore-an-agent)). The TUI, the desktop app and the `dot-agent-deck interrupted` command show the same list with the same words.
+When the deck daemon restarts, the agents it was running stop. The units a dispatcher started, the orchestrations and the agents you opened yourself leave their branches, worktrees and reports behind, and the restarted deck no longer runs any of them. **Interrupted work** is the list of what a restart left behind, so you can pick up where it stopped, clean up the worktrees you no longer need, and read the reports nobody received. You can also bring a stopped agent back with its conversation ([Restore an agent](#restore-an-agent)). The TUI, the desktop app and the `dot-agent-deck interrupted` command show the same list with the same words.
 
 ## What is listed
 
@@ -8,7 +8,6 @@ Each item is one piece of work that a restart stopped before it finished:
 
 - **Units** that `dot-agent-deck dispatch` started, single agents and orchestrations alike, with the unit's branch (`agent/dispatch-<name>`) and worktree. A unit whose agent had started but had not yet received its task when the daemon stopped is listed too, and its worktree and branch are kept for it.
 - **Orchestrations** you started from the TUI or the desktop app, or that a schedule started, as one item for the whole team.
-- **Issue dispatches** a schedule started, with the issue they were working on.
 - **Other agents**: agents you started yourself, or that a plain schedule started, in a folder of yours rather than in a worktree the deck created. They are listed in a group of their own, under **Other agents**.
 
 Each item shows what the deck knows about it: its name, branch and worktree (a plain agent's folder), the dispatcher or schedule that started it, its last recorded step and when, and how far it got. When the deck can read them, it also shows the worktree's Git facts on one line: whether the worktree is still on disk, whether it has uncommitted changes, how many commits are on no remote, whether the branch still exists, and the state of the branch's pull request (`pull request open`, `merged`, `closed`, `no pull request`, or `pull request unknown` when the GitHub CLI could not tell, for example because it is not installed or signed in, or did not answer in time).
@@ -38,7 +37,7 @@ The list shows its keys along its bottom. In the list:
 | `j` / `k` or `Down` / `Up` | Select an item |
 | `Enter` | Open the item's details; in the details, show the text of its kept reports |
 | `n` / `p` | In the details, the next or previous page of reports, when an item has more than one page |
-| `r` | **Reclaim** the selected unit, orchestration or issue dispatch (asks first) |
+| `r` | **Reclaim** the selected unit or orchestration (asks first) |
 | `d` | **Dismiss** the selected item |
 | `D` | **Dismiss all** (asks first) |
 | `y` / `n` | Answer a reclaim or dismiss-all question |
@@ -93,7 +92,7 @@ dot-agent-deck interrupted dismiss --all        # stop listing every item (asks 
 
 ## Reclaim a worktree
 
-**Reclaim** removes the item's worktree and keeps its branch, so the work you committed is still there and a pull request from it is untouched. It is offered for units, orchestrations and issue dispatches, and it removes a worktree only when the deck created it for that work, as it does for a dispatched unit or an issue dispatch. A team you started in your own folder ran there, not in a worktree the deck created: reclaim refuses it and removes nothing, and you can dismiss it. The same goes for a unit dispatched with `--dir` into a folder that already existed ([Dispatcher Mode → Continue work in an existing directory](dispatcher-mode.md#continue-work-in-an-existing-directory)): that folder was not created for this work, so reclaim leaves it alone. A plain agent's folder is yours too, so there is nothing to reclaim: dismiss it instead.
+**Reclaim** removes the item's worktree and keeps its branch, so the work you committed is still there and a pull request from it is untouched. It is offered for units and orchestrations, and it removes a worktree only when the deck created it for that work, as it does for a dispatched unit. A team you started in your own folder ran there, not in a worktree the deck created: reclaim refuses it and removes nothing, and you can dismiss it. The same goes for a unit dispatched with `--dir` into a folder that already existed ([Dispatcher Mode → Continue work in an existing directory](dispatcher-mode.md#continue-work-in-an-existing-directory)): that folder was not created for this work, so reclaim leaves it alone. A plain agent's folder is yours too, so there is nothing to reclaim: dismiss it instead.
 
 > **Copy what you want to keep first.** Reclaim deletes the whole worktree folder, including the files Git ignores there, such as build output, local notes or a saved task. The branch keeps only what was committed.
 
@@ -124,13 +123,13 @@ A **Dismiss all** of many items, or a `dismiss` naming many, is sent in parts, a
 
 ## Restore an agent
 
-**Restore** brings a stopped agent back with its conversation: the deck starts the agent again with the command it was started with, in the folder it was working in, and the agent continues the same conversation instead of starting a blank one. It is offered for an item that is one agent: an agent you started yourself, or a unit or issue dispatch run by a single agent. An orchestration's agents are listed in its details with what they were (name, role, folder), and say that orchestrations come back in a later version; reclaim or dismiss the orchestration instead. An item that lists no agent offers no Restore: the TUI shows no `s` for it and the desktop app no **Restore** button, and asking by voice answers `This item lists no agent to restore.`
+**Restore** brings a stopped agent back with its conversation: the deck starts the agent again with the command it was started with, in the folder it was working in, and the agent continues the same conversation instead of starting a blank one. It is offered for an item that is one agent: an agent you started yourself, or a unit run by a single agent. An orchestration's agents are listed in its details with what they were (name, role, folder), and say that orchestrations come back in a later version; reclaim or dismiss the orchestration instead. An item that lists no agent offers no Restore: the TUI shows no `s` for it and the desktop app no **Restore** button, and asking by voice answers `This item lists no agent to restore.`
 
 The TUI and the desktop app ask before restoring, and from a shell you choose with an option. You choose between:
 
 - **Restore and continue**: the agent comes back and picks up where it stopped. If its last turn was cut off, it first checks what already happened, then carries on without doing it again.
 - **Restore only**: the agent comes back and waits until you tell it to continue.
-- **Start over in this worktree**: offered instead when the agent cannot be restored with its conversation (below). The deck starts the agent's command again in the same folder as a new agent with no memory of the earlier conversation. A dispatched unit or issue dispatch is given its saved task again as its first message; an agent you started yourself is started with no task. The work already committed in the worktree is still there, so read the branch before you let it repeat anything.
+- **Start over in this worktree**: offered instead when the agent cannot be restored with its conversation (below). The deck starts the agent's command again in the same folder as a new agent with no memory of the earlier conversation. A dispatched unit is given its saved task again as its first message; an agent you started yourself is started with no task. The work already committed in the worktree is still there, so read the branch before you let it repeat anything.
 
 The restored agent appears as a new agent on the dashboard, a card in the TUI and a row on the desktop app's dashboard, under the same name, and the item leaves the list. A started-over agent appears the same way. An agent you started yourself whose pane ran more than one agent before the restart lists each of them; while one of them is not back, the item stays listed, the agents already back say `The deck already brought this agent back.` and are not offered again, and the others are offered what they were offered before.
 
@@ -201,7 +200,7 @@ Some ways of starting an agent cannot be restored, even for Claude Code. The dec
 
 ### Things to know
 
-- **A restored unit no longer reports to its dispatcher.** A dispatched unit or issue dispatch comes back as an agent of its own: the dispatcher that started it is not told when it finishes. Read what it did in its pane, and tell the dispatcher yourself if it needs to know.
+- **A restored unit no longer reports to its dispatcher.** A dispatched unit comes back as an agent of its own: the dispatcher that started it is not told when it finishes. Read what it did in its pane, and tell the dispatcher yourself if it needs to know.
 - **Claude Code may ask for permissions it did not ask for before.** An agent started to skip permission prompts can ask for them again after it is restored. Answer them in its pane.
 - **A prompt in the agent's command is sent again.** If the agent was started with a prompt on its command line, such as `claude "fix the login tests"`, Claude Code receives that prompt again as a new message when it is restored. Agents the deck starts normally take their task as a message instead, so this applies only to a command you wrote that way.
 - **Starting the TUI again does not start a restorable agent blank, when the deck can read the list as it starts.** When the TUI starts with a daemon that runs no agents, it normally starts the panes of your last session again. A saved pane whose agent can be restored with its conversation, in the same folder with the same command, is not started again: restore it from **Interrupted work** instead, so you do not get a blank copy beside the restored one. The TUI holds such a pane back only when the daemon answers with its Interrupted work list within a few seconds of the TUI starting. When it does not, every saved pane starts fresh, as it would without restore; with the [deck log](troubleshooting.md#enabling-debug-logs) on, it says why. Close that fresh pane, then restore the agent from **Interrupted work**: while the fresh pane runs in the agent's folder, Restore is refused because newer work is running there. A saved pane whose agent can only start over starts as before.

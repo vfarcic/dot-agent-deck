@@ -413,6 +413,41 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
+        name: "role-commands",
+        description: "The desktop app's Agent Profiles panel (experimental) editing the role commands of `demo-loop` in `demo-project`, which it saves into the project's .dot-agent-deck.toml (issue #824). Desktop only: TUI users edit the file.",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "role-commands-migration",
+        description: "The Agent Profiles panel's one-time banner listing commands an earlier version kept on this device beside the file's current ones, with Write to this orchestration and Forget saved commands (issue #824).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "role-commands-saved",
+        description: "The Agent Profiles panel after a save: the builder's new command written to the project's .dot-agent-deck.toml, and Review and approve offered for it (issue #824).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "role-commands-refused",
+        description: "The Agent Profiles panel after a save the daemon refused because the file changed since it was read: the edit kept, and Reload offered (issue #824).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "role-commands-entry",
+        description: "Where the role-commands editor is opened from: `demo-project` resolved in Projects, its sheet closed, and the pointer on the rail's Agent Profiles button with its label shown (issue #824).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "role-commands-orchestrations",
+        description: "The Orchestrations sheet on `demo-project`: the From the project notice and `demo-loop`'s roles in the config's order, with no per-device enable or reorder controls; the fixture preview's footer reads Use preview where a live deck offers Activate orchestration (issue #824).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "role-commands-review",
+        description: "Review and approve pressed after a save in the Agent Profiles panel: the project-commands review of the commands just written, whose button reads Approve because approving starts nothing (issue #824).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
         name: "star-prompt",
         description: "The star reminder at startup, on a launch it shows at, in both clients: the TUI's star prompt and the desktop app's Enjoying dot-agent-deck? dialog over an empty dashboard (PRD #2174).",
         clients: &[Client::Tui, Client::Desktop],
