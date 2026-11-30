@@ -35,20 +35,36 @@ Below the views, the deck lists the agents that belong to no dispatcher, with th
 
 A pull request, an issue or an agent that the dispatcher names in its view is drawn from the deck's own checks, not from the dispatcher's words. Where the two disagree, the deck's badge is the one you see, and the dispatcher's words are left as it wrote them.
 
-- **A pull request** shows its state and the deck's word for it: merged, closed, draft, conflicts with `main`, CI failing, changes requested, CI running, needs a person, needs review, or ready to merge. "Needs a person" comes from a label such as `needs-human-eye`, and the pull request's labels are shown with it.
-- **An issue** shows whether it is open or closed, and its labels.
+- **A pull request** shows its title as GitHub has it, its state and the deck's word for it: merged, closed, draft, conflicts with `main`, CI failing, changes requested, CI running, needs a person, needs review, or ready to merge. "Needs a person" comes from a label such as `needs-human-eye`, and the pull request's labels are shown with it.
+- **An issue** shows its title as GitHub has it, whether it is open or closed, and its labels.
 - **`main`'s CI** shows whether the checks on the newest commit of the repository's default branch are passing, failing or running.
 - **An agent** shows its live status, as in the Table view.
+
+**Click one to open it.** Once the deck has checked it, a pull request or an issue opens in the app's own browser, as it does from [Agent Cards](desktop/agent-cards.md#pull-requests-and-issues-on-a-card); `main`'s CI opens the page of that newest commit, with its checks, in the same browser; and an agent opens its pane. Hover over one to see what it opens. The app opens only what the deck checked, never an address the dispatcher wrote, so a reference still being checked, or one the deck could not check, opens nothing.
 
 The deck keeps these current from the time a dispatcher's view arrives until the dispatcher sends a new one or stops, with the same checks [Agent Cards](desktop/agent-cards.md#pull-requests-and-issues-on-a-card) uses.
 
 If a deck is too busy to answer when Fleet updates, Fleet keeps showing what that deck last listed, with a note above it that it may be out of date, until the deck answers again. A deck that disconnects, or whose daemon no longer offers Fleet, leaves Fleet.
+
+## Items: one thing that needs you, in one place
+
+A dispatcher usually shows each thing that needs you as an **item**: one pull request, issue, CI run or agent, with everything about it together.
+
+- **What it is about**: the pull request, issue, `main`'s CI or agent, with the deck's own badge and title, which you can click to open.
+- **Why it is here**: the dispatcher's one-line summary.
+- **What it recommends**: the dispatcher's recommendation, when it has one.
+- **Its buttons**: the next actions, on the item itself, so a button always acts on the thing beside it.
+- **Details**: anything more the dispatcher has to say, such as a unit's progress or a timeline. Details are closed at first; press **Details** to show them, and again to hide them. Fleet remembers which items you opened while the view stays the same.
+
+When the deck asks a dispatcher for a view, it asks for the components your app can draw, so you see items only from a deck and an app that both have them. If two copies of the app of different versions both ask one dispatcher for a view, it composes for the older one, and the newer one shows the same view. If a view ever holds a part your app cannot draw, that part reads "This part needs a newer version of the app." and the rest of the view is drawn as usual; upgrade the app to see it.
 
 ## Act on it
 
 Every control in a view sends text to the dispatcher that composed it, and nothing else: no control runs a command, and none reaches another agent. The dispatcher picks the control that fits each decision: a button for an answer it can predict (merge it, hold it), choices or checkboxes when you can pick several things, and a text box for anything it cannot predict.
 
 **A button shows exactly the text it sends.** Its label is the text. When it includes what you picked in the view's choices or typed in its text box, the app shows the finished text before it goes. After you press it, the item shows the text that was sent, when, and whether it was delivered to the dispatcher or is waiting in its inbox. A press acts only on the view you made it in: if the dispatcher has sent a newer view or was restarted in the meantime, nothing is sent and the button says so; press again in the view now shown.
+
+**A pressed button stays pressed until the dispatcher answers with an updated view.** It is marked as pressed and disabled, and so are the other buttons of the same decision: the other buttons of the same item, or the other buttons of the same card when the view does not use items. Pressing **Merge** on one pull request's item therefore holds that item's **Hold** too, while the buttons of every other item stay usable. The text a press sends ends with a line asking the dispatcher to send an updated view once it has acted, and when that view arrives its buttons are enabled again. If it does not come, press **Refresh**. A button whose press was **Not sent** is not held: press it again. A press, by mouse or by voice, of a button that is held sends nothing and says why.
 
 If the deck is too busy to take a press within a few seconds, nothing is sent and the button says so; press it again. If it refuses a press for any other reason, the button says **Not sent** and why. While a press waits for its answer, its button is disabled, so a second click cannot send the text twice.
 
@@ -67,6 +83,17 @@ A dispatcher's view that holds a refused character, or that nests its parts very
 
 Work that is going well usually offers no controls, since nothing waits on you there.
 
+## Message the dispatcher
+
+Under each dispatcher's view, the deck draws a **Message the dispatcher** box and a **Send** button. The dispatcher does not compose them, so they are there even before its first view, and with two or more dispatchers each view has its own, which writes to that dispatcher only. Use it for anything the view's own controls do not offer:
+
+- **An instruction**, such as "start the next issue" or "close #2523, it is a duplicate".
+- **What the view should show**, such as "put each pull request on its own" or "leave out Renovate's issues". The dispatcher sends a new view that does it. If what you ask for is something only the app can change, it says so and offers to file an issue for it.
+
+**Send** sends exactly what you typed, to that dispatcher only, as a message from you in Fleet; it runs nothing. The deck adds a line asking the dispatcher to send an updated view once it has acted. After a send, the box is cleared and is ready for another message straight away, and a line under it says when the message was sent and whether it was delivered or is waiting in the dispatcher's inbox, such as **Sent 14:05 · delivered**. That line stays until the dispatcher's next view arrives.
+
+If a message cannot be sent, the box keeps what you typed and says **Not sent** and why; fix it and press **Send** again. A message takes at most 4000 characters, and the same invisible characters a text box refuses are refused here too. A daemon from a release without messages from Fleet answers that it needs upgrading, and nothing is sent.
+
 ## What it costs
 
 Nothing for your agents unless you open Fleet: the deck asks no agent anything, and spends no tokens, while no one has Fleet open. The only work it does without you is checking the pull requests, issues and `main` CI that a dispatcher's latest view names, as described above; a dispatcher that has never sent a view costs no checks at all.
@@ -82,11 +109,26 @@ The deck keeps views only while it runs: after the deck's daemon restarts, every
 You do not have to tell the dispatcher how. A dispatcher is told when it starts that the deck may ask it for a fleet view, and each request the deck sends it names the two commands it needs, run in its own pane:
 
 ```bash
-dot-agent-deck fleet catalog
+dot-agent-deck fleet catalog --catalog-version 2
 dot-agent-deck fleet send --file view.json
 ```
 
-`fleet catalog` prints the components a view can use and what each one draws, with an example; it matches the installed version of the deck. `fleet send` sends the view, from a file or from standard input with `--file -`, and checks it first: a view that uses anything outside the catalog is refused with the reasons, so the dispatcher can fix it and send it again.
+`fleet catalog` prints the components a view can use and what each one draws, with an example; it matches the installed version of the deck. The request names the catalog version your app can draw, and `fleet send` refuses a component that version does not have, so the dispatcher composes only what you can see. Without `--catalog-version`, `fleet catalog` prints version 1, the components every release with Fleet draws. `fleet send` sends the view, from a file or from standard input with `--file -`, and checks it first: a view that uses anything outside the catalog is refused with the reasons, so the dispatcher can fix it and send it again.
+
+### Tell dispatchers in this repository what to show
+
+A repository can tell its dispatchers what its views should hold, such as which facts to show for each issue or what to leave out. Put it in the repository's `.dot-agent-deck.toml`, in a `[fleet_view]` table with a `guidance` key, **after every top-level key**, at the end of the file:
+
+```toml
+[fleet_view]
+guidance = """
+For each issue the view shows, say whether it is ready to start and, if not, why.
+Show each pull request's next step as a button.
+Leave out issues a bot opened, such as Renovate's Dependency Dashboard.
+"""
+```
+
+`fleet catalog` prints it at the end of the catalog, under **Guidance for this repository**, so a dispatcher that reads the catalog reads it too. It reads `.dot-agent-deck.toml` in the folder the dispatcher runs it from, not a parent folder. The deck's request for a view never carries it. Write what to show and how to arrange it; the catalog's own rules still win, and a view that breaks them is still refused. Text past 8000 characters is cut. [Configuration](configuration.md#tell-dispatchers-what-to-show-in-fleet) has the details.
 
 | `fleet send` exits with | Meaning |
 | --- | --- |
@@ -110,11 +152,14 @@ With [voice control](desktop/voice.md) on, on the Dashboard:
 | "I checked" and a button's whole text, such as "I checked hold 2523" | Clears a press that was not confirmed, as **I checked, clear this** does: nothing is sent, and the button works again. Say the text that press sent. When no press of that text is waiting to be confirmed, nothing changes and the app says so. |
 | "pick" and an option's whole text, such as "pick merge" or "pick alpha and beta" | Picks that option (or, in a choice that takes several, those options) in the Fleet view's choice that offers it. A pick sends nothing: the buttons that use the choice show their new text, and you press one to send it. When no choice offers the option, more than one does, one choice has two options that sound the same (such as "Merge" and "merge"), your words could be one option or several (an option "alpha and beta" in one choice, "alpha" and "beta" in another), or you said only part of one, nothing is picked and the app says so. |
 | "unpick" and an option's whole text, such as "unpick gamma" | Takes that option back out of the choice that offers it, including one the dispatcher picked for you. Like a pick it sends nothing, and the same rules apply: nothing changes when the option is not picked, not offered, offered by more than one choice, or sounds like another option of its choice. "Unpick" takes out the options you name, which can leave a choice with nothing picked; when your words are also a choice's label, nothing changes. |
+| "tell the dispatcher" and your message, such as "tell the dispatcher start the next issue" | Sends your words, exactly as you said them, to the dispatcher, as the **Message the dispatcher** box's **Send** does. "Message the dispatcher …" works too. With more than one dispatcher on the Fleet view, nothing is sent and the app says so; type in the box under the dispatcher's view instead. |
+| "open" and what an item or reference names, such as "open issue 2616", "open pull request 2523", "open main CI", "open" and a title, or "open" and an agent's name | Opens it as clicking it does: the app's browser for a pull request, an issue or `main`'s CI, and the pane for an agent. When nothing on the Fleet view has that name, or more than one thing has, nothing opens and the app says so. |
+| "details for" and an item, such as "details for issue 2616" | Shows the item's details, or hides them when they are shown, as its **Details** button does. Name the item by its reference or its summary. It sends nothing. |
 | "clear" and a choice's label, such as "clear which", or "clear picks" | Takes everything out of that choice. You name the choice by its label, or say "clear picks" when only one choice on the Fleet view has anything picked. When your words name an option instead of a label, or an option as well, nothing changes; to take one option out, say "unpick". |
 
 Voice compares words, so it does not press a button or pick an option whose text has a symbol that would change the meaning if left unsaid: a math or comparison sign (`−1`, `≠`, `<`, `=`, `+`), a minus or dash next to a number (`-1`), `%`, a currency sign, or an emoji or other symbol (`Ship 🇬🇧`). Saying "set retries 1" never sends "Set retries −1": nothing is sent, and the app reads the whole text back and asks you to use the mouse or keyboard instead. Nor does voice clear a choice by saying a label that holds such a symbol: "clear amount 1" leaves a choice labelled "Amount −1" as it is, though "clear picks" still clears it. Ordinary punctuation such as `#`, a comma or a hyphen inside a word does not matter: "press hold 2523" sends "Hold #2523". A button or option too long for voice to compare whole is never pressed or picked by voice; the app says so and asks you to use the mouse or keyboard.
 
-Text boxes in a view are typed into with the keyboard; voice picks and unpicks choices and presses buttons.
+Text boxes in a view are typed into with the keyboard; voice picks and unpicks choices and presses buttons. A button that is held because another button of its decision was pressed is not pressed by voice either: nothing is sent, and the app says the decision was already pressed.
 
 ## In the TUI
 

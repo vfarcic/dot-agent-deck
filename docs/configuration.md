@@ -193,6 +193,7 @@ When the project already has a `.dot-agent-deck.toml`, the control reads **Updat
 | `worker_response_timeout_minutes` | integer | `120` | How long a delegated worker may go without `work-done` before the daemon reports it to its orchestrator. `1`–`10080` (seven days) is used as written. `0` turns the report off; it does not mean "immediately". A larger value is ignored, with a warning in the log, and `120` is used. See [Idle Workers & Notifications](idle-workers-and-notifications.md). |
 | `[[orchestrations]]` | array of tables | none | Orchestration definitions, including `name`, `default`, `extends` and `[[orchestrations.roles]]` (`name`, `command`, `agent`, `start`, `description`, `prompt_template`, `clear`). The full reference is in [Orchestration](orchestration.md#configuration-reference). |
 | `[features]` | table | | `experimental = true` or `false` (default `false`). See [Turn on experimental features](#turn-on-experimental-features). |
+| `[fleet_view]` | table | | `guidance`: what dispatchers in this repository should show in their [Fleet view](fleet-view.md). Put it after every top-level key. See [Tell dispatchers what to show in Fleet](#tell-dispatchers-what-to-show-in-fleet). |
 | `[[modes]]` | | | Workspace modes were removed. A leftover block is ignored; `validate` warns `workspace modes were removed (#1199); this block is ignored and can be deleted`. |
 
 Unknown keys are ignored without a warning, so a misspelled key silently keeps its default.
@@ -210,6 +211,30 @@ name = "team"
 ```
 
 Scheduled tasks are not in this file; they live in the global `schedules.toml` ([Schedules](scheduled-tasks.md)).
+
+### Tell dispatchers what to show in Fleet
+
+`[fleet_view]` holds one key, `guidance`: text for the dispatchers that compose a [Fleet view](fleet-view.md) in this repository, saying what their views should hold. `dot-agent-deck fleet catalog` prints it at the end of the catalog, under **Guidance for this repository**, when a dispatcher runs it in this folder. The deck's request for a view never carries it.
+
+```toml
+worker_response_timeout_minutes = 30   # top-level keys first
+
+[[orchestrations]]
+name = "team"
+# ... roles ...
+
+[fleet_view]
+guidance = """
+For each issue the view shows, say whether it is ready to start and, if not, why.
+Leave out issues a bot opened, such as Renovate's Dependency Dashboard.
+"""
+```
+
+- **Put it after every top-level key**, at the end of the file is simplest. Like any table, `[fleet_view]` takes every key below its header, so a `worker_response_timeout_minutes` written under it stops applying. `dot-agent-deck validate` and `fleet catalog` both warn when that happens, naming the key.
+- **Only `guidance`.** Any other key in the table, or a `guidance` that is not text, is reported by `validate` and `fleet catalog` as a warning. The rest of the file still loads, and orchestrations keep working.
+- **Plain text, up to 8000 characters.** Longer text is cut, with a note saying so. Control characters and characters that change the reading direction are removed.
+- **The catalog wins.** Guidance says what to show and how to arrange it. A view that breaks the catalog's rules is still refused, whatever the guidance says.
+- **Read when the catalog is printed**, so an edit applies to the next `fleet catalog` without restarting anything. It is read from `.dot-agent-deck.toml` in the folder `fleet catalog` runs in, not from a parent folder.
 
 ### Subscribe to announcements and job pools
 

@@ -951,3 +951,141 @@ desktopScenario("voice-pages", async (page) => {
   await expect(page.getByTestId("new-agent-directory-page")).toHaveText(/^Page 1 of [2-9]/);
   await expect(page.getByTestId("new-agent-directory-list").getByRole("option").first()).toHaveAccessibleName(/^1\./);
 });
+
+// Issue #2616 — desktop-only: the TUI has no Fleet view. The Fleet scene
+// (`/?fixture=1&state=docs&fleet-view=1&experimental=1`) with its dispatcher's
+// view replaced, through the fixture's own hook, by one a dispatcher composed
+// against catalog version 2: three Items (a pull request, an issue and main's
+// CI), each with the deck's checked fact for its reference, a summary, a
+// recommendation, its buttons and collapsed details.
+const FLEET_REPO = "acme/storefront";
+const FLEET_COMMIT = "4f2c9a1d7e3b5c6a8f0e1d2c3b4a5968778695a4";
+const FLEET_CATALOG = "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json";
+const FLEET_ITEMS_VIEW = [
+  { version: "1.0", createSurface: { surfaceId: "fleet", catalogId: FLEET_CATALOG } },
+  { version: "1.0", updateComponents: { surfaceId: "fleet", components: [
+    { id: "root", component: "Column", gap: "m", children: ["heading", "item-pr", "item-issue", "item-ci"] },
+    { id: "heading", component: "Text", text: "Three things wait on you", variant: "h2" },
+    { id: "item-pr", component: "Item", reference: "pr", summary: "Retry failed payments is approved and its CI passes.", recommendation: "Merge it: nothing else waits on it.", actions: ["pr-merge", "pr-hold"], details: ["pr-detail"] },
+    { id: "pr", component: "DeckRef", kind: "pull_request", repo: FLEET_REPO, number: 412, detail: "full" },
+    { id: "pr-merge", component: "PromptButton", agent: "dispatcher", primary: true, text: "Merge #412" },
+    { id: "pr-hold", component: "PromptButton", agent: "dispatcher", text: "Hold #412" },
+    { id: "pr-detail", component: "Timeline", items: [
+      { time: "10:05", text: "Unit checkout-retry opened the pull request.", tone: "info" },
+      { time: "11:20", text: "The agent reviewer approved it.", tone: "ok" },
+      { time: "11:41", text: "CI passed on the last push.", tone: "ok" },
+    ] },
+    { id: "item-issue", component: "Item", reference: "issue", summary: "Saved cards is ready to start, and nothing is working on it.", recommendation: "Start it as one agent: it touches one screen.", actions: ["issue-start", "issue-later"], details: ["issue-detail"] },
+    { id: "issue", component: "DeckRef", kind: "issue", repo: FLEET_REPO, number: 418, detail: "full" },
+    { id: "issue-start", component: "PromptButton", agent: "dispatcher", primary: true, text: "Start #418 as one agent" },
+    { id: "issue-later", component: "PromptButton", agent: "dispatcher", text: "Leave #418 for later" },
+    { id: "issue-detail", component: "Text", text: "No dependencies. The issue asks for a list of saved cards on the payment step." },
+    { id: "item-ci", component: "Item", reference: "ci", summary: "main's CI fails on the newest commit: one test of the price rounding.", recommendation: "Let a unit fix it before the next merge.", actions: ["ci-fix"], details: ["ci-detail"] },
+    { id: "ci", component: "DeckRef", kind: "main-ci", repo: FLEET_REPO },
+    { id: "ci-fix", component: "PromptButton", agent: "dispatcher", primary: true, text: "Start a unit to fix main's CI" },
+    { id: "ci-detail", component: "Text", text: "It started failing after the currency update was merged." },
+  ] } },
+  { version: "1.0", updateDataModel: { surfaceId: "fleet", path: "/composedAt", value: "2026-09-01T11:58:00Z" } },
+];
+const FLEET_ITEMS_FACTS = {
+  pr: { type: "reference", field: "pr", kind: "pull_request", claim: `${FLEET_REPO}#412`, repo: FLEET_REPO, number: 412, url: `https://github.com/${FLEET_REPO}/pull/412`, result: { status: "checked", title: "Retry failed payments", state: "open", verdict: "ready_to_merge", review: "approved", ci: { state: "passing", passing: 14, failing: 0, pending: 0, skipped: 1 }, checked_at: "2026-09-01T11:59:00Z", stale: false } },
+  issue: { type: "reference", field: "issue", kind: "issue", claim: `${FLEET_REPO}#418`, repo: FLEET_REPO, number: 418, url: `https://github.com/${FLEET_REPO}/issues/418`, result: { status: "checked", title: "Show saved cards on the payment step", state: "open", labels: [{ name: "enhancement", color: "a2eeef" }], checked_at: "2026-09-01T11:59:00Z", stale: false } },
+  ci: { type: "main_ci", repo: FLEET_REPO, result: { status: "checked", branch: "main", commit: FLEET_COMMIT, url: `https://github.com/${FLEET_REPO}/commit/${FLEET_COMMIT}`, state: "failing", checked_at: "2026-09-01T11:59:00Z", stale: false } },
+};
+
+/** Open Fleet on the Fleet scene and replace the dispatcher's view with {@link FLEET_ITEMS_VIEW}; answers the dispatcher's element. */
+async function openFleetItems(page: Page): Promise<Locator> {
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await page.addInitScript(() => {
+    window.localStorage.setItem("dot-agent-deck.overview.mode", "table");
+  });
+  await page.goto("/?fixture=1&state=docs&fleet-view=1&experimental=1");
+  await expect(page.getByRole("complementary", { name: "Primary navigation" })).toBeVisible();
+  await page.getByTestId("open-overview").click();
+  await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+  const pane = await page.evaluate(({ messages, facts }) => {
+    type Hook = { snapshot: () => { dispatchers: { dispatcherPaneId: string; view: { revision: number; viewId: string; composedAt: string; messages: unknown[] } | null; checkedRefs: Record<string, unknown> }[] }; push: (views: unknown) => void };
+    const hook = (window as Window & { __dadFixtureFleetView?: Hook }).__dadFixtureFleetView!;
+    const next = hook.snapshot();
+    const row = next.dispatchers[0];
+    row.view = { revision: 4, viewId: "fixture-dispatcher-4-89abcdef01234567", composedAt: "2026-09-01T11:58:00Z", messages };
+    Object.assign(row.view, { catalogVersion: 2 });
+    row.checkedRefs = facts;
+    hook.push(next);
+    return row.dispatcherPaneId;
+  }, { messages: FLEET_ITEMS_VIEW, facts: FLEET_ITEMS_FACTS });
+  const dispatcher = page.getByTestId(`fleet-view-dispatcher-${pane}`);
+  await expect(dispatcher.getByTestId("fleet-view-item-item-pr")).toBeVisible();
+  await expect(dispatcher.getByTestId("fleet-view-item-item-ci")).toBeVisible();
+  return dispatcher;
+}
+
+// The view with every Item collapsed: each one's checked reference and title,
+// summary, recommendation, buttons and Details.
+desktopScenario("fleet-view-items", async (page) => {
+  const dispatcher = await openFleetItems(page);
+  await expect(dispatcher.getByText("Retry failed payments", { exact: true })).toBeVisible();
+  await expect(dispatcher.getByText("Show saved cards on the payment step", { exact: true })).toBeVisible();
+  await expect(dispatcher.getByTestId("fleet-view-item-details-item-pr")).toBeHidden();
+  await expect(dispatcher.getByRole("button", { name: "Details" })).toHaveCount(3);
+});
+
+// The pull request's Item with Details pressed: its timeline shown under it.
+desktopScenario("fleet-view-item-details", async (page) => {
+  const dispatcher = await openFleetItems(page);
+  const item = dispatcher.getByTestId("fleet-view-item-item-pr");
+  await item.getByRole("button", { name: "Details" }).click();
+  await expect(item.getByRole("button", { name: "Details" })).toHaveAttribute("aria-expanded", "true");
+  await expect(item.getByText("The agent reviewer approved it.", { exact: true })).toBeVisible();
+});
+
+// The pull request's reference under the pointer and keyboard focus: its
+// checked title and badge are the opener, which the app opens in its own
+// browser.
+desktopScenario("fleet-view-reference-hover", async (page) => {
+  const dispatcher = await openFleetItems(page);
+  const opener = dispatcher.getByTestId("fleet-view-ref-pr").locator(".fleet-ref-open");
+  await expect(opener).toHaveAttribute("title", "Open pull request #412 in the app's browser");
+  await opener.hover();
+  await page.keyboard.press("Shift");
+  await opener.focus();
+  expect(await opener.evaluate((node) => node.matches(":focus-visible"))).toBe(true);
+}, { hover: true });
+
+// The app's own browser opened by clicking the pull request's reference.
+desktopScenario("fleet-view-reference-browser", async (page) => {
+  const dispatcher = await openFleetItems(page);
+  await dispatcher.getByTestId("fleet-view-ref-pr").locator(".fleet-ref-open").click();
+  const browser = page.getByTestId("pr-browser");
+  await expect(browser).toBeVisible();
+  await expect(browser).toContainText("#412");
+});
+
+// Merge #412 pressed: it is marked pressed, Hold #412 beside it is held, and
+// the other Items' buttons stay usable; the press's receipt is under it.
+desktopScenario("fleet-view-pressed", async (page) => {
+  const dispatcher = await openFleetItems(page);
+  const item = dispatcher.getByTestId("fleet-view-item-item-pr");
+  await item.getByRole("button", { name: "Merge #412" }).click();
+  await expect(item.getByRole("button", { name: "Merge #412" })).toHaveAttribute("aria-pressed", "true");
+  await expect(item.getByRole("button", { name: "Merge #412" })).toBeDisabled();
+  await expect(item.getByRole("button", { name: "Hold #412" })).toBeDisabled();
+  await expect(dispatcher.getByRole("button", { name: "Start #418 as one agent" })).toBeEnabled();
+  await expect(dispatcher.getByTestId("fleet-view-delivery-pr-merge")).toBeVisible();
+});
+
+// A message typed under the view and sent: the field is empty and ready for
+// another, and the receipt says when it went and that it waits in the inbox.
+desktopScenario("fleet-view-message-sent", async (page) => {
+  const dispatcher = await openFleetItems(page);
+  const field = dispatcher.getByRole("textbox", { name: "Message the dispatcher" });
+  await field.scrollIntoViewIfNeeded();
+  await field.fill("Show each unit's progress on its own item, and leave out Renovate's pull requests.");
+  await dispatcher.getByRole("button", { name: "Send", exact: true }).click();
+  const receipt = dispatcher.locator("[data-testid^='fleet-view-message-receipt-']");
+  await expect(receipt).toBeVisible();
+  await expect(receipt).toContainText("Sent");
+  await expect(field).toHaveValue("");
+  await expect(field).toBeEditable();
+  await receipt.scrollIntoViewIfNeeded();
+});
