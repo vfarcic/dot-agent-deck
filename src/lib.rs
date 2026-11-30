@@ -197,6 +197,9 @@ pub mod platform;
 // the launch verb and the `StartAgent` sequence that actually spawns.
 pub mod prep_token;
 pub mod project_config;
+// Issue #824: the daemon's write of an orchestration's role commands into a
+// project config, keeping the file's comments and layout.
+pub mod project_config_write;
 // PRD #819 M3: the bounded, symlink-safe project reader and the daemon-side
 // enumeration built on it. Separate from `project_config` because the loader
 // there is for files this process wrote, and this one is for a path a caller

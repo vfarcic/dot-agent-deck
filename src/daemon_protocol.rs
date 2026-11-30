@@ -986,6 +986,20 @@ pub const CAP_PROJECT_TRUST: &str = "project-trust";
 /// every platform: neither the raise nor the dispatch arm is `#[cfg]`-gated.
 pub const CAP_TRUST_REQUESTS: &str = "trust-requests";
 
+/// Capability string for issue #824's write of a project orchestration's role
+/// `command` and `agent` values into its `.dot-agent-deck.toml`:
+/// [`AttachRequest::SetProjectRoleCommands`].
+///
+/// A new request variant that every sender withholds until the daemon names
+/// this (CLAUDE.md rule 18's second rung), so no [`PROTOCOL_VERSION`] bump: an
+/// older daemon has no such variant and would refuse it with the generic
+/// `malformed request: …`. The reply reuses the existing optional
+/// [`AttachResponse::project_trust`]. Held by
+/// [`crate::daemon_client::DaemonClient::set_project_role_commands`], so no
+/// call site checks it itself. Advertised on every platform: the dispatch arm
+/// is not `#[cfg]`-gated.
+pub const CAP_PROJECT_ROLE_COMMANDS: &str = "project-role-commands";
+
 /// Issue #2330: one pending in-deck approval request — an attempt to start
 /// `orchestration` of `project` was refused because its text (the one
 /// `digest` names) is not the approved text, and the daemon asks a client to
@@ -1535,7 +1549,8 @@ fn invalid_client_id_message() -> String {
 /// not `#[cfg]`-gated, and neither is issue #1555's
 /// [`CAP_SUBSCRIBE_EVENTS_WITH_SNAPSHOT`] nor PRD #1497's [`CAP_TURN_REPLIES`].
 /// PRD #1487's [`CAP_RESTART_DAEMON`] is on both lists: its dispatch arm is
-/// not `#[cfg]`-gated either. PRD #1258's [`CAP_HOST_METRICS`] is on the Unix
+/// not `#[cfg]`-gated either, and neither is issue #824's
+/// [`CAP_PROJECT_ROLE_COMMANDS`]. PRD #1258's [`CAP_HOST_METRICS`] is on the Unix
 /// list only: its dispatch arm refuses the verb elsewhere.
 #[cfg(unix)]
 pub const DAEMON_CAPABILITIES: &[&str] = &[
@@ -1571,6 +1586,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_KEEP_WORKTREE,
     CAP_PROJECT_TRUST,
     CAP_TRUST_REQUESTS,
+    CAP_PROJECT_ROLE_COMMANDS,
     CAP_AGENT_CARDS,
     CAP_AGENT_CARDS_TREE,
     CAP_AGENT_CARDS_BATCH,
@@ -1609,6 +1625,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_KEEP_WORKTREE,
     CAP_PROJECT_TRUST,
     CAP_TRUST_REQUESTS,
+    CAP_PROJECT_ROLE_COMMANDS,
     CAP_AGENT_CARDS,
     CAP_AGENT_CARDS_TREE,
     CAP_AGENT_CARDS_BATCH,
@@ -2145,6 +2162,27 @@ pub const PROJECT_ERR_NOT_APPROVED: &str = "not-approved";
 /// text that is no longer what the config says, so nothing was approved. The
 /// remedy is to fetch the trust state again and show the user the new text.
 pub const PROJECT_ERR_TRUST_TEXT_CHANGED: &str = "trust-text-changed";
+
+/// Issue #824: an [`AttachRequest::SetProjectRoleCommands`] could not replace
+/// the project's `.dot-agent-deck.toml`, so nothing was written: a read-only
+/// file or folder, a full disk, a file that cannot be swapped in one step, or
+/// a symlinked config, which is refused rather than written through. The
+/// sentence after the code names the reason and never quotes file content.
+pub const PROJECT_ERR_CONFIG_WRITE_FAILED: &str = "config-write-failed";
+
+/// Issue #824: an [`AttachRequest::SetProjectRoleCommands`] named a role the
+/// orchestration has but its own `[[orchestrations]]` block does not list —
+/// one inherited only through `extends` — so nothing was written. The
+/// sentence names the role (the client's own value). A role the block lists
+/// as a patch entry is written there instead.
+pub const PROJECT_ERR_ROLE_NOT_IN_BLOCK: &str = "role-not-in-block";
+
+/// Issue #824: an [`AttachRequest::SetProjectRoleCommands`] that cannot be
+/// written as asked — an empty or over-long value, a control character, too
+/// many or duplicate roles, a role the orchestration does not have, or a file
+/// layout the write does not edit (an inline `roles = [...]` array) — so
+/// nothing was written.
+pub const PROJECT_ERR_INVALID_ROLE_COMMANDS: &str = "invalid";
 
 /// Issue #1233 item 4: the daemon did not finish a
 /// [`AttachRequest::PrepareOrchestration`] within
@@ -3505,6 +3543,38 @@ pub enum AttachRequest {
         path: String,
         orchestration: String,
         digest: String,
+    },
+    /// Issue #824: write the `command` (and, when sent, `agent`) of each of
+    /// `roles` into orchestration `orchestration` of the project config in
+    /// `path`, keeping every comment, blank line and key order of the file
+    /// ([`crate::project_config_write`]). Role order is never written.
+    ///
+    /// Refused, with the file's bytes unchanged, with
+    /// [`PROJECT_ERR_STALE_REVISION`] when the file no longer hashes to
+    /// `expected_revision` (checked at the read and again just before the
+    /// file is replaced), [`PROJECT_ERR_NOT_APPROVED`] unless the
+    /// orchestration's current text is the approved text (PRD #1885: only text
+    /// the user approved can be edited), [`PROJECT_ERR_ROLE_NOT_IN_BLOCK`] for
+    /// a role the orchestration's own block does not list,
+    /// [`PROJECT_ERR_CONFIG_WRITE_FAILED`] when the file cannot be replaced or
+    /// is a symlink, [`PROJECT_ERR_INVALID_ROLE_COMMANDS`] for a request that
+    /// cannot be written as asked, and [`PROJECT_ERR_UNRESOLVED`] as
+    /// [`Self::ProjectTrustState`] is. On success the reply's
+    /// [`AttachResponse::project_trust`] is the trust view of the new text —
+    /// its `config_revision` the new revision, its state `changed` when a byte
+    /// moved — which the client approves with [`Self::ApproveProjectTrust`].
+    ///
+    /// The hook socket has no such verb. **Withheld unless the daemon
+    /// advertises [`CAP_PROJECT_ROLE_COMMANDS`]**: an older daemon has no such
+    /// variant.
+    SetProjectRoleCommands {
+        /// An absolute path to the directory holding `.dot-agent-deck.toml`.
+        path: String,
+        orchestration: String,
+        /// The [`crate::project_trust::ProjectTrustView::config_revision`] the
+        /// client last read.
+        expected_revision: String,
+        roles: Vec<crate::project_config_write::RoleCommandEdit>,
     },
     /// Issue #2330: the user declined in-deck approval request `id`
     /// ([`TrustRequest`]), shown with text `digest`. A request with that id
@@ -9492,6 +9562,53 @@ async fn handle_connection(
                                      commands or prompts changed since they were shown, so \
                                      nothing was approved; show the new text and ask again"
                                 )))
+                            }
+                        }
+                    })
+                    .await,
+                ),
+            };
+            write_resp(&mut stream, &resp).await?
+        }
+        // Issue #824: write a project orchestration's role commands, on the
+        // bounded project pool, under one project permit.
+        AttachRequest::SetProjectRoleCommands {
+            path,
+            orchestration,
+            expected_revision,
+            roles,
+        } => {
+            let checked = validate_project_path(&path).and_then(|()| {
+                crate::project_config_write::validate_edits(&expected_revision, &roles)
+                    .map_err(|e| e.refusal())
+            });
+            let resp = match checked {
+                Err(message) => AttachResponse::err(message),
+                Ok(()) => project_trust_reply(
+                    crate::project_resolve::run_bounded(move || {
+                        let dir = trust_config_dir(&path)?;
+                        let store = crate::project_trust::TrustStore::default_location();
+                        match crate::project_config_write::set_role_commands(
+                            &store,
+                            &dir,
+                            &orchestration,
+                            &expected_revision,
+                            &roles,
+                        ) {
+                            Ok(_) => {
+                                tracing::info!(
+                                    project = %dir.display(),
+                                    orchestration = %orchestration,
+                                    roles = roles.len(),
+                                    "a client wrote role commands into the project config"
+                                );
+                                trust_view_now(&dir, &orchestration)
+                            }
+                            Err(e) => {
+                                if let crate::project_config_write::WriteError::Store(reason) = &e {
+                                    warn!(reason = %reason, "role-command write: the approval store could not be used");
+                                }
+                                Err(crate::project_trust::TrustError::Config(e.refusal()))
                             }
                         }
                     })

@@ -556,9 +556,22 @@ pub fn read_project_config_with_revision(
     let path = dir.join(CONFIG_FILE_NAME);
     let contents = read_config_file(&path)?;
     let revision = config_revision(&contents);
-    let mut config: ProjectConfig = toml::from_str(&contents).map_err(|source| {
+    let config = parse_project_config(dir, &contents)?;
+    Ok((config, revision))
+}
+
+/// Parse `contents` as the `.dot-agent-deck.toml` of the canonical project
+/// directory `dir`, the way [`read_project_config_with_revision`] does after
+/// its read. Split out so a caller that already holds the bytes (issue #824's
+/// role-command write, which parses the bytes it read and the bytes it is about
+/// to write) parses them exactly as every reader would.
+pub(crate) fn parse_project_config(
+    dir: &Path,
+    contents: &str,
+) -> Result<ProjectConfig, ProjectResolveError> {
+    let mut config: ProjectConfig = toml::from_str(contents).map_err(|source| {
         ProjectResolveError::ConfigInvalid(ProjectConfigError::Parse {
-            path: path.display().to_string(),
+            path: dir.join(CONFIG_FILE_NAME).display().to_string(),
             source,
         })
     })?;
@@ -571,7 +584,7 @@ pub fn read_project_config_with_revision(
             orch.name = crate::project_config::resolve_orchestration_name(&orch.name, dir);
         }
     }
-    Ok((config, revision))
+    Ok(config)
 }
 
 /// Name a rejected file type. Mirrors [`crate::bounded_read`]'s helper; kept
