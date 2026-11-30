@@ -10263,6 +10263,14 @@ Under PRD #13's terminal-relative color model there is no baked light/dark palet
 - **Does not assert:** the `shape` vocabulary's parse rules (the `SpawnShapeOverride::parse` unit tests own those), load-time rejection of a typo (`config.rs`'s `shape_*` unit tests), the CLI write doors (`schedule_cli.rs`'s `add_*`/`update_*` unit tests), or the config-derived path with no shape at all (`scheduler/spawn/002` and `/008`).
 - **Platform coverage:** mac+linux.
 
+##### scheduler/spawn/010 — A schedule whose prompt changed opens a new orchestration rather than posting into the one an earlier fire opened (issue #222).
+- **Layer:** L2 (headless `dot-agent-deck daemon serve` driven via `RunNow` and the real `schedule update` CLI, same shape as `scheduler/spawn/002`).
+- **Agent:** none (a one-role orchestration whose `orchestrator` runs `cat`).
+- **Asserts:** the first fire brings up one orchestrator handed its composed context; a second fire with the same prompt posts it to that orchestrator and starts no agent; after `schedule update --prompt`, a third fire opens a second orchestrator whose context's `## Your task` carries the new prompt and not the old one, and the new prompt is not posted to the first orchestrator.
+- **Why it exists:** an orchestrator is re-armed with its context's task after a compaction or `/clear`, so a changed prompt posted into a reused orchestration would later be overridden by the old task coming back. A tab is reused only for the task its context carries (`ReuseEntry::serves`).
+- **Does not assert:** the re-arm itself (`orchestration/remit/*`); a single-agent schedule, which reuses its tab whatever the prompt (`scheduler/reuse/001`).
+- **Platform coverage:** mac+linux.
+
 #### scheduler/dispatch
 
 ##### scheduler/dispatch/014 — Concurrent bootstrap delays retain each seed until its recipient consumes it.

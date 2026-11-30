@@ -1,15 +1,16 @@
 //! The worktrees the deck creates for work it starts, and their lifecycle.
 //!
-//! [`create_worktree`] is the one `git worktree add` in `src/`: `dispatch`
-//! creates each unit's worktree through it, and the interrupted-work verbs
-//! re-create one through it. [`WorktreeRegistry`] records which pane a worktree
+//! [`create_worktree`] is the one `git worktree add` in `src/`, and `dispatch`
+//! is its production caller: each unit's worktree is created through it. The
+//! close path and the interrupted-work and `worktree reclaim` verbs use the
+//! removal and keep checks below. [`WorktreeRegistry`] records which pane a worktree
 //! was created for, so closing that pane removes the worktree (while keeping
 //! one that holds uncommitted work or other git trees; see
 //! [`remove_worktree_outcome`] and [`KeptWorktree`]).
 //!
 //! The `git` and `gh` children run here are bounded in time and output
-//! ([`run_git_status`], [`output_bounded`]), and every `git` child neutralizes
-//! the ambient git location environment.
+//! ([`run_git_status`], [`output_bounded`]); `git` is started through
+//! [`crate::git_env`], which neutralizes the ambient git location environment.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

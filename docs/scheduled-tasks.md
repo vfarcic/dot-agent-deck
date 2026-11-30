@@ -79,7 +79,7 @@ Things to know when changing schedules:
 - **Pause rather than delete** when you only want it to stop for a while: `disable` keeps every field.
 - **Run now needs an enabled schedule.** The daemon only holds enabled schedules, so `run-now` on a disabled one fails with `run-now failed: no schedule named "<name>"`.
 - **Deleting does not close tabs.** A tab a schedule already opened stays open.
-- **Prompt, cron and `new_tab_per_fire` changes apply from the next run.** A change of `working_dir` or `command` also applies to the next run that opens a new tab. While the schedule reuses a tab whose agent is still running (the default), the next prompt goes into that existing tab, in its old directory with its old command. Close that tab to make the change take effect.
+- **Prompt, cron and `new_tab_per_fire` changes apply from the next run.** A change of `working_dir` or `command` also applies to the next run that opens a new tab. While the schedule reuses a tab whose agent is still running (the default), the next prompt goes into that existing tab, in its old directory with its old command. Close that tab to make the change take effect. For a schedule that opens an orchestration, a changed prompt opens a new orchestration instead, whose orchestrator takes the new prompt as its task; the earlier one keeps running with its own.
 
 ### The TUI's Schedules manager
 
@@ -108,7 +108,7 @@ The manager reads and writes the schedules file on the machine the TUI runs on.
 
 Without a `shape`, a run looks at the `.dot-agent-deck.toml` in the schedule's `working_dir` itself (parent directories are not searched):
 
-- If it defines an `[[orchestrations]]` block with at least one role, the run opens that directory's default orchestration (the one with `default = true`, otherwise the first one with roles; see [Which orchestration a schedule opens](orchestration.md#which-orchestration-a-schedule-opens)) and sends the prompt to its orchestrator as its task. The orchestrator knows its team and delegates to the other roles, as when you start the orchestration yourself. The schedule's `command` is not used.
+- If it defines an `[[orchestrations]]` block with at least one role, the run opens that directory's default orchestration (the one with `default = true`, otherwise the first one with roles; see [Which orchestration a schedule opens](orchestration.md#which-orchestration-a-schedule-opens)) and sends the prompt to its orchestrator as its task. The orchestrator knows its team and delegates to the other roles, as when you start the orchestration yourself. The schedule's `command` is not used. Every role starts with nobody at its pane, so an agent that asks whether to trust a folder the first time it runs there waits for an answer nobody gives: start each role's agent once in that directory yourself and accept, before the first scheduled run.
 - Otherwise the run opens one agent running `command` and sends the prompt to it.
 
 Set `shape` to decide it yourself:

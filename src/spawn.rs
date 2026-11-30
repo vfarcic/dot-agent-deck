@@ -2429,6 +2429,22 @@ pub struct ReuseEntry {
     /// [`SpawnHandle::kind`], so it is the shape that was opened rather than the
     /// one that was requested.
     pub kind: SpawnKind,
+    /// Issue #222: the task an orchestration tab's orchestrator was handed in
+    /// its composed context, `None` for a single agent. The orchestrator is
+    /// re-armed with that task after a compaction or `/clear`, so a fire whose
+    /// prompt differs must not be posted into the tab: the re-arm would later
+    /// tell the orchestrator to carry out the old task again. Such a fire
+    /// opens a fresh tab instead ([`ReuseEntry::serves`]).
+    pub task: Option<String>,
+}
+
+impl ReuseEntry {
+    /// Whether a fire whose prompt is `prompt` may be posted into this tab:
+    /// always for a single agent, and for an orchestration only when its
+    /// orchestrator's context already carries `prompt` as its task.
+    pub fn serves(&self, prompt: &str) -> bool {
+        self.task.as_deref().is_none_or(|task| task == prompt)
+    }
 }
 
 /// Daemon-owned, in-memory reuse registry keyed by scheduled task `name`
@@ -2553,32 +2569,35 @@ pub async fn spawn_or_reuse(
     // Snapshot the reuse decision under the lock (don't hold it across awaits).
     let decision = {
         let map = reuse.lock().unwrap();
-        let existing = map.get(&req.task_name).map(|e| ExistingTab {
-            pane_id: e.delivery_pane_id.clone(),
-            kind: Some(e.kind.clone()),
-            // PRD #127 C3: gate reuse on the liveness of the SPECIFIC pane the
-            // prompt is delivered into (orchestrator role / single-agent pane),
-            // NOT "any agent for the task" — otherwise we'd re-deliver into a
-            // dead orchestrator pane while a sibling role pane is still alive.
-            //
-            // Issue #617 (finding 2): and on that pane's live agent being one
-            // THIS task spawned. `ReuseEntry` has always stored `agent_ids` and
-            // this decision never consulted them, so a recycled `pane_id_env`
-            // read as "the tab is still alive". Consulting them costs one
-            // `contains` and turns the answer into an identity the delivery can
-            // be bound to.
-            //
-            // The cost, stated plainly: a tab whose agent is legitimately
-            // RESTARTED in place (a new registry agent on the same pane, not
-            // recorded in this entry) is no longer recognised as reusable, and
-            // the next fire opens a fresh tab instead of re-delivering into it.
-            // That is a visible behaviour change and it is the safe direction —
-            // an extra tab, versus a scheduled prompt submitted into a process
-            // that never ran this task.
-            live_agent_id: registry
-                .pane_current_agent_id(&e.delivery_pane_id)
-                .filter(|live| e.agent_ids.iter().any(|recorded| recorded == live)),
-        });
+        let existing = map
+            .get(&req.task_name)
+            .filter(|e| e.serves(&req.prompt))
+            .map(|e| ExistingTab {
+                pane_id: e.delivery_pane_id.clone(),
+                kind: Some(e.kind.clone()),
+                // PRD #127 C3: gate reuse on the liveness of the SPECIFIC pane the
+                // prompt is delivered into (orchestrator role / single-agent pane),
+                // NOT "any agent for the task" — otherwise we'd re-deliver into a
+                // dead orchestrator pane while a sibling role pane is still alive.
+                //
+                // Issue #617 (finding 2): and on that pane's live agent being one
+                // THIS task spawned. `ReuseEntry` has always stored `agent_ids` and
+                // this decision never consulted them, so a recycled `pane_id_env`
+                // read as "the tab is still alive". Consulting them costs one
+                // `contains` and turns the answer into an identity the delivery can
+                // be bound to.
+                //
+                // The cost, stated plainly: a tab whose agent is legitimately
+                // RESTARTED in place (a new registry agent on the same pane, not
+                // recorded in this entry) is no longer recognised as reusable, and
+                // the next fire opens a fresh tab instead of re-delivering into it.
+                // That is a visible behaviour change and it is the safe direction —
+                // an extra tab, versus a scheduled prompt submitted into a process
+                // that never ran this task.
+                live_agent_id: registry
+                    .pane_current_agent_id(&e.delivery_pane_id)
+                    .filter(|live| e.agent_ids.iter().any(|recorded| recorded == live)),
+            });
         decide_reuse(
             new_tab_per_fire,
             existing,
@@ -2604,15 +2623,25 @@ pub async fn spawn_or_reuse(
         }
         ReuseDecision::SpawnFresh => {
             let task_name = req.task_name.clone();
+            // Issue #222: what an orchestration's composed context will carry.
+            let composed_task = req
+                .compose_orchestrator_context
+                .is_some()
+                .then(|| req.prompt.clone());
             // detach_delivery = false (no effect since PRD #1666; see `spawn`).
             let handle = spawn(req, registry, notifier, event_tx, false, state).await?;
             // Record the tab for reuse only when the task opts into reuse.
             if !new_tab_per_fire {
+                let task = match handle.kind {
+                    SpawnKind::Orchestration { .. } => composed_task,
+                    SpawnKind::SingleAgent => None,
+                };
                 let entry = ReuseEntry {
                     agent_ids: handle.agents.iter().map(|a| a.id.clone()).collect(),
                     delivery_pane_id: handle.delivery_pane_id.clone(),
                     // What was actually opened, not what was asked for.
                     kind: handle.kind.clone(),
+                    task,
                 };
                 reuse.lock().unwrap().insert(task_name, entry);
             }
@@ -4522,6 +4551,27 @@ mod tests {
 
     // --- Phase 2B reuse decision (M2.2) ---
 
+    /// Issue #222: a single agent's tab takes any prompt; an orchestration's
+    /// takes only the task its orchestrator's context carries, since a
+    /// compaction re-arms the orchestrator with that task.
+    #[test]
+    fn an_orchestration_tab_serves_only_the_task_its_context_carries() {
+        let entry = |kind, task: Option<&str>| ReuseEntry {
+            agent_ids: vec!["1".into()],
+            delivery_pane_id: "p".into(),
+            kind,
+            task: task.map(str::to_string),
+        };
+        assert!(entry(SpawnKind::SingleAgent, None).serves("anything"));
+        let team = || SpawnKind::Orchestration {
+            name: "team".into(),
+        };
+        assert!(entry(team(), Some("digest the news")).serves("digest the news"));
+        assert!(!entry(team(), Some("digest the news")).serves("summarise the issues"));
+        // A tab whose context carries no task holds nothing to re-arm.
+        assert!(entry(team(), None).serves("anything"));
+    }
+
     #[test]
     fn decide_reuse_new_tab_per_fire_always_spawns_fresh() {
         // Even with a live recorded tab, new_tab_per_fire=true opens fresh.
@@ -5250,6 +5300,7 @@ mod tests {
                 agent_ids: vec![original.clone()],
                 delivery_pane_id: PANE.to_string(),
                 kind: SpawnKind::SingleAgent,
+                task: None,
             },
         );
         let req = SpawnRequest {

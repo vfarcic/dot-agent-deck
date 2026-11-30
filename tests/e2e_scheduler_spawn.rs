@@ -732,3 +732,84 @@ fn spawn_009_declared_shape_overrides_the_target_dirs_config() {
         "daemon must not crash on an unresolvable shape"
     );
 }
+
+/// Scenario: Register one task whose `working_dir` defines a one-role
+/// orchestration (`orchestrator`, running `cat`), and fire it via run-now: one
+/// orchestrator comes up, handed its context. Fire it again with the same
+/// prompt: the fire goes into the same orchestration, with no new agent. Change
+/// the prompt with `schedule update` and fire once more: a second orchestration
+/// opens, and its orchestrator's context carries the new prompt as its task,
+/// so a later compaction cannot re-arm the first orchestrator's old task for
+/// the new prompt (issue #222).
+#[spec("scheduler/spawn/010")]
+#[test]
+fn spawn_010_a_changed_prompt_opens_a_new_orchestration_rather_than_reusing_one() {
+    const NEW_PROMPT: &str = "CHANGEDSCHEDPROMPT";
+    let scratch = common::harness_tempdir().expect("scratch tempdir");
+    let orch_dir = scratch.path().join("orch");
+    std::fs::create_dir_all(&orch_dir).expect("create orch dir");
+    std::fs::write(
+        orch_dir.join(".dot-agent-deck.toml"),
+        "[[orchestrations]]\nname = \"digest\"\n\n\
+         [[orchestrations.roles]]\nname = \"orchestrator\"\ncommand = \"cat\"\nstart = true\n",
+    )
+    .expect("write orchestration config");
+    let toml = task_block("orch", &orch_dir.to_string_lossy(), Some("cat"));
+    let daemon = common::spawn_daemon_serve(Some(&toml), "0");
+
+    daemon.run_now("orch").expect("first run-now");
+    let first = daemon.wait_for_agent_count(1, Duration::from_secs(10));
+    let first_pane = first[0].pane_id_env.clone().expect("the agent's pane id");
+    assert_orchestrator_got_its_context(&daemon, &first_pane);
+
+    // The same prompt: the fire reuses the orchestration it opened.
+    daemon.run_now("orch").expect("second run-now");
+    assert!(
+        view::wait_for(
+            &daemon.attach_socket,
+            &first_pane,
+            PROMPT_MARKER,
+            Duration::from_secs(10),
+        ),
+        "the second fire's prompt must be posted to the same orchestrator"
+    );
+    assert_eq!(
+        daemon.agent_records().len(),
+        1,
+        "a fire with the task the orchestrator already carries reuses its tab: {:?}",
+        daemon.agent_records()
+    );
+
+    // A changed prompt: a second orchestration, carrying the new task.
+    let out = daemon.run_schedule_cli(&["update", "--name", "orch", "--prompt", NEW_PROMPT]);
+    assert!(
+        out.status.success(),
+        "schedule update failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    daemon.run_now("orch").expect("third run-now");
+    let records = daemon.wait_for_agent_count(2, Duration::from_secs(10));
+    let second_pane = records
+        .iter()
+        .filter_map(|r| r.pane_id_env.clone())
+        .find(|pane| *pane != first_pane)
+        .expect("the changed prompt opens a second orchestrator");
+    let context = std::fs::read_to_string(
+        records
+            .iter()
+            .find(|r| r.pane_id_env.as_deref() == Some(second_pane.as_str()))
+            .and_then(|r| r.orchestrator_context_path.clone())
+            .expect("the second orchestrator's record names its context"),
+    )
+    .expect("read the second orchestrator's context");
+    let task = &context[context.find("## Your task").expect("a task section")..];
+    assert!(
+        task.contains(NEW_PROMPT) && !task.contains(PROMPT_MARKER),
+        "the new orchestrator's task must be the changed prompt:\n{context}"
+    );
+    assert_eq!(
+        view::count_containing(&daemon.attach_socket, &first_pane, NEW_PROMPT),
+        0,
+        "the changed prompt must not be posted into the first orchestrator"
+    );
+}

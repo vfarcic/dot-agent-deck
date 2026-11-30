@@ -234,6 +234,13 @@ pub fn compose_dispatcher_seed(working_dir: &Path) -> String {
 /// agent started with no seed and no error — the exact failure the capability
 /// gate exists to prevent. A client learns which kinds a deck can compose from
 /// `authoring_kinds`, not by trying one.
+///
+/// Issue #222 removed `schedule-issues`. An older client that still sends it
+/// gets a `malformed request` reply and nothing is started — a visible
+/// refusal of a removed feature, so it was classified as no contract break:
+/// no `PROTOCOL_VERSION` bump and no `CONTRACT_BREAKS` entry. Agents an older
+/// daemon recorded with that kind read as having none
+/// ([`crate::agent_pty::AgentRecord::authoring_kind`] decodes leniently).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum AuthoringKind {
