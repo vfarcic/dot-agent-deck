@@ -30,6 +30,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::card_catalog::FieldType;
+use crate::github_names::{is_github_owner, is_github_repo_name, is_repo_slug};
 
 /// What a reference names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -221,30 +222,6 @@ fn strip_prefix_ignore_ascii_case<'a>(s: &'a str, prefix: &str) -> Option<&'a st
     s.get(..prefix.len())
         .filter(|head| head.eq_ignore_ascii_case(prefix))
         .map(|_| &s[prefix.len()..])
-}
-
-/// A GitHub user or organisation name: 1–39 ASCII letters, digits and
-/// hyphens, not starting with a hyphen.
-pub fn is_github_owner(s: &str) -> bool {
-    (1..=39).contains(&s.len())
-        && !s.starts_with('-')
-        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-}
-
-/// A GitHub repository name: 1–100 ASCII letters, digits, `-`, `_` and `.`,
-/// other than `.` and `..`.
-pub fn is_github_repo_name(s: &str) -> bool {
-    (1..=100).contains(&s.len())
-        && s != "."
-        && s != ".."
-        && s.bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-}
-
-/// `owner/name` with both parts valid.
-pub fn is_repo_slug(s: &str) -> bool {
-    s.split_once('/')
-        .is_some_and(|(owner, name)| is_github_owner(owner) && is_github_repo_name(name))
 }
 
 #[cfg(test)]

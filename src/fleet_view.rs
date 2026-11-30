@@ -1448,7 +1448,7 @@ fn check_value(ty: PropType, v: &Value) -> Result<(), String> {
             _ => wrong("a list of options"),
         },
         PropType::Repo => match v {
-            Value::String(s) if crate::github_refs::is_repo_slug(s) => Ok(()),
+            Value::String(s) if crate::github_names::is_repo_slug(s) => Ok(()),
             Value::String(s) => Err(format!("`{}` is not `owner/name`", shown_value(s))),
             _ => wrong("`owner/name`"),
         },
