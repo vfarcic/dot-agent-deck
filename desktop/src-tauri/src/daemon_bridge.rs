@@ -9122,6 +9122,151 @@ start = true
         assert_eq!(after_stale, written, "and writes nothing");
     }
 
+    /// Scenario (issue #824 review): a project's commands hold a tab, a
+    /// literal backslash followed by `t`, quotes, and a line break, and one
+    /// role's name holds a space, quotes, an accent and a text-direction
+    /// character. The editor's raw projection gives each command exactly as
+    /// the file holds it (the multi-line one not at all, so it stays
+    /// read-only), and writing the tab command back with an option appended
+    /// keeps its tab, while the role with the unusual name is still found by
+    /// its raw name.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_editor_writes_back_the_raw_commands_it_was_given() {
+        use crate::trust_review::{
+            DesktopProjectTrust, DesktopRoleCommandEdit, project_trust_state_on,
+            set_project_role_commands_on,
+        };
+        let _selection = crate::dto::SELECTION_LOCK.lock().await;
+        let local = RealDeck::start("824-raw-local");
+        let project = local.dir.join("raw-project");
+        std::fs::create_dir_all(&project).expect("create the project");
+        let config = project.join(".dot-agent-deck.toml");
+        // A real tab inside the planner's TOML string, a literal backslash-t
+        // inside the builder's literal string, and a text-direction character
+        // in a role's name, written as escapes here so the source holds none.
+        let original = concat!(
+            "\n[[orchestrations]]\nname = \"raw\"\n\n",
+            "[[orchestrations.roles]]\nname = \"planner\"\ncommand = \"claude\t--model sonnet\"\nstart = true\n\n",
+            "[[orchestrations.roles]]\nname = \"builder\"\ncommand = 'echo a\\tb \"quoted\"'\n\n",
+            "[[orchestrations.roles]]\nname = \"notes\"\ncommand = \"\"\"\nfirst line\nsecond line\"\"\"\n\n",
+            "[[orchestrations.roles]]\nname = \"r\u{f4}le \\\"x\\\" \u{202e}y\"\ncommand = \"cat\"\n",
+        );
+        std::fs::write(&config, original).expect("write the project config");
+        let project = std::fs::canonicalize(&project).expect("canonicalize the project");
+        approve_project(&project);
+        let settings = crate::settings::DesktopSettings::default();
+        let _local_deck = apply_all_decks_over(&local, &settings);
+        let state = crate::terminal::DesktopState::default();
+        let wire = deck_wire_id(&local.endpoint);
+        let path = project.to_str().expect("a UTF-8 path").to_string();
+
+        let review = project_trust_state_on(&state, Some(&wire), &path, "raw").await;
+        let view = match review {
+            Ok(DesktopProjectTrust::Review(view)) => view,
+            other => panic!("the deck answers the review: {other:?}"),
+        };
+        let role = |name: &str| {
+            view.roles
+                .iter()
+                .find(|role| role.edit.name == name)
+                .unwrap_or_else(|| panic!("role {name:?} is in the review"))
+                .clone()
+        };
+        let planner = role("planner");
+        let builder = role("builder");
+        let notes = role("notes");
+        let unusual = role("r\u{f4}le \"x\" \u{202e}y");
+        let revision = view
+            .config_revision
+            .clone()
+            .expect("a current deck sends the revision");
+
+        let saved = set_project_role_commands_on(
+            &state,
+            &wire,
+            &path,
+            "raw",
+            &revision,
+            vec![
+                DesktopRoleCommandEdit {
+                    name: planner.edit.name.clone(),
+                    command: format!(
+                        "{} --effort high",
+                        planner.edit.command.clone().expect("a tab is editable")
+                    ),
+                    agent: None,
+                },
+                DesktopRoleCommandEdit {
+                    name: unusual.edit.name.clone(),
+                    command: "cat -n".into(),
+                    agent: None,
+                },
+            ],
+        )
+        .await;
+        let written = std::fs::read_to_string(&config).expect("read the config");
+        local.shutdown();
+
+        assert_eq!(planner.command, "claude\\t--model sonnet", "shown escaped");
+        assert_eq!(
+            planner.edit.command.as_deref(),
+            Some("claude\t--model sonnet")
+        );
+        assert_eq!(builder.command, "echo a\\tb \"quoted\"");
+        assert_eq!(
+            builder.edit.command.as_deref(),
+            Some("echo a\\tb \"quoted\""),
+            "a literal backslash-t and quotes arrive as written"
+        );
+        assert_eq!(
+            notes.edit.command, None,
+            "a multi-line command is read-only"
+        );
+        assert_eq!(
+            notes.command, "first line\\nsecond line",
+            "and shown escaped"
+        );
+        assert_eq!(
+            unusual.name, "r\u{f4}le \"x\" \\u{202e}y",
+            "the name is shown escaped"
+        );
+        assert_eq!(unusual.edit.command.as_deref(), Some("cat"));
+        let after = match saved {
+            Ok(DesktopProjectTrust::Review(view)) => view,
+            other => panic!("the deck writes both roles: {other:?}"),
+        };
+        let after_role = |name: &str| {
+            after
+                .roles
+                .iter()
+                .find(|role| role.edit.name == name)
+                .unwrap_or_else(|| panic!("role {name:?} is in the new review"))
+                .edit
+                .command
+                .clone()
+        };
+        assert_eq!(
+            after_role("planner").as_deref(),
+            Some("claude\t--model sonnet --effort high"),
+            "the tab is written back as a tab"
+        );
+        assert_eq!(
+            after_role("r\u{f4}le \"x\" \u{202e}y").as_deref(),
+            Some("cat -n"),
+            "the role with the unusual name was found by its raw name"
+        );
+        assert_eq!(
+            after_role("builder").as_deref(),
+            builder.edit.command.as_deref()
+        );
+        assert!(
+            written.contains("command = 'echo a\\tb \"quoted\"'\n")
+                && written.contains("command = \"\"\"\nfirst line\nsecond line\"\"\"\n"),
+            "the roles not saved keep their bytes: {written:?}"
+        );
+    }
+
     /// Scenario (issue #824): under **All Decks**, the role-commands editor
     /// asks whether each deck can write project config. The local deck, a
     /// current daemon, can. A remote row that predates

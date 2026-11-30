@@ -1593,6 +1593,16 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
+/// Test-only seam (issue #824 review): run `hook` on this thread's next
+/// [`write_config_strictly`] staging file the moment it is created — after
+/// the caller read the config and the file was checked against that read,
+/// and before the `still_as_read` re-check and the rename. A test uses it to
+/// change the config inside that window.
+#[cfg(test)]
+pub(crate) fn on_next_staged_file(hook: impl FnOnce(&std::fs::File) + 'static) {
+    STAGED.with(|staged| *staged.borrow_mut() = Some(Box::new(hook)));
+}
+
 /// [`write_config_strictly`] with the body write and sync supplied, so a test
 /// can make them fail.
 fn write_config_strictly_with(

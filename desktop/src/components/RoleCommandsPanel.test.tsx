@@ -24,8 +24,8 @@ function review(overrides: Partial<Extract<ProjectTrust, { kind: "review" }>> = 
     orchestration: "team",
     state: "approved",
     roles: [
-      { name: "planner", command: "claude", start: true, clear: false },
-      { name: "builder", command: "codex", start: false, clear: true },
+      { name: "planner", command: "claude", edit: { name: "planner", command: "claude" }, start: true, clear: false },
+      { name: "builder", command: "codex", edit: { name: "builder", command: "codex" }, start: false, clear: true },
     ],
     removedRoles: [],
     digest: "digest-1",
@@ -38,7 +38,7 @@ function runtimeWith(overrides: Partial<RoleCommandsRuntime> = {}): Required<Rol
   return {
     projectTrustState: vi.fn(async () => review()),
     projectRoleCommandsSupport: vi.fn(async () => undefined),
-    setProjectRoleCommands: vi.fn(async () => review({ state: "changed", digest: "digest-2", configRevision: "revision-2", roles: [{ name: "planner", command: "claude", start: true, clear: false }, { name: "builder", command: "codex --fast", start: false, clear: true, change: "changed" }] })),
+    setProjectRoleCommands: vi.fn(async () => review({ state: "changed", digest: "digest-2", configRevision: "revision-2", roles: [{ name: "planner", command: "claude", edit: { name: "planner", command: "claude" }, start: true, clear: false }, { name: "builder", command: "codex --fast", edit: { name: "builder", command: "codex --fast" }, start: false, clear: true, change: "changed" }] })),
     ...overrides,
   } as Required<RoleCommandsRuntime>;
 }
@@ -96,7 +96,7 @@ describe("RoleCommandsPanel", () => {
     expect(refused).not.toHaveTextContent("stale-revision");
     expect(await commandField("builder")).toHaveValue("codex --fast");
 
-    vi.mocked(runtime.projectTrustState).mockResolvedValueOnce(review({ configRevision: "revision-9", roles: [{ name: "planner", command: "claude --new", start: true, clear: false }, { name: "builder", command: "codex", start: false, clear: true }] }));
+    vi.mocked(runtime.projectTrustState).mockResolvedValueOnce(review({ configRevision: "revision-9", roles: [{ name: "planner", command: "claude --new", edit: { name: "planner", command: "claude --new" }, start: true, clear: false }, { name: "builder", command: "codex", edit: { name: "builder", command: "codex" }, start: false, clear: true }] }));
     fireEvent.click(within(refused).getByTestId("role-commands-reload"));
     await waitFor(() => expect(runtime.projectTrustState).toHaveBeenCalledTimes(2));
     await waitFor(async () => expect(await commandField("planner")).toHaveValue("claude --new"));
@@ -149,6 +149,167 @@ describe("RoleCommandsPanel", () => {
   it("warns when the project runs an orchestration on this daemon", async () => {
     renderPanel(runtimeWith(), { liveDirectories: [PROJECT.path] });
     expect(await screen.findByTestId("role-commands-live-warning")).toHaveTextContent("until you approve them again its roles cannot be restarted");
+  });
+});
+
+describe("RoleCommandsPanel across renders and targets (issue #824 review)", () => {
+  /**
+   * Scenario: the user changes the builder's command, saves, and the deck
+   * refuses; then they type into the planner's field. The app re-renders with
+   * a new runtime object holding the same calls (any fleet update does that).
+   * The typed command and the refusal stay on screen, and the sheet does not
+   * read the orchestration again.
+   */
+  it("keeps the draft and the outcome when the runtime object is replaced, and reads nothing again", async () => {
+    const runtime = runtimeWith({ setProjectRoleCommands: vi.fn(async () => { throw new Error("not-approved: orchestration 'team' is not approved"); }) });
+    const { rerender } = renderPanel(runtime);
+    fireEvent.change(await commandField("builder"), { target: { value: "codex --fast" } });
+    fireEvent.click(screen.getByTestId("role-commands-save"));
+    expect(await screen.findByTestId("role-commands-refused")).toHaveTextContent("are not approved as the file now reads");
+    fireEvent.change(await commandField("planner"), { target: { value: "claude --model opus" } });
+
+    rerender(<RoleCommandsPanel open onClose={vi.fn()} runtime={{ ...runtime }} deckId={DECK} project={{ ...PROJECT }} onChooseProject={vi.fn()} liveDirectories={[]} onReapprove={vi.fn()} />);
+    await new Promise((settle) => setTimeout(settle, 0));
+
+    expect(await commandField("planner")).toHaveValue("claude --model opus");
+    expect(await commandField("builder")).toHaveValue("codex --fast");
+    expect(screen.getByTestId("role-commands-refused")).toBeVisible();
+    expect(runtime.projectTrustState).toHaveBeenCalledTimes(1);
+  });
+
+  /**
+   * Scenario: a save to project /a is still on its way when the user chooses
+   * project /b, whose commands the sheet reads and shows. When /a's save then
+   * answers, nothing on /b's sheet changes: its command, its Save button and
+   * the absence of any saved notice are as /b's read left them.
+   */
+  it("drops a save's answer that arrives after another project was chosen", async () => {
+    const projectB: DaemonResolvedProject = { ...PROJECT, path: "/home/dev/code/other", displayPath: "/home/dev/code/other", displayName: "other", configRevision: "revision-b" };
+    let answerA: (trust: ProjectTrust) => void = () => {};
+    const onSaved = vi.fn();
+    const runtime = runtimeWith({
+      projectTrustState: vi.fn(async (target) => target.path === projectB.path
+        ? review({ project: projectB.path, configRevision: "revision-b", roles: [{ name: "planner", command: "command-b", start: true, clear: false, edit: { name: "planner", command: "command-b" } }] })
+        : review()),
+      setProjectRoleCommands: vi.fn(() => new Promise<ProjectTrust>((resolve) => { answerA = resolve; })),
+    });
+    const panel = (project: DaemonResolvedProject, open = true) => <RoleCommandsPanel open={open} onClose={vi.fn()} runtime={runtime} deckId={DECK} project={project} onChooseProject={vi.fn()} liveDirectories={[]} onReapprove={vi.fn()} onSaved={onSaved} />;
+    const { rerender } = render(panel(PROJECT));
+    fireEvent.change(await commandField("planner"), { target: { value: "edited-a" } });
+    fireEvent.click(screen.getByTestId("role-commands-save"));
+    await waitFor(() => expect(runtime.setProjectRoleCommands).toHaveBeenCalledTimes(1));
+
+    rerender(panel(projectB));
+    await waitFor(async () => expect(await commandField("planner")).toHaveValue("command-b"));
+    answerA(review({ state: "changed", configRevision: "revision-a2", roles: [{ name: "planner", command: "edited-a", start: true, clear: false, edit: { name: "planner", command: "edited-a" } }] }));
+    await new Promise((settle) => setTimeout(settle, 0));
+
+    expect(await commandField("planner")).toHaveValue("command-b");
+    expect(screen.queryByTestId("role-commands-saved")).toBeNull();
+    expect(screen.getByTestId("role-commands-save")).toHaveTextContent("Save to project");
+    expect(onSaved).not.toHaveBeenCalled();
+  });
+
+  /**
+   * Scenario: a save is on its way when the user closes the sheet and opens
+   * it again on the same orchestration. The save's refusal, arriving then,
+   * is not shown on the reopened sheet, which shows what it read on opening.
+   */
+  it("drops a save's answer that arrives after the sheet was closed and reopened", async () => {
+    let refuse: (cause: Error) => void = () => {};
+    const runtime = runtimeWith({ setProjectRoleCommands: vi.fn(() => new Promise<ProjectTrust>((_resolve, reject) => { refuse = reject; })) });
+    const panel = (open: boolean) => <RoleCommandsPanel open={open} onClose={vi.fn()} runtime={runtime} deckId={DECK} project={PROJECT} onChooseProject={vi.fn()} liveDirectories={[]} onReapprove={vi.fn()} />;
+    const { rerender } = render(panel(true));
+    fireEvent.change(await commandField("builder"), { target: { value: "codex --fast" } });
+    fireEvent.click(screen.getByTestId("role-commands-save"));
+    await waitFor(() => expect(runtime.setProjectRoleCommands).toHaveBeenCalledTimes(1));
+
+    rerender(panel(false));
+    rerender(panel(true));
+    await waitFor(() => expect(runtime.projectTrustState).toHaveBeenCalledTimes(2));
+    await waitFor(async () => expect(await commandField("builder")).toHaveValue("codex"));
+    refuse(new Error("stale-revision: changed"));
+    await new Promise((settle) => setTimeout(settle, 0));
+
+    expect(screen.queryByTestId("role-commands-refused")).toBeNull();
+    expect(screen.getByTestId("role-commands-save")).toHaveTextContent("Save to project");
+  });
+
+  /** Scenario: a save the deck writes tells the app, so it can resolve the project's new revision. */
+  it("tells the app once a save is written", async () => {
+    const onSaved = vi.fn();
+    const runtime = runtimeWith();
+    render(<RoleCommandsPanel open onClose={vi.fn()} runtime={runtime} deckId={DECK} project={PROJECT} onChooseProject={vi.fn()} liveDirectories={[]} onReapprove={vi.fn()} onSaved={onSaved} />);
+    fireEvent.change(await commandField("builder"), { target: { value: "codex --fast" } });
+    fireEvent.click(screen.getByTestId("role-commands-save"));
+    await waitFor(() => expect(onSaved).toHaveBeenCalledWith(TARGET));
+  });
+});
+
+describe("RoleCommandsPanel edits the raw text (issue #824 review)", () => {
+  /** The review as the crate sends it: escaped display strings, and each role's raw `edit`. */
+  const RAW_REVIEW = review({
+    roles: [
+      { name: "planner", command: "claude\\t--model sonnet", start: true, clear: false, edit: { name: "planner", command: "claude\t--model sonnet" } },
+      { name: "builder", command: "echo a\\tb", start: false, clear: false, edit: { name: "builder", command: "echo a\\tb" } },
+      { name: "quoter", command: `sh -c 'echo "it is"'`, start: false, clear: false, edit: { name: "quoter", command: `sh -c 'echo "it is"'` } },
+      { name: "notes", command: "first\\nsecond", start: false, clear: false, edit: { name: "notes" } },
+      { name: "r\\u{202e}x \"y\"", command: "cat", start: false, clear: false, edit: { name: "r‮x \"y\"", command: "cat" } },
+    ],
+  });
+
+  /**
+   * Scenario: the planner's command holds a tab and the builder's a literal
+   * backslash followed by t, which the review shows the same way. The fields
+   * hold each command as the file does; appending an option to each and
+   * saving sends the tab as a tab and the backslash-t as written.
+   */
+  it("round-trips a tab and keeps a literal backslash-t literal", async () => {
+    const runtime = runtimeWith({ projectTrustState: vi.fn(async () => RAW_REVIEW) });
+    renderPanel(runtime);
+    expect(await commandField("planner")).toHaveValue("claude\t--model sonnet");
+    expect(await commandField("builder")).toHaveValue("echo a\\tb");
+    fireEvent.change(await commandField("planner"), { target: { value: "claude\t--model sonnet --effort high" } });
+    fireEvent.change(await commandField("builder"), { target: { value: "echo a\\tb c" } });
+    fireEvent.change(await commandField("quoter"), { target: { value: `sh -c 'echo "it is" now'` } });
+    fireEvent.click(screen.getByTestId("role-commands-save"));
+    await waitFor(() => expect(runtime.setProjectRoleCommands).toHaveBeenCalledWith(TARGET, "revision-1", [
+      { name: "planner", command: "claude\t--model sonnet --effort high" },
+      { name: "builder", command: "echo a\\tb c" },
+      { name: "quoter", command: `sh -c 'echo "it is" now'` },
+    ]));
+  });
+
+  /**
+   * Scenario: a role's command spans two lines, which the editor cannot show
+   * as written. Its field shows the review's escaped text, read-only, with a
+   * sentence saying to edit it in the file, and a save of another role never
+   * sends it.
+   */
+  it("shows a multi-line command read-only and never sends it", async () => {
+    const runtime = runtimeWith({ projectTrustState: vi.fn(async () => RAW_REVIEW) });
+    renderPanel(runtime);
+    const notes = await commandField("notes");
+    expect(notes).toHaveValue("first\\nsecond");
+    expect(notes).toHaveAttribute("readonly");
+    expect(within(notes.closest("label") as HTMLElement).getByTestId("role-commands-edit-in-file")).toHaveTextContent("Edit it in the project's .dot-agent-deck.toml");
+    fireEvent.change(notes, { target: { value: "first\nsecond --changed" } });
+    fireEvent.change(await commandField("planner"), { target: { value: "claude" } });
+    fireEvent.click(screen.getByTestId("role-commands-save"));
+    await waitFor(() => expect(runtime.setProjectRoleCommands).toHaveBeenCalledWith(TARGET, "revision-1", [{ name: "planner", command: "claude" }]));
+  });
+
+  /**
+   * Scenario: a role's name holds quotes and a text-direction character. The
+   * sheet labels it with the review's escaped name, and a save names the
+   * role as the config spells it, so the deck finds it.
+   */
+  it("names a role with unusual characters by its raw name", async () => {
+    const runtime = runtimeWith({ projectTrustState: vi.fn(async () => RAW_REVIEW) });
+    renderPanel(runtime);
+    fireEvent.change(await commandField("r\\u{202e}x \"y\""), { target: { value: "cat -n" } });
+    fireEvent.click(screen.getByTestId("role-commands-save"));
+    await waitFor(() => expect(runtime.setProjectRoleCommands).toHaveBeenCalledWith(TARGET, "revision-1", [{ name: "r‮x \"y\"", command: "cat -n" }]));
   });
 });
 

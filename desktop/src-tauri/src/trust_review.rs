@@ -22,6 +22,15 @@
 //! multi-line fields arrive as one escaped string per line, split the way the
 //! TUI splits them. The webview renders all of it as plain text.
 //!
+//! One field is deliberately NOT escaped: each role's [`DesktopRoleEditable`]
+//! (issue #824), the raw name and command the role-commands editor edits and
+//! sends back. Escaping is not reversible (a tab shows as `\t`, and so does a
+//! literal backslash followed by `t`), so the editor cannot write a display
+//! string back without changing the command. Its raw command is offered only
+//! when the only character the escape would change is a tab, so what the
+//! editor shows is what the file holds; its raw name is an identity the
+//! editor sends back and never renders.
+//!
 //! # An older deck
 //!
 //! A deck that does not advertise the trust requests is older than this app and
@@ -33,7 +42,7 @@
 
 use dot_agent_deck::agent_pty::is_valid_display_name;
 use dot_agent_deck::daemon_client::GatedQuery;
-use dot_agent_deck::untrusted_text::escape_control_and_bidi;
+use dot_agent_deck::untrusted_text::{escape_control_and_bidi, is_bidi_format_char};
 use serde::{Deserialize, Serialize};
 use tauri::{State, Webview};
 
@@ -112,6 +121,41 @@ pub struct DesktopTrustRole {
     /// One escaped string per line; absent when the role has none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt: Option<Vec<String>>,
+    /// Issue #824: the role as the role-commands editor edits it, raw.
+    pub edit: DesktopRoleEditable,
+}
+
+/// Issue #824: one role's name and command exactly as the config holds them,
+/// for the role-commands editor, beside the escaped twins the review shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopRoleEditable {
+    /// The role's name as the config spells it: the identity a save names.
+    /// Never rendered: the review's escaped `name` is what is shown.
+    pub name: String,
+    /// The role's command as the config spells it, when the editor can show
+    /// it as written: absent when the command holds a line break, another
+    /// control character than tab or a text-direction character, or the name
+    /// holds a control character. Such a role is edited in the file; the
+    /// daemon refuses to write a command or name with a control character
+    /// other than tab anyway.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+}
+
+/// What the escape would change, other than a tab: a control character or a
+/// text-direction character.
+fn shown_differently(c: char) -> bool {
+    (c.is_control() && c != '\t') || is_bidi_format_char(c)
+}
+
+/// The editable projection of one role (see [`DesktopRoleEditable`]).
+fn role_editable(name: &str, command: &str) -> DesktopRoleEditable {
+    let editable = !name.chars().any(char::is_control) && !command.chars().any(shown_differently);
+    DesktopRoleEditable {
+        name: name.to_string(),
+        command: editable.then(|| command.to_string()),
+    }
 }
 
 /// A multi-line config field, one escaped string per line — the TUI's split
@@ -149,6 +193,7 @@ macro_rules! review_from_view {
                     clear: role.text.clear,
                     description: role.text.description.as_deref().map(escaped_lines),
                     prompt: role.text.prompt_template.as_deref().map(escaped_lines),
+                    edit: role_editable(&role.text.name, &role.text.command),
                 })
                 .collect(),
             removed_roles: view
@@ -631,6 +676,51 @@ mod tests {
         assert_eq!(json["roles"][1]["start"], false);
         assert_eq!(json["roles"][1]["clear"], false);
         assert_eq!(json["roles"][0]["start"], true);
+        assert_eq!(json["roles"][0]["edit"]["name"], "orchestrator");
+        assert_eq!(json["roles"][0]["edit"]["command"], "cat");
+    }
+
+    /// Issue #824 review. Scenario: the role-commands editor is given each
+    /// role's raw name and command beside the escaped twins the review shows.
+    /// A tab and a literal backslash-t, which display the same, arrive apart;
+    /// quotes arrive as written; a command with a line break, another control
+    /// character or a text-direction character is not offered for editing;
+    /// and a name with unusual characters arrives raw, so a save still names
+    /// the role the config has.
+    #[test]
+    fn the_editor_gets_the_raw_text_the_review_escapes() {
+        let tab = role_editable("planner", "claude\t--model sonnet");
+        let literal = role_editable("planner", "claude\\t--model sonnet");
+        assert_eq!(
+            escape_control_and_bidi("claude\t--model sonnet"),
+            escape_control_and_bidi("claude\\t--model sonnet"),
+            "the display twins cannot tell them apart"
+        );
+        assert_eq!(tab.command.as_deref(), Some("claude\t--model sonnet"));
+        assert_eq!(literal.command.as_deref(), Some("claude\\t--model sonnet"));
+        assert_eq!(
+            role_editable("coder", r#"sh -c 'echo "it is"'"#)
+                .command
+                .as_deref(),
+            Some(r#"sh -c 'echo "it is"'"#)
+        );
+        for unshowable in ["first\nsecond", "a\rb", "a\u{1b}[2Jb", "a\u{202e}b", "a\0b"] {
+            assert_eq!(
+                role_editable("coder", unshowable).command,
+                None,
+                "{unshowable:?} is edited in the file"
+            );
+        }
+        let unusual = role_editable("r\u{f4}le \"x\" \u{202e}y", "cat");
+        assert_eq!(unusual.name, "r\u{f4}le \"x\" \u{202e}y");
+        assert_eq!(unusual.command.as_deref(), Some("cat"));
+        assert_eq!(role_editable("a\nb", "cat").command, None);
+
+        let json = serde_json::to_value(&tab).unwrap();
+        assert_eq!(json["name"], "planner");
+        assert_eq!(json["command"], "claude\t--model sonnet");
+        let json = serde_json::to_value(role_editable("notes", "a\nb")).unwrap();
+        assert!(json.get("command").is_none(), "{json}");
     }
 
     /// Escaped one line at a time, as the TUI draws them: an ESC and a bidi

@@ -4844,7 +4844,8 @@ class FixtureDeckBridge implements DeckBridge {
       roles: roles.map((role) => {
         const command = edited?.commands[role.name] ?? FIXTURE_ROLE_COMMANDS[role.name] ?? "";
         const moved = changed && command !== (FIXTURE_ROLE_COMMANDS[role.name] ?? "");
-        return { name: role.name, ...(moved ? { change: "changed" as const } : {}), command, start: role.start, clear: true };
+        // The crate's raw twin (`DesktopRoleEditable`): the fixture's text needs no escaping.
+        return { name: role.name, ...(moved ? { change: "changed" as const } : {}), command, start: role.start, clear: true, edit: { name: role.name, command } };
       }),
       removedRoles: [],
       digest: `fixture-digest-${revision}`,

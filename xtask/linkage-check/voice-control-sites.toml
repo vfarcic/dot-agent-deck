@@ -680,7 +680,7 @@ reason = "Agent profiles sheet, the role-commands editor (experimental; its open
 [[site]]
 file = "desktop/src/components/RoleCommandsPanel.tsx"
 handler = "onChange"
-code = "(event) => setDrafts((current) => ({ ...current, [role.name]: event.target.value }))"
+code = "(event) => { if (editable) setDrafts((current) => ({ ...current, [key]: event.target.value })); }"
 reason = "Agent profiles sheet, the role-commands editor (experimental; its opener `openAgentProfiles` is `no_voice`, issue #824): typing a role's command: field editing."
 
 [[site]]

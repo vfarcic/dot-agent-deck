@@ -178,11 +178,11 @@ The review needs a daemon from this release or later:
 - **TUI:** against an older daemon, the TUI shows no review. It checks the approvals on the machine it runs on itself: an approved, unchanged orchestration starts, and any other is not started, with a message that the daemon is older and the command that approves it. Approve from a terminal with that command, then open the orchestration again.
 - **Desktop app:** against an older daemon, the app starts no orchestration on that daemon and says so, naming the command to run on the daemon's host. Upgrade that daemon ([Daemons](desktop/daemons.md)), or approve on its host and start the orchestration from the TUI there.
 
+An older TUI or desktop app against a daemon from this release cannot show the review either: the older desktop app's start fails, and an older TUI opens the orchestration but its agents' `delegate`, `pane restart`, `pane spawn` and `dispatch` are refused. Upgrade the client, or approve once with `dot-agent-deck trust approve`.
+
 ## Changing a role's command from the desktop app
 
-With the `experimental` flag on, the desktop app's **Agent Profiles** panel changes the commands an orchestration's roles run by writing them into the project's `.dot-agent-deck.toml`. It saves only when the orchestration is approved as the file now reads, so approve the orchestration first if the panel says it is not. Saving changes the commands, so the review comes back for them: the panel offers **Review and approve** once the save is written, and the next start asks too if you skip it. Until you approve, the deck refuses to restart that orchestration's roles. The TUI has no such panel: edit the file, and the TUI asks for the review the next time you start the orchestration.
-
-An older TUI or desktop app against a daemon from this release cannot show the review either: the older desktop app's start fails, and an older TUI opens the orchestration but its agents' `delegate`, `pane restart`, `pane spawn` and `dispatch` are refused. Upgrade the client, or approve once with `dot-agent-deck trust approve`.
+With the `experimental` flag on, the desktop app's **Agent Profiles** panel changes the commands an orchestration's roles run by writing them into the project's `.dot-agent-deck.toml`. It saves only when the orchestration is approved as the file now reads, so approve the orchestration first if the panel says it is not. Saving changes the commands, so the review comes back for them: the panel offers **Review and approve** once the save is written, and the next start asks too if you skip it. Until you approve, the deck refuses to restart that orchestration's roles. A command with a line break, or another character the panel cannot show as written, is read-only there: change it in the file. The TUI has no such panel: edit the file, and the TUI asks for the review the next time you start the orchestration.
 
 ## What the review does not cover
 

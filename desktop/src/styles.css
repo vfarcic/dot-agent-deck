@@ -920,17 +920,6 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 .icon-button { width: 31px; height: 31px; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 4px; background: transparent; cursor: pointer; }
 .local-only-notice { min-height: 40px; padding: 8px 18px; display: flex; align-items: center; gap: 7px; border-bottom: 1px solid var(--amber-edge); color: var(--amber-ink); background: var(--amber-soft); font-size: var(--text-base); }
 .local-only-notice code { font-size: var(--text-sm); }
-.profiles-layout { min-height: 0; flex: 1; display: grid; grid-template-columns: 215px minmax(0, 1fr); }
-.profile-list { padding: 10px; overflow: auto; border-right: 1px solid var(--line); background: var(--paper-sunken); }
-.profile-list button { width: 100%; min-height: 57px; padding: 8px; display: grid; grid-template-columns: 30px minmax(0, 1fr) auto; align-items: center; gap: 7px; border: 1px solid transparent; border-radius: 4px; background: transparent; cursor: pointer; text-align: left; }
-.profile-list button:hover, .profile-list button.is-active { border-color: var(--line); background: var(--paper-strong); }
-.profile-list button.is-active { box-shadow: inset 3px 0 0 var(--teal); }
-.profile-enabled { width: 28px; height: 28px; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 50%; color: var(--faint); }
-.profile-enabled.is-enabled { color: var(--teal); border-color: var(--teal-rim); background: var(--teal-soft); }
-.profile-list button > span:nth-child(2) { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
-.profile-list strong { font-size: var(--text-base); }
-.profile-list small { overflow: hidden; color: var(--muted); font-size: var(--text-xs); text-overflow: ellipsis; white-space: nowrap; }
-.profile-list em { padding: 2px 3px; border-radius: 2px; color: var(--amber); background: var(--amber-soft); font-size: var(--text-xs); font-style: normal; font-weight: 800; letter-spacing: .07em; }
 .profile-form { min-width: 0; display: flex; flex-direction: column; overflow: auto; }
 .form-heading { min-height: 70px; padding: 14px 18px; display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line); }
 .form-heading span, .profile-form label > span { color: var(--faint); font-size: var(--text-xs); font-weight: 800; letter-spacing: .1em; text-transform: uppercase; }
@@ -949,13 +938,7 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 .profile-form textarea[readonly] { color: var(--ink-soft); background: var(--paper-sunken-strong); cursor: default; }
 .profile-form label > small { color: var(--faint); font-size: var(--text-sm); }
 .form-wide { grid-column: 1 / -1; }
-.profile-form .field-hint { color: var(--muted); font-family: "JetBrains Mono", monospace; font-size: var(--text-sm); }
-.command-control { display: flex; flex-direction: column; gap: 7px; }
-.profile-form .command-override-toggle { flex-direction: row; align-items: center; gap: 7px; color: var(--muted); font-size: var(--text-sm); cursor: pointer; }
-.profile-form .command-override-toggle input { width: 14px; height: 14px; padding: 0; accent-color: var(--teal); }
-.profile-form .command-override-toggle input:disabled { cursor: not-allowed; }
-.profile-form .command-override-toggle > span { color: var(--muted); font-size: var(--text-sm); letter-spacing: 0; text-transform: none; }
-.command-warning, .command-error { display: flex; align-items: center; gap: 5px; color: var(--red) !important; }
+.command-error { display: flex; align-items: center; gap: 5px; color: var(--red) !important; }
 /* Issue #824 — the Agent Profiles sheet as a role-commands editor. */
 .role-commands-form .form-heading label { min-width: 220px; }
 .role-commands-list { padding: 16px 28px; }
@@ -971,9 +954,6 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 .role-commands-outcome { margin: 0 28px 12px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .role-commands-outcome > span { flex: 1 1 320px; }
 .role-commands-outcome.command-error { align-items: flex-start; }
-.command-note { color: var(--muted); font-size: var(--text-sm); }
-.profile-summary { margin: 0 18px 18px; padding: 10px; display: flex; gap: 8px; border: 1px solid var(--teal-edge); border-radius: 4px; color: var(--teal-wash-ink); background: var(--teal-wash); font-size: var(--text-base); }
-.profile-summary code { font-size: var(--text-sm); }
 .sheet-footer { min-height: 61px; margin-top: auto; padding: 11px 18px; display: flex; align-items: center; justify-content: space-between; border-top: 1px solid var(--line); background: var(--paper-sunken); }
 .sheet-footer > div { display: flex; align-items: center; gap: 9px; }
 .sheet-footer > div > span, .sheet-footer > span { color: var(--faint); font-size: var(--text-sm); }
@@ -996,15 +976,7 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 .orchestration-editor-row > div:nth-child(3) { min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .orchestration-editor-row strong { font-size: var(--text-base); overflow-wrap: anywhere; }
 .orchestration-editor-row strong .start-role { margin-left: 6px; padding: 2px 4px; border-radius: 2px; color: var(--teal); background: var(--teal-soft); font-size: var(--text-xs); font-style: normal; letter-spacing: .08em; vertical-align: 1px; }
-.orchestration-editor-row strong .custom-command-badge { margin-left: 5px; padding: 2px 4px; border-radius: 2px; color: var(--amber); background: var(--amber-soft); font-size: var(--text-xs); font-style: normal; letter-spacing: .06em; vertical-align: 1px; }
 .orchestration-editor-row small { color: var(--faint); font-size: var(--text-sm); overflow-wrap: anywhere; }
-.compact-check { display: flex; flex-direction: row !important; align-items: center; gap: 4px !important; cursor: pointer; }
-.compact-check input { position: absolute; opacity: 0; pointer-events: none; }
-.compact-check > span { width: 17px; height: 17px; display: grid; place-items: center; border: 1px solid var(--line-strong); border-radius: 3px; color: var(--on-accent); }
-.compact-check input:checked + span { border-color: var(--teal); background: var(--teal); }
-.compact-check em { color: var(--muted); font-size: var(--text-sm); font-style: normal; }
-.order-buttons { display: flex; gap: 3px; }
-.order-buttons button { width: 25px; height: 25px; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 3px; background: transparent; cursor: pointer; }
 .orchestration-footer { margin-top: auto; }
 
 .project-notice { border-bottom-color: var(--teal-rim); color: var(--teal-wash-ink); background: var(--teal-wash); }
@@ -1446,7 +1418,6 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
   .workflow-track { overflow-x: auto; grid-template-columns: repeat(6, minmax(125px, 1fr)); }
   .command-trigger span { display: none; }
   .command-trigger { min-width: auto; }
-  .profiles-layout { grid-template-columns: 180px minmax(0, 1fr); }
   .projects-layout { grid-template-columns: 220px minmax(0, 1fr); }
 }
 
@@ -1502,18 +1473,12 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
   .project-library { max-height: 185px; border-right: 0; border-bottom: 1px solid var(--line); }
   .project-library nav { display: flex; }
   .project-library nav > button { min-width: 210px; }
-  .profiles-layout { display: flex; flex-direction: column; }
-  .profile-list { max-height: 150px; display: flex; gap: 5px; border-right: 0; border-bottom: 1px solid var(--line); }
-  .profile-list button { min-width: 165px; }
   .form-grid { grid-template-columns: 1fr; }
   .form-wide { grid-column: auto; }
   .sheet-footer > div > span { display: none; }
   .orchestration-editor-row { grid-template-columns: 20px 25px minmax(0, 1fr) 50px; }
   .orchestration-launch-form { grid-template-columns: 1fr; }
   .orchestration-launch-form > small { grid-column: auto; }
-  .orchestration-editor-row .compact-check em { display: none; }
-  .orchestration-editor-row .order-buttons { grid-column: 4; }
-  .orchestration-editor-row .compact-check { grid-column: 1; grid-row: 1; }
   .orchestration-editor-row > svg { display: none; }
   .loading-grid { grid-template-columns: 1fr; }
   .loading-grid > div:not(:first-child) { display: none; }

@@ -142,17 +142,12 @@ interface OrchestrationPanelProps {
   onChooseProject: () => void;
   onClose: () => void;
   onLaunch: (config: OrchestrationLaunchConfig) => void;
-  platformIssue?: string;
   /**
    * Why this daemon cannot activate an orchestration at all (PRD #741 M8), or `undefined`
    * when it can.
    *
-   * A sibling of `platformIssue` rather than the same field, because the two are
-   * different facts with different remedies: a platform issue is about the
-   * daemon's OS and stays true however the daemon is upgraded, and this is about
-   * the verbs this daemon ADVERTISES — it goes away when the deck over there is
-   * upgraded. Both block the launch and both are shown, so a user who has one is
-   * not told about it and then left to discover the other.
+   * It is about the verbs this daemon ADVERTISES, so it goes away when the deck
+   * over there is upgraded.
    *
    * This is the mechanism issue #801 asks for and the one PRD #741 M8 demotes
    * the build stamp in favour of: gate on the capability you are about to use,
@@ -182,7 +177,7 @@ interface OrchestrationPanelProps {
   deckId?: string;
 }
 
-export function OrchestrationPanel({ open, mode, project, onChooseProject, onClose, onLaunch, platformIssue, capabilityIssue, allDecks = false, liveTitles = [], liveDirectories = [], deckId }: OrchestrationPanelProps) {
+export function OrchestrationPanel({ open, mode, project, onChooseProject, onClose, onLaunch, capabilityIssue, allDecks = false, liveTitles = [], liveDirectories = [], deckId }: OrchestrationPanelProps) {
   const orchestrations = project?.orchestrations ?? [];
   const [name, setName] = useState("");
   /*
@@ -276,7 +271,7 @@ export function OrchestrationPanel({ open, mode, project, onChooseProject, onClo
   const runNameUnusable = runName !== "" && !isUsableRunName(runName);
   // There is no task field (issue #1310): the orchestration starts as-is and the
   // user types the task into the orchestrator's pane, the ordinary TUI habit.
-  const canLaunch = mode === "live" && !allDecks && !platformIssue && !capabilityIssue && Boolean(project) && name.trim().length > 0 && cwd.startsWith("/") && !titleTaken && !runNameUnusable && launchable;
+  const canLaunch = mode === "live" && !allDecks && !capabilityIssue && Boolean(project) && name.trim().length > 0 && cwd.startsWith("/") && !titleTaken && !runNameUnusable && launchable;
   return (
     <div className={sheet.raised ? "sheet-backdrop is-raised" : "sheet-backdrop"} role="presentation" onMouseDown={onClose}>
       <section ref={sheet.ref} tabIndex={-1} className="config-sheet orchestration-sheet" role="dialog" aria-modal="true" aria-labelledby="orchestration-editor-title" data-testid="orchestration-editor" onMouseDown={(event) => event.stopPropagation()}>
@@ -318,7 +313,6 @@ export function OrchestrationPanel({ open, mode, project, onChooseProject, onClo
             {!project && <small data-testid="orchestration-needs-project"><AlertTriangle size={12} /> No project chosen. <button type="button" className="link-button" onClick={onChooseProject}>Choose one</button> — the daemon offers the projects it can see, and orchestrations come from the project.</small>}
             {project && !orchestrations.length && <small data-testid="orchestration-no-orchestrations"><AlertTriangle size={12} /> The daemon resolved this project but it defines no orchestration with roles.</small>}
             <small data-testid="orchestration-no-task">The orchestrator starts, reads its role and waits: type the task into its pane.</small>
-            {platformIssue && <small data-testid="orchestration-platform-issue"><AlertTriangle size={12} /> {platformIssue}</small>}
             {/* PRD #741 M8: the daemon does not advertise the verbs an activation needs. */}
             {capabilityIssue && <small data-testid="orchestration-capability-issue"><AlertTriangle size={12} /> {capabilityIssue}</small>}
             {startRoleIssue && <small data-testid="orchestration-no-start-role"><AlertTriangle size={12} /> {startRoleIssue}</small>}

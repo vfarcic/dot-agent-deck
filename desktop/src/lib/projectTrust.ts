@@ -125,7 +125,7 @@ export const CLEAR_FALSE = "false — keeps running between tasks";
 const NOT_APPROVED_CODE = "not-approved";
 export const TRUST_TEXT_CHANGED_CODE = "trust-text-changed";
 
-/** One role as the dialog shows it. Every string is already escaped. */
+/** One role as the dialog shows it. Every string but `edit`'s is already escaped. */
 export interface ProjectTrustRole {
   name: string;
   /** `changed` or `new` relative to the stored approval. */
@@ -140,6 +140,25 @@ export interface ProjectTrustRole {
   description?: string[];
   /** One string per line. */
   prompt?: string[];
+  /** Issue #824: the role as the role-commands editor edits it, NOT escaped (`DesktopRoleEditable`). */
+  edit?: RoleEditable;
+}
+
+/**
+ * Issue #824 — one role's name and command exactly as the config holds them,
+ * beside the escaped twins the dialog shows. Escaping cannot be undone (a tab
+ * and a literal backslash-t show the same), so the role-commands editor edits
+ * and sends these, never the display strings.
+ */
+export interface RoleEditable {
+  /** The name the config spells: the identity a save names. Never rendered. */
+  name: string;
+  /**
+   * The command as the config spells it, when it can be shown as written:
+   * absent when it holds a line break, another control character than tab
+   * or a text-direction character, and such a role is edited in the file.
+   */
+  command?: string;
 }
 
 /** The deck's view of one orchestration's commands and prompts. */

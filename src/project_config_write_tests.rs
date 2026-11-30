@@ -315,6 +315,55 @@ fn a_stale_revision_is_refused_and_the_hand_edit_survives() {
     assert_eq!(project.bytes(), hand_edited);
 }
 
+/// Issue #824 review. Scenario: the config is read at the revision the save
+/// names, and then, while the new file is being staged beside it, the user
+/// edits it in place by hand. The re-check just before the rename sees that
+/// edit, so the save is refused as `stale-revision`, the hand edit survives
+/// byte for byte, and no staging file is left beside it.
+#[test]
+fn a_hand_edit_after_the_read_and_before_the_rename_is_refused() {
+    let project = approved_project(FIXTURE);
+    let read = project.revision();
+    let listing = |dir: &std::path::Path| {
+        let mut names: Vec<_> = std::fs::read_dir(dir)
+            .expect("list the project")
+            .map(|entry| entry.expect("an entry").file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let before = listing(&project.dir);
+    let hand_edited = FIXTURE.replace("Writes the code", "Writes all the code");
+    let edited_in_window = std::rc::Rc::new(std::cell::Cell::new(false));
+    {
+        let path = project.path();
+        let hand_edited = hand_edited.clone();
+        let edited_in_window = edited_in_window.clone();
+        crate::config::on_next_staged_file(move |_staging| {
+            // In place, as an editor that writes through the file does, so
+            // the file's identity is the one the save read.
+            std::fs::write(&path, &hand_edited).expect("hand edit");
+            edited_in_window.set(true);
+        });
+    }
+    let err = set_role_commands(
+        &project.store,
+        &project.dir,
+        "mixed",
+        &read,
+        &[edit("coder", "claude")],
+    )
+    .expect_err("refused");
+    assert!(
+        edited_in_window.get(),
+        "the hand edit landed after the read, while the new file was staged"
+    );
+    assert!(matches!(err, WriteError::StaleRevision), "{err:?}");
+    assert!(err.refusal().starts_with("stale-revision: "));
+    assert_eq!(project.bytes(), hand_edited, "the hand edit survives");
+    assert_eq!(listing(&project.dir), before, "no staging file is left");
+}
+
 #[test]
 fn an_orchestration_that_is_not_approved_is_refused() {
     let never = unapproved_project(FIXTURE);

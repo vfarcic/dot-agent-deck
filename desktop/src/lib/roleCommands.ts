@@ -1,6 +1,6 @@
 import { modeScopedKey } from "./bridge";
 import { normalizeAgentProfile, resolveProfileCommand } from "./profileCommands";
-import type { ProjectTrustView } from "./projectTrust";
+import type { ProjectTrustRole, ProjectTrustView } from "./projectTrust";
 import type { AgentProfile } from "../types";
 
 /**
@@ -10,7 +10,8 @@ import type { AgentProfile } from "../types";
  * The editor reads one orchestration's roles from the deck's review of the
  * project's commands (`projectTrustState`), and writes the commands the user
  * changed back into the project's `.dot-agent-deck.toml` through the deck
- * (`setProjectRoleCommands`), naming the config revision it read. Nothing is
+ * (`setProjectRoleCommands`), naming the config revision it read. It edits
+ * and sends each role's raw `edit` text, never the escaped display strings. Nothing is
  * kept on this device: the agent profiles an earlier version kept are read
  * once, for the migration banner, and are never written again.
  */
@@ -46,6 +47,23 @@ export const NOTHING_TO_SAVE = "No command changed, so nothing was written.";
 export const REVIEW_AND_APPROVE = "Review and approve";
 /** The reload button after a stale save. */
 export const RELOAD = "Reload";
+/** What it says under a role whose command it cannot show as written. */
+export const EDIT_IN_FILE = "This command has a line break or another character this editor cannot show as written, so it is read-only here. Edit it in the project's .dot-agent-deck.toml.";
+
+/** The role's command as the editor edits it, or `undefined` when it is read-only here. */
+export function editableCommand(role: Pick<ProjectTrustRole, "edit">): string | undefined {
+  return role.edit?.command;
+}
+
+/** The commands the editor starts from: each editable role's, by its raw name, with `kept` laid over them. */
+export function initialDrafts(view: Pick<ProjectTrustView, "roles">, kept: Readonly<Record<string, string>> = {}): Record<string, string> {
+  const drafts: Record<string, string> = {};
+  for (const role of view.roles) {
+    const command = editableCommand(role);
+    if (role.edit && command !== undefined) drafts[role.edit.name] = kept[role.edit.name] ?? command;
+  }
+  return drafts;
+}
 
 /** The deck's refusal codes the editor words (`src/daemon_protocol.rs`). */
 const REFUSALS: readonly { code: string; sentence: (orchestration: string, reason: string) => string }[] = [
@@ -74,11 +92,16 @@ export function refusalSentence(message: string, orchestration: string): { sente
   return { sentence: `Nothing was saved: ${message}`, reload: false };
 }
 
-/** The roles whose command the user changed, in the review's order. */
+/** The roles whose command the user changed, in the review's order, by their raw names. */
 export function changedRoles(view: Pick<ProjectTrustView, "roles">, drafts: Readonly<Record<string, string>>): RoleCommandEdit[] {
-  return view.roles
-    .filter((role) => drafts[role.name] !== undefined && drafts[role.name] !== role.command)
-    .map((role) => ({ name: role.name, command: drafts[role.name] }));
+  const edits: RoleCommandEdit[] = [];
+  for (const role of view.roles) {
+    const command = editableCommand(role);
+    if (!role.edit || command === undefined) continue;
+    const draft = drafts[role.edit.name];
+    if (draft !== undefined && draft !== command) edits.push({ name: role.edit.name, command: draft });
+  }
+  return edits;
 }
 
 /** One stored profile, as the migration banner lists it. */
@@ -153,9 +176,15 @@ export function planLegacyProfiles(stored: readonly LegacyProfileCommand[], view
   const matching: LegacyProfilePlan["matching"] = [];
   const unused: string[] = [];
   for (const profile of stored) {
-    const role = view.roles.find((candidate) => candidate.name === profile.role);
-    if (role) matching.push({ role: profile.role, stored: profile.command, current: role.command, ...(profile.issue ? { issue: profile.issue } : {}) });
-    else unused.push(profile.role);
+    // Matched by the raw name the config spells, which is what a profile kept.
+    const role = view.roles.find((candidate) => candidate.edit?.name === profile.role);
+    if (!role) {
+      unused.push(profile.role);
+      continue;
+    }
+    const current = editableCommand(role);
+    const issue = profile.issue ?? (current === undefined ? EDIT_IN_FILE : undefined);
+    matching.push({ role: profile.role, stored: profile.command, current: current ?? role.command, ...(issue ? { issue } : {}) });
   }
   return { matching, unused };
 }

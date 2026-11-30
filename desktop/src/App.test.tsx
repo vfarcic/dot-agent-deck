@@ -6,7 +6,6 @@ import { APPROVE_AND_START, REVIEW_DECK_CHANGED, reviewDeckChangedNotice, TRUST_
 import { deckName } from "./lib/displayText";
 import { createFixtureSnapshot, FIXTURE_DAEMON_ID } from "./data/fixture";
 import { agentKey } from "./lib/agentKey";
-import { WINDOWS_ORCHESTRATION_BLOCK_REASON } from "./lib/platform";
 import { DEFAULT_DESKTOP_SETTINGS, DEFAULT_VOICE_SETTINGS, fixtureDesktopFeatures, type DesktopSettingsDto } from "./lib/bridge";
 import { LaunchCleanupError } from "./lib/actionError";
 import type { UpgradeEvent, UpgradeOutcome } from "./lib/upgrade";
@@ -757,6 +756,76 @@ describe("ControlDeck", () => {
       expect(launch).not.toHaveProperty("roles");
       expect(launch).not.toHaveProperty("roleCount");
     });
+  });
+
+  /**
+   * Issue #824 review. Scenario: in Agent Profiles the user changes the
+   * orchestrator's command and saves it, which moves the project's config
+   * revision; they review and approve the new commands, then activate the
+   * orchestration from the Runs screen. The activation carries the revision
+   * the save wrote and is accepted the first time, with no stale refusal.
+   */
+  it("activates with the revision a role-command save wrote, the first time", async () => {
+    let fileRevision = "revision-1";
+    let approvedRevision = "revision-1";
+    let command = "devbox run agent-orchestrator";
+    const view = (): ProjectTrust => ({
+      kind: "review",
+      project: "/home/dev/code/deck",
+      orchestration: "dot-agent-deck",
+      state: approvedRevision === fileRevision ? "approved" : "changed",
+      roles: [{ name: "orchestrator", command, start: true, clear: true, edit: { name: "orchestrator", command } }],
+      removedRoles: [],
+      digest: `digest-${fileRevision}`,
+      configRevision: fileRevision,
+    });
+    const resolveProject = vi.fn(async () => daemonResolvedProject("/home/dev/code/deck", "deck", [daemonOrchestration("dot-agent-deck", true, WORKFLOW_ROLES)], fileRevision));
+    const setProjectRoleCommands = vi.fn(async (_target: unknown, expected: string, roles: { name: string; command: string }[]) => {
+      if (expected !== fileRevision) throw new Error("stale-revision: changed");
+      command = roles[0].command;
+      fileRevision = "revision-2";
+      return view();
+    });
+    const approveProjectTrust = vi.fn(async () => {
+      approvedRevision = fileRevision;
+      return view();
+    });
+    const runAction = vi.fn(async (action: { type: string; configRevision?: string }) => {
+      if (action.type === "activate_orchestration" && action.configRevision !== fileRevision) throw new Error("stale-revision: the project config changed since it was read");
+      return { ok: true } as import("./types").DeckActionResult;
+    });
+    const live = liveWithProject({
+      resolveProject,
+      projectTrustState: vi.fn(async () => view()),
+      approveProjectTrust,
+      projectRoleCommandsSupport: vi.fn(async () => undefined),
+      setProjectRoleCommands,
+      runAction: runAction as unknown as DeckRuntimeState["runAction"],
+    });
+    render(<ControlDeck runtime={live} />);
+    await chooseTheOnlyProject();
+    fireEvent.click(screen.getByRole("button", { name: "Close orchestration editor" }));
+
+    fireEvent.keyDown(document.body, { key: "k", metaKey: true });
+    fireEvent.click(screen.getByRole("button", { name: /Open agent profiles/ }));
+    const field = await screen.findByLabelText("Command for orchestrator");
+    fireEvent.change(field, { target: { value: "devbox run agent-orchestrator --fast" } });
+    fireEvent.click(screen.getByTestId("role-commands-save"));
+    fireEvent.click(await screen.findByTestId("role-commands-reapprove"));
+    fireEvent.click(within(await screen.findByTestId("project-trust-dialog")).getByRole("button", { name: "Approve" }));
+    await waitFor(() => expect(approveProjectTrust).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.queryByTestId("project-trust-dialog")).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Close agent profiles" }));
+
+    fireEvent.keyDown(document.body, { key: "k", metaKey: true });
+    fireEvent.click(screen.getByRole("button", { name: /Activate an orchestration/ }));
+    await waitFor(() => expect(screen.getByTestId("activate-orchestration")).toBeEnabled());
+    fireEvent.click(screen.getByTestId("activate-orchestration"));
+    fireEvent.click(screen.getAllByRole("button", { name: "Activate orchestration" }).at(-1)!);
+
+    await waitFor(() => expect(runAction).toHaveBeenCalledWith(expect.objectContaining({ type: "activate_orchestration", configRevision: "revision-2" })));
+    expect(runAction.mock.calls.filter(([action]) => action.type === "activate_orchestration")).toHaveLength(1);
+    expect(screen.queryByText(/changed since it was read/)).toBeNull();
   });
 
   /** Scenario: Confirmation-gates live orchestration activation and keeps orchestrator as the start role. */
@@ -1513,19 +1582,6 @@ describe("ControlDeck", () => {
     rerender(<ControlDeck runtime={{ ...base, snapshot: onDeck("/run/deck-b.sock") }} />);
     await new Promise((settle) => setTimeout(settle, 0));
     expect(listProjects.mock.calls.length).toBe(afterSecond);
-  });
-
-  /** Scenario: Explains and disables live orchestration activation on Windows before confirmation. */
-  it("explains and disables live orchestration activation on Windows before confirmation", () => {
-    const live = runtime({ mode: "live" });
-    render(<ControlDeck runtime={live} orchestrationPlatformIssue={WINDOWS_ORCHESTRATION_BLOCK_REASON} />);
-    fireEvent.click(screen.getByRole("button", { name: "Orchestrations" }));
-
-    expect(screen.getByTestId("orchestration-platform-issue")).toHaveTextContent("unavailable in this Windows preview");
-    expect(screen.getByTestId("activate-orchestration")).toBeDisabled();
-    fireEvent.click(screen.getByTestId("activate-orchestration"));
-    expect(live.runAction).not.toHaveBeenCalled();
-    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
   });
 
   /**

@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, FileCode2, RefreshCw, RotateCcw, Save, ShieldCheck, X } from "lucide-react";
 
 import { useOverlaySheet } from "../hooks/useInertBackground";
 import type { ProjectTrust, ProjectTrustTarget, ProjectTrustView } from "../lib/projectTrust";
 import {
+  EDIT_IN_FILE,
   LIVE_ORCHESTRATION_WARNING,
   NOTHING_TO_SAVE,
   RELOAD,
@@ -11,7 +12,9 @@ import {
   SAVED_NOTICE,
   WRITES_PROJECT_FILE,
   changedRoles,
+  editableCommand,
   forgetLegacyProfiles,
+  initialDrafts,
   legacyEdits,
   planLegacyProfiles,
   readLegacyProfiles,
@@ -45,6 +48,8 @@ interface RoleCommandsPanelProps {
   liveDirectories?: readonly string[];
   /** Offer the review of the saved text, through the app's trust review. */
   onReapprove: (target: RoleCommandsTarget) => void;
+  /** A save was written: the project's config revision moved. */
+  onSaved?: (target: RoleCommandsTarget) => void;
 }
 
 const READ_ONLY_RUNTIME = "This app cannot write project config here, so the commands are read-only.";
@@ -80,8 +85,14 @@ function messageOf(cause: unknown): string {
  * While the agent profiles an earlier version kept on this device still
  * exist, a banner lists the ones this orchestration can use beside its current
  * commands, with **Write to this orchestration** and **Forget saved commands**.
+ *
+ * It edits each role's raw text (`edit`), never the escaped display string,
+ * and a role whose command it cannot show as written is read-only here. Every
+ * read and save belongs to the session that started it — one open sheet on
+ * one target (deck, project, orchestration) — and an answer that arrives
+ * after the sheet closed or moved to another target changes nothing.
  */
-export function RoleCommandsPanel({ open, onClose, runtime, deckId, allDecks = false, project, onChooseProject, liveDirectories = [], onReapprove }: RoleCommandsPanelProps) {
+export function RoleCommandsPanel({ open, onClose, runtime, deckId, allDecks = false, project, onChooseProject, liveDirectories = [], onReapprove, onSaved }: RoleCommandsPanelProps) {
   const orchestrations = project?.orchestrations ?? [];
   const [name, setName] = useState("");
   const [loaded, setLoaded] = useState<Loaded>({ kind: "loading" });
@@ -92,6 +103,13 @@ export function RoleCommandsPanel({ open, onClose, runtime, deckId, allDecks = f
   const [legacy, setLegacy] = useState<LegacyProfileCommand[] | undefined>(() => readLegacyProfiles());
   /* The read this sheet is waiting for: an answer to an older one is dropped. */
   const reads = useRef(0);
+  /*
+   * The session every read and save belongs to: one open sheet on one target.
+   * Closing the sheet or choosing another target starts a new one, and an
+   * answer for an older session — a save included, its `finally` too — is
+   * dropped.
+   */
+  const session = useRef(0);
   const sheet = useOverlaySheet<HTMLElement>(open, onClose);
 
   useEffect(() => {
@@ -101,14 +119,20 @@ export function RoleCommandsPanel({ open, onClose, runtime, deckId, allDecks = f
 
   const target: RoleCommandsTarget | undefined = deckId !== undefined && project && name ? { deckId, path: project.path, orchestration: name } : undefined;
   const targetKey = target ? `${target.deckId}\u0000${target.path}\u0000${target.orchestration}` : "";
-  /* The target as this render names it, read by a load that resumes later. */
+  /* The target and runtime as this render names them, read by a load that
+     resumes later. The runtime object is new on every render, so it is read
+     here rather than depended on: only a new target or session reloads. */
   const targetRef = useRef(target);
   targetRef.current = target;
+  const runtimeRef = useRef(runtime);
+  runtimeRef.current = runtime;
 
   /** Read the orchestration's roles again; `kept` are commands the user changed, laid over what is read. */
-  const load = useCallback(async (kept: Readonly<Record<string, string>>) => {
+  const load = async (kept: Readonly<Record<string, string>>) => {
     const target = targetRef.current;
     if (!target) return;
+    const runtime = runtimeRef.current;
+    const mine = session.current;
     const read = ++reads.current;
     setLoaded({ kind: "loading" });
     const supported = runtime.projectRoleCommandsSupport && runtime.setProjectRoleCommands
@@ -123,20 +147,24 @@ export function RoleCommandsPanel({ open, onClose, runtime, deckId, allDecks = f
       answer = { kind: "unavailable", reason: `The daemon could not show this orchestration's commands (${messageOf(cause)}).` };
     }
     const reason = await supported;
-    if (read !== reads.current) return;
+    if (read !== reads.current || mine !== session.current) return;
     setSupport(reason);
     setLoaded(answer);
-    if (answer.kind === "view") {
-      setDrafts(Object.fromEntries(answer.view.roles.map((role) => [role.name, kept[role.name] ?? role.command])));
-    }
-    // `targetKey` names the target the ref holds, so a new one is a new load.
-  }, [targetKey, runtime]);
+    if (answer.kind === "view") setDrafts(initialDrafts(answer.view, kept));
+  };
+  const loadRef = useRef(load);
+  loadRef.current = load;
 
   useEffect(() => {
-    if (!open || !targetKey) return;
+    // A new session: whatever the last one was waiting for no longer lands.
+    session.current += 1;
+    reads.current += 1;
+    setSaving(false);
     setOutcome(undefined);
-    void load({});
-  }, [open, targetKey, load]);
+    if (!open || !targetKey) return;
+    setDrafts({});
+    void loadRef.current({});
+  }, [open, targetKey]);
 
   if (!open) return null;
 
@@ -157,32 +185,41 @@ export function RoleCommandsPanel({ open, onClose, runtime, deckId, allDecks = f
       setOutcome({ kind: "refused", sentence: "Nothing was saved: this daemon did not say which version of the file it read. Reload, then save again.", reload: true });
       return false;
     }
+    /* The session this save belongs to: its answer lands only while the
+       sheet is still open on the same target. */
+    const mine = session.current;
     setSaving(true);
     setOutcome(undefined);
     try {
       const answer = await runtime.setProjectRoleCommands(target, revision, roles);
+      if (mine !== session.current) return false;
       if (answer.kind === "unsupported") {
         setSupport(answer.reason);
         return false;
       }
       const { kind: _kind, ...next } = answer;
+      // The save's answer is the newest read of this target: an older read
+      // still under way must not replace it.
+      reads.current += 1;
       setLoaded({ kind: "view", view: next });
-      setDrafts(Object.fromEntries(next.roles.map((role) => [role.name, role.command])));
+      setDrafts(initialDrafts(next));
       setOutcome(next.state === "approved" ? { kind: "nothing" } : { kind: "saved", target });
+      onSaved?.(target);
       return true;
     } catch (cause) {
+      if (mine !== session.current) return false;
       const said = refusalSentence(messageOf(cause), target.orchestration);
       setOutcome({ kind: "refused", sentence: said.sentence, reload: said.reload });
       return false;
     } finally {
-      setSaving(false);
+      if (mine === session.current) setSaving(false);
     }
   };
 
   const save = () => { void write(edits); };
   /* Reload keeps what the user changed, so a stale save can be made again on the new text. */
   const reload = () => { setOutcome(undefined); void load(view ? Object.fromEntries(changedRoles(view, drafts).map((edit) => [edit.name, edit.command])) : {}); };
-  const reset = () => { if (view) setDrafts(Object.fromEntries(view.roles.map((role) => [role.name, role.command]))); };
+  const reset = () => { if (view) setDrafts(initialDrafts(view)); };
   const writeLegacy = () => { if (plan) void write(legacyEdits(plan)); };
   const forgetLegacy = () => { forgetLegacyProfiles(); setLegacy(readLegacyProfiles()); };
   const reapprove = () => { if (outcome?.kind === "saved") onReapprove(outcome.target); };
@@ -247,12 +284,20 @@ export function RoleCommandsPanel({ open, onClose, runtime, deckId, allDecks = f
             {loaded.kind === "unavailable" && <div className="configuration-empty" role="alert" data-testid="role-commands-unavailable"><AlertTriangle size={15} /> {loaded.reason}</div>}
             {view && (
               <div className="form-grid role-commands-list">
-                {view.roles.map((role) => (
-                  <label className="form-wide" key={role.name} data-testid="role-commands-role">
-                    <span>{role.name}{role.start ? <em className="start-role">START</em> : null}{role.agent !== undefined ? <small> · agent {role.agent}</small> : null}</span>
-                    <textarea aria-label={`Command for ${role.name}`} rows={2} value={drafts[role.name] ?? role.command} spellCheck={false} readOnly={!writable} onChange={(event) => setDrafts((current) => ({ ...current, [role.name]: event.target.value }))} />
-                  </label>
-                ))}
+                {view.roles.map((role, index) => {
+                  /* `role.name` and `role.command` are the escaped twins shown;
+                     `role.edit` holds the raw text the editor edits and sends. */
+                  const key = role.edit?.name;
+                  const command = editableCommand(role);
+                  const editable = key !== undefined && command !== undefined;
+                  return (
+                    <label className="form-wide" key={key ?? `${index}\u0000${role.name}`} data-testid="role-commands-role">
+                      <span>{role.name}{role.start ? <em className="start-role">START</em> : null}{role.agent !== undefined ? <small> · agent {role.agent}</small> : null}</span>
+                      <textarea aria-label={`Command for ${role.name}`} rows={2} value={editable ? drafts[key] ?? command : role.command} spellCheck={false} readOnly={!writable || !editable} onChange={(event) => { if (editable) setDrafts((current) => ({ ...current, [key]: event.target.value })); }} />
+                      {!editable && <small data-testid="role-commands-edit-in-file">{EDIT_IN_FILE}</small>}
+                    </label>
+                  );
+                })}
               </div>
             )}
 
