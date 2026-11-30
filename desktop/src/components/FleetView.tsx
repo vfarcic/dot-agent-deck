@@ -101,13 +101,18 @@ export interface FleetMessageControls {
   /** Send exactly `text` to the dispatcher. Answers why not, or `undefined`. */
   send: (dispatcher: FleetDispatcher, text: string) => Promise<string | undefined>;
   stateFor: (dispatcher: FleetDispatcher) => FleetMessageState | undefined;
+  /** Issue #2616 (R4) — put the message the deck could not deliver back into the field, replacing what is typed there. */
+  restore?: (dispatcher: FleetDispatcher) => void;
 }
 
 /** Issue #2616 — one dispatcher's message field: a send in flight, why the last send was not sent, and the last message sent and the revision shown then. */
 export interface FleetMessageState {
   sending: boolean;
   line?: string;
-  sent?: { requestId: string; revision: number };
+  /** The last message sent: its request id, the revision shown then, its exact text, and whether its non-delivery was already handled. */
+  sent?: { requestId: string; revision: number; text: string; settled?: boolean };
+  /** Issue #2616 (R4) — a message the deck took and then did not deliver while the field held something newer: offered back by "Restore message". */
+  recover?: string;
 }
 
 /** Issue #2616 — the label of the deck's own message field under every dispatcher's view. */
@@ -570,33 +575,32 @@ export function parsedFleetView(messages: readonly unknown[] | undefined): Parse
   return parsed;
 }
 
-/** Whether `ancestor` is one of the components `id` is drawn under. */
-function drawnUnder(view: ParsedView, id: string, ancestor: string): boolean {
+/**
+ * Issue #2616 — the decision owner of `id` in a parsed view: the nearest Item
+ * or Card it is drawn in, or `undefined` when it is in neither.
+ */
+function decisionOwner(view: ParsedView, id: string): string | undefined {
   let steps = 0;
   for (let at = view.parentOf.get(id); at !== undefined && steps <= FLEET_LIMITS.depth + 1; at = view.parentOf.get(at), steps += 1) {
-    if (at === ancestor) return true;
+    const component = view.byId.get(at)?.component;
+    if (component === undefined) return undefined;
+    if (component === "Item" || component === "Card") return at;
   }
-  return false;
+  return undefined;
 }
 
 /**
  * Issue #2616 — the PromptButtons of the decision `buttonId` is part of in a
- * parsed view: the actions of the Item it is an action of, or the buttons of
- * the nearest Card it is drawn in; only itself when it is in neither. A press
- * of one holds the others until the dispatcher's next view.
+ * parsed view: every PromptButton whose nearest enclosing Item or Card is
+ * the same as its own, so a decision stops where a nested Item or Card
+ * starts its own, and membership reads the same from every one of its
+ * buttons. Only itself when it is in neither. A press of one holds the
+ * others until the dispatcher's next view.
  */
 export function fleetDecisionOf(view: ParsedView, buttonId: string): string[] {
-  let steps = 0;
-  for (let at = view.parentOf.get(buttonId); at !== undefined && steps <= FLEET_LIMITS.depth + 1; at = view.parentOf.get(at), steps += 1) {
-    const node = view.byId.get(at);
-    if (!node) break;
-    if (node.component === "Item" && view.parentOf.get(buttonId) === at && ids(node.actions).includes(buttonId)) {
-      const actions = ids(node.actions);
-      return drawnChildren(view, node).filter((id) => actions.includes(id) && view.byId.get(id)?.component === "PromptButton");
-    }
-    if (node.component === "Card") return promptButtons(view).map((button) => button.id).filter((id) => drawnUnder(view, id, at as string));
-  }
-  return [buttonId];
+  const owner = decisionOwner(view, buttonId);
+  if (owner === undefined) return [buttonId];
+  return promptButtons(view).map((button) => button.id).filter((id) => decisionOwner(view, id) === owner);
 }
 
 /** The children `node` draws: its admitted children ({@link ParsedView.childrenOf}). */
@@ -1527,7 +1531,13 @@ function MessageField({ dispatcher, controls }: { dispatcher: FleetDispatcher; c
   const blank = draft.trim() === "";
   const revision = dispatcher.view?.revision ?? 0;
   const sent = state?.sent;
-  const receipt = sent !== undefined && revision <= sent.revision ? dispatcher.deliveries.find((delivery) => delivery.requestId === sent.requestId) : undefined;
+  /* The receipt of the latest message the ledger lists for the revision shown
+     (review finding R6): read from the deck's ledger, so it is there after
+     the overview is reopened, and gone once the dispatcher's next view
+     arrives. A delivery listed with no revision falls back to this field's
+     own last send. */
+  const fromLedger = dispatcher.deliveries.filter((delivery) => delivery.sourceComponentId === FLEET_MESSAGE_SOURCE_ID && delivery.revision !== undefined && delivery.revision >= revision).at(-1);
+  const receipt = fromLedger ?? (sent !== undefined && revision <= sent.revision ? dispatcher.deliveries.find((delivery) => delivery.requestId === sent.requestId) : undefined);
   const name = displayText(dispatcher.name, DISPLAY_LIMITS.name) || "the dispatcher";
   const send = (): Promise<string | undefined> => message?.send(dispatcher, draft) ?? Promise.resolve(FLEET_CANNOT_MESSAGE);
   return (
@@ -1549,6 +1559,14 @@ function MessageField({ dispatcher, controls }: { dispatcher: FleetDispatcher; c
         title={`Sends exactly what you typed to ${name}`}
         onClick={() => VOICE_ACTIONS.messageFleetDispatcher.run({ messageFleetDispatcher: send }, { text: draft })}
       ><Send size={13} aria-hidden="true" /><span>Send</span></button>
+      {state?.recover !== undefined && message?.restore !== undefined && (
+        <button
+          type="button"
+          className="button secondary compact fleet-message-restore"
+          title="Puts the message the dispatcher did not get back into the field, replacing what is typed there"
+          onClick={() => VOICE_ACTIONS.restoreFleetMessage.run({ restoreFleetMessage: () => message.restore?.(dispatcher) })}
+        ><span>Restore message</span></button>
+      )}
       {state?.line !== undefined && <div className="fleet-delivery is-not_delivered" role="alert" data-testid={`fleet-view-message-not-sent-${domIdentity(dispatcher.dispatcherPaneId)}`}>{displayText(state.line, DISPLAY_LIMITS.message)}</div>}
       {receipt !== undefined && (
         <div className={`fleet-delivery is-${domIdentity(receipt.state)}`} role="status" data-testid={`fleet-view-message-receipt-${domIdentity(dispatcher.dispatcherPaneId)}`}>

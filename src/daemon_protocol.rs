@@ -3814,6 +3814,12 @@ pub enum AttachRequest {
     /// bump.
     SendFleetViewMessage {
         dispatcher_pane_id: String,
+        /// The agent id of the dispatcher the field was drawn for (audit of
+        /// issue #2616, finding S1): the daemon refuses the message unless
+        /// that agent is still the dispatcher in `dispatcher_pane_id`.
+        /// Required: the variant is new in the same unreleased change, so no
+        /// sender predates it.
+        expected_agent_id: String,
         text: String,
         request_id: String,
     },
@@ -8857,11 +8863,13 @@ async fn handle_connection(
         }
         AttachRequest::SendFleetViewMessage {
             dispatcher_pane_id,
+            expected_agent_id,
             text,
             request_id,
         } => {
             let request = crate::fleet_view_store::FleetMessageRequest {
                 dispatcher_pane_id,
+                expected_agent_id,
                 text,
                 request_id,
             };

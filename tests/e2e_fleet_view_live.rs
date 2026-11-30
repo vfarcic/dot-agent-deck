@@ -636,6 +636,7 @@ fn fleet_view_live_002_real_dispatcher_revises_the_view_after_a_user_message() {
     let response = inbox::attach(
         deck,
         json!({"op": "send-fleet-view-message", "dispatcher_pane_id": pane,
+                "expected_agent_id": agent,
                 "text": message_text, "request_id": message_request_id}),
     );
     assert_eq!(

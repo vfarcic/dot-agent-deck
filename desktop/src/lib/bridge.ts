@@ -3717,6 +3717,8 @@ class FixtureDeckBridge implements DeckBridge {
     const views = this.fleetViews();
     const row = views?.dispatchers.find((candidate) => candidate.dispatcherPaneId === request.dispatcherPaneId);
     if (!views || !row) throw new Error(`no dispatcher is listed in pane ${request.dispatcherPaneId}`);
+    /* As the deck does: a message names the dispatcher its field was drawn for. */
+    if (row.agentId !== request.expectedAgentId) throw new Error(`the dispatcher in pane ${request.dispatcherPaneId} has changed since this message was written: another agent runs there now; nothing was sent`);
     if (request.text.trim() === "") throw new Error("the message is empty; nothing was sent");
     const repeat = row.deliveries.find((delivery) => delivery.requestId === request.requestId);
     if (repeat) return { messageId: repeat.messageId ?? "m-fixture-fleet-message" };
@@ -6815,7 +6817,7 @@ export class TauriDeckBridge implements DeckBridge {
     const target = deckId ?? this.selectedFleetDeck();
     if (target === undefined) throw new Error("no daemon is selected to send the message to");
     try {
-      const messageId = await invoke<string>("send_fleet_view_message", { deckId: target, dispatcherPaneId: request.dispatcherPaneId, text: request.text, requestId: request.requestId });
+      const messageId = await invoke<string>("send_fleet_view_message", { deckId: target, dispatcherPaneId: request.dispatcherPaneId, expectedAgentId: request.expectedAgentId, text: request.text, requestId: request.requestId });
       return { messageId };
     } catch (error) {
       /* As a control's: an answer not read is not a refusal. */

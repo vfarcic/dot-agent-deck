@@ -782,6 +782,8 @@ export interface FleetControlRequest {
 /** Issue #2616 — what the user typed in a dispatcher's "Message the dispatcher" field, as it goes to the deck. */
 export interface FleetViewMessageRequest {
   dispatcherPaneId: string;
+  /** The agent id of the dispatcher the field was drawn for: the deck refuses the message when another agent is the dispatcher in that pane now. */
+  expectedAgentId: string;
   /** Exactly what the user typed. */
   text: string;
   requestId: string;

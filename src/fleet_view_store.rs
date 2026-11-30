@@ -295,6 +295,12 @@ pub struct FleetViewRequestResult {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FleetMessageRequest {
     pub dispatcher_pane_id: String,
+    /// The agent id of the dispatcher whose field the user typed in, as the
+    /// client's listing showed it (audit of issue #2616, finding S1). A
+    /// message is refused unless that agent is still the dispatcher in
+    /// `dispatcher_pane_id`, so a field drawn for a dispatcher that has since
+    /// been replaced in the same pane never reaches its replacement.
+    pub expected_agent_id: String,
     /// What the user typed, sent after [`MESSAGE_MARKER`] exactly as it is,
     /// followed by [`UPDATED_VIEW_LINE`].
     pub text: String,
@@ -430,6 +436,11 @@ impl Slot {
 #[derive(PartialEq, Eq)]
 struct ControlKey {
     pane_id: String,
+    /// The agent a message was addressed to (issue #2616, audit finding
+    /// S1), so a request id reused for another dispatcher in the same pane
+    /// is a different request; `None` for a control, whose `view_id`
+    /// already names the generation.
+    agent_id: Option<String>,
     revision: u64,
     view_id: Option<String>,
     source_component_id: String,
@@ -1262,6 +1273,15 @@ fn not_a_dispatcher(pane_id: &str) -> String {
     )
 }
 
+/// The refusal of a message addressed to a dispatcher that is no longer the
+/// one in `pane_id` (audit of issue #2616, finding S1).
+fn replaced_dispatcher(pane_id: &str) -> String {
+    format!(
+        "the dispatcher in pane {pane_id} has changed since this message was written: another \
+         agent runs there now; nothing was sent"
+    )
+}
+
 /// Whether `text` may be sent as a control: not empty, within
 /// [`crate::fleet_view::MAX_SENT_TEXT_CHARS`], and no character
 /// [`crate::fleet_view::first_forbidden_char`] refuses — a control character
@@ -1306,6 +1326,7 @@ pub async fn control(
         .map_err(DeckReadStalled::refusal)?;
     let key = ControlKey {
         pane_id: request.dispatcher_pane_id.clone(),
+        agent_id: None,
         revision: request.revision,
         view_id: request.view_id.clone(),
         source_component_id: request.source_component_id.clone(),
@@ -1482,6 +1503,7 @@ pub async fn message(
     // reserved source id, which no control's can.
     let key = ControlKey {
         pane_id: request.dispatcher_pane_id.clone(),
+        agent_id: Some(request.expected_agent_id.clone()),
         revision: 0,
         view_id: None,
         source_component_id: MESSAGE_SOURCE_ID.to_string(),
@@ -1514,6 +1536,9 @@ pub async fn message(
     let Some(dispatcher) = deck.dispatcher(pane_id) else {
         return Err(not_a_dispatcher(pane_id));
     };
+    if dispatcher.agent_id != request.expected_agent_id {
+        return Err(replaced_dispatcher(pane_id));
+    }
     let agent_id = dispatcher.agent_id.clone();
     let message_id = crate::agent_cards::post_card_message(
         registry,
@@ -1788,6 +1813,7 @@ mod tests {
     fn control_key(text: &str) -> ControlKey {
         ControlKey {
             pane_id: "p".into(),
+            agent_id: None,
             revision: 1,
             view_id: Some("1-1-00".into()),
             source_component_id: "b".into(),

@@ -729,9 +729,17 @@ export type VoiceActionContext = {
    * Issue #2616 — send `text` to the dispatcher whose Fleet view's "Message
    * the dispatcher" field it is: the user's own words, exactly. A click passes
    * a context bound to its own field; voice the overview's, which sends to the
-   * one dispatcher Fleet shows, and refuses while it shows several.
+   * dispatcher the user named (`dispatcher`: its agent id, and its deck where
+   * they named one), or to the one dispatcher Fleet shows when they named
+   * none, and refuses while it shows several and none was named.
    */
-  messageFleetDispatcher: (text: string) => string | undefined | Promise<string | undefined>;
+  messageFleetDispatcher: (text: string, dispatcher?: { agentId: string; deckId?: string }) => string | undefined | Promise<string | undefined>;
+  /**
+   * Issue #2616 (review finding R4) — put a message the deck could not
+   * deliver back into its dispatcher's field, replacing what the user typed
+   * since. A click passes a context bound to its own field.
+   */
+  restoreFleetMessage: () => void;
   /**
    * Issue #2616 — open what a checked reference of a Fleet view names, by its
    * words: an issue or pull request in the app's browser at the address the
@@ -1772,10 +1780,19 @@ export const VOICE_ACTIONS = {
     label: "Send a message to a dispatcher from its Fleet view",
     voice: true,
     needs: ["messageFleetDispatcher"],
-    run: async (context: Pick<VoiceActionContext, "messageFleetDispatcher"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "text">) => {
-      const refused = target?.text ? await context.messageFleetDispatcher(target.text) : FLEET_MESSAGE_UNHEARD;
+    run: async (context: Pick<VoiceActionContext, "messageFleetDispatcher"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "text" | "fleetDispatcher">) => {
+      const refused = target?.text ? await context.messageFleetDispatcher(target.text, target.fleetDispatcher) : FLEET_MESSAGE_UNHEARD;
       if (refused !== undefined) context.reportRefused?.(refused);
     },
+  },
+  /* Issue #2616 (review finding R4) — the "Restore message" button under a
+     dispatcher's field, offered when a message the deck took was then not
+     delivered while the user had typed something else. */
+  restoreFleetMessage: {
+    label: "Restore a message a dispatcher did not get",
+    no_voice: "by voice the failed message is simply said again (\"tell the dispatcher …\", `message_fleet_dispatcher`), which sends it outright; this button only copies the failed text back into the field so it can be edited by hand, which voice cannot do in that field, and a spoken restore would replace the draft the user is typing with words they cannot see until afterwards",
+    needs: ["restoreFleetMessage"],
+    run: (context: Pick<VoiceActionContext, "restoreFleetMessage">) => context.restoreFleetMessage(),
   },
   /* Issue #2616 — a reference the deck checked opens what it checked: the
      page in the app's browser, or the agent's pane. */
@@ -2813,6 +2830,14 @@ export type VoiceDispatchTarget = AgentViewTarget & {
    */
   text?: string;
   /**
+   * Issue #2616 (review finding R3) — the dispatcher a Fleet message names:
+   * what the `message_fleet_dispatcher` row's `agent_ref` param resolved to,
+   * and absent when the user named none. Its own member rather than
+   * `agentId`/`deckId`, which fall back to what is on screen and so cannot
+   * say "the user named none".
+   */
+  fleetDispatcher?: { agentId: string; deckId?: string };
+  /**
    * Press Enter after {@link text} has been typed — the utterance ended with a
    * separate send sentence in typing mode (PR #1451 round 3), which Rust
    * decided and the outcome's `thenSubmit` carries. Read by `typeIntoAgent`
@@ -2953,7 +2978,7 @@ export type PullRequestContext = Pick<VoiceActionContext, "openPullRequest" | "o
 export type VoiceOverviewContext = Pick<VoiceActionContext, "openNewAgent" | "closeNewAgent" | "openDirectory" | "goToParentDirectory" | "useThisDirectory" | "filterDirectories" | "clearDirectoryFilter" | NewAgentFormMember | "confirmStopAgent" | "confirmCloseOrchestration" | "confirmGenerateConfig" | "scrollDashboard" | "revealAgent" | "showHostMetrics" | "closeHostMetrics" | "showDashboardCounters" | "closeDashboardCounters" | "showInterruptedWork" | "hideInterruptedWork" | "interruptedDialog" | AgentCardMember>;
 
 /** PRD #2374 — the agent cards' members, served by the overview. */
-type AgentCardMember = "setOverviewMode" | "refreshFleetView" | "pressFleetControl" | "sendFleetControlAgain" | "dismissFleetUncertain" | "pickFleetChoice" | "unpickFleetChoice" | "clearFleetChoice" | "messageFleetDispatcher" | "openFleetReference" | "toggleFleetItem" | "showAgentCard" | "stepAgentCard" | "setNeedsYouFilter" | "closeCardReview" | "runCardAction" | "confirmCardAction" | "toggleOverviewRowMenu" | "setCardTree" | "openCardReference" | "runCardActionBatch" | "clearCardSelection" | "toggleCardSelected" | "runSelectionBatch" | "sendCardBatch" | "closeCardBatch" | CardActionsEditorMember;
+type AgentCardMember = "setOverviewMode" | "refreshFleetView" | "pressFleetControl" | "sendFleetControlAgain" | "dismissFleetUncertain" | "pickFleetChoice" | "unpickFleetChoice" | "clearFleetChoice" | "messageFleetDispatcher" | "restoreFleetMessage" | "openFleetReference" | "toggleFleetItem" | "showAgentCard" | "stepAgentCard" | "setNeedsYouFilter" | "closeCardReview" | "runCardAction" | "confirmCardAction" | "toggleOverviewRowMenu" | "setCardTree" | "openCardReference" | "runCardActionBatch" | "clearCardSelection" | "toggleCardSelected" | "runSelectionBatch" | "sendCardBatch" | "closeCardBatch" | CardActionsEditorMember;
 
 /** PRD #2374 decision 2026-11-24 — the card actions editor's members, served by the overview. */
 /** PR #2491 decision 2026-11-25 — "open card actions" with several daemons and none named: the sentence, and the daemons to choose from. */

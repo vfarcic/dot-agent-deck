@@ -2113,6 +2113,7 @@ async fn send_fleet_view_message(
     state: State<'_, DesktopState>,
     deck_id: String,
     dispatcher_pane_id: String,
+    expected_agent_id: String,
     text: String,
     request_id: String,
 ) -> Result<String, String> {
@@ -2122,6 +2123,7 @@ async fn send_fleet_view_message(
     daemon.require_compatible()?;
     let request = dot_agent_deck::fleet_view_store::FleetMessageRequest {
         dispatcher_pane_id,
+        expected_agent_id,
         text,
         request_id,
     };

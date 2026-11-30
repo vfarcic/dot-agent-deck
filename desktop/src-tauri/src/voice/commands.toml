@@ -3049,14 +3049,21 @@ description = """Send a message to the dispatcher whose view the agent dashboard
 feedback about the view ("show each pull request on its own"). Use when the user says "message the
 dispatcher <words>", "tell the dispatcher <words>" or "send the dispatcher <words>" while the Fleet
 view is shown. Set `text` to the words of the message exactly as the user said them, without the
-introducing words ("message the dispatcher"). Pressing a button of the view is
-`press_fleet_control`; typing into an agent's terminal is not this one."""
+introducing words ("message the dispatcher"). When the Fleet view shows several dispatchers and the
+user names one ("tell the release dispatcher <words>"), set `agent` to that dispatcher the way
+`open_agent` does; leave `agent` empty when they name none. The dispatcher's name is never part of
+`text`. Pressing a button of the view is `press_fleet_control`; typing into an agent's terminal is
+not this one."""
 invoke      = "messageFleetDispatcher"
 screens     = ["overview"]
 unavailable_hint = "a dispatcher is messaged from the agent dashboard's Fleet view"
 report      = "Sent your message to the dispatcher."
 asks_to     = "send a message to the dispatcher of the Fleet view"
 try_saying  = "tell the dispatcher {text}"
+
+  [[commands.params]]
+  name = "agent"
+  kind = "agent_ref"
 
   [[commands.params]]
   name = "text"

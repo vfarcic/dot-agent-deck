@@ -4759,6 +4759,7 @@ impl DaemonClient {
             &mut wr,
             &AttachRequest::SendFleetViewMessage {
                 dispatcher_pane_id: request.dispatcher_pane_id.clone(),
+                expected_agent_id: request.expected_agent_id.clone(),
                 text: request.text.clone(),
                 request_id: request.request_id.clone(),
             },
@@ -8415,6 +8416,7 @@ mod tests {
                 client
                     .send_fleet_view_message(&crate::fleet_view_store::FleetMessageRequest {
                         dispatcher_pane_id: "p".into(),
+                        expected_agent_id: "1".into(),
                         text: "Show each pull request on its own".into(),
                         request_id: "f-1".into(),
                     })
