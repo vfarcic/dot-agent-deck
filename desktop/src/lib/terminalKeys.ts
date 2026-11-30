@@ -19,7 +19,12 @@
  * platform, because the paste is the webview's and not a byte sequence.
  */
 
-import type { BrowserPlatformHints } from "./platform";
+/** What the webview reports about the platform it runs on (`navigator`). */
+export interface BrowserPlatformHints {
+  platform?: string;
+  userAgent?: string;
+  userAgentData?: { platform?: string };
+}
 
 /**
  * Which platform's paste key applies. Read from what the webview reports

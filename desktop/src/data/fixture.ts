@@ -1,5 +1,5 @@
 import type { VoiceCommandDto, VoiceReadingStateDto, VoiceResolvedParamDto, VoiceResultDto, VoiceScreen, VoiceStatusDto, VoiceTranscriptionDto } from "../lib/bridge";
-import type { AgentCardAction, AgentCardEntry, AgentCardsSnapshot, CardActionInput, CardCatalogEdit, EditableCardAction, EditableCardCatalog, AgentProfile, AgentSession, AuthoringKind, AgentStatus, AgentTab, AgentTypeId, DaemonOrchestration, DeckDirectoryEntry, DeckSnapshot, EvidenceItem, FleetViews, HostLevel, HostMetricsReport, NewAgentOption, PromptKeys, WorkflowStage } from "../types";
+import type { AgentCardAction, AgentCardEntry, AgentCardsSnapshot, CardActionInput, CardCatalogEdit, EditableCardAction, EditableCardCatalog, AgentSession, AuthoringKind, AgentStatus, AgentTab, AgentTypeId, DaemonOrchestration, DeckDirectoryEntry, DeckSnapshot, EvidenceItem, FleetViews, HostLevel, HostMetricsReport, NewAgentOption, PromptKeys, WorkflowStage } from "../types";
 import type { PendingQuestionDto, QuestionResultDto } from "../lib/voiceQuestion";
 import type { ProjectTrustRole } from "../lib/projectTrust";
 import type { SelfCopy, SelfUpgradeApi, SelfUpgradeCheck, SelfUpgradePlan, SelfUpgradeResult } from "../lib/selfUpgrade";
@@ -60,93 +60,6 @@ export const FIXTURE_DAEMON_VERSION = "0.44.0";
 /** How long each fixture upgrade stage lasts — long enough to see, short enough for a browser test. */
 export const FIXTURE_UPGRADE_STEP_MS = 250;
 const FIXTURE_OLDER: { kind: "offered"; from: string; to: string } = { kind: "offered", from: FIXTURE_DAEMON_VERSION, to: FIXTURE_APP_VERSION };
-
-export const DEFAULT_PROFILES: AgentProfile[] = [
-  {
-    id: "orchestrator",
-    roleId: "orchestrator",
-    role: "Orchestrator",
-    provider: "Anthropic",
-    cli: "claude",
-    model: "claude-opus-5",
-    effort: "high",
-    commandMode: "generated",
-    command: "claude --model opus --effort high --permission-mode default",
-    permissionMode: "default",
-    enabled: true,
-    savedToProject: true,
-  },
-  {
-    id: "coder",
-    roleId: "coder",
-    role: "Coder",
-    provider: "OpenAI",
-    cli: "codex",
-    model: "gpt-5.6-sol",
-    effort: "medium",
-    commandMode: "generated",
-    command: "codex --model gpt-5.6-sol --sandbox workspace-write --ask-for-approval on-request -c model_reasoning_effort=medium",
-    permissionMode: "workspace-write",
-    enabled: true,
-    savedToProject: true,
-  },
-  {
-    id: "reviewer",
-    roleId: "reviewer",
-    role: "Reviewer",
-    provider: "OpenAI",
-    cli: "codex",
-    model: "gpt-5.6-sol",
-    effort: "high",
-    commandMode: "generated",
-    command: "codex --model gpt-5.6-sol --sandbox read-only --ask-for-approval on-request -c model_reasoning_effort=high",
-    permissionMode: "read-only",
-    enabled: true,
-    savedToProject: true,
-  },
-  {
-    id: "auditor",
-    roleId: "auditor",
-    role: "Auditor",
-    provider: "OpenAI",
-    cli: "codex",
-    model: "gpt-5.6-sol",
-    effort: "xhigh",
-    commandMode: "generated",
-    command: "codex --model gpt-5.6-sol --sandbox read-only --ask-for-approval on-request -c model_reasoning_effort=xhigh",
-    permissionMode: "read-only",
-    enabled: true,
-    savedToProject: true,
-  },
-  {
-    id: "tester",
-    roleId: "tester",
-    role: "Tester",
-    provider: "OpenAI",
-    cli: "codex",
-    model: "gpt-5.6-sol",
-    effort: "medium",
-    commandMode: "generated",
-    command: "codex --model gpt-5.6-sol --sandbox workspace-write --ask-for-approval on-request -c model_reasoning_effort=medium",
-    permissionMode: "workspace-write",
-    enabled: true,
-    savedToProject: true,
-  },
-  {
-    id: "release",
-    roleId: "release",
-    role: "Release",
-    provider: "Anthropic",
-    cli: "claude",
-    model: "claude-sonnet-5",
-    effort: "medium",
-    commandMode: "generated",
-    command: "claude --model sonnet --effort medium --permission-mode default",
-    permissionMode: "default",
-    enabled: true,
-    savedToProject: true,
-  },
-];
 
 const stages: WorkflowStage[] = [
   { id: "plan", label: "Plan", agentId: "planner", status: "passed", attempt: 1, enabled: true },
@@ -649,6 +562,12 @@ export const DOCS_TRUST_REMOVED_ROLES: readonly string[] = ["reviewer"];
  * agent dialog, so the preview's role panes are labelled by what they run.
  */
 export const FIXTURE_ROLE_COMMANDS: Readonly<Record<string, string>> = {
+  planner: "claude",
+  builder: "codex",
+};
+
+/** The `agent` each of `demo-loop`'s roles declares on a fixture deck (issue #824's Agent selector). */
+export const FIXTURE_ROLE_AGENTS: Readonly<Record<string, string>> = {
   planner: "claude",
   builder: "codex",
 };
@@ -1726,7 +1645,6 @@ export function createFixtureSnapshot(state: FixtureState = "connected"): DeckSn
       { id: "dlg-demo-1", toRole: "Tester", orchestration: "dot-agent-deck", taskPreview: "Write the failing bridge test for listener disposal.", status: "failed", respawned: false, reason: "worker respawn failed: command not found", at: "14:33:07" },
     ],
     evidence: state === "empty" || docs ? [] : evidence.map((item) => ({ ...item })),
-    profiles: DEFAULT_PROFILES.map((profile) => ({ ...profile })),
     // The docs scenarios show the host panel the dashboard now carries; the
     // other single-deck states stay as the unit tests were written against.
     ...(docs ? { hostMetrics: fixtureHostMetrics("local") } : {}),

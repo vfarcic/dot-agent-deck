@@ -1,15 +1,28 @@
 import { describe, expect, it } from "vitest";
-import { DEFAULT_PROFILES } from "../data/fixture";
 import type { AgentProfile } from "../types";
-import {
-  normalizeAgentProfile,
-  PROFILE_COMMAND_MAX_BYTES,
-  quoteShellWord,
-  resolveProfileCommand,
-} from "./profileCommands";
+import { normalizeAgentProfile, resolveProfileCommand } from "./profileCommands";
+
+/** The daemon's bound on one command, in UTF-8 bytes. */
+const PROFILE_COMMAND_MAX_BYTES = 64 * 1024;
+
+/** A profile as an earlier version stored it, which the migration banner reads. */
+const STORED_PROFILE: AgentProfile = {
+  id: "coder",
+  roleId: "coder",
+  role: "Coder",
+  provider: "OpenAI",
+  cli: "codex",
+  model: "gpt-5.6-sol",
+  effort: "medium",
+  commandMode: "generated",
+  command: "codex --model gpt-5.6-sol --sandbox workspace-write --ask-for-approval on-request -c model_reasoning_effort=medium",
+  permissionMode: "workspace-write",
+  enabled: true,
+  savedToProject: true,
+};
 
 function profile(updates: Partial<AgentProfile> = {}): AgentProfile {
-  return normalizeAgentProfile({ ...DEFAULT_PROFILES[1], ...updates });
+  return normalizeAgentProfile({ ...STORED_PROFILE, ...updates });
 }
 
 describe("profile launch commands", () => {
@@ -34,7 +47,6 @@ describe("profile launch commands", () => {
     }));
     const assignmentLikeCli = resolveProfileCommand(profile({ cli: "AGENT=codex" }));
 
-    expect(quoteShellWord("gpt'$(touch /tmp/model-injected)")).toBe("'gpt'\"'\"'$(touch /tmp/model-injected)'");
     expect(result.command).toBe("'codex; touch /tmp/cli-injected' --model 'gpt'\"'\"'$(touch /tmp/model-injected)' --sandbox workspace-write --ask-for-approval on-request -c model_reasoning_effort=medium");
     expect(assignmentLikeCli.command).toMatch(/^'AGENT=codex' --model /);
   });
@@ -62,7 +74,7 @@ describe("profile launch commands", () => {
 
   it("migrates a stale legacy command to generated mode and preserves explicit custom overrides exactly", () => {
     const legacy = normalizeAgentProfile({
-      ...DEFAULT_PROFILES[1],
+      ...STORED_PROFILE,
       commandMode: undefined as unknown as AgentProfile["commandMode"],
       model: "new-model",
       command: "stale raw command",

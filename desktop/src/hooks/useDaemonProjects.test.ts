@@ -146,3 +146,73 @@ describe("useDaemonProjects request ordering", () => {
     expect(result.current.resolveError).toBeUndefined();
   });
 });
+
+/**
+ * Issue #824 (Qodo): a selection belongs to the deck that resolved it. The
+ * role-commands editor and the Runs launch name the selected deck and the
+ * selection's path, so a selection kept across a deck switch would read and
+ * write the previous deck's path on the new deck, where it can be another
+ * project or none.
+ */
+describe("useDaemonProjects across a deck switch", () => {
+  function renderOnDeck(deckId: string | undefined) {
+    const { listProjects, pending: listings } = deferredListings();
+    const { resolveProject, pending: resolves } = deferredResolves();
+    const hook = renderHook(
+      ({ deck }: { deck: string | undefined }) => useDaemonProjects({ listProjects, resolveProject, revision: `seed-${deck ?? ""}`, enabled: true, deckId: deck }),
+      { initialProps: { deck: deckId } },
+    );
+    return { ...hook, listings, resolves };
+  }
+
+  it("clears the selection when another deck is selected, from the render the switch lands in", async () => {
+    const { result, rerender, resolves } = renderOnDeck("deck-a");
+    act(() => { void result.current.select("/repo"); });
+    await waitFor(() => expect(resolves.length).toBe(1));
+    await act(async () => { resolves[0].resolve(resolved("/repo")); });
+    expect(result.current.selected?.path).toBe("/repo");
+
+    rerender({ deck: "deck-b" });
+    expect(result.current.selected).toBeUndefined();
+
+    // Switching back does not bring deck A's selection back either: it was cleared.
+    rerender({ deck: "deck-a" });
+    expect(result.current.selected).toBeUndefined();
+  });
+
+  it("drops a resolve the previous deck answers after the switch", async () => {
+    const { result, rerender, resolves } = renderOnDeck("deck-a");
+    let answered: Promise<boolean> | undefined;
+    act(() => { answered = result.current.select("/repo"); });
+    await waitFor(() => expect(resolves.length).toBe(1));
+    expect(result.current.resolving).toBe(true);
+
+    rerender({ deck: "deck-b" });
+    expect(result.current.resolving).toBe(false);
+    await act(async () => { resolves[0].resolve(resolved("/repo")); });
+
+    expect(result.current.selected).toBeUndefined();
+    await expect(answered).resolves.toBe(false);
+  });
+
+  it("keeps the selection while the deck is only momentarily unnamed, and offers it again on the same deck", async () => {
+    const { result, rerender, resolves } = renderOnDeck("deck-a");
+    act(() => { void result.current.select("/repo"); });
+    await waitFor(() => expect(resolves.length).toBe(1));
+    await act(async () => { resolves[0].resolve(resolved("/repo")); });
+
+    rerender({ deck: undefined });
+    expect(result.current.selected).toBeUndefined();
+    rerender({ deck: "deck-a" });
+    expect(result.current.selected?.path).toBe("/repo");
+  });
+
+  it("offers a selection made on the new deck", async () => {
+    const { result, rerender, resolves } = renderOnDeck("deck-a");
+    rerender({ deck: "deck-b" });
+    act(() => { void result.current.select("/other"); });
+    await waitFor(() => expect(resolves.length).toBe(1));
+    await act(async () => { resolves[0].resolve(resolved("/other")); });
+    expect(result.current.selected?.path).toBe("/other");
+  });
+});

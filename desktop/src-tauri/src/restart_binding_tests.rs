@@ -598,11 +598,6 @@ async fn handshake_013_runs_launch_never_starts_on_the_preparations_successor() 
             name: "review".into(),
             display_title: None,
             cwd: "/project".into(),
-            roles: vec![crate::dto::OrchestrationRoleInput {
-                role: "orchestrator".into(),
-                command: "claude".into(),
-                start: true,
-            }],
             rows: Some(24),
             cols: Some(80),
             config_revision: None,
@@ -614,7 +609,9 @@ async fn handshake_013_runs_launch_never_starts_on_the_preparations_successor() 
         Vec::<String>::new(),
         "Runs launch must not start or roll back successor agents"
     );
-    let failure = result.expect_err("a restarted launch must fail");
+    let Err(failure) = result else {
+        panic!("a restarted launch must fail");
+    };
     assert!(
         failure.message().contains(AGENT_GONE_AFTER_RESTART),
         "{}",

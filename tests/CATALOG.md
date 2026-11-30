@@ -10659,6 +10659,22 @@ Since PRD #1666 S5 the deck types nothing into the orchestrator: its idle, waiti
 - **Platform coverage:** mac+linux (`#![cfg(all(feature = "e2e", unix))]`).
 
 
+#### project/role-commands
+
+##### project/role-commands/001 — Editing an approved role command preserves comments, requires renewed approval, and changes the next configured launch.
+- **Layer:** L2 lane 1 (`tests/e2e_project_role_commands.rs`), headless `daemon serve` over the attach socket; raw JSON for the additive verb.
+- **Agent:** none; a synthetic `sh -c` role writes a uniquely named sentinel and stays alive through `cat`. No credential.
+- **Asserts:** `Hello` advertises `project-role-commands`; an approved edit with the current revision changes only the command value in the file, preserving full-line and trailing comments, blank lines and key order. Its returned trust view is `changed`, has the new revision and digest, and matches a fresh read. Approving that digest succeeds; a prepared start with `use_configured_command` writes the new sentinel and never the old one.
+- **Does not assert:** desktop controls, PTY rendering, optional agent edits, or validation and filesystem-error refusals.
+- **Platform coverage:** mac+linux (Unix-domain attach socket and `sh`).
+
+##### project/role-commands/002 — Unapproved, stale-revision and inherited-only role edits refuse without changing file bytes.
+- **Layer:** L2 lane 1 (`tests/e2e_project_role_commands.rs`), headless daemon over the attach socket.
+- **Agent:** none. No command is started and no credential is used.
+- **Asserts:** writes before approval return `not-approved:`, writes after approval with a wrong revision return `stale-revision:`, and edits to a role inherited through `extends` with no child role entry return `role-not-in-block:`. The config stays byte-identical after each attempt; the child is resolved and approved through the daemon's trust verbs before its edit.
+- **Does not assert:** editing an explicit child patch entry, stale-revision races during rename, or other validation and I/O refusals.
+- **Platform coverage:** mac+linux (Unix-domain attach socket).
+
 ### Experimental feature flag (PRD #139)
 
 #### features/gating

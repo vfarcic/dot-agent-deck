@@ -1,7 +1,6 @@
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { OrchestrationPanel } from "./ConfigurationPanels";
-import { DEFAULT_PROFILES } from "../data/fixture";
 import type { DaemonResolvedProject } from "../types";
 
 const PROJECT: DaemonResolvedProject = {
@@ -12,19 +11,15 @@ const PROJECT: DaemonResolvedProject = {
   configRevision: "revision-1",
 };
 
-function panel(deckId: string, liveTitles: string[]) {
+function panel(deckId: string, liveTitles: string[], onLaunch = vi.fn()) {
   return (
     <OrchestrationPanel
       open
-      profiles={DEFAULT_PROFILES}
-      order={[]}
       mode="live"
       project={PROJECT}
       onChooseProject={vi.fn()}
       onClose={vi.fn()}
-      onToggle={vi.fn()}
-      onMove={vi.fn()}
-      onLaunch={vi.fn()}
+      onLaunch={onLaunch}
       deckId={deckId}
       liveTitles={liveTitles}
     />
@@ -50,5 +45,21 @@ describe("OrchestrationPanel run name", () => {
     rerender(panel("deck-b", []));
     expect(screen.getByLabelText("Run name")).toHaveValue("deck-orchestrator-1");
     expect(screen.queryByTestId("orchestration-title-taken")).toBeNull();
+  });
+});
+
+describe("OrchestrationPanel launch", () => {
+  /**
+   * Issue #824. Scenario: the sheet shows the orchestration's one role from
+   * the project's config, and Activate hands the screen a launch that names
+   * the orchestration, the project and how many roles it starts — no command
+   * and no role list of its own, since the deck runs the configured ones.
+   */
+  it("launches the orchestration with no commands of its own", () => {
+    const onLaunch = vi.fn();
+    render(panel("deck-a", [], onLaunch));
+    expect(screen.getByTestId("orchestration-roles")).toHaveTextContent("orchestratorSTART");
+    fireEvent.click(screen.getByTestId("activate-orchestration"));
+    expect(onLaunch).toHaveBeenCalledWith({ name: "loop", cwd: "/home/dev/code/deck", displayName: "loop", displayPath: "/home/dev/code/deck", displayTitle: "deck-orchestrator-1", roleCount: 1, rows: 32, cols: 120, configRevision: "revision-1" });
   });
 });
