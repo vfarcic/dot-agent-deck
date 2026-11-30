@@ -3064,10 +3064,36 @@ try_saying  = "tell the dispatcher {text}"
   [[commands.params]]
   name = "agent"
   kind = "agent_ref"
+  optional = true
 
   [[commands.params]]
   name = "text"
   kind = "reply_text"
+
+# Issue #2616 — a Fleet message that was not sent, put back into the
+# "Message the dispatcher" field it was typed in so the user can read and
+# correct it; nothing is sent. The deck keeps the text, so the user never has
+# to remember or dictate it again.
+[[commands]]
+id          = "restore_fleet_message"
+description = """Put a message to a dispatcher that was not sent back into the "Message the dispatcher" field under
+its view on the agent dashboard's Fleet view, as that field's Restore message button does, so the
+user can read or correct it before sending it again. Nothing is sent. Use when the user says
+"restore my message", "restore the message" or "bring back my message" while the Fleet view is shown.
+When the Fleet view shows several dispatchers and the user names one ("restore my message to the
+release dispatcher"), set `agent` to that dispatcher the way `open_agent` does; leave `agent` empty
+when they name none. Sending a new message is `message_fleet_dispatcher`."""
+invoke      = "restoreFleetMessage"
+screens     = ["overview"]
+unavailable_hint = "a message that was not sent is restored on the agent dashboard's Fleet view"
+report      = "Restored your message to the dispatcher. It was not sent."
+asks_to     = "put a Fleet message that was not sent back into its field"
+try_saying  = "restore my message"
+
+  [[commands.params]]
+  name = "agent"
+  kind = "agent_ref"
+  optional = true
 
 # Issue #2616 — an issue, pull request, default branch CI or agent a
 # dispatcher's Fleet view names, opened by its words: the deck's own check of

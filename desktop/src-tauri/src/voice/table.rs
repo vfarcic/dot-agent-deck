@@ -1268,7 +1268,7 @@ pub fn table() -> &'static CommandTable {
 /// its checked references and its Items' details. While the Fleet view is hidden
 /// (`show_desktop_fleet_view()` off) [`table_for`] leaves them out, so neither
 /// the discovery overlay nor the Commands backend sees them.
-pub const FLEET_VIEW_ROWS: [&str; 10] = [
+pub const FLEET_VIEW_ROWS: [&str; 11] = [
     "refresh_fleet_view",
     "press_fleet_control",
     "send_fleet_control_again",
@@ -1277,6 +1277,7 @@ pub const FLEET_VIEW_ROWS: [&str; 10] = [
     "unpick_fleet_choice",
     "clear_fleet_choice",
     "message_fleet_dispatcher",
+    "restore_fleet_message",
     "open_fleet_reference",
     "toggle_fleet_item",
 ];
@@ -1634,6 +1635,11 @@ mod tests {
                 (
                     "message_fleet_dispatcher",
                     "messageFleetDispatcher",
+                    vec!["overview"]
+                ),
+                (
+                    "restore_fleet_message",
+                    "restoreFleetMessage",
                     vec!["overview"]
                 ),
                 (
@@ -2755,6 +2761,7 @@ mod tests {
                 "unpick_fleet_choice",
                 "clear_fleet_choice",
                 "message_fleet_dispatcher",
+                "restore_fleet_message",
                 "open_fleet_reference",
                 "toggle_fleet_item",
                 "show_agent_card",

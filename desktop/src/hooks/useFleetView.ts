@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
-import { FLEET_CONTROL_UNCERTAIN, comparableText, fleetDecisionOf, fleetDecisionTaken, fleetItemsOnScreen, fleetPressUncertain, comparableWords, cutRefusal, fitsCutText, fleetControlsOnScreen, fleetPickersOnScreen, fleetReferenceOf, fleetReferencesOnScreen, parseFleetView, parsedFleetView, partialMatchRefusal, resolveFleetPick, sameWords, symbolRefusal, voiceUnsaidSymbol, wholeWordsWithin, type FleetControlOnScreen, type FleetControlValues, type FleetDecisionState, type FleetDeckControls, type FleetMessageState, type FleetPickerOnScreen, type FleetPressState } from "../components/FleetView";
+import { FLEET_CONTROL_UNCERTAIN, comparableText, fleetDecisionOf, fleetDecisionTaken, fleetItemsOnScreen, fleetPressUncertain, comparableWords, cutRefusal, fitsCutText, fleetControlsOnScreen, fleetPickersOnScreen, fleetReferenceOf, fleetReferencesOnScreen, parseFleetView, parsedFleetView, partialMatchRefusal, resolveFleetPick, sameWords, symbolRefusal, voiceUnsaidSymbol, wholeWordsWithin, type FleetControlOnScreen, type FleetControlValues, type FleetDecisionState, type FleetDeckControls, type FleetMessageState, type FleetPickerOnScreen, type FleetSentMessage, type FleetPressState } from "../components/FleetView";
 import { isFleetControlUnanswered, newFleetRequestId } from "../lib/bridge";
 import { createFleetPressStore, type FleetControlIdentity } from "../lib/fleetPresses";
 import { DISPLAY_LIMITS, displayText } from "../lib/displayText";
@@ -41,6 +41,12 @@ const NO_MESSAGE_DISPATCHER = "No dispatcher on the Fleet view composes a view, 
 const whichDispatcher = (count: number) => `${count} dispatchers are on the Fleet view, so nothing was sent. Say which one, such as “tell” and its name and then the message, or type it into the field under the one you mean.`;
 const NOT_A_FLEET_DISPATCHER = "That agent is not a dispatcher on the Fleet view, so nothing was sent. Say the name its view shows, or type the message into the field under it.";
 const AMBIGUOUS_DISPATCHER = "More than one dispatcher on the Fleet view has that name, so nothing was sent. Say its deck as well, or type the message into the field under the one you mean.";
+const FLEET_NOT_OPEN_RESTORE = "Open the Fleet view first: each dispatcher's message field is there, so nothing was restored.";
+const NO_RESTORE_DISPATCHER = "No dispatcher on the Fleet view composes a view, so nothing was restored.";
+const NOTHING_TO_RESTORE = "There is no message waiting to be restored: a message the dispatcher did not get goes straight back into an empty field, and is offered by Restore message only while the field holds something newer.";
+const whichRestore = (count: number) => `${count} dispatchers on the Fleet view have a message to restore, so nothing was restored. Say which one, such as “restore my message to” and its name.`;
+const NOT_A_RESTORE_DISPATCHER = "That agent is not a dispatcher on the Fleet view, so nothing was restored. Say the name its view shows.";
+const AMBIGUOUS_RESTORE_DISPATCHER = "More than one dispatcher on the Fleet view has that name, so nothing was restored. Say its deck as well.";
 const MESSAGE_BLANK = "Type a message first; nothing was sent.";
 const NO_MESSAGING = "This window cannot send a message to a dispatcher.";
 const MESSAGE_UNCONFIRMED = "Not confirmed: the deck's answer did not arrive, so this may have been sent. If it was, it shows here as sent.";
@@ -70,10 +76,23 @@ export interface FleetViewState {
   valuesFor: (deckId: string) => (dispatcherPaneId: string) => ReadonlyMap<string, unknown>;
   setValueFor: (deckId: string) => (dispatcherPaneId: string, path: string, value: unknown) => void;
   /** The members published to voice while Fleet is offered. */
-  voice: Partial<Pick<VoiceActionContext, "refreshFleetView" | "pressFleetControl" | "sendFleetControlAgain" | "dismissFleetUncertain" | "pickFleetChoice" | "unpickFleetChoice" | "clearFleetChoice" | "messageFleetDispatcher" | "openFleetReference" | "toggleFleetItem">>;
+  voice: Partial<Pick<VoiceActionContext, "refreshFleetView" | "pressFleetControl" | "sendFleetControlAgain" | "dismissFleetUncertain" | "pickFleetChoice" | "unpickFleetChoice" | "clearFleetChoice" | "messageFleetDispatcher" | "restoreFleetMessage" | "openFleetReference" | "toggleFleetItem">>;
 }
 
 type FleetRuntime = Pick<DeckRuntimeState, "fleetViews" | "listFleetViews" | "requestFleetView" | "sendFleetControl" | "sendFleetViewMessage" | "fleetViewOpen" | "desktopFeatures" | "fleetPresses">;
+
+/** Issue #2616 (review round 2, B2) — the most messages one field follows at once; the oldest handled ones go first. */
+const MESSAGES_FOLLOWED = 32;
+
+/** Issue #2616 (review round 2, B2) — `sent` followed beside every message the field already follows, never in place of one. */
+function followAlso(followed: readonly FleetSentMessage[] | undefined, sent: FleetSentMessage): readonly FleetSentMessage[] {
+  const all = [...(followed ?? []), sent];
+  while (all.length > MESSAGES_FOLLOWED) {
+    const oldest = all.findIndex((message) => message.settled === true);
+    all.splice(oldest === -1 ? 0 : oldest, 1);
+  }
+  return all;
+}
 
 /** Issue #2616 — one dispatcher's message field: what is typed, and its send's state. */
 interface MessageEntry extends FleetMessageState {
@@ -331,45 +350,74 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
       await send({ dispatcherPaneId: dispatcher.dispatcherPaneId, expectedAgentId: dispatcher.agentId, text, requestId }, ...deckArg(deckId, dispatcher.dispatcherPaneId));
     } catch (error) {
       const line = isFleetControlUnanswered(error) ? MESSAGE_UNCONFIRMED : `Not sent: ${error instanceof Error ? error.message : String(error)}`;
-      updateMessage(key, (entry) => ({ ...entry, sending: false, line, ...(isFleetControlUnanswered(error) ? { sent: { requestId, revision, text } } : {}) }));
+      updateMessage(key, (entry) => ({ ...entry, sending: false, line, ...(isFleetControlUnanswered(error) ? { sent: followAlso(entry.sent, { requestId, revision, text, unconfirmed: true }) } : {}) }));
       if (isFleetControlUnanswered(error)) void latest.current.runtime.listFleetViews?.();
       return line;
     }
-    updateMessage(key, (entry) => ({ draft: entry.draft === text ? "" : entry.draft, sending: false, sent: { requestId, revision, text }, ...(entry.recover !== undefined ? { recover: entry.recover } : {}) }));
+    updateMessage(key, (entry) => ({ draft: entry.draft === text ? "" : entry.draft, sending: false, sent: followAlso(entry.sent, { requestId, revision, text }), ...(entry.recover !== undefined ? { recover: entry.recover } : {}) }));
     /* The receipt shows from the next listing; ask for it now rather than wait for the doorbell. */
     void latest.current.runtime.listFleetViews?.();
     return undefined;
   }, [deckArg, messageKey, updateMessage]);
 
-  /* Issue #2616 — each field's last message, reconciled with the deck's
-     ledger as listings arrive (review findings R4 and R6). A listing that
-     shows the request at all settles "Not confirmed": the deck took it. One
-     that shows it not delivered puts its exact text back into an empty field;
-     a field holding something newer keeps it, and offers "Restore message"
-     instead. Each non-delivery is handled once. */
+  /* Issue #2616 — each field's messages, reconciled with the deck's ledger
+     as listings arrive, each by its own request id (review findings R4 and
+     R6, and round 2's B2: a second send never makes the field forget the
+     first). A listing that shows the request whose answer was lost settles
+     "Not confirmed": the deck took it. One that shows a message not
+     delivered puts its exact text back into an empty field; a field holding
+     something newer keeps it, and offers "Restore message" instead. While a
+     send is in flight, or another failed message already waits behind
+     "Restore message", the non-delivery waits its turn rather than replace
+     either. Each non-delivery is handled once, and a message is no longer
+     followed once it is handled and the dispatcher's view has moved past it. */
   useEffect(() => setMessages((current) => {
     let next: Map<string, MessageEntry> | undefined;
     for (const [key, entry] of current) {
-      const sent = entry.sent;
-      if (sent === undefined) continue;
+      if (entry.sent === undefined || entry.sent.length === 0) continue;
       const [deckId, pane, agentId] = key.split("\u0000");
-      const delivery = fleetViews?.[deckId]?.dispatchers.find((row) => row.dispatcherPaneId === pane && row.agentId === agentId)?.deliveries.find((row) => row.requestId === sent.requestId);
-      if (delivery === undefined) continue;
+      const row = fleetViews?.[deckId]?.dispatchers.find((listed) => listed.dispatcherPaneId === pane && listed.agentId === agentId);
+      if (row === undefined) continue;
+      const revision = row.view?.revision ?? 0;
       let changed = entry;
-      if (changed.line === MESSAGE_UNCONFIRMED) changed = { ...changed, line: undefined };
-      if (delivery.state === "not_delivered" && sent.settled !== true && !changed.sending) {
-        const restored = changed.draft === "" ? { draft: sent.text } : changed.draft === sent.text ? {} : { recover: sent.text };
-        changed = { ...changed, ...restored, sent: { ...sent, settled: true } };
+      const followed: FleetSentMessage[] = [];
+      for (const sent of entry.sent) {
+        const delivery = row.deliveries.find((listed) => listed.requestId === sent.requestId);
+        if (delivery === undefined) {
+          followed.push(sent);
+          continue;
+        }
+        let now = sent;
+        if (now.unconfirmed === true) {
+          if (changed.line === MESSAGE_UNCONFIRMED) changed = { ...changed, line: undefined };
+          const { unconfirmed: _, ...rest } = now;
+          now = rest;
+        }
+        if (delivery.state === "not_delivered" && now.settled !== true && !changed.sending) {
+          if (changed.draft === "") {
+            changed = { ...changed, draft: now.text };
+            now = { ...now, settled: true };
+          } else if (changed.draft === now.text) {
+            now = { ...now, settled: true };
+          } else if (changed.recover === undefined || changed.recover === now.text) {
+            changed = { ...changed, recover: now.text };
+            now = { ...now, settled: true };
+          }
+        }
+        const handled = delivery.state === "delivered" || (delivery.state === "not_delivered" && now.settled === true);
+        if (handled && revision > now.revision) continue;
+        followed.push(now);
       }
+      if (followed.length !== entry.sent.length || followed.some((sent, index) => sent !== entry.sent![index])) changed = { ...changed, sent: followed };
       if (changed !== entry) {
         next ??= new Map(current);
         next.set(key, changed);
       }
     }
     return next ?? current;
-  }), [fleetViews]);
+  }), [fleetViews, messages]);
 
-  /* Issue #2616 (R4) — "Restore message": the failed message replaces what the field holds. */
+  /* Issue #2616 (R4) — "Restore message": the failed message replaces what the field holds. Nothing is sent. */
   const restoreMessage = useCallback((key: string) => updateMessage(key, (entry) => {
     if (entry.recover === undefined) return entry;
     const { recover, ...rest } = entry;
@@ -657,6 +705,29 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
       if (targets.length > 1) return named === undefined ? whichDispatcher(targets.length) : AMBIGUOUS_DISPATCHER;
       return sendMessage(targets[0].deckId, targets[0].dispatcher, text);
     },
+    /* Issue #2616 (review round 2, S4) — "restore my message": the failed
+       message goes back into the field of the dispatcher the user named, or
+       of the one dispatcher with a message to restore when they named none,
+       exactly as its Restore message button does. Nothing is sent. */
+    restoreFleetMessage: (named) => {
+      if (!latest.current.open) return FLEET_NOT_OPEN_RESTORE;
+      const shownNow = Object.entries(latest.current.fleetViews ?? {}).flatMap(([deckId, views]) => views.dispatchers.map((dispatcher) => ({ deckId, dispatcher })));
+      if (shownNow.length === 0) return NO_RESTORE_DISPATCHER;
+      const restorable = ({ deckId, dispatcher }: { deckId: string; dispatcher: FleetDispatcher }) => latest.current.messages.get(messageKey(deckId, dispatcher))?.recover !== undefined;
+      if (named !== undefined) {
+        const targets = shownNow.filter(({ deckId, dispatcher }) => dispatcher.agentId === named.agentId && (named.deckId === undefined || named.deckId === deckId));
+        if (targets.length === 0) return NOT_A_RESTORE_DISPATCHER;
+        if (targets.length > 1) return AMBIGUOUS_RESTORE_DISPATCHER;
+        if (!restorable(targets[0])) return NOTHING_TO_RESTORE;
+        restoreMessage(messageKey(targets[0].deckId, targets[0].dispatcher));
+        return undefined;
+      }
+      const waiting = shownNow.filter(restorable);
+      if (waiting.length === 0) return NOTHING_TO_RESTORE;
+      if (waiting.length > 1) return whichRestore(waiting.length);
+      restoreMessage(messageKey(waiting[0].deckId, waiting[0].dispatcher));
+      return undefined;
+    },
     /* Issue #2616 — "open <title>": the one checked reference on screen those words name. */
     openFleetReference: (text) => {
       if (!latest.current.open) return FLEET_NOT_OPEN_REFERENCE;
@@ -683,7 +754,7 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
       if (!match.hasDetails) return noDetails(text);
       return toggleItem(match.deckId, match.dispatcher, match.itemId);
     },
-  } : {}), [chosenIn, clearPicker, controlNamed, dismissUncertain, openReferenceOf, press, refresh, sendMessage, setValueFor, shown, toggleItem, uncertainNamed]);
+  } : {}), [chosenIn, clearPicker, controlNamed, dismissUncertain, messageKey, openReferenceOf, press, refresh, restoreMessage, sendMessage, setValueFor, shown, toggleItem, uncertainNamed]);
 
   return {
     shown,

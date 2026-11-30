@@ -195,6 +195,18 @@ pub const FILTER_DASHBOARD_ROW: &str = "filter_dashboard";
 /// A resolved agent is named in a note of its own ("Agent: tester."), the way
 /// an optional param's value is, so a wrong one is audible.
 pub const OPEN_PR_ROW: &str = "open_pr";
+/// Issue #2616 — the Fleet view's dispatcher rows: a message dictated to a
+/// dispatcher and the restoration of one that was not sent. Their `agent` is
+/// optional, because with one dispatcher on screen the user names none and the
+/// Fleet view addresses the only one it shows.
+///
+/// Named for what no column carries: a dispatcher the user DID name that
+/// matches nothing or several REFUSES the row instead of being dropped, since
+/// dropping it would send (or restore) to the sole dispatcher shown rather
+/// than the one the user asked for. One that resolves is named in a note of
+/// its own ("Agent: …."), the way [`OPEN_PR_ROW`]'s is, so a wrong one is
+/// audible.
+const FLEET_DISPATCHER_ROWS: [&str; 2] = ["message_fleet_dispatcher", "restore_fleet_message"];
 /// PR #1672 — the Host button's row: a daemon's Host figures, a read-only
 /// popover on the agent dashboard (PRD #1258).
 ///
@@ -2365,6 +2377,7 @@ fn decide(picked: &Picked<'_>, judged: &Judged<'_>) -> VoiceOutcome {
                 if row.id == FILTER_DASHBOARD_ROW
                     || row.id == OPEN_PR_ROW
                     || row.id == SHOW_HOST_METRICS_ROW
+                    || FLEET_DISPATCHER_ROWS.contains(&row.id.as_str())
                 {
                     notes.push(facet_note(&param));
                 } else if spec.optional {
@@ -2409,7 +2422,10 @@ fn decide(picked: &Picked<'_>, judged: &Judged<'_>) -> VoiceOutcome {
             // was asked for, so that deck is dispatched and named instead
             // ([`implied_param`]) — the report says what the dialog shows.
             Err(unmet)
-                if spec.optional && row.id != OPEN_PR_ROW && row.id != SHOW_HOST_METRICS_ROW =>
+                if spec.optional
+                    && row.id != OPEN_PR_ROW
+                    && row.id != SHOW_HOST_METRICS_ROW
+                    && !FLEET_DISPATCHER_ROWS.contains(&row.id.as_str()) =>
             {
                 let implied = implied_param(spec, decks);
                 notes.push(unmet.dropped_note(

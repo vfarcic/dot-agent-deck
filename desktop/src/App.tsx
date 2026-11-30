@@ -280,6 +280,7 @@ const OPEN_FLEET_REFERENCE_INVOKE: keyof typeof VOICE_ACTIONS = "openFleetRefere
 const TOGGLE_FLEET_ITEM_INVOKE: keyof typeof VOICE_ACTIONS = "toggleFleetItem";
 /** Issue #2616 — a message to a Fleet dispatcher, which takes the user's own words (`reply_text`, the transcript's slice) as its text. */
 const MESSAGE_FLEET_DISPATCHER_INVOKE: keyof typeof VOICE_ACTIONS = "messageFleetDispatcher";
+const RESTORE_FLEET_MESSAGE_INVOKE: keyof typeof VOICE_ACTIONS = "restoreFleetMessage";
 /* PRD #2374 decision 2026-11-24 — the card actions editor's rows that name an action by its label. */
 const CARD_ACTION_EDITOR_INVOKES: readonly (keyof typeof VOICE_ACTIONS)[] = ["editCardAction", "removeCardAction"];
 /*
@@ -1615,8 +1616,8 @@ export function DeckShell({ runtime, orchestrationPlatformIssue, initialView = {
       ...((outcome.invoke === OPEN_FLEET_REFERENCE_INVOKE || outcome.invoke === TOGGLE_FLEET_ITEM_INVOKE) && namedCardAction ? { text: namedCardAction.value } : {}),
       /* Issue #2616 — a dictated message: the user's own words, exactly. */
       ...(outcome.invoke === MESSAGE_FLEET_DISPATCHER_INVOKE && (messageText ?? commandText) ? { text: (messageText ?? commandText)!.value } : {}),
-      /* Issue #2616 (R3) — the dispatcher the message names, when the user named one: its agent and deck as Rust resolved them. */
-      ...(outcome.invoke === MESSAGE_FLEET_DISPATCHER_INVOKE && agent ? { fleetDispatcher: { agentId: agent.value, ...(agent.deckId ? { deckId: agent.deckId } : {}) } } : {}),
+      /* Issue #2616 (R3) — the dispatcher the message (or its restoration) names, when the user named one: its agent and deck as Rust resolved them. */
+      ...((outcome.invoke === MESSAGE_FLEET_DISPATCHER_INVOKE || outcome.invoke === RESTORE_FLEET_MESSAGE_INVOKE) && agent ? { fleetDispatcher: { agentId: agent.value, ...(agent.deckId ? { deckId: agent.deckId } : {}) } } : {}),
       ...((outcome.invoke === RUN_CARD_ACTION_INVOKE || outcome.invoke === RUN_CARD_ACTION_BATCH_INVOKE || outcome.invoke === RUN_SELECTION_BATCH_INVOKE || CARD_ACTION_EDITOR_INVOKES.includes(outcome.invoke as keyof typeof VOICE_ACTIONS)) && namedCardAction ? { cardActionLabel: namedCardAction.value } : {}),
     };
     let moved = false;

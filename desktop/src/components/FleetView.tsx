@@ -63,8 +63,9 @@ export interface FleetDeckControls {
   sendAgain?: (dispatcher: FleetDispatcher, sourceComponentId: string) => Promise<string | undefined>;
   /**
    * The user checked and clears the control's unconfirmed presses ("I checked,
-   * clear this"): nothing is sent, and the button works again. Answers why
-   * not, or `undefined`.
+   * clear this"): nothing is sent and the warning goes. The button can be
+   * pressed afresh unless a press of it was confirmed sent, which keeps it
+   * pressed until the dispatcher's next view. Answers why not, or `undefined`.
    */
   dismissUncertain?: (dispatcher: FleetDispatcher, sourceComponentId: string) => string | undefined;
   /** Whether a control's presses in the view shown are awaiting an answer or unconfirmed; `undefined` when neither. */
@@ -105,12 +106,21 @@ export interface FleetMessageControls {
   restore?: (dispatcher: FleetDispatcher) => void;
 }
 
-/** Issue #2616 — one dispatcher's message field: a send in flight, why the last send was not sent, and the last message sent and the revision shown then. */
+/** Issue #2616 — one message a field sent: its request id, the revision shown then, its exact text, whether its non-delivery was already handled, and whether its answer was lost. */
+export interface FleetSentMessage {
+  requestId: string;
+  revision: number;
+  text: string;
+  settled?: boolean;
+  unconfirmed?: boolean;
+}
+
+/** Issue #2616 — one dispatcher's message field: a send in flight, why the last send was not sent, and every message it sent that is still followed. */
 export interface FleetMessageState {
   sending: boolean;
   line?: string;
-  /** The last message sent: its request id, the revision shown then, its exact text, and whether its non-delivery was already handled. */
-  sent?: { requestId: string; revision: number; text: string; settled?: boolean };
+  /** Issue #2616 (review round 2, B2) — each message the field sent, oldest first, followed by its own request id until its outcome is handled and the dispatcher's view moves on: one send never forgets another. */
+  sent?: readonly FleetSentMessage[];
   /** Issue #2616 (R4) — a message the deck took and then did not deliver while the field held something newer: offered back by "Restore message". */
   recover?: string;
 }
@@ -142,12 +152,14 @@ export interface FleetPressState {
  * What a control says when a press's answer did not arrive (none came in
  * time, or the connection broke after it was sent): it was not refused, and
  * the deck may have sent it (rounds 11, 13, 14 and 15 of the 2026-11-28
- * review). Its button stays disabled for this view until that press, or a
- * later press of the same text, is confirmed sent, or the user clears it with
- * {@link FLEET_DISMISS_UNCERTAIN}. Send again sends that press's own text as a
- * new press, which may arrive twice. No timer clears it.
+ * review). Its button stays disabled for this view. When that press, or a
+ * later press of the same text, is confirmed sent, the warning goes and the
+ * button counts as pressed: it and the rest of its decision stay held until
+ * the dispatcher's next view. The user's {@link FLEET_DISMISS_UNCERTAIN}
+ * clears the warning and sends nothing. Send again sends that press's own
+ * text as a new press, which may arrive twice. No timer clears it.
  */
-export const FLEET_CONTROL_UNCERTAIN = "Not confirmed: the deck's answer did not arrive, so this may have been sent. If it was, it shows below as sent and the button works again. Send again sends this same text as a new press, so the dispatcher may get it twice. If you checked and want to press the button afresh, choose “I checked, clear this”: it sends nothing.";
+export const FLEET_CONTROL_UNCERTAIN = "Not confirmed: the deck's answer did not arrive, so this may have been sent. If it was, it shows below as sent and the button stays pressed until the dispatcher sends an updated view. Send again sends this same text as a new press, so the dispatcher may get it twice. If you checked and want to press the button afresh, choose “I checked, clear this”: it clears this warning and sends nothing.";
 
 /** The label of the Send again an unconfirmed press offers: it says the text may be sent twice. What follows it is the text it sends. */
 const FLEET_SEND_AGAIN = "Send again (may send it twice)";
@@ -577,24 +589,30 @@ export function parsedFleetView(messages: readonly unknown[] | undefined): Parse
 
 /**
  * Issue #2616 — the decision owner of `id` in a parsed view: the nearest Item
- * or Card it is drawn in, or `undefined` when it is in neither.
+ * or Card it is drawn in, or `undefined` when it is in neither. An Item owns
+ * only its `actions` (review round 2, S3): a button reached through the
+ * Item's `details` belongs to the nearest Card or Item inside those details,
+ * and is a decision of its own when there is none.
  */
 function decisionOwner(view: ParsedView, id: string): string | undefined {
   let steps = 0;
-  for (let at = view.parentOf.get(id); at !== undefined && steps <= FLEET_LIMITS.depth + 1; at = view.parentOf.get(at), steps += 1) {
-    const component = view.byId.get(at)?.component;
-    if (component === undefined) return undefined;
-    if (component === "Item" || component === "Card") return at;
+  let from = id;
+  for (let at = view.parentOf.get(id); at !== undefined && steps <= FLEET_LIMITS.depth + 1; from = at, at = view.parentOf.get(at), steps += 1) {
+    const node = view.byId.get(at);
+    if (node === undefined) return undefined;
+    if (node.component === "Card") return at;
+    if (node.component === "Item") return ids(node.actions).includes(from) ? at : undefined;
   }
   return undefined;
 }
 
 /**
  * Issue #2616 — the PromptButtons of the decision `buttonId` is part of in a
- * parsed view: every PromptButton whose nearest enclosing Item or Card is
- * the same as its own, so a decision stops where a nested Item or Card
- * starts its own, and membership reads the same from every one of its
- * buttons. Only itself when it is in neither. A press of one holds the
+ * parsed view: every PromptButton whose decision owner is the same as its
+ * own — an Item's `actions`, or a Card's buttons — so a decision stops where
+ * a nested Item or Card starts its own, and membership reads the same from
+ * every one of its buttons. Only itself when it has no owner, as a button
+ * placed directly in an Item's `details` has none. A press of one holds the
  * others until the dispatcher's next view.
  */
 export function fleetDecisionOf(view: ParsedView, buttonId: string): string[] {
@@ -1530,14 +1548,18 @@ function MessageField({ dispatcher, controls }: { dispatcher: FleetDispatcher; c
   const state = message?.stateFor(dispatcher);
   const blank = draft.trim() === "";
   const revision = dispatcher.view?.revision ?? 0;
-  const sent = state?.sent;
-  /* The receipt of the latest message the ledger lists for the revision shown
-     (review finding R6): read from the deck's ledger, so it is there after
-     the overview is reopened, and gone once the dispatcher's next view
-     arrives. A delivery listed with no revision falls back to this field's
-     own last send. */
-  const fromLedger = dispatcher.deliveries.filter((delivery) => delivery.sourceComponentId === FLEET_MESSAGE_SOURCE_ID && delivery.revision !== undefined && delivery.revision >= revision).at(-1);
-  const receipt = fromLedger ?? (sent !== undefined && revision <= sent.revision ? dispatcher.deliveries.find((delivery) => delivery.requestId === sent.requestId) : undefined);
+  const followed = state?.sent ?? [];
+  /* The messages the ledger lists for the revision shown (review finding R6):
+     read from the deck's ledger, so they are there after the overview is
+     reopened, and gone once the dispatcher's next view arrives. A delivery
+     listed with no revision counts when this field sent it at the revision
+     shown. The latest one's receipt is drawn; an earlier one the dispatcher
+     did not get keeps its Not sent line beside it (review round 2, B2). */
+  const shownMessages = dispatcher.deliveries.filter((delivery) => delivery.sourceComponentId === FLEET_MESSAGE_SOURCE_ID && (delivery.revision !== undefined
+    ? delivery.revision >= revision
+    : followed.some((sent) => sent.requestId === delivery.requestId && revision <= sent.revision)));
+  const receipt = shownMessages.at(-1);
+  const earlierFailures = shownMessages.slice(0, -1).filter((delivery) => delivery.state === "not_delivered");
   const name = displayText(dispatcher.name, DISPLAY_LIMITS.name) || "the dispatcher";
   const send = (): Promise<string | undefined> => message?.send(dispatcher, draft) ?? Promise.resolve(FLEET_CANNOT_MESSAGE);
   return (
@@ -1569,9 +1591,13 @@ function MessageField({ dispatcher, controls }: { dispatcher: FleetDispatcher; c
       )}
       {state?.line !== undefined && <div className="fleet-delivery is-not_delivered" role="alert" data-testid={`fleet-view-message-not-sent-${domIdentity(dispatcher.dispatcherPaneId)}`}>{displayText(state.line, DISPLAY_LIMITS.message)}</div>}
       {receipt !== undefined && (
-        <div className={`fleet-delivery is-${domIdentity(receipt.state)}`} role="status" data-testid={`fleet-view-message-receipt-${domIdentity(dispatcher.dispatcherPaneId)}`}>
-          <span className="fleet-delivery-state">Sent {fleetClock(receipt.sentAt)} · {own(DELIVERY_WORDS, receipt.state) ?? receipt.state.replace(/_/g, " ")}</span>
-          {receipt.state === "not_delivered" && <span className="fleet-delivery-why">Not sent: {displayText(receipt.detail ?? "the dispatcher did not get it", DISPLAY_LIMITS.message)}</span>}
+        <div className="fleet-message-receipts" role="status" data-testid={`fleet-view-message-receipt-${domIdentity(dispatcher.dispatcherPaneId)}`}>
+          {[...earlierFailures, receipt].map((delivery) => (
+            <div key={delivery.requestId} className={`fleet-delivery is-${domIdentity(delivery.state)}`}>
+              <span className="fleet-delivery-state">Sent {fleetClock(delivery.sentAt)} · {own(DELIVERY_WORDS, delivery.state) ?? delivery.state.replace(/_/g, " ")}</span>
+              {delivery.state === "not_delivered" && <span className="fleet-delivery-why">Not sent: {displayText(delivery.detail ?? "the dispatcher did not get it", DISPLAY_LIMITS.message)}</span>}
+            </div>
+          ))}
         </div>
       )}
     </div>

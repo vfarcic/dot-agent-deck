@@ -823,6 +823,7 @@ pub(crate) mod tests {
                 "unpick_fleet_choice".to_string(),
                 "clear_fleet_choice".to_string(),
                 "message_fleet_dispatcher".to_string(),
+                "restore_fleet_message".to_string(),
                 "open_fleet_reference".to_string(),
                 "toggle_fleet_item".to_string(),
                 "show_agent_card".to_string(),

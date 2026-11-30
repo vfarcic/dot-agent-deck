@@ -698,8 +698,10 @@ export type VoiceActionContext = {
   /**
    * PRD #2557 — clear the unconfirmed press of the Fleet control whose
    * unconfirmed text is `text`, once the user checked ("I checked, clear
-   * this"): nothing is sent, and the button works again. Refused when no
-   * press of that text is waiting to be confirmed.
+   * this"): nothing is sent and the warning goes. The button can be pressed
+   * afresh unless a press of it was confirmed sent, which keeps it pressed
+   * until the dispatcher's next view. Refused when no press of that text is
+   * waiting to be confirmed.
    */
   dismissFleetUncertain: (text: string) => string | undefined;
   /**
@@ -737,9 +739,13 @@ export type VoiceActionContext = {
   /**
    * Issue #2616 (review finding R4) — put a message the deck could not
    * deliver back into its dispatcher's field, replacing what the user typed
-   * since. A click passes a context bound to its own field.
+   * since; nothing is sent. A click passes a context bound to its own field;
+   * voice the overview's, which restores into the field of the dispatcher the
+   * user named (`dispatcher`: its agent id, and its deck where they named
+   * one), or of the one dispatcher with a message to restore when they named
+   * none. It answers why nothing was restored, or `undefined`.
    */
-  restoreFleetMessage: () => void;
+  restoreFleetMessage: (dispatcher?: { agentId: string; deckId?: string }) => string | undefined | void;
   /**
    * Issue #2616 — open what a checked reference of a Fleet view names, by its
    * words: an issue or pull request in the app's browser at the address the
@@ -1787,12 +1793,18 @@ export const VOICE_ACTIONS = {
   },
   /* Issue #2616 (review finding R4) — the "Restore message" button under a
      dispatcher's field, offered when a message the deck took was then not
-     delivered while the user had typed something else. */
+     delivered while the user had typed something else. Spoken ("restore my
+     message", review round 2's S4) it does the same: the failed text goes
+     back into that field for the user to read or correct, and nothing is
+     sent. */
   restoreFleetMessage: {
     label: "Restore a message a dispatcher did not get",
-    no_voice: "by voice the failed message is simply said again (\"tell the dispatcher …\", `message_fleet_dispatcher`), which sends it outright; this button only copies the failed text back into the field so it can be edited by hand, which voice cannot do in that field, and a spoken restore would replace the draft the user is typing with words they cannot see until afterwards",
+    voice: true,
     needs: ["restoreFleetMessage"],
-    run: (context: Pick<VoiceActionContext, "restoreFleetMessage">) => context.restoreFleetMessage(),
+    run: (context: Pick<VoiceActionContext, "restoreFleetMessage"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "fleetDispatcher">) => {
+      const refused = context.restoreFleetMessage(target?.fleetDispatcher);
+      if (typeof refused === "string") context.reportRefused?.(refused);
+    },
   },
   /* Issue #2616 — a reference the deck checked opens what it checked: the
      page in the app's browser, or the agent's pane. */
@@ -2831,7 +2843,8 @@ export type VoiceDispatchTarget = AgentViewTarget & {
   text?: string;
   /**
    * Issue #2616 (review finding R3) — the dispatcher a Fleet message names:
-   * what the `message_fleet_dispatcher` row's `agent_ref` param resolved to,
+   * what the `message_fleet_dispatcher` (or `restore_fleet_message`) row's
+   * `agent_ref` param resolved to,
    * and absent when the user named none. Its own member rather than
    * `agentId`/`deckId`, which fall back to what is on screen and so cannot
    * say "the user named none".

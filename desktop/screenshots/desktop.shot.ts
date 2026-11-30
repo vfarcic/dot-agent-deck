@@ -1061,9 +1061,10 @@ desktopScenario("fleet-view-reference-browser", async (page) => {
   await expect(browser).toContainText("#412");
 });
 
-// Merge #412 pressed: it shows a check and a Pressed tag, Hold #412 beside it
-// is faded and dashed, and the other Items' buttons stay usable; the press's
-// receipt is under the Item's row of buttons, so Hold #412 has not moved.
+// Merge #412 pressed: it shows a check and a Pressed tag on its border, Hold
+// #412 beside it is faded and dashed, and the other Items' buttons stay
+// usable; the tag and check take no room and the press's receipt is under the
+// Item's row of buttons, so Hold #412 has not moved.
 desktopScenario("fleet-view-pressed", async (page) => {
   const dispatcher = await openFleetItems(page);
   const item = dispatcher.getByTestId("fleet-view-item-item-pr");
@@ -1080,8 +1081,9 @@ desktopScenario("fleet-view-pressed", async (page) => {
   const receipt = dispatcher.getByTestId("fleet-view-delivery-pr-merge");
   await expect(receipt).toBeVisible();
   await expect(item.locator(".fleet-row-receipts").getByTestId("fleet-view-delivery-pr-merge")).toBeVisible();
-  // Only the pressed button's own tag may move its neighbour; the receipt does not.
+  // Neither the pressed button's tag and check nor the receipt moves its neighbour.
   const after = await hold.boundingBox();
+  expect(Math.abs((after?.x ?? 0) - (before?.x ?? 0))).toBeLessThan(2);
   expect(Math.abs((after?.y ?? 0) - (before?.y ?? 0))).toBeLessThan(2);
 });
 
