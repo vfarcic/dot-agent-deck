@@ -9,7 +9,7 @@ import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter
 import { DEFAULT_DESKTOP_SETTINGS, FleetControlUnanswered, fixtureDesktopFeatures, type DesktopSettingsDto, type VoiceResultDto, type VoiceStatusDto } from "../lib/bridge";
 import { VOICE_ACTIONS } from "../lib/voiceActions";
 import { COMPOSED_AT, DECK, PANE, SENT_AT, fleetRuntime, fleetViews, messagesWith } from "../test/fleetView";
-import type { AgentCardAction, AgentCardEntry, DeckActionResult, DeckRuntimeState } from "../types";
+import { DEFAULT_DESKTOP_FEATURES, type AgentCardAction, type AgentCardEntry, type DeckActionResult, type DeckRuntimeState } from "../types";
 
 vi.mock("./TerminalViewport", () => ({
   TerminalViewport: ({ agentId, label }: { agentId: string; label: string }) => (
@@ -216,7 +216,7 @@ async function speak(resolveVoice: ReturnType<typeof vi.fn>) {
 }
 
 /** The existing microphone/resolved-answer convention, with Fleet's real shell and renderer. */
-function renderFleetSpoken(invoke: string, action: string, text?: string, layout: "Item" | "Card" = "Item", messaging?: { stacked: "same-deck" | "different-decks"; target: "first" | "second"; decklessCollision?: boolean; sameName?: boolean; transcript?: string; daemonName?: string; absentIncarnation?: boolean }) {
+function renderFleetSpoken(invoke: string, action: string, text?: string, layout: "Item" | "Card" = "Item", messaging?: { stacked: "same-deck" | "different-decks"; target: "first" | "second"; decklessCollision?: boolean; sameName?: boolean; transcript?: string; daemonName?: string; absentIncarnation?: boolean }, navigation = false) {
   let started = false;
   let delivered = false;
   const status = (state: VoiceStatusDto["state"]): VoiceStatusDto => ({ state, capturedMs: 900, maxMs: 30_000, capped: false, available: true, backend: "remote" });
@@ -261,6 +261,7 @@ function renderFleetSpoken(invoke: string, action: string, text?: string, layout
   views.dispatchers[0].checkedRefs = { reference: { type: "reference", field: "reference", kind: "issue", claim: "o/r#7", repo: "o/r", number: 7, url: "https://github.com/o/r/issues/7", result: { status: "checked", title: "Fleet voice decision", state: "open", checked_at: COMPOSED_AT, stale: false } } };
   const sendFleetViewMessage = vi.fn(async (_request: { dispatcherPaneId: string; text: string; requestId: string }) => ({ messageId: "m-voice-message" }));
   const base = fleetRuntime(views);
+  if (navigation) base.desktopFeatures = { ...DEFAULT_DESKTOP_FEATURES, ...base.desktopFeatures, showDeck: true };
   const second = { ...structuredClone(views.dispatchers[0]), dispatcherPaneId: messaging?.stacked === "different-decks" ? PANE : "second-fleet-pane", agentId: "second-fleet-dispatcher", name: "Second dispatcher" };
   const secondAgent = { ...base.snapshot.agents[0], id: second.agentId, displayName: second.name, paneId: second.dispatcherPaneId, daemonId: messaging?.stacked === "different-decks" ? "other-fleet-deck" : DECK };
   if (messaging?.sameName) {
@@ -306,6 +307,14 @@ function renderFleetSpoken(invoke: string, action: string, text?: string, layout
   return { runtime, resolveVoice, sendFleetViewMessage, updateFleetViews };
 }
 
+function addFleetDetails(runtime: ReturnType<typeof renderFleetSpoken>["runtime"], details: Record<string, unknown>[]) {
+  const views = structuredClone(runtime.fleetViews[DECK]);
+  const components = (views.dispatchers[0].view!.messages[1] as { updateComponents: { components: Record<string, unknown>[] } }).updateComponents.components;
+  components.find((node) => node.id === "item")!.details = details.map((node) => node.id);
+  components.push(...details);
+  return views;
+}
+
 describe("desktop/fleet-view — spoken Item, reference and message controls", () => {
   beforeEach(() => {
     window.history.replaceState({}, "", "/?fixture=1&experimental=1");
@@ -332,19 +341,19 @@ describe("desktop/fleet-view — spoken Item, reference and message controls", (
     expect(screen.getByRole("textbox", { name: "Message the dispatcher" })).toBeEnabled();
   });
 
-  /// Scenario: a typed message queues, the user starts a newer draft, and the ledger reports the first message was not delivered. Speaking Restore message for the sole or a named stacked dispatcher restores the exact failed text for inspection, leaves the other dispatcher's draft alone, and sends no message or prompt.
-  it.each(["sole", "same-deck", "different-decks"] as const)("desktop/fleet-view/025: spoken restore recovers the %s dispatcher's failed text without sending", async (stacked) => {
+  /// Scenario: a typed message queues and the user starts a newer draft, optionally leaving the Dashboard for Daemons before the first message fails. Returning and speaking Restore message recovers the sole or named dispatcher's exact failed text, preserves the other dispatcher's draft, and sends nothing.
+  it.each((["sole", "same-deck", "different-decks"] as const).flatMap((stacked) => [false, true].map((navigate) => ({ stacked, navigate }))))("desktop/fleet-view/025: spoken restore recovers the $stacked dispatcher's failed text (Dashboard navigation: $navigate)", async ({ stacked, navigate }) => {
     const messaging = stacked === "sole" ? undefined : { stacked, target: "second" as const };
-    const { resolveVoice, sendFleetViewMessage, runtime, updateFleetViews } = renderFleetSpoken("restoreFleetMessage", "restore_fleet_message", undefined, "Item", messaging);
-    const articles = screen.getAllByTestId(/^fleet-view-dispatcher-/);
-    const target = stacked === "sole" ? articles[0] : articles.find((article) => within(article).getByTestId("fleet-view-header").textContent!.includes("Second dispatcher"))!;
-    const field = within(target).getByRole("textbox", { name: "Message the dispatcher" });
+    const { resolveVoice, sendFleetViewMessage, runtime, updateFleetViews } = renderFleetSpoken("restoreFleetMessage", "restore_fleet_message", undefined, "Item", messaging, navigate);
+    const articles = () => screen.getAllByTestId(/^fleet-view-dispatcher-/);
+    const target = () => stacked === "sole" ? articles()[0] : articles().find((article) => within(article).getByTestId("fleet-view-header").textContent!.includes("Second dispatcher"))!;
+    const field = () => within(target()).getByRole("textbox", { name: "Message the dispatcher" });
     const failedText = "  Restore my exact words — café.\nLet me inspect them first.  ";
-    fireEvent.change(field, { target: { value: failedText } });
-    await act(async () => { fireEvent.click(within(target).getByRole("button", { name: "Send" })); });
-    expect(field).toHaveValue("");
-    fireEvent.change(field, { target: { value: "A newer draft to replace only when I ask." } });
-    for (const article of articles.filter((article) => article !== target)) {
+    fireEvent.change(field(), { target: { value: failedText } });
+    await act(async () => { fireEvent.click(within(target()).getByRole("button", { name: "Send" })); });
+    expect(field()).toHaveValue("");
+    fireEvent.change(field(), { target: { value: "A newer draft to replace only when I ask." } });
+    for (const article of articles().filter((article) => article !== target())) {
       fireEvent.change(within(article).getByRole("textbox", { name: "Message the dispatcher" }), { target: { value: "Leave the other dispatcher's draft alone." } });
     }
     const deckId = stacked === "different-decks" ? "other-fleet-deck" : DECK;
@@ -353,17 +362,22 @@ describe("desktop/fleet-view — spoken Item, reference and message controls", (
     const delivery = { requestId: sendFleetViewMessage.mock.calls[0][0].requestId, sourceComponentId: "fleet-view-message", text: failedText, sentAt: SENT_AT, state: "queued" as const, revision: 7 };
     dispatcher.deliveries = [delivery];
     updateFleetViews(deckId, queued);
-    expect(within(target).getByRole("status")).toHaveTextContent(/queued/);
+    expect(within(target()).getByRole("status")).toHaveTextContent(/queued/);
+    if (navigate) {
+      fireEvent.click(screen.getByTestId("open-deck"));
+      expect(screen.queryByRole("textbox", { name: "Message the dispatcher" })).toBeNull();
+    }
     const failed = structuredClone(queued);
     failed.dispatchers[stacked === "same-deck" ? 1 : 0].deliveries = [{ ...delivery, state: "not_delivered", ...{ detail: "dispatcher closed before delivery" } }];
     updateFleetViews(deckId, failed);
-    expect(target).toHaveTextContent(/Not sent.*dispatcher closed before delivery/);
-    expect(within(target).getByRole("button", { name: "Restore message" })).toBeEnabled();
+    if (navigate) fireEvent.click(screen.getByTestId("open-overview"));
+    expect(target()).toHaveTextContent(/Not sent.*dispatcher closed before delivery/);
+    expect(within(target()).getByRole("button", { name: "Restore message" })).toBeEnabled();
     await speak(resolveVoice);
-    await waitFor(() => expect(field, screen.queryByTestId("voice-report")?.textContent ?? "Waiting for spoken restore").toHaveValue(failedText));
+    await waitFor(() => expect(field(), screen.queryByTestId("voice-report")?.textContent ?? "Waiting for spoken restore").toHaveValue(failedText));
     expect(sendFleetViewMessage).toHaveBeenCalledTimes(1);
     expect(runtime.sendFleetControl).not.toHaveBeenCalled();
-    for (const article of articles.filter((article) => article !== target)) {
+    for (const article of articles().filter((article) => article !== target())) {
       expect(within(article).getByRole("textbox", { name: "Message the dispatcher" })).toHaveValue("Leave the other dispatcher's draft alone.");
     }
   });
@@ -552,6 +566,85 @@ describe("desktop/fleet-view — spoken Item, reference and message controls", (
     await speak(resolveVoice);
     await waitFor(() => expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1));
     expect(runtime.sendFleetControl).toHaveBeenCalledWith(expect.objectContaining({ dispatcherPaneId: PANE, sourceComponentId: "hold", text }));
+  });
+
+  /// Scenario: a collapsed Item hides another Hold button, or a uniquely named detail button. Voice presses the visible Hold without ambiguity, refuses a hidden unique button with an instruction to open Details, and can press that button once Details is open.
+  it.each(["visible", "hidden", "expanded"] as const)("desktop/fleet-view/028: voice targets only the %s button drawn outside collapsed Details", async (target) => {
+    const text = target === "visible" ? "Hold this item" : "Inspect the hidden evidence";
+    const { resolveVoice, runtime, updateFleetViews } = renderFleetSpoken("pressFleetControl", "press_fleet_control", text);
+    updateFleetViews(DECK, addFleetDetails(runtime, [
+      { id: "hidden-hold", component: "PromptButton", agent: "dispatcher", text: "Hold this item" },
+      { id: "hidden-inspect", component: "PromptButton", agent: "dispatcher", text: "Inspect the hidden evidence" },
+    ]));
+    if (target === "expanded") fireEvent.click(screen.getByRole("button", { name: /details/i }));
+    else expect(screen.queryByRole("button", { name: "Inspect the hidden evidence" })).toBeNull();
+    await speak(resolveVoice);
+    const report = await screen.findByTestId("voice-report");
+    if (target === "hidden") {
+      await waitFor(() => expect(report).toHaveTextContent(/open.*details/i));
+      expect(runtime.sendFleetControl).not.toHaveBeenCalled();
+    } else {
+      await waitFor(() => expect(runtime.sendFleetControl, report.textContent ?? "voice answer").toHaveBeenCalledTimes(1));
+      expect(runtime.sendFleetControl).toHaveBeenCalledWith(expect.objectContaining({ sourceComponentId: target === "visible" ? "hold" : "hidden-inspect", text }));
+    }
+  });
+
+  /// Scenario: a checked issue reference lives inside an Item's Details. Voice refuses to open it while collapsed and asks for Details to be opened; opening Details first lets the same words open the checked issue in the app.
+  it.each([false, true])("desktop/fleet-view/026: voice opens a detail reference only when drawn (expanded: %s)", async (expanded) => {
+    const { resolveVoice, runtime, updateFleetViews } = renderFleetSpoken("openFleetReference", "open_fleet_reference", "Hidden checked decision");
+    const views = addFleetDetails(runtime, [{ id: "hidden-reference", component: "DeckRef", kind: "issue", repo: "o/r", number: 8 }]);
+    views.dispatchers[0].checkedRefs["hidden-reference"] = {
+      type: "reference", field: "hidden-reference", kind: "issue", claim: "o/r#8", repo: "o/r", number: 8, url: "https://github.com/o/r/issues/8",
+      result: { status: "checked", title: "Hidden checked decision", state: "open", checked_at: COMPOSED_AT, stale: false },
+    };
+    updateFleetViews(DECK, views);
+    if (expanded) fireEvent.click(screen.getByRole("button", { name: /details/i }));
+    await speak(resolveVoice);
+    if (expanded) expect(await screen.findByTestId("pr-browser")).toHaveAccessibleName(/Issue #8/);
+    else {
+      await waitFor(() => expect(screen.getByTestId("voice-report")).toHaveTextContent(/open.*details/i));
+      expect(screen.queryByTestId("pr-browser")).toBeNull();
+    }
+    expect(runtime.sendFleetControl).not.toHaveBeenCalled();
+  });
+
+  /// Scenario: a nested Item has its own Details but lives inside the outer Item's collapsed Details. Voice refuses to expand the hidden Item and asks to open Details first; once the outer Details is open, the spoken command visibly reveals the nested evidence.
+  it.each([false, true])("desktop/fleet-view/027: voice toggles a nested Item only when drawn (expanded: %s)", async (expanded) => {
+    const { resolveVoice, runtime, updateFleetViews } = renderFleetSpoken("toggleFleetItem", "toggle_fleet_item", "Nested decision");
+    const views = addFleetDetails(runtime, [
+      { id: "nested-item", component: "Item", reference: "nested-ref", summary: "Nested decision", recommendation: "Inspect the nested evidence", actions: [], details: ["nested-text"] },
+    ]);
+    const components = (views.dispatchers[0].view!.messages[1] as { updateComponents: { components: Record<string, unknown>[] } }).updateComponents.components;
+    components.push({ id: "nested-ref", component: "AgentRef", agent: "fleet-dispatcher" }, { id: "nested-text", component: "Text", text: "NESTED-VOICE-EVIDENCE" });
+    updateFleetViews(DECK, views);
+    if (expanded) fireEvent.click(screen.getByRole("button", { name: /details/i }));
+    await speak(resolveVoice);
+    if (expanded) await waitFor(() => expect(screen.getByText("NESTED-VOICE-EVIDENCE")).toBeVisible());
+    else {
+      await waitFor(() => expect(screen.getByTestId("voice-report")).toHaveTextContent(/open.*details/i));
+      fireEvent.click(screen.getByRole("button", { name: /details/i }));
+      expect(screen.queryByText("NESTED-VOICE-EVIDENCE")).toBeNull();
+    }
+    expect(runtime.sendFleetControl).not.toHaveBeenCalled();
+  });
+
+  /// Scenario: Details contains a choice whose initial pick is alpha. Voice pick, unpick and clear refuse while it is hidden and ask to open Details; with Details open they update the visible choice, while a refused command leaves the initial pick intact when inspected.
+  it.each((["pick", "unpick", "clear"] as const).flatMap((operation) => [false, true].map((expanded) => ({ operation, expanded }))))("desktop/fleet-view/028: voice $operation changes a detail choice only when drawn (expanded: $expanded)", async ({ operation, expanded }) => {
+    const invoke = operation === "pick" ? "pickFleetChoice" : operation === "unpick" ? "unpickFleetChoice" : "clearFleetChoice";
+    const text = operation === "pick" ? "beta" : operation === "unpick" ? "alpha" : "Hidden choice";
+    const { resolveVoice, runtime, updateFleetViews } = renderFleetSpoken(invoke, `${operation}_fleet_choice`, text);
+    const views = addFleetDetails(runtime, [{ id: "hidden-choice", component: "ChoicePicker", path: "/hidden-choice", label: "Hidden choice", display: "chips", multiple: true, options: ["alpha", "beta"] }]);
+    views.dispatchers[0].view!.messages.push({ version: "1.0", updateDataModel: { surfaceId: "fleet", path: "/hidden-choice", value: ["alpha"] } });
+    updateFleetViews(DECK, views);
+    if (expanded) fireEvent.click(screen.getByRole("button", { name: /details/i }));
+    await speak(resolveVoice);
+    if (!expanded) {
+      await waitFor(() => expect(screen.getByTestId("voice-report")).toHaveTextContent(/open.*details/i));
+      fireEvent.click(screen.getByRole("button", { name: /details/i }));
+    }
+    await waitFor(() => expect(screen.getByRole("button", { name: "alpha" })).toHaveAttribute("aria-pressed", !expanded || operation === "pick" ? "true" : "false"));
+    expect(screen.getByRole("button", { name: "beta" })).toHaveAttribute("aria-pressed", expanded && operation === "pick" ? "true" : "false");
+    expect(runtime.sendFleetControl).not.toHaveBeenCalled();
   });
 
   /// Scenario: click Hold on a card, then speak a press for that same choice or its contradictory sibling. The voice answer refuses it because a decision was already pressed and needs an updated view, and sends no second control.

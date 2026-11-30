@@ -256,8 +256,8 @@ describe("desktop/fleet-view — checked references, Items and message (issue #2
     expect(runtime.sendFleetViewMessage).toHaveBeenCalledWith(expect.objectContaining({ incarnation: "listed-process", expectedAgentId: "fleet-dispatcher" }));
   });
 
-  /// Scenario: leave a draft, or a failed message awaiting Restore message, for dispatcher 1, then drop and re-add its listing. The same daemon keeps its message state, while a successor reusing the same deck, pane and agent id starts with an empty field and no old Restore message.
-  it.each(["draft", "recovery"] as const)("desktop/fleet-view/023: a replacement daemon cannot inherit the old dispatcher's %s", async (state) => {
+  /// Scenario: leave a draft, or a failed message awaiting Restore message, then drop and re-add the listing, optionally leaving and returning to the Dashboard. The same daemon keeps its message state across a real overview unmount, while a successor reusing the same deck, pane and agent id starts with an empty field and no old Restore message.
+  it.each((["draft", "recovery"] as const).flatMap((state) => [false, true].map((navigate) => ({ state, navigate }))))("desktop/fleet-view/023: a replacement daemon cannot inherit the old dispatcher's $state (Dashboard navigation: $navigate)", async ({ state, navigate }) => {
     const views = fleetViews(messagesWith([]));
     views.dispatchers[0].agentId = "1";
     const runtime = { ...fleetRuntime(views), sendFleetViewMessage: vi.fn(async (_request: { requestId: string; text: string }) => ({ messageId: "m-old-process" })) };
@@ -287,6 +287,7 @@ describe("desktop/fleet-view — checked references, Items and message (issue #2
     const absent = { ...views, dispatchers: [] };
     drawn.rerender(tree(absent, "process-a"));
     expect(screen.queryByRole("textbox", { name: MESSAGE_LABEL })).toBeNull();
+    if (navigate) drawn.rerender(<div>Deck surface while the Dashboard is unmounted</div>);
     drawn.rerender(tree(views, "process-a"));
     expect(field(), "a transient gap in the same process keeps the draft").toHaveValue(draft);
     if (state === "recovery") expect(within(article()).getByRole("button", { name: "Restore message" })).toBeEnabled();
@@ -317,8 +318,8 @@ describe("desktop/fleet-view — checked references, Items and message (issue #2
     expect(within(article).getByRole("button", { name: "Send" })).toBeEnabled();
   });
 
-  /// Scenario: a message first queues, then the ledger reports that the dispatcher closed before delivery, with or without a second accepted message. Fleet restores the failed message's exact text to an empty field, preserves any newer draft with Restore message, and keeps Not sent visible beside a newer message's receipt.
-  it.each([[false, false], [true, false], [false, true], [true, true]])("desktop/fleet-view/023: queued non-delivery restores the sent message without losing a newer draft (%s), after another send (%s)", async (newerDraft, anotherSend) => {
+  /// Scenario: a message queues and then fails, optionally while the user is away from the Dashboard and its overview is unmounted. Returning restores the exact failed text into an empty field or preserves a newer draft with Restore message, including beside a newer message's receipt.
+  it.each([false, true].flatMap((navigate) => [[false, false], [true, false], [false, true], [true, true]].map(([newerDraft, anotherSend]) => ({ navigate, newerDraft, anotherSend }))))("desktop/fleet-view/023: queued non-delivery restores exact text (newer draft: $newerDraft, another send: $anotherSend, Dashboard navigation: $navigate)", async ({ newerDraft, anotherSend, navigate }) => {
     const views = fleetViews(messagesWith([]));
     const runtime = { ...fleetRuntime(views), sendFleetViewMessage: vi.fn(async (_request: { requestId: string; text: string }) => ({ messageId: "m-queued-message" })) };
     const tree = (current = views) => <AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: current } }} onNavigate={() => undefined} />;
@@ -345,6 +346,10 @@ describe("desktop/fleet-view — checked references, Items and message (issue #2
     }
     const draft = "A newer instruction I am still writing.";
     if (newerDraft) fireEvent.change(field(), { target: { value: draft } });
+    if (navigate) {
+      drawn.rerender(<div>Deck surface while the Dashboard is unmounted</div>);
+      expect(screen.queryByRole("textbox", { name: MESSAGE_LABEL })).toBeNull();
+    }
     const failed = structuredClone(queued);
     failed.dispatchers[0].deliveries[0] = { ...delivery, state: "not_delivered", ...{ detail: "dispatcher closed before delivery" } };
     drawn.rerender(tree(failed));
@@ -517,20 +522,31 @@ describe("desktop/fleet-view — checked references, Items and message (issue #2
     expect(runtime.sendFleetViewMessage).toHaveBeenCalledTimes(newerUnanswered ? 2 : 1);
   });
 
-  /// Scenario: two unanswered messages leave warnings on each of two dispatcher fields. Clicking I checked, clear this clears only that field's warnings, preserves both drafts, and sends nothing; a later unanswered message warns again.
-  it("desktop/fleet-view/023: checking a message warning clears only that field without sending", async () => {
+  /// Scenario: two unanswered messages leave warnings on each of two dispatcher fields, optionally followed by leaving and returning to the Dashboard. Both warnings and drafts survive the overview unmount; I checked, clear this clears only its field without sending, and a later unanswered send warns again.
+  it.each([false, true])("desktop/fleet-view/023: checking a message warning clears only that field without sending (Dashboard navigation: %s)", async (navigate) => {
     const views = fleetViews(messagesWith([]));
     views.dispatchers.push({ ...structuredClone(views.dispatchers[0]), dispatcherPaneId: "second-message-pane", agentId: "second-dispatcher", name: "Second dispatcher" });
     const runtime = { ...fleetRuntime(views), sendFleetViewMessage: vi.fn(async (_request: { requestId: string; text: string }) => { throw new FleetControlUnanswered("answer lost"); }) };
-    render(<AgentOverview runtime={runtime} onNavigate={() => undefined} />);
+    const tree = () => <AgentOverview runtime={runtime} onNavigate={() => undefined} />;
+    const drawn = render(tree());
     fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
-    const articles = screen.getAllByTestId(/^fleet-view-dispatcher-/);
+    let articles = screen.getAllByTestId(/^fleet-view-dispatcher-/);
     for (const article of articles) {
       for (const text of ["First uncertain message", "Second uncertain message"]) {
         fireEvent.change(within(article).getByRole("textbox", { name: MESSAGE_LABEL }), { target: { value: text } });
         await act(async () => { fireEvent.click(within(article).getByRole("button", { name: "Send" })); });
       }
       expect(within(article).getByRole("alert")).toHaveTextContent(/not confirmed/i);
+    }
+    if (navigate) {
+      drawn.rerender(<div>Deck surface while the Dashboard is unmounted</div>);
+      expect(screen.queryByRole("textbox", { name: MESSAGE_LABEL })).toBeNull();
+      drawn.rerender(tree());
+      articles = screen.getAllByTestId(/^fleet-view-dispatcher-/);
+      for (const article of articles) {
+        expect(within(article).queryByRole("alert"), "an unanswered message must still warn after returning to the Dashboard").not.toBeNull();
+        expect(within(article).getByRole("textbox", { name: MESSAGE_LABEL })).toHaveValue("Second uncertain message");
+      }
     }
     runtime.sendFleetViewMessage.mockClear();
     fireEvent.click(within(articles[0]).getByRole("button", { name: "I checked, clear this" }));

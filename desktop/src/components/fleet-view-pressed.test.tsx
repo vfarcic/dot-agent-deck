@@ -70,6 +70,34 @@ function withDelivery(views: FleetViews, requestId: string, state: "queued" | "d
 }
 
 describe("desktop/fleet-view — pressed decisions", () => {
+  /// Scenario: Start loses its reply on a Card or Item, so Hold stays disabled while another decision stays usable. Clearing the warning or observing non-delivery releases the choices; a queued or delivered listing keeps them held without sending Hold.
+  it.each((["Card", "Item"] as const).flatMap((kind) => (["dismiss", "not_delivered", "queued", "delivered"] as const).map((outcome) => ({ kind, outcome }))))("desktop/fleet-view/032: an uncertain $kind decision holds siblings until $outcome settles it", async ({ kind, outcome }) => {
+    const views = decisionViews(kind);
+    const { runtime, update } = draw(views);
+    runtime.sendFleetControl.mockRejectedValueOnce(new FleetControlUnanswered("the deck's answer was lost"));
+    await click();
+    const warning = await screen.findByTestId("fleet-view-uncertain-start");
+    expect(warning).toHaveTextContent(FLEET_CONTROL_UNCERTAIN);
+    expect(button()).toBeDisabled();
+    expect(button(HOLD), "an unanswered Start may already be queued, so Hold must stay disabled").toBeDisabled();
+    expect(button(OTHER)).toBeEnabled();
+    await click(HOLD);
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
+
+    if (outcome === "dismiss") {
+      await act(async () => { fireEvent.click(within(warning).getByRole("button", { name: "I checked, clear this" })); });
+    } else {
+      update(withDelivery(views, runtime.sendFleetControl.mock.calls[0][0].requestId, outcome));
+    }
+    await waitFor(() => expect(screen.queryByTestId("fleet-view-uncertain-start")).toBeNull());
+    for (const label of [START, HOLD]) {
+      if (outcome === "dismiss" || outcome === "not_delivered") expect(button(label)).toBeEnabled();
+      else expect(button(label)).toBeDisabled();
+    }
+    if (outcome === "not_delivered") expect(screen.getByTestId(`fleet-view-dispatcher-${PANE}`)).toHaveTextContent(/Not sent.*dispatcher closed before delivery/);
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
+  });
+
   /// Scenario: press Start while the deck's reply remains unresolved and try Hold on the same Card or Item. The sibling is immediately disabled while another decision stays usable; refusal releases both choices, and acceptance holds them until a newer view arrives.
   it.each(["Card", "Item"] as const)("desktop/fleet-view/032: an in-flight %s press holds siblings through acceptance and releases on refusal", async (kind) => {
     const views = decisionViews(kind);
@@ -203,7 +231,7 @@ describe("desktop/fleet-view — pressed decisions", () => {
     expect(runtime.sendFleetControl.mock.calls[1][0].sourceComponentId).toBe("other");
   });
 
-  /// Scenario: Start is refused by the deck or accepted but not delivered. Fleet shows Not sent with the reason, leaves both choices enabled without a pressed mark, and permits a fresh press.
+  /// Scenario: Start is refused by the deck or accepted but not delivered. Fleet shows Not sent with the reason and leaves both choices enabled, even after sixteen later messages evict the non-delivery; a fresh press is still possible.
   it.each(["refused", "not_delivered"] as const)("desktop/fleet-view/033: a %s press leaves its decision usable", async (outcome) => {
     const views = decisionViews();
     const { runtime, update } = draw(views);
@@ -214,6 +242,17 @@ describe("desktop/fleet-view — pressed decisions", () => {
     expect(button()).not.toHaveAttribute("aria-pressed", "true");
     expect(button()).toBeEnabled();
     expect(button(HOLD)).toBeEnabled();
+    if (outcome === "not_delivered") {
+      const evicted = structuredClone(views);
+      evicted.dispatchers[0].deliveries = Array.from({ length: 16 }, (_, index) => ({
+        requestId: `later-message-${index}`, sourceComponentId: "fleet-view-message", text: `Later message ${index}`,
+        sentAt: SENT_AT, state: "delivered" as const,
+      }));
+      update(evicted);
+      expect(button(), "a known failed press must not lock again when its ledger entry ages out").toBeEnabled();
+      expect(button(HOLD)).toBeEnabled();
+      expect(screen.getByTestId(`fleet-view-dispatcher-${PANE}`)).toHaveTextContent(/Not sent.*dispatcher closed before delivery/);
+    }
     await click();
     expect(runtime.sendFleetControl).toHaveBeenCalledTimes(2);
     expect(runtime.sendFleetControl.mock.calls[1][0].requestId).not.toBe(runtime.sendFleetControl.mock.calls[0][0].requestId);

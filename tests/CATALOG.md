@@ -18651,6 +18651,7 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 - **Asserts:** each of two stacked dispatchers' fields targets its own displayed agent identity with exact text; sending clears the field without locking it, and another message can be sent immediately with a fresh request id; the ledger drives a queued then `Sent HH:MM · delivered` receipt, which survives another dispatcher's revision and disappears at its own next revision even with the old ledger retained; refusal preserves the draft and visibly shows Not sent with the reason. Queued non-delivery restores the exact sent text when the field is empty, preserves a newer draft and offers an explicit Restore message control, including when another accepted message has a newer delivered receipt or a newer send is still in flight when the earlier failure arrives; the earlier Not sent remains visible. A late delivered listing clears Not confirmed, and reopening Fleet reconstructs a current-revision message receipt from the ledger without local send state.
 - **Recovery and uncertainty coverage:** with A and B observed as not delivered while draft C occupies the field, B's Not sent notice and exact-text Restore message opportunity survive B rolling out of the ledger, including after restoring A. After 33 accepted sends with no delivery outcome, each remains recoverable when its own non-delivery arrives (newest-message control, then oldest through the remaining messages); this assumes retention of accepted unresolved messages rather than bounded admission. When A and B both lose their answers, confirming A alone preserves B's may-have-been-sent warning and exact draft until B itself is listed.
 - **Warning dismissal:** I checked, clear this clears the selected message field's unanswered-request warnings, preserves both fields' drafts and the other dispatcher's warning, and sends nothing. A new unanswered send warns again.
+- **Dashboard navigation:** unmounting and remounting AgentOverview preserves drafts, pending Restore message and unanswered-message warnings. A queued send that fails while the Dashboard is unmounted still restores exact text on return, or offers Restore message while preserving a newer draft, including alongside another accepted message; the same-process listing-gap and replacement-incarnation checks also exercise an overview unmount.
 - **Restart coverage:** message drafts and pending Restore message survive a listing gap within one daemon process, but never transfer to a replacement reusing the same deck, pane and agent id. A send retains the incarnation of its listing even when the current connection has changed; the native bridge receives that same `incarnation` member (`desktop/src/lib/fleet-view-bridge-unanswered.test.ts`).
 - **Does not assert:** daemon acknowledgement, native Fleet-message restart refusal or standing preferences.
 - **Platform coverage:** browser-independent React behavior.
@@ -18668,6 +18669,7 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 - **Asserts:** `messageFleetDispatcher` / `message_fleet_dispatcher` supplies dictated text to an initially empty message field and sends it to its dispatcher through sendFleetViewMessage, without a PromptButton request; the field clears and stays usable. A single dispatcher needs no target; an `agent_ref` targets either of two stacked dispatchers, on the same deck or different decks reusing a pane id, with exactly one send bound to the displayed agent identity and the correct deck; existing drafts remain intact. Native command resolution dispatches an unnamed message without an agent param, resolves a named target, and refuses an explicitly unknown or ambiguous target instead of dropping it. Speaking Restore message restores the failed text without another message or prompt, for a sole dispatcher or a named dispatcher in either kind of stack, preserving the other dispatcher's draft.
 - **Recipient-integrity coverage:** a deckless voice reference to an ordinary agent on A cannot send to a newly listed same-id dispatcher on B. Two dispatchers named Mercury always refuse message and restore even when the model returns either unique id or the utterance names a daemon. Native coverage exercises both ids, same-deck and cross-daemon names, a daemon itself called Mercury, and a daemon mentioned only inside the dictated message, with single-dispatcher controls. The desktop shell covers daemon name, address and host plus both misleading daemon mentions and asks the user to type under the intended dispatcher, preserving drafts. An outstanding named message or restore holds its resolved incarnation: Fleet listing a successor before the general agent snapshot changes refuses without sending or restoring into its field; missing identity refuses too, while matching-incarnation controls send or restore normally.
 - **Spoken warning dismissal:** for a sole or named dispatcher, clears only that field's unanswered message warnings, preserves every draft and sends nothing. Native resolution supports absent and named targets and refuses supplied unknown or ambiguous targets rather than defaulting to the sole dispatcher.
+- **Dashboard navigation:** the real shell switches from Dashboard to Daemons after a send queues, receives non-delivery while away, then returns. Spoken Restore message recovers the exact text for the sole dispatcher or the named dispatcher on either kind of stack, preserving the other dispatcher's draft without sending again.
 - **Does not assert:** transcription or model command selection.
 - **Platform coverage:** browser-independent React behavior.
 
@@ -18675,6 +18677,7 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 - **Layer:** desktop jsdom (`desktop/src/components/AgentCardsVoice.test.tsx`), real shell, voice panel and dispatch seam.
 - **Agent:** none; microphone and resolved utterance stand-ins.
 - **Asserts:** opening a reference by its checked title shows the issue's in-app GitHub browser.
+- **Collapsed Details:** a checked reference inside Details is refused by voice with an instruction to open Details, and opens normally once its Details is expanded.
 - **Does not assert:** native page loading, transcription or model command selection.
 - **Platform coverage:** browser-independent React behavior.
 
@@ -18682,6 +18685,7 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 - **Layer:** desktop jsdom (`desktop/src/components/AgentCardsVoice.test.tsx`), real shell, voice panel and dispatch seam.
 - **Agent:** none; microphone and resolved utterance stand-ins.
 - **Asserts:** the spoken detail command makes initially hidden Item details visible; the Details click collapses them again with aria-expanded updated; no prompt is sent.
+- **Nested Details:** a nested Item inside collapsed Details cannot be expanded by voice until its outer Details is open; refusal asks the user to open Details and leaves the nested evidence collapsed when inspected.
 - **Does not assert:** transcription or model command selection.
 - **Platform coverage:** browser-independent React behavior.
 
@@ -18689,6 +18693,7 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 - **Layer:** desktop jsdom (`desktop/src/components/AgentCardsVoice.test.tsx`), real shell, voice panel and dispatch seam.
 - **Agent:** none; microphone and resolved utterance stand-ins.
 - **Asserts:** pressing the Item's action by voice sends the visible button's exact text once to its dispatcher.
+- **Collapsed Details:** a hidden duplicate Hold does not make the visible Hold ambiguous. A unique hidden button is refused with an instruction to open Details, and is pressable once expanded. Picking, unpicking and clearing a choice inside Details likewise refuse while hidden, preserve its initial selection when inspected, and change the visible selection once expanded (`AgentCardsVoice.test.tsx`).
 - **Does not assert:** real inbox delivery or model command selection.
 - **Platform coverage:** browser-independent React behavior.
 
@@ -18716,6 +18721,7 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 ##### desktop/fleet-view/032 — Sibling choices lock while other decisions stay usable.
 - **Layer:** desktop jsdom (`desktop/src/components/fleet-view-pressed.test.tsx`), real overview and renderer.
 - **Agent:** none; send acknowledgement and listing stand-ins.
+- **Lost replies:** an unanswered press on a Card or Item holds its sibling choices while an independent decision remains usable. Explicit I checked, clear this or a not-delivered listing releases the choices; queued and delivered listings keep them held, with no sibling send.
 - **Asserts:** a deferred press immediately disables the other actions of that Item or buttons of that card, while another decision stays usable; definitive refusal releases the choices, acceptance holds them until a newer revision. After a delivered press, siblings stay disabled without being marked as individually pressed; clicking a sibling sends nothing, while another Item or card can send its own action. An outer Card with its own buttons and two nested Card or Item decisions holds only the nearest decision's buttons, in both outer-to-inner and inner-to-outer directions. An Item's actions, a direct prompt inside its details, and a Card with its own choices inside those details form independent decisions in every press direction; the version-two catalog unit test (`the_catalog_text_is_versioned` in `src/fleet_view.rs`) requires guidance that an Item's actions are one decision and independent choices belong in their own Item or Card.
 - **Does not assert:** real agent action or decisions spread across multiple cards.
 - **Platform coverage:** browser-independent React behavior.
@@ -18724,6 +18730,7 @@ The desktop half of Fleet's first-use improvements (#2616). These are Vitest + T
 - **Layer:** desktop jsdom (`desktop/src/components/fleet-view-pressed.test.tsx`), real overview and renderer.
 - **Agent:** none; send refusal and not-delivered listing stand-ins.
 - **Asserts:** Not sent includes the refusal or delivery detail; neither the pressed button nor its sibling remains locked or marked, and retry uses a fresh request id.
+- **Ledger eviction:** after sixteen later messages age a known not-delivered press out of the listing, both choices stay usable, Not sent retains its reason, and a fresh press remains possible.
 - **Does not assert:** transport failure classification by the bridge.
 - **Platform coverage:** browser-independent React behavior.
 
