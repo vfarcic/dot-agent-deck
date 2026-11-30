@@ -783,7 +783,10 @@ export function useDeckRuntime(): DeckRuntimeState {
   /* PRD #2557 round 15 — the presses the deck has not confirmed live here,
      above the dashboard, so an unconfirmed press keeps its button disabled
      when the overview is left and opened again. Every listing settles what
-     it shows delivered, whether or not the overview is mounted. */
+     it shows delivered, whether or not the overview is mounted. The same
+     store holds every dispatcher's message field (PR #2622 review), so
+     drafts, followed sends and Restore message outlive the overview too, and
+     a message that fails while the user is away is reconciled here. */
   const [fleetPresses] = useState(createFleetPressStore);
   /* The decks the user still has, connected or not (round 16): a deck
      removed from the user's daemons loses its presses and lines, while one
@@ -846,8 +849,10 @@ export function useDeckRuntime(): DeckRuntimeState {
     ...(fleetViewsOffered ? { fleetViews, listFleetViews } : {}),
     ...(fleetViewOpen ? { fleetViewOpen } : {}),
     ...(requestFleetView ? { requestFleetView } : {}),
-    ...(sendFleetControl ? { sendFleetControl, fleetPresses } : {}),
+    ...(sendFleetControl ? { sendFleetControl } : {}),
     ...(sendFleetViewMessage ? { sendFleetViewMessage } : {}),
+    /* The presses' and the message fields' store (PR #2622 review), wherever either can send. */
+    ...(sendFleetControl || sendFleetViewMessage ? { fleetPresses } : {}),
     ...(invokeCardAction ? { invokeCardAction } : {}),
     ...(invokeCardActionBatch ? { invokeCardActionBatch } : {}),
     ...(readCardCatalog ? { readCardCatalog } : {}),

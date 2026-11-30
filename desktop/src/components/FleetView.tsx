@@ -79,6 +79,12 @@ export interface FleetDeckControls {
    * view; a press the listing shows not delivered holds nothing.
    */
   decisionFor?: (dispatcher: FleetDispatcher, sourceComponentId: string) => FleetDecisionState | undefined;
+  /**
+   * Issue #2616 (PR #2622 review) — the non-delivery a listing once showed for
+   * the control's latest taken press, kept after the deck's ledger drops it:
+   * its receipt still says Not sent and why.
+   */
+  retainedFailureFor?: (dispatcher: FleetDispatcher, sourceComponentId: string) => FleetDelivery | undefined;
   /** Issue #2616 — open what a checked DeckRef or AgentRef names: the issue, pull request or CI page in the app's browser, or the agent's pane. Answers why not, or `undefined`. */
   openReference?: (dispatcher: FleetDispatcher, componentId: string) => string | undefined;
   /** Issue #2616 — whether an Item's details are shown. */
@@ -93,6 +99,12 @@ export interface FleetDeckControls {
 export interface FleetDecisionState {
   pressed: boolean;
   held: boolean;
+  /**
+   * PR #2622 review — `held` only because another control of the decision
+   * has a press in flight or not confirmed, none taken: it works again once
+   * that press is refused, shown not delivered or cleared by the user.
+   */
+  waiting?: boolean;
 }
 
 /** Issue #2616 — the "Message the dispatcher" field of each dispatcher, kept by the overview so voice can send what it dictates. */
@@ -154,6 +166,11 @@ export function fleetDecisionTaken(text: string): string {
   return `Nothing was sent: this decision was already pressed (“${displayText(text, DISPLAY_LIMITS.name)}” is part of it). Its buttons work again when the dispatcher sends an updated view.`;
 }
 
+/** PR #2622 review — what a press of a control says while another choice of its decision waits for the deck's answer, or was not confirmed. */
+export function fleetDecisionWaiting(text: string): string {
+  return `Nothing was sent: another choice of this decision (“${displayText(text, DISPLAY_LIMITS.name)}” is part of it) is still waiting to be confirmed, and the dispatcher may get it. Its buttons work again if that press turns out not sent, or once you check and choose “I checked, clear this”.`;
+}
+
 /** A control's presses in the view shown: one awaits its answer (`sending`), or one's answer did not arrive (`uncertain`). */
 export interface FleetPressState {
   sending: boolean;
@@ -204,6 +221,8 @@ export interface FleetControlOnScreen {
    * the start's words read as. A view the deck accepts never has one.
    */
   cut: boolean;
+  /** Issue #2616 (PR #2622 review) — it is inside an Item's details that are closed, so it is not drawn: voice does not press it. */
+  hidden?: boolean;
 }
 
 /** A ChoicePicker a view shows: what voice picks options in. */
@@ -215,7 +234,33 @@ export interface FleetPickerOnScreen {
   multiple: boolean;
   /** The choice's label, as voice clears it ("clear which"); `undefined` when it has none. */
   label?: string;
+  /** Issue #2616 (PR #2622 review) — it is inside an Item's details that are closed, so it is not drawn: voice does not change it. */
+  hidden?: boolean;
 }
+
+/** Issue #2616 (PR #2622 review) — whether an Item's details are open, as the Fleet view draws them. */
+export type FleetItemOpen = (dispatcher: FleetDispatcher, itemId: string) => boolean;
+
+/**
+ * Issue #2616 (PR #2622 review) — whether `id` is drawn inside the details of
+ * an Item whose details are closed, at any depth: it is in the page but not
+ * shown, so voice neither acts on it nor lets it make a shown one ambiguous.
+ * Without `open` nothing is hidden.
+ */
+function behindClosedDetails(view: ParsedView, id: string, open: ((itemId: string) => boolean) | undefined): boolean {
+  if (open === undefined) return false;
+  let steps = 0;
+  let from = id;
+  for (let at = view.parentOf.get(id); at !== undefined && steps <= FLEET_LIMITS.depth + 1; from = at, at = view.parentOf.get(at), steps += 1) {
+    const node = view.byId.get(at);
+    if (node === undefined) return false;
+    if (node.component === "Item" && !open(at) && itemParts(view, node).details.includes(from)) return true;
+  }
+  return false;
+}
+
+/** `{ hidden: true }` for an entry {@link behindClosedDetails}, else nothing. */
+const hiddenFlag = (view: ParsedView, id: string, dispatcher: FleetDispatcher, open: FleetItemOpen | undefined): { hidden?: true } => (behindClosedDetails(view, id, open && ((itemId) => open(dispatcher, itemId))) ? { hidden: true } : {});
 
 type Component = Record<string, unknown> & { id: string; component: string };
 
@@ -663,28 +708,32 @@ function choicePickers(view: ParsedView): Component[] {
  * would send given what the user picked (`values`, by dispatcher pane and
  * path). Voice's "press" matches its words against these.
  */
-export function fleetControlsOnScreen(dispatchers: readonly FleetDispatcher[], values: (dispatcherPaneId: string) => ReadonlyMap<string, unknown> | undefined): FleetControlOnScreen[] {
+export function fleetControlsOnScreen(dispatchers: readonly FleetDispatcher[], values: (dispatcherPaneId: string) => ReadonlyMap<string, unknown> | undefined, open?: FleetItemOpen): FleetControlOnScreen[] {
   return dispatchers.flatMap((dispatcher) => {
     const view = parseFleetView(dispatcher.view?.messages);
     const picked = new Map(view.data);
     for (const [path, value] of values(dispatcher.dispatcherPaneId) ?? []) picked.set(path, value);
     return promptButtons(view).map((button) => {
       const { template, cut } = promptTemplate(button);
-      return { dispatcher, sourceComponentId: button.id, text: fleetPromptText(template, picked), values: fleetPromptValues(template, picked), cut };
+      return { dispatcher, sourceComponentId: button.id, text: fleetPromptText(template, picked), values: fleetPromptValues(template, picked), cut, ...hiddenFlag(view, button.id, dispatcher, open) };
     });
   });
 }
 
 /** The ChoicePickers the Fleet view shows across `dispatchers`. Voice's "pick" matches its words against their options. */
-export function fleetPickersOnScreen(dispatchers: readonly FleetDispatcher[]): FleetPickerOnScreen[] {
-  return dispatchers.flatMap((dispatcher) => choicePickers(parseFleetView(dispatcher.view?.messages)).map((node) => ({
+export function fleetPickersOnScreen(dispatchers: readonly FleetDispatcher[], open?: FleetItemOpen): FleetPickerOnScreen[] {
+  return dispatchers.flatMap((dispatcher) => {
+    const view = parseFleetView(dispatcher.view?.messages);
+    return choicePickers(view).map((node) => ({
     dispatcher,
     componentId: node.id,
     path: str(node.path),
     options: ids(node.options, FLEET_LIMITS.options),
     multiple: node.multiple === true,
     ...(typeof node.label === "string" && node.label !== "" ? { label: node.label } : {}),
-  })));
+    ...hiddenFlag(view, node.id, dispatcher, open),
+    }));
+  });
 }
 
 /**
@@ -961,25 +1010,25 @@ export function fleetReferenceOf(dispatcher: FleetDispatcher, view: ParsedView, 
 }
 
 /** Issue #2616 — every reference on the Fleet view that opens something, by dispatcher and component: what voice's "open" matches its words against. */
-export function fleetReferencesOnScreen(dispatchers: readonly FleetDispatcher[]): { dispatcher: FleetDispatcher; componentId: string; target: FleetReferenceTarget }[] {
+export function fleetReferencesOnScreen(dispatchers: readonly FleetDispatcher[], open?: FleetItemOpen): { dispatcher: FleetDispatcher; componentId: string; target: FleetReferenceTarget; hidden?: true }[] {
   return dispatchers.flatMap((dispatcher) => {
     const view = parsedFleetView(dispatcher.view?.messages);
     return view.drawn.flatMap((id) => {
       const target = fleetReferenceOf(dispatcher, view, id);
-      return target ? [{ dispatcher, componentId: id, target }] : [];
+      return target ? [{ dispatcher, componentId: id, target, ...hiddenFlag(view, id, dispatcher, open) }] : [];
     });
   });
 }
 
 /** Issue #2616 — every Item on the Fleet view, with the words voice names it by: its reference's and its summary. */
-export function fleetItemsOnScreen(dispatchers: readonly FleetDispatcher[]): { dispatcher: FleetDispatcher; itemId: string; names: string[]; hasDetails: boolean }[] {
+export function fleetItemsOnScreen(dispatchers: readonly FleetDispatcher[], open?: FleetItemOpen): { dispatcher: FleetDispatcher; itemId: string; names: string[]; hasDetails: boolean; hidden?: true }[] {
   return dispatchers.flatMap((dispatcher) => {
     const view = parsedFleetView(dispatcher.view?.messages);
     return view.drawn.flatMap((id) => {
       const node = view.byId.get(id);
       if (!node || node.component !== "Item") return [];
       const reference = fleetReferenceOf(dispatcher, view, str(node.reference));
-      return [{ dispatcher, itemId: id, names: [...(reference?.names ?? []), str(node.summary)].filter((entry) => entry !== ""), hasDetails: itemParts(view, node).details.length > 0 }];
+      return [{ dispatcher, itemId: id, names: [...(reference?.names ?? []), str(node.summary)].filter((entry) => entry !== ""), hasDetails: itemParts(view, node).details.length > 0, ...hiddenFlag(view, id, dispatcher, open) }];
     });
   });
 }
@@ -1122,7 +1171,8 @@ function promptModel(node: Component, ctx: DrawContext) {
   const text = fleetPromptText(template, ctx.values);
   const problem = text === undefined ? fleetPromptProblem(template, ctx.values) : undefined;
   const shown = clampText(text ?? pendingText(template, ctx.values), FLEET_LIMITS.sentText);
-  const delivery = latestDelivery(ctx.dispatcher.deliveries, node.id);
+  /* A press the ledger no longer lists keeps the non-delivery a listing showed for it (PR #2622 review). */
+  const delivery = latestDelivery(ctx.dispatcher.deliveries, node.id) ?? ctx.controls.retainedFailureFor?.(ctx.dispatcher, node.id);
   /* The deck's answer to the latest send of this control, by click or by voice, when it was not sent (round 16: a new send clears it, and so do a settled press of its text and a dismissal). */
   const refusal = ctx.controls.lineFor?.(ctx.dispatcher, node.id);
   const state = ctx.controls.pressStateFor?.(ctx.dispatcher, node.id);
@@ -1156,7 +1206,7 @@ function PromptButton({ node, ctx, bare = false }: { node: Component; ctx: DrawC
         aria-pressed={pressed ? true : undefined}
         /* The text as the button shows it, markers included, whitespace collapsed as a browser computes a name; the button itself shows the text exactly, line breaks included. */
         aria-label={exactTextString(shown).replace(/\s+/g, " ").trim()}
-        title={problem !== undefined ? problem : pressed ? "Pressed. It works again when the dispatcher sends an updated view." : held ? "Another choice of this decision was pressed. It works again when the dispatcher sends an updated view." : text === undefined ? "Choose or type what this needs first; the button then shows exactly the text it sends." : `Sends exactly this text to ${displayText(ctx.dispatcher.name, DISPLAY_LIMITS.name) || "the dispatcher"}, the dispatcher that composed this view`}
+        title={problem !== undefined ? problem : pressed ? "Pressed. It works again when the dispatcher sends an updated view." : held && decision?.waiting === true ? "Another choice of this decision is waiting to be confirmed. It works again if that press turns out not sent, or once you clear its warning." : held ? "Another choice of this decision was pressed. It works again when the dispatcher sends an updated view." : text === undefined ? "Choose or type what this needs first; the button then shows exactly the text it sends." : `Sends exactly this text to ${displayText(ctx.dispatcher.name, DISPLAY_LIMITS.name) || "the dispatcher"}, the dispatcher that composed this view`}
         onClick={() => VOICE_ACTIONS.pressFleetControl.run({ pressFleetControl: press }, { text })}
       >{pressed && <Check className="fleet-prompt-pressed-mark" size={13} strokeWidth={3} aria-hidden="true" />}<span className="fleet-prompt-text"><ExactText text={shown} /></span></button>
       <ExactTextNote text={shown} />
@@ -1356,8 +1406,9 @@ function Item({ node, ctx }: { node: Component; ctx: DrawContext }) {
             title={expanded ? "Hide the details" : "Show the details"}
             onClick={() => VOICE_ACTIONS.toggleFleetItem.run({ toggleFleetItem: toggle }, { text: label })}
           >Details</button>
+          {/* Closed details draw nothing (PR #2622 review): what is inside them is not on the page, and voice acts on none of it. */}
           <div className="fleet-item-details" id={detailsId} hidden={!expanded} data-testid={`fleet-view-item-details-${domIdentity(node.id)}`}>
-            {details.map((id) => <Node key={id} id={id} ctx={ctx} />)}
+            {expanded && details.map((id) => <Node key={id} id={id} ctx={ctx} />)}
           </div>
         </>
       )}

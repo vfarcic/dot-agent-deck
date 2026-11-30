@@ -2294,7 +2294,8 @@ export interface DeckRuntimeState {
    * PRD #2557 — the Fleet presses the deck has not confirmed, held here
    * rather than by the overview so that leaving the dashboard and coming back
    * keeps an unconfirmed press and its disabled button (round 15 of the
-   * 2026-11-28 review). Reconciled with every listing.
+   * 2026-11-28 review). Reconciled with every listing. It also holds every
+   * dispatcher's message field (`messages`, PR #2622 review).
    */
   fleetPresses?: FleetPressStore;
   /**
