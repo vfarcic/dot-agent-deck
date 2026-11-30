@@ -537,9 +537,7 @@ fn pane_column_shows(deck: &TuiDeck, role: &str, needle: &str) -> bool {
 /// run against the implementation: the whole focus -> zoom -> type sequence had
 /// completed by t=5.0s of the cast, and the directive then sat unsubmitted in
 /// the composer, verbatim, for the remaining 175s of the budget until the test
-/// failed. `orchestration/lock/012` types a directive exactly the same way and
-/// does not hit this only because its own 20s locked-directive wait sits in
-/// front of it as an accidental readiness gate.
+/// failed.
 ///
 /// A re-pressed Enter after the agent HAS submitted is harmless: Claude Code
 /// ignores a submit on an empty composer. The nudge is therefore bounded
@@ -567,7 +565,7 @@ fn directive_is_answered(
     }
 }
 
-/// Scenario: Open the `orch-lock-live` fixture's orchestration (a `cat`
+/// Scenario: Open the `orch-real-worker` fixture's orchestration (a `cat`
 /// orchestrator plus a REAL fully interactive Claude Haiku worker), jump to the
 /// worker with `2` so the live agent is the focused pane, wait for its pane to
 /// go quiet so the agent is genuinely ready for input, and zoom it with `Ctrl+Z`.
@@ -588,11 +586,11 @@ fn orchestration_012_real_agent_reflows_across_a_zoom_round_trip() {
         .with_pty_size(120, 40)
         .with_imported_claude_credentials()
         // The worker's cwd is the deck's own workdir (the copied
-        // `orch-lock-live` fixture root); pre-trust it so the real claude's
+        // `orch-real-worker` fixture root); pre-trust it so the real claude's
         // first-run onboarding/trust gates clear with no keystroke and the
         // directives below are not swallowed answering them.
         .with_claude_trust_workdir()
-        .launch_with_fixture("orch-lock-live");
+        .launch_with_fixture("orch-real-worker");
     deck.wait_for_string("No active agents");
 
     // Uniquely-named fixture sentinels the agent has to DISCOVER. Written into
@@ -622,8 +620,7 @@ fn orchestration_012_real_agent_reflows_across_a_zoom_round_trip() {
     // it being ready for input, and typing at one that is not costs the whole
     // run: an Enter pressed during Claude Code's first seconds is dropped and
     // the directive sits in the composer forever (see `directive_is_answered`).
-    // Wait for the pane's own byte stream to go quiet, the same primitive
-    // `orchestration/lock/012` gets for free from the wait that precedes it.
+    // Wait for the pane's own byte stream to go quiet.
     let worker_id = common::agent_records_on(deck.attach_socket_path())
         .into_iter()
         .find(|record| record.display_name.as_deref() == Some("worker"))

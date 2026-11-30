@@ -46,13 +46,15 @@ const COMMAND_MODE_BUTTONS: [&str; 2] = ["[New Agent Ctrl+N]", "[New Pane Ctrl+N
 /// The deck's own experimental-flag label, drawn alone on the screen's last
 /// row below the footer — see [`footer_mode`].
 const EXPERIMENTAL_LABEL: &str = "experimental: on";
-/// The status line the deck paints when `Ctrl+E` toggles its command-entry
-/// lock (PRD #393, `ToggleOrchestrationLock` in `src/ui.rs`), naming the state
-/// the press left it in — see [`entry_lock`].
+/// The status line a release's TUI paints when `Ctrl+E` toggles its
+/// command-entry lock, naming the state the press left it in — see
+/// [`entry_lock`]. The lock (PRD #393) shipped behind the experimental flag in
+/// the releases after v0.35.8 up to v0.51.6 and was removed in issue #445, so only a PREVIOUS
+/// release's TUI can paint these; the branch TUI has no lock.
 const ENTRY_UNLOCKED: &str = "Pane entry: unlocked";
 const ENTRY_LOCKED: &str = "Pane entry: locked";
-/// What the deck paints instead of forwarding a keystroke into a locked worker
-/// pane (`ORCHESTRATION_LOCK_STATUS_MESSAGE` in `src/ui.rs`).
+/// What a lock-bearing release's TUI paints instead of forwarding a keystroke
+/// into a locked worker pane.
 pub(crate) const ENTRY_REFUSED: &str = "Pane locked — Ctrl+d then Ctrl+e to unlock";
 /// How long the daemon gets after its one SIGTERM. Well past its 3 s agent
 /// grace (`AGENT_TERMINATE_GRACE`).
@@ -1497,11 +1499,13 @@ fn with_attached_tui(
         ),
     );
 
-    // `--experimental` engages PRD #393's command-entry lock, which drops every
-    // keystroke typed into a worker pane (issue #1456). Unlock it the TUI's own
-    // way, once, before the first command typed into a worker: the lock is
-    // deck-global for the life of this TUI.
-    if plan.experimental {
+    // `--experimental` engages PRD #393's command-entry lock in a previous
+    // release's TUI, which drops every keystroke typed into a worker pane
+    // (issue #1456). Unlock it the TUI's own way, once, before the first command
+    // typed into a worker: the lock is deck-global for the life of this TUI.
+    // The branch TUI has no lock (issue #445), so only the reverse direction,
+    // whose attached TUI is the previous release's, has one to unlock.
+    if plan.experimental && cast.direction == Direction::Reverse {
         match unlock_worker_entry(tui, plan, ROLE_CODER, ev) {
             Ok(note) => ev.step(note),
             Err(e) => {
@@ -3171,8 +3175,8 @@ fn footer_row(grid: &str) -> Option<&str> {
         .find(|l| !l.trim().is_empty() && l.trim() != EXPERIMENTAL_LABEL)
 }
 
-/// The state of the deck's command-entry lock (PRD #393), as the footer last
-/// stated it.
+/// The state of a previous release's command-entry lock (PRD #393), as the
+/// footer last stated it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum EntryLock {
     Locked,
@@ -3219,8 +3223,9 @@ fn refused_by_lock(deck: &pty::PtyDeck) -> bool {
 /// Unlock command entry into worker panes, proving it by the footer, so the
 /// hook commands typed into a worker pane reach its shell (issue #1456).
 ///
-/// Under the experimental flag a deck starts with PRD #393's command-entry lock
-/// engaged: on an Orchestration tab it drops every keystroke typed into a
+/// Under the experimental flag a previous release's TUI (after v0.35.8, up to
+/// v0.51.6) starts
+/// with PRD #393's command-entry lock engaged: on an Orchestration tab it drops every keystroke typed into a
 /// focused pane other than the orchestrator's, painting [`ENTRY_REFUSED`]
 /// instead, so tell 4's `work-done` and `agent-event` never reached the daemon.
 /// The unlock is the TUI's own, `Ctrl+D` then `Ctrl+E` — the chord that refusal
@@ -3234,7 +3239,8 @@ fn refused_by_lock(deck: &pty::PtyDeck) -> bool {
 /// for the footer to state the result. A press that reports `locked` found the
 /// deck already unlocked and earns exactly one more. The lock is deck-global and
 /// lives as long as the TUI process, so one unlock covers every later worker
-/// pane in the run, the reverse probes' included.
+/// pane in the run, the reverse probes' included. Called only for the reverse
+/// direction, where the attached TUI is the previous release's.
 ///
 /// `Ok(note)` for the evidence when the unlock was confirmed. `Err` when it was
 /// not, or `role` could not be focused: the caller records it and types anyway,
@@ -4034,25 +4040,16 @@ mod tests {
         );
     }
 
-    /// The strings [`entry_lock`] and tell 4's refusal note read are the TUI's
-    /// own, so a rename in `src/ui.rs` turns this red instead of leaving
-    /// `--experimental` runs to fail tell 4 again (issue #1456). This checks the
-    /// TUI in this tree, which is the branch side of a run; the previous
-    /// release's TUI is whatever that release shipped.
+    /// The strings [`entry_lock`] and tell 4's refusal note read are the ones
+    /// the lock-bearing releases (after v0.35.8, up to v0.51.6) paint. Those releases are fixed, and the branch
+    /// TUI no longer has the lock (issue #445), so the strings are pinned to
+    /// their released values rather than to `src/ui.rs`: an edit here would
+    /// stop the harness recognising a previous release's lock (issue #1456).
     #[test]
-    fn the_command_entry_lock_strings_are_the_tuis_own() {
-        let ui = include_str!("../../../src/ui.rs");
-        assert!(
-            ui.contains(&format!(
-                "const ORCHESTRATION_LOCK_STATUS_MESSAGE: &str = \"{ENTRY_REFUSED}\";"
-            )),
-            "src/ui.rs no longer paints {ENTRY_REFUSED:?} for a refused keystroke"
-        );
-        assert!(
-            ui.contains("format!(\"Pane entry: {lock_name}\")")
-                && ui.contains("\"locked\"")
-                && ui.contains("\"unlocked\""),
-            "src/ui.rs no longer paints `Pane entry: locked` / `Pane entry: unlocked` on Ctrl+E"
+    fn the_command_entry_lock_strings_are_the_released_ones() {
+        assert_eq!(
+            ENTRY_REFUSED,
+            "Pane locked \u{2014} Ctrl+d then Ctrl+e to unlock"
         );
         assert_eq!(ENTRY_LOCKED, "Pane entry: locked");
         assert_eq!(ENTRY_UNLOCKED, "Pane entry: unlocked");

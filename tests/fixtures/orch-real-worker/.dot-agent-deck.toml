@@ -1,0 +1,16 @@
+# Fixture for a REAL-agent orchestration pane: a `cat` orchestrator plus a
+# REAL interactive Claude Haiku worker, so a test can type at a genuine agent
+# process in a non-orchestrator role pane rather than at raw PTY echo
+# (`tabs/orchestration/012`). The orchestrator stays `cat` to keep each run's
+# cost and non-determinism to the worker's own turns.
+[[orchestrations]]
+name = "real-worker"
+
+[[orchestrations.roles]]
+name = "orchestrator"
+command = "cat"
+start = true
+
+[[orchestrations.roles]]
+name = "worker"
+command = "claude --model claude-haiku-4-5-20251001 --allowedTools Bash"
