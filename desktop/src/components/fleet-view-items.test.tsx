@@ -400,8 +400,83 @@ describe("desktop/fleet-view — checked references, Items and message (issue #2
     expect(sendFleetViewMessage).toHaveBeenCalledTimes(2);
   });
 
-  /// Scenario: a send loses its answer but the next delivery listing confirms the same request arrived. The Not confirmed alert disappears, the delivered receipt remains, and leaving then reopening the overview reconstructs that receipt from the current revision's ledger.
-  it("desktop/fleet-view/023: a late delivered listing clears uncertainty and survives remount at the same revision", async () => {
+  /// Scenario: A and B both fail while a newer draft occupies the field, then B rolls out of the delivery listing before A is restored. B's Not sent notice stays visible and, after restoring A, Restore message still offers B's exact text without sending either message again.
+  it.each(["notice", "restore"] as const)("desktop/fleet-view/023: deferred failure survives ledger eviction (%s)", async (check) => {
+    const views = fleetViews(messagesWith([]));
+    const runtime = { ...fleetRuntime(views), sendFleetViewMessage: vi.fn(async (_request: { requestId: string; text: string }) => ({ messageId: "m-accepted" })) };
+    const tree = (current = views) => <AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: current } }} onNavigate={() => undefined} />;
+    const drawn = render(tree());
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    const article = () => screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
+    const field = () => within(article()).getByRole("textbox", { name: MESSAGE_LABEL });
+    const firstText = "  Failed A — café.\nKeep A's spaces.  ";
+    const secondText = "  Failed B — résumé.\nKeep B's spaces too.  ";
+    for (const text of [firstText, secondText]) {
+      fireEvent.change(field(), { target: { value: text } });
+      await act(async () => { fireEvent.click(within(article()).getByRole("button", { name: "Send" })); });
+    }
+    const draft = "Newer draft C must stay until I choose Restore.";
+    fireEvent.change(field(), { target: { value: draft } });
+    const failed = structuredClone(views);
+    failed.dispatchers[0].deliveries = runtime.sendFleetViewMessage.mock.calls.map(([request], index) => ({
+      ...request, sourceComponentId: "fleet-view-message", sentAt: SENT_AT, revision: 7, state: "not_delivered" as const,
+      detail: index === 0 ? "A failed before delivery" : "B failed before delivery",
+    }));
+    drawn.rerender(tree(failed));
+    expect(field()).toHaveValue(draft);
+    expect(article()).toHaveTextContent(/Not sent.*B failed before delivery/);
+    expect(within(article()).getByRole("button", { name: "Restore message" })).toBeEnabled();
+
+    // Sixteen later control deliveries roll both messages out of the ledger.
+    const evicted = structuredClone(failed);
+    evicted.dispatchers[0].deliveries = Array.from({ length: 16 }, (_, index) => ({
+      requestId: `later-control-${index}`, sourceComponentId: "unrelated-control", text: `Later control ${index}`,
+      sentAt: SENT_AT, revision: 7, state: "delivered" as const,
+    }));
+    drawn.rerender(tree(evicted));
+    expect(field()).toHaveValue(draft);
+    if (check === "notice") expect(article(), "ledger eviction must not erase B's observed Not sent notice").toHaveTextContent(/Not sent.*B failed before delivery/);
+    await act(async () => { fireEvent.click(within(article()).getByRole("button", { name: "Restore message" })); });
+    expect(field()).toHaveValue(firstText);
+    expect(within(article()).queryByRole("button", { name: "Restore message" }), "B must still have a Restore message action after A is restored").not.toBeNull();
+    await act(async () => { fireEvent.click(within(article()).getByRole("button", { name: "Restore message" })); });
+    expect(field()).toHaveValue(secondText);
+    expect(runtime.sendFleetViewMessage).toHaveBeenCalledTimes(2);
+  });
+
+  /// Scenario: send 33 messages without receiving a delivery outcome, then list each as not delivered, starting with the newest and then the oldest. Each accepted message restores its own exact text into the empty field, including those older than the follow limit, without another send.
+  it("desktop/fleet-view/023: 33 unresolved messages each remain recoverable", async () => {
+    const views = fleetViews(messagesWith([]));
+    const runtime = { ...fleetRuntime(views), sendFleetViewMessage: vi.fn(async (_request: { requestId: string; text: string }) => ({ messageId: "m-accepted" })) };
+    const tree = (current = views) => <AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: current } }} onNavigate={() => undefined} />;
+    const drawn = render(tree());
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    const article = () => screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
+    const field = () => within(article()).getByRole("textbox", { name: MESSAGE_LABEL });
+    const texts = Array.from({ length: 33 }, (_, index) => `  Unresolved message ${index + 1} — café.\nKeep these spaces.  `);
+    for (const text of texts) {
+      fireEvent.change(field(), { target: { value: text } });
+      expect(within(article()).getByRole("button", { name: "Send" })).toBeEnabled();
+      await act(async () => { fireEvent.click(within(article()).getByRole("button", { name: "Send" })); });
+      expect(field()).toHaveValue("");
+    }
+    expect(runtime.sendFleetViewMessage).toHaveBeenCalledTimes(33);
+    // The newest is a control: the same listing must also recover the oldest.
+    const recoveryOrder = [32, ...Array.from({ length: 32 }, (_, index) => index)];
+    for (const index of recoveryOrder) {
+      const failed = structuredClone(views);
+      const request = runtime.sendFleetViewMessage.mock.calls[index][0];
+      failed.dispatchers[0].deliveries = [{ ...request, sourceComponentId: "fleet-view-message", sentAt: SENT_AT, state: "not_delivered", ...{ revision: 7, detail: `Message ${index + 1} was not delivered` } }];
+      drawn.rerender(tree(failed));
+      expect(field(), `accepted message ${index + 1} must remain recoverable after 33 unresolved sends`).toHaveValue(texts[index]);
+      expect(article()).toHaveTextContent(`Not sent: Message ${index + 1} was not delivered`);
+      fireEvent.change(field(), { target: { value: "" } });
+    }
+    expect(runtime.sendFleetViewMessage).toHaveBeenCalledTimes(33);
+  });
+
+  /// Scenario: one or two sends lose their answers, and a later listing confirms only the first request arrived. A newer unanswered message keeps its may-have-been-sent warning and exact text until its own confirmation; once confirmed the warning clears and the receipt survives reopening Fleet at the same revision.
+  it.each([false, true])("desktop/fleet-view/023: a late delivered listing clears only its own uncertainty and survives remount (newer unanswered send: %s)", async (newerUnanswered) => {
     const views = fleetViews(messagesWith([]));
     const runtime = { ...fleetRuntime(views), sendFleetViewMessage: vi.fn(async (_request: { requestId: string; text: string }) => ({ messageId: "m-late-message" })) };
     runtime.sendFleetViewMessage.mockRejectedValueOnce(new FleetControlUnanswered("the deck's answer was lost"));
@@ -413,17 +488,33 @@ describe("desktop/fleet-view — checked references, Items and message (issue #2
     fireEvent.change(within(article()).getByRole("textbox", { name: MESSAGE_LABEL }), { target: { value: text } });
     await act(async () => { fireEvent.click(within(article()).getByRole("button", { name: "Send" })); });
     expect(within(article()).getByRole("alert")).toHaveTextContent(/not confirmed/i);
+    const newerText = "  B may already have been sent — do not silently retry.\nKeep this text.  ";
+    if (newerUnanswered) {
+      runtime.sendFleetViewMessage.mockRejectedValueOnce(new FleetControlUnanswered("B's answer was lost too"));
+      fireEvent.change(within(article()).getByRole("textbox", { name: MESSAGE_LABEL }), { target: { value: newerText } });
+      await act(async () => { fireEvent.click(within(article()).getByRole("button", { name: "Send" })); });
+      expect(within(article()).getByRole("alert")).toHaveTextContent(/not confirmed.*may have been sent/i);
+    }
     const delivered = structuredClone(views);
     delivered.dispatchers[0].deliveries = [{ requestId: runtime.sendFleetViewMessage.mock.calls[0][0].requestId, sourceComponentId: "fleet-view-message", text, sentAt: SENT_AT, state: "delivered", ...{ revision: 7 } }];
     drawn.rerender(tree(delivered));
     expect(within(article()).getByRole("status")).toHaveTextContent(`Sent ${clockAt(SENT_AT)} · delivered`);
+    if (newerUnanswered) {
+      expect(within(article()).getByRole("textbox", { name: MESSAGE_LABEL })).toHaveValue(newerText);
+      const warning = within(article()).queryByRole("alert");
+      expect(warning, "confirming A must leave B's may-have-been-sent warning visible").not.toBeNull();
+      expect(warning).toHaveTextContent(/not confirmed.*may have been sent/i);
+      const bothDelivered = structuredClone(delivered);
+      bothDelivered.dispatchers[0].deliveries.push({ requestId: runtime.sendFleetViewMessage.mock.calls[1][0].requestId, sourceComponentId: "fleet-view-message", text: newerText, sentAt: SENT_AT, state: "delivered", ...{ revision: 7 } });
+      drawn.rerender(tree(bothDelivered));
+    }
     await waitFor(() => expect(within(article()).queryByRole("alert")).toBeNull());
     drawn.unmount();
     render(tree(delivered));
     fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
     expect(within(article()).getByRole("status")).toHaveTextContent(`Sent ${clockAt(SENT_AT)} · delivered`);
     expect(within(article()).queryByRole("alert")).toBeNull();
-    expect(runtime.sendFleetViewMessage).toHaveBeenCalledTimes(1);
+    expect(runtime.sendFleetViewMessage).toHaveBeenCalledTimes(newerUnanswered ? 2 : 1);
   });
 
   /// Scenario: reopen Fleet with a delivered message already in the current revision's ledger and no local send state. Its delivered receipt appears immediately, then disappears when the dispatcher's next revision arrives even though the historical delivery remains listed.
