@@ -71,7 +71,7 @@ mod test_listener;
 // commands below are the IPC seam the panel will drive.
 pub mod voice;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -94,10 +94,9 @@ use crate::dto::{
     BootstrapOptions, ConnectionStatus, DesktopAction, DesktopActionError, DesktopActionResult,
     DesktopAgentOption, DesktopDirectoryListing, DesktopListingOptions, DesktopNewAgentOptions,
     DesktopNewAgentOrchestrations, DesktopProjectListing, DesktopResolvedProject, DesktopSnapshot,
-    OrchestrationRoleInput, TerminalAttachResult, desktop_agent_registry,
-    ensure_desktop_orchestration_platform_supported, map_project_listing, map_resolved_project,
+    TerminalAttachResult, desktop_agent_registry, map_project_listing, map_resolved_project,
     mint_desktop_pane_id, safe_message, validate_agent_id, validate_dimensions,
-    validate_orchestration_shape, validate_pasted_project_path, validate_start_fields,
+    validate_pasted_project_path, validate_start_fields,
 };
 use crate::secrets::{
     KeychainSecretStore, Secret, SecretError, SecretId, SecretStatus, SecretStore,
@@ -127,62 +126,6 @@ const ROLE_RECONCILE_RPC_TIMEOUT: Duration = Duration::from_secs(2);
 /// resize coalescing the terminal bridge already uses.
 const SNAPSHOT_COALESCE_INTERVAL: Duration = Duration::from_millis(150);
 
-/// Put the launch's per-role commands into the ORCHESTRATION's role order, and
-/// refuse any disagreement about the role set.
-///
-/// PRD #819 M6: `configured` is now the daemon's projected role list
-/// ([`dot_agent_deck::event::ProjectRole`], off `prepare-orchestration`) rather than
-/// an `OrchestrationConfig` this process read off its own filesystem. The rule
-/// is unchanged — same names, same order, same start marker — but the authority
-/// for it moved to the machine the agents will actually run on.
-fn order_orchestration_roles(
-    configured: &[ProjectRole],
-    requested: &[OrchestrationRoleInput],
-) -> Result<Vec<OrchestrationRoleInput>, String> {
-    let mut config_names = HashSet::with_capacity(configured.len());
-    for role in configured {
-        if !config_names.insert(role.name.as_str()) {
-            return Err(format!(
-                "orchestration config contains duplicate role: {}",
-                safe_message(&role.name)
-            ));
-        }
-    }
-    let mut requested_by_name = requested
-        .iter()
-        .map(|role| (role.role.as_str(), role))
-        .collect::<HashMap<_, _>>();
-    if requested_by_name.len() != requested.len() {
-        return Err("orchestration request contains duplicate role names".into());
-    }
-
-    let mut ordered = Vec::with_capacity(configured.len());
-    for config_role in configured {
-        let requested_role = requested_by_name
-            .remove(config_role.name.as_str())
-            .ok_or_else(|| {
-                format!(
-                    "orchestration is missing configured role: {}",
-                    safe_message(&config_role.name)
-                )
-            })?;
-        if requested_role.start != config_role.start {
-            return Err(format!(
-                "orchestration start marker for role {} does not match the orchestration the daemon prepared",
-                safe_message(&config_role.name)
-            ));
-        }
-        ordered.push(requested_role.clone());
-    }
-    if let Some(extra) = requested_by_name.keys().next() {
-        return Err(format!(
-            "orchestration role is not present in the configured orchestration: {}",
-            safe_message(extra)
-        ));
-    }
-    Ok(ordered)
-}
-
 /// PRD #819 M6: the launch preparation, performed **by the daemon**.
 ///
 /// What this replaced was `validate_orchestration_against_project` plus
@@ -201,16 +144,22 @@ fn order_orchestration_roles(
 /// preparation that fails answers with a refusal and starts nothing, because
 /// nothing here starts anything — the spawn is the caller's next step.
 ///
-/// Returns the roles in the orchestration's own order alongside the daemon's
-/// preparation, whose `path` is the canonical spelling the spawn must use and
+/// Returns the daemon's preparation, whose `path` is the canonical spelling the
+/// spawn must use, whose `roles` are the orchestration's in its own order, and
 /// whose `prompt` is the one-liner the coordinator receives.
+///
+/// Against a deck older than issue #1233 the call is deliberately NOT under a
+/// client-side deadline (PRD #1223 audit V1): such a deck resolves, composes,
+/// issues the token and publishes the coordinator context on its blocking
+/// pool, and dropping this future cannot stop that, so a preparation reported
+/// here as timed out would still publish afterwards, possibly over a retry's
+/// context. A preparation is waited out there instead.
 async fn prepare_orchestration_launch<D: OrchestrationDaemon + Sync>(
     daemon: &D,
     name: &str,
     cwd: &str,
-    requested: &[OrchestrationRoleInput],
     config_revision: Option<&str>,
-) -> Result<(Vec<OrchestrationRoleInput>, PreparedOrchestration), String> {
+) -> Result<PreparedOrchestration, String> {
     let prepare = daemon.prepare_orchestration(cwd, name, config_revision);
     // Issue #1233 item 4: bounded only against a deck that owns a deadline of
     // its own (`prepare-deadline`). That deck answers first, and a preparation
@@ -230,19 +179,17 @@ async fn prepare_orchestration_launch<D: OrchestrationDaemon + Sync>(
     // close, and the prompt names a project-state file only the daemon wrote.
     if prepared.path.is_empty() {
         return Err(
-            "the daemon prepared the orchestration but reported no canonical project path; refusing to spawn against an unconfirmed directory"
+            "the daemon prepared the orchestration but reported no canonical project path; refusing to spawn against an unconfirmed directory, so nothing was started"
                 .into(),
         );
     }
     if prepared.prompt.trim().is_empty() {
         return Err(
-            "the daemon prepared the orchestration but reported no orchestrator prompt; the context would never be read"
+            "the daemon prepared the orchestration but reported no orchestrator prompt; the context would never be read, so nothing was started"
                 .into(),
         );
     }
-    let roles = order_orchestration_roles(&prepared.roles, requested)?;
-    validate_desktop_orchestrator(&roles)?;
-    Ok((roles, prepared))
+    Ok(prepared)
 }
 
 /// PRD #819 audit fix: turn a **withheld** `prepare-orchestration` into the
@@ -298,60 +245,6 @@ fn ensure_daemon_can_prepare(
     ))
 }
 
-fn validate_desktop_orchestrator(
-    roles: &[OrchestrationRoleInput],
-) -> Result<&OrchestrationRoleInput, String> {
-    let start_role = roles
-        .iter()
-        .find(|role| role.start)
-        .ok_or_else(|| "validated orchestration has no start role".to_string())?;
-    if AgentType::from_command(Some(&start_role.command)) == Some(AgentType::Pi) {
-        return Err(
-            "Pi cannot be the desktop orchestration's orchestrator in this preview because its native seed delivery has no acknowledgement; choose a non-Pi orchestrator or activate the orchestration from the TUI"
-                .into(),
-        );
-    }
-    Ok(start_role)
-}
-
-/// One role of the Runs launch. `display_title` is the run's name (issue
-/// #1044), absent when the form's Name is empty so the tab falls back to the
-/// orchestration's name — the TUI's rule, and [`configured_role_start_options`]'s.
-#[allow(clippy::too_many_arguments)]
-fn orchestration_start_options(
-    name: &str,
-    display_title: Option<&str>,
-    cwd: &str,
-    role: &OrchestrationRoleInput,
-    role_index: usize,
-    orchestration_id: &str,
-    pane_id: String,
-    rows: u16,
-    cols: u16,
-) -> StartAgentOptions {
-    StartAgentOptions {
-        command: Some(role.command.clone()),
-        cwd: Some(cwd.to_string()),
-        display_name: Some(role.role.clone()),
-        rows,
-        cols,
-        env: vec![(DOT_AGENT_DECK_PANE_ID.into(), pane_id)],
-        tab_membership: Some(TabMembership::Orchestration {
-            name: name.to_string(),
-            role_index,
-            role_name: role.role.clone(),
-            is_start_role: role.start,
-            orchestration_cwd: Some(cwd.to_string()),
-            display_title: display_title.map(str::to_string),
-            orchestration_id: Some(orchestration_id.to_string()),
-        }),
-        agent_type: AgentType::from_command(Some(&role.command)),
-        // Desktop orchestrators always use the acknowledged delivery
-        // path below. Pi coordinators are rejected before this builder runs.
-        seed: None,
-    }
-}
-
 #[allow(async_fn_in_trait)]
 trait OrchestrationDaemon {
     /// PRD #819 M6: ask the daemon to resolve the project, compose the
@@ -370,16 +263,6 @@ trait OrchestrationDaemon {
     /// makes a client-side bound on the call safe.
     fn bounds_preparation(&self) -> bool;
 
-    /// `prep_token` is the one the preparation handed back. A token routes the
-    /// spawn onto `start-prepared-agent`, where the token is a required field,
-    /// so a daemon that does not know that verb refuses the request outright and
-    /// the launch fails closed with nothing started. It is a staleness check and
-    /// not an authorization — see `dot_agent_deck::prep_token`'s module doc.
-    async fn start_orchestration_agent(
-        &self,
-        options: StartAgentOptions,
-        prep_token: Option<&str>,
-    ) -> Result<String, RoleStartFailure>;
     /// PRD #1223 M6: start one prepared role with the command its project
     /// config gives it, on the deck — `DaemonClient::start_prepared_role`,
     /// which withholds (`Unsupported`, nothing sent) from a deck that does not
@@ -438,21 +321,11 @@ impl OrchestrationDaemon for DaemonClient {
         // and waits for the user to type the task into its pane, as in the TUI.
         DaemonClient::prepare_orchestration(self, cwd, orchestration, "", config_revision)
             .await
-            .map_err(|error| safe_message(error.to_string()))
+            .map_err(|error| prepare_refusal_message(&error, orchestration))
     }
 
     fn bounds_preparation(&self) -> bool {
         daemon_bounds_preparation(self)
-    }
-
-    async fn start_orchestration_agent(
-        &self,
-        options: StartAgentOptions,
-        prep_token: Option<&str>,
-    ) -> Result<String, RoleStartFailure> {
-        self.start_agent_with_prep_token(options, prep_token)
-            .await
-            .map_err(RoleStartFailure::from_client)
     }
 
     async fn start_configured_role(
@@ -815,7 +688,7 @@ impl RoleStartFailure {
     }
 }
 
-/// Why [`launch_configured_orchestration`] or [`launch_orchestration`] failed: the
+/// Why [`launch_configured_orchestration`] failed: the
 /// whole sentence, and — as data, not prose (PRD #1223 audits F6 and V2) —
 /// every role it could not confirm is stopped, which
 /// [`crate::dto::DesktopActionError::launch`] carries to the webview.
@@ -876,135 +749,6 @@ async fn deliver_coordinator_prompt<D: OrchestrationDaemon + Sync>(
                 safe_message(error)
             )
         })
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn launch_orchestration<D: OrchestrationDaemon + Sync>(
-    daemon: &D,
-    name: &str,
-    display_title: Option<&str>,
-    cwd: &str,
-    roles: &[OrchestrationRoleInput],
-    rows: u16,
-    cols: u16,
-    orchestration_id: &str,
-    orchestrator_seed: &str,
-    prep_token: Option<&str>,
-) -> Result<OrchestrationLaunchResult, LaunchFailure> {
-    validate_desktop_orchestrator(roles)?;
-    let mut started = Vec::with_capacity(roles.len());
-    let mut start_target = None;
-
-    for (role_index, role) in roles.iter().enumerate() {
-        // PRD #819 audit follow-up: each role's spawn opens its OWN short-lived
-        // connection, one that exchanges no `Hello` and re-checks no protocol
-        // version. That used to be a fail-open — the token rode on the stable
-        // `start-agent` op as an additive key, so an older daemon substituted
-        // since the preparation accepted the request, ignored the key and
-        // started the role unenforced. The preceding round of this fix verified
-        // the peer on a separate connection first, which narrowed the window to
-        // the gap between two `connect()` calls without shutting it.
-        //
-        // It is shut here instead, and one hop lower: a token routes this spawn
-        // onto `start-prepared-agent`, a verb such a daemon does not have, so it
-        // fails the frame decode and answers `ok: false` on the spawn's own
-        // connection. The refusal below is that answer, and it rolls back what
-        // has already started. A token-less start is byte-for-byte unchanged and
-        // spends no extra round trip on a preparation it does not have.
-        let pane_id = mint_desktop_pane_id();
-        let options = orchestration_start_options(
-            name,
-            display_title,
-            cwd,
-            role,
-            role_index,
-            orchestration_id,
-            pane_id.clone(),
-            rows,
-            cols,
-        );
-        // PRD #1223 audit F4: bounded, as the New agent flow's configured
-        // starts are — the rollback below is shared, and a wedged start would
-        // otherwise hold every role already started running behind it.
-        match bounded_role_start(daemon.start_orchestration_agent(options, prep_token)).await {
-            Ok(agent_id) => {
-                if role.start {
-                    start_target = Some((pane_id, agent_id.clone()));
-                }
-                started.push(StartedRole {
-                    agent_id,
-                    role: role.role.clone(),
-                });
-            }
-            Err(failure) => {
-                // StartAgent can spawn/register successfully and then lose its
-                // response. Reconcile the already-known pane + orchestration
-                // identity before rollback so that just-spawned role is not
-                // leaked merely because its id never reached this client.
-                let uncertain = reconcile_failed_start(
-                    daemon,
-                    &mut started,
-                    &pane_id,
-                    orchestration_id,
-                    &role.role,
-                    failure.indeterminate,
-                )
-                .await;
-                let reconciliation_note = uncertain
-                    .as_ref()
-                    .map(|stop| format!("; cleanup uncertainty: {}", stop.reason))
-                    .unwrap_or_default();
-                let rollback = rollback_orchestration_agents(daemon, &started).await;
-                // PRD #1223 audit V2: the roles it could not confirm travel as
-                // data, as the New agent launch's do, so the Runs screen puts
-                // the cleanup warning ahead of any refusal code this sentence
-                // also carries — a `stale-preparation:` refusal after a role
-                // started is exactly such a composite.
-                return Err(LaunchFailure::after_rollback(
-                    format!(
-                        "failed to activate orchestration role {}: {}; {}{reconciliation_note}",
-                        safe_message(&role.role),
-                        safe_message(failure.message),
-                        rollback.describe(),
-                    ),
-                    &rollback,
-                    uncertain.as_ref(),
-                ));
-            }
-        }
-    }
-
-    let Some((start_pane_id, start_agent_id)) = start_target else {
-        let rollback = rollback_orchestration_agents(daemon, &started).await;
-        return Err(LaunchFailure::after_rollback(
-            format!(
-                "validated orchestration did not start an orchestrator; {}",
-                rollback.describe()
-            ),
-            &rollback,
-            None,
-        ));
-    };
-    if let Err(error) =
-        deliver_coordinator_prompt(daemon, &start_pane_id, &start_agent_id, orchestrator_seed).await
-    {
-        let rollback = rollback_orchestration_agents(daemon, &started).await;
-        return Err(LaunchFailure::after_rollback(
-            format!(
-                "orchestration orchestrator context delivery failed: {}; {}",
-                safe_message(error),
-                rollback.describe()
-            ),
-            &rollback,
-            None,
-        ));
-    }
-
-    Ok(OrchestrationLaunchResult {
-        start_agent_id,
-        agent_ids: started.into_iter().map(|role| role.agent_id).collect(),
-        incarnation: daemon.launch_incarnation(),
-    })
 }
 
 /// After a role's start failed: look the role up by the pane and orchestration
@@ -1108,13 +852,10 @@ fn configured_role_start_options(
 /// does — every role with the command its project config gives it, started on
 /// the deck in the order the preparation listed them.
 ///
-/// It is [`launch_orchestration`]'s sibling rather than a mode of it, because the
-/// Runs launch's form rules are exactly what this flow must not inherit: that
-/// one builds each role's command from desktop agent profiles and refuses a Pi
-/// coordinator. What they share is the machinery around the spawns — the
-/// readiness subscription taken before the first spawn, the reconcile of a
-/// spawn whose reply was lost, the reverse-order rollback, and the
-/// acknowledged coordinator delivery.
+/// Both the New agent launch and the Runs screen's Activate come here (issue
+/// #824): the Runs launch used to build each role's command from desktop agent
+/// profiles, which ran text the project-commands review had never shown, and
+/// now runs the commands the review approved, as the TUI does.
 ///
 /// # How the start role gets its coordinator prompt
 ///
@@ -1122,9 +863,9 @@ fn configured_role_start_options(
 /// at spawn — PRD #201's native delivery, with the deck's own PTY safety net —
 /// because the deck, not this client, knows the role is Pi; this reads the type
 /// the deck recorded and delivers nothing itself, which would be a second copy.
-/// Every **other** start role gets [`deliver_coordinator_prompt`], the Runs
-/// launch's readiness-gated, identity-bound submission, and a delivery that
-/// fails rolls the launch back as the Runs launch does.
+/// Every **other** start role gets [`deliver_coordinator_prompt`], the
+/// readiness-gated, identity-bound submission, and a delivery that fails rolls
+/// the launch back.
 ///
 /// # A role that cannot be started
 ///
@@ -7102,7 +6843,6 @@ struct ActivateOrchestrationRequest {
     /// The run's name (issue #1044), absent when the form's Name is empty.
     display_title: Option<String>,
     cwd: String,
-    roles: Vec<OrchestrationRoleInput>,
     rows: Option<u16>,
     cols: Option<u16>,
     config_revision: Option<String>,
@@ -7110,93 +6850,55 @@ struct ActivateOrchestrationRequest {
 
 /// The Runs screen's orchestration launch ([`DesktopAction::ActivateOrchestration`]).
 ///
-/// # It launches on the SELECTED deck, and never under All Decks
+/// # It runs the project's configured commands (issue #824)
 ///
-/// The Runs screen shows one deck, so its launch names none and goes to the
-/// selected one through [`trusted_daemon`]. Under **All Decks** that refuses
-/// before any deck is contacted (#1083): the selection resolves to the local
-/// deck there only because the plumbing needs an endpoint, and a launch that
-/// took it would start agents on this machine because the user chose every
-/// deck. The webview shows "Select a deck" instead of the launch form in that
-/// state; this is the backstop. Split out of the action arm so that property
-/// can be driven against a real daemon
-/// (`daemon_bridge::tests::a_runs_launch_under_all_decks_never_reaches_the_local_deck`).
+/// It is the New agent launch ([`start_orchestration_action`]) with the Runs
+/// screen's deck capture: every role starts with the command the project's
+/// `.dot-agent-deck.toml` gives it, which is the text the project-commands
+/// review showed and the user approved. It used to send commands built from
+/// desktop agent profiles instead, which no review had shown. A deck that
+/// cannot start a role with its configured command (no
+/// `prepared-role-command`) is refused with
+/// [`CONFIGURED_ROLE_COMMAND_UNSUPPORTED`] before anything is prepared, rather
+/// than sent commands of this app's own.
+///
+/// # It launches on the deck it names, else the SELECTED deck, and never under All Decks
+///
+/// A launch that names its deck (the one its review was asked of) goes to
+/// that deck through [`crate::dto::DeckScope::resolve`]. One that names none
+/// goes to the selected deck, and under **All Decks** that refuses before any
+/// deck is contacted (#1083): the selection resolves to the local deck there
+/// only because the plumbing needs an endpoint, and a launch that took it
+/// would start agents on this machine because the user chose every deck.
+/// Split out of the action arm so that property can be driven against a real
+/// daemon (`daemon_bridge::tests::a_runs_launch_under_all_decks_never_reaches_the_local_deck`).
 async fn activate_orchestration_action(
     state: &DesktopState,
     request: ActivateOrchestrationRequest,
-) -> Result<OrchestrationLaunchResult, DesktopActionError> {
+) -> Result<StartedOrchestration, DesktopActionError> {
     let ActivateOrchestrationRequest {
         deck_id,
         name,
         display_title,
         cwd,
-        roles,
         rows,
         cols,
         config_revision,
     } = request;
-    ensure_desktop_orchestration_platform_supported(std::env::consts::OS)?;
-    let (rows, cols) =
-        validate_orchestration_shape(&name, &cwd, &roles, rows.unwrap_or(32), cols.unwrap_or(120))?;
-    // The New agent launch's rule for the same field (`start_orchestration_action`):
-    // an empty name never reaches here — the webview omits it — and anything
-    // sent must be a name a tab can carry.
-    if let Some(title) = display_title.as_deref()
-        && !is_valid_display_name(title)
-    {
-        return Err("the run name is invalid, oversized, or contains control characters".into());
-    }
-    // PRD #819 M6: the connection comes FIRST now. Resolution used to
-    // run two lines above the first daemon contact, against this
-    // process's own filesystem; it now runs on the daemon's, so a
-    // connection has to exist before a launch can be prepared at all.
-    // The supported non-Pi coordinator still uses the readiness-gated,
-    // identity-bound retry path in `launch_orchestration`; Pi is rejected
-    // inside the preparation, before anything is spawned.
-    //
-    // PRD #1885 review: a launch that names its deck goes to that deck, the
-    // one its project-commands review was asked of and approved on, never to
-    // whatever is selected when it arrives. The id is resolved against the
-    // observed decks (`DeckScope::resolve`), so an id this app does not
-    // observe is refused before any deck is contacted.
-    let daemon = match deck_id.as_deref() {
-        Some(deck_id) => {
-            let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
-            state.daemon.trusted(scope.endpoint()).await?
-        }
-        None => trusted_daemon(&state.daemon).await?,
-    };
-    daemon.require_compatible()?;
-    ensure_daemon_can_prepare(daemon.client.cached_capabilities().as_ref())?;
-    let launch_client = bind_launch(&daemon.client).await?;
-    let (roles, prepared) = prepare_orchestration_launch(
-        &launch_client,
-        &name,
-        &cwd,
-        &roles,
-        config_revision.as_deref(),
-    )
-    .await?;
-    let orchestration_id = mint_orchestration_id();
-    launch_orchestration(
-        &launch_client,
-        &name,
-        display_title.as_deref(),
-        // The daemon's CANONICAL spelling, not the one that was sent.
-        // An alias or a symlink resolves elsewhere, canonicalising
-        // changes the basename, and an empty orchestration name is
-        // derived from that basename — so preparing under one spelling
-        // and spawning under another is PRD #220's bug verbatim.
-        &prepared.path,
-        &roles,
+    let request = validate_orchestration_start(StartOrchestrationRequest {
+        path: cwd,
+        orchestration: name,
+        display_title,
+        config_revision,
         rows,
         cols,
-        &orchestration_id,
-        &prepared.prompt,
-        Some(&prepared.token),
-    )
-    .await
-    .map_err(|failure| DesktopActionError::launch(failure.message, failure.unconfirmed_stops))
+    })?;
+    // ONE capture, before the first await (issue #1116).
+    let scope = match deck_id.as_deref() {
+        Some(deck_id) => crate::dto::DeckScope::resolve(Some(deck_id))?,
+        None => crate::dto::DeckScope::one_selected()?,
+    };
+    start_orchestration_on(state, scope, request).await
 }
 
 /// Launch one of a project's orchestrations on the deck `deck_id` names, the
@@ -7210,18 +6912,6 @@ async fn activate_orchestration_action(
 /// and the coordinator delivery all go to the one deck the dialog chose, and an
 /// id this app no longer observes is refused before anything is asked.
 ///
-/// # What it deliberately does not inherit from the Runs launch
-///
-/// The Runs screen's [`DesktopAction::ActivateOrchestration`] builds each role's
-/// command from desktop agent profiles, refuses a Pi coordinator (its
-/// desktop-side delivery needs an acknowledgement Pi's native seed cannot give)
-/// and refuses Windows (its profile commands are POSIX-quoted). None of those
-/// reasons holds here: the deck runs its own configured commands, and a Pi
-/// coordinator is seeded by the deck exactly as the TUI's is — see
-/// [`launch_configured_orchestration`]. The Runs screen keeps all three. It
-/// used to refuse an empty task as well; issue #1044 removed that, so on the
-/// task and the run's name the two launches now follow the same TUI rules.
-///
 /// # Before preparing
 ///
 /// A deck that cannot start a role with its configured command is refused
@@ -7232,6 +6922,28 @@ async fn start_orchestration_action(
     deck_id: &str,
     request: StartOrchestrationRequest,
 ) -> Result<StartedOrchestration, DesktopActionError> {
+    let request = validate_orchestration_start(request)?;
+    // ONE capture, before the first await (issue #1116).
+    let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
+    start_orchestration_on(state, scope, request).await
+}
+
+/// A [`StartOrchestrationRequest`] whose fields have passed the shape checks
+/// both launches share ([`validate_orchestration_start`]).
+struct ValidatedOrchestrationStart {
+    path: String,
+    orchestration: String,
+    display_title: Option<String>,
+    config_revision: Option<String>,
+    rows: u16,
+    cols: u16,
+}
+
+/// The shape checks the New agent launch and the Runs launch share, run
+/// before any deck is contacted.
+fn validate_orchestration_start(
+    request: StartOrchestrationRequest,
+) -> Result<ValidatedOrchestrationStart, DesktopActionError> {
     let StartOrchestrationRequest {
         path,
         orchestration,
@@ -7253,61 +6965,51 @@ async fn start_orchestration_action(
         return Err("the run name is invalid, oversized, or contains control characters".into());
     }
     let (rows, cols) = validate_dimensions(rows.unwrap_or(32), cols.unwrap_or(120))?;
-    // ONE capture, before the first await (issue #1116).
-    let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
+    Ok(ValidatedOrchestrationStart {
+        path,
+        orchestration,
+        display_title,
+        config_revision,
+        rows,
+        cols,
+    })
+}
+
+/// Both launches after their deck is captured: prepare with no task, then
+/// start every role with the command its project config gives it, on the
+/// deck `scope` names.
+async fn start_orchestration_on(
+    state: &DesktopState,
+    scope: crate::dto::DeckScope,
+    request: ValidatedOrchestrationStart,
+) -> Result<StartedOrchestration, DesktopActionError> {
+    let ValidatedOrchestrationStart {
+        path,
+        orchestration,
+        display_title,
+        config_revision,
+        rows,
+        cols,
+    } = request;
     let daemon = state.daemon.trusted(scope.endpoint()).await?;
     daemon.require_compatible()?;
     if let Some(reason) = orchestration_launch_unavailable(&daemon).await? {
         return Err(reason.into());
     }
+    // A deck that offers the project verbs but withholds the prepare verb
+    // because its platform cannot publish the context safely: said in the
+    // deck's own `unsupported-platform` words rather than the generic
+    // capability sentence.
+    ensure_daemon_can_prepare(daemon.client.cached_capabilities().as_ref())?;
     ensure_one_orchestration_of_that_name(&daemon, &path, &orchestration).await?;
     let launch_client = bind_launch(&daemon.client).await?;
-    // Against a deck older than issue #1233, deliberately NOT under a
-    // client-side deadline, unlike every other call this launch makes (PRD
-    // #1223 audit V1). Such a deck resolves, composes, issues the token and
-    // publishes the coordinator context on its blocking pool, and dropping this
-    // future cannot stop that: a preparation reported here as timed out would
-    // still publish afterwards, possibly over a retry's context once the
-    // retry's last prepared-role check has passed. A deck that advertises
-    // `prepare-deadline` owns a shorter deadline, withdraws what it could not
-    // finish, and publishes each preparation to a file of its own, so there the
-    // call is bounded like the rest.
-    // The role starts and rollback stops below stay bounded, and for two
-    // different reasons (audit W6 — this comment used to give the start's
-    // reason for both). A start that elapses is reported as INDETERMINATE and
-    // goes through the pane-and-orchestration reconciliation, so one that
-    // landed anyway is found and stopped. A stop that elapses is reconciled
-    // against nothing at all: `rollback_orchestration_agents` records it as an
-    // unconfirmed stop and the launch's error names the role, which is a
-    // report to the user rather than a remedy — but it does bound what the
-    // rollback costs and lets it reach the roles behind a wedged stop. A
-    // preparation has neither: dropping it neither finds out what happened nor
-    // says anything useful, so it is waited out instead.
-    let prepare = async {
-        launch_client
-            .prepare_orchestration(&path, &orchestration, "", config_revision.as_deref())
-            .await
-            .map_err(|error| prepare_refusal_message(&error, &orchestration))
-    };
-    let prepared = if daemon_bounds_preparation(&daemon.client) {
-        crate::daemon_bridge::bounded_reply("PrepareOrchestration", prepare).await?
-    } else {
-        prepare.await?
-    };
-    // Both are `#[serde(default)]` on the reply, and neither may be invented
-    // here — see `prepare_orchestration_launch`.
-    if prepared.path.is_empty() {
-        return Err(
-            "the daemon prepared the orchestration but reported no canonical project path; nothing was started"
-                .into(),
-        );
-    }
-    if prepared.prompt.trim().is_empty() {
-        return Err(
-            "the daemon prepared the orchestration but reported no orchestrator prompt; nothing was started"
-                .into(),
-        );
-    }
+    let prepared = prepare_orchestration_launch(
+        &launch_client,
+        &orchestration,
+        &path,
+        config_revision.as_deref(),
+    )
+    .await?;
     let launched = launch_configured_orchestration(
         &launch_client,
         &orchestration,
@@ -8194,30 +7896,33 @@ async fn desktop_run_action(
             name,
             display_title,
             cwd,
-            roles,
             rows,
             cols,
             config_revision,
         } => {
-            let launched = activate_orchestration_action(
+            let started = activate_orchestration_action(
                 &state,
                 ActivateOrchestrationRequest {
                     deck_id,
                     name,
                     display_title,
                     cwd,
-                    roles,
                     rows,
                     cols,
                     config_revision,
                 },
             )
             .await?;
-            result_agent_id = Some(launched.start_agent_id);
-            result_agent_incarnation = Some(launched.incarnation);
-            result_agent_ids = launched.agent_ids;
+            // The target deck directly, as after the New agent launch.
+            if let Some(snapshot) = target_deck_snapshot(&state.daemon, &started.scope).await {
+                emit_snapshot(&app, &snapshot);
+            }
+            state.request_refetch(&started.scope.identity());
+            result_agent_id = Some(started.start_agent_id);
+            result_agent_incarnation = Some(started.incarnation);
+            result_agent_ids = started.agent_ids;
             result_message = Some(
-                "Orchestration activated from its configuration. Commands were applied for this activation only; profile/model command write-back is not implemented."
+                "Orchestration activated with the commands in the project's .dot-agent-deck.toml."
                     .into(),
             );
         }
@@ -8726,6 +8431,8 @@ pub fn run() {
             desktop_new_agent_orchestrations,
             trust_review::desktop_project_trust_state,
             trust_review::desktop_approve_project_trust,
+            trust_review::desktop_project_role_commands_support,
+            trust_review::desktop_set_project_role_commands,
             trust_review::desktop_deny_trust_request,
             star_prompt::desktop_star_prompt_launch,
             star_prompt::desktop_star_prompt_choose,
@@ -8848,7 +8555,7 @@ async fn release_on_exit(state: &DesktopState, voice: &VoiceState) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::VecDeque;
+    use std::collections::{HashSet, VecDeque};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -11780,6 +11487,40 @@ mod tests {
         }
     }
 
+    impl FakeOrchestrationDaemon {
+        /// What the deck does with one role start: records it, then answers it,
+        /// refuses it, or never answers.
+        async fn record_start(
+            &self,
+            options: StartAgentOptions,
+            prep_token: Option<&str>,
+        ) -> Result<String, RoleStartFailure> {
+            self.spawn_log.lock().unwrap().push(format!(
+                "start:{}",
+                options.display_name.as_deref().unwrap_or("?")
+            ));
+            self.start_tokens
+                .lock()
+                .unwrap()
+                .push(prep_token.map(str::to_string));
+            let (index, agent_id) = {
+                let mut started = self.started.lock().unwrap();
+                let index = started.len();
+                started.push(options);
+                (index, format!("agent-{index}"))
+            };
+            let hangs = self.start_hangs.lock().unwrap().contains(&index);
+            if hangs {
+                std::future::pending::<()>().await;
+            }
+            self.start_results
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or(Ok(agent_id))
+        }
+    }
+
     impl OrchestrationDaemon for FakeOrchestrationDaemon {
         async fn prepare_orchestration(
             &self,
@@ -11809,36 +11550,6 @@ mod tests {
             self.bounds_preparation.load(Ordering::SeqCst)
         }
 
-        async fn start_orchestration_agent(
-            &self,
-            options: StartAgentOptions,
-            prep_token: Option<&str>,
-        ) -> Result<String, RoleStartFailure> {
-            self.spawn_log.lock().unwrap().push(format!(
-                "start:{}",
-                options.display_name.as_deref().unwrap_or("?")
-            ));
-            self.start_tokens
-                .lock()
-                .unwrap()
-                .push(prep_token.map(str::to_string));
-            let (index, agent_id) = {
-                let mut started = self.started.lock().unwrap();
-                let index = started.len();
-                started.push(options);
-                (index, format!("agent-{index}"))
-            };
-            let hangs = self.start_hangs.lock().unwrap().contains(&index);
-            if hangs {
-                std::future::pending::<()>().await;
-            }
-            self.start_results
-                .lock()
-                .unwrap()
-                .pop_front()
-                .unwrap_or(Ok(agent_id))
-        }
-
         async fn start_configured_role(
             &self,
             options: StartAgentOptions,
@@ -11847,7 +11558,7 @@ mod tests {
             if self.configured_unsupported.load(Ordering::SeqCst) {
                 return Ok(GatedQuery::Unsupported);
             }
-            self.start_orchestration_agent(options, Some(prep_token))
+            self.record_start(options, Some(prep_token))
                 .await
                 .map(GatedQuery::Answered)
         }
@@ -11948,53 +11659,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn orchestration_roles_follow_config_order_but_keep_launch_commands() {
-        let config = [config_role("planner", true), config_role("builder", false)];
-        let requested = vec![
-            OrchestrationRoleInput {
-                role: "builder".into(),
-                command: "codex --model gpt-5.6-sol".into(),
-                start: false,
-            },
-            OrchestrationRoleInput {
-                role: "planner".into(),
-                command: "claude".into(),
-                start: true,
-            },
-        ];
-        let ordered = order_orchestration_roles(&config, &requested).unwrap();
-        assert_eq!(ordered[0].role, "planner");
-        assert_eq!(ordered[0].command, "claude");
-        assert_eq!(ordered[1].role, "builder");
-        assert_eq!(ordered[1].command, "codex --model gpt-5.6-sol");
-    }
-
-    #[test]
-    fn orchestration_roles_reject_missing_or_mismatched_start_role() {
-        let config = [config_role("planner", true), config_role("builder", false)];
-        let missing = vec![OrchestrationRoleInput {
-            role: "planner".into(),
-            command: "claude".into(),
-            start: true,
-        }];
-        assert!(order_orchestration_roles(&config, &missing).is_err());
-
-        let wrong_start = vec![
-            OrchestrationRoleInput {
-                role: "planner".into(),
-                command: "claude".into(),
-                start: false,
-            },
-            OrchestrationRoleInput {
-                role: "builder".into(),
-                command: "codex".into(),
-                start: true,
-            },
-        ];
-        assert!(order_orchestration_roles(&config, &wrong_start).is_err());
-    }
-
     /// PRD #819 M6 rewrote this test rather than deleting it, because the
     /// migration destroys its premise rather than its subject.
     ///
@@ -12023,8 +11687,8 @@ mod tests {
         ));
         std::fs::create_dir(&project_dir).unwrap();
         // A config that DISAGREES with the daemon: reversed role order, and a
-        // start marker on the other role. A client that reads it would order
-        // `builder` first and reject the requested start marker.
+        // start marker on the other role. A client that reads it would answer
+        // `builder` first, marked as the start role.
         std::fs::write(
             project_dir.join(".dot-agent-deck.toml"),
             r#"
@@ -12043,25 +11707,12 @@ command = "configured-planner"
         )
         .unwrap();
 
-        let requested = vec![
-            OrchestrationRoleInput {
-                role: "builder".into(),
-                command: "codex --model gpt-5.6-sol".into(),
-                start: false,
-            },
-            OrchestrationRoleInput {
-                role: "planner".into(),
-                command: "claude --model opus".into(),
-                start: true,
-            },
-        ];
         let cwd = project_dir.to_str().unwrap().to_string();
         let daemon = FakeOrchestrationDaemon::new(std::iter::empty(), Ok(()));
 
-        let (roles, prepared) =
-            prepare_orchestration_launch(&daemon, "loop", &cwd, &requested, Some("revision-7"))
-                .await
-                .unwrap();
+        let prepared = prepare_orchestration_launch(&daemon, "loop", &cwd, Some("revision-7"))
+            .await
+            .unwrap();
 
         // The request went out verbatim, including the revision the picker
         // resolved against, which is what closes the window between the pick
@@ -12075,12 +11726,8 @@ command = "configured-planner"
             }]
         );
 
-        // The DAEMON's order won, not the file's. Launch commands are still the
-        // client's own, which is the one thing this side still owns.
-        assert_eq!(roles[0].role, "planner");
-        assert_eq!(roles[0].command, "claude --model opus");
-        assert_eq!(roles[1].role, "builder");
-        assert_eq!(roles[1].command, "codex --model gpt-5.6-sol");
+        // The DAEMON's roles and order won, not the file's.
+        assert_eq!(prepared.roles, prepared_orchestration().roles);
         // The coordinator prompt is the daemon's, not a sentence composed here.
         assert_eq!(prepared.prompt, prepared_orchestration().prompt);
         assert_eq!(prepared.token, "prep-token-1");
@@ -12101,30 +11748,26 @@ command = "configured-planner"
     #[tokio::test]
     async fn the_prepared_canonical_path_is_the_spawn_cwd() {
         let daemon = FakeOrchestrationDaemon::new([Ok(())], Ok(()));
-        let (roles, prepared) = prepare_orchestration_launch(
+        let prepared = prepare_orchestration_launch(
             &daemon,
             "loop",
             // A symlinked alias, whose basename differs from the canonical
             // directory's — which is exactly what makes an empty orchestration
             // name resolve differently on the two spellings.
             "/home/dev/current",
-            &launch_roles("claude"),
             None,
         )
         .await
         .unwrap();
 
-        launch_orchestration(
+        launch_configured_orchestration(
             &daemon,
             "loop",
             None,
-            &prepared.path,
-            &roles,
+            &prepared,
             32,
             120,
             "orchestration-1",
-            &prepared.prompt,
-            Some(&prepared.token),
         )
         .await
         .unwrap();
@@ -12173,17 +11816,14 @@ command = "configured-planner"
             (None, None),
         ] {
             let daemon = FakeOrchestrationDaemon::new([Ok(())], Ok(()));
-            launch_orchestration(
+            launch_configured_orchestration(
                 &daemon,
                 "loop",
                 title,
-                "/canonical/project",
-                &launch_roles("claude"),
+                &prepared_launch("/canonical/project", "Read the context."),
                 32,
                 120,
                 "orchestration-1044",
-                "Read the context.",
-                None,
             )
             .await
             .unwrap();
@@ -12240,27 +11880,18 @@ command = "configured-planner"
             "malformed request: unknown variant `start-prepared-agent`, expected one of \
              `list-agents`, `start-agent`, `hello`",
         ));
-        let (roles, prepared) = prepare_orchestration_launch(
-            &daemon,
-            "loop",
-            "/home/dev/project",
-            &launch_roles("claude"),
-            None,
-        )
-        .await
-        .unwrap();
+        let prepared = prepare_orchestration_launch(&daemon, "loop", "/home/dev/project", None)
+            .await
+            .unwrap();
 
-        let failure = launch_orchestration(
+        let failure = launch_configured_orchestration(
             &daemon,
             "loop",
             None,
-            &prepared.path,
-            &roles,
+            &prepared,
             32,
             120,
             "orchestration-1",
-            &prepared.prompt,
-            Some(&prepared.token),
         )
         .await
         .unwrap_err();
@@ -12287,31 +11918,6 @@ command = "configured-planner"
             daemon.submissions.lock().unwrap().is_empty(),
             "a launch that failed closed must not brief a coordinator"
         );
-    }
-
-    /// The token-LESS counterpart, and the half that keeps the fix from becoming
-    /// a tax on every other path: a launch with no preparation sends no token,
-    /// so it stays on plain `start-agent` and nothing about it changed.
-    #[tokio::test]
-    async fn a_token_less_launch_presents_no_token() {
-        let daemon = FakeOrchestrationDaemon::new([Ok(())], Ok(()));
-
-        launch_orchestration(
-            &daemon,
-            "loop",
-            None,
-            "/canonical/project",
-            &launch_roles("claude"),
-            32,
-            120,
-            "orchestration-1",
-            "seed",
-            None,
-        )
-        .await
-        .unwrap();
-
-        assert_eq!(*daemon.start_tokens.lock().unwrap(), [None, None]);
     }
 
     /// PRD #819 audit fix. Scenario: connect to a daemon that speaks this exact
@@ -12403,18 +12009,12 @@ command = "configured-planner"
         let daemon = FakeOrchestrationDaemon::new(std::iter::empty(), Ok(()));
         *daemon.prepare_delay.lock().unwrap() = Some(ORCHESTRATION_ROLE_START_TIMEOUT * 4);
 
-        let (roles, prepared) = prepare_orchestration_launch(
-            &daemon,
-            "loop",
-            "/home/dev/repo",
-            &launch_roles("claude"),
-            None,
-        )
-        .await
-        .expect("a preparation the deck answers late must still be accepted");
+        let prepared = prepare_orchestration_launch(&daemon, "loop", "/home/dev/repo", None)
+            .await
+            .expect("a preparation the deck answers late must still be accepted");
 
         assert!(!prepared.path.is_empty());
-        assert!(!roles.is_empty());
+        assert!(!prepared.roles.is_empty());
         assert_eq!(daemon.prepare_requests.lock().unwrap().len(), 1);
     }
 
@@ -12432,15 +12032,9 @@ command = "configured-planner"
         daemon.bounds_preparation.store(true, Ordering::SeqCst);
         *daemon.prepare_delay.lock().unwrap() = Some(crate::daemon_bridge::DECK_REPLY_TIMEOUT * 4);
 
-        let error = prepare_orchestration_launch(
-            &daemon,
-            "loop",
-            "/home/dev/repo",
-            &launch_roles("claude"),
-            None,
-        )
-        .await
-        .expect_err("a deadline deck that never answers must be given up on");
+        let error = prepare_orchestration_launch(&daemon, "loop", "/home/dev/repo", None)
+            .await
+            .expect_err("a deadline deck that never answers must be given up on");
 
         assert!(
             error.contains("PrepareOrchestration")
@@ -12454,15 +12048,9 @@ command = "configured-planner"
 
         // And one that answers inside the bound is accepted as usual.
         *daemon.prepare_delay.lock().unwrap() = Some(crate::daemon_bridge::DECK_REPLY_TIMEOUT / 2);
-        prepare_orchestration_launch(
-            &daemon,
-            "loop",
-            "/home/dev/repo",
-            &launch_roles("claude"),
-            None,
-        )
-        .await
-        .expect("a deadline deck that answers in time is accepted");
+        prepare_orchestration_launch(&daemon, "loop", "/home/dev/repo", None)
+            .await
+            .expect("a deadline deck that answers in time is accepted");
     }
 
     /// A refused preparation starts nothing — not even a subscription. The
@@ -12476,15 +12064,9 @@ command = "configured-planner"
             "unresolved: that path is not a project this daemon can offer".into(),
         ));
 
-        let error = prepare_orchestration_launch(
-            &daemon,
-            "loop",
-            "/home/dev/gone",
-            &launch_roles("claude"),
-            None,
-        )
-        .await
-        .unwrap_err();
+        let error = prepare_orchestration_launch(&daemon, "loop", "/home/dev/gone", None)
+            .await
+            .unwrap_err();
 
         assert!(error.contains("unresolved"), "unexpected error: {error}");
         assert!(daemon.started.lock().unwrap().is_empty());
@@ -12518,15 +12100,9 @@ command = "configured-planner"
                 .unwrap()
                 .push_back(Ok(prepared));
 
-            let error = prepare_orchestration_launch(
-                &daemon,
-                "loop",
-                "/home/dev/project",
-                &launch_roles("claude"),
-                None,
-            )
-            .await
-            .unwrap_err();
+            let error = prepare_orchestration_launch(&daemon, "loop", "/home/dev/project", None)
+                .await
+                .unwrap_err();
 
             assert!(error.contains(expected), "unexpected error: {error}");
             assert!(daemon.started.lock().unwrap().is_empty());
@@ -12560,57 +12136,15 @@ command = "configured-planner"
             .unwrap()
             .push_back(Err(sentence.to_string()));
 
-        let error = prepare_orchestration_launch(
-            &daemon,
-            "loop",
-            "/home/dev/project",
-            &launch_roles("claude"),
-            None,
-        )
-        .await
-        .unwrap_err();
+        let error = prepare_orchestration_launch(&daemon, "loop", "/home/dev/project", None)
+            .await
+            .unwrap_err();
 
         assert_eq!(error, sentence, "the sentence must arrive verbatim");
         assert!(error.contains("/home/dev/project/.dot-agent-deck"));
         assert!(error.contains("chmod go-w"));
         assert!(error.contains("0775"));
         assert!(daemon.started.lock().unwrap().is_empty());
-    }
-
-    /// A Pi coordinator is refused during preparation, before any role is
-    /// spawned — the guard moved with the rest of the flow and did not get lost
-    /// on the way.
-    #[tokio::test]
-    async fn a_pi_coordinator_is_refused_during_preparation() {
-        let daemon = FakeOrchestrationDaemon::new(std::iter::empty(), Ok(()));
-
-        let error = prepare_orchestration_launch(
-            &daemon,
-            "loop",
-            "/home/dev/project",
-            &launch_roles("pi"),
-            None,
-        )
-        .await
-        .unwrap_err();
-
-        assert!(error.contains("Pi cannot be the desktop orchestration's orchestrator"));
-        assert!(daemon.started.lock().unwrap().is_empty());
-    }
-
-    fn launch_roles(start_command: &str) -> Vec<OrchestrationRoleInput> {
-        vec![
-            OrchestrationRoleInput {
-                role: "planner".into(),
-                command: start_command.into(),
-                start: true,
-            },
-            OrchestrationRoleInput {
-                role: "builder".into(),
-                command: "codex".into(),
-                start: false,
-            },
-        ]
     }
 
     /// PRD #1666 S5: a non-Pi coordinator's context is posted to its start
@@ -12621,17 +12155,14 @@ command = "configured-planner"
         let daemon = FakeOrchestrationDaemon::new([Ok(())], Err("no live target".to_string()));
         let seed = "Read .dot-agent-deck/orchestrator-context-0123456789abcdef0123456789abcdef.md and wait.";
 
-        let launched = launch_orchestration(
+        let launched = launch_configured_orchestration(
             &daemon,
             "loop",
             None,
-            "/tmp/project",
-            &launch_roles("claude"),
+            &prepared_launch("/tmp/project", seed),
             32,
             120,
             "orchestration-1",
-            seed,
-            Some("prep-token-1"),
         )
         .await
         .unwrap();
@@ -12868,6 +12399,16 @@ command = "configured-planner"
         assert!(daemon.started.lock().unwrap().is_empty());
         assert!(daemon.stopped.lock().unwrap().is_empty());
         assert!(daemon.submissions.lock().unwrap().is_empty());
+    }
+
+    /// [`prepared_orchestration`] prepared at `path`, with `prompt` as the
+    /// coordinator prompt.
+    fn prepared_launch(path: &str, prompt: &str) -> PreparedOrchestration {
+        PreparedOrchestration {
+            path: path.into(),
+            prompt: prompt.into(),
+            ..prepared_orchestration()
+        }
     }
 
     /// A preparation with `names.len()` roles, the first the start role.
@@ -13216,50 +12757,6 @@ command = "configured-planner"
         }
     }
 
-    /// Scenario (PRD #1223 audit F4): the Runs launch shares the rollback, and
-    /// its starts are bounded the same way — a second role the deck never
-    /// answers ends the launch at the start bound and the first is stopped.
-    #[tokio::test(start_paused = true)]
-    async fn a_runs_launch_bounds_a_start_the_deck_never_answers() {
-        let daemon = FakeOrchestrationDaemon::new(std::iter::empty(), Ok(()));
-        daemon.start_hangs.lock().unwrap().insert(1);
-
-        let failure = launch_orchestration(
-            &daemon,
-            "loop",
-            None,
-            "/tmp/project",
-            &launch_roles("claude"),
-            32,
-            120,
-            "orchestration-1",
-            "coordinator prompt",
-            Some("prep-token-1"),
-        )
-        .await
-        .unwrap_err();
-        let error = &failure.message;
-
-        assert!(
-            error.contains("failed to activate orchestration role builder: the daemon did not answer the start within 15s"),
-            "{error}"
-        );
-        assert!(
-            error.contains("stopped 1 already-started role(s)"),
-            "{error}"
-        );
-        assert!(
-            error.contains("if it starts late it will not be stopped"),
-            "{error}"
-        );
-        assert_eq!(*daemon.stopped.lock().unwrap(), ["agent-0"]);
-        assert_eq!(
-            failure.unconfirmed_stops,
-            ["builder"],
-            "the Runs launch carries the role it could not vouch for as data (audit V2)"
-        );
-    }
-
     /// Scenario (PRD #1223 audit V5): a real `DaemonClient` against a scripted
     /// deck that takes the start's connection, READS the request and then drops
     /// it without answering — the lost reply of a request the deck may well
@@ -13449,17 +12946,14 @@ command = "configured-planner"
             .unwrap()
             .insert("agent-0".to_string(), "stop refused".to_string());
 
-        let failure = launch_orchestration(
+        let failure = launch_configured_orchestration(
             &daemon,
             "loop",
             None,
-            "/tmp/project",
-            &launch_roles("claude"),
+            &prepared_launch("/tmp/project", "coordinator prompt"),
             32,
             120,
             "orchestration-1",
-            "coordinator prompt",
-            Some("prep-token-1"),
         )
         .await
         .unwrap_err();
@@ -13491,58 +12985,20 @@ command = "configured-planner"
         }
     }
 
-    #[test]
-    fn desktop_coordinator_guard_rejects_pi_launch_forms() {
-        let error = validate_desktop_orchestrator(&launch_roles("pi")).unwrap_err();
-        assert!(error.contains("Pi cannot be the desktop orchestration's orchestrator"));
-        let wrapped_error = validate_desktop_orchestrator(&launch_roles("sh -c 'pi'")).unwrap_err();
-        assert!(wrapped_error.contains("native seed delivery has no acknowledgement"));
-        assert!(validate_desktop_orchestrator(&launch_roles("claude")).is_ok());
-    }
-
-    #[tokio::test]
-    async fn pi_coordinator_is_rejected_before_subscription_or_spawn() {
-        let daemon = FakeOrchestrationDaemon::new(std::iter::empty(), Ok(()));
-
-        let failure = launch_orchestration(
-            &daemon,
-            "loop",
-            None,
-            "/tmp/project",
-            &launch_roles("pi"),
-            32,
-            120,
-            "orchestration-1",
-            "coordinator prompt",
-            Some("prep-token-1"),
-        )
-        .await
-        .unwrap_err();
-        let error = &failure.message;
-
-        assert!(error.contains("Pi cannot be the desktop orchestration's orchestrator"));
-        assert!(daemon.started.lock().unwrap().is_empty());
-        assert!(daemon.reconciliation_requests.lock().unwrap().is_empty());
-        assert!(daemon.submissions.lock().unwrap().is_empty());
-    }
-
     /// PRD #1666 S5: a coordinator that announces nothing gets its context the
     /// same way — posted at once, with no readiness timeout to sit out.
     #[tokio::test]
     async fn a_hookless_coordinator_is_posted_without_a_readiness_wait() {
         let daemon = FakeOrchestrationDaemon::new([Ok(())], Ok(()));
 
-        launch_orchestration(
+        launch_configured_orchestration(
             &daemon,
             "loop",
             None,
-            "/tmp/project",
-            &launch_roles("opencode"),
+            &prepared_launch("/tmp/project", "coordinator prompt"),
             32,
             120,
             "orchestration-1",
-            "coordinator prompt",
-            Some("prep-token-1"),
         )
         .await
         .unwrap();
@@ -13558,17 +13014,14 @@ command = "configured-planner"
         let daemon =
             FakeOrchestrationDaemon::new(std::iter::empty(), Err("no live target".to_string()));
 
-        let failure = launch_orchestration(
+        let failure = launch_configured_orchestration(
             &daemon,
             "loop",
             None,
-            "/tmp/project",
-            &launch_roles("claude"),
+            &prepared_launch("/tmp/project", "coordinator prompt"),
             32,
             120,
             "orchestration-1",
-            "coordinator prompt",
-            Some("prep-token-1"),
         )
         .await
         .unwrap_err();
@@ -13599,30 +13052,21 @@ command = "configured-planner"
             .lock()
             .unwrap()
             .push_back(Ok(Some("agent-planner".to_string())));
-        let roles = vec![
-            OrchestrationRoleInput {
-                role: "builder".into(),
-                command: "codex".into(),
-                start: false,
-            },
-            OrchestrationRoleInput {
-                role: "planner".into(),
-                command: "claude".into(),
-                start: true,
-            },
-        ];
+        // The start role second, so the role whose reply is lost is the one
+        // the coordinator prompt would have gone to.
+        let prepared = PreparedOrchestration {
+            roles: vec![config_role("builder", false), config_role("planner", true)],
+            ..prepared_orchestration()
+        };
 
-        let failure = launch_orchestration(
+        let failure = launch_configured_orchestration(
             &daemon,
             "loop",
             None,
-            "/tmp/project",
-            &roles,
+            &prepared,
             32,
             120,
             "orchestration-1",
-            "coordinator prompt",
-            Some("prep-token-1"),
         )
         .await
         .unwrap_err();
@@ -13664,17 +13108,14 @@ command = "configured-planner"
             .unwrap()
             .push_back(Err("list-agents unavailable".to_string()));
 
-        let failure = launch_orchestration(
+        let failure = launch_configured_orchestration(
             &daemon,
             "loop",
             None,
-            "/tmp/project",
-            &launch_roles("claude"),
+            &prepared_launch("/tmp/project", "coordinator prompt"),
             32,
             120,
             "orchestration-1",
-            "coordinator prompt",
-            Some("prep-token-1"),
         )
         .await
         .unwrap_err();

@@ -129,6 +129,12 @@ pub use crate::hook_binary::{
 // names it through the protocol module rather than `issue_dispatch_run`, which
 // also holds the daemon's dispatch and worktree logic.
 pub use crate::issue_dispatch_run::KeptWorktree;
+// Issue #824: the element type of `AttachRequest::SetProjectRoleCommands`'s
+// `roles`, re-exported as a wire type so a client names it through the
+// protocol module rather than `project_config_write`, which also holds the
+// daemon's file-writing logic (and which the desktop's project boundary does
+// not let it import).
+pub use crate::project_config_write::RoleCommandEdit;
 
 use crate::agent_pty::{AgentPtyRegistry, AgentRecord, SpawnOptions};
 use crate::agent_pty::{DOT_AGENT_DECK_PANE_ID, is_valid_pane_id_env};
