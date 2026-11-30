@@ -188,6 +188,20 @@ const cardReferenceChanged = (name: string, what: string) => `${name}'s card no 
 const FLEET_REFERENCE_DECK_SILENT = "That dispatcher's daemon is not answering, so the page was not opened.";
 const FLEET_REFERENCE_GONE = "That dispatcher is no longer on the Fleet view, so the page was not opened.";
 const FLEET_REFERENCE_CHANGED = "The deck's check of that no longer names this page, so it was not opened.";
+
+/**
+ * Issue #2616 (PR #2622 review) — whether `url` is a page the deck's check of
+ * an issue reference may open: the issue's own page, or the pull request page
+ * GitHub answers an issue number with when that number is a pull request.
+ * The latter only when its repository (GitHub names, so in any case) and its
+ * number are the checked reference's own; any other pull request is refused.
+ */
+function issueReferencePage(url: string, repo: unknown, number: unknown): boolean {
+  if (isIssueUrl(url)) return true;
+  if (!isPullRequestUrl(url) || typeof repo !== "string" || repo === "" || typeof number !== "number") return false;
+  const [owner, name, , page, ...rest] = new URL(url).pathname.split("/").slice(1);
+  return rest.length === 0 && `${owner}/${name}`.toLowerCase() === repo.toLowerCase() && page === String(number);
+}
 /** PRD #1401 — "open it in the browser" with no pull request open. */
 const PULL_REQUEST_NONE_OPEN = "No pull request is open.";
 /** PRD #1401 — a spoken scroll while one of the app's dialogs is over the pull request. */
@@ -1185,9 +1199,10 @@ export function DeckShell({ runtime, orchestrationPlatformIssue, initialView = {
       const checked = result.status === "checked";
       const holds = target.kind === "main_ci"
         ? checked && result.url === target.url && isCommitUrl(target.url)
-        : checked && fact?.url === target.url && fact?.number === target.number && fact?.kind === target.kind && (target.kind === "issue" ? isIssueUrl(target.url) : isPullRequestUrl(target.url));
+        : checked && fact?.url === target.url && fact?.number === target.number && fact?.kind === target.kind && (target.kind === "issue" ? issueReferencePage(target.url, fact?.repo, fact?.number) : isPullRequestUrl(target.url));
       if (!holds) return FLEET_REFERENCE_CHANGED;
-      const admitted = admitPrBrowser(prBrowser, prBrowserRequest, { deckId: target.deckId, agentId: row.agentId, agentLabel: row.name, number: target.number ?? 0, url: target.url, kind: target.kind, over: view }, prBrowserOpened);
+      const branch = target.kind === "main_ci" && typeof result.branch === "string" && result.branch !== "" ? result.branch : undefined;
+      const admitted = admitPrBrowser(prBrowser, prBrowserRequest, { deckId: target.deckId, agentId: row.agentId, agentLabel: row.name, number: target.number ?? 0, url: target.url, kind: target.kind, ...(branch === undefined ? {} : { branch }), over: view }, prBrowserOpened);
       if (admitted.switchTo) setPrBrowserRequest(admitted.switchTo);
       else setPrBrowser(admitted.show);
       return undefined;
