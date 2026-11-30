@@ -13589,6 +13589,60 @@ mod tests {
         }
     }
 
+    /// Scenario: two dispatchers on screen are both named Mercury, and the
+    /// user asks to message Mercury or restore its failed message. A model
+    /// returning either unique agent id must still ask which dispatcher.
+    #[tokio::test]
+    async fn voice_outcome_fleet_message_duplicate_name_cannot_be_chosen_by_model_id() {
+        let mut agents = vec![
+            agent("1", Some("Mercury"), "claude_code"),
+            agent("2", Some("Mercury"), "claude_code"),
+        ];
+        for dispatcher in &mut agents {
+            dispatcher.authoring_kind =
+                Some(dot_agent_deck::authoring_seeds::AuthoringKind::Dispatcher);
+        }
+        let mut unsafe_choices = Vec::new();
+        for (action, said) in [
+            (
+                "message_fleet_dispatcher",
+                "tell Mercury start the next issue",
+            ),
+            ("restore_fleet_message", "restore Mercury message"),
+        ] {
+            for (index, target) in ["1", "2"].into_iter().enumerate() {
+                let mut answer = IntentAnswer::new(action).with_param("agent", target);
+                if action == "message_fleet_dispatcher" {
+                    answer = answer.with_param("text", "start the next issue");
+                }
+                let resolver = StubResolver::new().answering(said, answer);
+                let control = run(&resolver, Screen::Overview, &agents[index..=index], said).await;
+                assert!(
+                    matches!(&control, VoiceOutcome::Dispatch { .. }),
+                    "control: one Mercury must still resolve for {action}, model target {target}: {control:?}"
+                );
+                let outcome = run(&resolver, Screen::Overview, &agents, said).await;
+                if matches!(&outcome, VoiceOutcome::Dispatch { .. }) {
+                    unsafe_choices.push(format!("{action}, model target {target}: {outcome:?}"));
+                } else {
+                    let sentence = outcome.sentence().to_lowercase();
+                    assert!(
+                        sentence.contains("mercury")
+                            && (sentence.contains("more than one")
+                                || sentence.contains("which")
+                                || sentence.contains("ambiguous")),
+                        "the refusal must ask the user to disambiguate Mercury: {outcome:?}"
+                    );
+                }
+            }
+        }
+        assert!(
+            unsafe_choices.is_empty(),
+            "an ambiguous spoken dispatcher name must not silently dispatch through either model-selected id:\n{}",
+            unsafe_choices.join("\n")
+        );
+    }
+
     #[tokio::test]
     async fn voice_outcome_dispatches_a_callable_action_with_a_resolved_param() {
         let resolver = StubResolver::new().answering(

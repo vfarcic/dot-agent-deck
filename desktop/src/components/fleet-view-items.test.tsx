@@ -240,6 +240,65 @@ describe("desktop/fleet-view — checked references, Items and message (issue #2
 
   });
 
+  /// Scenario: send a message from the field listed by one daemon process. The request carries that held incarnation even if the current connection has already moved to a successor process.
+  it("desktop/fleet-view/023: sending retains the incarnation that listed the dispatcher", async () => {
+    const views = fleetViews(messagesWith([]));
+    Object.assign(views, { incarnation: "listed-process" });
+    Object.assign(views.dispatchers[0], { incarnation: "listed-process" });
+    const runtime = { ...fleetRuntime(views), sendFleetViewMessage: vi.fn(async (_request: { requestId: string }) => ({ messageId: "m-bound" })) };
+    runtime.snapshot.connection.incarnation = "replacement-process";
+    runtime.snapshot.agents.forEach((agent) => { agent.incarnation = "replacement-process"; });
+    render(<AgentOverview runtime={runtime} onNavigate={() => undefined} />);
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    const article = screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
+    fireEvent.change(within(article).getByRole("textbox", { name: MESSAGE_LABEL }), { target: { value: "Only for the listed dispatcher." } });
+    await act(async () => { fireEvent.click(within(article).getByRole("button", { name: "Send" })); });
+    expect(runtime.sendFleetViewMessage).toHaveBeenCalledWith(expect.objectContaining({ incarnation: "listed-process", expectedAgentId: "fleet-dispatcher" }));
+  });
+
+  /// Scenario: leave a draft, or a failed message awaiting Restore message, for dispatcher 1, then drop and re-add its listing. The same daemon keeps its message state, while a successor reusing the same deck, pane and agent id starts with an empty field and no old Restore message.
+  it.each(["draft", "recovery"] as const)("desktop/fleet-view/023: a replacement daemon cannot inherit the old dispatcher's %s", async (state) => {
+    const views = fleetViews(messagesWith([]));
+    views.dispatchers[0].agentId = "1";
+    const runtime = { ...fleetRuntime(views), sendFleetViewMessage: vi.fn(async (_request: { requestId: string; text: string }) => ({ messageId: "m-old-process" })) };
+    const tree = (current: FleetViews, incarnation: string) => {
+      const listed = structuredClone(current);
+      Object.assign(listed, { incarnation });
+      listed.dispatchers.forEach((row) => Object.assign(row, { incarnation }));
+      const snapshot = { ...runtime.snapshot, connection: { ...runtime.snapshot.connection, incarnation }, agents: runtime.snapshot.agents.map((agent, at) => ({ ...agent, id: at === 0 ? "1" : agent.id, incarnation })) };
+      return <AgentOverview runtime={{ ...runtime, snapshot, fleet: [snapshot], fleetViews: { [DECK]: listed } }} onNavigate={() => undefined} />;
+    };
+    const drawn = render(tree(views, "process-a"));
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    const article = () => screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
+    const field = () => within(article()).getByRole("textbox", { name: MESSAGE_LABEL });
+    const draft = "Private draft for the original dispatcher.";
+    if (state === "recovery") {
+      fireEvent.change(field(), { target: { value: "Original dispatcher's failed message." } });
+      await act(async () => { fireEvent.click(within(article()).getByRole("button", { name: "Send" })); });
+    }
+    fireEvent.change(field(), { target: { value: draft } });
+    if (state === "recovery") {
+      const request = runtime.sendFleetViewMessage.mock.calls[0][0];
+      views.dispatchers[0].deliveries = [{ ...request, sourceComponentId: "fleet-view-message", sentAt: SENT_AT, state: "not_delivered" }];
+      drawn.rerender(tree(views, "process-a"));
+      expect(within(article()).getByRole("button", { name: "Restore message" })).toBeEnabled();
+    }
+    const absent = { ...views, dispatchers: [] };
+    drawn.rerender(tree(absent, "process-a"));
+    expect(screen.queryByRole("textbox", { name: MESSAGE_LABEL })).toBeNull();
+    drawn.rerender(tree(views, "process-a"));
+    expect(field(), "a transient gap in the same process keeps the draft").toHaveValue(draft);
+    if (state === "recovery") expect(within(article()).getByRole("button", { name: "Restore message" })).toBeEnabled();
+    drawn.rerender(tree(absent, "process-b"));
+    const replacement = structuredClone(views);
+    replacement.dispatchers[0].deliveries = [];
+    drawn.rerender(tree(replacement, "process-b"));
+    if (state === "recovery") expect(within(article()).queryByRole("button", { name: "Restore message" }), "the successor cannot restore its predecessor's text").toBeNull();
+    expect(field(), "the successor must not inherit the old draft").toHaveValue("");
+    expect(runtime.sendFleetViewMessage).toHaveBeenCalledTimes(state === "recovery" ? 1 : 0);
+  });
+
   /// Scenario: type a message and have its send refused because the dispatcher closed. The draft stays editable, Not sent shows the reason, and Send remains usable for another attempt.
   it("desktop/fleet-view/023: a failed message keeps the typed text and shows Not sent with its reason", async () => {
     const runtime = { ...fleetRuntime(), sendFleetViewMessage: vi.fn(async (_request: { dispatcherPaneId: string; text: string; requestId: string }) => ({ messageId: "m-message" })) };

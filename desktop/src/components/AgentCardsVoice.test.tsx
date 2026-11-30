@@ -216,7 +216,7 @@ async function speak(resolveVoice: ReturnType<typeof vi.fn>) {
 }
 
 /** The existing microphone/resolved-answer convention, with Fleet's real shell and renderer. */
-function renderFleetSpoken(invoke: string, action: string, text?: string, layout: "Item" | "Card" = "Item", messaging?: { stacked: "same-deck" | "different-decks"; target: "first" | "second" }) {
+function renderFleetSpoken(invoke: string, action: string, text?: string, layout: "Item" | "Card" = "Item", messaging?: { stacked: "same-deck" | "different-decks"; target: "first" | "second"; decklessCollision?: boolean; sameName?: boolean }) {
   let started = false;
   let delivered = false;
   const status = (state: VoiceStatusDto["state"]): VoiceStatusDto => ({ state, capturedMs: 900, maxMs: 30_000, capped: false, available: true, backend: "remote" });
@@ -228,6 +228,20 @@ function renderFleetSpoken(invoke: string, action: string, text?: string, layout
     ],
     sentence: "Done.",
   } as VoiceResultDto["outcome"];
+  if (outcome.kind === "dispatch" && messaging?.decklessCollision) {
+    const agent = outcome.params.find((param) => param.kind === "agent_ref")!;
+    delete agent.deckId;
+    agent.spoken = agent.label = "Ordinary worker";
+    outcome.transcript = `tell Ordinary worker ${text}`;
+  }
+  if (outcome.kind === "dispatch" && messaging?.sameName) {
+    const agent = outcome.params.find((param) => param.kind === "agent_ref")!;
+    // Native resolution keeps the model's unique-id lookup in `spoken`,
+    // while the label and actual transcript still say Mercury.
+    agent.spoken = agent.value;
+    agent.label = "Mercury";
+    outcome.transcript = `tell Mercury ${text}`;
+  }
   const resolveVoice = vi.fn(async (): Promise<VoiceResultDto> => ({ outcome, resolveMs: null, backend: "stub" }));
   const messages = messagesWith([
     layout === "Item"
@@ -246,6 +260,10 @@ function renderFleetSpoken(invoke: string, action: string, text?: string, layout
   const base = fleetRuntime(views);
   const second = { ...structuredClone(views.dispatchers[0]), dispatcherPaneId: messaging?.stacked === "different-decks" ? PANE : "second-fleet-pane", agentId: "second-fleet-dispatcher", name: "Second dispatcher" };
   const secondAgent = { ...base.snapshot.agents[0], id: second.agentId, displayName: second.name, paneId: second.dispatcherPaneId, daemonId: messaging?.stacked === "different-decks" ? "other-fleet-deck" : DECK };
+  if (messaging?.sameName) {
+    views.dispatchers[0].name = second.name = "Mercury";
+    base.snapshot.agents[0].displayName = secondAgent.displayName = "Mercury";
+  }
   if (messaging?.stacked === "same-deck") {
     views.dispatchers.push(second);
     base.snapshot.agents.push(secondAgent);
@@ -253,6 +271,11 @@ function renderFleetSpoken(invoke: string, action: string, text?: string, layout
   if (messaging?.stacked === "different-decks") {
     base.fleet.push({ ...base.snapshot, connection: { ...base.snapshot.connection, deckId: "other-fleet-deck", socketPath: "deploy@fleet-box" }, agents: [secondAgent] });
     base.fleetViews["other-fleet-deck"] = { dispatchers: [second], unownedAgents: [] };
+  }
+  if (messaging?.decklessCollision) {
+    base.snapshot.agents.push({ ...secondAgent, daemonId: DECK, paneId: "ordinary-worker-pane", displayName: "Ordinary worker" });
+    base.fleet[1].agents = [];
+    base.fleetViews["other-fleet-deck"] = { dispatchers: [], unownedAgents: [] };
   }
   const runtime = {
     ...base, ...settingsStore(), sendFleetViewMessage, resolveVoice,
@@ -353,6 +376,38 @@ describe("desktop/fleet-view — spoken Item, reference and message controls", (
       const name = within(article).getByTestId("fleet-view-header").textContent!.includes("Second dispatcher") ? "second" : "first";
       expect(within(article).getByRole("textbox", { name: "Message the dispatcher" })).toHaveValue(`Keep the ${name} draft`);
     }
+  });
+
+  /// Scenario: under All daemons, voice resolves an ordinary worker on deck A without a deck member, then deck B lists a dispatcher with the same agent id. The message is refused instead of being sent to B, and the user's drafts remain intact.
+  it("desktop/fleet-view/025: a deckless ordinary-agent target cannot cross to a newly listed dispatcher", async () => {
+    const { runtime, resolveVoice, sendFleetViewMessage, updateFleetViews } = renderFleetSpoken("messageFleetDispatcher", "message_fleet_dispatcher", "Start the next issue", "Item", { stacked: "different-decks", target: "second", decklessCollision: true });
+    const answer = await resolveVoice.getMockImplementation()!();
+    let finishVoice!: (answer: VoiceResultDto) => void;
+    resolveVoice.mockImplementationOnce(() => new Promise<VoiceResultDto>((resolve) => { finishVoice = resolve; }));
+    expect(screen.getAllByRole("textbox", { name: "Message the dispatcher" })).toHaveLength(1);
+    await speak(resolveVoice);
+    const next = fleetViews(messagesWith([]));
+    Object.assign(next.dispatchers[0], { agentId: "second-fleet-dispatcher", name: "New dispatcher on B" });
+    updateFleetViews("other-fleet-deck", next);
+    expect(screen.getAllByRole("textbox", { name: "Message the dispatcher" })).toHaveLength(2);
+    for (const field of screen.getAllByRole("textbox", { name: "Message the dispatcher" })) fireEvent.change(field, { target: { value: "Keep this draft." } });
+    await act(async () => { finishVoice(answer); });
+    const report = await screen.findByTestId("voice-report");
+    expect(sendFleetViewMessage, report.textContent ?? "voice result").not.toHaveBeenCalled();
+    expect(report).toHaveTextContent(/not.*dispatcher|nothing.*sent|cannot|could not/i);
+    expect(runtime.sendFleetControl).not.toHaveBeenCalled();
+    for (const field of screen.getAllByRole("textbox", { name: "Message the dispatcher" })) expect(field).toHaveValue("Keep this draft.");
+  });
+
+  /// Scenario: two on-screen dispatchers share the name Mercury, and a resolved voice answer supplies either dispatcher's unique id for "tell Mercury". Fleet refuses and asks which dispatcher the user means, preserving both drafts and sending nothing.
+  it.each(["first", "second"] as const)("desktop/fleet-view/025: a unique model id cannot silently select the %s of two Mercury dispatchers", async (target) => {
+    const { resolveVoice, sendFleetViewMessage } = renderFleetSpoken("messageFleetDispatcher", "message_fleet_dispatcher", "Start the next issue", "Item", { stacked: "same-deck", target, sameName: true });
+    for (const field of screen.getAllByRole("textbox", { name: "Message the dispatcher" })) fireEvent.change(field, { target: { value: "Keep this draft." } });
+    await speak(resolveVoice);
+    const report = await screen.findByTestId("voice-report");
+    expect(sendFleetViewMessage, report.textContent ?? "voice result").not.toHaveBeenCalled();
+    expect(report).toHaveTextContent(/which|more than one|ambiguous/i);
+    for (const field of screen.getAllByRole("textbox", { name: "Message the dispatcher" })) expect(field).toHaveValue("Keep this draft.");
   });
 
   /// Scenario: say Open Fleet voice decision while its checked reference is on screen. The app opens its own GitHub browser on that issue, just as clicking the reference does.
