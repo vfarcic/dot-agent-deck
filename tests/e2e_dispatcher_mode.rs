@@ -569,7 +569,7 @@ fn new_pane_016_dispatcher_opens_dashboard_card_with_real_agent() {
     deck.wait_for_string("No mode");
 
     // Cycle to the dispatcher option — it is the LAST slot (after No mode,
-    // schedule, schedule: issues). Saturate with enough Rights to reach the
+    // schedule). Saturate with enough Rights to reach the
     // end (the cycler caps), so this is robust against future additions.
     deck.send_keys(b"\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C"); // Right ×8
     deck.wait_for_string("dispatcher mode");

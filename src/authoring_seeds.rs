@@ -1,7 +1,7 @@
 //! The authoring agents' seed prompts, and the one composition of each that
 //! both the TUI and the daemon post (PRD #1223 M7).
 //!
-//! `schedule`, `schedule: issues` and `dispatcher` differ from a plain agent
+//! `schedule` and `dispatcher` differ from a plain agent
 //! only by the seed posted as their first inbox message (PRD #1666). These constants used
 //! to be private to `src/ui.rs`, which was fine while the TUI was the only
 //! thing that started one. The desktop starts them too now, and it does so by
@@ -84,53 +84,12 @@ Rules:
 - CONFIRM the full entry (every field) with the user before you call `schedule add`.
 - AFTER `schedule add` succeeds, tell the user this authoring pane existed ONLY to create the schedule and can be closed now — when the schedule fires, a single-agent run surfaces live in its own pane on the deck, while an orchestration-targeted run appears in its tab when the deck is (re)opened.";
 
-/// PRD #120: the seed prompt for the `schedule: issues` authoring
-/// option. DISTINCT from [`schedule_authoring_seed_prompt`]: it authors an
-/// ISSUE-DISPATCH task — on each fire the daemon enumerates a repo's open issues
-/// and dispatches one agent per issue into a per-issue worktree — so it gathers
-/// the GitHub knobs (`repo`, `max_per_run`, optional `label`/`query`) and calls
-/// `dot-agent-deck schedule add --repo …` (NOT the plain `schedule add --name`
-/// single-spawn form). The `{{issue_number}}` placeholder in the prompt template
-/// is substituted per issue at fire time.
-///
-/// The deck's command word is [`crate::platform::paths::binary_name`] (issue
-/// #1385); see the module doc.
-pub fn issue_dispatch_authoring_seed_prompt() -> String {
-    with_deck_command_word(ISSUE_DISPATCH_AUTHORING_SEED_PROMPT)
-}
-
-/// [`issue_dispatch_authoring_seed_prompt`] with [`DECK_BIN_SLOT`] still in it.
-const ISSUE_DISPATCH_AUTHORING_SEED_PROMPT: &str = "\
-You are helping the user create a SCHEDULED GITHUB ISSUE-DISPATCH task for dot-agent-deck. \
-This is a throwaway authoring session: converse to build ONE issue-dispatch schedule, write it, then you are done.
-
-On each fire this task enumerates the OPEN ISSUES of a single GitHub repo and dispatches one agent per issue, \
-each in its own per-issue git worktree (branch `agent/issue-<n>`), reusing the prompt as a per-issue template.
-
-Collect these fields:
-- name: unique id for the schedule (also the reuse-tab key; renaming is forbidden — to rename, remove + add).
-- repo: the target GitHub repo as an `owner/name` slug (e.g. \"vfarcic/dot-ai\"). EXACTLY ONE repo per task — for several repos, create several schedules.
-- cron: a cron expression (5-field POSIX, e.g. \"0 9 * * MON-FRI\", evaluated in local time).
-- working_dir: the workspace ROOT the repo is cloned under on each fire (the CLI expands ~ and $VAR — pass them literally).
-- max_per_run: the per-fire cap on how many open issues are dispatched (default 3). Keep it small so a backlog doesn't fan out into dozens of agents at once.
-- label (optional): only dispatch issues carrying this label (e.g. \"agent-eligible\").
-- query (optional): an advanced raw `gh` search-query override; leave it off to use the default \"all open issues up to max_per_run\" listing.
-- prompt: the per-issue prompt template delivered to each dispatched agent. Use the `{{issue_number}}` placeholder — it is substituted with each issue's number at fire time (e.g. \"fix issue {{issue_number}}\").
-
-Rules:
-- NEVER edit the TOML file directly. ALWAYS write via the validated CLI, which checks the cron, validates the repo slug, expands paths, and writes the global config atomically:
-  {bin} schedule add --repo <owner/name> --max-per-run <N> --name <name> --cron <cron> --working-dir <dir> --prompt <template> [--label <label>] [--query <query>]
-- Do NOT pass --command: an issue-dispatch task needs none (the per-issue agent command comes from each cloned repo's config / the deck's default_command).
-- CONFIRM the full entry (every field, especially repo and max_per_run) with the user before you call `schedule add`.
-- AFTER `schedule add` succeeds, tell the user this authoring pane existed ONLY to create the schedule and can be closed now — when the schedule fires, each dispatched issue surfaces live as its own tab on the deck.";
-
 /// PRD #220 M3.0: the seed prompt for the dispatcher mode.
 ///
 /// Scope is deliberately MECHANICS ONLY — what the `dispatch` verb is, what it
 /// does, and the constraints that follow from process isolation. It carries no
-/// opinion on how the user should organise work, matching both schedule-authoring
-/// seeds (which cover only which CLI to use, which flags do not apply, and where
-/// results surface). An earlier version cast the pane as a planner ("decompose
+/// opinion on how the user should organise work, matching the schedule-authoring
+/// seed (which covers only which CLI to use and where results surface). An earlier version cast the pane as a planner ("decompose
 /// into independent units", "keep the number of units reasonable (2-6)", "NEVER
 /// do the work yourself") — that was cut: the deck does not own the user's
 /// workflow, and the last line actively forbade the pane from doing anything else
@@ -252,20 +211,6 @@ pub fn compose_schedule_seed(existing: Option<&ScheduledTask>, working_dir: &Pat
     }
 }
 
-/// The `schedule: issues` seed (PRD #120): [`issue_dispatch_authoring_seed_prompt`]
-/// plus `working_dir` as the workspace `working_dir` DEFAULT, exactly like the
-/// plain schedule seed. There is no Edit form — the TUI manager's Add/Edit is the
-/// plain-schedule door, and issue-dispatch authoring is always created fresh.
-pub fn compose_issue_dispatch_seed(working_dir: &Path) -> String {
-    format!(
-        "{seed}\n\n\
-         working_dir DEFAULT: {dir} (the directory this authoring session was launched in) \
-         — use it as the schedule's working_dir unless the user names another.",
-        seed = issue_dispatch_authoring_seed_prompt(),
-        dir = working_dir.display(),
-    )
-}
-
 /// The `dispatcher` seed (PRD #220): [`dispatcher_seed_prompt`] plus the pane's
 /// own `working_dir`, since the seed's `../<repo>-dispatch-…` layout is relative
 /// to it and the agent otherwise has to infer it.
@@ -281,7 +226,7 @@ pub fn compose_dispatcher_seed(working_dir: &Path) -> String {
 /// [`crate::daemon_protocol::AttachRequest::StartAgent`] asks the daemon to
 /// compose and deliver — the wire value of its `authoring_kind` field.
 ///
-/// Kebab-case on the wire (`schedule`, `schedule-issues`, `dispatcher`),
+/// Kebab-case on the wire (`schedule`, `dispatcher`),
 /// matching [`Self::as_str`] and the strings
 /// [`crate::new_agent_options::NewAgentOptions::authoring_kinds`] advertises.
 /// The set is **closed on purpose**: a kind this build does not know fails the
@@ -294,12 +239,6 @@ pub fn compose_dispatcher_seed(working_dir: &Path) -> String {
 pub enum AuthoringKind {
     /// The TUI's `schedule` option: author one cron-scheduled prompt.
     Schedule,
-    /// The TUI's `schedule: issues` option: author one scheduled GitHub
-    /// issue-dispatch task. The daemon composes it whatever its own
-    /// experimental flag says; since issue #193 no client hides it on that
-    /// flag either (a desktop build from before #193 still does, reading
-    /// [`crate::new_agent_options::NewAgentOptions::experimental`]).
-    ScheduleIssues,
     /// The TUI's `dispatcher` option: an ordinary agent that also knows the
     /// `dot-agent-deck dispatch` verb.
     Dispatcher,
@@ -307,17 +246,12 @@ pub enum AuthoringKind {
 
 impl AuthoringKind {
     /// Every kind this build can compose, in the TUI Mode cycler's order.
-    pub const ALL: [AuthoringKind; 3] = [
-        AuthoringKind::Schedule,
-        AuthoringKind::ScheduleIssues,
-        AuthoringKind::Dispatcher,
-    ];
+    pub const ALL: [AuthoringKind; 2] = [AuthoringKind::Schedule, AuthoringKind::Dispatcher];
 
     /// The wire spelling — identical to what serde writes for this value.
     pub fn as_str(self) -> &'static str {
         match self {
             AuthoringKind::Schedule => "schedule",
-            AuthoringKind::ScheduleIssues => "schedule-issues",
             AuthoringKind::Dispatcher => "dispatcher",
         }
     }
@@ -328,7 +262,6 @@ impl AuthoringKind {
     pub fn compose_seed(self, working_dir: &Path) -> String {
         match self {
             AuthoringKind::Schedule => compose_schedule_seed(None, working_dir),
-            AuthoringKind::ScheduleIssues => compose_issue_dispatch_seed(working_dir),
             AuthoringKind::Dispatcher => compose_dispatcher_seed(working_dir),
         }
     }
@@ -564,10 +497,6 @@ mod tests {
         let dir = Path::new("/srv/picked dir");
         for (kind, constant) in [
             (AuthoringKind::Schedule, schedule_authoring_seed_prompt()),
-            (
-                AuthoringKind::ScheduleIssues,
-                issue_dispatch_authoring_seed_prompt(),
-            ),
             (AuthoringKind::Dispatcher, dispatcher_seed_prompt()),
         ] {
             let seed = kind.compose_seed(dir);
@@ -582,8 +511,8 @@ mod tests {
         }
     }
 
-    /// Compose every authoring seed — `schedule` (add and edit),
-    /// `schedule: issues` and `dispatcher` — and check that each deck verb it
+    /// Compose every authoring seed — `schedule` (add and edit) and
+    /// `dispatcher` — and check that each deck verb it
     /// tells the agent to run names the running deck by `binary_name()`, the
     /// absolute path, and never by the bare `dot-agent-deck` an agent's own
     /// `$PATH` could resolve to a different binary (issue #1385).
@@ -605,7 +534,6 @@ mod tests {
             new_tab_per_fire: false,
             enabled: true,
             shape: None,
-            issue_dispatch: None,
         };
         let cases = [
             (
@@ -618,10 +546,6 @@ mod tests {
                     "schedule add --name <name>",
                     "schedule update --name digest",
                 ],
-            ),
-            (
-                compose_issue_dispatch_seed(dir),
-                vec!["schedule add --repo <owner/name>"],
             ),
             (
                 compose_dispatcher_seed(dir),
@@ -663,7 +587,7 @@ mod tests {
                     .to_string()
             })
             .collect();
-        assert_eq!(wire, ["schedule", "schedule-issues", "dispatcher"]);
+        assert_eq!(wire, ["schedule", "dispatcher"]);
         for kind in AuthoringKind::ALL {
             assert_eq!(serde_json::to_value(kind).unwrap(), kind.as_str());
             let back: AuthoringKind =

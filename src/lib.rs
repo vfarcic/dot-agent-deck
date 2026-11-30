@@ -164,8 +164,6 @@ pub mod interrupted_work;
 pub mod interrupted_work_daemon;
 // PRD #1790 stage 2: the bounded `git` and `gh` children of those verbs.
 pub mod interrupted_work_probe;
-pub mod issue_dispatch;
-pub mod issue_dispatch_run;
 pub mod jsonc_edit;
 pub mod keybindings;
 // Issue #1540: the deck's last New-agent-form command, owned by the daemon.
@@ -305,6 +303,9 @@ pub mod wide_glyph_backend;
 pub mod work_journal;
 // PRD #1889: which work each launch, attempt, report and end belongs to.
 pub mod work_tracking;
+// The worktrees `dispatch` and the interrupted-work verbs create, track and
+// remove, and the bounded `git` subprocesses they run.
+pub mod worktree;
 pub mod worktree_owner;
 pub mod worktree_reclaim;
 pub mod wrap;

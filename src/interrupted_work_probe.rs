@@ -2,7 +2,7 @@
 //! run (a list's Git and pull request facts, a reclaim's geometry, marker
 //! and branch checks), each one bounded.
 //!
-//! Every child runs through [`crate::issue_dispatch_run::output_bounded`]:
+//! Every child runs through [`crate::worktree::output_bounded`]:
 //! its own process group, a deadline, and a cap on the output it may print.
 //! At the deadline, or past the cap, the whole group is `SIGKILL`ed and the
 //! child reaped before the call returns. A child is started only while one of
@@ -17,7 +17,7 @@
 //! is reaped by the runtime afterwards rather than before the permit is free.
 //! The verbs here do not drop these calls; each runs to its own deadline. A
 //! descendant that moves itself out of the child's process group escapes the
-//! kill, as [`crate::issue_dispatch_run::output_bounded`] says.
+//! kill, as [`crate::worktree::output_bounded`] says.
 
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
@@ -105,7 +105,7 @@ pub async fn run(
         ),
     };
     cmd.current_dir(dir);
-    let output = crate::issue_dispatch_run::output_bounded(
+    let output = crate::worktree::output_bounded(
         cmd,
         &name,
         args,
@@ -220,13 +220,13 @@ pub async fn branch_exists(worktree: &Path, branch: &str, deadline: Deadline) ->
 }
 
 /// Whether `git status --porcelain` reports uncommitted changes in
-/// `worktree`, as [`crate::issue_dispatch_run::worktree_is_dirty`] asks it.
+/// `worktree`, as [`crate::worktree::worktree_is_dirty`] asks it.
 /// Output past [`PROBE_STDOUT_CAP`] kills the child, and is still an answer:
 /// that much output is uncommitted changes.
 pub async fn is_dirty(worktree: &Path, deadline: Deadline) -> Option<bool> {
     match git(worktree, &["status", "--porcelain"], deadline).await {
         Ok(out) => Some(!out.trim().is_empty()),
-        Err(e) if crate::issue_dispatch_run::is_subprocess_overflow(&e) => Some(true),
+        Err(e) if crate::worktree::is_subprocess_overflow(&e) => Some(true),
         Err(_) => None,
     }
 }

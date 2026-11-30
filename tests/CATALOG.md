@@ -424,13 +424,6 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 - **Does not assert:** the TUI schedule manager's rendering of the refusal (a `ui.rs` unit test owns it); a cron-driven fire.
 - **Platform coverage:** mac+linux.
 
-##### config-trust/schedule/002 — An issue dispatch whose default branch changed a role is refused before the devbox warm-up.
-- **Layer:** L2 headless `daemon serve` + `RunNow`, lane 1 (`tests/e2e_issue_dispatch.rs`, beside its `gh` stub).
-- **Agent:** stand-ins; a `devbox` stub on `PATH` records each warm-up.
-- **Asserts:** the first fire is refused `never approved` with no worktree and no warm-up; after approving the clone, a fire dispatches issue 7 and warms its worktree once; after the remote's default branch changes the role command by one character, the next fire is refused `changed since you approved it`, creates no worktree for issue 8, runs no further warm-up and spawns nothing.
-- **Does not assert:** the daemon log line.
-- **Platform coverage:** mac+linux.
-
 ##### config-trust/schedule/003 — A forged `.git` file does not borrow another checkout's approval.
 - **Layer:** L2 headless `daemon serve` + `RunNow`, lane 1 (`tests/e2e_config_trust.rs`), `spawn_daemon_serve_untrusted`.
 - **Agent:** stand-ins (`sh ./agent.sh`, `cat`).
@@ -438,25 +431,11 @@ Tier vocabulary (issue #502, CLAUDE.md rule 5): L1 tests run in the fast tier, `
 - **Does not assert:** the wording of the refusal reason; other forged geometries (a `.git` directory, a symlinked `.git`).
 - **Platform coverage:** mac+linux.
 
-##### config-trust/schedule/004 — A reattached issue branch with different role text is refused with a remedy that works.
-- **Layer:** L2 headless `daemon serve` + `RunNow`, lane 1 (`tests/e2e_issue_dispatch.rs`, beside its `gh` stub).
-- **Agent:** stand-ins (`cat`).
-- **Asserts:** with the clone's default branch approved and a local `agent/issue-7` branch changing the role command, a fire for issue 7 is refused `changed since you approved it` and spawns nothing; every directory a printed `dot-agent-deck trust approve` command names exists after the fire; running each printed approve command (with `--yes`) succeeds, and a later fire for issue 8 on the default branch still dispatches.
-- **Does not assert:** the remedy's wording, or whether it prints an approve command at all; that issue 7 itself can be dispatched afterwards; a branch pushed to the remote rather than left in the clone.
-- **Platform coverage:** mac+linux.
-
 ##### config-trust/schedule/005 — A linked worktree shares its main checkout's approval of an unnamed orchestration.
 - **Layer:** L2 headless `daemon serve` + `RunNow`, lane 1 (`tests/e2e_config_trust.rs`), `spawn_daemon_serve_untrusted`.
 - **Agent:** stand-ins (`cat`).
 - **Asserts:** with a repository whose one orchestration has no `name` approved by `trust approve <main checkout> --yes`, a run-now schedule in the main checkout opens the orchestration, and one in a `git worktree add` linked worktree opens it too.
 - **Does not assert:** the approval's stored name; `trust list` output for an unnamed orchestration; a non-git project.
-- **Platform coverage:** mac+linux.
-
-##### config-trust/schedule/006 — An issue dispatch of an unnamed orchestration runs once its clone is approved.
-- **Layer:** L2 headless `daemon serve` + `RunNow`, lane 1 (`tests/e2e_issue_dispatch.rs`, beside its `gh` stub).
-- **Agent:** stand-ins (`cat`).
-- **Asserts:** with the fixture remote's one orchestration unnamed and the scheduler's clone approved, a fire for issue 7 opens the orchestration in `<clone>/.worktrees/issue-7`.
-- **Does not assert:** the refusal for an unapproved unnamed orchestration; a reattached `agent/issue-<n>` branch (`config-trust/schedule/004`).
 - **Platform coverage:** mac+linux.
 
 #### config-trust/dispatch
@@ -582,13 +561,6 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** a fire that re-posts into a reused pane; an orchestration-shaped fire.
 - **Platform coverage:** mac+linux.
 
-##### journal/launch/005 — A scheduled issue dispatch opens one child work per issue, and its interrupted attempts still lead to the issue after a restart.
-- **Layer:** L2 headless `daemon serve` driven by `RunNow`, lane 1 (`tests/e2e_issue_dispatch.rs`), behind the offline stub `gh` of `scheduler/dispatch/*`; then a SIGTERM to that daemon's own pid and a second `daemon serve` on the same state directory.
-- **Agent:** none (the fixture orchestration role runs `cat`).
-- **Asserts:** `opened launch=schedule_fire` with `refs.schedule`, and as its child an `opened launch=issue_dispatch` with `refs.issue`, `refs.repo`, `refs.branch` = `agent/issue-<n>` and `workspace` = the issue's worktree; the dispatched pane's attempt is on the issue's work or on a work whose parent it is; `<worktree>/.dot-agent-deck/dispatch-task-<issue work id>.md` contains the issue-number-substituted task, is ignored and untracked according to `git check-ignore -q` and `git status --porcelain --ignored`, and survives the restart unchanged; no task text reaches the journal before or after restart; after the restart every attempt that was live at the SIGTERM has `attempt_ended how=interrupted`, and walking up its work's `parent` chain reaches that issue's `launch=issue_dispatch` work with `refs.issue`, `refs.repo` and `refs.branch`.
-- **Does not assert:** the issue pane's `DOT_AGENT_DECK_WORK_ID` (`cat` records nothing); skipped issues; the interruption's cause; a SIGKILL'd daemon (journal/restart/002 covers recovery after one).
-- **Platform coverage:** mac+linux.
-
 ##### journal/launch/006 — An orchestration started by a dispatch is a child work of that dispatch.
 - **Layer:** L2 headless `daemon serve`, lane 1 (`tests/e2e_work_journal.rs`); the real `dot-agent-deck dispatch --orchestration=journal-team` CLI from a stand-in pane in a one-commit repository whose `.dot-agent-deck.toml` defines a one-role orchestration.
 - **Agent:** synthetic routing stand-in, as dispatcher and as the orchestrator role.
@@ -625,7 +597,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Layer:** L2 headless `daemon serve`, lane 1 (`tests/e2e_interrupted_work.rs`); the real `dot-agent-deck interrupted` CLI run as a person (no pane identity, no terminal on stdin) unless stated; a restart is SIGTERM to the daemon's own pid and a second `daemon serve` on the same state directory.
 - **Agent:** synthetic routing stand-ins: a dispatcher pane and the units it dispatches with the real `dot-agent-deck dispatch` CLI.
 - **Asserts:** a `--single` unit and an orchestration-shaped unit (`--orchestration=interrupted-team`) dispatched from one pane; before the restart `list --json --no-git` has no items; after it the list is complete and has three items: each unit with `kind=unit`, `branch=agent/dispatch-<unit>`, its worktree, `launcher` = the dispatcher pane's name, a `last_entry` with a kind and a timestamp and a `progress` counting at least one attempt, and the pane with `kind=agent`, its name and no branch; the human list prints the title `Interrupted work`, both unit ids under it and before `Other agents`, the pane's id after `Other agents`, a `Progress:` line for each of the three items, and the footer `3 interrupted items from before the restart`.
-- **Does not assert:** Git and pull request facts (`--no-git`); scheduled issue dispatches and orchestrations started from a client; roles and delegation counts in the progress (`interrupted_work` unit tests); the TUI and desktop surfaces.
+- **Does not assert:** Git and pull request facts (`--no-git`); orchestrations started from a client; roles and delegation counts in the progress (`interrupted_work` unit tests); the TUI and desktop surfaces.
 - **Platform coverage:** mac+linux.
 
 ##### journal/interrupted/002 — `interrupted dismiss` hides an item for good, and `dismiss --all` needs confirmation.
@@ -884,7 +856,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Layer:** L2 headless `daemon serve`, lane 1 (`tests/e2e_interrupted_work.rs`); the real `dot-agent-deck dispatch` CLI from a routing stand-in dispatcher; the spawn's `dispatch-seed` pause armed through `DOT_AGENT_DECK_TEST_WORK_DONE_PAUSE_DIR`; the stop is SIGTERM to the daemon's own pid, then a second `daemon serve` on the same state directory.
 - **Agent:** synthetic: a `--single --command <script> --agent opencode` unit whose script ignores SIGTERM, writes a ready file once its trap is set and records that it got the signal, so the stopping daemon waits out its grace while the dispatch goes on.
 - **Asserts:** the CLI is answered and the unit's agent runs, with its attempt in the journal and its TERM trap set, while the seam holds its first prompt; the seam never wrote `dispatch-seed.timed-out`, read before the stop and again once the stopped daemon exited, so the test fails rather than passes when a delay let the seam give up and the unit finish starting (PR #2431 round 6); the stop drains the agent (the script got SIGTERM) before the seam is released, so posting the prompt fails; after the restart the unit's worktree and branch `agent/dispatch-interrupted-cut` are on disk, and `interrupted list --json` lists a `unit` item naming that worktree; `interrupted reclaim <id>` exits 0 with `RECLAIM_REMOVED`, removes the worktree and keeps the branch, since its ownership marker names this launch (PR #2431 round 5).
-- **Does not assert:** the window before the unit's agent is published (`dispatch::tests::a_shutdown_before_the_unit_is_published_keeps_it_as_interrupted_work`); an agent closed by a person before the stop, which rolls back as an ordinary failed start (`dispatch::tests::a_close_before_a_shutdown_at_publication_rolls_the_unit_back`, `…_at_the_first_prompt_rolls_the_unit_back`, `spawn::tests::a_role_closed_before_a_shutdown_leaves_the_ordinary_failed_spawn`); an orchestration-shaped unit or a scheduled issue dispatch cut short the same way (`work_tracking::tests::a_launch_the_shutdown_cut_short_stays_open_once_something_of_it_was_written` holds their journal half).
+- **Does not assert:** the window before the unit's agent is published (`dispatch::tests::a_shutdown_before_the_unit_is_published_keeps_it_as_interrupted_work`); an agent closed by a person before the stop, which rolls back as an ordinary failed start (`dispatch::tests::a_close_before_a_shutdown_at_publication_rolls_the_unit_back`, `…_at_the_first_prompt_rolls_the_unit_back`, `spawn::tests::a_role_closed_before_a_shutdown_leaves_the_ordinary_failed_spawn`); an orchestration-shaped unit cut short the same way (`work_tracking::tests::a_launch_the_shutdown_cut_short_stays_open_once_something_of_it_was_written` holds their journal half).
 - **Platform coverage:** mac+linux.
 
 #### journal/restore
@@ -893,7 +865,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L1 pure-data unit (`src/interrupted_work_tests.rs`).
 - **Agent:** none; in-memory Claude journal records (Codex is a documented gap since #2492 and is listed in 002).
-- **Asserts:** single pane, dispatch and issue-dispatch items list their attempt, name, type and folder with a `resume` verdict; the latest session by sequence wins even when the reader order differs; older replies without the additive fields still read; a team with twenty attempts lists sixteen distinct agents and reports four omitted.
+- **Asserts:** single pane and dispatch items list their attempt, name, type and folder with a `resume` verdict; the latest session by sequence wins even when the reader order differs; older replies without the additive fields still read; a team with twenty attempts lists sixteen distinct agents and reports four omitted.
 - **Does not assert:** filesystem checks, process liveness, or starting an agent.
 - **Platform coverage:** mac+linux.
 
@@ -2439,7 +2411,6 @@ The L1 `config_gen_001_existing_config_labels_footer_and_confirmation_update` in
 - **Does not assert:** anything about the discriminator's internals (`descendant_shell_activity`, `003`) or the pane primitive in isolation (`004`) — this test observes the full pipeline's user-visible output. Does not assert the eventual falling edge once the 200s ping finishes. A `PRECONDITION NOT MET` panic is a setup failure requiring diagnosis; it asserts nothing about the rendered `Working`/`Idle` badge.
 - **Platform coverage:** mac+linux (real Claude Code interactive session; not run on Windows, and gated `#![cfg(all(feature = "e2e", feature = "e2e-live", unix))]` — lane 2, so it runs on a developer's machine and in no CI job (CLAUDE.md rule 5)).
 
-
 ##### status/shell-activity/007 — A real interactive Haiku Claude agent left at its idle prompt, with its real MCP servers alive as children, keeps the pane's rendered badge on `Idle` — no false positive against a live process table (PRD #386 M6c).
 - **Layer:** L2, PTY-attached, real agent (drives the actual `dot-agent-deck` binary, which lazily spawns its own daemon; no synthetic hook, no fabricated `SessionStart`, no hand-set `pane_id`).
 - **Agent:** a real interactive `claude --model claude-haiku-4-5-20251001 --allowedTools Bash` pane, spawned through the normal Ctrl+N new-pane flow with per-folder trust pre-seeded — never sent a prompt, left at its own idle prompt exactly as a user who opened a pane and stepped away would leave it.
@@ -3202,14 +3173,14 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Platform coverage:** linux (as `008`: APFS/HFS+ reject non-UTF-8 filenames outright, so this scenario cannot exist there).
 
 ##### worktree/reclaim/010 — A worktree created through the deck's REAL creation path reads as deck-owned and reaches the unattended `remove` verdict, while an otherwise-identical hand-made sibling stays foreign.
-- **Layer:** fast synthetic real-binary-subprocess integration (as `worktree/reclaim/001`), with one addition: the subject worktree is created by calling the production `issue_dispatch_run::create_worktree` in-process — the only `git worktree add` in `src/`, and the function every dispatch and every issue-dispatch fire goes through — rather than by the fixture's own `git worktree add`.
+- **Layer:** fast synthetic real-binary-subprocess integration (as `worktree/reclaim/001`), with one addition: the subject worktree is created by calling the production `worktree::create_worktree` in-process — the only `git worktree add` in `src/`, and the function every dispatch goes through — rather than by the fixture's own `git worktree add`.
 - **Agent:** none (two worktrees on the same repo, both clean, both with a canned `MERGED` PR; one created by the production path, one by a plain `git worktree add`).
 - **Asserts:** a **fixture precondition** that the production call returned `WorktreeCreation::Created` — the already-claimed arm is somebody else's directory and is deliberately never marked, so a test that accepted it would prove nothing; then that `worktree list --json`'s entry for the deck-created worktree carries `owned: true` and `verdict: "remove"`; and, as a **control**, that the hand-made sibling carries `owned: false` and `verdict: "ask"` — without it, `owned` could be reading `true` for every worktree and the test would still pass. Nothing calls the fixture's `mark_owned` helper: the marker has to arrive from the creation path itself. Pins issue #425, where `OWNER_MARKER_FILENAME` was defined and read but written nowhere in `src/`, so every deck-created worktree read as foreign and the `remove` tier was unreachable in normal use.
-- **Does not assert:** the marker file's *content* or format (the ownership gate never parses the document; the unit tests in `src/issue_dispatch_run.rs` cover the write's placement, tree-cleanliness and idempotency, and `011` covers its length); the `reclaim` removal path for this fixture (`002`); retro-marking of pre-existing worktrees, which is deliberately not done at all.
+- **Does not assert:** the marker file's *content* or format (the ownership gate never parses the document; the unit tests in `src/worktree.rs` cover the write's placement, tree-cleanliness and idempotency, and `011` covers its length); the `reclaim` removal path for this fixture (`002`); retro-marking of pre-existing worktrees, which is deliberately not done at all.
 - **Platform coverage:** mac+linux.
 
 ##### worktree/reclaim/011 — A zero-byte ownership marker — the residue a torn `std::fs::write` leaves — must not resolve to ownership, so the worktree falls to `ask` rather than to the unattended `remove`.
-- **Layer:** fast synthetic real-binary-subprocess integration (as `worktree/reclaim/001`), with `010`'s addition: the subject worktree is created by calling the production `issue_dispatch_run::create_worktree` in-process, so the marker arrives from the creation path and truncating it is the only thing that changes between the two measurements.
+- **Layer:** fast synthetic real-binary-subprocess integration (as `worktree/reclaim/001`), with `010`'s addition: the subject worktree is created by calling the production `worktree::create_worktree` in-process, so the marker arrives from the creation path and truncating it is the only thing that changes between the two measurements.
 - **Agent:** none (one worktree on a canned `MERGED` PR, clean, measured twice — once with its marker intact, once after that marker is truncated to zero bytes in place).
 - **Asserts:** a **fixture precondition** that the creation call returned `WorktreeCreation::Created` and that the marker it wrote starts out a non-empty file; a **control** that with that intact marker the entry reads `owned: true` / `verdict: "remove"` — without it, "foreign after truncation" could equally mean the worktree was never owned at all; a second **fixture precondition** that the truncated marker is still a zero-byte *file* on disk, ruling out "the marker was simply removed", which is the already-covered plain foreign case (`005`); then that the same entry now reads `owned: false` and `verdict: "ask"`; and finally that a bare `worktree reclaim` leaves the directory on disk, so the assertion reaches the deletion path and not only the report. Pins issue #946: the ownership gate was `is_file()` alone, so a failed marker write — `std::fs::write` is `File::create` + `write_all`, and `File::create` truncates before the first byte lands — left a file that read as `Ours`, sending a merged, clean worktree to `Verdict::Remove`, the branch with no confirmation, in exactly the case whose warning promised the operator one.
 - **Does not assert:** the write-failure path itself, or which `MarkerWriteError` arm a given failure carries (`src/worktree_owner.rs`'s unit tests stage a real `ENOSPC` through `/dev/full` and an unremovable leftover through a read-only metadata dir); a *partial but non-empty* marker, which still reads as a claim by design — closing that would take the temp-and-rename dance the module argues against.
@@ -3310,7 +3281,7 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Agent:** none.
 - **Asserts:** a confirmed-dirty tree renders the flat claim (`Uncommitted work here is KEPT, not deleted:`) plus the absolute path, positioned ABOVE the Cancel/Close options because it changes what answering means; an inconclusive probe renders the conditional wording (`…here, if any, is KEPT:`) with the path and never the flat claim; and a close that leaves nothing behind renders exactly the pre-#717 dialog.
 - **Why it exists:** the outcome this warns about is decided in a detached daemon task AFTER the card and pane are destroyed, so the dialog is the last surface that still exists while the information is both obtainable and actionable. The wording split is the honest half: the probe is time-boxed on an interactive key path, and a deadline it blew must degrade the sentence rather than drop the path.
-- **Does not assert:** where the preview comes from, or that it is accurate — the daemon-side resolution is unit-tested (`issue_dispatch_run::kept_worktree_preview_*`) and driven end to end by `dispatch/close/002`.
+- **Does not assert:** where the preview comes from, or that it is accurate — the daemon-side resolution is unit-tested (`worktree::kept_worktree_preview_*`) and driven end to end by `dispatch/close/002`.
 - **Platform coverage:** mac+linux+windows.
 
 ##### prompt/close-confirm/008 — A kept-worktree path too long for the terminal is clipped from the FRONT, keeping the tail that identifies it.
@@ -3361,14 +3332,14 @@ Issue #1794: a daemon must not be left half-alive — hook endpoint up, no attac
 - **Layer:** L1 (in-process `TestBackend` through `render_close_confirm_to_buffer`).
 - **Agent:** none.
 - **Asserts:** a `KeptWorktree` with `nested_worktrees` renders `Holds other worktrees, so it is KEPT:`, the path, and `holds: .worktrees/feat-1-demo` (the nested path relative to the kept one) above Cancel, never the `Uncommitted work` wording, and the Close choice is still drawn; with five nested worktrees, the first three each get their own `holds:` line and a fourth line reads `holds: … and 2 more`.
-- **Does not assert:** where the report comes from (`issue_dispatch_run::kept_worktree_preview_reports_a_tree_that_holds_other_worktrees`) or the close itself (`prompt/close-confirm/014`).
+- **Does not assert:** where the report comes from (`worktree::kept_worktree_preview_reports_a_tree_that_holds_other_worktrees`) or the close itself (`prompt/close-confirm/014`).
 - **Platform coverage:** mac+linux+windows.
 
 ##### prompt/close-confirm/014 — Ctrl+W on a dispatched unit whose worktree holds another worktree under a git-ignored directory warns that it is kept, names the nested one, and keeps its uncommitted work (issue #2285).
 - **Layer:** L2 synthetic, lane 1 (`tests/e2e_close_verb.rs`; real-binary PTY, real daemon, real `dispatch --single`).
 - **Agent:** none — identity-recording `cat` probe.
 - **Asserts:** with another worktree of the fixture repository under the unit worktree's ignored `.worktrees/`, holding an untracked file, and `git status` in the unit empty (the premise: the dirty check cannot see it), Ctrl+W draws `Holds other worktrees, so it is KEPT:` with the worktree's path and `holds: .worktrees/feat-tui` before the user answers; choosing Close removes the agent, the status line repeats the headline and the path, and the unit worktree and the nested worktree's file are still on disk.
-- **Does not assert:** the tab/orchestration scope, `Force`-policy (issue-dispatch) worktrees, which are removed regardless, or the desktop dialog (`KeptWorktreeText.test.tsx`).
+- **Does not assert:** the tab/orchestration scope, or the desktop dialog (`KeptWorktreeText.test.tsx`).
 - **Platform coverage:** mac+linux.
 
 #### prompt/pane-input
@@ -3697,15 +3668,15 @@ Measured while writing these, against Claude Code 2.1.289 through this path, and
 ##### prompt/new-pane/009 — Every Mode chip, the built-in `[schedule]` included, stays fully visible inside the modal at 80 columns, where the chip row is wider than the capped modal and wraps onto further rows (PRD #168).
 - **Layer:** L2 (the real dialog is driven via PTY keystrokes and asserted on the rendered vt100 grid; the L1 half of the wrap is `render/layout/007`).
 - **Agent:** none (drives Ctrl+n → dir-picker → new-pane form at 80×24, then cycles the Mode field to the `schedule` option).
-- **Asserts:** with two long orchestration chips widening the Mode row past the modal's 90%-of-terminal cap at 80 columns, selecting the `[schedule]` option leaves every chip — `[No mode]`, both `[Orch: …]` chips, `[schedule]`, `[schedule: issues]` and `[dispatcher]` — fully visible between the modal borders, and the chips occupy more than one row.
+- **Asserts:** with two long orchestration chips widening the Mode row past the modal's 90%-of-terminal cap at 80 columns, selecting the `[schedule]` option leaves every chip — `[No mode]`, both `[Orch: …]` chips, `[schedule]` and `[dispatcher]` — fully visible between the modal borders, and the chips occupy more than one row.
 - **Does not assert:** which chip lands on which row; the selected-chip highlight and click rects on a wrapped row (covered at L1 by `ui::tests::new_pane_form_wrapped_mode_chips_keep_highlight_and_click_targets`); the authoring hint text (covered by `prompt/new-pane/007`).
 - **Platform coverage:** mac+linux.
 
-##### prompt/new-pane/010 — The new-pane Mode cycler offers the `schedule: issues` issue-dispatch authoring option alongside the plain `[schedule]` option with the experimental flag OFF (PRD #120; graduated from the flag in issue #193).
+##### prompt/new-pane/010 — The new-pane Mode cycler offers no `schedule: issues` option, even with the experimental flag ON (issue #222 removed scheduled issue dispatch).
 - **Layer:** L2 (no public L1 render seam for the dialog — same constraint as `prompt/new-pane/007`; the real TUI is driven via PTY keystrokes and asserted on the rendered vt100 grid).
 - **Agent:** none (drives Ctrl+n → dir-picker → new-pane form).
-- **Asserts:** launched with `DOT_AGENT_DECK_EXPERIMENTAL=0` (the flag pinned OFF), opening the new-pane form shows both the plain `[schedule]` chip and the `[schedule: issues]` chip on the Mode row. Until issue #193 this test asserted the opposite for the flag OFF: the option was hidden unless the flag was on.
-- **Does not assert:** the authoring seed delivered when the option is selected (covered by `scheduler/form/007`); the post-submit layout; the chip's exact position in the cycler; the desktop's `schedule: issues` chip (covered by `desktop/src/lib/newAgent.test.ts` and `desktop/src/components/NewAgentDialog.test.tsx`).
+- **Asserts:** launched with `DOT_AGENT_DECK_EXPERIMENTAL=1`, the setting the option was first shown under, the new-pane form's Mode row shows `[schedule]` and `[dispatcher]` and nothing containing `issues`. Until issue #222 this test asserted that the `[schedule: issues]` chip was offered with the flag off (issue #193 had graduated it).
+- **Does not assert:** the desktop's New agent chips (`desktop/src/lib/newAgent.test.ts`, `desktop/src/components/NewAgentDialog.test.tsx`); the daemon's advertised authoring kinds (`newagent/options/001`).
 - **Platform coverage:** mac+linux.
 
 ##### prompt/new-pane/011 — The new-agent Command field seeds from the last command you spawned when no `default_command` is configured (PRD #196).
@@ -4030,7 +4001,7 @@ Measured while writing these, against Claude Code 2.1.289 through this path, and
 #### embed/key-forwarding
 
 ##### embed/key-forwarding/001 — Shift+Enter typed into a focused embedded agent pane inserts a NEWLINE into the agent's draft instead of SUBMITTING it (PRD #227).
-- **Layer:** L2 PTY-attached (the REAL `dot-agent-deck` binary driven through the vt100 `TuiDeck` harness). Mirrors the `scheduler/dispatch/013` reference harness: imported Claude credentials, project-trust pre-seeded into the per-test HOME (`with_claude_trust_workdir`) so the first-run onboarding/trust gates clear with no keystroke, and `--allowedTools Bash` so no permission prompt can block the pane.
+- **Layer:** L2 PTY-attached (the REAL `dot-agent-deck` binary driven through the vt100 `TuiDeck` harness). Mirrors the `chain-smoke/claude/001` reference harness: imported Claude credentials, project-trust pre-seeded into the per-test HOME (`with_claude_trust_workdir`) so the first-run onboarding/trust gates clear with no keystroke, and `--allowedTools Bash` so no permission prompt can block the pane.
 - **Agent:** REAL interactive `claude` pinned to Haiku (`claude --model claude-haiku-4-5-20251001 --allowedTools Bash`, NO `-p`). A stand-in cannot cover this case: `cat` has no draft, so it cannot distinguish "inserted a newline" from "submitted" — which is the entire behavior under test.
 - **Asserts:** that the deck pushed the enhanced keyboard protocol at startup (`ESC[>1u` in its output stream), so the forwarding behavior below is measured with M2 actually in effect. Then: with the restored pane auto-focused, typing a first draft line, injecting `ESC[13;2u` (the CSI-u encoding of Shift+Enter a kitty-capable terminal emits) into the DECK's PTY, and typing a second line leaves the draft as TWO lines of ONE input box — the second marker renders on the row IMMEDIATELY BELOW the first, and both rows are bracketed by the prompt editor's own horizontal rules. Adjacency is simultaneously the newline proof and the no-submission proof (a submitted first line would have been repainted into the transcript far above the box before the second line was typed); the rule bracketing is what scopes the two markers to the input box, so a submitted draft the agent repainted into the transcript as two consecutive rows cannot satisfy it vacuously. Independently: the uniquely-named sentinel `shiftnl-7f3c.txt` that the first line's directive would create if submitted does NOT exist in the pane cwd, and after a deliberate plain Enter it DOES appear — a gating positive control, without which the absence could hold for the wrong reason (a slow agent, or one that declined the tool call).
 - **Does not assert:** which encoding the user's outer terminal emits for a physical Shift+Enter (the keypress is injected already CSI-u-encoded); the push/pop lifecycle itself, which is `embed/key-forwarding/002`.
@@ -5358,7 +5329,7 @@ note).
 ##### render/layout/007 — A new-pane Mode chip row wider than the capped modal wraps onto further rows instead of clipping, and the fields below re-flow (PRD #168).
 - **Layer:** L1 (in-process `TestBackend` via `render_new_pane_form_to_buffer`; no PTY, no subprocess). Structural assertions first, an `insta` snapshot of the frame after them.
 - **Agent:** none (renders the new-pane form with four long orchestration names into an 80×30 buffer).
-- **Asserts:** every Mode chip — `[No mode]`, the four `[Orch: …]` chips, `[schedule]`, `[schedule: issues]` and `[dispatcher]` — renders whole, exactly once, between the modal's `│ … │` borders; the chips occupy more than one row; and the `Name:` and `Command:` fields still render on rows of their own below them.
+- **Asserts:** every Mode chip — `[No mode]`, the four `[Orch: …]` chips, `[schedule]` and `[dispatcher]` — renders whole, exactly once, between the modal's `│ … │` borders; the chips occupy more than one row; and the `Name:` and `Command:` fields still render on rows of their own below them.
 - **Does not assert:** the highlight and click rects of a chip on a wrapped row (covered by `ui::tests::new_pane_form_wrapped_mode_chips_keep_highlight_and_click_targets`); the live binary at 80 columns (covered by `prompt/new-pane/009`); behaviour on a terminal too short for the form (covered by `render/layout/005`).
 - **Platform coverage:** mac+linux+windows.
 
@@ -5986,7 +5957,6 @@ without depending on the config struct API.
 - **Does not assert:** native adapter behavior or real-model completion.
 - **Platform coverage:** mac+linux (unix-only — raw-mode shell observer).
 
-
 ##### orchestration/work-done/006 — A worker's completion report is not posted to, or typed into, an agent that took the orchestrator's pane between the delegate and the completion (issue #617, finding 7).
 - **Layer:** fast integration (the real `handle_delegate` / `handle_work_done` against daemon-owned PTYs, with the role maps populated exactly as `StartAgent` populates them; no LLM and no `e2e` feature gate).
 - **Agent:** none — the harness's raw no-echo `cat` orchestrator, plus a second one that replaces it on the same pane carrying the SAME `TabMembership`, role and orchestration. Only the registry agent id differs, which is exactly the input under test.
@@ -6489,7 +6459,7 @@ without depending on the config struct API.
 - **Layer:** fast integration (the daemon's real `AttachRequest::StartAgent` handler, reached over the attach socket through `DaemonClient::start_agent` exactly as the TUI and the desktop reach it, against an in-process daemon; no LLM and no `e2e` feature gate).
 - **Agent:** none — `cat` stand-ins; what is under test is the accept/refuse decision, not an agent.
 - **Asserts:** tab A's start role starts under `proj-orchestrator-1`; tab B — same orchestration, same directory, same title, different per-tab token — is refused with an error that starts with `START_ERR_ORCHESTRATION_TITLE_IN_USE` and names the title, and no pane was spawned for it; tab A's own role 1 still starts (a tab is N `StartAgent` calls and must never collide with the title its role 0 just took); tab B under a different title starts (control: the refusal is about the title, not about a second tab of one orchestration in one directory, which PRD #140 supports); and eight clients starting eight tabs under one fresh title concurrently produce exactly one success and seven title refusals. Verified load-bearing one change at a time: without the per-tab scope role 1 is refused; without counting an in-flight start as a holder all eight concurrent starts succeed.
-- **Does not assert:** what a client does with the refusal (`/009` at L1, `/010` on the real binary); the daemon's own spawn paths (dispatch, a scheduled fire, issue dispatch), which since issue #1339 pass the same check but take a suffixed title instead of being refused (`orchestration/dispatch/005`, and `a_daemon_spawned_run_takes_the_first_free_suffix_of_its_title` in `src/state.rs`); a client with no per-tab token, whose start the daemon refuses before this check runs (`orchestration/identity/011`).
+- **Does not assert:** what a client does with the refusal (`/009` at L1, `/010` on the real binary); the daemon's own spawn paths (dispatch, a scheduled fire), which since issue #1339 pass the same check but take a suffixed title instead of being refused (`orchestration/dispatch/005`, and `a_daemon_spawned_run_takes_the_first_free_suffix_of_its_title` in `src/state.rs`); a client with no per-tab token, whose start the daemon refuses before this check runs (`orchestration/identity/011`).
 - **Platform coverage:** mac+linux (unix-only — PTY stand-ins over a Unix socket).
 
 ##### orchestration/identity/008 — A run title is keyed by the RESOLVED title plus the orchestration cwd, and a title whose every pane has exited can be claimed again (issue #555).
@@ -6921,7 +6891,7 @@ without depending on the config struct API.
 - **Layer:** L2 PTY-attached (`TuiDeck` on the `orch-deck` fixture) driving the REAL `dot-agent-deck dispatch` and `dot-agent-deck delegate` CLIs against the deck's own hook socket, exactly as an agent in a pane does — so the CLI parse, the wire hop, the daemon's shape resolution, the role spawn, the live tab surfacing and the delegate routing are all in the path.
 - **Agent:** none — the fixture's two roles run `cat`, which stays alive on stdin. No LLM tokens.
 - **Asserts:** the CLI exits 0; the orchestration TAB labelled `demo-orch` appears on the tab strip within 90s WITHOUT a reconnect; the sibling worktree `../<repo>-dispatch-<name>` exists; and a unique `.dot-agent-deck/orchestrator-context-<32hex>.md` inside it carries the delegation protocol plus the caller's task under `## Your task`. Then the DELEGATION round trip, in both directions of the comparison: the same orchestration is ALSO opened the normal way (`Ctrl+N`) as a **control**, and `delegate --to worker` is run from each orchestrator's pane id — each task must be queued exactly once and bound to its own worker generation, with no task content in the stand-in PTY. The control runs FIRST and its failure message says so, because a broken control means the harness is wrong and the dispatched result proves nothing. Finally the LOUD-FAILURE half: `delegate` from a pane the daemon holds no role for, and `delegate --to <role that has no pane>` from a valid orchestrator, must each exit NON-ZERO with stderr naming the pane id / the role. The dispatched worker then reports its first task done through the real `work-done` CLI, clearing its outstanding delegation before a HALF-landed `delegate --to worker --to <role that has no pane>` must exit ZERO and name BOTH sides, because the worker really did receive it and a retry aimed at the whole delegation would dispatch it twice.
-- **Why it exists:** three PRD #220 defects shipped green because the only dispatch coverage asserted a file on disk or the worktree's existence — never the tab the user actually looks at. A dispatched orchestration that comes up with no tab, or with an orchestrator that was never told it is one, passes every other assertion in this suite (the `reproduce-first` skill / CONTRIBUTING's "Reported bugs start with a failing test"). It then caught a FOURTH, reported by a user: a dispatched orchestration came up perfect and completely inert. `crate::spawn::spawn` reaches `spawn_agent` directly, and only the `AttachRequest::StartAgent` handler was populating the daemon's `pane_role_map` / `orchestrator_pane_ids`, so every `delegate` from a dispatched (or scheduled, or issue-dispatched) orchestrator was dropped with `delegate from unknown pane` — while `delegate` itself, being fire-and-forget, printed nothing and exited 0, so the orchestrator announced phantom progress and waited forever. Both halves are pinned here; reverting either fix alone turns this test red (verified), and reverting the registration fix now fails at the CLI's exit code rather than 90s later at the pointer, because the two fixes compose.
+- **Why it exists:** three PRD #220 defects shipped green because the only dispatch coverage asserted a file on disk or the worktree's existence — never the tab the user actually looks at. A dispatched orchestration that comes up with no tab, or with an orchestrator that was never told it is one, passes every other assertion in this suite (the `reproduce-first` skill / CONTRIBUTING's "Reported bugs start with a failing test"). It then caught a FOURTH, reported by a user: a dispatched orchestration came up perfect and completely inert. `crate::spawn::spawn` reaches `spawn_agent` directly, and only the `AttachRequest::StartAgent` handler was populating the daemon's `pane_role_map` / `orchestrator_pane_ids`, so every `delegate` from a dispatched (or scheduled) orchestrator was dropped with `delegate from unknown pane` — while `delegate` itself, being fire-and-forget, printed nothing and exited 0, so the orchestrator announced phantom progress and waited forever. Both halves are pinned here; reverting either fix alone turns this test red (verified), and reverting the registration fix now fails at the CLI's exit code rather than 90s later at the pointer, because the two fixes compose.
 - **Does not assert:** the roles' own output, or an agent DECIDING to delegate — `cat` cannot initiate one, so the test invokes the real CLI with the orchestrator's `DOT_AGENT_DECK_PANE_ID` exactly as that pane's shell would (`orchestration/dispatch/002` owns the real-agent decision path, and the worker actually doing the delegated work). It uses `work-done` to clear the worker's first commission but does not assert that feedback reaches the orchestrator; cross-orchestration isolation belongs to `orchestration/route/001`.
 - **Platform coverage:** mac+linux.
 
@@ -6933,7 +6903,6 @@ without depending on the config struct API.
 - **Runs the PRODUCTION delegate readiness buffer** (`DOT_AGENT_DECK_DELEGATE_READINESS_BUFFER_MS=1000`), overriding the harness pin of `0` exactly as `orchestration/delegate/014` and `/015` do. Every other real-agent `clear = true` scenario needs it and this one inherited the pin when the fixture flipped, which is issue #663: `SessionStart` means "a session exists", not "the TUI accepts a submit", so at `0` the task pointer was written into a still-booting Claude and dropped. It also raises `DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS` to 900 so the daemon outlives the test's own 300s work budget — at the harness default of 300 the daemon self-exited before the assertion fired and the failure dump then reported every role as `NO PANE — never spawned at all` while the same dump rendered all three alive.
 - **Does not assert:** `AgentRecord.live` — deliberately. It is `Some(Idle)` for every role within ~1.5s of the dispatch, before a byte reaches any of those PTYs (measured), so it is a pane-level fact and an assertion on it is vacuous. Also not asserted: the `work-done` RETURN edge (the worker's completion signal back to the orchestrator, and the feedback line the daemon writes into the orchestrator pane); delegation to more than one role, or fan-out to `reviewer`, which stays a booted-but-unused role here; cross-orchestration routing isolation (`orchestration/route/001` owns that); and the `delegate` CLI's failure exit codes, which `orchestration/dispatch/001` pins cheaply without spending tokens.
 - **Platform coverage:** mac+linux.
-
 
 ##### orchestration/dispatch/003 — A `clear = true` respawn relaunches a worker identically whether the orchestration came up through the daemon's dispatch primitive or through the TUI's `StartAgent` path (issue #584's control).
 - **Layer:** fast integration (the REAL `crate::spawn::spawn` dispatch primitive on one side and the `StartAgent` spawn shape on the other, both against one in-process daemon, plus the real `handle_delegate_with_state`; no LLM and no `e2e` feature gate).
@@ -6951,7 +6920,7 @@ without depending on the config struct API.
 - **Platform coverage:** mac+linux.
 
 ##### orchestration/dispatch/005 — A DISPATCHED orchestration's run-identifying tab label survives a detach/reattach instead of reverting to the bare config name, and a second live run of it in the same directory gets a label of its own (issues #960, #1339).
-- **Layer:** L1/synthetic (warm in-process daemon + real attach socket; no PTY-attached binary and no LLM). Starts at the REAL producer — `crate::spawn::spawn`, the primitive `dot-agent-deck dispatch`, the scheduler and issue-dispatch all call — and drives the production reattach chain end to end from there: the role loop's `TabMembership` lands on the daemon's `AgentRecord` → `EmbeddedPaneController::hydrate_from_daemon` reads it back through `ListAgents` + `validate_tab_membership` → `partition_hydrated_panes` → `resolve_orch_config_for_hydration` → `TabManager::open_orchestration_tab_with_existing_role_panes`. Synthetic is the right tier because the claim is about a tab LABEL round trip, not about anything an agent does.
+- **Layer:** L1/synthetic (warm in-process daemon + real attach socket; no PTY-attached binary and no LLM). Starts at the REAL producer — `crate::spawn::spawn`, the primitive `dot-agent-deck dispatch` and the scheduler both call — and drives the production reattach chain end to end from there: the role loop's `TabMembership` lands on the daemon's `AgentRecord` → `EmbeddedPaneController::hydrate_from_daemon` reads it back through `ListAgents` + `validate_tab_membership` → `partition_hydrated_panes` → `resolve_orch_config_for_hydration` → `TabManager::open_orchestration_tab_with_existing_role_panes`. Synthetic is the right tier because the claim is about a tab LABEL round trip, not about anything an agent does.
 - **Agent:** none (eight `sh -c 'sleep 30'` stand-ins across four two-role orchestration runs).
 - **Asserts:** three orchestrations in ONE reattach, because the interesting claim is a comparison. A **dispatch** into a worktree-shaped cwd (`dispatch-team` in `.../issue-960`) publishes `dispatch-team · issue-960` on its live `OrchestrationSurface`, EVERY one of its role panes carries that same title back through the daemon echo, and the rebuilt tab's strip label is that title rather than the bare config name. A **`Ctrl+n`-shaped control** (the membership `tab.rs` stamps, title included) reattaches under `My Custom Run` — it passed before the fix and must keep passing, so a future regression names WHICH producer broke. A **dispatch with no per-run identity** (cwd basename equal to the orchestration name) surfaces no title at all and correctly reattaches under its canonical `bare-team`, which is the leg that fails if the producer ever stamps `Some("")` — read as "no title" by both the hydration fallback and `validate_tab_membership` — instead of `None`. Since issue #1339, a **second dispatch of `dispatch-team` into the same `issue-960`** while the first is live — two schedules firing one repo, or a fresh-tab schedule firing again before its last run ended — surfaces and reattaches as `dispatch-team · issue-960 · 2`, and the two `dispatch-team` tabs' strip labels are asserted to differ. For that leg the server is served with the daemon's real `AppState`, shared with the spawn primitive as `run_daemon_with` shares it, since the run-title record both consult lives there. Verified red before the fix with both live surfaces reading `dispatch-team · issue-960`.
 - **Why it exists:** `surface_spawned_orchestration` computed the title and put it on the transient broadcast ALONE while the role loop stamped `display_title: None`. Nothing persists a broadcast, so the live tab read `mixed · issue-950` and the reattached one read bare `mixed` — and with N concurrent dispatches every tab reattaches under the same label, which is the exact confusion the suffix was added to prevent. It went unnoticed because no test drove a PRODUCER: `tab.rs`'s `orchestration_010_reattach_preserves_user_title` hand-feeds a title straight into the tab-open call, and every orchestration fixture in `tests/rehydration.rs` used `display_title: None`, so the field was never observed surviving anything. Verified load-bearing: with the producer half reverted the tab-label assertion fails `left: "dispatch-team", right: "dispatch-team · issue-960"` while the control still passes — the issue's own reported shape.
@@ -7407,7 +7376,7 @@ without depending on the config struct API.
 - **Layer:** L2 PTY-attached, lane 1 (`TuiDeck` on the `minimal` fixture) driving the real new-pane form with a typed Command, then the REAL `dot-agent-deck dispatch --single` CLI through the deck's hook socket.
 - **Agent:** none. Two shell stand-ins that each record `<which>|<cwd>` to a launch log and then `exec cat`: the deck's `default_command`, and the caller's Command — a launcher whose name reveals no agent, standing in for `devbox run agent`, which announces itself as Claude Code through a real `dot-agent-deck hook` call only when an untracked marker sits in its directory. The marker is written after the fixture commit, so the caller announces and the unit, whose worktree is a HEAD checkout, does not.
 - **Asserts:** precondition, the caller registers, prints its ready marker and is recorded as Claude Code; the dispatch CLI succeeds; the launcher starts in the unit's worktree and the default command never starts anywhere; the unit's `ListAgents` record carries `agent_type = claude_code`, which only the dispatcher could have supplied because the unit never announced. Verified RED against the code before the fix: the launch log read `default|<worktree>`.
-- **Does not assert:** that a scheduled (no-pane) single spawn still uses `default_command` — `scheduler/dispatch/004` pins that path, which does not go through `dispatch`; the precedence order itself (`dispatch::tests::a_single_unit_runs_its_dispatchers_command_as_its_dispatchers_agent`, `…_falls_back_to_default_then_claude`); that the registry keeps the configured command rather than the wrapped exec line (`agent_pty::spawn_tests::configured_launch_of_reports_the_configured_command_and_its_agent`); a real agent or a real `devbox run`.
+- **Does not assert:** the precedence order itself (`dispatch::tests::a_single_unit_runs_its_dispatchers_command_as_its_dispatchers_agent`, `…_falls_back_to_default_then_claude`); that the registry keeps the configured command rather than the wrapped exec line (`agent_pty::spawn_tests::configured_launch_of_reports_the_configured_command_and_its_agent`); a real agent or a real `devbox run`.
 - **Platform coverage:** mac+linux (`#![cfg(all(feature = "e2e", unix))]`; the stand-ins are POSIX shell).
 
 ##### dispatch/single/002 — `dispatch --command <cmd> --agent opencode` starts a unit whose pane runs `<cmd>` as OpenCode, from a dispatcher running Claude Code (issue #2172).
@@ -9156,7 +9125,7 @@ These entries cover PRD #89 Phase 4: with auto-restore now the default, a user w
 - **Cost note:** one short interactive Haiku turn with one Bash call.
 
 ##### chain-smoke/claude/002 — A delegate reaches a Claude worker whose input box the user typed into and cleared only after the deck's check reads the box empty, and is delivered once.
-- **Layer:** L2 real agent, lane 2 (`tests/e2e_chain_smoke_claude.rs`, Linux only, as the check is), attached PTY: the orchestration is opened from the TUI's new-pane form and the user types into the focused worker through the TUI. Imported isolated credentials and pre-seeded project trust, as `scheduler/dispatch/013`. The orchestrator is a script that runs the real `dot-agent-deck delegate`; the worker is interactive Claude Code started directly in its pane (`Direct(Claude)`). The worker's native waiter is killed, so the doorbell is its wake path.
+- **Layer:** L2 real agent, lane 2 (`tests/e2e_chain_smoke_claude.rs`, Linux only, as the check is), attached PTY: the orchestration is opened from the TUI's new-pane form and the user types into the focused worker through the TUI. Imported isolated credentials and pre-seeded project trust, as `chain-smoke/claude/001`. The orchestrator is a script that runs the real `dot-agent-deck delegate`; the worker is interactive Claude Code started directly in its pane (`Direct(Claude)`). The worker's native waiter is killed, so the doorbell is its wake path.
 - **Agent:** Claude Code (`claude-haiku-4-5-20251001`).
 - **Asserts:** the worker's editor-probe permission settles `Armable`; the typed draft is drawn and then deleted from the input box; after the delegate the log shows a probe settled with an empty read, the empty read applied, and only then `doorbell rang`; the delegate is acknowledged with exactly one delivery; the sentinel file the test created with `O_EXCL` holds exactly the one uniquely named line; the deleted draft never became a prompt.
 - **No assumption:** since the Claude activation (Q35-28) the production rollout installs `Direct(Claude)`, so the test runs the installed `claude` with no `e2e` editor-probe assumption, and needs that release's record to be `Go` with a verified `editor_probe`, or it reports SKIP (a failure under `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`). Until the activation it ran the newest recorded release under the assumption.
@@ -9449,7 +9418,7 @@ These entries cover PRD #89 Phase 4: with auto-restore now the default, a user w
 #### pi/live
 
 ##### pi/live/001 — A REAL `pi` agent runs LIVE in a PTY-attached pane and its card renders the experimental-gated Pi identity plus a real, extension-driven status TRANSITION on the vt100 grid, with NO hook (PRD #201, CLAUDE.md rule 4).
-- **Layer:** L2 PTY-attached (the REAL `dot-agent-deck` binary driven through the vt100 `TuiDeck` harness — records a `full-stream.cast`, unlike the HEADLESS `chain-smoke/pi/001` + `scheduler/pi/001`). Mirrors `e2e_issue_dispatch_real.rs` / `e2e_chain_smoke_claude.rs` and the reference `scheduler/dispatch/013`. The bundled extension is materialized into the per-test HOME BEFORE launch (`TuiDeckBuilder::with_pi_extension`) so the deck's lazy-spawned daemon — and the pi child it spawns, which inherits that HOME — auto-discovers it at boot; `ANTHROPIC_API_KEY` + the built-binary PATH are threaded into the deck via `with_env` (the key is never printed). Launched with `DOT_AGENT_DECK_EXPERIMENTAL=1`.
+- **Layer:** L2 PTY-attached (the REAL `dot-agent-deck` binary driven through the vt100 `TuiDeck` harness — records a `full-stream.cast`, unlike the HEADLESS `chain-smoke/pi/001` + `scheduler/pi/001`). Mirrors `e2e_chain_smoke_claude.rs`. The bundled extension is materialized into the per-test HOME BEFORE launch (`TuiDeckBuilder::with_pi_extension`) so the deck's lazy-spawned daemon — and the pi child it spawns, which inherits that HOME — auto-discovers it at boot; `ANTHROPIC_API_KEY` + the built-binary PATH are threaded into the deck via `with_env` (the key is never printed). Launched with `DOT_AGENT_DECK_EXPERIMENTAL=1`.
 - **Agent:** REAL `pi` on `common::pi_test_model()` (`openai-codex/gpt-5.6-luna` by default on the stored ChatGPT login, PRD #1666), `--approve`, as a single interactive pane restored from a staged saved session. Flaky-tolerant lane-2 tier (real LLM) — run once, not looped (rule 4/5). Runtime-skipped (Decision 26) when `pi` or its credential is absent; a refused model fails.
 - **Asserts (on the rendered vt100 grid):** after detaching to the dashboard, the Pi pane's card shows a REAL, extension-driven status TRANSITION with NO hook installed — `Thinking` (extension `agent_start`→running), an Idle → running transition the daemon never produces on its own for a hook-less Pi pane (a freshly-spawned pane defaults to Idle, and `session_start` now reports Idle for parity with Claude/OpenCode/Codex, so `Thinking` — not the retired `Needs Input` — is the extension-only proof), then a settle back to `Idle` (extension `agent_settled`→finished, polled on the CURRENT grid so it can only be the post-turn settled frame — this is the turn-end→Idle mapping the fix changed, so a regression to "Needs Input" fails here) — and the card title carries the experimental-flag-gated first-class Pi identity (`Pi ·`, the `AgentType` Display, which the lowercase `pi` command never produces). Issue #622: the SETTLED card, read off its own rectangle (the live pi pane prints its tool calls on the same rows), also carries `Dir:`, a `Prmt:` row, a `bash — <command>` tool line and `Tools: N` with N > 0 beside `Idle` — before the fix it kept only `Dir:` and read `Tools: 0` although pi visibly ran its shell tool. The `Thinking` step is scanned over the rolling byte history so a transient frame still matches; generous 180s ceilings sized to confidence (Design Decision #7).
 - **Does not assert:** the transient `Working` badge or the active-tool line while the tool runs (a sub-second shell call; the fast-tier `pi_agent_event_cli` tests pin both through the real CLI, and the extension's event mapping is pinned by its TS unit tests); the exact prompt text on the `Prmt:` row (it is cut to the card's width); the orchestrator→worker delegation chain (a single live Pi pane fully satisfies rule 4; the delegate route is pinned headless by `chain-smoke/pi/001` and live through the inbox by `pi/live/002`); any specific text pi prints; the directed sentinel file (`pi_live_sentinel_4b1a.txt`) is a best-effort/logged secondary signal, not a gate, since the rendered status transition already proves the pi turn ran.
@@ -9878,7 +9847,7 @@ These entries cover PRD #80 (mouse parity for keyboard actions): every keyboard-
 #### copymode/live
 
 ##### copymode/live/001 — Copy mode yanks what a live Claude Code agent printed (PRD #385 M5).
-- **Layer:** L2 lane 2 (`tests/e2e_copy_mode_live.rs`, `#![cfg(all(unix, feature = "e2e", feature = "e2e-live"))]`), attached PTY. Imported isolated credentials and pre-seeded project trust, as `scheduler/dispatch/013`; `--allowedTools Bash Read`.
+- **Layer:** L2 lane 2 (`tests/e2e_copy_mode_live.rs`, `#![cfg(all(unix, feature = "e2e", feature = "e2e-live"))]`), attached PTY. Imported isolated credentials and pre-seeded project trust, as `chain-smoke/claude/001`; `--allowedTools Bash Read`.
 - **Agent:** interactive Claude Code on Haiku, started through the attach socket in a fixture directory whose one file is the sentinel.
 - **Asserts:** after the agent lists the directory and the sentinel file name is on screen, `Ctrl+D`, `v`, moving the copy-mode cursor onto the name, `v`, moving across it and `y` write an OSC 52 sequence carrying exactly the name; the status line reports the OSC 52-only send and the chip reads ` COMMAND `.
 - **Does not assert:** the native clipboard (the harness turns it off); paging, which `copymode/keys/001` covers.
@@ -10224,19 +10193,12 @@ Under PRD #13's terminal-relative color model there is no baked light/dark palet
 - **Does not assert:** the exact error wording (loose substring on "command" + "required"); validation of any other field; on-disk write effects.
 - **Platform coverage:** mac+linux.
 
-##### scheduler/cli/004 — `dot-agent-deck schedule add` accepts the issue-dispatch flags (`--repo`/`--max-per-run`/`--label`/`--query`, `--command` optional) and writes a `[scheduled_tasks.issue_dispatch]` sub-table that round-trips + reloads (PRD #120).
-- **Layer:** L2.
-- **Agent:** none (runs the `schedule` CLI subprocess against a live `daemon serve`).
-- **Asserts:** running `schedule add --repo acme/widgets --max-per-run 2 --label … --query …` (plus name/cron/working-dir/prompt) WITHOUT `--command` succeeds; the global `schedules.toml` gains a `[scheduled_tasks.issue_dispatch]` sub-table whose repo/max_per_run/label/query round-trip back into an `IssueDispatchConfig` through the loader; the running daemon registers the task via the add-triggered reload; and a malformed `--repo` (not `owner/name`) exits non-zero with a clear error. RED until the flags exist: today `schedule add` has no `--repo`/`--max-per-run`/`--label`/`--query`, so clap rejects the unknown `--repo` and the add exits non-zero.
-- **Does not assert:** the dispatch flow on fire (covered by `scheduler/dispatch/*`); the exact malformed-repo wording (loose substring on "repo" + owner/name/slug).
-- **Platform coverage:** mac+linux.
-
 ##### scheduler/cli/005 — `dot-agent-deck schedule add/update --shape` writes the field, `schedule list` shows it (spelling out `config-derived` when unset), a shape-only edit re-registers the task in the running daemon, and an invalid value is refused without touching the file (issue #835).
 - **Layer:** L2.
 - **Agent:** none (runs the `schedule` CLI subprocess against a live `daemon serve`).
 - **Asserts:** `schedule add --shape single` succeeds and the value round-trips through the loader, while a sibling task authored without the flag keeps `shape: None`; the running daemon registers the task via the add-triggered reload; `schedule list` prints `shape=single` for the one and `shape=config-derived` for the other; `schedule update --name … --shape orchestration:review` writes the new value AND leaves the task registered and firable, which is what makes a shape-only edit fire-affecting; and `--shape team` exits non-zero, names the field, and leaves `schedules.toml` byte-identical.
 - **Why it exists:** two halves that unit tests cannot reach. The reload half is a real regression guard — `shape` decides WHAT a fire opens, so if it is absent from the scheduler's `FireFields` diff key a shape-only edit compares equal, the previously-built callback survives with the old value captured, and `schedule update --shape single` silently does nothing until another field changes or the daemon restarts. That is the most likely path a user takes to this feature (discover the surprise, correct it in place), so it must be exercised against a *running* daemon rather than a pure diff. The other half is the user-visible CLI surface itself — the flag, the rejection, and the `list` column — driven through the real binary rather than the library, including a guard that the rejection carries no source indentation (`cargo fmt` rewrote a line-continuation into literal spaces there once, and no gate caught it).
-- **Does not assert:** what a fire actually opens for each shape (`scheduler/spawn/009`); the parse vocabulary (`SpawnShapeOverride::parse` unit tests); load-time rejection of a hand-edited typo or of `shape` + `issue_dispatch` (`config.rs` unit tests); the reuse-vs-shape rule (`decide_reuse` unit tests).
+- **Does not assert:** what a fire actually opens for each shape (`scheduler/spawn/009`); the parse vocabulary (`SpawnShapeOverride::parse` unit tests); load-time rejection of a hand-edited typo (`config.rs` unit tests); the reuse-vs-shape rule (`decide_reuse` unit tests).
 - **Platform coverage:** mac+linux.
 
 #### scheduler/spawn
@@ -10248,11 +10210,11 @@ Under PRD #13's terminal-relative color model there is no baked light/dark palet
 - **Does not assert:** the exact notification message text (loose substring on the offending path).
 - **Platform coverage:** mac+linux.
 
-##### scheduler/spawn/002 — A fire into a dir with `[[orchestrations]]` opens an orchestration tab and delivers the prompt to the `orchestrator` role; a fire into a dir without one opens a single-agent card with the prompt delivered (PRD #127 M2.1).
+##### scheduler/spawn/002 — A fire into a dir with `[[orchestrations]]` opens an orchestration tab whose roles are named by role and hands the `orchestrator` its composed context with the prompt as its task; a fire into a dir without one opens a single-agent card with the prompt delivered (PRD #127 M2.1, issue #222).
 - **Layer:** L2.
-- **Agent:** none (run-now; observes `ListAgents` tab_membership + PTY prompt echo).
-- **Asserts:** (PRD #1666 S5: the deck posts the prompt, task, remit or notice to the target pane's inbox instead of typing it, and the test reads that inbox over the attach socket; where this entry says it is delivered to, reaches or lands in a pane, read posted to that pane's inbox.) the orchestration fire registers an agent tagged as the orchestration's `orchestrator` role and the prompt is echoed by its PTY; the plain fire registers a non-orchestration single-agent card and the prompt is echoed by its PTY.
-- **Does not assert:** orchestration role layout beyond the orchestrator slot; any LLM behavior (commands are plain `cat`).
+- **Agent:** none (run-now; observes `ListAgents` tab_membership and display names, the panes' inboxes and the orchestrator's context file).
+- **Asserts:** (PRD #1666 S5: the deck posts the prompt, task, remit or notice to the target pane's inbox instead of typing it, and the test reads that inbox over the attach socket; where this entry says it is delivered to, reaches or lands in a pane, read posted to that pane's inbox.) the orchestration fire registers an `orchestrator` and a `coder` role pane whose registry display names are their role names; the orchestrator's inbox holds the one-line pointer to its composed context and not the bare prompt, and the context file its record names carries `## Delegation protocol`, `## Unattended run`, the coder's description and the prompt under `## Your task` (issue #222; verified red with the scheduled fire composing nothing: the inbox held the bare prompt); the plain fire registers a non-orchestration single-agent card with the prompt posted to its inbox.
+- **Does not assert:** any LLM behavior (commands are plain `cat`); that the orchestrator acts on the context; the TUI's pane titles (`scheduler/live/006`).
 - **Note:** every task carries a `command` (required to LOAD even for orchestration targets, whose fire is driven by the target dir's role command — so the task `command` is ignored at fire time).
 - **Platform coverage:** mac+linux.
 
@@ -10275,21 +10237,21 @@ Under PRD #13's terminal-relative color model there is no baked light/dark palet
 - **Layer:** L2 headless daemon `RunNow` with PATH recorder stubs.
 - **Agent:** synthetic Codex recorders for one plain scheduled task and one scheduled orchestration start role.
 - **Asserts:** both bare `codex` commands execute exactly as `dot-agent-deck wrap --agent codex -- codex`; neither path launches the bare recorder.
-- **Does not assert:** issue-dispatch worktree creation or prompt delivery content.
+- **Does not assert:** prompt delivery content.
 - **Platform coverage:** mac+linux.
 
 ##### scheduler/spawn/007 — A scheduler-created single-agent pane accepts a real non-`SessionStart` lifecycle report and joins it to its daemon registry record.
 - **Layer:** L2 headless real daemon (the production `RunNow → spawn_or_reuse → spawn` caller chain, the REAL `dot-agent-deck agent-event --type running` CLI, and `ListAgents`; no attached TUI or LLM).
 - **Agent:** none (synthetic — a long-lived `cat` schedule gives the real CLI a stable generated pane id and daemon registry agent id).
 - **Asserts:** `RunNow` creates a registry record through the scheduler's production spawn callback; the real non-`SessionStart` lifecycle CLI exits successfully using that record's pane and agent ids; and a later `ListAgents` returns the same record with a joined `Thinking` live snapshot rather than `live = None`.
-- **Does not assert:** the TUI-rendered reconnect symptom (`session/live/012`); issue-dispatch worktree creation; prompt-delivery contents.
+- **Does not assert:** the TUI-rendered reconnect symptom (`session/live/012`); prompt-delivery contents.
 - **Platform coverage:** mac+linux.
 
 ##### scheduler/spawn/008 — A scheduled fire opens the orchestration a repo DECLARES as its default, past a roleless block in slot 0 and past the one that merely comes first (issue #704).
 - **Layer:** L2 (headless `dot-agent-deck daemon serve` driven via `RunNow`, same shape as `scheduler/spawn/002`).
 - **Agent:** none (every spawnable role runs `cat`, which echoes the delivered prompt).
 - **Asserts:** (PRD #1666 S5: the deck posts the prompt, task, remit or notice to the target pane's inbox instead of typing it, and the test reads that inbox over the attach socket; where this entry says it is delivered to, reaches or lands in a pane, read posted to that pane's inbox.) a fire into a dir whose `.dot-agent-deck.toml` holds a ROLELESS block, then `first-real`, then `chosen` carrying `default = true`, registers an agent whose `TabMembership::Orchestration` names **`chosen`** — not a single-agent card, and not `first-real` — and the scheduled prompt is echoed by that orchestrator's PTY.
-- **Why it exists:** the two paths that answer "which orchestration when none was named" disagreed. The bare `dispatch --orchestration=` form took the first ROLE-BEARING block; this one took `orchestrations.first()` and degraded to a single-agent card when that entry was roleless — so a scheduled `issue_dispatch` and a bare dispatch rooted at the same repo opened different things, and in the roleless case the scheduler opened nothing while `--list-targets` was still offering a target. Both halves are verified load-bearing: reverting `decide_target` to `orchestrations.first()` fails at the first assertion (a single-agent card, `tab_membership: None`), and reverting it to "first role-bearing" fails at the second (`first-real` instead of `chosen`).
+- **Why it exists:** the two paths that answer "which orchestration when none was named" disagreed. The bare `dispatch --orchestration=` form took the first ROLE-BEARING block; this one took `orchestrations.first()` and degraded to a single-agent card when that entry was roleless — so a scheduled task and a bare dispatch rooted at the same repo opened different things, and in the roleless case the scheduler opened nothing while `--list-targets` was still offering a target. Both halves are verified load-bearing: reverting `decide_target` to `orchestrations.first()` fails at the first assertion (a single-agent card, `tab_membership: None`), and reverting it to "first role-bearing" fails at the second (`first-real` instead of `chosen`).
 - **Does not assert:** the diagnostic text emitted when the choice IS implicit (the `default_orchestration` unit tests own the wording); the dispatch side of the same rule (`orchestration/dispatch/004`); role layout beyond the orchestrator slot (`scheduler/spawn/002`).
 - **Platform coverage:** mac+linux.
 
@@ -10298,105 +10260,10 @@ Under PRD #13's terminal-relative color model there is no baked light/dark palet
 - **Agent:** none (every spawnable role runs `cat`, which echoes the delivered prompt; the forced-single task runs `touch <marker>; exec cat`).
 - **Asserts:** (PRD #1666 S5: the deck posts the prompt, task, remit or notice to the target pane's inbox instead of typing it, and the test reads that inbox over the attach socket; where this entry says it is delivered to, reaches or lands in a pane, read posted to that pane's inbox.) three tasks pointed at ONE dir defining `team` plus `other` (`default = true`) diverge only by their `shape` scalar — `shape = "single"` registers a NON-orchestration card, drops the `SINGLE_SHAPE_CMD_RAN` marker (so the task's own `command` genuinely ran, not merely a card opened), echoes the prompt, and leaves the orchestration-role count at **0**; `shape = "orchestration:team"` registers a `TabMembership::Orchestration` naming **`team`** rather than the `default = true` `other`, with the prompt echoed; `shape = "orchestration:nope"` surfaces a notification on daemon stderr naming **`nope`** and listing **`team`**, spawns **nothing** (agent count unchanged after a settle), and leaves the daemon alive.
 - **Why it exists:** the shape used to be derivable ONLY from the target dir, so `resolved_target: None` sent every schedule through `decide_target` and any `working_dir` defining `[[orchestrations]]` fired a full team while silently ignoring the task's `command` — there was no way to say "one agent HERE", in the repo whose skills and git remote the task needs. The marker assertion is what separates this from `scheduler/spawn/002`: a single-agent card alone would not prove the ignored-`command` half of the defect is fixed. The unknown-name case pins the other half of the contract — an unresolvable shape must fire NOTHING, because degrading to a different shape is the same silent surprise with extra steps.
-- **Does not assert:** the `shape` vocabulary's parse rules (the `SpawnShapeOverride::parse` unit tests own those), load-time rejection of a typo or of `shape` + `issue_dispatch` (`config.rs`'s `shape_*` unit tests), the CLI write doors (`schedule_cli.rs`'s `add_*`/`update_*` unit tests), or the config-derived path with no shape at all (`scheduler/spawn/002` and `/008`).
+- **Does not assert:** the `shape` vocabulary's parse rules (the `SpawnShapeOverride::parse` unit tests own those), load-time rejection of a typo (`config.rs`'s `shape_*` unit tests), the CLI write doors (`schedule_cli.rs`'s `add_*`/`update_*` unit tests), or the config-derived path with no shape at all (`scheduler/spawn/002` and `/008`).
 - **Platform coverage:** mac+linux.
 
 #### scheduler/dispatch
-
-##### scheduler/dispatch/001 — Firing an `issue_dispatch` task clones the repo, creates a per-issue worktree on `agent/issue-<n>`, and spawns an agent into it with the substituted prompt (PRD #120 M2.1–M2.3).
-
-- **Claim coverage (PRD #421 Phase 2):** dispatches two issues in each of three cases: no repo labels, a triage token denied provisioning an existing label, and a missing label whose first provisioning attempt fails with HTTP 502. Both issues receive the label and their prompts; forced provisioning happens before the first issue edit, once for the healthy and denied cases and exactly twice when recovering the missing label. The offline stub rejects adding an unprovisioned label.
-- **Layer:** L2 (headless `dot-agent-deck daemon serve` driven via the `RunNow` control message — no PTY/grid, same shape as `scheduler/spawn/*`). All GitHub access is isolated offline behind a stub `gh` on PATH (`issue list`/`pr list` → canned JSON; `repo clone` → `git clone` of a local one-commit fixture remote that carries a committed `.dot-agent-deck.toml`).
-- **Agent:** none (run-now; the fixture orchestration role runs `cat`, which echoes the delivered prompt).
-- **Asserts:** (PRD #1666 S5: the deck posts the prompt, task, remit or notice to the target pane's inbox instead of typing it, and the test reads that inbox over the attach socket; where this entry says it is delivered to, reaches or lands in a pane, read posted to that pane's inbox.) the repo is cloned to `<working_dir>/<name>`, the worktree appears at `<clone>/.worktrees/issue-7` with branch `agent/issue-7` (via `git`), and an `orchestrator`-role agent rooted at that worktree (`orchestration_cwd`) receives the substituted per-issue prompt (`ISSUEDISPATCH-7`, echoed by `cat`).
-- **Does not assert:** the single-agent-card branch (covered by `scheduler/dispatch/004`); fetch+pull refresh of an existing clone; the exact `gh` argv (covered by the pure-data `issue_dispatch` unit tests).
-- **Platform coverage:** mac+linux.
-
-##### scheduler/dispatch/002 — A second fire with no intervening close skips an issue whose worktree already exists: no re-clone error, no duplicate spawn, and the skip is surfaced (PRD #120 M2.2 idempotency, primary signal).
-- **Layer:** L2 (as `scheduler/dispatch/001`).
-- **Agent:** none (run-now; observes the registry orchestrator count + on-disk worktree/clone + daemon stderr).
-- **Asserts:** the first fire creates the issue-7 worktree and one orchestrator agent; a second fire leaves the worktree and clone in place, does NOT grow the orchestrator count beyond one (no duplicate spawn), and surfaces a skip for the already-claimed issue.
-- **Does not assert:** the open-PR secondary signal (covered by `scheduler/dispatch/003`); the exact skip-message wording (loose substring on the issue key / "skip").
-- **Platform coverage:** mac+linux.
-
-##### scheduler/dispatch/003 — An issue whose `gh pr list` reports an open PR on `agent/issue-<n>` is skipped while a sibling issue with no PR dispatches (PRD #120 M2.2 idempotency, secondary signal).
-- **Layer:** L2 (as `scheduler/dispatch/001`; the stub `gh pr list --head agent/issue-7` returns a non-empty array, while issue 8 returns `[]`).
-- **Agent:** none (run-now; observes per-issue worktrees + orchestrator count).
-- **Asserts:** issue 8 (no PR) dispatches — worktree present, orchestrator agent running — proving the flow ran; issue 7 (open PR) is skipped — no `issue-7` worktree, and the run's orchestrator count is one.
-- **Does not assert:** parsing `Closes #n` from PR bodies (the check keys on the deterministic head branch only); the worktree-exists primary signal (covered by `scheduler/dispatch/002`).
-- **Note:** a control issue (8, no PR) is included so "the flow ran AND issue 7 was skipped" is observable from end-state alone.
-- **Platform coverage:** mac+linux.
-
-##### scheduler/dispatch/004 — Issue-dispatch orchestration-role and single-agent Codex spawns both use the Wrapper strategy (PRD #120 M2.3, PRD #20 blocker 3).
-- **Layer:** L2 (as `scheduler/dispatch/001`; two `issue_dispatch` tasks, one fixture remote with a committed Codex orchestration and one without; `default_command = codex`; PATH recorders execute `cat` after recording argv so prompt delivery remains observable).
-- **Agent:** synthetic Codex recorders (run-now; observes `ListAgents` tab_membership + spawn cwd + PTY prompt echo + launch argv).
-- **Asserts:** (PRD #1666 S5: the deck posts the prompt, task, remit or notice to the target pane's inbox instead of typing it, and the test reads that inbox over the attach socket; where this entry says it is delivered to, reaches or lands in a pane, read posted to that pane's inbox.) the orchestration clone spawns an `orchestrator`-role agent in its worktree and receives `ORCHDISP-11`; the plain clone spawns a non-orchestration card in its worktree and receives `PLAINDISP-22`; both launch records are exactly `dot-agent-deck wrap --agent codex -- codex`, never bare Codex.
-- **Does not assert:** the clone/worktree/branch derivation (covered by `scheduler/dispatch/001`); the orchestration-vs-card branch outside the dispatch path (covered by `scheduler/spawn/002`).
-- **Platform coverage:** mac+linux.
-
-##### scheduler/dispatch/005 — When `gh` returns more open issues than `max_per_run`, only the first N (in returned order) get worktrees + spawns; the rest are left untouched (PRD #120 M3.1 cap).
-- **Layer:** L2 (as `scheduler/dispatch/001`; the stub returns five issues while `max_per_run = 2`, so the flow's own cap — not the stub — bounds the run).
-- **Agent:** none (run-now; observes per-issue worktrees + orchestrator count).
-- **Asserts:** issues 1 and 2 are dispatched — worktree present **and** an orchestrator agent registered against it, waited for as two separate steps because they are two steps of the dispatch — issues 3–5 are left untouched (no worktrees), and exactly two orchestrator agents exist.
-- **Does not assert:** issue ordering/scoring beyond "returned order" (out of scope per the PRD); the label/query filters (pure-data `issue_dispatch` argv tests cover those).
-- **Platform coverage:** mac+linux.
-
-##### scheduler/dispatch/006 — Closing a dispatched tab removes its worktree from disk and `git worktree list` while preserving the clone (PRD #120 M2.4 tab-close → cleanup plumbing).
-
-- **Claim coverage (PRD #421 M2.3):** asserts no GitHub calls arrive on close (including label removal, comment DELETE or another release), and claim state stays unchanged.
-- **Layer:** L2 (as `scheduler/dispatch/001`; close is driven via the `StopAgent` control message on the dispatched orchestrator).
-- **Agent:** none (run-now to dispatch; `StopAgent` to close; observes on-disk worktree/clone + `git worktree list`).
-- **Asserts:** after dispatch the issue worktree exists; after closing the tab the worktree is gone from disk and from `git worktree list`, while the clone directory remains.
-- **Does not assert:** the in-deck close gesture (`Ctrl+w`) — the daemon-side close→cleanup contract is exercised over the protocol; auto-restoration of dispatched tabs (out of scope per the PRD).
-- **Platform coverage:** mac+linux.
-
-##### scheduler/dispatch/007 — One issue's dispatch failing (a simulated `gh` error for that issue) does not abort the others, and the failure is surfaced as a notification, not swallowed (PRD #120 M3.2 per-issue resilience).
-- **Layer:** L2 (as `scheduler/dispatch/001`; the stub `gh pr list --head agent/issue-11` exits non-zero while issue 10 is healthy).
-- **Agent:** none (run-now; observes survivor worktrees + orchestrator count + daemon stderr).
-- **Asserts:** issue 10 still dispatches (worktree + orchestrator agent) despite issue 11 failing; issue 11 produces no worktree; and a failure referencing issue 11 is surfaced through the notifier (daemon stderr).
-- **Does not assert:** cross-repo fan-out resilience (one repo per task — removed from scope); the exact failure-message wording (loose substring on the issue 11 key).
-- **Platform coverage:** mac+linux.
-
-##### scheduler/dispatch/008 — An issue dispatched, then closed without a PR (worktree removed, branch left behind), is re-dispatched on a later fire: the worktree is re-created and an agent spawns again, with no failure surfaced (PRD #120 B1 — `worktree add` must tolerate the leftover `agent/issue-<n>` branch).
-
-- **Claim coverage (PRD #421 Phase 2):** a preliminary dispatch to issue 6 supplies a genuine claim body, including this daemon's host field. Issue 7 is seeded with a byte-copy authored by another account; dispatch must ignore that forgery and POST its own authenticated record. Re-dispatch PATCHes the deck-owned ID with a changed body and a later `updated_at`, leaves one own record beside the unchanged foreign comment, and never PATCHes the foreign ID. The GitHub stub preserves `updated_at` on byte-identical body edits. GitHub state is not fixture-edited between issue 7's dispatch and re-dispatch.
-- **Layer:** L2 (as `scheduler/dispatch/001`; first run-now to dispatch, `StopAgent` to close, second run-now while the stub still reports the issue open with no PR).
-- **Agent:** none (source-claim run-now, issue-7 run-now ×2 + `StopAgent`; orchestration roles run `cat`; observes persisted GitHub comments, the re-created worktree, a re-spawned orchestrator, and daemon stderr).
-- **Asserts:** after close the worktree is gone but branch `agent/issue-7` survives; the second fire re-creates the issue-7 worktree and spawns the orchestrator again; no per-issue failure (`failed:` / "already exists") is surfaced.
-- **Does not assert:** the exact branch-reattach git mechanics (probe vs. retry-without-`-b`) — only the observable re-dispatch; behavior when an open PR exists (covered by `scheduler/dispatch/003`).
-- **Platform coverage:** mac+linux.
-
-##### scheduler/dispatch/009 — Closing ONE role of a multi-role orchestration dispatch leaves the shared issue worktree on disk; only closing the LAST role removes it, clone preserved (PRD #120 S1 — refcount the worktree, remove on last close).
-- **Layer:** L2 (as `scheduler/dispatch/001`; the fixture remote commits a two-role `[[orchestrations]]` config — `orchestrator` + `reviewer`, both `cat` — so a dispatch opens two role panes sharing one `orchestration_cwd`).
-- **Agent:** none (run-now to dispatch; `StopAgent` per role; observes on-disk worktree + `git worktree list` + clone dir).
-- **Asserts:** both role panes spawn into the same issue worktree; closing the reviewer leaves the worktree present (disk + `git worktree list`); closing the orchestrator (last role) removes the worktree while the clone directory remains.
-- **Does not assert:** the refcount/registry internals (counted at spawn, decremented per close) — only the observable last-close-removes contract; the single-role close path (covered by `scheduler/dispatch/006`).
-- **Platform coverage:** mac+linux.
-
-##### scheduler/dispatch/011 — A fired `issue_dispatch` task surfaces its per-issue card LIVE on an already-attached TUI — the user-visible showcase the headless `scheduler/dispatch/001-009` family can't observe (PRD #120 M2.3 live surfacing).
-- **Layer:** L2 PTY (the real `dot-agent-deck` binary in an isolated PTY via the `TuiDeck` harness, asserted on the rendered vt100 grid — same harness as `scheduler/live/*`, NOT the headless `daemon serve` of `scheduler/dispatch/001-009`). Composes the OFFLINE GitHub seam (stub `gh` on PATH: `issue list`/`pr list` → canned JSON, `repo clone` → `git clone` of a local one-commit fixture remote with NO `.dot-agent-deck.toml`) with the live-fire seam (`DOT_AGENT_DECK_SCHEDULES` loaded by the lazily-spawned daemon; fire via the `RunNow` control message over the deck's attach socket). The dispatch behavior is ungated, so the env carries no `DOT_AGENT_DECK_EXPERIMENTAL`; `default_command = cat` (via `DOT_AGENT_DECK_CONFIG`) makes the dispatched single-agent card a long-lived `cat`.
-- **Agent:** none (run-now; the dispatched single-agent card runs `cat`, no real LLM, no real GitHub).
-- **Asserts:** after the fire the daemon registers the dispatched agent under the schedule's friendly name `github-issues` (precondition), then a per-issue card surfaces LIVE on the rendered dashboard — its `Dir:` line shows the issue worktree basename `issue-7` (the per-issue identity) and its title shows the schedule name `github-issues`.
-- **Does not assert:** the clone/worktree/branch derivation or skip/dedup/cap/cleanup logic (covered by the headless `scheduler/dispatch/001-009`); the orchestration-tab dispatch path (NOT live-surfaced by `spawn` — rebuilt by the TUI's hydration path on reconnect, the #140 session-partitioning concern); prompt-echo delivery into the card.
-- **Platform coverage:** mac+linux.
-
-##### scheduler/dispatch/012 — A worktree-present second fire short-circuits to a SKIP BEFORE the open-PR check, so a transient `gh pr list` error on that issue never surfaces as a failure (PRD #120 / Greptile P1 regression guard — primary signal short-circuits the secondary, commit 212bc73).
-
-- **Claim coverage (PRD #421 / #483):** a fire dispatching nothing makes no additional label provisioning, issue edit or comment write.
-- **Layer:** L2 (as `scheduler/dispatch/001`; first run-now dispatches issue 7, then the stub is armed so `gh pr list --head agent/issue-7` exits non-zero, then a second run-now fires with the worktree already present).
-- **Agent:** none (run-now ×2; observes the orchestrator count + on-disk worktree/clone + daemon stderr).
-- **Asserts:** the second fire does NOT grow the orchestrator count (no duplicate spawn/re-creation), surfaces an `IssueDispatchSkipped` ("already-claimed issue #7") for the present worktree, does NOT surface an `IssueDispatchFailed` ("issue #7 … failed") despite the armed `gh pr list` error, and leaves the worktree and clone in place.
-- **Does not assert:** the worktree-absent path that DOES consult the open-PR signal and propagates a `gh` error as a failure (covered by `scheduler/dispatch/007`); the plain worktree-present skip without a PR-check hazard (covered by `scheduler/dispatch/002`); the exact skip/failure wording (loose substring on the issue-7 key).
-- **Note:** the fix is in current code, so this is GREEN as a regression guard, not RED-first; it pins that the primary (worktree-exists) signal short-circuits the secondary (open-PR) check, which `scheduler/dispatch/002` cannot catch because it never forces the PR check to error.
-- **Platform coverage:** mac+linux.
-
-##### scheduler/dispatch/013 — A fired `issue_dispatch` task against an ORCHESTRATION repo drives the GENUINE `gh` → clone → per-issue worktree → real-agent path against LIVE GitHub, and the dispatched orchestration must surface LIVE as an orchestration TAB (with its orchestrator + worker role panes) on the already-attached TUI — the real-scenario multi-agent showcase (CLAUDE.md rule 4) a `cat`/stub stand-in can never prove (PRD #120).
-- **Layer:** L2 PTY (the real `dot-agent-deck` binary in an isolated PTY via the `TuiDeck` harness, asserted on the rendered vt100 grid — same harness as `scheduler/dispatch/011`). REAL seams, no stand-ins: REAL `gh` on the normal PATH (no `gh` stub) really enumerates/PR-checks/clones against live GitHub, with `GITHUB_TOKEN` threaded through the scrubbed deck env so the daemon's `gh` inherits auth; the clone's `[[orchestrations]]` resolves to two FULLY INTERACTIVE `claude` role panes pinned to Haiku (`claude-haiku-4-5-20251001`, `--allowedTools Bash`, no `-p`); the freshly-built `dot-agent-deck` binary's dir is prepended to the deck→daemon→agents PATH (`with_env("PATH", …)` wins over the harness scrub) so the orchestrator's `dot-agent-deck delegate --to worker` resolves. The dispatch behavior is ungated, so the env carries no `DOT_AGENT_DECK_EXPERIMENTAL`; the fire is driven by `RunNow` over the attach socket.
-- **Fixture:** the permanent public repo `vfarcic/dot-agent-deck-tests` — a committed `DISPATCH_E2E_SENTINEL.md`, a `.dot-agent-deck.toml` with `[[orchestrations]] name = "issue-work"` (roles `orchestrator` (start) + `worker`, both Haiku `claude`), and a PERMANENT open issue #1 labelled `agent-dispatch-test`. The schedule filters on that label with `max_per_run = 1`, so ONLY issue #1 is enumerated (deterministic). An issue dispatch hands the schedule's `prompt` to the orchestrator verbatim, with no orchestrator context, so that prompt tells the orchestrator not to do the work itself and gives it the exact `dot-agent-deck delegate --to worker --task '…'` command. Both role panes share the per-issue worktree cwd (pre-trusted in the per-test HOME so claude's first-run gates clear with no keystroke). Clone + worktree live under a `common::harness_tempdir()` removed on drop.
-- **Agent:** REAL Claude Code (Haiku) ×2 role panes, cheap interactive turns (<$0.05/run). Flaky-tolerant lane-2 tier (real LLM + real network) — run once, not looped (rule 4). Runtime-skipped (Decision 26) when the `claude` CLI/credentials or `GITHUB_TOKEN` are absent.
-- **Asserts:** after the fire the daemon registers both dispatched orchestration role agents under their role names, `orchestrator` and `worker` (precondition proving the live clone, worktree and spawn happened). Since `orchestration/dispatch/002`, role panes carry their role names, matching the interactive `Ctrl+n` path, rather than the shared schedule name `github-issues`. The dispatched orchestration then surfaces live as an `issue-work` tab (the fixture's orchestration name) in the attached TUI without reconnecting. Without the live orchestration surface, role panes would appear as flat dashboard cards until hydration. After switching to the tab, within 150 s the worker's inbox holds an Acknowledged message sent from the orchestrator's pane (matched by pane: on this start path the sender carries no role name), and `DISPATCH_E2E_SENTINEL.md` is on the worker pane's own screen (its pane snapshot, not the tab's combined stream, which the orchestrator listing the files itself would also satisfy). Agents are instructed not to push or open PRs, and the test best-effort probes for a pushed `agent/issue-1` branch. The deck itself makes best-effort claim writes, provisioning/adding `agent-deck/claimed` and creating/editing a claim comment when permitted. With a read-only token those writes were denied, the claim-failure notice appeared and dispatch succeeded (PRD #421 M2.4, verified 2026-10-27).
-- **Does not assert:** a report from the worker back to the orchestrator; exact agent phrasing; the clone/worktree/branch derivation or skip/dedup/cap/cleanup logic (covered by the headless `scheduler/dispatch/001-009` and the deterministic-stub `scheduler/dispatch/011-012`); the single-agent live-surfacing path (covered by `scheduler/dispatch/011`).
-- **Platform coverage:** mac+linux.
 
 ##### scheduler/dispatch/014 — Concurrent bootstrap delays retain each seed until its recipient consumes it.
 - **Layer:** L2 synthetic, lane 2 (`tests/e2e_inbox_seeds_live.rs`; retained in the credentialed target with the real seed scenarios).
@@ -10431,102 +10298,6 @@ Under PRD #13's terminal-relative color model there is no baked light/dark palet
 - **Agent:** Claude Code, Haiku.
 - **Asserts:** The dispatch task-file and client PostMessage paths preserve their line breaks, acknowledge one message per task, append each unique sentinel once and exclude deck content from human prompt history without a doorbell.
 - **Does not assert:** Other agent implementations or keyboard-submitted human prompts.
-- **Platform coverage:** mac+linux.
-
-##### scheduler/dispatch/029 — Claim failures preserve dispatch, and a transient authenticated-account lookup failure is retried for the next issue.
-
-- **Layer:** L2 synthetic, lane 1 (`tests/e2e_issue_dispatch.rs`), real daemon with an offline stateful gh stub rejecting writes with HTTP 403 or failing the first `gh api user` call with HTTP 502.
-- **Agent:** none (orchestration role runs cat).
-- **Asserts:** agent spawn and prompt delivery succeed; one scheduler claim-failure message identifies issue, repo, task, label and record outcomes separately from dispatch success/failure; record creation is attempted despite provisioning failure, and denied writes leave GitHub state unchanged. In the transient-lookup case, the first issue's notice names the record failure, the second issue gets a POSTed claimant record owned by the authenticated numeric account id, and the failed lookup is attempted again rather than cached.
-- **Does not assert:** real GitHub permissions, live agents, claim gating, TTL or a kill switch.
-- **Platform coverage:** mac+linux.
-
-##### scheduler/dispatch/030 — An issue whose agent fails to spawn writes no GitHub claim.
-
-- **Layer:** L2 synthetic, lane 1 (`tests/e2e_issue_dispatch.rs`), offline gh and a missing orchestration executable.
-- **Agent:** none.
-- **Asserts:** issue worktree preparation is reached, dispatch failure is surfaced, no agent runs for the issue, and no label provisioning, issue edit or comment write occurs.
-- **Does not assert:** failures before spawn (covered by scheduler/dispatch/007); a real agent or real GitHub.
-- **Platform coverage:** mac+linux.
-
-##### scheduler/dispatch/031 — Hanging claim calls respect both the per-call timeout and a shared run budget without holding the dispatch queue.
-
-- **Layer:** L2 synthetic, lane 1 (`tests/e2e_issue_dispatch.rs`), real daemon and offline gh stub hanging either issue 7's label write or every claim-path call while leaving enumeration, PR checks and cloning healthy.
-- **Agent:** none (orchestration roles run `cat`).
-- **Asserts:** with `DOT_AGENT_DECK_ISSUE_CLAIM_TIMEOUT_MS=1500`, issues 7 and 8 both spawn agents; issue 8 spawns within 20 seconds of observing the hanging call and receives its prompt and GitHub claim; exactly one claim-failure notification names issue 7's timed-out label step and both claim outcomes, separately from dispatch failure. With a 5000 ms per-call timeout and `DOT_AGENT_DECK_ISSUE_CLAIM_BUDGET_MS=3000`, a three-issue run finishes dispatch within 15 seconds, delivers each prompt and raises one claim-failure notice per issue; later notices name the exhausted budget, and no further claim calls occur after the first hanging call exhausts it.
-- **Does not assert:** real GitHub latency, live agents, output byte budgets or notification sanitisation.
-- **Platform coverage:** mac+linux.
-
-##### scheduler/dispatch/032 — A fresh foreign claim gates dispatch and names its claimant.
-
-- **Layer:** L2 (headless daemon, offline stateful GitHub stub; lane 1).
-- **Agent:** synthetic `cat` orchestration.
-- **Asserts:** a fresh COLLABORATOR claim skips issue 7 with schedule, machine and actual GitHub login attribution; unclaimed issue 8 dispatches, as do issues 9 and 10 where NONE and CONTRIBUTOR authors copy and freshly edit the collaborator's full claim body. With an hourly cron and a 3-hour reader TTL, a 24-hour-old trusted claim stating a 168-hour lifetime skips and stays intact, while an equally old legacy-format claim without the lifetime dispatches; gating remains enabled.
-- **Does not assert:** real GitHub permissions or agent work.
-- **Platform coverage:** mac+linux.
-
-##### scheduler/dispatch/033 — A stale foreign claim permits dispatch and a new own record advances freshness.
-
-- **Layer:** L2 (headless daemon, offline stateful GitHub stub; lane 1).
-- **Agent:** synthetic `cat` orchestration.
-- **Asserts:** foreign record and label event older than the TTL permit dispatch; the foreign record stays intact and the own record has a current update time.
-- **Does not assert:** a live GitHub clock.
-- **Platform coverage:** mac+linux.
-
-##### scheduler/dispatch/034 — Workspace loss recovers from an own dead claim without intervening GitHub writes.
-
-- **Layer:** L2 (headless daemon, offline stateful GitHub stub; lane 1).
-- **Agent:** synthetic `cat` orchestration.
-- **Asserts:** SIGKILL and removal of daemon state, clone and worktree followed by a fresh daemon permits redispatch; an additional stale foreign record permits it, a live foreign record gates it; no repo write occurs between fires.
-- **Does not assert:** graceful-close cleanup or real GitHub operations.
-- **Platform coverage:** mac+linux.
-
-##### scheduler/dispatch/035 — Default and explicit false kill switches preserve claim writes.
-
-- **Layer:** L2 (headless daemon, offline stateful GitHub stub; lane 1).
-- **Agent:** synthetic `cat` orchestration.
-- **Asserts:** gating omitted or false dispatches a fresh foreign-claimed issue and writes an own claim alongside the unchanged foreign record.
-- **Does not assert:** CLI authoring of these file-only keys.
-- **Platform coverage:** mac+linux.
-
-##### scheduler/dispatch/036 — A worktree skip refreshes the owner record at most once per half-TTL.
-
-- **Layer:** L2 (headless daemon, offline stateful GitHub stub; lane 1).
-- **Agent:** synthetic `cat` orchestration.
-- **Asserts:** with gating enabled, omitted, false, or disabled at load for a daily TTL of 48 hours, a worktree-backed own record older than half-TTL receives one changed-body edit; the next fire skips without another edit or spawn. Two fresh worktree skips cost exactly one account lookup and two comments reads with per_page=100, no events or writes, plus issue enumeration and the open-PR barrier's PR check.
-- **Does not assert:** elapsed wall-clock hours; GitHub timestamps are fixture data.
-- **Platform coverage:** mac+linux.
-
-##### scheduler/dispatch/037 — A TTL below twice the longest cron gap plus one hour disables gating with a warning.
-
-- **Layer:** L2 (headless daemon, offline stateful GitHub stub; lane 1).
-- **Agent:** synthetic `cat` orchestration.
-- **Asserts:** a weekday schedule with TTL 100 hours loads, emits a scheduler warning naming claim_gating is OFF for the task, and dispatches a freshly foreign-claimed issue.
-- **Does not assert:** the full cron-validation matrix.
-- **Platform coverage:** mac+linux.
-
-##### scheduler/dispatch/038 — Removing the claim label releases a fresh foreign claim.
-
-- **Layer:** L2 (headless daemon, offline stateful GitHub stub; lane 1).
-- **Agent:** synthetic `cat` orchestration.
-- **Asserts:** a later `unlabeled` event permits issue 7 to dispatch despite a fresh foreign record; the foreign comment stays intact and an own record is written; an otherwise equivalent issue whose label is still present skips with foreign claimant attribution and starts no worktree.
-- **Does not assert:** real GitHub label removal permissions or human UI interactions.
-- **Platform coverage:** mac+linux.
-
-##### scheduler/dispatch/039 — A failed claim read permits dispatch with an explanatory warning.
-
-- **Layer:** L2 (headless daemon, offline stateful GitHub stub; lane 1).
-- **Agent:** synthetic `cat` orchestration.
-- **Asserts:** HTTP 502 from events, comments or account reads permits dispatch despite a fresh foreign claim, with an unchecked-claims explanation and a recovered own claim write. Hanging each of those reads exhausts a shared two-second budget across three issues; all three dispatch unchecked without IssueDispatchFailed, and the exact claim-call count is bounded at the hanging step with no subsequent write.
-- **Does not assert:** live GitHub outages or post-spawn write timeouts (scheduler/dispatch/031).
-- **Platform coverage:** mac+linux.
-
-##### scheduler/dispatch/040 — A failed or timed-out refresh preserves a clean worktree skip.
-
-- **Layer:** L2 (headless daemon, offline stateful GitHub stub; lane 1).
-- **Agent:** synthetic `cat` orchestration.
-- **Asserts:** an aged own claim backed by a worktree still skips cleanly when PATCH returns HTTP 502 or comments/account/events/PATCH hangs to the shared budget; the record, worktree and running agent survive, with no IssueDispatchFailed or claim-failure notification. Exact claim-call counts stop at the failed step; an open-PR sibling proves the run finishes.
-- **Does not assert:** live GitHub outages, real agent work or the open-PR short-circuit (scheduler/dispatch/012).
 - **Platform coverage:** mac+linux.
 
 #### scheduler/pi
@@ -10701,13 +10472,6 @@ Under PRD #13's terminal-relative color model there is no baked light/dark palet
 - **Agent:** the shimmed `stub-repick-authoring` authoring agent (records spawn cwd + the gated-delivered seed).
 - **Asserts:** (PRD #1666 S5: the seed is posted to the authoring agent's inbox; the recorder shim posts its SessionStart and hands its pane to the shared profiled agent, which the deck types its doorbell into under the e2e stand-in profile, selected from the daemon's own environment, and which answers it with `inbox fetch` and records what it fetched, so the seed it records is the one posted.) pressing `e` (Edit) opens the dir picker started at the row's `working_dir` (`ROWDIRALPHA`); going UP one level (`h`) and descending into the DIFFERENT sibling `PICKDIRBRAVO` (double-click, confirmed via its `INNERMARK` child) then confirming with Space, and submitting via `[Submit]`, spawns the seeded authoring agent whose recorded seed — once delivered through its `EDITPROMPTF3` prompt line (which follows the `working_dir:` line) — carries `PICKDIRBRAVO` but ZERO occurrences of the row's stale `ROWDIRALPHA`. RED today: the edit seed appends the row's `working_dir: .../ROWDIRALPHA` as a conflicting current value alongside the picked `working_dir DEFAULT: .../PICKDIRBRAVO`.
 - **Does not assert:** the unchanged-pick / pre-fill path (covered by `scheduler/form/003`); the in-`src` `build_schedule_authoring_mode` seed unit tests (the coder's); the Add path (covered by `scheduler/form/002`).
-- **Platform coverage:** mac+linux.
-
-##### scheduler/form/007 — Selecting the `schedule: issues` Mode option seeds the authoring agent with ISSUE-DISPATCH instructions (calls `schedule add --repo …`, gathers `max_per_run`), distinct from the plain `schedule` seed (PRD #120).
-- **Layer:** L2 (drives the real new-pane dialog via PTY — the issue-dispatch option lives on the Ctrl+n Mode cycler, not the mode-locked manager form, so this drives Ctrl+n directly; observed via a `stub-issue-authoring` recorder shim on disk that records the gated-delivered seed). `default_command = "stub-issue-authoring"`; the deck is launched with `DOT_AGENT_DECK_EXPERIMENTAL=0`, since the option graduated from the flag (issue #193).
-- **Agent:** the shimmed `stub-issue-authoring` authoring agent (records the gated-delivered seed).
-- **Asserts:** (PRD #1666 S5: the seed is posted to the authoring agent's inbox; the recorder shim posts its SessionStart and hands its pane to the shared profiled agent, which the deck types its doorbell into under the e2e stand-in profile, selected from the daemon's own environment, and which answers it with `inbox fetch` and records what it fetched, so the seed it records is the one posted.) opening the new-pane form (Ctrl+n → Space confirms the dir) and cycling the Mode field to the `schedule: issues` option (waited on via the selection-dependent ` … — schedule: issues mode ` title), then submitting via `[Submit]`, spawns the seeded authoring agent whose recorded seed contains the issue-dispatch guidance `schedule add --repo` AND `max_per_run` — neither present in the plain `schedule` seed (which calls `schedule add --name`).
-- **Does not assert:** the option's visibility with the flag off (covered by `prompt/new-pane/010`); the CLI write the agent ultimately performs (covered by `scheduler/cli/004`); the full seed-prompt text (loose substring on the issue-dispatch-specific tokens); the plain `schedule` seed (covered by `scheduler/form/002`).
 - **Platform coverage:** mac+linux.
 
 #### scheduler/idle-worker
@@ -10967,6 +10731,13 @@ Since PRD #1666 S5 the deck types nothing into the orchestrator: its idle, waiti
 - **Does not assert:** the title after a detach/reattach, or a reattach with several runs (`orchestration/dispatch/005`); that a client start is refused against a numbered title, or that a run's title is freed when it ends (`orchestration/identity/008`); suffix ordering, the length cap and the canonical-name case (`a_daemon_spawned_run_takes_the_first_free_suffix_of_its_title` in `src/state.rs`); the desktop Dashboard's group titles, which read the same `display_title`.
 - **Platform coverage:** mac+linux.
 
+##### scheduler/live/006 — A scheduled orchestration's panes are titled by role in an attached TUI, live and after a reattach (issue #222).
+- **Layer:** L2 (real TUI driven via PTY against a `daemon serve` it attaches to by socket; observed on the rendered vt100 grid). The daemon holds one schedule whose `working_dir` defines an orchestration `team` with an `orchestrator` and a `coder` role.
+- **Agent:** none — both roles run `cat`.
+- **Asserts:** after `RunNow`, selecting the `team · team-repo` tab shows `orchestrator` and `coder` and nothing titled `sched-…`; after quitting that TUI and attaching a new one to the same daemon, the same tab shows the same role titles.
+- **Does not assert:** what the orchestrator was handed (`scheduler/spawn/002`); a real agent; the desktop's titles.
+- **Platform coverage:** mac+linux.
+
 
 ### Daemon-side project resolution (PRD #819)
 
@@ -11006,7 +10777,7 @@ Since PRD #1666 S5 the deck types nothing into the orchestrator: its idle, waiti
 - **Layer:** L2 PTY-attached, lane 2 (the REAL `dot-agent-deck` binary driven through the vt100 `TuiDeck` harness with its lazy daemon; records a `full-stream.cast`). Runtime-skipped when the `claude` CLI or credentials are absent. Runs on a developer's machine and **nowhere in CI** (rule 5): no e2e test that reaches a real agent runs on a runner, so this is the only thing that ever checks the claim.
 - **Agent:** one REAL fully interactive Claude Code pane pinned to Haiku (`claude --model claude-haiku-4-5-20251001 --allowedTools Bash Read`, no `-p`, no `cat` stand-in), spawned by the daemon into the canonical project directory the daemon itself named. The `project-launch-real` fixture's `context-handoff` orchestration declares that one `coordinator` start role plus a committed sentinel file; `--allowedTools` is part of the role's own `command`, not a harness flag. Credentials are imported into the per-test HOME and `with_claude_trust_workdir()` pre-trusts BOTH the raw and canonicalised work dir, because the daemon canonicalises the project path and claude matches its per-folder trust key verbatim — a symlinked temp root would otherwise park the agent on an unanswered approval prompt until the harness timeout.
 - **Asserts:** driving the desktop's own sequence over the attach socket — `ResolveProject`, `PrepareWorkflow`, `StartAgent`, then guarded `WriteAndSubmit` of the daemon's returned unique-file pointer — the fixture sentinel `context_proof_9d4f2a.txt` appears in the real coordinator's pane, matched on the deck's rendered grid of that pane or, for a listing already scrolled off it, on the pane's raw scrollback (issue #1396: the raw route alone misses characters Claude Code's differential redraw skips with cursor moves, so it reported a sentinel the screen showed as absent). The sentinel is absent from the published context, so reporting it requires reading that file and running a tool. The coordinator remains visible in the attached TUI. Preconditions distinguish a missing publish from a failed agent read.
-- **Does not assert:** the publish contract itself — path, reply shape, the failed-preparation case (`project/launch/001`); canonical-spelling propagation as a property (`project/launch/002`); the wire shape or boundary refusals (`tests/project_projection.rs`, `tests/daemon_protocol.rs`); the `prep_token`, which rides on the separate `start-prepared-agent` verb and is not presented here; delegation or work-done routing (`orchestration/route/001`, `scheduler/dispatch/013`); the desktop GUI half, for which no harness exists (PRD #819 *Testing: what rule 4 means here*); the sentinel reaching the deck's own vt100 stream, which is logged best-effort because a claude TUI can hard-wrap a filename across a row boundary.
+- **Does not assert:** the publish contract itself — path, reply shape, the failed-preparation case (`project/launch/001`); canonical-spelling propagation as a property (`project/launch/002`); the wire shape or boundary refusals (`tests/project_projection.rs`, `tests/daemon_protocol.rs`); the `prep_token`, which rides on the separate `start-prepared-agent` verb and is not presented here; delegation or work-done routing (`orchestration/route/001`); the desktop GUI half, for which no harness exists (PRD #819 *Testing: what rule 4 means here*); the sentinel reaching the deck's own vt100 stream, which is logged best-effort because a claude TUI can hard-wrap a filename across a row boundary.
 - **Platform coverage:** mac+linux (`#![cfg(all(feature = "e2e", feature = "e2e-live", unix))]` — the pane/attach helpers it drives are Unix-domain-socket only).
 
 ##### project/launch/004 — An empty-task `PrepareWorkflow` publishes no task section while prepared starts preserve the run title.
@@ -11171,7 +10942,7 @@ Since PRD #1666 S5 the deck types nothing into the orchestrator: its idle, waiti
 ##### newagent/authoring/001 — Every authoring kind posts the TUI's seed text once and is capability-advertised.
 - **Layer:** L2 lane 1 (one headless `daemon serve` driven over its attach and hook sockets; raw JSON pins `authoring_kind`'s desktop-facing wire independently of the typed client helper).
 - **Agent:** synthetic `claude` stand-ins that emit genuine `SessionStart` hooks and then hand their pane to the shared profiled agent (`tests/common/lib.rs`, `PROFILED_AGENT`, in raw mode under the e2e stand-in profile), which logs every line submitted after readiness; no credential.
-- **Asserts:** `StartAgent` with each of `schedule`, `schedule-issues`, and `dispatcher` posts exactly one message to that pane's inbox whose text contains the seed byte-for-byte equal to `AuthoringKind::compose_seed` for the selected working directory (PRD #1666); nothing is written before the readiness announcement, and the only lines read after it are the token-led doorbell line naming that message, never the seed's content; no second message follows. `NewAgentOptions.authoring_kinds` lists all three values in order, and `Hello.capabilities` contains `authoring-kind`.
+- **Asserts:** `StartAgent` with each of `schedule` and `dispatcher` posts exactly one message to that pane's inbox whose text contains the seed byte-for-byte equal to `AuthoringKind::compose_seed` for the selected working directory (PRD #1666); nothing is written before the readiness announcement, and the only lines read after it are the token-led doorbell line naming that message, never the seed's content; no second message follows. `NewAgentOptions.authoring_kinds` lists all three values in order, and `Hello.capabilities` contains `authoring-kind`.
 - **Does not assert:** desktop chip rendering or experimental filtering; real-agent interpretation of the seed (`newagent/live/001` owns that later lane-2 surface).
 - **Platform coverage:** mac+linux (`#![cfg(all(feature = "e2e", unix))]` — the daemon, hook and PTY harness uses Unix-domain sockets and Unix PTYs).
 
@@ -12552,7 +12323,6 @@ S-21 re-oracles the attached draft/no-cap and empty-navigation functions in `tes
 - **Does not assert:** a real agent's composer, or timer sources other than the doorbell's policy clock (the transaction's own deadline runs on the real clock).
 - **Platform coverage:** Linux.
 
-
 ##### inbox/doorbell/041 — The doorbell says why it holds an agent's waiting messages once the hold has lasted.
 - **Layer:** Fast (`src/doorbell.rs`, pure over the obstacle table and the hold episode; `src/agent_pty.rs`, `spawn_tests`, the real doorbell tick over a real `cat` pane, its writer and the real inbox, and over Claude Code 2.1.310 model editors with the re-projection publisher).
 - **Agent:** none.
@@ -12624,7 +12394,6 @@ S-21 re-oracles the attached draft/no-cap and empty-navigation functions in `tes
 - **Does not assert:** a real agent, the doorbell's tick deciding the ring (`inbox/doorbell/041`), or a composer drawn on several rows (the model editor draws one; `inbox/doorbell/036` reads the recorded screens).
 - **Platform coverage:** mac+linux.
 
-
 ##### inbox/doorbell/051 — Only a token-bearing process in the pane's outer session, on the daemon's clock, may report a generation's input mode.
 - **Layer:** Fast (`src/daemon.rs`, `hook_provenance_audit_tests`, the real hook socket with helper processes started from a pane's shell; `src/agent_pty.rs`, `spawn_tests`, a real `cat` generation with the process table and time-namespace links injected, and a Claude Code 2.1.310 model editor under the real doorbell tick).
 - **Agent:** none (a shell in the pane and helper processes that each send one report).
@@ -12669,7 +12438,6 @@ S-21 re-oracles the attached draft/no-cap and empty-navigation functions in `tes
 - **Does not assert:** a real Claude Code (`inbox/claude/050`), the `DOT_AGENT_DECK_DOORBELL_CLAUDE` override (`inbox/doorbell/059`), or a `doorbell attempt` line for the held worker (a refused generation is not admitted, so none is written).
 - **Platform coverage:** mac+linux.
 - **Cost:** none.
-
 
 ##### inbox/doorbell/057 — The status's WAKE and the overdue notice name one route, from the generation's typed-fallback verdict.
 - **Layer:** Fast (`src/inbox_hub.rs`, a real hub with notices due at once and a real once-waiter; `src/agent_pty.rs`, the real `attach_inbox_summaries` over the registry's hub, and Claude Code 2.1.310 model editors with the real re-projection publisher and its test gates).
@@ -13424,7 +13192,6 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 - **S-20c real histories:** `probe_057_background_survivor_and_lost_report_keep_scope_open` leaves a real forked editor descendant alive or uses the helper's existing padding/send-buffer seams to make the daemon reject its oversized report and break the already-open report connection. Both must leave scope open and refuse another check after the native quiet period, without a probe byte or page change. Hold policy already opens scope at the Unarmed decision: this end-state oracle does not independently establish that the later Survivors report or missing-report exit drain opened or retained it. The descendant exits on its fixture release file or a 30-second deadline. `probe_057_tool_and_unknown_family_helpers_leave_liability_unconsumed` runs the installed helper under a shell tool or a second copy of the native agent executable; the real classifier must choose Tool or Armed/Unknown respectively, and neither consumes the published liability.
 - **Does not assert:** Cross-record server histories beyond the live cap rows, namespace setup, report-before-decision through the hook loop or real helper, or the remaining EC Authority-policy matrices. The private observer regression above covers report-before-decision semantics, with no end-to-end transport claim. On the pre-Q35-20 base, the live request/epoch contracts are intentionally RED at the missing operations; later assertions await the coder's GREEN run. The standalone helper/lifecycle controls can already pass.
 - **Platform coverage:** Linux.
-
 
 ##### inbox/probe/059 — Probe admission is rechecked in a scripted writer section after scope, required completion, physical boundary, estimate or generation changes.
 
@@ -14202,7 +13969,6 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 - **Does not assert:** the attach round trip (inbox/protocol/020, inbox/boundary/011).
 - **Platform coverage:** all.
 
-
 ##### inbox/status/022 — A long picker keeps the cursor's row and the answer in view.
 - **Layer:** L1 (`tests/render_inbox_attention.rs`), the production key funnel and the picker drawn on a 14-row `TestBackend`, then at 9, 7 and 5 rows.
 - **Agent:** none.
@@ -14559,7 +14325,6 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 - **Does not assert:** a blocked prompt the user typed; the deck clearing the restored line itself, which it does not do; a box the user clears by hand, after which the doorbell holds as `NeedsFetch`.
 - **Platform coverage:** linux.
 - **Cost:** one or two cheap model turns.
-
 
 ##### inbox/claude/023 — A raw exact commit needs the attempt's receipt.
 - **Layer:** L2 lane 1 (`tests/e2e_inbox_claude.rs`), a raw `inbox_committed` sent to the hook socket by the scripted Claude parent itself (inside the agent's process tree), real waiter and hook CLI children, real spool.
@@ -15101,7 +14866,6 @@ The question an agent is waiting on — a permission prompt, a menu, a form — 
 - **Asserts:** a child session's `question.asked` is handed to `await-answer` under the root session with the child's `subagent_id`, and decodes as that subagent's `WaitingForInput` with a question naming the subagent; its `question.replied` and `question.rejected` are forwarded under the root with the child's id and request id, and decode as the subagent's answered prompt; applied to a card, the question and the wait are the subagent's, and the reply clears the question and takes the card off Needs Input. Red before the fix: the child's question events carried no `subagent_id`. Skips where `node` is missing.
 - **Does not assert:** the daemon holding and answering the child's question (`question/hold/019` does that for a child's permission prompt, on the same path); a real OpenCode subagent.
 - **Platform coverage:** mac+linux.
-
 
 ##### question/detect/018 — A Claude Code Bash prompt lists the auto-mode option Claude draws, keyboard-only, so its numbers match the screen.
 - **Layer:** L1/fast unit (`src/hook.rs`, `tests/fixtures/agent-questions/claude-permission-bash-auto-mode.json`, reconstructed from Claude Code 2.1.296's hook schema and its Bash dialog's code, not captured live; and the captured `claude-permission-bash.json`).
@@ -16199,7 +15963,6 @@ Per Decision 27, documented user-facing behaviors that are deliberately not cata
 - **Does not assert:** the daemon's side (inbox/attempts/018 pins that a refusal stages nothing).
 - **Cost:** none.
 
-
 ##### inbox/opencode/038 — A call that fails after it began is lost, not refused.
 - **Layer:** Fast JS (`src/opencode_manage.rs` tests), Node against a fake watcher child.
 - **Agent:** the generated hand-over helper.
@@ -16413,7 +16176,6 @@ Per Decision 27, documented user-facing behaviors that are deliberately not cata
 - **Asserts:** early native announcement holds the spawn-time task, stream delivery and acknowledgement send zero composer input.
 - **Does not assert:** real OpenCode's boot event ordering.
 - **Cost:** none.
-
 
 ##### inbox/opencode/015 — Real idle OpenCode receives a native delegate in its shown session.
 - **Layer:** L2 PTY-attached real agent, lane 2 (`tests/e2e_inbox_opencode_live.rs`).
@@ -17229,14 +16991,6 @@ PRD #1666 part 3, round 5: where the deck keeps a worker's report, or a dispatch
 - **Asserts:** a start failing for real (an executable file that isn't a program, ENOEXEC from the child's `execve`) or through the seam with EACCES reports `spawn_failed` with its errno on the invocation's connection, opens no editor and exits 127, with zero helper bytes on a pipe, a stopped and a full fixture terminal and in a background TOSTOP group, which is never stopped; a failed wait sends no report, exits 1, writes nothing on the same four outputs, and its editor finishes after the helper is gone; both exit within `t0 + 1 s` (plus slack) with no poll, send or recv traced after it. Paused past `t0 + 1 s`, the helper skips its report, starts no call and exits at once; paused between a poll that found the socket ready and the send it allows until past `t0 + 1 s`, it rechecks the deadline, skips the send, starts no call and exits at once. A Codex `VISUAL` continued with a backslash-newline and holding a comment opens the editor with the words shlex gives; an inheritable descriptor the agent passes the helper doesn't reach the editor; an editor that makes the helper its tracer and stops is taken as an unknown wait (no report, exit 1, the editor finishing on its own), not as an exit. An unread peer with a 4 KiB send buffer and a 4 MiB frame, a peer reading half the frame, an absent acknowledgement, and a half acknowledgement under repeated SIGUSR1 interruptions all end by the deadline, the last two having waited for it, with partial sends, interrupted polls and partial reads seen in the trace. A clean report is acknowledged and the helper exits straight after; its request carries the decision, claim, generation, segment and native numbers and argument, and its `unarmed` marker the same numbers; a surviving descendant is reported as `survivors` with no acknowledgement wait, and an exited, unwaited one is reaped and the tree reported `clean`. The editor gets the inherited mask and ignored dispositions with SIGQUIT at its default while the helper still reaps with SIGCHLD inherited ignored; SIGINT and SIGQUIT during an edit leave the helper returning the editor's status; a tool value with `;`, `$(…)`, `|`, a redirection and backticks reaches the editor, found by basename past a same-named directory and non-executable file on `PATH`, as literal arguments. The helper is single-threaded when it starts the editor. With the arm present, a peer's `uncertain` gives exactly the notice, kept 1.5 s, and exit 1 on Codex, and `mine` with an empty read exits 0 at once with no notice, the request and the `armed` marker carrying the segment and native numbers, with no editor and no report; a page cut to exactly its three words reads as absent; Codex's empty `VISUAL` runs no editor and reports `spawn_failed` with no errno; a record naming the listener with another start time or boot gets nothing sent to it, and the editor still runs; a peer that hangs up after its answer leaves the report unsent and the editor's status returned at once, and one that hangs up before answering ends the exchange at once rather than at its 2 s bound. The A5 mutant, released after its no-op alarm handler ran, is still blocked writing to a stopped terminal 2 s past its deadline (RED); the design on the same terminal exits 127 by it with zero bytes; and the seam's own pause holds on end of file: a release's writer still open when the helper opens the FIFO for its next pause, then closed, releases nothing (`pause-eof`), and that pause waits for a byte of its own; a pause whose FIFO doesn't exist or is a directory passes with nothing written and is traced as `pause-failed` with the failing call (`open`, `read`), never as `resume`.
 - **Does not assert:** a real daemon's handling of the report or the marker (Q35-14b), the frontier itself (Q35-20a), descendant accounting through ptrace, namespaces or `CLONE_PARENT` (UNVERIFIED pending E-PIN and its process-case rows), the armed path's own bound (`inbox/probe/020`), or any kernel premise: the seams observe the helper's own calls, not the kernel's. The trace shows when each call started, so a call checked just before `t0 + 1 s` and descheduled before it starts could still start just after it; the pauses test the points they hold, not every instruction boundary.
 - **Platform coverage:** Linux.
-
-##### scheduler/dispatch/041 — Two isolated decks honor a live GitHub claim before spawning a duplicate agent.
-
-- **Layer:** L2 synthetic agents with live GitHub, lane 2 (`tests/e2e_issue_dispatch_two_decks.rs`), two real headless daemon processes with separate HOME, state, sockets and logs.
-- **Agent:** local `cat` stand-ins shadow the fixture orchestration's Claude commands; no real model runs.
-- **Asserts:** with claim gating enabled, deck A dispatches permanent issue #2 of `vfarcic/dot-agent-deck-tests`, filtered by its dedicated `agent-dispatch-two-deck-test` label and `max_per_run = 1`; live GitHub readbacks show `agent-deck/claimed` and a trusted-author claim matching A's actual account id, machine digest and task through production claim parsing. A must create that record during this run or edit the same comment id with a changed body; an unchanged old claim cannot satisfy the assertion. Readbacks use the captured `GITHUB_TOKEN` with scrubbed environment, isolated HOME/config and github.com pinned. Deck B uses a distinct schedule and skips with a claimed-by reason naming that record's task, machine digest and account, creates no worktree, executes no agent and writes no own B record. A's next fire skips its existing worktree without adding an agent.
-- **Does not assert:** half-TTL refresh (covered by `scheduler/dispatch/036`), strictly increasing GitHub `updated_at`, real-agent work, simultaneous claim races, PTY rendering or cross-host execution. Fixture caveat: serialize invocations sharing the fixture, including concurrent invocations on one host. Immediate reruns require the same account and host; a record from another host or account remains foreign until its TTL elapses. Stable schedule names let same-account consecutive runs on one host reclaim without removing the permanent claim label or comments. The configured claim TTL is 3 hours. Unrelated, invalid or expired foreign claim records are not counted as A's own record.
-- **Platform coverage:** mac+linux; requires `gh` and `GITHUB_TOKEN`. Missing prerequisites use the shared runtime SKIP policy and fail with `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`.
 
 ## Desktop agent cards (webview)
 

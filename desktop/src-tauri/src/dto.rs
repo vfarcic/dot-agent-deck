@@ -883,7 +883,7 @@ pub struct DesktopAgent {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt_keys: Option<DesktopPromptKeys>,
     /// Issue #1496: the authoring kind this agent was started as —
-    /// `dispatcher`, `schedule` or `schedule-issues` — **as the daemon recorded
+    /// `dispatcher` or `schedule` — **as the daemon recorded
     /// it** (`AgentRecord::authoring_kind`), whichever client started it. The
     /// dashboard's kind filter reads it: an authoring agent is otherwise an
     /// ordinary dashboard pane, with nothing in `tab` to tell it apart.
@@ -1462,9 +1462,9 @@ pub enum DesktopAction {
         display_name: Option<String>,
         rows: Option<u16>,
         cols: Option<u16>,
-        /// PRD #1223 M7: start an AUTHORING agent — the TUI's `schedule`,
-        /// `schedule: issues` or `dispatcher` option — whose seed the deck
-        /// composes and delivers once the agent is ready. Absent is a plain
+        /// PRD #1223 M7: start an AUTHORING agent — the TUI's `schedule` or
+        /// `dispatcher` option — whose seed the deck composes and delivers
+        /// once the agent is ready. Absent is a plain
         /// agent, byte for byte what this action sent before.
         ///
         /// The crate's own closed enum rather than a string, so a kind this

@@ -1189,7 +1189,7 @@ mod tests {
         view.install(listing(vec![record("7", "pane-7")]), now);
 
         view.apply(&BroadcastMsg::WorktreeKept(
-            dot_agent_deck::issue_dispatch_run::KeptWorktree {
+            dot_agent_deck::worktree::KeptWorktree {
                 path: "/tmp/wt".into(),
                 confirmed_dirty: true,
                 on_request: false,

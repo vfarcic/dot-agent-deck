@@ -1708,10 +1708,6 @@ fn details_body(
             text_primary(),
         ));
     };
-    if let Some(issue) = item.issue {
-        let repo = item.repo.as_deref().map(clean).unwrap_or_default();
-        fact(words::LABEL_ISSUE, format!("{repo}#{issue}"));
-    }
     if let Some(branch) = &item.branch {
         fact(words::LABEL_BRANCH, clean(branch));
     }

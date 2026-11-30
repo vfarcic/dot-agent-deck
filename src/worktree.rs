@@ -1,69 +1,22 @@
-//! Fire-time GitHub issue-dispatch flow (PRD #120, M2.1–M2.4 + M3.2 + M1.3).
+//! The worktrees the deck creates for work it starts, and their lifecycle.
 //!
-//! This is the impure, daemon-side counterpart to the pure helpers in
-//! [`crate::issue_dispatch`]. On each fire of an `issue_dispatch` scheduled task
-//! the daemon composes those helpers with #127's spawn primitive
-//! ([`crate::spawn::spawn`]) and the `gh` / `git` binaries on `PATH`:
+//! [`create_worktree`] is the one `git worktree add` in `src/`: `dispatch`
+//! creates each unit's worktree through it, and the interrupted-work verbs
+//! re-create one through it. [`WorktreeRegistry`] records which pane a worktree
+//! was created for, so closing that pane removes the worktree (while keeping
+//! one that holds uncommitted work or other git trees; see
+//! [`remove_worktree_outcome`] and [`KeptWorktree`]).
 //!
-//!   1. **M2.1** — provision the repo clone under the task's `working_dir`:
-//!      clone-if-missing (`gh repo clone`) / fetch + fast-forward-pull-if-present
-//!      (`git -C <clone> fetch` then `git -C <clone> pull --ff-only`). An existing
-//!      clone is verified to be the right repo by its `origin` before being
-//!      touched (L3, fail-closed), and a refresh failure on it is non-fatal —
-//!      the run continues with the refs already on disk (S3).
-//!   2. enumerate the repo's open issues (`gh issue list`), capping at
-//!      `max_per_run` **in code** on the returned order — the issue list may
-//!      ignore `--limit`.
-//!   3. **M2.2** — for each issue, decide dispatch-vs-skip from the two
-//!      idempotency signals (per-issue worktree already on disk; an open PR whose
-//!      head is `agent/issue-<n>`) and, with `claim_gating` in effect, another
-//!      deck's live claim on GitHub (PRD #421 Phase 3, read only when the first
-//!      two leave the issue open) via [`crate::issue_dispatch::dispatch_decision`].
-//!      A skip because the worktree exists also refreshes this deck's own claim
-//!      record once it is half a TTL old.
-//!   4. **M2.2 / M2.3** — on dispatch, create the per-issue worktree on
-//!      `agent/issue-<n>` (creating the branch with `-b`, or attaching a branch
-//!      left behind by an earlier closed-without-PR run — B1) and [`spawn`] one
-//!      agent into it, delivering the substituted prompt. The spawn primitive
-//!      already branches on the worktree's `.dot-agent-deck.toml` (orchestration
-//!      tab vs single-agent card) — reused, not duplicated.
-//!   5. **M2.4** — record each spawned pane → worktree in a daemon-side
-//!      [`WorktreeRegistry`] so closing the tab later removes the worktree (while
-//!      PRESERVING the clone). See [`record_worktree`] / [`take_worktree`] /
-//!      [`remove_worktree`].
-//!   6. **M3.2** — every issue runs inside its own error boundary: a failing
-//!      issue (clone/worktree/`gh` error — e.g. the test stub's simulated
-//!      `pr list` failure) is surfaced through the notifier and the run CONTINUES
-//!      with the remaining issues. One issue never aborts the rest.
-//!   7. **M1.3** — per-issue success / skip / failure events are surfaced through
-//!      #127's existing [`Notifier`] seam (no parallel notification system).
-//!   8. **PRD #421 Phase 2** — after a successful spawn, claim the issue on
-//!      GitHub: provision the `agent-deck/claimed` label just in time, add it,
-//!      and write or edit this deck's claimant comment. Best-effort and never
-//!      fatal, with one notification per issue whose claim fell short. Nothing
-//!      ever removes the label or the comment.
-//!
-//! All GitHub/git access goes through the `gh` / `git` binaries resolved from
-//! `PATH`, inheriting the daemon's environment — that is exactly what lets the
-//! L2 tests isolate everything offline behind a stub `gh` on `PATH` plus a local
-//! fixture remote.
+//! The `git` and `gh` children run here are bounded in time and output
+//! ([`run_git_status`], [`output_bounded`]), and every `git` child neutralizes
+//! the ambient git location environment.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tokio::sync::broadcast;
-
-use crate::agent_pty::{AgentPtyRegistry, AgentRecord, TabMembership};
-use crate::config::IssueDispatchConfig;
-use crate::event::BroadcastMsg;
-use crate::issue_dispatch::{
-    Claimant, DispatchDecision, SkipCause, derive_issue_paths, dispatch_decision, issue_list_argv,
-    pr_list_for_issue_argv, substitute_issue_number,
-};
-use crate::scheduler::{Notifier, NotifyEvent};
-use crate::spawn::{SpawnRequest, spawn};
+use crate::agent_pty::{AgentRecord, TabMembership};
 use crate::worktree_owner::Creator;
 
 // ---------------------------------------------------------------------------
@@ -86,37 +39,24 @@ use crate::worktree_owner::Creator;
 pub type WorktreeRegistry = Arc<Mutex<HashMap<PathBuf, WorktreeEntry>>>;
 
 /// What the close handler needs to clean up one recorded worktree: the clone
-/// that owns it (always preserved) and which removal policy applies.
-///
-/// The policy travels WITH the entry because the tab-close handler
-/// (`daemon_protocol.rs`) is shared by both producers and cannot otherwise tell
-/// them apart — it sees only a path. Inferring provenance from the path shape
-/// (`<clone>/.worktrees/issue-<n>` vs. the `<repo>-dispatch-<slug>` sibling)
-/// would silently apply the wrong policy the moment either layout changed.
+/// that owns it, which is always preserved. A recorded worktree is removed
+/// under [`RemovalPolicy::KeepIfDirty`]: closing a pane reads as "close this
+/// view", not "destroy uncommitted work".
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorktreeEntry {
     /// The clone that owns the worktree. Preserved by removal.
     pub clone_dir: PathBuf,
-    /// Removal policy — see [`RemovalPolicy`].
-    pub policy: RemovalPolicy,
 }
 
-/// Whether a recorded worktree may be removed while it still holds
-/// uncommitted work.
+/// Whether a worktree may be removed while it still holds uncommitted work.
 ///
-/// The two producers want opposite things, and both are right for their case:
-///
-/// * [`RemovalPolicy::Force`] — PRD #120 issue-dispatch. The worktree lives
-///   inside a daemon-owned `gh repo clone`, never a human checkout, and the
-///   reuse-the-vacated-slot model *depends* on the directory actually going
-///   away: `dispatch_decision` treats a present worktree as "issue already
-///   claimed", so a worktree left behind skips that issue on every later fire,
-///   permanently. Forcing is what keeps the slot reclaimable.
-/// * [`RemovalPolicy::KeepIfDirty`] — PRD #220 dispatch. The name is chosen by
-///   an LLM and the tree is a sibling of the user's own checkout, so Ctrl+W
-///   reads as "close this view", not "destroy uncommitted work". A leaked
-///   worktree costs disk; a force-removed one costs work, and that asymmetry
-///   decides it.
+/// * [`RemovalPolicy::KeepIfDirty`] — closing a dispatched unit's pane (PRD
+///   #220). The tree is a sibling of the user's own checkout, so Ctrl+W reads
+///   as "close this view", not "destroy uncommitted work". A leaked worktree
+///   costs disk; a force-removed one costs work, and that asymmetry decides it.
+/// * [`RemovalPolicy::Force`] — a removal the user or the deck has already
+///   decided on: a failed dispatch's rollback of a tree nothing occupied, and
+///   `worktree reclaim`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RemovalPolicy {
     /// Remove unconditionally (`--force`), discarding uncommitted changes.
@@ -132,25 +72,18 @@ pub fn new_worktree_registry() -> WorktreeRegistry {
     Arc::new(Mutex::new(HashMap::new()))
 }
 
-/// Record a freshly-created worktree (→ its owning clone + removal policy) for
-/// tab-close cleanup. Idempotent: a re-recorded worktree just refreshes the
-/// entry.
-pub fn record_worktree(
-    worktrees: &WorktreeRegistry,
-    worktree_dir: &Path,
-    clone_dir: &Path,
-    policy: RemovalPolicy,
-) {
+/// Record a freshly-created worktree (→ its owning clone) for tab-close
+/// cleanup. Idempotent: a re-recorded worktree just refreshes the entry.
+pub fn record_worktree(worktrees: &WorktreeRegistry, worktree_dir: &Path, clone_dir: &Path) {
     worktrees.lock().unwrap_or_else(|e| e.into_inner()).insert(
         worktree_dir.to_path_buf(),
         WorktreeEntry {
             clone_dir: clone_dir.to_path_buf(),
-            policy,
         },
     );
 }
 
-/// The per-issue worktree a closing agent was dispatched into, derived from its
+/// The worktree a closing agent was dispatched into, derived from its
 /// [`AgentRecord`]: the orchestration cwd for an orchestration tab, else the
 /// single-agent card's cwd. `None` for an agent that carries neither.
 pub fn worktree_of_record(record: &AgentRecord) -> Option<PathBuf> {
@@ -163,7 +96,7 @@ pub fn worktree_of_record(record: &AgentRecord) -> Option<PathBuf> {
 }
 
 /// If `worktree_dir` is a dispatched worktree, drop its registry entry and
-/// return it (owning clone + removal policy); `None` otherwise (an ordinary
+/// return it (its owning clone); `None` otherwise (an ordinary
 /// agent's cwd, or an entry already taken). Whoever takes the entry owns the
 /// tree's fate, and the entry is never put back.
 ///
@@ -522,10 +455,10 @@ pub fn keep_on_request(worktrees: &WorktreeRegistry, worktree: &Path) -> Option<
     Some(KeptWorktree::on_request(worktree))
 }
 
-/// The worktree half of an ordinary `StopAgent` (PRD #120 M2.4, PRD #220), run
-/// detached once the agent is stopped. Only when no agent in `live_records` is
-/// still rooted in `worktree` was this the last stop, and only then is the
-/// registry entry taken and the tree removed under its policy. A stop that
+/// The worktree half of an ordinary `StopAgent` (PRD #220), run detached once
+/// the agent is stopped. Only when no agent in `live_records` is still rooted
+/// in `worktree` was this the last stop, and only then is the registry entry
+/// taken and the tree removed, unless it holds uncommitted work. A stop that
 /// keeps the tree took the entry before it stopped anything
 /// ([`keep_on_request`]), so this finds none. Answers what to broadcast as
 /// `WorktreeKept`: `None` when the tree was removed or nothing was done.
@@ -538,24 +471,22 @@ pub async fn cleanup_after_stop(
         return None;
     }
     let entry = take_worktree(worktrees, worktree)?;
-    remove_worktree(worktree, &entry.clone_dir, entry.policy).await
+    remove_worktree(worktree, &entry.clone_dir, RemovalPolicy::KeepIfDirty).await
 }
 
 /// Issue #717: would closing the panes in `pane_ids` leave a dispatched
 /// worktree behind, and if so, which one?
 ///
 /// Answers the question the close-confirmation dialog needs BEFORE the
-/// keystroke, from the only process that can: the registry that knows the
-/// removal policy and the filesystem that holds the tree both live here, and in
-/// remote mode neither is on the client's machine at all.
+/// keystroke, from the only process that can: the registry that knows which
+/// trees were dispatched and the filesystem that holds them both live here,
+/// and in remote mode neither is on the client's machine at all.
 ///
-/// Three properties are deliberate:
+/// Two properties are deliberate:
 ///
 /// * **It PEEKS at the registry, never [`take_worktree`].** This runs while the
 ///   user is still deciding, and a preview that consumed the entry would strand
 ///   the directory forever when they pressed Cancel.
-/// * **Only [`RemovalPolicy::KeepIfDirty`] is reported.** A `Force` worktree is
-///   removed regardless, so there is nothing kept to tell anyone about.
 /// * **The probe is time-boxed** by `probe_timeout`, because this sits on an
 ///   interactive key path while `remove_worktree`'s copy does not. A probe that
 ///   does not finish downgrades to `confirmed_dirty: false` rather than
@@ -612,7 +543,6 @@ async fn kept_worktree_preview_with(
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&worktree)
-            .filter(|entry| entry.policy == RemovalPolicy::KeepIfDirty)
             .map(|entry| entry.clone_dir.clone());
         let Some(clone_dir) = clone_dir else {
             continue;
@@ -667,11 +597,9 @@ async fn kept_worktree_preview_with(
 /// gone.
 ///
 /// `policy` decides what happens when the worktree still holds uncommitted work
-/// — see [`RemovalPolicy`] for why the two producers need opposite answers.
-/// Under [`RemovalPolicy::KeepIfDirty`] a dirty tree (or a status probe that
-/// fails, so dirtiness is unknown) is left in place and logged; under
-/// [`RemovalPolicy::Force`] the tree is removed regardless, which is what keeps
-/// PRD #120's vacated slot reclaimable.
+/// (see [`RemovalPolicy`]). Under [`RemovalPolicy::KeepIfDirty`] a dirty tree
+/// (or a status probe that fails, so dirtiness is unknown) is left in place and
+/// logged; under [`RemovalPolicy::Force`] the tree is removed regardless.
 ///
 /// Issue #717: returns `Some` exactly when a tree was KEPT rather than removed,
 /// so the caller can tell the user. This is the AUTHORITATIVE answer, and the
@@ -877,7 +805,7 @@ where
         Ok(()) => {
             tracing::info!(
                 worktree = %shown_worktree,
-                "issue-dispatch: removed worktree on tab close (clone preserved)"
+                "worktree: removed on tab close (clone preserved)"
             );
             WorktreeRemoval::Removed
         }
@@ -890,1875 +818,11 @@ where
             tracing::warn!(
                 worktree = %shown_worktree,
                 error = %logged(&e.to_string()),
-                "issue-dispatch: worktree cleanup on close failed"
+                "worktree: cleanup on close failed"
             );
             WorktreeRemoval::RemoveFailed
         }
     })
-}
-
-// ---------------------------------------------------------------------------
-// Fire-time dispatch flow
-// ---------------------------------------------------------------------------
-
-/// Run the full issue-dispatch flow for one fire of an `issue_dispatch` task.
-///
-/// `default_command` is the resolved single-agent command (from the global
-/// `default_command`, or the task's own command) — used only for clones with no
-/// orchestration config; orchestration clones ignore it (the role commands win).
-///
-/// Never panics; the repo-level steps abort only this repo's fire (one repo per
-/// task, no fan-out) and every issue runs inside its own error boundary.
-#[allow(clippy::too_many_arguments)]
-pub async fn run_issue_dispatch(
-    task_name: &str,
-    working_dir: &str,
-    prompt_template: &str,
-    cfg: &IssueDispatchConfig,
-    default_command: Option<String>,
-    registry: &Arc<AgentPtyRegistry>,
-    worktrees: &WorktreeRegistry,
-    notifier: &dyn Notifier,
-    event_tx: Option<&broadcast::Sender<BroadcastMsg>>,
-    // The daemon's `AppState`, so an issue-dispatched ORCHESTRATION's roles are
-    // registered for delegate routing — see
-    // `crate::state::AppState::register_orchestration_role`.
-    state: Option<&crate::state::SharedState>,
-    // PRD #1889: the fire's work, the parent of each issue's.
-    fire_work: Option<&crate::work_journal::WorkId>,
-) {
-    // S5 — every derived path (clone, worktree, the spawn's orchestration_cwd)
-    // must be absolute: a relative workspace root would double-nest the worktree
-    // under `git -C <clone> worktree add <relative>` and drop orchestration_cwd
-    // (`is_valid_orchestration_cwd` requires an absolute path) → no tab-close
-    // cleanup. The schedules loader already resolves relatives against $HOME, so a
-    // non-absolute value here is a misconfiguration: reject this run.
-    let workspace = match canonical_workspace(working_dir) {
-        Ok(p) => p,
-        Err(message) => {
-            notifier.notify(NotifyEvent::IssueDispatchRepoError {
-                task: task_name.to_string(),
-                repo: cfg.repo.clone(),
-                message,
-            });
-            return;
-        }
-    };
-    // L2 + S4 — the clone-dir path component is a SANITIZED single segment of the
-    // task name (never `/`, `..`, or absolute), so it can't nest or escape the
-    // workspace. Identical to `derive_issue_paths(..).clone_dir`.
-    let clone_dir = workspace.join(crate::issue_dispatch::sanitize_clone_segment(task_name));
-
-    // M2.1 — provision the repo clone (clone-if-missing / fetch+ff-pull-if-present).
-    if let Err(message) = provision_repo(&workspace, &clone_dir, &cfg.repo).await {
-        notifier.notify(NotifyEvent::IssueDispatchRepoError {
-            task: task_name.to_string(),
-            repo: cfg.repo.clone(),
-            message,
-        });
-        return;
-    }
-
-    // PRD #1885: an orchestration this clone's config would open runs only when
-    // its text is the approved text — checked HERE, before any issue's worktree
-    // is created and so before its devbox warm-up runs anything the default
-    // branch configured. The clone was just brought up to the default branch,
-    // which is what each issue's new branch is cut from. The spawn checks the
-    // worktree's own read again before starting anything.
-    {
-        let config = crate::spawn::load_config_for_dir(&clone_dir);
-        if let Some(chosen) = config
-            .as_ref()
-            .and_then(|c| crate::project_config::default_orchestration(c, &clone_dir))
-            && crate::spawn::refuse_unless_approved(&clone_dir, chosen.config, task_name, notifier)
-                .await
-                .is_err()
-        {
-            return;
-        }
-    }
-
-    // Enumerate open issues. The `--limit` in the argv is advisory; cap in code.
-    let issues = match list_open_issues(cfg).await {
-        Ok(v) => v,
-        Err(message) => {
-            notifier.notify(NotifyEvent::IssueDispatchRepoError {
-                task: task_name.to_string(),
-                repo: cfg.repo.clone(),
-                message,
-            });
-            return;
-        }
-    };
-
-    // S2 — `max_per_run` caps the issues CONSIDERED per run (not the number newly
-    // dispatched): already-claimed issues inside the cap are skipped, yielding a
-    // clean "≤ max_per_run concurrent in-flight" ceiling (PRD concurrency model —
-    // today's run only picks up slots yesterday's run vacated).
-    // PRD #421 M2.6(a) — the claim label is provisioned just in time: once per
-    // run, plus at most one re-attempt when a later label add fails while it has
-    // not succeeded, and only in a run that is about to write a claim, so a fire
-    // that dispatches nothing provisions no label (#483). Such a fire can still
-    // read claims, and edit this deck's own record from a worktree skip
-    // (PRD #421 M3.1).
-    let mut claim_run = ClaimRun::new(&local_hostname());
-
-    for issue in issues.into_iter().take(cfg.max_per_run) {
-        loop {
-            // M3.2 — per-issue error boundary: one failure never aborts the rest.
-            match dispatch_one_issue(
-                task_name,
-                &workspace,
-                prompt_template,
-                cfg,
-                default_command.as_deref(),
-                issue,
-                &clone_dir,
-                registry,
-                worktrees,
-                notifier,
-                event_tx,
-                state,
-                &mut claim_run,
-                fire_work,
-            )
-            .await
-            {
-                Ok(IssueOutcome::Handled) => break,
-                // The claim is written before the success is surfaced, so
-                // "dispatched" is the issue's last word in this run: nothing
-                // writes to GitHub for it after that line.
-                Ok(IssueOutcome::Dispatched { claims_unchecked }) => {
-                    claim_issue(task_name, cfg, issue, &mut claim_run, notifier).await;
-                    // M1.3 — surface the per-issue dispatch success.
-                    notifier.notify(NotifyEvent::IssueDispatched {
-                        task: task_name.to_string(),
-                        repo: cfg.repo.clone(),
-                        issue,
-                        claims_unchecked,
-                    });
-                    break;
-                }
-                Err(message) => {
-                    notifier.notify(NotifyEvent::IssueDispatchFailed {
-                        task: task_name.to_string(),
-                        repo: cfg.repo.clone(),
-                        issue,
-                        message,
-                    });
-                    break;
-                }
-                // PRD #1487 re-check, reviewer R3: not reported as a failure.
-                // Retried once the restart is called off; if it goes ahead, this
-                // issue and the rest of the run are the successor's next fire.
-                Ok(IssueOutcome::DeferredForRestart) => {
-                    tracing::info!(
-                        task = task_name,
-                        issue,
-                        "issue dispatch deferred: the daemon is restarting"
-                    );
-                    if !registry.wait_for_admission().await {
-                        tracing::info!(
-                            task = task_name,
-                            "the daemon is going down; the rest of this run is left to its successor"
-                        );
-                        return;
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// What happens to an issue's freshly created worktree when its spawn fails.
-///
-/// PRD #1487 re-check, reviewer R3: a restart's admission freeze is not a
-/// failure of this issue. A worktree left on disk would claim the issue on
-/// every later fire with no agent in it — a permanent loss — so the fresh,
-/// empty worktree is removed again and the issue deferred.
-///
-/// That removal can fail (a lock, permissions), and a failure must not read as
-/// a clean deferral (final audit F2). So before removing it the worktree is
-/// marked as abandoned by `creator` ([`crate::worktree_owner::mark_abandoned_spawn`]),
-/// and a failed removal is reported as this issue's failure, naming the
-/// directory. The mark is what lets the next attempt — this daemon's next
-/// fire, or the successor's — retry the removal ([`reclaim_abandoned_spawn`])
-/// instead of reading the leftover as the issue already being claimed. The
-/// mark is written only here, for the worktree this attempt created and
-/// recorded; a removal that succeeds deletes it with the worktree. Marking and
-/// removing run under the per-repository worktree lock, so a reclaimer — which
-/// removes only under that lock — never sees the mark of a removal still in
-/// progress. When that lock cannot be taken (it timed out, or the clone's lock
-/// path could not be resolved), nothing is removed: the worktree is only
-/// marked, and the issue reports a failure the next attempt recovers from by
-/// reclaiming it under the lock — so this removal can never overlap another
-/// dispatch's worktree operation.
-///
-/// Any other failure: no agent will ever close to trigger cleanup, so the
-/// registry entry is dropped here. The worktree dir itself is left on disk —
-/// the next fire's worktree-exists idempotency signal reclaims the issue.
-async fn settle_failed_issue_spawn(
-    e: crate::spawn::SpawnError,
-    worktrees: &WorktreeRegistry,
-    worktree_dir: &Path,
-    creator: Creator,
-) -> Result<IssueOutcome, String> {
-    if !matches!(e, crate::spawn::SpawnError::DaemonRestarting) {
-        take_worktree(worktrees, worktree_dir);
-        return Err(e.to_string());
-    }
-    // Only a worktree this attempt recorded is ours to remove.
-    let Some(entry) = take_worktree(worktrees, worktree_dir) else {
-        return Ok(IssueOutcome::DeferredForRestart);
-    };
-    let repo_lock = acquire_worktree_lock(&entry.clone_dir).await;
-    let marked = {
-        let dir = worktree_dir.to_path_buf();
-        tokio::task::spawn_blocking(move || {
-            crate::worktree_owner::mark_abandoned_spawn(&dir, &creator)
-        })
-        .await
-        .unwrap_or_else(|join| Err(join.to_string()))
-    };
-    // No lock, no removal: marked only, it is left for a reclaimer, which
-    // removes under the lock.
-    if repo_lock.is_none() {
-        return Err(match marked {
-            Ok(_) => format!(
-                "the daemon is restarting, so no agent was started, and the repository's \
-                 worktree lock could not be taken to remove the issue's new worktree {} again; \
-                 the next attempt retries the removal",
-                worktree_dir.display()
-            ),
-            Err(why) => format!(
-                "the daemon is restarting, so no agent was started, and the issue's new worktree \
-                 {} could neither be removed again (the repository's worktree lock could not be \
-                 taken) nor marked for a retry ({why}); remove it by hand to release the issue",
-                worktree_dir.display()
-            ),
-        });
-    }
-    if remove_worktree(worktree_dir, &entry.clone_dir, entry.policy)
-        .await
-        .is_none()
-    {
-        return Ok(IssueOutcome::DeferredForRestart);
-    }
-    Err(match marked {
-        Ok(_) => format!(
-            "the daemon is restarting, so no agent was started, and the issue's new worktree \
-             {} could not be removed again; the next attempt retries the removal",
-            worktree_dir.display()
-        ),
-        Err(why) => format!(
-            "the daemon is restarting, so no agent was started, and the issue's new worktree \
-             {} could not be removed again or marked for a retry ({why}); remove it by hand \
-             to release the issue",
-            worktree_dir.display()
-        ),
-    })
-}
-
-/// What [`reclaim_abandoned_spawn`] found at an issue's existing worktree.
-#[derive(Debug, PartialEq, Eq)]
-enum Reclaim {
-    /// Not a worktree this task abandoned for this issue, or something is
-    /// using it: the issue stays claimed.
-    NotAbandoned,
-    /// It was, and it has been removed — or another reclaimer removed it first:
-    /// the caller looks again, and the issue can be dispatched if it is gone.
-    Removed,
-    /// It was, and removing it failed again, or the per-repository lock that
-    /// guards the removal could not be taken: the issue's failure to report.
-    Failed(String),
-}
-
-/// Retry the removal [`settle_failed_issue_spawn`] could not finish, before the
-/// worktree-exists idempotency check reads the leftover as a claim (PRD #1487
-/// final audit F2).
-///
-/// Removes nothing it cannot attribute to that failed spawn: the worktree must
-/// carry the deck's ownership marker and an abandoned-spawn marker naming this
-/// task and issue, must not be recorded by a live dispatch in `worktrees`, and
-/// must have nothing in `agents` rooted in it — no live agent and no spawn
-/// still starting there ([`AgentPtyRegistry::dir_in_use`], asked afresh each
-/// time).
-///
-/// Those checks pass once without any lock, which is all most fires need: an
-/// unmarked worktree costs no lock wait. The removal itself then runs under
-/// the per-repository worktree lock [`create_worktree`] takes, and every check
-/// is made again under it, immediately before `git worktree remove` — with the
-/// abandoned-spawn generation required to be the exact one the first pass
-/// read. So two reclaimers (an old daemon and its successor, or two decks) can
-/// never both remove: the second finds the worktree gone, or re-created
-/// without the mark, or abandoned again under a new generation, and leaves it
-/// (PRD #1487, the F2 reclaim race). A lock that cannot be taken removes
-/// nothing.
-///
-/// Issue #1612: the last agent check is not a read followed by a removal. It
-/// takes a hold on the worktree in `agents` ([`AgentPtyRegistry::hold_dir_for_removal`])
-/// in the same acquisition that finds nothing rooted there, and keeps it
-/// through the removal; while it is held, every start this daemon is asked for
-/// inside the worktree is refused. So an agent started in the abandoned
-/// worktree is either seen by that check — its spawn is reserved before its
-/// child exists, long before its record is published — and keeps the worktree,
-/// or refused, and never has its directory removed under it.
-async fn reclaim_abandoned_spawn(
-    worktree_dir: &Path,
-    clone_dir: &Path,
-    creator: Creator,
-    worktrees: &WorktreeRegistry,
-    agents: &AgentPtyRegistry,
-) -> Reclaim {
-    reclaim_abandoned_spawn_paced(
-        worktree_dir,
-        clone_dir,
-        creator,
-        worktrees,
-        agents,
-        std::future::ready(()),
-        std::future::ready(()),
-    )
-    .await
-}
-
-/// [`reclaim_abandoned_spawn`], awaiting `before_lock` between the unlocked
-/// first pass and taking the lock — the window the regression tests hold open
-/// to let a second reclaimer remove and re-create the worktree — and
-/// `before_remove` between the last check and the removal, the window issue
-/// #1612's regression test holds open to start an agent in the worktree.
-async fn reclaim_abandoned_spawn_paced(
-    worktree_dir: &Path,
-    clone_dir: &Path,
-    creator: Creator,
-    worktrees: &WorktreeRegistry,
-    agents: &AgentPtyRegistry,
-    before_lock: impl std::future::Future<Output = ()>,
-    before_remove: impl std::future::Future<Output = ()>,
-) -> Reclaim {
-    let Some(generation) =
-        abandoned_generation_if_unused(worktree_dir, &creator, worktrees, agents).await
-    else {
-        return Reclaim::NotAbandoned;
-    };
-    before_lock.await;
-
-    let Some(_repo_lock) = acquire_worktree_lock(clone_dir).await else {
-        return Reclaim::Failed(format!(
-            "the issue's worktree {} was left by a spawn that never started, and the \
-             repository's worktree lock that guards removing it could not be taken; the next \
-             attempt retries",
-            worktree_dir.display()
-        ));
-    };
-    // `Path::exists` is a blocking `stat`; the same probe (any error reads as
-    // absent) runs off the async workers (Qodo 4219656655).
-    if tokio::fs::metadata(worktree_dir).await.is_err() {
-        return Reclaim::Removed;
-    }
-    // Issue #1612: the final agent check, made as a hold that lasts until the
-    // removal below has finished — see `reclaim_abandoned_spawn`.
-    let Some(_removal_hold) = agents.hold_dir_for_removal(worktree_dir) else {
-        return Reclaim::NotAbandoned;
-    };
-    if abandoned_generation_if_unused(worktree_dir, &creator, worktrees, agents).await
-        != Some(generation)
-    {
-        return Reclaim::NotAbandoned;
-    }
-    before_remove.await;
-    match remove_worktree(worktree_dir, clone_dir, RemovalPolicy::Force).await {
-        None => {
-            tracing::info!(
-                worktree = %worktree_dir.display(),
-                "issue-dispatch: removed a worktree left by a spawn that never started"
-            );
-            Reclaim::Removed
-        }
-        Some(_) => Reclaim::Failed(format!(
-            "the issue's worktree {} was left by a spawn that never started, and removing it \
-             failed again; the next attempt retries",
-            worktree_dir.display()
-        )),
-    }
-}
-
-/// The generation of `creator`'s abandoned-spawn mark on `worktree_dir`, unless
-/// a live dispatch records the worktree or something in `agents` is rooted in
-/// it.
-async fn abandoned_generation_if_unused(
-    worktree_dir: &Path,
-    creator: &Creator,
-    worktrees: &WorktreeRegistry,
-    agents: &AgentPtyRegistry,
-) -> Option<String> {
-    let recorded = worktrees
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .contains_key(worktree_dir);
-    if recorded || agents.dir_in_use(worktree_dir) {
-        return None;
-    }
-    let dir = worktree_dir.to_path_buf();
-    let creator = creator.clone();
-    tokio::task::spawn_blocking(move || {
-        crate::worktree_owner::abandoned_spawn_generation(&dir, &creator)
-    })
-    .await
-    .ok()
-    .flatten()
-}
-
-/// What [`dispatch_one_issue`] did with an issue it did not fail on.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum IssueOutcome {
-    /// Skipped as already claimed (the skip is surfaced there).
-    Handled,
-    /// An agent was spawned for the issue, so the caller claims it on GitHub
-    /// (PRD #421 M2.2) — never on any other outcome — and surfaces the
-    /// dispatch. `claims_unchecked` is why claim gating could not read the
-    /// issue's claims, which the dispatch line reports.
-    Dispatched { claims_unchecked: Option<String> },
-    /// PRD #1487 re-check, reviewer R3: refused because the daemon is
-    /// restarting. The issue's worktree was removed again, so the slot stays
-    /// open for the next attempt — this daemon's, if the restart is called
-    /// off, or the successor's next fire.
-    DeferredForRestart,
-}
-
-/// Process one candidate issue. `Ok(Dispatched)` means an agent was spawned,
-/// `Ok(Handled)` that it was skipped (a skip is surfaced here, not treated as
-/// an error), and
-/// `Ok(DeferredForRestart)` that the daemon refused the agent for now; `Err` is
-/// a per-issue failure for the caller to surface through the notifier (M3.2).
-#[allow(clippy::too_many_arguments)]
-async fn dispatch_one_issue(
-    task_name: &str,
-    workspace: &Path,
-    prompt_template: &str,
-    cfg: &IssueDispatchConfig,
-    default_command: Option<&str>,
-    issue: u64,
-    clone_dir: &Path,
-    registry: &Arc<AgentPtyRegistry>,
-    worktrees: &WorktreeRegistry,
-    notifier: &dyn Notifier,
-    event_tx: Option<&broadcast::Sender<BroadcastMsg>>,
-    // Threaded to `spawn` so an issue-dispatched ORCHESTRATION's roles land in
-    // the daemon's delegate-routing maps — see
-    // `crate::state::AppState::register_orchestration_role`.
-    state: Option<&crate::state::SharedState>,
-    claim_run: &mut ClaimRun,
-    fire_work: Option<&crate::work_journal::WorkId>,
-) -> Result<IssueOutcome, String> {
-    let paths = derive_issue_paths(workspace, task_name, issue);
-
-    let notify_skip = |cause: SkipCause| {
-        notifier.notify(NotifyEvent::IssueDispatchSkipped {
-            task: task_name.to_string(),
-            repo: cfg.repo.clone(),
-            issue,
-            branch: paths.branch.clone(),
-            cause,
-        });
-    };
-
-    // M2.2 — idempotency BEFORE any work, evaluated as a SHORT-CIRCUIT on the
-    // two signals so the secondary check only runs when the primary leaves the
-    // verdict open.
-    //
-    // PRIMARY (the worktree is the ledger): if the per-issue worktree already
-    // exists the issue is already claimed — emit a SKIP and return IMMEDIATELY,
-    // WITHOUT consulting the open-PR signal. Probing `issue_has_open_pr` here
-    // would be both redundant (a present worktree skips regardless of the PR
-    // check) and a correctness hazard: a transient `gh pr list` failure would,
-    // via the per-issue error boundary, turn this clean SKIP into a spurious
-    // IssueDispatchFailed notification.
-    //
-    // Except for a leftover this task abandoned for this issue when its spawn
-    // was refused (during a restart, or because its orchestration is not
-    // approved, PRD #1885) and the removal failed: that is retried
-    // here first, and only a worktree that is still there afterwards claims
-    // the issue (PRD #1487 final audit F2).
-    // `Path::exists` is a blocking `stat`: `tokio::fs::metadata` is the same
-    // probe (any error reads as absent) run off the async workers.
-    let mut worktree_exists = tokio::fs::metadata(&paths.worktree_dir).await.is_ok();
-    if worktree_exists {
-        match reclaim_abandoned_spawn(
-            &paths.worktree_dir,
-            clone_dir,
-            Creator::issue_dispatch(task_name, issue),
-            worktrees,
-            registry,
-        )
-        .await
-        {
-            Reclaim::NotAbandoned => {
-                refresh_claim_on_worktree_skip(task_name, cfg, issue, claim_run).await;
-                notify_skip(SkipCause::WorktreeExists);
-                return Ok(IssueOutcome::Handled);
-            }
-            Reclaim::Failed(message) => return Err(message),
-            Reclaim::Removed => {
-                worktree_exists = tokio::fs::metadata(&paths.worktree_dir).await.is_ok()
-            }
-        }
-        if worktree_exists {
-            refresh_claim_on_worktree_skip(task_name, cfg, issue, claim_run).await;
-            notify_skip(SkipCause::WorktreeExists);
-            return Ok(IssueOutcome::Handled);
-        }
-    }
-
-    // SECONDARY — reached ONLY when the worktree is absent: an open PR whose
-    // head is `agent/issue-<n>`. A `gh` failure here is a genuine per-issue
-    // error (e.g. the stub's simulated API error) and propagates via `?`.
-    let open_pr = issue_has_open_pr(&cfg.repo, issue).await?;
-
-    // TERTIARY (PRD #421 M3.2) — reached only when neither local signal
-    // skipped, so a GitHub failure here can never turn a clean skip into a
-    // failure: another deck's live claim. Read only with gating in effect,
-    // and a claim that cannot be read dispatches (fail toward a duplicate,
-    // never a wedge), which the dispatch line then says.
-    let mut claims_unchecked = None;
-    let claimant = if !open_pr && cfg.claim.gating_in_effect() {
-        match live_claim(task_name, &cfg.repo, issue, cfg.claim.ttl(), claim_run).await {
-            Ok(claimant) => claimant,
-            Err(error) => {
-                tracing::warn!(
-                    task = task_name,
-                    repo = cfg.repo,
-                    issue,
-                    error = %error,
-                    "issue-dispatch: the issue's claims could not be read; dispatching without them"
-                );
-                claims_unchecked = Some(error);
-                None
-            }
-        }
-    } else {
-        None
-    };
-    if let DispatchDecision::Skip(cause) = dispatch_decision(worktree_exists, open_pr, claimant) {
-        notify_skip(cause);
-        return Ok(IssueOutcome::Handled);
-    }
-
-    // M2.2 — create the per-issue worktree on `agent/issue-<n>`. A concurrent
-    // fire can claim it in the TOCTOU window after the idempotency check above
-    // (see `create_worktree`); that benign race is a skip, not a failure —
-    // mirroring the `dispatch_decision` worktree-presence skip.
-    // PRD #1885: created unwarmed, so the trust check below reads the config
-    // this worktree's (possibly reattached) branch carries before its devbox
-    // warm-up runs anything that branch configured.
-    // PR #2431 round 2: the issue's work id, minted before its worktree
-    // exists so the worktree's ownership marker names this launch, which is
-    // what lets an interrupted-work reclaim tell an earlier fire's item from
-    // this fire's tree at the same path. Writes nothing until it is held.
-    let minted = registry.work().mint_launch();
-    match create_worktree_unwarmed(
-        clone_dir,
-        &paths.worktree_dir,
-        &paths.branch,
-        true,
-        Creator::issue_dispatch(task_name, issue).for_launch(minted.as_ref()),
-        None,
-    )
-    .await?
-    {
-        WorktreeCreation::Created => {}
-        // `reuse_existing_branch: true` above means `BranchExists` is never
-        // returned to this caller — an existing `agent/issue-<n>` is ATTACHED,
-        // which is exactly what keeps the vacated slot reclaimable. Treated as a
-        // skip alongside `AlreadyClaimed` so the match stays exhaustive if that
-        // ever changes.
-        WorktreeCreation::AlreadyClaimed | WorktreeCreation::BranchExists => {
-            notify_skip(SkipCause::ConcurrentCreator);
-            return Ok(IssueOutcome::Handled);
-        }
-    }
-
-    // PRD #1885 (decision 7, amended): the run checked the default branch's
-    // config before any worktree existed, but an existing `agent/issue-<n>` is
-    // attached as it stands and may configure something else. So the config the
-    // spawn will read — this worktree's — is checked HERE, before the warm-up.
-    // A refusal removes the worktree this attempt just created (the branch and
-    // its commits stay), so the issue is dispatched again once it is approved
-    // rather than skipped as claimed on every later fire.
-    if let Err(refusal) = refuse_unapproved_worktree(
-        &paths.worktree_dir,
-        clone_dir,
-        &paths.branch,
-        task_name,
-        notifier,
-    )
-    .await
-    {
-        return Err(release_refused_worktree(
-            &paths.worktree_dir,
-            clone_dir,
-            Creator::issue_dispatch(task_name, issue),
-            refusal,
-        )
-        .await);
-    }
-    warm_project_environment(&paths.worktree_dir).await;
-
-    // M2.4 — record the worktree for tab-close cleanup NOW, before the spawn.
-    // `spawn` registers the agent (visible to a `StopAgent`
-    // from a fast client) well before it returns, so recording after the spawn
-    // would race a prompt close. The close watcher matches the agent to this
-    // worktree by its record's cwd, not by an agent id we don't have yet.
-    // `RemovalPolicy::Force`: this worktree lives inside a daemon-owned clone,
-    // and the reuse-the-vacated-slot model depends on the directory actually
-    // going away on tab close — a tree left behind makes `dispatch_decision`
-    // skip the issue on every later fire. See [`RemovalPolicy`].
-    record_worktree(
-        worktrees,
-        &paths.worktree_dir,
-        clone_dir,
-        RemovalPolicy::Force,
-    );
-
-    // M2.3 — spawn one agent into the worktree, delivering the substituted
-    // prompt. `spawn` branches on the worktree's `.dot-agent-deck.toml`.
-    //
-    // `detach_delivery = true` has no effect since PRD #1666: the agent is
-    // registered and its prompt posted to the inbox before `spawn` returns, and
-    // nothing waits on the agent, so the scheduler's run-active window is freed
-    // as soon as the dispatch WORK is done. The worktree-on-disk idempotency
-    // signal still serializes overlapping fires safely.
-    // PRD #1889: the issue's work, a child of the fire's. A single-agent
-    // dispatch's panes are its attempts; an orchestration-shaped one's panes
-    // are attempts of the orchestration's work, which is a child of this one.
-    // Its `opened` is held until the spawn settles: a spawn that starts
-    // nothing leaves no work behind.
-    let issue_work = minted.and_then(|minted| {
-        let work = registry.work();
-        work.hold_launch_as(
-            minted,
-            crate::work_journal::Launch::IssueDispatch,
-            fire_work,
-            crate::work_journal::Refs {
-                issue: Some(issue),
-                repo: work.plain(&cfg.repo),
-                branch: work.plain(&paths.branch),
-                ..crate::work_journal::Refs::default()
-            },
-            &paths.worktree_dir,
-        )
-    });
-    let prompt = substitute_issue_number(prompt_template, issue);
-    // PRD #1790: the task as dispatched, saved beside the worktree under the
-    // issue's work id, so a restore can hand it back.
-    crate::dispatch_task::save_or_warn(&paths.worktree_dir, issue_work.as_ref(), &prompt).await;
-    let req = SpawnRequest {
-        work_id: issue_work.clone(),
-        task_name: task_name.to_string(),
-        working_dir: paths.worktree_dir.to_string_lossy().into_owned(),
-        command: default_command.map(str::to_string),
-        prompt,
-        // `None`: issue-dispatch keeps deriving the shape from the cloned repo's
-        // own config, exactly as before the PRD #220 selector existed.
-        resolved_target: None,
-        // Unchanged behaviour: the prompt is delivered verbatim. Giving this path
-        // the orchestrator context is #222's work, not this PR's — and when it is
-        // done, the value that belongs here is `Unattended`: a scheduled per-issue
-        // dispatch has no one at the pane either (issue #703).
-        compose_orchestrator_context: None,
-        // PRD #1666 S5: labelled as the session's starting prompt.
-        seed_reason: Some("seed".to_string()),
-    };
-    let spawned = spawn(req, registry, notifier, event_tx, true, state).await;
-    // PRD #1889: a spawned issue's work closes with its pane or its
-    // orchestration; a failed one is forgotten, or closed when something it
-    // started was already written.
-    //
-    // PR #2431 round 5: one this daemon's shutdown cut short after its agent
-    // came up stays open, so the next daemon lists it as interrupted work.
-    // Its worktree stays on disk, as for any failed spawn below.
-    if let Some(work) = &issue_work {
-        match &spawned {
-            Ok(_) => registry.work().launched_without_unit(work),
-            Err(crate::spawn::SpawnError::ShutdownWhileStarting) => {
-                registry.work().launch_interrupted(work);
-            }
-            Err(_) => registry.work().launch_failed(work, None),
-        }
-    }
-    if let Err(e) = spawned {
-        return settle_failed_issue_spawn(
-            e,
-            worktrees,
-            &paths.worktree_dir,
-            Creator::issue_dispatch(task_name, issue),
-        )
-        .await;
-    }
-
-    // M1.3 — the caller claims the issue and then surfaces the success.
-    Ok(IssueOutcome::Dispatched { claims_unchecked })
-}
-
-/// PRD #1885: remove the worktree an approval refusal left unused, answering
-/// the issue's failure message: `refusal` itself, extended when the worktree
-/// stays on disk.
-///
-/// A worktree left behind would read as the issue being claimed on every later
-/// fire, so — as [`settle_failed_issue_spawn`] does for a restart refusal — it
-/// is marked as abandoned by `creator` before the removal, under the
-/// per-repository worktree lock. A removal that succeeds deletes the mark with
-/// the worktree; one that fails, or a lock that cannot be taken, leaves the
-/// mark, so the next attempt retries the removal ([`reclaim_abandoned_spawn`]),
-/// and the refusal names the leftover.
-async fn release_refused_worktree(
-    worktree_dir: &Path,
-    clone_dir: &Path,
-    creator: Creator,
-    refusal: String,
-) -> String {
-    let repo_lock = acquire_worktree_lock(clone_dir).await;
-    let marked = {
-        let dir = worktree_dir.to_path_buf();
-        tokio::task::spawn_blocking(move || {
-            crate::worktree_owner::mark_abandoned_spawn(&dir, &creator)
-        })
-        .await
-        .unwrap_or_else(|join| Err(join.to_string()))
-    };
-    let why_kept = if repo_lock.is_none() {
-        "the repository's worktree lock could not be taken"
-    } else if remove_worktree(worktree_dir, clone_dir, RemovalPolicy::Force)
-        .await
-        .is_none()
-    {
-        return refusal;
-    } else {
-        "removing it failed"
-    };
-    let next = match marked {
-        Ok(_) => "the next attempt retries the removal".to_string(),
-        Err(why) => format!(
-            "it could not be marked for a retry ({why}), so remove it by hand to release the issue"
-        ),
-    };
-    let kept = format!(
-        "the issue's new worktree {} stays on disk because {why_kept}; {next}",
-        worktree_dir.display()
-    );
-    tracing::warn!(
-        worktree = %crate::config_validation::escape_field_for_log(
-            &worktree_dir.to_string_lossy(),
-            crate::daemon_stop::MAX_LOGGED_PATH_CHARS,
-        ),
-        "issue-dispatch: {kept}"
-    );
-    format!("{refusal}; {kept}")
-}
-
-/// PRD #1885: refuse — recording the refusal through `notifier` — when the
-/// orchestration `worktree_dir`'s config would open is not approved as it now
-/// reads. A directory with no config, or one that opens no orchestration,
-/// passes: what starts there is the task's own command.
-///
-/// The worktree is removed after a refusal, so the refusal never names it. The
-/// run checked the clone's (default branch's) config before creating it, so a
-/// refusal here normally means the issue's `branch` — an existing one, attached
-/// as it stands — configures something other than the approved text. Approving
-/// that text would replace the default branch's approval (one is kept per
-/// project and orchestration) and refuse every later fire, so the refusal
-/// offers no approve command: it names the branch and how to resolve it
-/// ([`branch_differs_refusal`]). When the clone's own config is no longer
-/// approved either (revoked or changed meanwhile), the clone's refusal is
-/// recorded instead, and its approve command names the clone.
-async fn refuse_unapproved_worktree(
-    worktree_dir: &Path,
-    clone_dir: &Path,
-    branch: &str,
-    task_name: &str,
-    notifier: &dyn Notifier,
-) -> Result<(), String> {
-    let config = crate::spawn::load_config_for_dir(worktree_dir);
-    let Some(chosen) = config
-        .as_ref()
-        .and_then(|c| crate::project_config::default_orchestration(c, worktree_dir))
-    else {
-        return Ok(());
-    };
-    let check = {
-        let (dir, orch) = (worktree_dir.to_path_buf(), chosen.config.clone());
-        tokio::task::spawn_blocking(move || {
-            crate::project_trust::check_blocking(
-                &crate::project_trust::TrustStore::default_location(),
-                &dir,
-                &orch,
-            )
-        })
-        .await
-    };
-    let refusal = match check {
-        Ok(check) if check.verdict.is_approved() => return Ok(()),
-        Ok(check) => {
-            let clone_config = crate::spawn::load_config_for_dir(clone_dir);
-            let clone_refusal = match clone_config
-                .as_ref()
-                .and_then(|c| crate::project_config::default_orchestration(c, clone_dir))
-            {
-                Some(clone_chosen) => {
-                    crate::spawn::approval_refusal_asked_by(
-                        clone_dir,
-                        clone_chosen.config,
-                        task_name,
-                        &format!("scheduled task '{task_name}'"),
-                        None,
-                    )
-                    .await
-                }
-                None => None,
-            };
-            clone_refusal.unwrap_or_else(|| branch_differs_refusal(&check, clone_dir, branch))
-        }
-        Err(e) => crate::untrusted_text::escape_control_and_bidi(&format!(
-            "orchestration '{}' was not started: its approval could not be checked ({e})",
-            chosen.name
-        )),
-    };
-    tracing::warn!(task = task_name, "issue-dispatch: {refusal}");
-    notifier.notify(NotifyEvent::NotApproved {
-        task: task_name.to_string(),
-        message: refusal.clone(),
-    });
-    Err(refusal)
-}
-
-/// PRD #1885: the refusal for an issue whose `branch` in `clone_dir` carries
-/// orchestration text other than the approved text `check` was measured
-/// against. Names the branch and the clone, says nothing was started, and
-/// offers the two ways out — align the branch's config with the default
-/// branch, or delete the branch — instead of an approve command. Escaped for
-/// display, as [`crate::project_trust::refusal_text`] is.
-fn branch_differs_refusal(
-    check: &crate::project_trust::TrustCheck,
-    clone_dir: &Path,
-    branch: &str,
-) -> String {
-    let state = crate::project_trust::verdict_phrase(&check.verdict)
-        .unwrap_or_else(|| "differs from the approved text".to_string());
-    let config = crate::project_config::CONFIG_FILE_NAME;
-    crate::untrusted_text::escape_control_and_bidi(&format!(
-        "orchestration '{orchestration}' on the existing issue branch {branch} in {clone} \
-         {state}: that branch's {config} differs from the approved one, so nothing was \
-         started. Approving the branch's version would replace the default branch's \
-         approval, so bring the branch's {config} back in line with the default branch, or, \
-         if its work is abandoned, delete the branch with: git -C {quoted_clone} branch -D \
-         {quoted_branch} — the next fire then dispatches the issue fresh. Issues on the \
-         default branch keep dispatching.",
-        orchestration = check.orchestration,
-        clone = clone_dir.display(),
-        quoted_clone = crate::platform::paths::shell_quote_if_needed(&clone_dir.to_string_lossy()),
-        quoted_branch = crate::platform::paths::shell_quote_if_needed(branch),
-    ))
-}
-
-/// PRD #421 M3.2 — the claimant whose record on `issue` is live, read from
-/// GitHub now: `None` when the issue does not carry [`CLAIM_LABEL`]
-/// (removing it by hand releases the claim) or no record on it is live. This
-/// deck's own records count as dead here — the worktree and open-PR checks,
-/// which skip before this runs, are their evidence — so a record gates here
-/// only when it is foreign, written by the repository's owner, a member or a
-/// collaborator, and edited within `ttl` of GitHub's clock ([`ClaimRun::now`]).
-/// Each read draws on the run's claim budget, and
-/// any failure, the budget running out included, is an `Err` the caller
-/// dispatches on.
-///
-/// [`CLAIM_LABEL`]: crate::issue_dispatch::CLAIM_LABEL
-async fn live_claim(
-    task_name: &str,
-    repo: &str,
-    issue: u64,
-    ttl: chrono::Duration,
-    run: &mut ClaimRun,
-) -> Result<Option<Claimant>, String> {
-    let label = run.claim_label(repo, issue).await?;
-    if !label.present {
-        return Ok(None);
-    }
-    let records = run.claim_records(repo, issue).await?;
-    if records.is_empty() {
-        return Ok(None);
-    }
-    let me = crate::issue_dispatch::ClaimIdentity {
-        user_id: run.account().await?,
-        task: task_name,
-        host_id: &run.host_id,
-    };
-    Ok(crate::issue_dispatch::live_claimant(
-        &records,
-        &me,
-        false,
-        label.added_at,
-        run.now(),
-        ttl,
-    ))
-}
-
-/// PRD #421 M3.1 — the owner's refresh, taken from the skip its own worktree
-/// causes: when this deck has a record on `issue` whose clock — its
-/// `updated_at` on GitHub, floored by when the label was first added — is at
-/// least half the TTL old, edit it with a new claim time, so the record stays
-/// live for as long as the work does. Runs whether or not gating is on (the
-/// switch turns off the gate, not the claim), never creates a record, and is
-/// best-effort: a failure is logged and the issue is skipped all the same.
-async fn refresh_claim_on_worktree_skip(
-    task_name: &str,
-    cfg: &IssueDispatchConfig,
-    issue: u64,
-    run: &mut ClaimRun,
-) {
-    match refresh_own_claim(task_name, &cfg.repo, issue, cfg.claim.ttl_hours, run).await {
-        Ok(Some(comment_id)) => tracing::info!(
-            task = task_name,
-            repo = cfg.repo,
-            issue,
-            comment_id,
-            "issue-dispatch: claim record refreshed"
-        ),
-        Ok(None) => {}
-        Err(error) => tracing::warn!(
-            task = task_name,
-            repo = cfg.repo,
-            issue,
-            error = %error,
-            "issue-dispatch: could not refresh the claim record"
-        ),
-    }
-}
-
-/// [`refresh_claim_on_worktree_skip`]'s work: `Ok(Some(id))` when the record
-/// `id` was edited, `Ok(None)` when there is no own record or it is not due.
-/// A record stating a lifetime other than `ttl_hours` is due whatever its age
-/// ([`claim_record_ttl_outdated`]), and every edit writes `ttl_hours` into it.
-///
-/// [`claim_record_ttl_outdated`]: crate::issue_dispatch::claim_record_ttl_outdated
-async fn refresh_own_claim(
-    task_name: &str,
-    repo: &str,
-    issue: u64,
-    ttl_hours: u32,
-    run: &mut ClaimRun,
-) -> Result<Option<u64>, String> {
-    use crate::issue_dispatch::{
-        ClaimIdentity, claim_record_ttl_outdated, claim_refresh_due, edit_claim_record_argv,
-        next_claim_time, render_claim_record_with_ttl,
-    };
-    let ttl = chrono::Duration::hours(i64::from(ttl_hours));
-    let records = run.claim_records(repo, issue).await?;
-    if records.is_empty() {
-        return Ok(None);
-    }
-    let user_id = run.account().await?;
-    let me = ClaimIdentity {
-        user_id,
-        task: task_name,
-        host_id: &run.host_id,
-    };
-    let Some(own) = records.into_iter().find(|found| found.is_own(&me)) else {
-        return Ok(None);
-    };
-    let now = run.now();
-    // The label floor can only make the record younger, so the events are
-    // read only when the record's own clock already says a refresh is due.
-    if !claim_record_ttl_outdated(&own.record, ttl_hours) {
-        if !claim_refresh_due(now, own.updated_at, ttl) {
-            return Ok(None);
-        }
-        let label = run.claim_label(repo, issue).await?;
-        if !claim_refresh_due(now, own.updated_at.max(label.added_at), ttl) {
-            return Ok(None);
-        }
-    }
-    // A new claim time, so the edit changes the body: GitHub leaves
-    // `updated_at` alone on an edit that repeats it.
-    let body = render_claim_record_with_ttl(
-        task_name,
-        &run.host_id,
-        next_claim_time(now, own.record.claimed_at),
-        ttl_hours,
-    );
-    run.call(
-        &edit_claim_record_argv(repo, own.comment_id, &body),
-        "refreshing the claim comment",
-        CLAIM_CALL_MAX_BYTES,
-    )
-    .await?;
-    Ok(Some(own.comment_id))
-}
-
-/// S5: resolve the task's `working_dir` to an ABSOLUTE workspace root. The
-/// schedules loader already expands `~`/`$VAR` and resolves relatives against
-/// `$HOME`, so a non-absolute value reaching the dispatch flow is a
-/// misconfiguration — reject it rather than silently resolving against the
-/// daemon's cwd (which would derive the wrong clone/worktree paths and drop
-/// orchestration cleanup). An absolute input is normalized via
-/// [`std::path::absolute`].
-fn canonical_workspace(working_dir: &str) -> Result<PathBuf, String> {
-    let p = Path::new(working_dir);
-    if !p.is_absolute() {
-        return Err(format!(
-            "working_dir {working_dir:?} is not absolute; issue-dispatch requires an absolute \
-             workspace root"
-        ));
-    }
-    std::path::absolute(p)
-        .map_err(|e| format!("failed to absolutize working_dir {working_dir:?}: {e}"))
-}
-
-/// M2.1: clone the repo if its dir is missing, else refresh the existing clone
-/// (fetch + fast-forward pull). `gh` / `git` are resolved from `PATH` and inherit
-/// the daemon's environment.
-///
-/// L3 (fail-closed): before touching a pre-existing clone dir, verify it is OUR
-/// clone of `repo` by reading its `origin` — a missing origin (not a clone) or a
-/// github.com origin for a DIFFERENT repo aborts the run without fetching,
-/// pulling, writing, or deleting the dir.
-///
-/// S3: a refresh failure on an EXISTING clone is non-fatal — worktrees branch off
-/// whatever refs are already on disk, so a transient `fetch`/`pull` error is
-/// logged and the run continues. A MISSING clone that fails to clone stays fatal
-/// (the run can't proceed without the repo).
-async fn provision_repo(workspace: &Path, clone_dir: &Path, repo: &str) -> Result<(), String> {
-    if clone_dir.is_dir() {
-        let clone = clone_dir.to_string_lossy();
-        verify_clone_origin(clone_dir, repo).await?;
-        if let Err(e) = refresh_clone(&clone).await {
-            tracing::warn!(
-                clone = %clone_dir.display(),
-                error = %e,
-                "issue-dispatch: clone refresh failed; continuing with current refs"
-            );
-        }
-        // Keep the per-issue `.worktrees/` dir out of the clone's `git status`
-        // (idempotent, best-effort — never fails the run).
-        ensure_worktrees_excluded(clone_dir);
-        return Ok(());
-    }
-    std::fs::create_dir_all(workspace)
-        .map_err(|e| format!("failed to create workspace {}: {e}", workspace.display()))?;
-    let placed = clone_via_staging(clone_dir, |staging| async move {
-        run_status("gh", &["repo", "clone", repo, &staging.to_string_lossy()]).await
-    })
-    .await?;
-    // A clone another attempt put there first is not ours, so it gets the same
-    // L3 check a pre-existing directory does before anything uses it — two
-    // decks sharing a workspace and task name need not share a repo (Qodo,
-    // PR #1304).
-    if placed == StagedClone::LostRace {
-        verify_clone_origin(clone_dir, repo).await?;
-    }
-    // Same hygiene on the fresh clone, so it holds across the first AND every
-    // later fire.
-    ensure_worktrees_excluded(clone_dir);
-    Ok(())
-}
-
-/// L3 (fail-closed): the check a clone directory this fire did not create must
-/// pass before it is used — a readable `origin` consistent with `repo`.
-async fn verify_clone_origin(clone_dir: &Path, repo: &str) -> Result<(), String> {
-    let clone = clone_dir.to_string_lossy();
-    let origin = run_git_capture(&["-C", &clone, "remote", "get-url", "origin"])
-        .await
-        .map_err(|e| {
-            format!(
-                "clone dir {} has no usable git origin; refusing to refresh a foreign dir: {e}",
-                clone_dir.display()
-            )
-        })?;
-    let origin = origin.trim();
-    if !origin_matches_repo(origin, repo) {
-        return Err(format!(
-            "clone dir {} has origin {origin:?}, which does not match configured repo \
-             {repo:?}; refusing to fetch/pull (fail-closed)",
-            clone_dir.display()
-        ));
-    }
-    Ok(())
-}
-
-/// How [`clone_via_staging`] ended when it did not fail.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StagedClone {
-    /// This call's clone is now at `clone_dir`.
-    Placed,
-    /// Another attempt put a directory at `clone_dir` first; this call's copy
-    /// was discarded, and the caller must vet what is there before using it.
-    LostRace,
-}
-
-/// Clone into a staging sibling of `clone_dir`, and move it into place only
-/// once the clone has succeeded.
-///
-/// A clone that stops partway — killed at [`SUBPROCESS_TIMEOUT`] (issue #692),
-/// or cut short by the daemon itself dying — would otherwise leave `clone_dir`
-/// on disk, and every later fire takes an existing directory for a finished
-/// clone: it checks the origin, tries a refresh that can only fail, and never
-/// clones again, so the schedule could not recover without someone deleting the
-/// directory by hand. Staged, `clone_dir` exists only as a complete clone.
-/// Raised by Greptile on PR #1304.
-///
-/// **The staging name is unique to this call** (process id plus a
-/// per-process counter), so two attempts at the same clone — two tasks sharing
-/// a workspace, or two daemons — never clear or rename each other's work in
-/// progress (raised by Qodo on PR #1304). The cost is that a staging directory
-/// orphaned by a daemon that died mid-clone is not reclaimed automatically; it
-/// is inert, because nothing reads a `.cloning-*` sibling as a clone. If
-/// another attempt finished first, `rename` onto its non-empty directory fails;
-/// this attempt's copy is discarded and [`StagedClone::LostRace`] tells the
-/// caller that what now sits at `clone_dir` was put there by somebody else.
-///
-/// The staging directory is a sibling so the final `rename` stays on one
-/// filesystem and is atomic. Moving a fresh clone is safe because it has no
-/// linked worktrees yet (`.worktrees/` is created later), and a linked worktree
-/// is what would record the clone's absolute path. The filesystem calls go
-/// through `tokio::fs`, which runs them off the async workers, because removing
-/// a partial clone walks every file it has.
-async fn clone_via_staging<F, Fut>(clone_dir: &Path, clone: F) -> Result<StagedClone, String>
-where
-    F: FnOnce(PathBuf) -> Fut,
-    Fut: std::future::Future<Output = Result<(), String>>,
-{
-    static ATTEMPT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let name = clone_dir
-        .file_name()
-        .ok_or_else(|| format!("clone dir {} has no file name", clone_dir.display()))?;
-    let mut staging_name = name.to_os_string();
-    staging_name.push(format!(
-        ".cloning-{}-{}",
-        std::process::id(),
-        ATTEMPT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
-    let staging = clone_dir.with_file_name(staging_name);
-    let discard = |path: PathBuf| async move {
-        match tokio::fs::remove_dir_all(&path).await {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => tracing::warn!(
-                staging = %path.display(),
-                error = %e,
-                "issue-dispatch: could not remove a partial clone's staging directory"
-            ),
-        }
-    };
-    if let Err(e) = clone(staging.clone()).await {
-        discard(staging).await;
-        return Err(e);
-    }
-    match tokio::fs::rename(&staging, clone_dir).await {
-        Ok(()) => Ok(StagedClone::Placed),
-        Err(e) => {
-            if tokio::fs::metadata(clone_dir)
-                .await
-                .is_ok_and(|meta| meta.is_dir())
-            {
-                discard(staging).await;
-                return Ok(StagedClone::LostRace);
-            }
-            // Discarded here too, because every call stages under a new name:
-            // a rename that keeps failing would otherwise leave one complete
-            // copy of the repository per fire (Qodo, PR #1304).
-            let err = format!(
-                "cloned into {} but could not move it to {}: {e}",
-                staging.display(),
-                clone_dir.display()
-            );
-            discard(staging).await;
-            Err(err)
-        }
-    }
-}
-
-/// Keep the per-issue worktrees dir (`<clone>/.worktrees/`) out of the clone's
-/// `git status` WITHOUT touching the user's tracked files: append `.worktrees/`
-/// to the clone's LOCAL exclude file (`<clone>/.git/info/exclude`) — never a
-/// committed `.gitignore`, because the cloned repo belongs to the user and we
-/// must not modify their tracked/committed files. `.worktrees/` sits in the main
-/// clone's working tree and would otherwise show as untracked to anyone running
-/// `git status` in the clone (agents run INSIDE a worktree, above which it isn't
-/// visible — so this is hygiene for the main clone).
-///
-/// Idempotent: the line is appended only if not already present, so repeated
-/// fires never duplicate it; `.git/info/` is created if missing. Best-effort: any
-/// I/O failure is logged at WARN and swallowed — it must NEVER fail the dispatch
-/// run.
-fn ensure_worktrees_excluded(clone_dir: &Path) {
-    const WORKTREES_EXCLUDE_LINE: &str = ".worktrees/";
-    let info_dir = clone_dir.join(".git").join("info");
-    let exclude_path = info_dir.join("exclude");
-
-    // A missing exclude reads as empty — treat that as "line absent".
-    let existing = std::fs::read_to_string(&exclude_path).unwrap_or_default();
-    if existing
-        .lines()
-        .any(|line| line.trim() == WORKTREES_EXCLUDE_LINE)
-    {
-        return;
-    }
-
-    if let Err(e) = std::fs::create_dir_all(&info_dir) {
-        tracing::warn!(
-            clone = %clone_dir.display(),
-            error = %e,
-            "issue-dispatch: could not create .git/info to exclude .worktrees/"
-        );
-        return;
-    }
-
-    // Append on its own line, inserting a separating newline only when the
-    // existing content lacks a trailing one.
-    let mut content = existing;
-    if !content.is_empty() && !content.ends_with('\n') {
-        content.push('\n');
-    }
-    content.push_str(WORKTREES_EXCLUDE_LINE);
-    content.push('\n');
-    if let Err(e) = std::fs::write(&exclude_path, content) {
-        tracing::warn!(
-            clone = %clone_dir.display(),
-            error = %e,
-            "issue-dispatch: could not write .git/info/exclude to exclude .worktrees/"
-        );
-    }
-}
-
-/// S3: refresh an existing clone in place — `git fetch` then `git pull --ff-only`.
-/// The caller treats any failure here as non-fatal (warn + continue).
-async fn refresh_clone(clone: &str) -> Result<(), String> {
-    run_git_status(&["-C", clone, "fetch"]).await?;
-    run_git_status(&["-C", clone, "pull", "--ff-only"]).await
-}
-
-/// L3: whether an existing clone's `origin` is consistent with the configured
-/// `repo`. A recognizable github.com origin must resolve to the same
-/// `owner/name` (case-insensitive); a non-github origin — a self-hosted host or
-/// the local fixture remote used in tests — cannot be attributed to an
-/// `owner/name`, so it is accepted (we provisioned it). The strict case this
-/// guards is a clone-dir collision where `origin` points at a DIFFERENT GitHub
-/// repo than configured.
-fn origin_matches_repo(origin: &str, repo: &str) -> bool {
-    match github_owner_name(origin) {
-        Some(found) => found == repo.to_ascii_lowercase(),
-        None => true,
-    }
-}
-
-/// Normalize a github.com remote URL to lowercase `owner/name`, or `None` if it
-/// is not a recognizable github.com remote (other hosts, local paths, …).
-/// Handles the `https://`, `http://`, `ssh://git@`, `git://`, and `git@…:` forms,
-/// with or without a trailing `.git`.
-fn github_owner_name(origin: &str) -> Option<String> {
-    let s = origin.trim();
-    let rest = s
-        .strip_prefix("https://github.com/")
-        .or_else(|| s.strip_prefix("http://github.com/"))
-        .or_else(|| s.strip_prefix("ssh://git@github.com/"))
-        .or_else(|| s.strip_prefix("git://github.com/"))
-        .or_else(|| s.strip_prefix("git@github.com:"))?;
-    let rest = rest.strip_suffix(".git").unwrap_or(rest);
-    let rest = rest.trim_end_matches('/');
-    let mut parts = rest.split('/');
-    let owner = parts.next()?;
-    let name = parts.next()?;
-    if owner.is_empty() || name.is_empty() || parts.next().is_some() {
-        return None;
-    }
-    Some(format!(
-        "{}/{}",
-        owner.to_ascii_lowercase(),
-        name.to_ascii_lowercase()
-    ))
-}
-
-/// Enumerate the repo's open issue numbers in returned order.
-async fn list_open_issues(cfg: &IssueDispatchConfig) -> Result<Vec<u64>, String> {
-    let argv = issue_list_argv(
-        &cfg.repo,
-        cfg.max_per_run,
-        cfg.label.as_deref(),
-        cfg.query.as_deref(),
-    );
-    let stdout = run_capture("gh", &argv).await?;
-    parse_issue_numbers(&stdout)
-}
-
-/// The secondary idempotency signal: whether an open PR's head is
-/// `agent/issue-<n>`. A non-empty `gh pr list` JSON array means yes.
-async fn issue_has_open_pr(repo: &str, issue: u64) -> Result<bool, String> {
-    let argv = pr_list_for_issue_argv(repo, issue);
-    let stdout = run_capture("gh", &argv).await?;
-    parse_open_pr_present(&stdout)
-}
-
-/// N1: parse `gh pr list --json number` into "is there an open PR?". Malformed
-/// output (invalid JSON, or valid JSON that is NOT an array) PROPAGATES as an
-/// error — symmetric with [`parse_issue_numbers`] — so the per-issue boundary
-/// skips + logs the issue (fail-safe) rather than silently reading it as "no PR
-/// → dispatch", which would risk a duplicate dispatch.
-fn parse_open_pr_present(json: &str) -> Result<bool, String> {
-    let value: serde_json::Value = serde_json::from_str(json.trim())
-        .map_err(|e| format!("failed to parse `gh pr list` JSON: {e}"))?;
-    let arr = value
-        .as_array()
-        .ok_or_else(|| "`gh pr list` did not return a JSON array".to_string())?;
-    Ok(!arr.is_empty())
-}
-
-/// The default bound on ONE `gh` call of the claim (PRD #421 amendment item 9),
-/// independent of [`SUBPROCESS_TIMEOUT`]. A claim call is an API request, small
-/// next to a clone, and the claim runs between one issue's dispatch and
-/// the next issue's, so a hung call here holds up every issue after it: the
-/// bound is what keeps a stuck claim from delaying the rest of the run by
-/// more than a few of these.
-const CLAIM_CALL_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// Overrides [`CLAIM_CALL_TIMEOUT`], in milliseconds — what lets a test drive
-/// the timeout without a 30-second wait. A value that is not a positive
-/// integer is ignored.
-const CLAIM_CALL_TIMEOUT_ENV: &str = "DOT_AGENT_DECK_ISSUE_CLAIM_TIMEOUT_MS";
-
-/// The most `gh api --paginate` may print for one issue's comments, or its
-/// events, before the call is killed (PRD #421 amendment item 10). Far above
-/// what a typical issue's comments print, and low enough that a runaway
-/// listing's captured output stays bounded in the daemon's memory.
-const CLAIM_COMMENTS_MAX_BYTES: usize = 8 * 1024 * 1024;
-
-/// The most any other claim call may print on stdout before it is killed. What
-/// those calls print is one small JSON object (the account, the written
-/// comment), a line, or nothing, so this is far above any real answer.
-const CLAIM_CALL_MAX_BYTES: usize = 256 * 1024;
-
-/// How much of a claim call's stderr is kept for its diagnostic; the rest is
-/// read and discarded (see [`OutputCaps::stderr`]). The diagnostic built from it
-/// is cut much shorter still ([`crate::issue_dispatch::sanitize_claim_error`]),
-/// so this only bounds what the daemon holds while the call runs.
-const CLAIM_STDERR_MAX_BYTES: usize = 64 * 1024;
-
-/// The default total time all the claim calls of one run may take together
-/// (PRD #421 amendment item 12). [`CLAIM_CALL_TIMEOUT`] alone bounds each call,
-/// not their number, so a run of many issues against a GitHub that hangs every
-/// call would hold the scheduler for that bound times the calls; this caps it.
-const CLAIM_RUN_BUDGET: Duration = Duration::from_secs(120);
-
-/// Overrides [`CLAIM_RUN_BUDGET`], in milliseconds, for the same reason as
-/// [`CLAIM_CALL_TIMEOUT_ENV`]. A value that is not a positive integer is
-/// ignored.
-const CLAIM_RUN_BUDGET_ENV: &str = "DOT_AGENT_DECK_ISSUE_CLAIM_BUDGET_MS";
-
-/// What a claim step that ran out of [`ClaimBudget`] reports.
-const CLAIM_BUDGET_SPENT: &str = "the run's claim time budget was used up";
-
-/// A positive number of milliseconds, or `None` for anything else.
-fn positive_millis(value: Option<&str>) -> Option<Duration> {
-    value
-        .and_then(|value| value.trim().parse::<u64>().ok())
-        .filter(|&ms| ms > 0)
-        .map(Duration::from_millis)
-}
-
-/// [`CLAIM_CALL_TIMEOUT`], or the [`CLAIM_CALL_TIMEOUT_ENV`] override when it
-/// holds a positive number of milliseconds.
-fn claim_call_timeout_from(value: Option<&str>) -> Duration {
-    positive_millis(value).unwrap_or(CLAIM_CALL_TIMEOUT)
-}
-
-/// [`CLAIM_RUN_BUDGET`], or the [`CLAIM_RUN_BUDGET_ENV`] override when it holds
-/// a positive number of milliseconds.
-fn claim_run_budget_from(value: Option<&str>) -> Duration {
-    positive_millis(value).unwrap_or(CLAIM_RUN_BUDGET)
-}
-
-/// The time the claim calls of one run share (PRD #421 amendment item 12):
-/// each call is bounded by the per-call bound or by what is left, whichever is
-/// shorter, and spends the time it actually took. Time between calls — the
-/// dispatching itself — spends none of it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ClaimBudget {
-    per_call: Duration,
-    remaining: Duration,
-}
-
-impl ClaimBudget {
-    /// The bound for the next call, or `None` once the budget is spent and no
-    /// further claim call may be made.
-    fn next_bound(&self) -> Option<Duration> {
-        (!self.remaining.is_zero()).then(|| self.per_call.min(self.remaining))
-    }
-
-    fn spend(&mut self, elapsed: Duration) {
-        self.remaining = self.remaining.saturating_sub(elapsed);
-    }
-
-    fn is_spent(&self) -> bool {
-        self.remaining.is_zero()
-    }
-}
-
-/// This machine's clock `local_now` moved onto GitHub's by `offset` (GitHub's
-/// clock minus this machine's, measured once per run), or left as it is when
-/// no offset was measured.
-fn clock_now(
-    local_now: chrono::DateTime<chrono::Utc>,
-    offset: Option<chrono::Duration>,
-) -> chrono::DateTime<chrono::Utc> {
-    offset.map_or(local_now, |offset| local_now + offset)
-}
-
-/// What the claims of one run share: the machine id the records name, the
-/// time budget every claim call draws from, and two lookups — the label
-/// provisioning (PRD #421 M2.6(a)) and the signed-in account (amendment item
-/// 6), which also yields the offset between GitHub's clock and this machine's
-/// (PRD #421 M3.1). Each is made lazily, on the first claim call that needs
-/// it, so a run that neither dispatches nor reads or refreshes a claim makes
-/// no claim call. Provisioning is attempted
-/// once per run, plus at most one re-attempt when a later label add fails while
-/// provisioning has not succeeded ([`ClaimRun::should_reprovision`], amendment
-/// item 14); its outcome otherwise stands for the rest of the run. Only a
-/// successful account lookup is cached, so a failed one is retried by the next
-/// claim that needs a record (amendment item 13).
-struct ClaimRun {
-    host_id: String,
-    budget: ClaimBudget,
-    provisioned: Option<Result<(), String>>,
-    reprovisioned: bool,
-    account: Option<u64>,
-    /// GitHub's clock minus this machine's, from the account lookup's `Date`;
-    /// `None` until a lookup carried a readable one, and then the local clock
-    /// stands in.
-    clock_offset: Option<chrono::Duration>,
-}
-
-impl ClaimRun {
-    fn new(hostname: &str) -> Self {
-        Self::with_budget(
-            hostname,
-            ClaimBudget {
-                per_call: claim_call_timeout_from(
-                    std::env::var(CLAIM_CALL_TIMEOUT_ENV).ok().as_deref(),
-                ),
-                remaining: claim_run_budget_from(
-                    std::env::var(CLAIM_RUN_BUDGET_ENV).ok().as_deref(),
-                ),
-            },
-        )
-    }
-
-    fn with_budget(hostname: &str, budget: ClaimBudget) -> Self {
-        Self {
-            host_id: crate::issue_dispatch::claim_host_id(hostname),
-            budget,
-            provisioned: None,
-            reprovisioned: false,
-            account: None,
-            clock_offset: None,
-        }
-    }
-
-    /// Whether a failed label add is worth provisioning the label once more and
-    /// retrying the add (amendment item 14): only while provisioning has not
-    /// succeeded in this run, so the label may be missing, only once per run,
-    /// and only with budget left to make the calls.
-    fn should_reprovision(&self) -> bool {
-        !self.reprovisioned && !matches!(self.provisioned, Some(Ok(()))) && !self.budget.is_spent()
-    }
-
-    /// Keep the account a lookup resolved; a failed lookup leaves nothing
-    /// behind, so the next claim that needs a record looks it up again.
-    fn remember_account(&mut self, lookup: &Result<u64, String>) {
-        if let Ok(id) = lookup {
-            self.account = Some(*id);
-        }
-    }
-
-    /// The id of the account `gh` is signed in with, looked up on first need
-    /// and kept for the rest of the run once a lookup succeeds. The lookup that
-    /// succeeds also sets the run's clock ([`ClaimRun::now`]) from GitHub's
-    /// `Date`, logging once when it has none.
-    async fn account(&mut self) -> Result<u64, String> {
-        use crate::issue_dispatch::{
-            authenticated_user_argv, parse_authenticated_user, sanitize_claim_error,
-        };
-        if let Some(id) = self.account {
-            return Ok(id);
-        }
-        let lookup = self
-            .call(
-                &authenticated_user_argv(),
-                "looking up the signed-in GitHub account",
-                CLAIM_CALL_MAX_BYTES,
-            )
-            .await
-            .and_then(|output| {
-                parse_authenticated_user(&output).map_err(|e| sanitize_claim_error(&e))
-            });
-        let local_now = chrono::Utc::now();
-        if let Ok(user) = &lookup {
-            self.clock_offset = user
-                .server_date
-                .map(|server| server.signed_duration_since(local_now));
-            if self.clock_offset.is_none() {
-                tracing::warn!(
-                    "issue-dispatch: GitHub's answer to the account lookup carried no readable \
-                     Date header; claim ages in this run use this machine's clock"
-                );
-            }
-        }
-        let lookup = lookup.map(|user| user.id);
-        self.remember_account(&lookup);
-        lookup
-    }
-
-    /// Now on GitHub's clock — this machine's clock moved by the offset the
-    /// account lookup measured — which is what every claim record's times are
-    /// on. This machine's clock when no offset was measured.
-    fn now(&self) -> chrono::DateTime<chrono::Utc> {
-        clock_now(chrono::Utc::now(), self.clock_offset)
-    }
-
-    /// Every claim record on `issue`, whoever wrote it (PRD #421 M3.2).
-    async fn claim_records(
-        &mut self,
-        repo: &str,
-        issue: u64,
-    ) -> Result<Vec<crate::issue_dispatch::IssueClaimRecord>, String> {
-        let comments = self
-            .call(
-                &crate::issue_dispatch::issue_comments_argv(repo, issue),
-                "reading the issue's comments",
-                CLAIM_COMMENTS_MAX_BYTES,
-            )
-            .await?;
-        crate::issue_dispatch::parse_issue_claim_records(&comments)
-            .map_err(|e| crate::issue_dispatch::sanitize_claim_error(&e))
-    }
-
-    /// Whether `issue` carries the claim label and when it was first added,
-    /// from its events (PRD #421 M3.1).
-    async fn claim_label(
-        &mut self,
-        repo: &str,
-        issue: u64,
-    ) -> Result<crate::issue_dispatch::ClaimLabelState, String> {
-        let events = self
-            .call(
-                &crate::issue_dispatch::issue_events_argv(repo, issue),
-                "reading the issue's events",
-                CLAIM_COMMENTS_MAX_BYTES,
-            )
-            .await?;
-        crate::issue_dispatch::parse_claim_label_state(&events)
-            .map_err(|e| crate::issue_dispatch::sanitize_claim_error(&e))
-    }
-
-    /// One claim call within the run's budget ([`gh_claim_call`]), or the
-    /// step reported as skipped when the budget is already spent. A call that
-    /// fails as it spends the last of the budget says so as well, since a
-    /// timeout shortened by the budget is not the per-call bound's.
-    async fn call(
-        &mut self,
-        argv: &[String],
-        what: &str,
-        max_stdout: usize,
-    ) -> Result<String, String> {
-        let Some(bound) = self.budget.next_bound() else {
-            return Err(format!("{what} was skipped: {CLAIM_BUDGET_SPENT}"));
-        };
-        let started = std::time::Instant::now();
-        let result = gh_claim_call(argv, what, bound, max_stdout).await;
-        self.budget.spend(started.elapsed());
-        match result {
-            Err(error) if self.budget.is_spent() => Err(format!("{error}; {CLAIM_BUDGET_SPENT}")),
-            result => result,
-        }
-    }
-
-    /// Provision the claim label, logging a failure.
-    async fn provision(&mut self, task_name: &str, repo: &str) {
-        let outcome = self
-            .call(
-                &crate::issue_dispatch::claim_label_provision_argv(repo),
-                "creating the label",
-                CLAIM_CALL_MAX_BYTES,
-            )
-            .await
-            .map(drop);
-        if let Err(error) = &outcome {
-            tracing::warn!(
-                task = task_name,
-                repo,
-                error = %error,
-                "issue-dispatch: could not provision the claim label"
-            );
-        }
-        self.provisioned = Some(outcome);
-    }
-
-    /// Add the claim label to `issue`.
-    async fn add_label(&mut self, repo: &str, issue: u64) -> Result<(), String> {
-        self.call(
-            &crate::issue_dispatch::claim_issue_argv(repo, issue),
-            "adding the label",
-            CLAIM_CALL_MAX_BYTES,
-        )
-        .await
-        .map(drop)
-    }
-}
-
-/// PRD #421 M2.2 — claim a just-dispatched issue on GitHub: provision the
-/// label (before the first claim write of the run, and at most once more if a
-/// label add fails while provisioning has not succeeded), add it to the issue,
-/// then write this deck's claimant record — editing its existing one if the
-/// issue already carries it, posting a new one otherwise.
-///
-/// Called only after `spawn` returned `Ok`, so a failed dispatch never leaves
-/// a claim. Every step is best-effort in the way [`ensure_worktrees_excluded`]
-/// is: a failure never fails the dispatch, which genuinely succeeded. Unlike
-/// that helper, a failure is not left to a WARN alone: a claim that did not
-/// fully succeed raises exactly one [`NotifyEvent::IssueClaimFailed`] naming
-/// both outcomes (M2.6(b)), so a read-only token does not pass as a run of
-/// clean claims. Every call draws on `run.budget`, so a call that hangs is
-/// reported as its step's failure and the run moves on to the next issue, and
-/// once the run's budget is spent a claim makes no call and is reported as
-/// skipped.
-///
-/// A failed provisioning does not stop the label write: a token that may apply
-/// labels without managing them (GitHub's triage role) still succeeds at the
-/// add when the label already exists. When the add fails as well, the label
-/// may be missing because provisioning failed transiently, so the label is
-/// provisioned once more and the add retried ([`ClaimRun::should_reprovision`]).
-async fn claim_issue(
-    task_name: &str,
-    cfg: &IssueDispatchConfig,
-    issue: u64,
-    run: &mut ClaimRun,
-    notifier: &dyn Notifier,
-) {
-    let repo = cfg.repo.as_str();
-    if run.budget.is_spent() {
-        let skipped = format!("the claim was skipped: {CLAIM_BUDGET_SPENT}");
-        tracing::warn!(
-            task = task_name,
-            repo,
-            issue,
-            "issue-dispatch: the issue was dispatched but {skipped}"
-        );
-        notifier.notify(NotifyEvent::IssueClaimFailed {
-            task: task_name.to_string(),
-            repo: repo.to_string(),
-            issue,
-            label_error: Some(skipped.clone()),
-            record_error: Some(skipped),
-        });
-        return;
-    }
-
-    if run.provisioned.is_none() {
-        run.provision(task_name, repo).await;
-    }
-
-    let mut label = run.add_label(repo, issue).await;
-    if label.is_err() && run.should_reprovision() {
-        run.reprovisioned = true;
-        run.provision(task_name, repo).await;
-        label = run.add_label(repo, issue).await;
-    }
-    let label_error = label.err().map(|error| match &run.provisioned {
-        Some(Err(provision)) => format!("{error}; earlier, {provision}"),
-        _ => error,
-    });
-    if label_error.is_none() {
-        tracing::info!(
-            task = task_name,
-            repo,
-            issue,
-            "issue-dispatch: claim label added"
-        );
-    }
-
-    let record_error = write_claim_record(task_name, repo, issue, cfg.claim.ttl_hours, run)
-        .await
-        .err();
-
-    if label_error.is_some() || record_error.is_some() {
-        tracing::warn!(
-            task = task_name,
-            repo,
-            issue,
-            label_error = ?label_error,
-            record_error = ?record_error,
-            "issue-dispatch: the issue was dispatched but its claim did not fully succeed"
-        );
-        notifier.notify(NotifyEvent::IssueClaimFailed {
-            task: task_name.to_string(),
-            repo: repo.to_string(),
-            issue,
-            label_error,
-            record_error,
-        });
-    }
-}
-
-/// Write this deck's claimant record on `issue`: read the comments to find a
-/// record this deck wrote — same task, same machine id, authored by the account
-/// `gh` is signed in with — and edit it if there is one, so a re-claim never
-/// appends a second record. If the account or the comments cannot be read,
-/// nothing is posted: a blind post is how a duplicate record would appear.
-/// The record states `ttl_hours`, the task's `claim_ttl_hours`, as its
-/// lifetime.
-async fn write_claim_record(
-    task_name: &str,
-    repo: &str,
-    issue: u64,
-    ttl_hours: u32,
-    run: &mut ClaimRun,
-) -> Result<(), String> {
-    use crate::issue_dispatch::{
-        create_claim_record_argv, edit_claim_record_argv, find_own_claim_record,
-        issue_comments_argv, next_claim_time, render_claim_record_with_ttl, sanitize_claim_error,
-    };
-    let user_id = run.account().await?;
-    let comments = run
-        .call(
-            &issue_comments_argv(repo, issue),
-            "reading the issue's comments",
-            CLAIM_COMMENTS_MAX_BYTES,
-        )
-        .await?;
-    let own = find_own_claim_record(&comments, task_name, &run.host_id, user_id)
-        .map_err(|e| sanitize_claim_error(&e))?;
-    let claimed_at = next_claim_time(run.now(), own.as_ref().and_then(|record| record.claimed_at));
-    let body = render_claim_record_with_ttl(task_name, &run.host_id, claimed_at, ttl_hours);
-    match own {
-        Some(record) => {
-            let id = record.id;
-            // Guaranteed by `next_claim_time`: an edit that repeated the body
-            // would leave `updated_at`, the claim's clock, where it was.
-            debug_assert_ne!(body, record.body, "a re-claim must change the record");
-            run.call(
-                &edit_claim_record_argv(repo, id, &body),
-                "editing the claim comment",
-                CLAIM_CALL_MAX_BYTES,
-            )
-            .await?;
-            tracing::info!(
-                task = task_name,
-                repo,
-                issue,
-                comment_id = id,
-                "issue-dispatch: claim record edited"
-            );
-        }
-        None => {
-            let created = run
-                .call(
-                    &create_claim_record_argv(repo, issue, &body),
-                    "posting the claim comment",
-                    CLAIM_CALL_MAX_BYTES,
-                )
-                .await?;
-            // The id is for the log line only: a response it cannot be read
-            // from does not make the posted record a failure.
-            let comment_id = serde_json::from_str::<serde_json::Value>(&created)
-                .ok()
-                .and_then(|comment| comment["id"].as_u64());
-            tracing::info!(
-                task = task_name,
-                repo,
-                issue,
-                comment_id = ?comment_id,
-                "issue-dispatch: claim record created"
-            );
-        }
-    }
-    Ok(())
-}
-
-/// Run one `gh` call of the claim within `bound` and return its stdout, killing
-/// the call if it prints more than `max_stdout` bytes; at most
-/// [`CLAIM_STDERR_MAX_BYTES`] of its stderr are kept. Its error names the
-/// step (`what`) instead of echoing the argv, which for a comment write carries
-/// the whole multi-line body, is folded onto one line so the notification
-/// built from it stays a single line, and is sanitised
-/// ([`crate::issue_dispatch::sanitize_claim_error`]) because it quotes `gh`'s
-/// stderr.
-async fn gh_claim_call(
-    argv: &[String],
-    what: &str,
-    bound: Duration,
-    max_stdout: usize,
-) -> Result<String, String> {
-    use crate::issue_dispatch::sanitize_claim_error;
-    let args: Vec<&str> = argv.iter().map(String::as_str).collect();
-    let one_line = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
-    match output_within_capped(
-        tokio::process::Command::new("gh"),
-        "gh",
-        &args,
-        bound,
-        OutputCaps {
-            stdout: Some(max_stdout),
-            stderr: Some(CLAIM_STDERR_MAX_BYTES),
-        },
-    )
-    .await
-    {
-        Ok(output) if output.status.success() => {
-            Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-        }
-        Ok(output) => Err(sanitize_claim_error(&format!(
-            "{what} failed ({}): {}",
-            output.status,
-            one_line(&String::from_utf8_lossy(&output.stderr))
-        ))),
-        Err(error) if is_subprocess_timeout(&error) => Err(format!(
-            "{what} timed out after {}s and was killed",
-            bound.as_secs_f64()
-        )),
-        Err(error) if is_subprocess_overflow(&error) => Err(format!(
-            "{what} failed: its output passed {max_stdout} bytes and the call was killed"
-        )),
-        Err(error) => Err(sanitize_claim_error(&format!(
-            "{what} failed: {}",
-            one_line(&error)
-        ))),
-    }
-}
-
-/// The host name a claimant record names, read in-process — no `hostname`
-/// binary resolved from `PATH` on this unattended path. Falls back to
-/// `unknown-host`, which still keeps one record per task on that machine.
-fn local_hostname() -> String {
-    #[cfg(unix)]
-    {
-        let mut buf = [0u8; 256];
-        // SAFETY: `buf` is valid for `buf.len()` bytes for the whole call, and
-        // `gethostname` writes at most that many.
-        let rc = unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) };
-        if rc == 0 {
-            let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-            let name = String::from_utf8_lossy(&buf[..end]).trim().to_string();
-            if !name.is_empty() {
-                return name;
-            }
-        }
-    }
-    #[cfg(windows)]
-    if let Some(name) = std::env::var("COMPUTERNAME")
-        .ok()
-        .map(|name| name.trim().to_string())
-        .filter(|name| !name.is_empty())
-    {
-        return name;
-    }
-    "unknown-host".to_string()
 }
 
 /// Outcome of [`create_worktree`].
@@ -2766,12 +830,11 @@ fn local_hostname() -> String {
 pub enum WorktreeCreation {
     /// The worktree was created.
     Created,
-    /// The worktree DIRECTORY is already there — a concurrent fire claimed it in
+    /// The worktree DIRECTORY is already there — a concurrent creation claimed it in
     /// the benign TOCTOU window described below. Callers surface this as a skip
     /// rather than a failure.
     AlreadyClaimed,
-    /// The worktree directory is absent but the head BRANCH already exists, and
-    /// the caller asked not to reuse it (`reuse_existing_branch: false`).
+    /// The worktree directory is absent but the head BRANCH already exists.
     ///
     /// Distinct from [`Self::AlreadyClaimed`] because the two need different
     /// messages and have different fixes: "another dispatch is using this" (wait
@@ -2955,29 +1018,21 @@ pub(crate) async fn acquire_worktree_lock_within(
     }
 }
 
-/// M2.2: create the per-issue worktree on `agent/issue-<n>`. The `.worktrees`
-/// parent is created first so the add never trips on a missing dir.
+/// Create the worktree `worktree_dir` on a new branch `branch`. Its parent
+/// directory is created first so the add never trips on a missing dir.
 ///
-/// B1: `git worktree remove` PRESERVES the branch, so an issue that was
-/// dispatched, had its tab closed without a PR, and is still open leaves
-/// `agent/issue-<n>` behind. A naive `worktree add -b <branch>` would then fail
-/// ("a branch named … already exists") on EVERY later fire, permanently wedging
-/// the reuse-the-vacated-slot model. So probe for the branch first: when
-/// `reuse_existing_branch` is true, attach the existing branch (no `-b`) when it is
-/// already there, and only create it (`-b`) when it is not. When
-/// `reuse_existing_branch` is false, an existing branch is reported as
-/// [`WorktreeCreation::BranchExists`] so the caller can refuse the dispatch and
-/// say WHY — the branch may hold committed work from a previous dispatch of the
-/// same name, so it is never deleted implicitly.
+/// `git worktree remove` PRESERVES the branch, so a unit whose tab was closed
+/// leaves its branch behind. The branch is probed first, and one that already
+/// exists is reported as [`WorktreeCreation::BranchExists`] so the caller can
+/// refuse the dispatch and say WHY — the branch may hold committed work from a
+/// previous dispatch of the same name, so it is never deleted implicitly.
 ///
-/// TOCTOU: the caller only reaches here after [`dispatch_decision`] saw the
-/// worktree dir ABSENT, but a concurrent fire of the same task can create it in
-/// the window before this `worktree add` runs — the add then fails on the now-
-/// present path. Because we only arrive with the dir believed absent, its
-/// presence after a failed add means a concurrent claim, not our error: report
-/// [`WorktreeCreation::AlreadyClaimed`] (→ skip) instead of a hard failure. A
-/// genuine add failure (bad ref, permissions, …) leaves the dir absent and
-/// still propagates as `Err`.
+/// TOCTOU: a concurrent creation can make the worktree dir in the window
+/// before this `worktree add` runs — the add then fails on the now-present
+/// path. Its presence after a failed add means a concurrent claim, not our
+/// error: report [`WorktreeCreation::AlreadyClaimed`] instead of a hard
+/// failure. A genuine add failure (bad ref, permissions, …) leaves the dir
+/// absent and still propagates as `Err`.
 ///
 /// Issue #541 — a SECOND, unrelated concurrency hazard, on a different name.
 /// The one above is two dispatches racing for the same worktree; this one is any
@@ -3020,18 +1075,9 @@ pub async fn create_worktree(
     clone_dir: &Path,
     worktree_dir: &Path,
     branch: &str,
-    reuse_existing_branch: bool,
     creator: Creator,
 ) -> Result<WorktreeCreation, String> {
-    create_worktree_from(
-        clone_dir,
-        worktree_dir,
-        branch,
-        reuse_existing_branch,
-        creator,
-        None,
-    )
-    .await
+    create_worktree_from(clone_dir, worktree_dir, branch, creator, None).await
 }
 
 /// [`create_worktree`] with an explicit start-point for a branch it creates.
@@ -3045,27 +1091,18 @@ pub async fn create_worktree(
 ///
 /// `start_point` applies only when this call CREATES the branch (`-b`). A
 /// branch that already exists is attached as it stands, and its own history is
-/// its base; that covers `reuse_existing_branch` and a retry after a scan
-/// short-read, whose branch our own earlier attempt created from the same
-/// start-point. `None` is exactly [`create_worktree`]. This stays the only
+/// its base; that covers a retry after a scan short-read, whose branch our own
+/// earlier attempt created from the same start-point. `None` is exactly [`create_worktree`]. This stays the only
 /// `git worktree add` in `src/`.
 pub async fn create_worktree_from(
     clone_dir: &Path,
     worktree_dir: &Path,
     branch: &str,
-    reuse_existing_branch: bool,
     creator: Creator,
     start_point: Option<&str>,
 ) -> Result<WorktreeCreation, String> {
-    let created = create_worktree_unwarmed(
-        clone_dir,
-        worktree_dir,
-        branch,
-        reuse_existing_branch,
-        creator,
-        start_point,
-    )
-    .await?;
+    let created =
+        create_worktree_unwarmed(clone_dir, worktree_dir, branch, creator, start_point).await?;
     if created == WorktreeCreation::Created {
         // Issue #791: materialize this worktree's project environment ONCE,
         // HERE, before returning — so that by the time any caller spawns a
@@ -3079,21 +1116,12 @@ pub async fn create_worktree_from(
     Ok(created)
 }
 
-/// [`create_worktree_from`] WITHOUT the issue #791 warm-up: the caller owns
-/// running [`warm_project_environment`] on a `Created` worktree before it spawns
-/// anything into it.
-///
-/// PRD #1885: for issue dispatch, whose `agent/issue-<n>` branch may already
-/// exist and is then attached as it stands, so its `.dot-agent-deck.toml` can
-/// differ from the default branch's that was checked before any worktree
-/// existed. The caller checks the config the spawn will actually read — this
-/// worktree's — between creation and the warm-up, so a refused orchestration
-/// runs nothing its branch configured.
-pub async fn create_worktree_unwarmed(
+/// The creation half of [`create_worktree_from`], before its issue #791
+/// warm-up.
+async fn create_worktree_unwarmed(
     clone_dir: &Path,
     worktree_dir: &Path,
     branch: &str,
-    reuse_existing_branch: bool,
     creator: Creator,
     start_point: Option<&str>,
 ) -> Result<WorktreeCreation, String> {
@@ -3123,8 +1151,8 @@ pub async fn create_worktree_unwarmed(
         // worktree add` that dies on the scan has already CREATED its `-b`
         // branch (the branch survives the exit-128), so passing `-b` again would
         // fail with "a branch named … already exists" and turn a transient race
-        // into a hard failure — and, with `reuse_existing_branch: false`, into a
-        // dispatch name the user has to `git branch -D` by hand.
+        // into a hard failure — and into a dispatch name the user has to
+        // `git branch -D` by hand.
         let probe = probe_branch(&clone, &branch_ref).await;
         let branch_exists = probe == BranchProbe::Present;
         branch_existed_initially.get_or_insert(probe);
@@ -3135,7 +1163,7 @@ pub async fn create_worktree_unwarmed(
         // guard exists for. (A branch a racing dispatch is really using fails the
         // attach with "already used by worktree at …", and its worktree dir is
         // then present, so the outcome is `AlreadyClaimed` below.)
-        if branch_exists && !reuse_existing_branch && attempt == 1 {
+        if branch_exists && attempt == 1 {
             // …but only when the worktree really IS gone, which is precisely what
             // the BranchExists message asserts ("its worktree is already gone",
             // `dispatch.rs`). A directory that is present is a live claim, and
@@ -3302,7 +1330,7 @@ async fn discard_timed_out_worktree(
         tracing::debug!(
             worktree = %worktree_dir.display(),
             error = %e,
-            "issue-dispatch: git could not remove the timed-out worktree; removing its directory"
+            "worktree: git could not remove the timed-out worktree; removing its directory"
         );
     }
     // `tokio::fs` so walking a large partial checkout does not hold an async
@@ -3313,11 +1341,11 @@ async fn discard_timed_out_worktree(
         Err(e) => tracing::warn!(
             worktree = %worktree_dir.display(),
             error = %e,
-            "issue-dispatch: could not remove the timed-out worktree's directory"
+            "worktree: could not remove the timed-out worktree's directory"
         ),
     }
     if let Err(e) = run_git_status(&["-C", &clone, "worktree", "prune"]).await {
-        tracing::warn!(error = %e, "issue-dispatch: git worktree prune after a timed-out add failed");
+        tracing::warn!(error = %e, "worktree: git worktree prune after a timed-out add failed");
     }
     if let Some(branch) = created_branch
         && let Err(e) = run_git_status(&["-C", &clone, "branch", "-D", branch]).await
@@ -3325,7 +1353,7 @@ async fn discard_timed_out_worktree(
         tracing::warn!(
             branch,
             error = %e,
-            "issue-dispatch: could not delete the branch a timed-out add created"
+            "worktree: could not delete the branch a timed-out add created"
         );
     }
 }
@@ -3546,21 +1574,6 @@ async fn warm_project_environment_with(
             DevboxWarmup::TimedOut
         }
     }
-}
-
-/// Parse a `gh issue list --json number` array into issue numbers, in order.
-/// Entries missing a numeric `number` are skipped rather than failing the whole
-/// parse.
-fn parse_issue_numbers(json: &str) -> Result<Vec<u64>, String> {
-    let value: serde_json::Value = serde_json::from_str(json.trim())
-        .map_err(|e| format!("failed to parse `gh issue list` JSON: {e}"))?;
-    let arr = value
-        .as_array()
-        .ok_or_else(|| "`gh issue list` did not return a JSON array".to_string())?;
-    Ok(arr
-        .iter()
-        .filter_map(|item| item.get("number").and_then(serde_json::Value::as_u64))
-        .collect())
 }
 
 /// Run a subprocess that must exit zero; on failure return a message carrying
@@ -3934,22 +1947,8 @@ async fn output_within_capped(
     Err(reason)
 }
 
-/// Run a subprocess that must exit zero and return its captured stdout. Accepts
-/// `String` args (the `gh` argv helpers produce `Vec<String>`).
-async fn run_capture(program: &str, args: &[String]) -> Result<String, String> {
-    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    run_capture_args(program, &refs).await
-}
-
-/// Like [`run_capture`] but for `&str` args.
-///
-/// NOT for `git` — use [`run_git_capture`], for the reason [`run_status`]
-/// gives.
-pub(crate) async fn run_capture_args(program: &str, args: &[&str]) -> Result<String, String> {
-    capture_of(tokio::process::Command::new(program), program, args).await
-}
-
-/// [`run_capture_args`] for `git` — the fixed-shape probes (`remote get-url
+/// Run `git` with `args`, which must exit zero, and return its captured stdout.
+/// The fixed-shape probes (`remote get-url
 /// origin`, `rev-parse --short HEAD`) build their argv inline, and the command
 /// comes from [`crate::git_env::git_async`] so the `-C <dir>` in that argv is
 /// what decides the repository (issue #1181).
@@ -4315,205 +2314,6 @@ mod tests {
         );
     }
 
-    /// Scenario: PRD #421 amendment item 9 — the claim-call bound is 30 s
-    /// unless the override holds a positive millisecond count.
-    #[test]
-    fn the_claim_call_timeout_defaults_to_30s_and_takes_an_override() {
-        assert_eq!(claim_call_timeout_from(None), Duration::from_secs(30));
-        assert_eq!(
-            claim_call_timeout_from(Some("1500")),
-            Duration::from_millis(1500)
-        );
-        for ignored in ["", "0", "-5", "abc", "1.5"] {
-            assert_eq!(
-                claim_call_timeout_from(Some(ignored)),
-                Duration::from_secs(30),
-                "{ignored:?}"
-            );
-        }
-    }
-
-    /// Scenario: PRD #421 amendment item 12 — the run's claim budget is 120 s
-    /// unless the override holds a positive millisecond count.
-    #[test]
-    fn the_claim_run_budget_defaults_to_120s_and_takes_an_override() {
-        assert_eq!(claim_run_budget_from(None), Duration::from_secs(120));
-        assert_eq!(
-            claim_run_budget_from(Some("3000")),
-            Duration::from_millis(3000)
-        );
-        for ignored in ["", "0", "-5", "abc", "1.5"] {
-            assert_eq!(
-                claim_run_budget_from(Some(ignored)),
-                Duration::from_secs(120),
-                "{ignored:?}"
-            );
-        }
-    }
-
-    /// Scenario: PRD #421 amendment item 12 — each call is bounded by the
-    /// shorter of the per-call bound and what is left of the run's budget, and
-    /// once the calls have spent it, no further call gets a bound.
-    #[test]
-    fn a_claim_call_is_bounded_by_what_is_left_of_the_run_budget() {
-        let mut budget = ClaimBudget {
-            per_call: Duration::from_secs(5),
-            remaining: Duration::from_secs(12),
-        };
-        assert_eq!(budget.next_bound(), Some(Duration::from_secs(5)));
-        budget.spend(Duration::from_secs(5));
-        budget.spend(Duration::from_secs(5));
-        assert_eq!(budget.next_bound(), Some(Duration::from_secs(2)));
-        assert!(!budget.is_spent());
-        // A call overruns its bound slightly before it is reaped.
-        budget.spend(Duration::from_millis(2_050));
-        assert!(budget.is_spent());
-        assert_eq!(budget.next_bound(), None);
-    }
-
-    fn claim_run_with(remaining: Duration) -> ClaimRun {
-        ClaimRun::with_budget(
-            "host",
-            ClaimBudget {
-                per_call: Duration::from_secs(30),
-                remaining,
-            },
-        )
-    }
-
-    /// Scenario: PRD #421 amendment item 14 — a failed label add provisions
-    /// the label once more only while provisioning has not succeeded in the
-    /// run, only once per run, and only with budget left.
-    #[test]
-    fn a_failed_label_add_reprovisions_once_while_the_label_may_be_missing() {
-        let mut run = claim_run_with(Duration::from_secs(120));
-        run.provisioned = Some(Err("HTTP 502".into()));
-        assert!(run.should_reprovision(), "transient provisioning failure");
-        run.reprovisioned = true;
-        assert!(!run.should_reprovision(), "at most once per run");
-
-        let mut run = claim_run_with(Duration::from_secs(120));
-        run.provisioned = Some(Ok(()));
-        assert!(!run.should_reprovision(), "the label exists");
-
-        let mut run = claim_run_with(Duration::ZERO);
-        run.provisioned = Some(Err("HTTP 502".into()));
-        assert!(!run.should_reprovision(), "no budget left for the calls");
-    }
-
-    /// Scenario: PRD #421 amendment item 13 — only a successful account
-    /// lookup is kept for the rest of the run; a failed one is not, so the
-    /// next claim looks the account up again.
-    #[test]
-    fn only_a_successful_account_lookup_is_kept() {
-        let mut run = claim_run_with(Duration::from_secs(120));
-        run.remember_account(&Err("HTTP 502".into()));
-        assert_eq!(run.account, None);
-        run.remember_account(&Ok(54321));
-        assert_eq!(run.account, Some(54321));
-    }
-
-    /// Scenario: PRD #421 M3.1 — a run ages claim records on GitHub's clock,
-    /// read from the account lookup's `Date`, so a machine whose clock is an
-    /// hour fast or slow reaches the same decisions as one in step with
-    /// GitHub; without a `Date` the local clock stands in.
-    #[test]
-    fn claim_decisions_use_githubs_clock_whatever_the_local_clock_says() {
-        use crate::issue_dispatch::{
-            ClaimIdentity, IssueClaimRecord, claim_refresh_due, live_claimant,
-            parse_authenticated_user, parse_issue_claim_records, render_claim_record,
-        };
-        let github = |rfc3339: &str| {
-            chrono::DateTime::parse_from_rfc3339(rfc3339)
-                .unwrap()
-                .with_timezone(&chrono::Utc)
-        };
-        let server_now = github("2026-10-23T12:00:00Z");
-        let lookup = parse_authenticated_user(
-            "HTTP/2.0 200 OK\nDate: Fri, 23 Oct 2026 12:00:00 GMT\r\n\r\n{\"id\":1}",
-        )
-        .unwrap();
-        let ttl = chrono::Duration::hours(1);
-        let me = ClaimIdentity {
-            user_id: 1,
-            task: "mine",
-            host_id: "h1-aaaa",
-        };
-        let record = |user: u64, task: &str, updated_at: &str| -> IssueClaimRecord {
-            let json = serde_json::json!([{
-                "id": 9, "user": {"id": user, "login": "teammate"},
-                "author_association": "COLLABORATOR",
-                "body": render_claim_record(task, "h1-aaaa", server_now),
-                "updated_at": updated_at,
-            }]);
-            parse_issue_claim_records(&json.to_string())
-                .unwrap()
-                .remove(0)
-        };
-        // A foreign record edited 50 minutes ago on GitHub's clock is live
-        // under a one-hour TTL; the deck's own record, edited just now, is
-        // not due for a refresh.
-        let foreign = record(2, "theirs", "2026-10-23T11:10:00Z");
-        let own = record(1, "mine", "2026-10-23T12:00:00Z");
-        for skew in [
-            chrono::Duration::zero(),
-            chrono::Duration::hours(1),
-            -chrono::Duration::hours(1),
-        ] {
-            let local_now = server_now + skew;
-            let offset = lookup
-                .server_date
-                .map(|server| server.signed_duration_since(local_now));
-            let now = clock_now(local_now, offset);
-            assert_eq!(now, server_now, "skew {skew}");
-            assert!(
-                live_claimant(std::slice::from_ref(&foreign), &me, false, None, now, ttl).is_some(),
-                "skew {skew}"
-            );
-            assert!(!claim_refresh_due(now, own.updated_at, ttl), "skew {skew}");
-        }
-        // What the local clock alone would decide: an hour fast reads the
-        // live foreign record as expired and edits the fresh own record on
-        // every fire; an hour slow reads the foreign record as dated ahead.
-        let fast = clock_now(server_now + chrono::Duration::hours(1), None);
-        assert!(
-            live_claimant(std::slice::from_ref(&foreign), &me, false, None, fast, ttl).is_none()
-        );
-        assert!(claim_refresh_due(fast, own.updated_at, ttl));
-        let slow = clock_now(server_now - chrono::Duration::hours(1), None);
-        assert!(
-            live_claimant(std::slice::from_ref(&foreign), &me, false, None, slow, ttl).is_none()
-        );
-    }
-
-    /// Scenario: PRD #421 M3.1 — a run starts on this machine's clock and
-    /// moves onto GitHub's only once the account lookup measured an offset.
-    #[test]
-    fn a_claim_run_uses_the_local_clock_until_an_offset_is_measured() {
-        let mut run = claim_run_with(Duration::from_secs(120));
-        let before = chrono::Utc::now();
-        let now = run.now();
-        assert!(now >= before && now <= chrono::Utc::now());
-        run.clock_offset = Some(chrono::Duration::hours(-3));
-        let now = run.now();
-        assert!(now < chrono::Utc::now() - chrono::Duration::minutes(170));
-    }
-
-    /// Scenario: PRD #421 amendment item 12 — once the budget is spent, a
-    /// claim call is reported as skipped for the budget without running `gh`.
-    #[tokio::test]
-    async fn a_claim_call_after_the_budget_is_spent_is_skipped() {
-        let mut run = claim_run_with(Duration::ZERO);
-        let error = run
-            .call(&["--version".to_string()], "adding the label", 1024)
-            .await
-            .unwrap_err();
-        assert_eq!(
-            error,
-            "adding the label was skipped: the run's claim time budget was used up"
-        );
-    }
-
     /// Issue #692: the timed-out child is killed, not left running to race the
     /// next fire's attempt at the same clone or worktree. The child would write
     /// a marker one second in; the bound expires long before that, so a marker
@@ -4584,123 +2384,6 @@ mod tests {
         assert!(!is_subprocess_timeout(&err), "{err}");
     }
 
-    /// PR #1304 (Greptile, Qodo): a clone that fails partway leaves no
-    /// `clone_dir` and no staging directory, so the next fire clones again
-    /// instead of taking a half-written directory for a finished clone; each
-    /// call stages under its own name, so a concurrent attempt's work in
-    /// progress is untouched; a clone that succeeds lands at `clone_dir`; and
-    /// one that loses the race to an attempt that already finished leaves the
-    /// winner's clone in place and says so, so the caller vets its origin.
-    #[tokio::test]
-    async fn a_failed_clone_leaves_nothing_a_later_fire_would_mistake_for_a_clone() {
-        let ws = tempfile::tempdir().expect("tempdir");
-        let clone_dir = ws.path().join("repo");
-        let entries = || -> Vec<String> {
-            let mut names: Vec<String> = std::fs::read_dir(ws.path())
-                .expect("read workspace")
-                .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
-                .collect();
-            names.sort();
-            names
-        };
-
-        let err = clone_via_staging(&clone_dir, |staging| async move {
-            tokio::fs::create_dir_all(staging.join(".git"))
-                .await
-                .expect("start a partial clone");
-            Err("timed out: `gh repo clone` did not finish".to_string())
-        })
-        .await
-        .expect_err("a failed clone must fail");
-        assert!(err.contains("did not finish"), "{err}");
-        assert!(
-            entries().is_empty(),
-            "a failed clone must leave neither clone_dir nor its staging dir: {:?}",
-            entries()
-        );
-
-        let concurrent = ws.path().join("repo.cloning-concurrent");
-        tokio::fs::create_dir_all(concurrent.join(".git"))
-            .await
-            .expect("another attempt, mid-clone");
-        let placed = clone_via_staging(&clone_dir, |staging| async move {
-            tokio::fs::create_dir_all(staging.join(".git"))
-                .await
-                .expect("clone");
-            Ok(())
-        })
-        .await;
-        assert_eq!(placed, Ok(StagedClone::Placed));
-        assert!(
-            clone_dir.join(".git").is_dir(),
-            "the clone lands at clone_dir"
-        );
-        assert!(
-            concurrent.join(".git").is_dir(),
-            "another attempt's staging directory must be left alone"
-        );
-
-        tokio::fs::write(clone_dir.join("winner"), "")
-            .await
-            .expect("mark the finished clone");
-        let lost = clone_via_staging(&clone_dir, |staging| async move {
-            tokio::fs::create_dir_all(staging.join(".git"))
-                .await
-                .expect("clone");
-            tokio::fs::write(staging.join("loser"), "")
-                .await
-                .expect("mark this copy");
-            Ok(())
-        })
-        .await;
-        assert_eq!(
-            lost,
-            Ok(StagedClone::LostRace),
-            "a clone somebody else placed first is reported as theirs, for the caller to vet"
-        );
-        assert!(
-            clone_dir.join("winner").exists(),
-            "the winner's clone is kept"
-        );
-        assert!(!clone_dir.join("loser").exists());
-        assert_eq!(
-            entries(),
-            vec!["repo".to_string(), "repo.cloning-concurrent".to_string()],
-            "the losing copy's staging directory is discarded"
-        );
-
-        // A destination the clone can never be moved onto — a file — fails the
-        // placement, and the copy it could not place is discarded rather than
-        // left to accumulate one per fire. Unix only: Windows' `rename` replaces
-        // an existing FILE with the directory (measured on `build-windows`,
-        // PR #1304), so there a file is not a destination that refuses.
-        #[cfg(unix)]
-        {
-            let blocked = ws.path().join("blocked");
-            tokio::fs::write(&blocked, "not a directory")
-                .await
-                .expect("occupy the destination");
-            let err = clone_via_staging(&blocked, |staging| async move {
-                tokio::fs::create_dir_all(staging.join(".git"))
-                    .await
-                    .expect("clone");
-                Ok(())
-            })
-            .await
-            .expect_err("a clone that cannot be placed must fail");
-            assert!(err.contains("could not move it"), "{err}");
-            assert_eq!(
-                entries(),
-                vec![
-                    "blocked".to_string(),
-                    "repo".to_string(),
-                    "repo.cloning-concurrent".to_string()
-                ],
-                "the unplaceable copy's staging directory is discarded"
-            );
-        }
-    }
-
     /// PR #1304 (Qodo): the branch probe tells "absent" from "could not
     /// tell", because only a definite absence lets a timed-out add's cleanup
     /// delete the branch. A directory that is not a repository makes `git`
@@ -4738,14 +2421,8 @@ mod tests {
         init_repo_with_commit(scratch.path(), &repo);
         let worktree_dir = scratch.path().join("repo-issue-5");
         let branch = "agent/issue-5";
-        let outcome = create_worktree(
-            &repo,
-            &worktree_dir,
-            branch,
-            false,
-            Creator::issue_dispatch("unit", 5),
-        )
-        .await;
+        let outcome =
+            create_worktree(&repo, &worktree_dir, branch, Creator::dispatch("unit")).await;
         assert_eq!(outcome, Ok(WorktreeCreation::Created));
         // The state an add is in before it finishes: its entry locked.
         std::fs::write(
@@ -4807,39 +2484,21 @@ mod tests {
     }
 
     #[test]
-    fn parse_issue_numbers_reads_number_field_in_order() {
-        let json = r#"[{"number":7},{"number":8},{"number":3}]"#;
-        assert_eq!(parse_issue_numbers(json).unwrap(), vec![7, 8, 3]);
-    }
-
-    #[test]
-    fn parse_issue_numbers_empty_array() {
-        assert_eq!(parse_issue_numbers("[]\n").unwrap(), Vec::<u64>::new());
-    }
-
-    #[test]
-    fn parse_issue_numbers_rejects_non_array() {
-        assert!(parse_issue_numbers("{}").is_err());
-        assert!(parse_issue_numbers("not json").is_err());
-    }
-
-    #[test]
     fn record_then_take_worktree_returns_clone_once() {
         let reg = new_worktree_registry();
-        let wt7 = PathBuf::from("/ws/task/.worktrees/issue-7");
-        let wt8 = PathBuf::from("/ws/task/.worktrees/issue-8");
-        let clone = PathBuf::from("/ws/task");
-        record_worktree(&reg, &wt7, &clone, RemovalPolicy::Force);
-        record_worktree(&reg, &wt8, &clone, RemovalPolicy::Force);
+        let wt7 = PathBuf::from("/ws/repo-dispatch-seven");
+        let wt8 = PathBuf::from("/ws/repo-dispatch-eight");
+        let clone = PathBuf::from("/ws/repo");
+        record_worktree(&reg, &wt7, &clone);
+        record_worktree(&reg, &wt8, &clone);
 
         // The registry primitive returns a recorded worktree's entry exactly
         // once, then drops it (a re-take finds nothing). The close watcher
         // only calls `take_worktree` after `worktree_still_in_use` confirms the
         // last rooted agent has closed, so this once-only take is correct even
-        // for a multi-role tab. issue-8 is untouched.
-        let taken = take_worktree(&reg, &wt7).expect("issue-7 was recorded");
+        // for a multi-role tab. The other worktree is untouched.
+        let taken = take_worktree(&reg, &wt7).expect("the worktree was recorded");
         assert_eq!(taken.clone_dir, clone);
-        assert_eq!(taken.policy, RemovalPolicy::Force);
         assert_eq!(take_worktree(&reg, &wt7), None);
         assert_eq!(take_worktree(&reg, &wt8).map(|e| e.clone_dir), Some(clone));
     }
@@ -4910,545 +2569,6 @@ mod tests {
 
     const PROBE: Duration = Duration::from_secs(5);
 
-    /// Scenario: an issue's worktree has just been created when its agent is
-    /// refused because the daemon is restarting. The worktree is removed again
-    /// and the issue deferred — not failed — so the next fire, here or on the
-    /// successor, does not find the issue claimed by an empty worktree. Any
-    /// other spawn failure keeps the old behaviour: reported, tree left on disk
-    /// (PRD #1487 re-check, reviewer R3).
-    #[tokio::test]
-    async fn a_restart_refusal_releases_the_issue_worktree_instead_of_claiming_it() {
-        let tmp = crate::test_temp::tempdir().unwrap();
-        let repo = tmp.path().join("repo");
-        let wt = tmp.path().join("repo-issue-7");
-        init_repo_with_worktree(tmp.path(), &repo, &wt);
-        let reg = new_worktree_registry();
-        record_worktree(&reg, &wt, &repo, RemovalPolicy::Force);
-
-        let outcome = settle_failed_issue_spawn(
-            crate::spawn::SpawnError::DaemonRestarting,
-            &reg,
-            &wt,
-            Creator::issue_dispatch("nightly", 7),
-        )
-        .await;
-        assert_eq!(outcome, Ok(IssueOutcome::DeferredForRestart));
-        assert!(
-            !wt.exists(),
-            "the refused issue's worktree was removed again"
-        );
-        assert_eq!(take_worktree(&reg, &wt), None, "and its record dropped");
-        assert_eq!(
-            dispatch_decision(wt.exists(), false, None),
-            DispatchDecision::Dispatch,
-            "so the next fire dispatches the issue"
-        );
-
-        let wt2 = tmp.path().join("repo-issue-8");
-        crate::git_env::fixture_git(&repo, tmp.path())
-            .args(["worktree", "add", "-q", "-b", "wt2", &wt2.to_string_lossy()])
-            .output()
-            .expect("git available");
-        record_worktree(&reg, &wt2, &repo, RemovalPolicy::Force);
-        let failed = settle_failed_issue_spawn(
-            crate::spawn::SpawnError::Agent("no such command".into()),
-            &reg,
-            &wt2,
-            Creator::issue_dispatch("nightly", 8),
-        )
-        .await;
-        assert!(failed.is_err(), "a real failure is still reported");
-        assert!(wt2.exists(), "and leaves its tree as before");
-    }
-
-    /// Scenario: a restart refuses the issue's spawn, and the repository's
-    /// worktree lock that guards removing its new worktree cannot be taken.
-    /// Nothing is removed: the worktree is marked as abandoned and the issue
-    /// reports a recoverable failure; the next attempt, which can take the
-    /// lock, reclaims it and frees the issue (PRD #1487 review).
-    #[tokio::test]
-    async fn a_restart_refusal_without_the_worktree_lock_keeps_the_worktree_for_a_retry() {
-        let tmp = crate::test_temp::tempdir().unwrap();
-        let repo = tmp.path().join("repo");
-        let wt = tmp.path().join("repo-issue-7");
-        init_repo_with_worktree(tmp.path(), &repo, &wt);
-        let creator = || Creator::issue_dispatch("nightly", 7);
-        crate::worktree_owner::write_marker(&wt, "wt", &creator()).unwrap();
-        let reg = new_worktree_registry();
-        // A clone whose lock path cannot be resolved: no lock can be taken.
-        record_worktree(
-            &reg,
-            &wt,
-            &tmp.path().join("no-such-clone"),
-            RemovalPolicy::Force,
-        );
-
-        let outcome = settle_failed_issue_spawn(
-            crate::spawn::SpawnError::DaemonRestarting,
-            &reg,
-            &wt,
-            creator(),
-        )
-        .await;
-        let message = outcome.expect_err("an unremoved worktree is not a clean deferral");
-        assert!(
-            message.contains("lock")
-                && message.contains(&wt.display().to_string())
-                && message.contains("retries"),
-            "the report names the lock, the leftover, and the retry: {message}"
-        );
-        assert!(wt.exists(), "nothing is removed without the lock");
-        assert!(
-            crate::worktree_owner::is_abandoned_spawn_of(&wt, &creator()),
-            "the leftover is marked for the retry"
-        );
-        assert_eq!(take_worktree(&reg, &wt), None, "and its record dropped");
-
-        assert_eq!(
-            reclaim_abandoned_spawn(&wt, &repo, creator(), &reg, &AgentPtyRegistry::new()).await,
-            Reclaim::Removed,
-            "the next attempt reclaims it under the lock"
-        );
-        assert!(!wt.exists());
-    }
-
-    /// Scenario: an issue's existing branch changes the approved role's
-    /// command. The refusal names the branch and the clone, says nothing
-    /// started and offers aligning or deleting the branch, and prints no
-    /// `trust approve` command (Greptile P1 / Qodo finding 6 on PR #2256).
-    #[test]
-    fn a_differing_issue_branch_is_refused_without_an_approve_command() {
-        let check = crate::project_trust::TrustCheck {
-            project: PathBuf::from("/ws/task"),
-            config_dir: PathBuf::from("/ws/task/.worktrees/issue-7"),
-            orchestration: "team".to_string(),
-            roles: Vec::new(),
-            verdict: crate::project_trust::TrustVerdict::Changed {
-                roles: vec![(
-                    "coder".to_string(),
-                    crate::project_trust::RoleChange::Changed,
-                )],
-                removed: Vec::new(),
-            },
-        };
-        let text = branch_differs_refusal(&check, Path::new("/ws/my task"), "agent/issue-7");
-        assert!(
-            text.contains("orchestration 'team' on the existing issue branch agent/issue-7")
-                && text.contains("changed since you approved it (roles: coder (changed))")
-                && text.contains("nothing was started")
-                && text.contains("git -C '/ws/my task' branch -D agent/issue-7")
-                && text.contains("Issues on the default branch keep dispatching"),
-            "{text}"
-        );
-        assert!(!text.contains("trust approve"), "{text}");
-        assert!(!text.contains(".worktrees"), "{text}");
-    }
-
-    /// Scenario: an issue's new worktree configures an orchestration that is
-    /// not approved, so the dispatch is refused, and removing that worktree
-    /// again fails (it is locked). The refusal says the worktree stays on disk
-    /// and names it, and the leftover is marked so the next attempt retries
-    /// the removal instead of reading it as the issue being claimed (PRD #1885,
-    /// Qodo finding 7 on PR #2256).
-    #[tokio::test]
-    async fn a_trust_refusal_whose_worktree_cannot_be_removed_says_so_and_is_retried() {
-        let tmp = crate::test_temp::tempdir().unwrap();
-        let repo = tmp.path().join("repo");
-        let wt = tmp.path().join("repo-issue-7");
-        init_repo_with_worktree(tmp.path(), &repo, &wt);
-        let creator = || Creator::issue_dispatch("nightly", 7);
-        crate::worktree_owner::write_marker(&wt, "wt", &creator()).unwrap();
-        let git = |args: &[&str]| {
-            let out = crate::git_env::fixture_git(&repo, tmp.path())
-                .args(args)
-                .output()
-                .expect("git available");
-            assert!(out.status.success(), "git {args:?} failed: {out:?}");
-        };
-        // A locked worktree refuses a single `--force`.
-        git(&["worktree", "lock", &wt.to_string_lossy()]);
-
-        let message =
-            release_refused_worktree(&wt, &repo, creator(), "not approved".to_string()).await;
-        assert!(wt.exists(), "the removal really did fail");
-        assert!(
-            message.starts_with("not approved")
-                && message.contains(&wt.display().to_string())
-                && message.contains("retries"),
-            "the refusal names the leftover and says it will be retried: {message}"
-        );
-        assert!(
-            crate::worktree_owner::is_abandoned_spawn_of(&wt, &creator()),
-            "the leftover is marked as abandoned by this task for this issue"
-        );
-
-        git(&["worktree", "unlock", &wt.to_string_lossy()]);
-        let reg = new_worktree_registry();
-        assert_eq!(
-            reclaim_abandoned_spawn(&wt, &repo, creator(), &reg, &AgentPtyRegistry::new()).await,
-            Reclaim::Removed,
-            "the next attempt reclaims it"
-        );
-        assert!(!wt.exists());
-
-        // A removal that succeeds leaves the refusal as it was.
-        let wt2 = tmp.path().join("repo-issue-8");
-        git(&["worktree", "add", "-q", "-b", "wt2", &wt2.to_string_lossy()]);
-        assert_eq!(
-            release_refused_worktree(
-                &wt2,
-                &repo,
-                Creator::issue_dispatch("nightly", 8),
-                "not approved".to_string()
-            )
-            .await,
-            "not approved"
-        );
-        assert!(!wt2.exists());
-    }
-
-    /// Scenario: the same restart refusal, but `git worktree remove --force`
-    /// fails (the worktree is locked). The issue is reported as failed — not a
-    /// clean deferral — and the leftover stays recoverable: the next attempt
-    /// retries the removal before the worktree-exists check can read it as a
-    /// claim, refusing while an agent is rooted there, a live dispatch records
-    /// it, or the mark names another issue; and once the lock is gone the
-    /// retry removes it and frees the issue (PRD #1487 final audit F2).
-    #[tokio::test]
-    async fn a_failed_removal_after_a_restart_refusal_is_reported_and_retried_next_attempt() {
-        let tmp = crate::test_temp::tempdir().unwrap();
-        let repo = tmp.path().join("repo");
-        let wt = tmp.path().join("repo-issue-7");
-        init_repo_with_worktree(tmp.path(), &repo, &wt);
-        let creator = || Creator::issue_dispatch("nightly", 7);
-        // What `create_worktree`'s success arm leaves: the deck's own claim.
-        crate::worktree_owner::write_marker(&wt, "wt", &creator()).unwrap();
-        let git = |args: &[&str]| {
-            let out = crate::git_env::fixture_git(&repo, tmp.path())
-                .args(args)
-                .output()
-                .expect("git available");
-            assert!(out.status.success(), "git {args:?} failed: {out:?}");
-        };
-        // A locked worktree refuses a single `--force`.
-        git(&["worktree", "lock", &wt.to_string_lossy()]);
-        let reg = new_worktree_registry();
-        record_worktree(&reg, &wt, &repo, RemovalPolicy::Force);
-
-        let outcome = settle_failed_issue_spawn(
-            crate::spawn::SpawnError::DaemonRestarting,
-            &reg,
-            &wt,
-            creator(),
-        )
-        .await;
-        let message = outcome.expect_err("a failed removal is not a clean deferral");
-        assert!(
-            message.contains(&wt.display().to_string()) && message.contains("retries"),
-            "the report names the leftover and says it will be retried: {message}"
-        );
-        assert!(wt.exists(), "the removal really did fail");
-        assert!(
-            crate::worktree_owner::is_abandoned_spawn_of(&wt, &creator()),
-            "the leftover is marked as abandoned by this task for this issue"
-        );
-
-        // Still locked: the retry runs, fails again, and says so.
-        assert!(matches!(
-            reclaim_abandoned_spawn(&wt, &repo, creator(), &reg, &AgentPtyRegistry::new()).await,
-            Reclaim::Failed(_)
-        ));
-        git(&["worktree", "unlock", &wt.to_string_lossy()]);
-
-        // Never someone else's: an agent starting in it, a live dispatch's
-        // record, or a mark naming another issue each keep the claim.
-        let agents = AgentPtyRegistry::new();
-        let starting = agents.reserve_spawn_in_for_test(&wt).unwrap();
-        assert_eq!(
-            reclaim_abandoned_spawn(&wt, &repo, creator(), &reg, &agents).await,
-            Reclaim::NotAbandoned
-        );
-        agents.release_spawn_for_test(&starting);
-        record_worktree(&reg, &wt, &repo, RemovalPolicy::Force);
-        assert_eq!(
-            reclaim_abandoned_spawn(&wt, &repo, creator(), &reg, &AgentPtyRegistry::new()).await,
-            Reclaim::NotAbandoned
-        );
-        take_worktree(&reg, &wt);
-        assert_eq!(
-            reclaim_abandoned_spawn(
-                &wt,
-                &repo,
-                Creator::issue_dispatch("nightly", 8),
-                &reg,
-                &AgentPtyRegistry::new()
-            )
-            .await,
-            Reclaim::NotAbandoned
-        );
-        assert!(wt.exists(), "none of those removed anything");
-
-        assert_eq!(
-            reclaim_abandoned_spawn(&wt, &repo, creator(), &reg, &AgentPtyRegistry::new()).await,
-            Reclaim::Removed
-        );
-        assert!(!wt.exists(), "the retry removed the leftover");
-        assert_eq!(
-            dispatch_decision(wt.exists(), false, None),
-            DispatchDecision::Dispatch,
-            "so the issue is dispatched rather than skipped as claimed"
-        );
-    }
-
-    /// Scenario: a worktree the deck created and an agent is (or was) using
-    /// carries the ownership marker but no abandoned-spawn mark. The retry
-    /// path leaves it alone, so the worktree-exists check still reads it as
-    /// the issue being claimed (PRD #1487 final audit F2).
-    #[tokio::test]
-    async fn the_abandoned_spawn_retry_never_removes_a_worktree_no_failed_spawn_left() {
-        let tmp = crate::test_temp::tempdir().unwrap();
-        let repo = tmp.path().join("repo");
-        let wt = tmp.path().join("repo-issue-7");
-        init_repo_with_worktree(tmp.path(), &repo, &wt);
-        let creator = Creator::issue_dispatch("nightly", 7);
-        crate::worktree_owner::write_marker(&wt, "wt", &creator).unwrap();
-        let reg = new_worktree_registry();
-        assert_eq!(
-            reclaim_abandoned_spawn(&wt, &repo, creator, &reg, &AgentPtyRegistry::new()).await,
-            Reclaim::NotAbandoned
-        );
-        assert!(wt.exists());
-    }
-
-    /// Scenario: two reclaimers (an old daemon and its successor, say) both
-    /// validate the same abandoned worktree. One is held just before it takes
-    /// the repository's worktree lock while the other removes the leftover and
-    /// re-creates the issue's worktree — first left unmarked, as a fresh
-    /// dispatch leaves it, then abandoned again by the same task under a new
-    /// generation. Released, the delayed reclaimer re-validates under the lock
-    /// and leaves the re-created worktree on disk both times (PRD #1487, the
-    /// F2 reclaim race).
-    #[tokio::test]
-    async fn a_delayed_reclaimer_never_removes_a_worktree_recreated_while_it_waited() {
-        let tmp = crate::test_temp::tempdir().unwrap();
-        let repo = tmp.path().join("repo");
-        let wt = tmp.path().join("repo-issue-7");
-        init_repo_with_worktree(tmp.path(), &repo, &wt);
-        let creator = || Creator::issue_dispatch("nightly", 7);
-        crate::worktree_owner::write_marker(&wt, "wt", &creator()).unwrap();
-        let reg = new_worktree_registry();
-
-        for abandoned_again in [false, true] {
-            let stale = crate::worktree_owner::mark_abandoned_spawn(&wt, &creator()).unwrap();
-            let (reached_tx, reached_rx) = tokio::sync::oneshot::channel::<()>();
-            let (resume_tx, resume_rx) = tokio::sync::oneshot::channel::<()>();
-            let agents = AgentPtyRegistry::new();
-            let delayed = reclaim_abandoned_spawn_paced(
-                &wt,
-                &repo,
-                creator(),
-                &reg,
-                &agents,
-                async move {
-                    reached_tx.send(()).unwrap();
-                    resume_rx.await.unwrap();
-                },
-                std::future::ready(()),
-            );
-            let (wt_ref, repo_ref, reg_ref, agents) = (&wt, &repo, &reg, &agents);
-            let other = async move {
-                reached_rx.await.unwrap();
-                assert_eq!(
-                    reclaim_abandoned_spawn(wt_ref, repo_ref, creator(), reg_ref, agents).await,
-                    Reclaim::Removed,
-                    "the first reclaimer removes the leftover"
-                );
-                assert!(!wt_ref.exists());
-                assert_eq!(
-                    create_worktree(repo_ref, wt_ref, "wt", true, creator()).await,
-                    Ok(WorktreeCreation::Created),
-                    "and a fresh dispatch re-creates the issue's worktree"
-                );
-                if abandoned_again {
-                    let fresh =
-                        crate::worktree_owner::mark_abandoned_spawn(wt_ref, &creator()).unwrap();
-                    assert_ne!(fresh, stale, "each abandonment has its own generation");
-                }
-                resume_tx.send(()).unwrap();
-            };
-            let (outcome, ()) = tokio::join!(delayed, other);
-            assert_eq!(
-                outcome,
-                Reclaim::NotAbandoned,
-                "the delayed reclaimer validated a generation that no longer exists \
-                 (abandoned again: {abandoned_again})"
-            );
-            assert!(
-                wt.exists() && crate::worktree_owner::is_marked(&wt),
-                "the re-created worktree survives the delayed reclaimer \
-                 (abandoned again: {abandoned_again})"
-            );
-        }
-    }
-
-    /// Scenario: an agent is started in an abandoned worktree while it is being
-    /// reclaimed. Started after the reclaim's first pass and still unpublished
-    /// when its last check runs, it keeps the worktree. Started after that check
-    /// and before the removal, it is refused, so the removal deletes no
-    /// directory an agent runs in. Once the reclaim has finished, starts are
-    /// accepted again (issue #1612).
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn an_agent_started_in_an_abandoned_worktree_never_has_it_removed_under_it() {
-        let tmp = crate::test_temp::tempdir().unwrap();
-        let repo = tmp.path().join("repo");
-        let wt = tmp.path().join("repo-issue-7");
-        init_repo_with_worktree(tmp.path(), &repo, &wt);
-        let creator = || Creator::issue_dispatch("nightly", 7);
-        crate::worktree_owner::write_marker(&wt, "wt", &creator()).unwrap();
-        crate::worktree_owner::mark_abandoned_spawn(&wt, &creator()).unwrap();
-        let reg = new_worktree_registry();
-        let agents = Arc::new(AgentPtyRegistry::new());
-
-        // A start reserved after the first pass and unpublished at the last
-        // check: a removal that asked only the published records deleted it.
-        let starting = std::sync::Mutex::new(None);
-        let outcome = reclaim_abandoned_spawn_paced(
-            &wt,
-            &repo,
-            creator(),
-            &reg,
-            &agents,
-            async {
-                *starting.lock().unwrap() = Some(agents.reserve_spawn_in_for_test(&wt).unwrap());
-            },
-            std::future::ready(()),
-        )
-        .await;
-        assert_eq!(
-            outcome,
-            Reclaim::NotAbandoned,
-            "the starting agent keeps it"
-        );
-        assert!(wt.exists(), "and nothing was removed under it");
-        agents.release_spawn_for_test(&starting.into_inner().unwrap().unwrap());
-
-        // A start that arrives after the last check, before the removal.
-        let late_start = std::sync::Mutex::new(None);
-        let outcome = reclaim_abandoned_spawn_paced(
-            &wt,
-            &repo,
-            creator(),
-            &reg,
-            &agents,
-            std::future::ready(()),
-            async {
-                assert!(wt.exists(), "the worktree is still there to start in");
-                let wt = wt.to_string_lossy();
-                *late_start.lock().unwrap() =
-                    Some(agents.spawn_agent(crate::agent_pty::SpawnOptions {
-                        command: Some("sleep 30"),
-                        cwd: Some(&wt),
-                        ..crate::agent_pty::SpawnOptions::default()
-                    }));
-            },
-        )
-        .await;
-        let late_start = late_start.into_inner().unwrap().unwrap();
-        if let Ok(id) = &late_start {
-            agents.close_agent(id).unwrap();
-        }
-        assert!(
-            matches!(
-                late_start,
-                Err(crate::agent_pty::AgentPtyError::DirBeingRemoved(_))
-            ),
-            "a start in a worktree being removed is refused: {late_start:?}"
-        );
-        assert_eq!(outcome, Reclaim::Removed);
-        assert!(!wt.exists());
-        assert!(agents.agent_records().is_empty(), "no agent was started");
-
-        // The removal is over: starts in that path are refused no longer.
-        let after = agents
-            .reserve_spawn_in_for_test(&wt)
-            .expect("the reclaim's hold ends with it");
-        agents.release_spawn_for_test(&after);
-        agents.shutdown_all();
-    }
-
-    /// Scenario: another deck process holds the repository's worktree lock —
-    /// the one worktree creation takes — while an abandoned leftover is
-    /// reclaimed. The reclaim waits and removes nothing until the lock is
-    /// released, then removes the leftover (PRD #1487, the F2 reclaim race).
-    #[tokio::test]
-    async fn the_abandoned_spawn_retry_removes_only_under_the_repository_worktree_lock() {
-        let tmp = crate::test_temp::tempdir().unwrap();
-        let repo = tmp.path().join("repo");
-        let wt = tmp.path().join("repo-issue-7");
-        init_repo_with_worktree(tmp.path(), &repo, &wt);
-        let creator = Creator::issue_dispatch("nightly", 7);
-        crate::worktree_owner::write_marker(&wt, "wt", &creator).unwrap();
-        crate::worktree_owner::mark_abandoned_spawn(&wt, &creator).unwrap();
-
-        let lock_path = worktree_lock_path(&repo).await.expect("a lock path");
-        let held = crate::platform::lock::acquire_spawn_lock(&lock_path)
-            .await
-            .expect("hold the repository's worktree lock, as another deck process would");
-        let (wt_task, repo_task) = (wt.clone(), repo.clone());
-        let reclaiming = tokio::spawn(async move {
-            reclaim_abandoned_spawn(
-                &wt_task,
-                &repo_task,
-                creator,
-                &new_worktree_registry(),
-                &AgentPtyRegistry::new(),
-            )
-            .await
-        });
-        // Not a race: while the lock is held the reclaim can never finish.
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        assert!(!reclaiming.is_finished(), "the reclaim waits for the lock");
-        assert!(wt.exists(), "and removes nothing while it waits");
-
-        drop(held);
-        let outcome = tokio::time::timeout(Duration::from_secs(30), reclaiming)
-            .await
-            .expect("releasing the lock lets the reclaim proceed")
-            .expect("the reclaim task must not panic");
-        assert_eq!(outcome, Reclaim::Removed);
-        assert!(!wt.exists());
-    }
-
-    /// Scenario: an abandoned leftover whose repository's worktree lock cannot
-    /// be taken at all (the clone cannot be resolved). The reclaim fails
-    /// closed: it reports the issue as failed and leaves the worktree on disk
-    /// (PRD #1487, the F2 reclaim race).
-    #[tokio::test]
-    async fn the_abandoned_spawn_retry_removes_nothing_without_the_lock() {
-        let tmp = crate::test_temp::tempdir().unwrap();
-        let repo = tmp.path().join("repo");
-        let wt = tmp.path().join("repo-issue-7");
-        init_repo_with_worktree(tmp.path(), &repo, &wt);
-        let creator = Creator::issue_dispatch("nightly", 7);
-        crate::worktree_owner::write_marker(&wt, "wt", &creator).unwrap();
-        crate::worktree_owner::mark_abandoned_spawn(&wt, &creator).unwrap();
-
-        let outcome = reclaim_abandoned_spawn(
-            &wt,
-            &tmp.path().join("no-such-clone"),
-            creator,
-            &new_worktree_registry(),
-            &AgentPtyRegistry::new(),
-        )
-        .await;
-        assert!(
-            matches!(&outcome, Reclaim::Failed(message) if message.contains("lock")),
-            "no lock, no removal, and the issue says why: {outcome:?}"
-        );
-        assert!(wt.exists());
-    }
-
     /// Issue #1958 (U4): the preview names the dispatched worktree a
     /// selection owns whatever its state — a CLEAN one, which
     /// `kept_worktree_preview` stays silent about, included — under either
@@ -5469,27 +2589,25 @@ mod tests {
             None,
             "an unrecorded cwd is not a dispatched worktree"
         );
-        for policy in [RemovalPolicy::KeepIfDirty, RemovalPolicy::Force] {
-            record_worktree(&reg, &wt, &repo, policy);
-            assert_eq!(
-                kept_worktree_preview(&records, &reg, &panes, PROBE).await,
-                None,
-                "precondition: the tree is clean, so nothing would be kept"
-            );
-            assert_eq!(
-                dispatched_worktree_of_panes(&records, &reg, &panes),
-                Some(wt.clone()),
-                "{policy:?}: a clean recorded tree is named"
-            );
-            assert!(
-                take_worktree(&reg, &wt).is_some(),
-                "the preview peeks, never takes"
-            );
-        }
+        record_worktree(&reg, &wt, &repo);
+        assert_eq!(
+            kept_worktree_preview(&records, &reg, &panes, PROBE).await,
+            None,
+            "precondition: the tree is clean, so nothing would be kept"
+        );
+        assert_eq!(
+            dispatched_worktree_of_panes(&records, &reg, &panes),
+            Some(wt.clone()),
+            "a clean recorded tree is named"
+        );
+        assert!(
+            take_worktree(&reg, &wt).is_some(),
+            "the preview peeks, never takes"
+        );
     }
 
     /// Issue #1958 (U3, F1): a keep on request takes the entry and leaves the
-    /// tree on disk whatever its state and policy, and whatever else still
+    /// tree on disk whatever its state, and whatever else still
     /// runs in it; a later ordinary stop's cleanup then finds no record and
     /// removes nothing. A tree the deck never recorded has nothing to keep.
     /// Without a keep, a clean tree is still removed by the last stop and left
@@ -5504,28 +2622,26 @@ mod tests {
 
         assert_eq!(keep_on_request(&reg, &wt), None, "nothing recorded");
 
-        for policy in [RemovalPolicy::KeepIfDirty, RemovalPolicy::Force] {
-            record_worktree(&reg, &wt, &repo, policy);
-            let kept = keep_on_request(&reg, &wt).expect("a keep is reported");
-            assert_eq!(kept, KeptWorktree::on_request(&wt));
-            assert!(kept.on_request && !kept.confirmed_dirty);
-            assert!(
-                !reg.lock().unwrap().contains_key(&wt),
-                "{policy:?}: the entry is taken, so no later close removes it"
-            );
-            assert_eq!(cleanup_after_stop(&[], &reg, &wt).await, None);
-            assert!(wt.exists(), "{policy:?}: the clean tree is kept");
-        }
+        record_worktree(&reg, &wt, &repo);
+        let kept = keep_on_request(&reg, &wt).expect("a keep is reported");
+        assert_eq!(kept, KeptWorktree::on_request(&wt));
+        assert!(kept.on_request && !kept.confirmed_dirty);
+        assert!(
+            !reg.lock().unwrap().contains_key(&wt),
+            "the entry is taken, so no later close removes it"
+        );
+        assert_eq!(cleanup_after_stop(&[], &reg, &wt).await, None);
+        assert!(wt.exists(), "the clean tree is kept");
 
         // Dirty and kept on request: reported as on request, not as dirty.
         std::fs::write(wt.join("scratch.txt"), "work").unwrap();
-        record_worktree(&reg, &wt, &repo, RemovalPolicy::KeepIfDirty);
+        record_worktree(&reg, &wt, &repo);
         assert!(keep_on_request(&reg, &wt).unwrap().on_request);
         std::fs::remove_file(wt.join("scratch.txt")).unwrap();
 
         // Without a keep: a stop that is not the last leaves the entry, and
         // the last stop removes a clean tree.
-        record_worktree(&reg, &wt, &repo, RemovalPolicy::KeepIfDirty);
+        record_worktree(&reg, &wt, &repo);
         let sibling = vec![pane_in("pane-2", &wt)];
         assert_eq!(cleanup_after_stop(&sibling, &reg, &wt).await, None);
         assert!(reg.lock().unwrap().contains_key(&wt), "the entry stays");
@@ -5542,7 +2658,7 @@ mod tests {
         std::fs::write(wt.join("scratch.txt"), "the user's uncommitted work").unwrap();
 
         let reg = new_worktree_registry();
-        record_worktree(&reg, &wt, &repo, RemovalPolicy::KeepIfDirty);
+        record_worktree(&reg, &wt, &repo);
         let records = vec![pane_in("pane-1", &wt)];
 
         let kept = kept_worktree_preview(&records, &reg, &["pane-1".to_string()], PROBE)
@@ -5569,33 +2685,13 @@ mod tests {
         init_repo_with_worktree(tmp.path(), &repo, &wt);
 
         let reg = new_worktree_registry();
-        record_worktree(&reg, &wt, &repo, RemovalPolicy::KeepIfDirty);
+        record_worktree(&reg, &wt, &repo);
         let records = vec![pane_in("pane-1", &wt)];
 
         assert_eq!(
             kept_worktree_preview(&records, &reg, &["pane-1".to_string()], PROBE).await,
             None,
             "a clean tree is REMOVED, so warning that it is kept would be false"
-        );
-    }
-
-    #[tokio::test]
-    async fn kept_worktree_preview_is_silent_for_a_force_removed_tree() {
-        let tmp = crate::test_temp::tempdir().unwrap();
-        let repo = tmp.path().join("repo");
-        let wt = tmp.path().join("repo-dispatch-x");
-        init_repo_with_worktree(tmp.path(), &repo, &wt);
-        std::fs::write(wt.join("scratch.txt"), "discarded by design").unwrap();
-
-        let reg = new_worktree_registry();
-        // PRD #120 issue-dispatch: dirty or not, this tree goes.
-        record_worktree(&reg, &wt, &repo, RemovalPolicy::Force);
-        let records = vec![pane_in("pane-1", &wt)];
-
-        assert_eq!(
-            kept_worktree_preview(&records, &reg, &["pane-1".to_string()], PROBE).await,
-            None,
-            "a Force worktree is not kept, so there is nothing to report"
         );
     }
 
@@ -5631,7 +2727,7 @@ mod tests {
         std::fs::write(wt.join("scratch.txt"), "work from role 2").unwrap();
 
         let reg = new_worktree_registry();
-        record_worktree(&reg, &wt, &repo, RemovalPolicy::KeepIfDirty);
+        record_worktree(&reg, &wt, &repo);
         let orchestration = |pane_id: &str| {
             let mut r = record(
                 Some("/ignored"),
@@ -5676,7 +2772,7 @@ mod tests {
         std::fs::write(wt.join("scratch.txt"), "work").unwrap();
 
         let reg = new_worktree_registry();
-        record_worktree(&reg, &wt, &repo, RemovalPolicy::KeepIfDirty);
+        record_worktree(&reg, &wt, &repo);
         let records = vec![pane_in("pane-1", &wt)];
 
         let kept = kept_worktree_preview_with(
@@ -5742,8 +2838,7 @@ mod tests {
         assert!(!clean.exists());
 
         // Dirty + Force: removed regardless, and still nothing reported. The
-        // report is about what was KEPT, and PRD #120's slot-reclaim model
-        // depends on this one going away.
+        // report is about what was KEPT.
         let forced = tmp.path().join("repo-dispatch-forced");
         run(&[
             "worktree",
@@ -5898,7 +2993,7 @@ mod tests {
             Ok(TreeKeepCheck::HoldsWorktrees(shown.clone()))
         );
         let reg = new_worktree_registry();
-        record_worktree(&reg, &unit, &repo, RemovalPolicy::KeepIfDirty);
+        record_worktree(&reg, &unit, &repo);
         let kept = kept_worktree_preview(
             &[pane_in("pane-1", &unit)],
             &reg,
@@ -6009,7 +3104,7 @@ mod tests {
         let tmp = crate::test_temp::tempdir().unwrap();
         let (repo, unit, _nested) = init_unit_with_nested_worktree(tmp.path());
         let reg = new_worktree_registry();
-        record_worktree(&reg, &unit, &repo, RemovalPolicy::KeepIfDirty);
+        record_worktree(&reg, &unit, &repo);
         let records = vec![pane_in("pane-1", &unit)];
 
         let kept = kept_worktree_preview(&records, &reg, &["pane-1".to_string()], PROBE)
@@ -6122,15 +3217,8 @@ mod tests {
         .unwrap();
 
         let created = tmp.path().join("repo-dispatch-y");
-        let outcome = create_worktree_from(
-            &repo,
-            &created,
-            "agent/y",
-            false,
-            Creator::dispatch("unit"),
-            None,
-        )
-        .await;
+        let outcome =
+            create_worktree_from(&repo, &created, "agent/y", Creator::dispatch("unit"), None).await;
         assert_eq!(outcome, Ok(WorktreeCreation::Created));
         assert_eq!(worktree_is_dirty(&created).await, Ok(false));
         tokio::fs::write(created.join("scratch.txt"), "work")
@@ -6277,63 +3365,7 @@ mod tests {
 
     // --- N1: pr-list parsing is symmetric with issue enumeration ---
 
-    #[test]
-    fn parse_open_pr_present_array_handling() {
-        assert!(parse_open_pr_present(r#"[{"number":4242}]"#).unwrap());
-        assert!(!parse_open_pr_present("[]\n").unwrap());
-    }
-
-    #[test]
-    fn parse_open_pr_present_rejects_malformed_output() {
-        // A non-array (valid JSON) and invalid JSON both PROPAGATE — not a silent
-        // "no PR → dispatch".
-        assert!(parse_open_pr_present("{}").is_err());
-        assert!(parse_open_pr_present("not json").is_err());
-    }
-
     // --- L3: origin attribution ---
-
-    #[test]
-    fn github_owner_name_normalizes_known_forms() {
-        for url in [
-            "https://github.com/Acme/Widgets.git",
-            "https://github.com/Acme/Widgets",
-            "http://github.com/acme/widgets",
-            "git@github.com:acme/widgets.git",
-            "ssh://git@github.com/acme/widgets.git",
-            "git://github.com/acme/widgets",
-        ] {
-            assert_eq!(
-                github_owner_name(url).as_deref(),
-                Some("acme/widgets"),
-                "failed to normalize {url:?}"
-            );
-        }
-        // Non-github origins are not attributable.
-        assert_eq!(github_owner_name("/tmp/ghstub/acme_widgets/remote"), None);
-        assert_eq!(github_owner_name("https://gitlab.com/acme/widgets"), None);
-        assert_eq!(github_owner_name("https://github.com/onlyowner"), None);
-    }
-
-    #[test]
-    fn origin_matches_repo_fail_closed_on_github_mismatch_lenient_otherwise() {
-        // Same GitHub repo (case-insensitive) → consistent.
-        assert!(origin_matches_repo(
-            "git@github.com:Acme/Widgets.git",
-            "acme/widgets"
-        ));
-        // A DIFFERENT GitHub repo → rejected (fail-closed).
-        assert!(!origin_matches_repo(
-            "https://github.com/other/repo.git",
-            "acme/widgets"
-        ));
-        // A non-github origin (the local fixture remote in tests) can't be
-        // attributed → accepted.
-        assert!(origin_matches_repo(
-            "/tmp/ghstub/acme_widgets/remote",
-            "acme/widgets"
-        ));
-    }
 
     // --- S1: shared-worktree last-close detection ---
 
@@ -6371,9 +3403,9 @@ mod tests {
 
     // --- TOCTOU: concurrent-claim worktree race ---
 
-    // PRD #120 — when the per-issue worktree dir is already present (a concurrent
-    // fire claimed it in the window after the idempotency check), `create_worktree`
-    // reports AlreadyClaimed so the caller skips the issue rather than failing it.
+    // When the worktree dir is already present (a concurrent creation claimed it
+    // after the caller looked), `create_worktree` reports AlreadyClaimed rather
+    // than failing.
     // Deterministic: the production code keys solely on `worktree_dir.exists()`
     // after a failed `git worktree add`, so a non-git clone dir suffices to force
     // the add to fail; the pre-created worktree dir drives the already-claimed verdict.
@@ -6382,16 +3414,15 @@ mod tests {
         let ws = tempfile::tempdir().unwrap();
         let clone_dir = ws.path().join("clone"); // not a git repo → add fails
         std::fs::create_dir_all(&clone_dir).unwrap();
-        let worktree_dir = clone_dir.join(".worktrees").join("issue-7");
-        // Simulate the concurrent fire having already created the worktree dir.
+        let worktree_dir = ws.path().join("clone-dispatch-unit");
+        // Simulate a concurrent creation having already made the worktree dir.
         std::fs::create_dir_all(&worktree_dir).unwrap();
 
         let outcome = create_worktree(
             &clone_dir,
             &worktree_dir,
-            "agent/issue-7",
-            false,
-            Creator::issue_dispatch("unit", 7),
+            "agent/dispatch-unit",
+            Creator::dispatch("unit"),
         )
         .await;
         assert_eq!(
@@ -6401,9 +3432,9 @@ mod tests {
         );
     }
 
-    // PRD #120 — a genuine `git worktree add` failure with NO worktree dir on disk
-    // stays a hard failure (Err), so real problems (bad ref, permissions, …) are
-    // still surfaced as IssueDispatchFailed rather than masked as a skip.
+    // A genuine `git worktree add` failure with NO worktree dir on disk stays a
+    // hard failure (Err), so real problems (bad ref, permissions, …) are
+    // surfaced rather than masked as a concurrent claim.
     #[tokio::test]
     async fn create_worktree_propagates_genuine_failure() {
         let ws = tempfile::tempdir().unwrap();
@@ -6415,8 +3446,7 @@ mod tests {
             &clone_dir,
             &worktree_dir,
             "agent/issue-9",
-            false,
-            Creator::issue_dispatch("unit", 9),
+            Creator::dispatch("unit"),
         )
         .await;
         assert!(
@@ -6545,7 +3575,6 @@ mod tests {
                     &clone_dir,
                     &worktree_dir,
                     &branch,
-                    false,
                     Creator::dispatch("unit"),
                 )
                 .await;
@@ -6569,15 +3598,12 @@ mod tests {
                 "dispatch '{name}' reported Created but its worktree has no checkout at {}",
                 worktree_dir.display()
             );
-            let head = run_capture_args(
-                "git",
-                &[
-                    "-C",
-                    &worktree_dir.to_string_lossy(),
-                    "branch",
-                    "--show-current",
-                ],
-            )
+            let head = run_git_capture(&[
+                "-C",
+                &worktree_dir.to_string_lossy(),
+                "branch",
+                "--show-current",
+            ])
             .await
             .expect("read the new worktree's branch");
             assert_eq!(
@@ -6605,7 +3631,6 @@ mod tests {
             &repo,
             &worktree_dir,
             "agent/dispatch-stuck",
-            false,
             Creator::dispatch("stuck"),
         )
         .await
@@ -6658,7 +3683,6 @@ mod tests {
                 &clone_dir,
                 &worktree_dir,
                 "agent/dispatch-serialized",
-                false,
                 Creator::dispatch("serialized"),
             )
             .await
@@ -6710,7 +3734,6 @@ mod tests {
                 &repo,
                 &worktree_dir,
                 "agent/dispatch-claimed",
-                false,
                 Creator::dispatch("claimed")
             )
             .await,
@@ -6723,7 +3746,6 @@ mod tests {
                 &repo,
                 &worktree_dir,
                 "agent/dispatch-claimed",
-                false,
                 Creator::dispatch("claimed")
             )
             .await,
@@ -6792,7 +3814,6 @@ mod tests {
                 &repo,
                 &worktree_dir,
                 "agent/dispatch-marked",
-                false,
                 Creator::dispatch("marked"),
             )
             .await,
@@ -6846,8 +3867,8 @@ mod tests {
     }
 
     /// PR #2431 round 2: the marker names the launch the worktree was created
-    /// for, and an issue dispatched again at the same path and on the same
-    /// branch, after the first tree was removed, leaves a marker naming the
+    /// for, and a unit dispatched again at the same path and on the same
+    /// branch, after the first tree and its branch were removed, leaves a marker naming the
     /// LATER launch, so a reclaim of the earlier launch's item can tell the
     /// tree is no longer its own. A creation that names no launch (the journal
     /// is disabled) leaves a marker the ownership gate still accepts and that
@@ -6858,7 +3879,11 @@ mod tests {
         let scratch = crate::test_temp::tempdir().expect("scratch tempdir");
         let repo = scratch.path().join("repo");
         init_repo_with_commit(scratch.path(), &repo);
-        let worktree_dir = repo.join(".worktrees").join("issue-7");
+        let worktree_dir = scratch.path().join("repo-dispatch-unit");
+        let branch = "agent/dispatch-unit";
+        let repo_arg = repo.to_string_lossy().into_owned();
+        let drop_branch =
+            || async { run_git_status(&["-C", &repo_arg, "branch", "-D", branch]).await };
         let first = crate::work_journal::WorkId::parse("w-abcdefgh-0000000000000001").unwrap();
         let second = crate::work_journal::WorkId::parse("w-abcdefgh-0000000000000002").unwrap();
         let launch_of = |dir: &Path| {
@@ -6869,9 +3894,8 @@ mod tests {
             create_worktree(
                 &repo,
                 &worktree_dir,
-                "agent/issue-7",
-                true,
-                Creator::issue_dispatch("unit", 7).for_launch(Some(&first)),
+                branch,
+                Creator::dispatch("unit").for_launch(Some(&first)),
             )
             .await,
             Ok(WorktreeCreation::Created)
@@ -6880,17 +3904,17 @@ mod tests {
 
         remove_worktree(&worktree_dir, &repo, RemovalPolicy::Force).await;
         assert!(!worktree_dir.exists(), "fixture precondition: removed");
+        drop_branch().await.expect("delete the first unit's branch");
         assert_eq!(
             create_worktree(
                 &repo,
                 &worktree_dir,
-                "agent/issue-7",
-                true,
-                Creator::issue_dispatch("unit", 7).for_launch(Some(&second)),
+                branch,
+                Creator::dispatch("unit").for_launch(Some(&second)),
             )
             .await,
             Ok(WorktreeCreation::Created),
-            "the existing branch is attached again"
+            "the same path and branch are created again"
         );
         assert_eq!(
             launch_of(&worktree_dir),
@@ -6899,13 +3923,15 @@ mod tests {
         );
 
         remove_worktree(&worktree_dir, &repo, RemovalPolicy::Force).await;
+        drop_branch()
+            .await
+            .expect("delete the second unit's branch");
         assert_eq!(
             create_worktree(
                 &repo,
                 &worktree_dir,
-                "agent/issue-7",
-                true,
-                Creator::issue_dispatch("unit", 7).for_launch(None),
+                branch,
+                Creator::dispatch("unit").for_launch(None),
             )
             .await,
             Ok(WorktreeCreation::Created)
@@ -6953,7 +3979,6 @@ mod tests {
                 &repo,
                 &worktree_dir,
                 "agent/dispatch-foreign",
-                false,
                 Creator::dispatch("foreign"),
             )
             .await,
@@ -6970,61 +3995,7 @@ mod tests {
 
     // --- .worktrees/ git-status hygiene via .git/info/exclude ---
 
-    // PRD #120 — provisioning keeps `.worktrees/` out of the clone's `git status`
-    // by appending it to the clone-LOCAL `.git/info/exclude` (never a committed
-    // .gitignore — the clone is the user's). Idempotent: a second fire must not
-    // duplicate the line.
-    #[test]
-    fn ensure_worktrees_excluded_appends_once_idempotently() {
-        let clone = tempfile::tempdir().unwrap();
-        // Initialize the clone with a `.git/info/` structure.
-        let info_dir = clone.path().join(".git").join("info");
-        std::fs::create_dir_all(&info_dir).unwrap();
-        let exclude_path = info_dir.join("exclude");
-
-        // First fire writes the `.worktrees/` exclude line.
-        ensure_worktrees_excluded(clone.path());
-        let after_first = std::fs::read_to_string(&exclude_path).unwrap();
-        assert!(
-            after_first.lines().any(|l| l.trim() == ".worktrees/"),
-            ".git/info/exclude should contain the .worktrees/ line, got {after_first:?}"
-        );
-
-        // Second fire must NOT duplicate it.
-        ensure_worktrees_excluded(clone.path());
-        let after_second = std::fs::read_to_string(&exclude_path).unwrap();
-        let count = after_second
-            .lines()
-            .filter(|l| l.trim() == ".worktrees/")
-            .count();
-        assert_eq!(
-            count, 1,
-            "repeated fires must not duplicate the exclude line, got {after_second:?}"
-        );
-    }
-
     // --- S5: workspace absolutization ---
-
-    #[test]
-    fn canonical_workspace_requires_absolute() {
-        // Relative roots are rejected on every platform (bare/`.`-prefixed are
-        // relative everywhere), so these assertions need no cfg gate.
-        assert!(canonical_workspace("relative/dir").is_err());
-        assert!(canonical_workspace("./also/relative").is_err());
-
-        // The accepted-absolute fixture must be a *genuinely* absolute path on
-        // the host: on Windows a POSIX-style "/work/space" is NOT absolute
-        // (Path::is_absolute wants a drive/prefix like `C:\`), so pick the
-        // literal by platform. Precedent: commit 8796fc3 made the config-path
-        // tests platform-aware for the same build-windows CI job.
-        #[cfg(windows)]
-        let abs_root = r"C:\work\space";
-        #[cfg(not(windows))]
-        let abs_root = "/work/space";
-        let abs = canonical_workspace(abs_root).expect("absolute path accepted");
-        assert!(abs.is_absolute());
-        assert_eq!(abs, PathBuf::from(abs_root));
-    }
 
     // --- Issue #791: warming a fresh worktree's devbox environment ---
 
@@ -7264,7 +4235,6 @@ mod tests {
             &repo,
             &worktree_dir,
             "agent/dispatch-warm",
-            false,
             Creator::dispatch("warm"),
         )
         .await;

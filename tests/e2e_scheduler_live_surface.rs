@@ -544,3 +544,89 @@ fn live_005_two_schedules_firing_one_repo_get_tabs_with_distinct_labels() {
 
     drop(scratch);
 }
+
+/// A TUI attached to `daemon`'s sockets rather than to a daemon of its own, so
+/// it can be quit and a second one attached to the same agents.
+fn client_of(daemon: &common::DaemonProc) -> TuiDeck {
+    TuiDeck::builder()
+        .with_pty_size(200, 50)
+        .with_env(
+            "DOT_AGENT_DECK_ATTACH_SOCKET",
+            daemon.attach_socket.to_string_lossy(),
+        )
+        .with_env(
+            "DOT_AGENT_DECK_SOCKET",
+            daemon.hook_socket.to_string_lossy(),
+        )
+        .launch_with_fixture("minimal")
+}
+
+/// Select the orchestration tab labelled `label` and wait until its role
+/// panes are titled `orchestrator` and `coder`, with no pane titled by the
+/// schedule's `sched-…` pane id.
+fn assert_role_titles(deck: &TuiDeck, label: &str, when: &str) {
+    let (col, row) = deck.wait_for_in_grid(label);
+    deck.click(col + 1, row);
+    deck.wait_until_grid(
+        &format!("{when}: the scheduled orchestration's panes titled by role"),
+        |grid| grid.contains("orchestrator") && grid.contains("coder"),
+    );
+    let grid = deck.snapshot_grid();
+    assert!(
+        !grid.contains("sched-"),
+        "{when}: no pane may be titled by its `sched-…` pane id.\nGrid:\n{grid}"
+    );
+}
+
+/// Scenario: Start a daemon with one enabled schedule, `nightly-team`, whose
+/// directory defines an orchestration (`team`: an `orchestrator` and a `coder`,
+/// both `cat`), and attach a TUI to it. Fire the schedule via `RunNow`: the
+/// orchestration's tab appears live, and once selected its panes are titled
+/// `orchestrator` and `coder` rather than by their `sched-…` pane ids. Quit the
+/// TUI, attach a new one to the same daemon, select the tab again and assert
+/// the same role titles (issue #222).
+#[spec("scheduler/live/006")]
+#[test]
+fn live_006_scheduled_orchestration_panes_are_titled_by_role_live_and_after_reattach() {
+    let scratch = common::harness_tempdir().expect("scratch tempdir");
+    let work = scratch.path().join("team-repo");
+    std::fs::create_dir_all(&work).expect("create work dir");
+    std::fs::write(
+        work.join(".dot-agent-deck.toml"),
+        "[[orchestrations]]\nname = \"team\"\n\n\
+         [[orchestrations.roles]]\nname = \"orchestrator\"\ncommand = \"cat\"\nstart = true\n\n\
+         [[orchestrations.roles]]\nname = \"coder\"\ncommand = \"cat\"\n",
+    )
+    .expect("write the repo's orchestration config");
+    let daemon = common::spawn_daemon_serve(
+        Some(&single_task_toml(
+            "nightly-team",
+            &work.to_string_lossy(),
+            "cat",
+            "TEAMPROMPT",
+        )),
+        "0",
+    );
+
+    let mut deck = client_of(&daemon);
+    deck.wait_for_string("No active agents");
+    daemon
+        .run_now("nightly-team")
+        .expect("run-now nightly-team");
+    daemon.wait_for_agent_count(2, Duration::from_secs(10));
+    assert_role_titles(&deck, "team · team-repo", "live");
+
+    deck.send_keys(b"\x03");
+    deck.wait_for_string("Quit dot-agent-deck?");
+    deck.send_keys(b"\r");
+    assert_eq!(
+        deck.wait_for_exit_within(Duration::from_secs(10)),
+        Some(true),
+        "the first TUI quits"
+    );
+
+    let reattached = client_of(&daemon);
+    assert_role_titles(&reattached, "team · team-repo", "after reattach");
+
+    drop(scratch);
+}

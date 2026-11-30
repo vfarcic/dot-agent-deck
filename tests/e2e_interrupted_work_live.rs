@@ -19,7 +19,7 @@
 //! directory. The agent's first-run onboarding and the trust of the worktree
 //! and of the hold's directory are seeded into the daemon's HOME before the
 //! dispatch, as
-//! `scheduler/dispatch/013` seeds them, with the deck's Claude Code hooks,
+//! `chain-smoke/claude/001` seeds them, with the deck's Claude Code hooks,
 //! so the unattended `claude` takes its task from the deck with no keystroke.
 //!
 //! Both daemons bind inbox components normally (`inbox::daemon`, not

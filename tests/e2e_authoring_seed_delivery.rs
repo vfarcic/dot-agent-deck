@@ -29,7 +29,7 @@ use dot_agent_deck::daemon_protocol::{KIND_REQ, KIND_RESP, PROTOCOL_VERSION};
 use serde_json::{Value, json};
 use spec::spec;
 
-const AUTHORING_KINDS: [&str; 3] = ["schedule", "schedule-issues", "dispatcher"];
+const AUTHORING_KINDS: [&str; 2] = ["schedule", "dispatcher"];
 
 fn wire_path(path: &Path) -> String {
     path.to_str()

@@ -215,11 +215,10 @@ export function seedCommand(defaultCommand?: string, lastCommand?: string): stri
 
 /**
  * The authoring Mode chips (PRD #1223 M7), in the TUI cycler's order and with
- * its labels — `schedule`, `schedule: issues`, `dispatcher`.
+ * its labels — `schedule`, `dispatcher`.
  */
 export const AUTHORING_MODES: readonly { kind: AuthoringKind; label: string }[] = [
   { kind: "schedule", label: "schedule" },
-  { kind: "schedule-issues", label: "schedule: issues" },
   { kind: "dispatcher", label: "dispatcher" },
 ];
 
@@ -233,11 +232,10 @@ export const AUTHORING_WITHHELD = {
  * The authoring chips a deck's options offer, or why none are.
  *
  * A chip is offered exactly when the deck lists its kind in `authoringKinds` —
- * which the deck does exactly when it can compose that seed. `schedule: issues`
- * is no exception since issue #193 graduated it from the experimental flag, as
- * the TUI offers it without the flag. Nothing is offered while the options
- * are still loading, and a deck older than the options query, or one that
- * lists no kind this app knows, is given the reason instead.
+ * which the deck does exactly when it can compose that seed. Nothing is
+ * offered while the options are still loading, and a deck older than the
+ * options query, or one that lists no kind this app knows, is given the
+ * reason instead.
  */
 export function authoringModes(options: NewAgentOptions | undefined): { offered: { kind: AuthoringKind; label: string }[]; withheld?: string } {
   if (options === undefined) return { offered: [] };

@@ -4,8 +4,7 @@
 //! Fast tier on purpose: these drive the REAL binary as a subprocess against
 //! real git repositories in tempdirs, with a synthetic `gh` on `PATH`. No PTY,
 //! no daemon, no LLM, no `e2e` feature gate — the CLI-subprocess shape mirrors
-//! other real-binary-subprocess integration tests in this suite, and
-//! `tests/e2e_issue_dispatch.rs` is the precedent for the stub-`gh` seam.
+//! other real-binary-subprocess integration tests in this suite.
 //!
 //! The two scenarios that carry the whole argument are `002` (a
 //! squash-merged branch, whose commits are NOT in `main`'s ancestry — the case
@@ -1014,8 +1013,8 @@ fn worktree_reclaim_009_pending_bullets_never_alias_two_distinct_paths() {
 }
 
 /// Scenario: A worktree created through the deck's REAL creation path
-/// (`issue_dispatch_run::create_worktree`, the only `git worktree add` in
-/// `src/` — every dispatch and every issue-dispatch fire goes through it) is
+/// (`worktree::create_worktree`, the only `git worktree add` in
+/// `src/` — every dispatch goes through it) is
 /// recognised by `worktree list` as deck-owned, and — being MERGED and clean —
 /// gets the unattended `remove` verdict rather than `ask`. A sibling worktree
 /// created by a plain `git worktree add`, identical in every other respect,
@@ -1035,17 +1034,16 @@ fn worktree_reclaim_010_worktree_created_by_the_deck_reads_as_owned() {
         .enable_all()
         .build()
         .expect("tokio runtime")
-        .block_on(dot_agent_deck::issue_dispatch_run::create_worktree(
+        .block_on(dot_agent_deck::worktree::create_worktree(
             &fx.repo,
             &deck_made,
             "feat/deck-made",
-            false,
             dot_agent_deck::worktree_owner::Creator::dispatch("deck-made"),
         ))
         .expect("the deck's creation path must create the worktree");
     assert_eq!(
         outcome,
-        dot_agent_deck::issue_dispatch_run::WorktreeCreation::Created,
+        dot_agent_deck::worktree::WorktreeCreation::Created,
         "fixture precondition: the worktree must have been genuinely CREATED here — an \
          already-claimed directory is somebody else's and is never marked"
     );
@@ -1139,17 +1137,16 @@ fn worktree_reclaim_011_a_zero_byte_marker_is_not_proof_of_ownership() {
         .enable_all()
         .build()
         .expect("tokio runtime")
-        .block_on(dot_agent_deck::issue_dispatch_run::create_worktree(
+        .block_on(dot_agent_deck::worktree::create_worktree(
             &fx.repo,
             &wt,
             "feat/torn-marker",
-            false,
             dot_agent_deck::worktree_owner::Creator::dispatch("torn-marker"),
         ))
         .expect("the deck's creation path must create the worktree");
     assert_eq!(
         outcome,
-        dot_agent_deck::issue_dispatch_run::WorktreeCreation::Created,
+        dot_agent_deck::worktree::WorktreeCreation::Created,
         "fixture precondition: the worktree must have been genuinely CREATED here — the \
          already-claimed arm is never marked, so nothing would be left to truncate"
     );

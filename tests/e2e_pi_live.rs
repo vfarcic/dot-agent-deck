@@ -25,8 +25,7 @@
 //! (only PTY-attached `TuiDeck` runs record a `full-stream.cast`, PRD #180) and
 //! never exercise the live-in-the-pane, rendered-grid surface CLAUDE.md rule 4 requires.
 //! This test closes that gap: it drives the real binary through the vt100
-//! harness (mirroring `e2e_issue_dispatch_real.rs` / `e2e_chain_smoke_claude.rs`
-//! and the catalog reference `scheduler/dispatch/013`), so the Pi surface a user
+//! harness (mirroring `e2e_chain_smoke_claude.rs`), so the Pi surface a user
 //! sees is what is asserted AND what the recorded cast captures.
 //!
 //! ## `pi/live/001` scenario: a single live Pi pane (deterministic status)

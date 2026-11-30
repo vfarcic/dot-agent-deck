@@ -421,7 +421,7 @@ const KEPT_ON_REQUEST_HINT: &str = "    find or remove it later with `dot-agent-
 
 /// Issue #2285: the lines under a worktree kept because other worktrees lie
 /// inside it, after the lines naming each of them. The deck names at most
-/// [`crate::issue_dispatch_run::MAX_NESTED_WORKTREES_REPORTED`], and a report
+/// [`crate::worktree::MAX_NESTED_WORKTREES_REPORTED`], and a report
 /// too long for its bound names none, so the hint says where to see them all.
 const KEPT_HOLDS_WORKTREES_HINT: &str = "    remove those worktrees first (`git worktree remove <path>`), \
      then this one the same way or with `dot-agent-deck worktree reclaim`; \
