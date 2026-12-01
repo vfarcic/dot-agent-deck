@@ -250,7 +250,7 @@ dot-agent-deck interrupted start-over <id> --agent <attempt>      # start the ag
 | Agent | Restored with its conversation | What is missing |
 |---|---|---|
 | Claude Code | Yes | — |
-| Codex | Not yet | Codex does not tell the deck which conversation it reopened until it is sent a message, so the deck cannot confirm it came back. Start over is offered |
+| Codex | Yes | — |
 | OpenCode | Not yet | The deck does not yet learn reliably which conversation the agent was in, so it could bring back an older conversation or a blank one. Start over is offered |
 | Pi | Not yet | The deck does not yet learn which conversation the agent was in. Start over is offered |
 | Devin | Not yet | It is not yet confirmed that the conversation the deck hears about is the one Devin can resume. Start over is offered |

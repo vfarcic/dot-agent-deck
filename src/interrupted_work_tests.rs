@@ -45,7 +45,7 @@ fn restore_verdict(agent: &ItemAgent) -> serde_json::Value {
     serde_json::to_value(verdict).unwrap()
 }
 
-/// Scenario: List an interrupted Claude pane, or a dispatched single Claude agent, with a recorded conversation. The list names that agent and offers resume using its latest session, without checking whether its folder exists.
+/// Scenario: List an interrupted Claude or Codex pane, or a dispatched single Claude or Codex agent, with a recorded conversation. The list names that agent and offers resume using its latest session, without checking whether its folder exists.
 #[spec("journal/restore/001")]
 #[test]
 fn journal_restore_001_single_agents_offer_resume_from_the_latest_session() {
@@ -54,10 +54,8 @@ fn journal_restore_001_single_agents_offer_resume_from_the_latest_session() {
         (Launch::Pane, ItemKind::Agent),
         (Launch::Dispatch, ItemKind::Unit),
     ] {
-        // PRD #1790 stage 3 (#2492): Codex is a documented gap, listed with
-        // the other gaps in `journal/restore/002`.
-        {
-            let agent_type = AgentType::ClaudeCode;
+        // #2492: Codex is resumed like Claude Code.
+        for agent_type in [AgentType::ClaudeCode, AgentType::Codex] {
             let mut j = Journal::default();
             let (w, a) = (work(1), attempt(OLD, 1));
             j.opened(
@@ -175,13 +173,12 @@ fn journal_restore_037_an_agent_left_out_of_the_list_still_makes_a_shared_conver
     }
 }
 
-/// Scenario: List interrupted agents that cannot resume, Codex and a default shell among them, and list a team's roles and multi-attempt units. Fresh starts are offered for the unsupported single agents; team roles and units outside the single-agent scope say orchestration-later.
+/// Scenario: List interrupted agents that cannot resume, a default shell among them, and list a team's roles and multi-attempt units. Fresh starts are offered for the unsupported single agents; team roles and units outside the single-agent scope say orchestration-later.
 #[spec("journal/restore/002")]
 #[test]
 fn journal_restore_002_gaps_start_over_and_teams_wait_for_orchestration_restore() {
     use crate::event::AgentType;
     for agent_type in [
-        AgentType::Codex,
         AgentType::Pi,
         AgentType::OpenCode,
         AgentType::Devin,

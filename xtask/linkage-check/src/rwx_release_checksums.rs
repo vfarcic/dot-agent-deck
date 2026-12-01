@@ -124,12 +124,12 @@ impl Manager {
 fn rwx_files() -> Vec<String> {
     let mut rels: Vec<String> = fs::read_dir(repo_root().join(".rwx"))
         .expect("read .rwx/")
-        .map(|e| {
-            format!(
-                ".rwx/{}",
-                e.expect("an entry").file_name().to_string_lossy()
-            )
-        })
+        .map(|e| e.expect("an entry"))
+        // The `rwx` CLI keeps its own state in `.rwx/sandboxes/` (ignored by
+        // git) in a checkout that ran `rwx sandbox exec`; only files are run
+        // definitions.
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+        .map(|e| format!(".rwx/{}", e.file_name().to_string_lossy()))
         .collect();
     rels.sort();
     rels

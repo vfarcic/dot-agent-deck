@@ -34,7 +34,8 @@ FALLBACK_REQUIRED_CONTEXTS = (
     "build-windows",
     "security",
     "e2e-deterministic",
-    "RWX: linux",
+    # `RWX: linux` left out while `.github/ci-backend` says `gha` (2026-12-01,
+    # docs/develop/rwx.md); it matches scripts/apply-branch-protection.sh.
 )
 
 # Changes touching these need a human to READ them before they merge.

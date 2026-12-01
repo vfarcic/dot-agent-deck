@@ -3924,3 +3924,191 @@ fn journal_restore_041_a_start_over_that_reports_the_old_conversation_is_not_fre
     assert!(decks.inbox(None).is_empty(), "nothing was sent");
     decks.assert_gone_from_list(&id);
 }
+
+// #2492: a Codex stand-in. Like a real Codex (0.164.0, measured on #2492) it
+// sends no hook before its first prompt when resumed, and on `resume <id>`
+// it appends a `thread_settings_applied` record naming the thread to that
+// conversation's rollout file, in the Codex home its own environment names.
+// An id with no rollout file exits 1, as Codex does. With `drop-resume` in
+// the sentinel root it ignores `resume <id>` and starts blank, as a wrapper
+// of the user's that drops its arguments would. The first, fresh start
+// reports its conversation through a hook, as the first prompt would.
+const CODEX_STAND_IN: &str = r#"#!/usr/bin/env python3
+import glob, json, os, select, signal, subprocess, sys, tty
+root = __ROOT__
+deck = __DECK__
+signal.signal(signal.SIGALRM, lambda *_: os._exit(0))
+signal.alarm(180)
+args = sys.argv[1:]
+if args[:1] == ['app-server']:
+    sys.exit(1)
+agent = os.environ['DOT_AGENT_DECK_AGENT_ID']
+pane = os.environ['DOT_AGENT_DECK_PANE_ID']
+home = os.environ.get('CODEX_HOME') or os.path.join(os.environ['HOME'], '.codex')
+session = None
+if args[:1] == ['resume'] and not os.path.exists(os.path.join(root, 'drop-resume')):
+    session = args[1]
+    found = glob.glob(os.path.join(home, 'sessions', '*', '*', '*', 'rollout-*-' + session + '.jsonl'))
+    if len(found) != 1:
+        sys.stderr.write('ERROR: No saved session found with ID ' + session + '\n')
+        sys.exit(1)
+    with open(found[0], 'a') as f:
+        f.write(json.dumps({'type':'event_msg', 'payload':{
+            'type':'thread_settings_applied', 'thread_id':session,
+            'thread_settings':{'cwd':os.getcwd()}}}) + '\n')
+fresh = session is None and not os.path.exists(os.path.join(root, 'drop-resume'))
+if fresh:
+    # The fresh start: its conversation, reported as its first prompt's
+    # hook would, and its rollout file.
+    session = __SESSION__
+    day = os.path.join(home, 'sessions', '2026', '11', '30')
+    os.makedirs(day, exist_ok=True)
+    with open(os.path.join(day, 'rollout-2026-11-30T13-13-47-' + session + '.jsonl'), 'a') as f:
+        f.write(json.dumps({'type':'session_meta', 'payload':{'id':session}}) + '\n')
+record = {'agent':agent, 'pane':pane, 'pid':os.getpid(), 'cwd':os.getcwd(),
+          'argv':args, 'session':session, 'codex_home':home,
+          'resume_env':[k for k in ['DOT_AGENT_DECK_RESUME_AGENT',
+              'DOT_AGENT_DECK_RESUME_SESSION', 'DOT_AGENT_DECK_RESUME_TOKEN'] if k in os.environ]}
+tmp = os.path.join(root, 'restore-argv-' + pane + '.json.tmp')
+with open(tmp, 'w') as f:
+    json.dump(record, f)
+os.replace(tmp, os.path.join(root, 'restore-argv-' + pane + '.json'))
+if fresh:
+    payload = {'hook_event_name':'SessionStart', 'session_id':session,
+               'source':'startup', 'cwd':os.getcwd()}
+    hook = subprocess.run([deck, 'hook', '--agent', 'codex'],
+                          input=json.dumps(payload).encode(), capture_output=True, timeout=8)
+    if hook.returncode:
+        sys.stderr.buffer.write(hook.stderr)
+        sys.exit(97)
+open(os.path.join(root, 'ready-' + pane), 'w').close()
+tty.setraw(0)
+os.write(1, '› Ask Codex to do anything\r\n'.encode())
+while True:
+    if select.select([0], [], [], 0.05)[0] and not os.read(0, 4096):
+        break
+"#;
+
+impl Decks {
+    /// #2492: a `codex` stand-in in the fixture's `bin` ([`CODEX_STAND_IN`]),
+    /// a Codex home of its own, and a launcher script `codex-launcher` that
+    /// sets that home and starts `codex` by name, as `devbox run codex-big`
+    /// does. Answers the Codex home.
+    fn install_codex(&self) -> PathBuf {
+        let script = CODEX_STAND_IN
+            .replace("__ROOT__", &serde_json::to_string(&self.root).unwrap())
+            .replace(
+                "__DECK__",
+                &serde_json::to_string(common::contained_deck_binary()).unwrap(),
+            )
+            .replace("__SESSION__", &serde_json::to_string(SESSION).unwrap());
+        let codex_home = self.repo.parent().unwrap().join("codex-home");
+        std::fs::create_dir_all(&codex_home).unwrap();
+        for (name, body) in [
+            ("codex", script),
+            (
+                "codex-launcher",
+                format!(
+                    "#!/bin/sh\nexport CODEX_HOME={}\nexec codex --model restore-synthetic \"$@\"\n",
+                    codex_home.display()
+                ),
+            ),
+        ] {
+            let path = self.bin.join(name);
+            std::fs::write(&path, body).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        codex_home
+    }
+
+    /// A Codex pane named `name` running `command` in the repository, once
+    /// its conversation is journalled; answers its attempt.
+    fn start_codex(&self, name: &str, command: &str) -> String {
+        let reply = inbox::attach(
+            &self.live,
+            json!({
+                "op":"start-agent", "command":common::capability_export_command(command),
+                "cwd":self.repo, "display_name":name, "agent_type":"codex",
+                "rows":40, "cols":140, "env":[["DOT_AGENT_DECK_PANE_ID", name]]
+            }),
+        );
+        assert_eq!(reply["ok"], true, "fixture launch: {reply}");
+        let agent = string(&reply, "id");
+        let started = self.wait_start(name);
+        self.wait_journaled(&agent, &json!({"session": SESSION}));
+        assert_eq!(started["session"], SESSION, "premise: {started}");
+        string(&self.attempt(&agent), "attempt")
+    }
+}
+
+/// Scenario: Start a scripted Codex through a launcher script that sets its Codex home and runs `codex` by name, as `devbox run codex-big` does, then restart the daemon. Restore and continue resumes it with `resume <id>` and, although the resumed Codex sends no hook before a prompt, confirms it from the record it appends to that conversation's rollout file, then delivers the restart note and removes the item.
+#[spec("journal/restore/046")]
+#[test]
+fn journal_restore_046_a_codex_started_by_a_launcher_is_confirmed_from_its_rollout() {
+    let mut decks = Decks::start();
+    let codex_home = decks.install_codex();
+    let attempt = decks.start_codex("restore-codex-046", "exec codex-launcher");
+    decks.restart();
+    let item = decks.item_for(&attempt);
+    let id = string(&item, "id");
+    assert_eq!(
+        item["agents"][0]["restore"],
+        json!({"kind":"resume"}),
+        "Codex is offered a restore with its conversation: {item}"
+    );
+    let restored = decks.person(&["interrupted", "restore", &id, "--continue", "--yes"]);
+    exit(&restored, 0);
+    let starts = decks.starts();
+    assert_eq!(starts.len(), 2, "restore launched once: {starts:?}");
+    let resumed = starts
+        .iter()
+        .find(|s| s["pane"] != "restore-codex-046")
+        .unwrap();
+    let argv = resumed["argv"].as_array().unwrap();
+    assert_eq!(
+        argv[..2],
+        [json!("resume"), json!(SESSION)],
+        "the shim put the resume in front: {resumed}"
+    );
+    assert!(
+        argv.contains(&json!("restore-synthetic")),
+        "the launcher's own arguments still reach Codex: {resumed}"
+    );
+    assert_eq!(resumed["session"], SESSION, "{resumed}");
+    assert_eq!(resumed["codex_home"], json!(codex_home), "{resumed}");
+    assert_eq!(resumed["resume_env"], json!([]), "{resumed}");
+    decks.assert_first_message(resumed, "restart note", CONTINUE_NOTE);
+    decks.assert_gone_from_list(&id);
+}
+
+/// Scenario: Start a scripted Codex, restart the daemon, and make the next Codex start ignore its `resume <id>` arguments and come up blank, as a wrapper that drops its arguments would. The shim applied the resume, but nothing is written to the conversation's rollout file, so the restore is not confirmed: the blank Codex is stopped before any message reaches it, the restore answers not-resumed, and the item stays listed.
+#[spec("journal/restore/047")]
+#[test]
+fn journal_restore_047_a_blank_codex_is_never_taken_for_a_restored_one() {
+    let mut decks = Decks::start();
+    decks.install_codex();
+    let attempt = decks.start_codex("restore-codex-047", "exec codex-launcher");
+    decks.restart_with(&[("DOT_AGENT_DECK_TEST_RESTORE_CONFIRM_SECS", "4")]);
+    std::fs::write(decks.root.join("drop-resume"), "").unwrap();
+    let item = decks.item_for(&attempt);
+    let id = string(&item, "id");
+    let reply = final_reply(&decks, restore_request(&id, &attempt));
+    assert_refused(&reply, &attempt, "not-resumed");
+    assert_eq!(decks.starts().len(), 2, "premise: it was started: {reply}");
+    assert!(
+        common::wait_until(common::load_scaled(Duration::from_secs(10)), || {
+            common::agent_records_on(&decks.live.attach_socket).is_empty()
+        }),
+        "the blank Codex is stopped"
+    );
+    assert!(decks.inbox(None).is_empty(), "nothing was sent to it");
+    let failed = journal::wait_for(&decks.state, "the failed restore", |lines| {
+        journal::find(lines, "restore_failed", |line| {
+            line["attempt"] == attempt.as_str()
+        })
+        .cloned()
+    });
+    assert_eq!(failed["failure"], "timed_out", "{failed}");
+    assert_eq!(failed["shim"], "resumed", "the shim did apply it: {failed}");
+    assert_eq!(decks.item_for(&attempt)["id"], id, "the item stays listed");
+}

@@ -77,13 +77,16 @@ fn control() -> Duration {
 enum Agent {
     Claude,
     Codex,
+    /// #2492: Codex started through a launcher script on `PATH` that runs
+    /// `codex` by name, the shape of `devbox run codex-big`.
+    CodexLauncher,
 }
 
 impl Agent {
     fn wire(self) -> &'static str {
         match self {
             Self::Claude => "claude_code",
-            Self::Codex => "codex",
+            Self::Codex | Self::CodexLauncher => "codex",
         }
     }
 
@@ -94,11 +97,17 @@ impl Agent {
             Self::Claude => format!(
                 "exec claude --ax-screen-reader --model {HAIKU_MODEL} --allowedTools Bash Read Write"
             ),
-            Self::Codex => format!(
-                "exec codex --model {} --sandbox workspace-write --ask-for-approval never -c 'model_reasoning_effort=\"low\"'",
-                quote(common::codex_test_model())
-            ),
+            Self::Codex => format!("exec {}", Self::codex_argv()),
+            Self::CodexLauncher => "exec codex-launcher".to_string(),
         }
+    }
+
+    /// Codex and its arguments, as shell words.
+    fn codex_argv() -> String {
+        format!(
+            "codex --model {} --sandbox workspace-write --ask-for-approval never -c 'model_reasoning_effort=\"low\"'",
+            quote(common::codex_test_model())
+        )
     }
 }
 
@@ -194,7 +203,7 @@ impl LiveRestore {
                 // API-key approval together (same helper as interrupted/028).
                 common::seed_claude_worker_home(&home, &trust).unwrap();
             }
-            Agent::Codex => {
+            Agent::Codex | Agent::CodexLauncher => {
                 common::import_codex_credentials(&home).unwrap();
                 let config = home.join(".codex/config.toml");
                 let mut parsed: toml::Value =
@@ -214,6 +223,19 @@ impl LiveRestore {
         std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
         if std::fs::hard_link(common::contained_deck_binary(), &installed).is_err() {
             std::fs::copy(common::contained_deck_binary(), &installed).unwrap();
+        }
+        if let Agent::CodexLauncher = agent {
+            // #2492: a launcher script that starts Codex by name, as
+            // `devbox run codex-big` does; the restore's resume reaches it
+            // through the launch shim, never through this script's text.
+            use std::os::unix::fs::PermissionsExt as _;
+            let launcher = installed.with_file_name("codex-launcher");
+            std::fs::write(
+                &launcher,
+                format!("#!/bin/sh\nexec {} \"$@\"\n", Agent::codex_argv()),
+            )
+            .unwrap();
+            std::fs::set_permissions(&launcher, std::fs::Permissions::from_mode(0o700)).unwrap();
         }
         let path = format!(
             "{}:{}",
@@ -237,7 +259,7 @@ impl LiveRestore {
         // for the deck's `trust approve` command to approve.
         let hook_agent = match agent {
             Agent::Claude => "claude-code",
-            Agent::Codex => "codex",
+            Agent::Codex | Agent::CodexLauncher => "codex",
         };
         // The real install command completes Codex's app-server migration and
         // native-hook trust probe before an interactive Codex uses this HOME.
@@ -735,7 +757,7 @@ fn focus(deck: &common::TuiDeck, agent: Agent) {
                         .is_some_and(|pane| pane.trim() == "$")
                 })
         }
-        Agent::Codex => frame.contains("Ask Codex to do anything"),
+        Agent::Codex | Agent::CodexLauncher => frame.contains("Ask Codex to do anything"),
     });
 }
 
@@ -1101,15 +1123,17 @@ fn journal_restore_016_real_claude_recalls_its_conversation_after_tui_restore() 
 /// Scenario: A real interactive Codex on the harness's cheap mini model is told a unique project codename under an attached TUI before its daemon is stopped by pid. After restart, a human CLI restore with --continue --yes brings back the same native session, delivers the restart note before the recall request, and, with no copy of the codename in any regular file anywhere under its work folder and no visible look into its stored transcript, writes the codename into a new file while leaving the first acknowledgement unchanged and showing a live named card.
 #[spec("journal/restore/017")]
 #[test]
-// Quarantined (CLAUDE.md rule 6): Codex sends its first hook only with its
-// first prompt, so a restore cannot confirm the conversation came back before
-// the restart note, and every run timed out. Stage 3 ships Codex as a
-// documented gap (its registry `resume` is `None`); #2492 is the design change
-// that brings it back, and lifts this quarantine with the body unchanged.
-#[ignore = "quarantined: vfarcic, #2492"]
 fn journal_restore_017_real_codex_recalls_its_conversation_after_cli_restore() {
     // Existing helper checks persisted auth and a bounded live model probe.
     // skip_unless converts an unavailable login to failure under REQUIRE=1.
     skip_unless!(common::check_codex_available());
     exercise(Agent::Codex, "codex-017", false);
+}
+
+/// Scenario: The 017 flow with Codex started through a launcher script on PATH that runs `codex` by name, the shape of `devbox run codex-big`. After the daemon restarts, the human CLI restore with --continue --yes brings back the same native session through the launcher, with no prompt typed before the deck confirms it, and the agent recalls the codename from its conversation.
+#[spec("journal/restore/048")]
+#[test]
+fn journal_restore_048_real_codex_started_by_a_launcher_recalls_its_conversation() {
+    skip_unless!(common::check_codex_available());
+    exercise(Agent::CodexLauncher, "codex-048", false);
 }
