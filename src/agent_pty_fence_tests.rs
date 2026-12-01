@@ -976,3 +976,54 @@ async fn probe_010_held_typing_wakes_the_release_driver() {
             .expect("the held frame wakes the driver");
     }
 }
+
+/// Scenario: Queue a typed press's job on the real pane writer while the press's admission check reads contended, then while it reads as holding (issue #2620, review R8). The contended job is refused at the writer thread without a byte written and without the writer waiting; the async typing side asks again after short sleeps and goes on once the read is free, or gives up within its bound when it never is.
+#[tokio::test(flavor = "multi_thread")]
+async fn typed_delivery_a_contended_admission_is_refused_at_the_writer_and_retried_async() {
+    use std::sync::atomic::AtomicUsize;
+    let rig = Rig::new(true, None);
+    let ring = crate::composer_probe::epoch::DeckJobId::ring(1);
+    let contended: TypedAdmissionCheck = Arc::new(|| TypedAdmission::Contended);
+    let started = Instant::now();
+    let mut job = rig
+        .writer
+        .queue_typed_job(b"press|".to_vec(), Arc::default(), ring, contended)
+        .expect("the writer thread runs");
+    assert!(job.done().await.is_none(), "a contended job writes nothing");
+    assert_eq!(job.refused(), Some(DeckLineRefusal::AdmissionContended));
+    assert!(
+        started.elapsed() < Duration::from_millis(500),
+        "the writer thread refused without waiting: {:?}",
+        started.elapsed()
+    );
+    assert!(rig.taken().is_empty());
+
+    // The async side: contended twice, then free.
+    let reads = Arc::new(AtomicUsize::new(0));
+    let check: TypedAdmissionCheck = Arc::new({
+        let reads = Arc::clone(&reads);
+        move || {
+            if reads.fetch_add(1, Ordering::SeqCst) < 2 {
+                TypedAdmission::Contended
+            } else {
+                TypedAdmission::Holds
+            }
+        }
+    });
+    assert!(super::doorbell_ring::admission_now(&check).await);
+    assert_eq!(reads.load(Ordering::SeqCst), 3, "asked again until free");
+    let mut job = rig
+        .writer
+        .queue_typed_job(b"press|".to_vec(), Arc::default(), ring, check)
+        .expect("the writer thread runs");
+    assert!(job.done().await.is_some_and(|(_, all)| all));
+    assert_eq!(rig.taken(), b"press|");
+
+    // Never free: the async side gives up within its bound, and says no.
+    let started = Instant::now();
+    let never: TypedAdmissionCheck = Arc::new(|| TypedAdmission::Contended);
+    assert!(!super::doorbell_ring::admission_now(&never).await);
+    assert!(started.elapsed() < Duration::from_secs(2));
+    let lapsed: TypedAdmissionCheck = Arc::new(|| TypedAdmission::Lapsed);
+    assert!(!super::doorbell_ring::admission_now(&lapsed).await);
+}

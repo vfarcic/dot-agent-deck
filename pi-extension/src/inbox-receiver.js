@@ -646,15 +646,18 @@ const inboxReceiver = ({ agent, doorbellOnly = false, active, deliver, exited, r
     },
     // The held attempts of deck message `id`.
     of: (id) => [...held.values()].filter((entry) => entry.id === id).map(inboxRef),
-    // Issue #2620: the deck messages a user message whose text is `text` is
-    // the hand-over of. Only a verbatim hand-out this receiver has handed
+    // Issue #2620: the deck messages a user message whose text is `text` may
+    // be the hand-over of. Only a verbatim hand-out this receiver has handed
     // over (`calling`: the integration made, or is making, the native call)
     // can be: one still waiting for its final approval is not, so a person's
-    // own turn with the same text never acknowledges it. The text is compared
-    // exactly, with nothing trimmed. `sessionID`, when given, must be the
-    // session the attempt was handed to; `key`, when given, names the agent's
-    // message: the first one that matches an attempt is that attempt's
-    // hand-over, and no other message is.
+    // own turn with the same text before the hand-over does not acknowledge
+    // it. After the hand-over, text alone cannot tell the press from a
+    // person's equal-text turn; the caller narrows that: `sessionID`, when
+    // given, must be the session the attempt was handed to, and `key`, when
+    // given, names the agent's message: the first one that matches an
+    // attempt is that attempt's hand-over, and no other message is (the Pi
+    // extension, which has neither, counts the equal-text submissions in
+    // flight instead). The text is compared exactly, with nothing trimmed.
     verbatimIds: (text, sessionID, key) => {
       if (typeof text !== "string" || !text) return [];
       const ids = [];

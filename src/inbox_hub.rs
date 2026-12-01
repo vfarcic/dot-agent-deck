@@ -122,6 +122,18 @@ pub const ADAPTER_INTEGRATION_FLOOR: u32 = 2;
 /// ([`crate::event::InboxWaitRequest::forwards_verbatim`]).
 pub const VERBATIM_INTEGRATION: u32 = 3;
 
+/// Issue #2620: whether an agent generation's integration takes a press as
+/// its user's own message ([`InboxHub::verbatim_support`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerbatimSupport {
+    /// Every live stream of it honours the verbatim mark.
+    Honoured,
+    /// No stream of it that takes pushed mail is connected.
+    NotConnected,
+    /// One is, and its receiver predates the mark.
+    Older,
+}
+
 /// Issue #2620: how many verbatim marks the hub keeps at once
 /// ([`InboxHub::post_verbatim_where`]); the oldest mark goes first.
 pub const MAX_VERBATIM_MARKS: usize = 1024;
@@ -693,6 +705,12 @@ struct HubState {
     /// ([`engine`]'s `issue_to`); every other reading of the message is the
     /// ordinary block.
     verbatim: std::collections::VecDeque<String>,
+    /// Issue #2620 (review R7): per message in [`Self::verbatim`], when its
+    /// receiver's latest final hand-over check (§3) was approved: the native
+    /// submission follows that approval, so the turn the press starts is one
+    /// that begins after it ([`InboxHub::verbatim_approved_at`]). Forgotten
+    /// with the message's mark.
+    verbatim_approved: std::collections::HashMap<String, Instant>,
 }
 
 impl HubState {
@@ -1015,6 +1033,7 @@ impl InboxHub {
                 torn_logged: false,
                 retained: None,
                 verbatim: std::collections::VecDeque::new(),
+                verbatim_approved: std::collections::HashMap::new(),
             }),
             spill_manifest: Mutex::new(None),
             state_dir: Mutex::new(None),
@@ -1204,6 +1223,24 @@ impl InboxHub {
     pub fn honours_verbatim(&self, pane_id: &str, agent_id: &str) -> bool {
         let st = self.lock();
         engine::honours_verbatim(&st, &(pane_id.to_string(), agent_id.to_string()))
+    }
+
+    /// Issue #2620: [`Self::honours_verbatim`], and when not, why: no stream
+    /// that takes pushed mail is connected for the generation, or one is
+    /// and its receiver predates the verbatim mark (an integration an
+    /// earlier deck wrote).
+    pub fn verbatim_support(&self, pane_id: &str, agent_id: &str) -> VerbatimSupport {
+        let st = self.lock();
+        engine::verbatim_support(&st, &(pane_id.to_string(), agent_id.to_string()))
+    }
+
+    /// Issue #2620 (review R7): when the final hand-over check of verbatim
+    /// message `id` was last approved, if it was: the moment right before
+    /// the agent's integration submits the press (the receiver makes its
+    /// native call with no await after its approval and its own synchronous
+    /// check), while the hub keeps the message's mark.
+    pub fn verbatim_approved_at(&self, id: &str) -> Option<Instant> {
+        self.lock().verbatim_approved.get(id).copied()
     }
 
     /// Issue #2620: the state of message `id` in `pane_id`'s inbox, as
@@ -1404,7 +1441,9 @@ impl InboxHub {
                 // Marked under the lock it was posted under, so no hand-out
                 // can read the message before its mark.
                 while st.verbatim.len() >= MAX_VERBATIM_MARKS {
-                    st.verbatim.pop_front();
+                    if let Some(gone) = st.verbatim.pop_front() {
+                        st.verbatim_approved.remove(&gone);
+                    }
                 }
                 st.verbatim.push_back(id.to_string());
             }

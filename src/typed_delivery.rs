@@ -244,6 +244,33 @@ pub enum FailReason {
     Unknown,
 }
 
+/// Issue #2620 (ruling 1): why a press took the inbox route rather than
+/// being typed or handed to the agent's integration, so the view can say so.
+/// Additive and optional on the answer and the ledgers: a client that does
+/// not know it reads the inbox route as before.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InboxReason {
+    /// The agent (Devin, or one the deck cannot identify) has no signal the
+    /// deck can read to prove its input box empty, and no integration that
+    /// submits a message as the user's.
+    NoInputSignal,
+    /// An OpenCode or Pi agent whose deck integration predates presses
+    /// arriving as the user's message: it was started with an earlier
+    /// deck's OpenCode plugin or Pi extension. Restarting it from the deck
+    /// updates the integration.
+    IntegrationOutdated,
+    /// An OpenCode or Pi agent whose deck integration has not connected to
+    /// the deck (yet).
+    IntegrationNotConnected,
+    /// An agent the deck types into, but whose start-up screen it did not
+    /// recognise, so it will not type into this one.
+    ScreenNotRecognised,
+    /// A reason a newer deck names.
+    #[serde(other)]
+    Unknown,
+}
+
 /// The answer to a typed press, and to a cancel.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TypedPressResult {
@@ -256,6 +283,10 @@ pub struct TypedPressResult {
     pub delivery_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route: Option<Route>,
+    /// On the inbox route, why the press was not typed or handed to the
+    /// agent's integration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inbox_reason: Option<InboxReason>,
     /// The typed route's state as the answer leaves the daemon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<TypedState>,
@@ -534,6 +565,9 @@ pub struct TypedLedger {
     /// inbox verb.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route: Option<Route>,
+    /// On the inbox route, why ([`InboxReason`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inbox_reason: Option<InboxReason>,
     /// The typed or native route's state.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub typed_state: Option<TypedState>,
@@ -547,10 +581,11 @@ pub struct TypedLedger {
 }
 
 impl TypedLedger {
-    /// The fields of a press on the inbox route: the route alone.
-    pub fn inbox() -> Self {
+    /// The fields of a press on the inbox route: the route, and why.
+    pub fn inbox(reason: Option<InboxReason>) -> Self {
         TypedLedger {
             route: Some(Route::Inbox),
+            inbox_reason: reason,
             ..TypedLedger::default()
         }
     }
@@ -628,6 +663,73 @@ pub const MAX_ENDED: usize = 1024;
 /// How many typed request ids the store remembers at once.
 pub const MAX_REMEMBERED_REQUESTS: usize = 1024;
 
+/// Issue #2620 (`fleet-view/typed/017`): how long a generation's next press
+/// waits for the turn its latest press should have started, when the agent
+/// reports no turn at all, before the deck takes it that the submission
+/// started none and lets the next press go.
+///
+/// The gate is set only once the deck has evidence the press was consumed
+/// (its input box read empty after the deck's Enter, or the integration's
+/// receipt for a native press), so what is missing is only the agent's busy
+/// report. Some submissions never produce one: a local command such as
+/// Claude Code's `/cost` runs without an agent turn, and a hook report can
+/// be lost. Without a bound the generation would take no press again.
+///
+/// 10 s is the window [`SUBMIT_CONFIRM_WAIT`] already gives a typed press's
+/// evidence and the doorbell gives a native wake-up
+/// ([`crate::doorbell::DEFAULT_ARM_GRACE`]): an agent that starts a turn
+/// reports it as the turn begins, from its prompt hook, so a report that has
+/// not come in that long is taken as no turn. A report later than this lets
+/// the next press go while that turn starts; the typed route's admission
+/// re-check at the writer still refuses to type once the busy report lands,
+/// and the native route's integration queues it behind the running turn.
+pub const TURN_START_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Issue #2620 (reviews R2, R3, R7): what a generation's latest press is
+/// measured against to tell whether the turn it started is under way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TurnMark {
+    /// A pane event epoch ([`crate::state::AppState::pane_event_epoch`]):
+    /// a typed press's admission, which still held at its Enter, or a native
+    /// press's hand-over when no approval of its submission was recorded.
+    /// The turn started once the agent was seen busy after it.
+    Epoch(u64),
+    /// When the agent's integration was approved to submit a native press
+    /// ([`crate::inbox_hub::InboxHub::verbatim_approved_at`]): the
+    /// submission follows it, so a turn seen before it (between the post
+    /// and the submission) is not the press's (review R7). The turn started
+    /// once the agent was seen busy after it.
+    At(std::time::Instant),
+}
+
+/// Issue #2620: one generation's one-press-per-turn gate: what its latest
+/// press is measured against, and when the deck set it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TurnGate {
+    pub mark: TurnMark,
+    pub since: std::time::Instant,
+}
+
+impl TurnGate {
+    /// Whether the generation is still waiting for the turn its latest press
+    /// started, given when and at what epoch its agent was last seen busy
+    /// ([`crate::state::AppState::agent_busy_epoch`],
+    /// [`crate::state::AppState::agent_busy_at`]): no busy report after the
+    /// mark, and less than [`TURN_START_GRACE`] since the gate was set.
+    pub fn unfinished(
+        &self,
+        busy_epoch: u64,
+        busy_at: Option<std::time::Instant>,
+        now: std::time::Instant,
+    ) -> bool {
+        let started = match self.mark {
+            TurnMark::Epoch(epoch) => busy_epoch > epoch,
+            TurnMark::At(at) => busy_at.is_some_and(|busy| busy > at),
+        };
+        !started && now.saturating_duration_since(self.since) < TURN_START_GRACE
+    }
+}
+
 /// Issue #2620: what a press on the native route is posted to its agent's
 /// inbox as once the agent is idle: the inbox verb's reason and subject, and
 /// whether its body is framed as another agent's text should anything read
@@ -681,6 +783,7 @@ impl Delivery {
     pub fn ledger(&self) -> TypedLedger {
         TypedLedger {
             route: Some(self.route),
+            inbox_reason: None,
             typed_state: Some(self.state),
             wait_reason: (self.state == TypedState::Waiting)
                 .then_some(self.wait_reason)
@@ -737,15 +840,25 @@ impl<T> Default for RequestTable<T> {
 }
 
 impl<T> RequestTable<T> {
-    /// Forget the answers older than the memory, and, while the table is at
-    /// its cap, the oldest answer. An id in flight is never forgotten.
-    fn tidy(&mut self, now: std::time::Instant) {
+    /// Forget the answers older than the memory. An id in flight is never
+    /// forgotten, and no answer still within the memory is: a lookup, a
+    /// repeat or a conflicting reuse of a remembered id reads it as it is
+    /// (review R6).
+    fn expire(&mut self, now: std::time::Instant) {
         self.entries.retain(|_, entry| match entry {
             RequestEntry::Done { at, .. } => {
                 now.saturating_duration_since(*at) < crate::fleet_view_store::REQUEST_ID_MEMORY
             }
             RequestEntry::InFlight { .. } => true,
         });
+    }
+
+    /// Make room for one new id: while the table is at its cap, forget the
+    /// oldest answer. Called only right before a genuinely new id is
+    /// reserved, never for an id the table already holds (review R6), so
+    /// retrying the oldest remembered id cannot evict its own answer. An id
+    /// in flight is never forgotten.
+    fn make_room(&mut self) {
         while self.entries.len() >= MAX_REMEMBERED_REQUESTS {
             let oldest = self
                 .entries
@@ -857,14 +970,15 @@ struct StoreInner {
     batches: RequestTable<crate::agent_cards::CardBatchResult>,
     /// The next reservation's token.
     next_token: u64,
-    /// Issue #2620 (reviews R2, R3): per generation, the pane event epoch at
-    /// which its latest press reached the agent with the agent idle: a typed
-    /// press's admission, which still held at its Enter, or a native press's
-    /// hand-over the agent then took. One press per agent turn: the next
-    /// press waits until the agent was seen busy after that epoch and is idle
-    /// again ([`TypedDeliveryStore::turn_gate`]), however late the evidence
-    /// that the press was taken is read.
-    turn_gates: std::collections::HashMap<(String, String), u64>,
+    /// Issue #2620 (reviews R2, R3, R7): per generation, what its latest
+    /// press that reached the agent is measured against: a typed press's
+    /// admission epoch, which still held at its Enter, or the approval of a
+    /// native press's submission the agent then took. One press per agent
+    /// turn: the next press waits until the agent was seen busy after that
+    /// mark and is idle again, however late the evidence that the press was
+    /// taken is read, or until [`TURN_START_GRACE`] shows the submission
+    /// started no turn ([`TypedDeliveryStore::turn_gate`]).
+    turn_gates: std::collections::HashMap<(String, String), TurnGate>,
 }
 
 /// The daemon's typed presses, held on
@@ -935,7 +1049,7 @@ impl TypedDeliveryStore {
             let mut done = {
                 let mut inner = self.lock();
                 let table = &mut inner.requests;
-                table.tidy(std::time::Instant::now());
+                table.expire(std::time::Instant::now());
                 match table.entries.get(request_id) {
                     None => return None,
                     Some(RequestEntry::Done { result, .. }) => return Some(result.clone()),
@@ -976,9 +1090,12 @@ impl TypedDeliveryStore {
                 inner.next_token += 1;
                 let token = inner.next_token;
                 let entries = table(&mut inner);
-                entries.tidy(std::time::Instant::now());
+                entries.expire(std::time::Instant::now());
                 match entries.entries.get(request_id) {
                     None => {
+                        // Review R6: only a genuinely new id evicts, and
+                        // only to make its own room.
+                        entries.make_room();
                         let (sender, done) = tokio::sync::watch::channel(None);
                         entries.entries.insert(
                             request_id.to_string(),
@@ -1193,9 +1310,11 @@ impl TypedDeliveryStore {
     }
 
     /// Issue #2620: the agent took native press `id`: it is delivered, and
-    /// the generation's next press waits for the turn that began at its
-    /// hand-over to end ([`Self::turn_gate`]).
-    pub fn native_taken(&self, id: &str) {
+    /// the generation's next press waits for the turn it started to end
+    /// ([`Self::turn_gate`]). That turn is the agent's first after
+    /// `approved`, when its integration was last approved to submit it
+    /// (review R7); without one, after the epoch it was handed over at.
+    pub fn native_taken(&self, id: &str, approved: Option<std::time::Instant>) {
         let mut inner = self.lock();
         let Some(d) = inner
             .deliveries
@@ -1209,8 +1328,19 @@ impl TypedDeliveryStore {
         d.fail_reason = None;
         d.submitted_at.get_or_insert_with(std::time::Instant::now);
         let key = (d.pane_id.clone(), d.agent_id.clone());
-        if let Some(epoch) = d.turn_epoch {
-            inner.turn_gates.insert(key, epoch);
+        let mark = match (approved, d.turn_epoch) {
+            (Some(at), _) => Some(TurnMark::At(at)),
+            (None, Some(epoch)) => Some(TurnMark::Epoch(epoch)),
+            (None, None) => None,
+        };
+        if let Some(mark) = mark {
+            inner.turn_gates.insert(
+                key,
+                TurnGate {
+                    mark,
+                    since: std::time::Instant::now(),
+                },
+            );
         }
         Self::evict(&mut inner);
     }
@@ -1233,15 +1363,22 @@ impl TypedDeliveryStore {
             d.fail_reason = None;
         }
         d.submitted_at.get_or_insert_with(std::time::Instant::now);
-        inner.turn_gates.insert(key, epoch);
+        inner.turn_gates.insert(
+            key,
+            TurnGate {
+                mark: TurnMark::Epoch(epoch),
+                since: std::time::Instant::now(),
+            },
+        );
         Self::evict(&mut inner);
     }
 
-    /// Issue #2620 (reviews R2, R3): the pane event epoch at which the
-    /// generation's latest press reached its agent, if one did. Its next
-    /// press waits until the agent has been seen busy after that epoch
-    /// ([`crate::state::AppState::agent_busy_epoch`]) and is idle again.
-    pub fn turn_gate(&self, pane_id: &str, agent_id: &str) -> Option<u64> {
+    /// Issue #2620 (reviews R2, R3, R7): what the generation's latest press
+    /// that reached its agent is measured against, if one did. Its next
+    /// press waits until the agent has been seen busy after it and is idle
+    /// again, or [`TURN_START_GRACE`] passed with no busy report
+    /// ([`TurnGate::unfinished`]).
+    pub fn turn_gate(&self, pane_id: &str, agent_id: &str) -> Option<TurnGate> {
         self.lock()
             .turn_gates
             .get(&(pane_id.to_string(), agent_id.to_string()))
@@ -1893,6 +2030,97 @@ mod tests {
         );
     }
 
+    /// Fill a request table to exactly [`MAX_REMEMBERED_REQUESTS`] answered
+    /// ids, `oldest` first.
+    fn fill_to_the_cap<'s, T: Clone>(
+        claim: impl Fn(&str) -> Claim<'s, T>,
+        oldest: &str,
+        result: impl Fn() -> T,
+    ) -> Vec<String> {
+        let mut ids = vec![oldest.to_string()];
+        ids.extend((1..MAX_REMEMBERED_REQUESTS).map(|n| format!("filler-{n}")));
+        for id in &ids {
+            run(now(std::future::ready(claim(id)))).complete(result(), true);
+        }
+        ids
+    }
+
+    /// Scenario: Answer exactly as many typed presses as the deck remembers, then repeat the oldest one's request id with the same press and with a different one, and look it up (review R6). The repeat is answered from memory, the different press is a conflict and nothing runs again, the lookup reads the answer, and every other remembered id keeps its answer: a lookup or a repeat never evicts the id it is about (issue #2620).
+    #[tokio::test]
+    async fn typed_delivery_retrying_the_oldest_press_at_the_cap_evicts_nothing() {
+        let store = TypedDeliveryStore::default();
+        let ids = fill_to_the_cap(
+            |id| {
+                use futures_util::FutureExt;
+                store
+                    .claim_press(id, "press-a")
+                    .now_or_never()
+                    .expect("the claim did not wait")
+            },
+            "oldest",
+            || answer("t-1"),
+        );
+        for _ in 0..3 {
+            match now(store.claim_press("oldest", "press-a")) {
+                Claim::Answer(again) => assert_eq!(again, answer("t-1")),
+                _ => panic!("the oldest id at the cap is answered from memory, not run again"),
+            }
+            assert!(
+                matches!(now(store.claim_press("oldest", "press-b")), Claim::Conflict),
+                "a different press under the oldest id at the cap is a conflict"
+            );
+            assert_eq!(now(store.recall_press("oldest")), Some(answer("t-1")));
+        }
+        for id in &ids {
+            assert_eq!(
+                now(store.recall_press(id)),
+                Some(answer("t-1")),
+                "{id} was evicted by a lookup or a repeat"
+            );
+        }
+        // Only a genuinely new id makes room, by forgetting the oldest.
+        run(now(store.claim_press("new", "press-c"))).complete(answer("t-2"), true);
+        assert_eq!(now(store.recall_press("oldest")), None);
+        assert_eq!(now(store.recall_press("filler-1")), Some(answer("t-1")));
+    }
+
+    /// Scenario: Execute exactly as many typed card batches as the deck remembers, then repeat the oldest batch id with the same cards and with different ones (review R6). The repeat is answered from memory and the different batch is a conflict, and no remembered batch is evicted by either (issue #2620).
+    #[tokio::test]
+    async fn typed_delivery_retrying_the_oldest_batch_at_the_cap_evicts_nothing() {
+        let store = TypedDeliveryStore::default();
+        let batch = || crate::agent_cards::CardBatchResult {
+            request_id: "b".into(),
+            entries: Vec::new(),
+        };
+        let ids = fill_to_the_cap(
+            |id| {
+                use futures_util::FutureExt;
+                store
+                    .claim_batch(id, "cards-a")
+                    .now_or_never()
+                    .expect("the claim did not wait")
+            },
+            "oldest",
+            batch,
+        );
+        for _ in 0..3 {
+            match now(store.claim_batch("oldest", "cards-a")) {
+                Claim::Answer(again) => assert_eq!(again, batch()),
+                _ => panic!("the oldest batch at the cap is answered from memory"),
+            }
+            assert!(matches!(
+                now(store.claim_batch("oldest", "cards-b")),
+                Claim::Conflict
+            ));
+        }
+        for id in &ids {
+            assert!(
+                matches!(now(store.claim_batch(id, "cards-a")), Claim::Answer(_)),
+                "{id} was evicted by a repeat"
+            );
+        }
+    }
+
     /// Scenario: A reserved request id whose press was refused, or whose caller went away before answering, is free again (review R1): a caller waiting on it gets the refusal, and a later repeat runs afresh; a waiting caller whose first caller vanished reserves the id itself (issue #2620).
     #[tokio::test]
     async fn typed_delivery_a_refused_or_abandoned_reservation_frees_its_id() {
@@ -1948,8 +2176,19 @@ mod tests {
     fn the_ledger_fields_are_absent_for_an_inbox_press_and_read_back() {
         let none = serde_json::to_value(TypedLedger::default()).unwrap();
         assert_eq!(none, serde_json::json!({}));
-        let inbox = serde_json::to_value(TypedLedger::inbox()).unwrap();
+        let inbox = serde_json::to_value(TypedLedger::inbox(None)).unwrap();
         assert_eq!(inbox, serde_json::json!({"route": "inbox"}));
+        let why = serde_json::to_value(TypedLedger::inbox(Some(InboxReason::IntegrationOutdated)))
+            .unwrap();
+        assert_eq!(
+            why,
+            serde_json::json!({"route": "inbox", "inbox_reason": "integration_outdated"})
+        );
+        let newer: TypedLedger = serde_json::from_value(
+            serde_json::json!({"route": "inbox", "inbox_reason": "from_a_newer_deck"}),
+        )
+        .unwrap();
+        assert_eq!(newer.inbox_reason, Some(InboxReason::Unknown));
     }
 
     fn post() -> NativePost {
@@ -2013,11 +2252,11 @@ mod tests {
         assert!(store.start_typing(&d.id));
         store.hand_native(&d.id, "m-1".into(), 7);
         assert_eq!(store.turn_gate("p", "a"), None, "not taken yet");
-        store.native_taken(&d.id);
+        store.native_taken(&d.id, None);
         let taken = store.get(&d.id).unwrap();
         assert_eq!(taken.state, TypedState::Delivered);
         assert_eq!(taken.ledger().typed_state, Some(TypedState::Delivered));
-        assert_eq!(store.turn_gate("p", "a"), Some(7));
+        assert_eq!(mark(&store), Some(TurnMark::Epoch(7)));
         assert!(store.open_of("p", "a").is_empty());
     }
 
@@ -2032,13 +2271,78 @@ mod tests {
         assert!(store.start_typing(&d.id));
         store.submitted(&d.id, TypedState::Unconfirmed, 4);
         assert_eq!(store.get(&d.id).unwrap().state, TypedState::Unconfirmed);
-        assert_eq!(store.turn_gate("p", "a"), Some(4));
+        assert_eq!(mark(&store), Some(TurnMark::Epoch(4)));
         let e = store.enqueue("p", "a", "two".into(), None).unwrap();
         assert!(store.start_typing(&e.id));
         assert!(store.note_prompt("a", "two"));
         store.submitted(&e.id, TypedState::Unconfirmed, 6);
         assert_eq!(store.get(&e.id).unwrap().state, TypedState::Delivered);
-        assert_eq!(store.turn_gate("p", "a"), Some(6));
+        assert_eq!(mark(&store), Some(TurnMark::Epoch(6)));
+    }
+
+    fn mark(store: &TypedDeliveryStore) -> Option<TurnMark> {
+        store.turn_gate("p", "a").map(|gate| gate.mark)
+    }
+
+    /// Scenario: A native press is posted at one epoch, an unrelated turn runs, and only then does the agent's integration get approval to submit it (review R7). Once the agent takes it, the next press is measured against the approval, so a busy report from before it (the unrelated turn) does not count and one after it does; with no approval recorded the hand-over's epoch is used (issue #2620).
+    #[test]
+    fn typed_delivery_a_taken_native_press_is_measured_from_its_approved_submission() {
+        let store = TypedDeliveryStore::default();
+        let d = store
+            .enqueue_native("p", "a", "hi".into(), None, post())
+            .unwrap();
+        assert!(store.start_typing(&d.id));
+        store.hand_native(&d.id, "m-1".into(), 2);
+        let unrelated_busy = std::time::Instant::now();
+        let approved = unrelated_busy + std::time::Duration::from_millis(5);
+        store.native_taken(&d.id, Some(approved));
+        let gate = store.turn_gate("p", "a").unwrap();
+        assert_eq!(gate.mark, TurnMark::At(approved));
+        let now = gate.since;
+        assert!(
+            gate.unfinished(9, Some(unrelated_busy), now),
+            "a turn seen before the submission's approval is not the press's"
+        );
+        assert!(gate.unfinished(9, None, now));
+        assert!(
+            !gate.unfinished(9, Some(approved + std::time::Duration::from_millis(1)), now),
+            "a turn seen after the approval is"
+        );
+    }
+
+    /// Scenario: A press's submission was consumed, but the agent never reports a busy turn for it, as a local command like /cost does (typed/017). The next press waits only TURN_START_GRACE from when the gate was set, for both kinds of mark, and a busy report after the mark ends the wait at once (issue #2620).
+    #[test]
+    fn typed_delivery_a_submission_with_no_turn_releases_the_gate_after_the_grace() {
+        let since = std::time::Instant::now();
+        let at = since;
+        for mark in [TurnMark::Epoch(4), TurnMark::At(at)] {
+            let gate = TurnGate { mark, since };
+            assert!(gate.unfinished(4, None, since));
+            assert!(gate.unfinished(
+                4,
+                None,
+                since + TURN_START_GRACE - std::time::Duration::from_millis(1)
+            ));
+            assert!(
+                !gate.unfinished(4, None, since + TURN_START_GRACE),
+                "{mark:?}: no busy report within the grace is no turn"
+            );
+        }
+        let busy_later = at + std::time::Duration::from_millis(1);
+        assert!(
+            !TurnGate {
+                mark: TurnMark::Epoch(4),
+                since
+            }
+            .unfinished(5, None, since)
+        );
+        assert!(
+            !TurnGate {
+                mark: TurnMark::At(at),
+                since
+            }
+            .unfinished(0, Some(busy_later), since)
+        );
     }
 
     #[test]

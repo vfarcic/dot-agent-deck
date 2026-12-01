@@ -577,6 +577,21 @@ impl FleetViewStore {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Hold the store's lock, for a test of what waits on it.
+    #[cfg(test)]
+    pub(crate) fn hold_for_test(&self) -> impl Sized + '_ {
+        self.lock()
+    }
+
+    /// [`Self::lock`] without waiting: `None` while another holder has it.
+    fn try_lock(&self) -> Option<MutexGuard<'_, Inner>> {
+        match self.inner.try_lock() {
+            Ok(guard) => Some(guard),
+            Err(std::sync::TryLockError::Poisoned(e)) => Some(e.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        }
+    }
+
     fn is_empty(&self) -> bool {
         self.lock().slots.is_empty()
     }
@@ -1608,6 +1623,26 @@ pub(crate) fn current_view_id(
         .filter(|s| s.agent_id == agent_id)
         .and_then(|s| s.view.as_ref())
         .map(|v| v.view_id.clone())
+}
+
+/// Issue #2620 (review R8): [`current_view_id`] without waiting: `None` when
+/// the store is locked at this instant, else the id. For the typed-press
+/// admission check, which runs on the PTY writer thread and on runtime
+/// workers and must not block on the store.
+pub(crate) fn try_current_view_id(
+    registry: &Arc<AgentPtyRegistry>,
+    pane_id: &str,
+    agent_id: &str,
+) -> Option<Option<String>> {
+    let inner = registry.fleet_views().try_lock()?;
+    Some(
+        inner
+            .slots
+            .get(pane_id)
+            .filter(|s| s.agent_id == agent_id)
+            .and_then(|s| s.view.as_ref())
+            .map(|v| v.view_id.clone()),
+    )
 }
 
 /// Issue #2620: ring a dispatcher row's doorbell because a typed press

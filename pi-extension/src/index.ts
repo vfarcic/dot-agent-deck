@@ -129,8 +129,11 @@ inboxBinary(() => (isAbsoluteOverride(deckBin, process.platform) ? deckBin : und
  * admitted attempt at a time (`admitting`). 4: a hold is re-checked when the
  * approval a held-back-by sent attempt went out under lapses (`armLapse`).
  * 5: each `may` carries the receiver's possession on its own line (#1940).
+ * 6 (issue #2620): the receiver matches a verbatim press's text exactly, and a
+ * press recognised by its text alone commits only once as many user messages
+ * with that text started as equal-text submissions were in flight (`owed`).
  */
-export const INBOX_VERSION = 5;
+export const INBOX_VERSION = 6;
 /**
  * The oldest version whose state a replacement carries: 2 is the first
  * receipt-stream version, and 1 never shipped, so a receiver older than 2 is
@@ -152,6 +155,15 @@ export const DOORBELL_REGISTER_WAIT_MS = 5000;
 export const INBOX_UNSEEN_RECHECK_MS = 30000;
 /** How many committed attempts and hand-over tags the process remembers. */
 const INBOX_REMEMBERED = 4096;
+/**
+ * How many submissions in flight `InboxProcess.rivals` remembers. Forgetting
+ * one makes a press's text-only commit wait for one start fewer than it
+ * should. One that never starts (another `input` handler consumed it) stays
+ * until pushed out, and a press with its exact text then waits for one start
+ * more: it is not reported committed, so the deck does not show it
+ * delivered. Far more than a person submits between two of Pi's runs.
+ */
+const INBOX_RIVALS = 64;
 
 /** An attempt handed to `sendUserMessage` whose hand-over the `input` gate has not seen. */
 interface Sent {
@@ -181,6 +193,15 @@ interface Passed {
 	lost: boolean;
 	/** While it held back the next hand-over, the check `INBOX_UNSEEN_RECHECK_MS` later read no run, Pi idle and nothing queued: it holds back nothing more (`admitting`). */
 	stalled?: boolean;
+	/**
+	 * Issue #2620 (audit A3-1): how many more user messages with a verbatim
+	 * press's exact text must start before one of them is proved to be this
+	 * press: 1, plus one for each other submission of that text (a person's
+	 * turn, another extension's) in flight when it passed or after. Text alone
+	 * cannot tell which of them started first, but once every one of them has
+	 * started, this one has. Absent reads 1.
+	 */
+	owed?: number;
 }
 
 /** The session instance currently receiving deck messages. */
@@ -233,6 +254,14 @@ interface InboxProcess {
 	disposed: boolean;
 	/** The watcher said this process runs outside a deck pane: no respawn. */
 	notInDeck: boolean;
+	/**
+	 * Issue #2620 (audit A3-1): the texts of the submissions that went past
+	 * the `input` hooks unchanged (not a deck hand-over) and have not started
+	 * as a user message yet, oldest first, at most `INBOX_RIVALS`. A verbatim
+	 * press passing its gate while one with its text is here owes one more
+	 * start (`Passed.owed`).
+	 */
+	rivals: string[];
 }
 
 /** What a replacement carries from a receiver of the same state version. */
@@ -699,7 +728,16 @@ function gate(proc: InboxProcess, instance: Instance, event: unknown, ctx: Exten
 		return HANDLED;
 	}
 	proc.receiver.calling(sent.ref);
-	proc.passed.set(key, { ref: sent.ref, token: instance.token!, stage: "input", run: proc.runs, queued: false, suspect: false, lost: false });
+	proc.passed.set(key, {
+		ref: sent.ref,
+		token: instance.token!,
+		stage: "input",
+		run: proc.runs,
+		queued: false,
+		suspect: false,
+		lost: false,
+		owed: 1 + rivalsOf(proc, tagged.text),
+	});
 	watchQueue(proc, key, ctx);
 	proc.receiver.handed([sent.ref]);
 	return { action: "transform", text: tagged.text };
@@ -845,14 +883,24 @@ async function doorbell(proc: InboxProcess, instance: Instance, ids: string[], c
 		}
 		return HANDLED;
 	}
+	const text = inboxUserText(handing);
 	for (const ref of refs) {
 		proc.receiver.calling(ref);
-		proc.passed.set(inboxKey(ref), { ref, token, stage: "input", run: proc.runs, queued: false, suspect: false, lost: false });
+		proc.passed.set(inboxKey(ref), {
+			ref,
+			token,
+			stage: "input",
+			run: proc.runs,
+			queued: false,
+			suspect: false,
+			lost: false,
+			owed: 1 + rivalsOf(proc, text),
+		});
 		watchQueue(proc, inboxKey(ref), ctx);
 		noteId(proc, ref);
 	}
 	proc.receiver.handed(refs);
-	return { action: "transform", text: inboxUserText(handing) };
+	return { action: "transform", text };
 }
 
 /**
@@ -898,6 +946,16 @@ function commit(proc: InboxProcess, instance: Instance, message: unknown): void 
 			const passed = proc.passed.get(key);
 			const sent = proc.sent.get(key);
 			if (passed !== undefined) {
+				// Audit A3-1: by its text alone, this message may be another
+				// equal-text submission in flight; the press is proved started
+				// only once each of those has started too. Until then it is not
+				// reported committed: the deck does not show it delivered.
+				if (byText) {
+					passed.owed = (passed.owed ?? 1) - 1;
+					if (passed.owed > 0) {
+						continue;
+					}
+				}
 				refs.push(passed.ref);
 			} else if (sent !== undefined && !byText) {
 				proc.sent.delete(key);
@@ -910,8 +968,9 @@ function commit(proc: InboxProcess, instance: Instance, message: unknown): void 
 			proc.passed.delete(key);
 			rememberKey(proc.committed, key);
 		}
-		// One of its attempts still sent keeps the id for its own commit.
-		if (!byText || ![...(proc.byId.get(id) ?? [])].some((key) => proc.sent.has(key))) {
+		// One of its attempts still sent, or past its gate and still owed a
+		// start, keeps the id for its own commit.
+		if (!byText || ![...(proc.byId.get(id) ?? [])].some((key) => proc.sent.has(key) || proc.passed.has(key))) {
 			proc.byId.delete(id);
 		}
 	}
@@ -935,14 +994,65 @@ function idsToAck(proc: InboxProcess, message: unknown): { blocks: string[]; ver
 	return { blocks, verbatim };
 }
 
-/** A `before_agent_start` prompt carries these attempts: they are about to run, or be refused. */
+/** How many submissions of exactly `text` are in flight (`InboxProcess.rivals`). */
+function rivalsOf(proc: InboxProcess, text: string): number {
+	return (proc.rivals ?? []).filter((rival) => rival === text).length;
+}
+
+/**
+ * Issue #2620 (audit A3-1): a submission went past the `input` hooks unchanged
+ * with `text`: not a deck hand-over, but a person's turn or another
+ * extension's. Remembered until a user message with its text starts, and each
+ * verbatim press with exactly that text already past its gate owes one more
+ * start, since its own message and this one can no longer be told apart.
+ */
+function noteRival(proc: InboxProcess, text: unknown): void {
+	if (typeof text !== "string" || !text) {
+		return;
+	}
+	proc.rivals ??= [];
+	proc.rivals.push(text);
+	while (proc.rivals.length > INBOX_RIVALS) {
+		proc.rivals.shift();
+	}
+	for (const id of proc.receiver.verbatimIds(text)) {
+		for (const key of proc.byId.get(id) ?? []) {
+			const passed = proc.passed.get(key);
+			if (passed !== undefined && !proc.committed.has(key)) {
+				passed.owed = (passed.owed ?? 1) + 1;
+			}
+		}
+	}
+}
+
+/** A user message started: one submission of its text is no longer in flight. */
+function startedRival(proc: InboxProcess, message: unknown): void {
+	if ((message as { role?: unknown } | null | undefined)?.role !== "user" || !proc.rivals?.length) {
+		return;
+	}
+	const at = proc.rivals.indexOf(piMessageText(message));
+	if (at >= 0) {
+		proc.rivals.splice(at, 1);
+	}
+}
+
+/**
+ * A `before_agent_start` prompt carries these attempts: they are about to run,
+ * or be refused. One recognised by its text alone is marked only while no
+ * other equal-text submission is still owed a start (audit A3-1): the prompt
+ * may be that other submission's.
+ */
 function starting(proc: InboxProcess, instance: Instance, prompt: unknown): void {
 	if (proc.current?.token !== instance.token) {
 		return;
 	}
-	const ids = new Set([...inboxIdsIn(prompt), ...proc.receiver.verbatimIds(prompt)]);
+	const blocks = new Set(inboxIdsIn(prompt));
+	const ids = new Set([...blocks, ...proc.receiver.verbatimIds(prompt)]);
 	for (const passed of proc.passed.values()) {
 		if (passed.token === instance.token && passed.stage === "input" && ids.has(passed.ref.id)) {
+			if (!blocks.has(passed.ref.id) && (passed.owed ?? 1) > 1) {
+				continue;
+			}
 			passed.stage = "start";
 			passed.suspect = false;
 		}
@@ -1176,6 +1286,7 @@ function createProcess(transfer?: Transfer, replaced = false, tokenFloor = 0): I
 		replacing: undefined,
 		disposed: false,
 		notInDeck: false,
+		rivals: [],
 	};
 	proc.receiver = inboxReceiver({
 		agent: "pi",
@@ -1566,6 +1677,9 @@ export default function orchestratorExtension(pi: ExtensionAPI): void {
 					return doorbell(proc, instance, ids, ctx);
 				}
 			}
+			if (proc !== undefined && proc.current?.token === instance.token) {
+				noteRival(proc, input.text);
+			}
 			await report("input", event, ctx);
 			return undefined;
 		})(event, ctx);
@@ -1580,6 +1694,7 @@ export default function orchestratorExtension(pi: ExtensionAPI): void {
 			const proc = instance.proc ?? (instance.starting ? (holder[INBOX_PROCESS] as InboxProcess | undefined) : undefined);
 			if (proc !== undefined) {
 				commit(proc, instance, event.message);
+				startedRival(proc, event.message);
 			}
 		}),
 	);

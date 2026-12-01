@@ -111,6 +111,30 @@ fn typed_012_opencode_older_plugin_keeps_inbox_delivery() {
     op.acknowledge(result["delivery_id"].as_str().unwrap());
 }
 
+/// Scenario: Press a Fleet button for an OpenCode dispatcher whose plugin is from an earlier release (level two). The answer and the dispatcher's Fleet listing both say the press went to its inbox because the integration is older, so the view can say why and how to update it (ruling 1).
+#[test]
+#[spec("fleet-view/typed/012")]
+fn typed_012_an_older_plugin_press_says_why_it_went_to_the_inbox() {
+    let op = native_opencode(true, false);
+    let shown = "Say why it went to the inbox";
+    let entry = native::publish(&op.daemon, &op.pane, shown);
+    let result = native::press(
+        &op.daemon,
+        &op.pane,
+        &entry,
+        shown,
+        "native-old-plugin-reason",
+        "inbox",
+    );
+    assert_eq!(result["inbox_reason"], "integration_outdated", "{result}");
+    let id = result["delivery_id"].as_str().unwrap();
+    let listed = native::delivery(&op.daemon, &op.pane, id);
+    assert_eq!(listed["route"], "inbox", "{listed}");
+    assert_eq!(listed["inbox_reason"], "integration_outdated", "{listed}");
+    op.wait_kind("prompt");
+    op.acknowledge(id);
+}
+
 /// Scenario: Cancel a native Fleet press while OpenCode is busy, then let it become idle. Fleet reads cancelled and the plugin receives no user turn.
 #[test]
 #[spec("fleet-view/typed/009")]

@@ -578,6 +578,29 @@ fn act_error(_client: &DaemonClient, e: ClientError) -> CliOutput {
     }
 }
 
+/// Issue #2620 (ruling 1): why a press went to the agent's inbox, and what
+/// the user can do about it, in the desktop's words
+/// (`desktop/src/lib/typedDelivery.ts`, `inboxReasonWords`); `None` for a
+/// reason this build does not know.
+pub fn inbox_reason_words(reason: crate::typed_delivery::InboxReason) -> Option<&'static str> {
+    use crate::typed_delivery::InboxReason;
+    Some(match reason {
+        InboxReason::IntegrationOutdated => {
+            "this agent was started with the deck's OpenCode plugin or Pi extension from an earlier release. Restart it from the deck to update it; for OpenCode, run dot-agent-deck hooks install --agent opencode first if its presses still go to its inbox after the restart"
+        }
+        InboxReason::IntegrationNotConnected => {
+            "the deck's OpenCode plugin or Pi extension in this agent is not connected to the deck. Restart it from the deck if this keeps happening"
+        }
+        InboxReason::NoInputSignal => {
+            "the deck can't see whether this agent's input box is empty, so it can't type into it"
+        }
+        InboxReason::ScreenNotRecognised => {
+            "the deck doesn't recognise this agent's screen, so it can't type into it"
+        }
+        InboxReason::Unknown => return None,
+    })
+}
+
 /// Issue #2620: what `card act` prints for the typed verb's answer. A press
 /// the deck posted to the agent's inbox (an agent it types into by no
 /// route) prints as the inbox verb's answer did; a typed one says it will
@@ -615,7 +638,13 @@ pub fn typed_act_output(result: &crate::typed_delivery::TypedPressResult, json: 
             message: result.message.clone(),
             entry_revision: result.entry_revision,
         };
-        return act_output(&card, json);
+        let mut out = act_output(&card, json);
+        // Ruling 1: say why it went to the inbox, as the desktop does.
+        if !json && let Some(why) = result.inbox_reason.and_then(inbox_reason_words) {
+            out.stdout
+                .push_str(&format!("It went to its inbox: {why}.\n"));
+        }
+        return out;
     }
     if json {
         return ok(format!(
@@ -756,6 +785,42 @@ mod tests {
         assert!(out.stderr.contains("nothing was sent"), "{}", out.stderr);
         assert!(!out.stderr.contains(CODE_UNCONFIRMED), "{}", out.stderr);
         assert_eq!(read.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    /// Scenario: `card act` presses an action that the deck posts to the agent's inbox because the agent's OpenCode plugin is from an earlier release. The text output says it was sent, then why it went to the inbox and how to update the integration; the JSON output stays the inbox verb's answer (issue #2620, ruling 1).
+    #[test]
+    fn typed_delivery_card_act_says_why_a_press_went_to_the_inbox() {
+        use crate::typed_delivery::{InboxReason, OUTCOME_ACCEPTED, Route, TypedPressResult};
+        let result = TypedPressResult {
+            request_id: "r".into(),
+            outcome: OUTCOME_ACCEPTED.into(),
+            delivery_id: Some("m-1".into()),
+            route: Some(Route::Inbox),
+            inbox_reason: Some(InboxReason::IntegrationOutdated),
+            message: Some("coder".into()),
+            ..TypedPressResult::default()
+        };
+        let text = typed_act_output(&result, false);
+        assert_eq!(text.code, 0);
+        assert!(
+            text.stdout
+                .starts_with("Sent to coder: message m-1 (queued).\n")
+        );
+        assert!(text.stdout.contains("It went to its inbox: this agent was started with the deck's OpenCode plugin or Pi extension from an earlier release."));
+        assert!(
+            text.stdout
+                .contains("dot-agent-deck hooks install --agent opencode")
+        );
+        let json = typed_act_output(&result, true);
+        assert!(!json.stdout.contains("inbox_reason"));
+        let unknown = TypedPressResult {
+            inbox_reason: Some(InboxReason::Unknown),
+            ..result
+        };
+        assert_eq!(
+            typed_act_output(&unknown, false).stdout,
+            "Sent to coder: message m-1 (queued).\n"
+        );
     }
 
     #[test]

@@ -18237,8 +18237,8 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 ##### fleet-view/typed/012 — Older OpenCode plugins retain framed inbox delivery.
 - **Layer:** L2 generated plugin under Node, real daemon, CLI and attach, lane 1 (`tests/e2e_inbox_opencode.rs`).
 - **Agent:** offline OpenCode API stand-in with its plugin integration declaration rewritten to level two.
-- **Asserts:** the Fleet press answers route inbox, its text and updated-view line arrive inside the existing inbox message block, and the matching assistant response acknowledges it.
-- **Does not assert:** an older watcher binary or an older daemon.
+- **Asserts:** the Fleet press answers route inbox, its text and updated-view line arrive inside the existing inbox message block, and the matching assistant response acknowledges it. The answer and the dispatcher's Fleet listing both carry `inbox_reason` `integration_outdated`, so the view can say why the press went to the inbox.
+- **Does not assert:** an older watcher binary, an older daemon, or the desktop's words for the reason (vitest).
 - **Platform coverage:** mac+linux.
 
 ##### fleet-view/typed/013 — Consecutive presses require separate agent turns.

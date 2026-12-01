@@ -852,8 +852,15 @@ pub(super) fn honour_verbatim(st: &mut HubState, key: &AgentKey, rx: Rx) {
 /// verbatim now is handed to the agent as a user message whichever of its
 /// streams takes it (a push or a doorbell substitution).
 pub(super) fn honours_verbatim(st: &HubState, key: &AgentKey) -> bool {
+    verbatim_support(st, key) == super::VerbatimSupport::Honoured
+}
+
+/// Issue #2620: whether `key`'s live streams honour the verbatim mark
+/// ([`honours_verbatim`]), and when not, whether none that takes pushed mail
+/// is connected or one that is predates the mark.
+pub(super) fn verbatim_support(st: &HubState, key: &AgentKey) -> super::VerbatimSupport {
     let Some(generation) = st.receipts.gens.get(key) else {
-        return false;
+        return super::VerbatimSupport::NotConnected;
     };
     let streams: Vec<&Link> = generation
         .links
@@ -861,7 +868,13 @@ pub(super) fn honours_verbatim(st: &HubState, key: &AgentKey) -> bool {
         .filter(|(rx, link)| link.kind == LinkKind::Stream && generation.model.live(**rx))
         .map(|(_, link)| link)
         .collect();
-    streams.iter().any(|link| link.takes_pushes()) && streams.iter().all(|link| link.verbatim)
+    if !streams.iter().any(|link| link.takes_pushes()) {
+        super::VerbatimSupport::NotConnected
+    } else if streams.iter().all(|link| link.verbatim) {
+        super::VerbatimSupport::Honoured
+    } else {
+        super::VerbatimSupport::Older
+    }
 }
 
 /// Issue #2620: `message` as handed to receiver `link`: its body alone,
@@ -1578,11 +1591,21 @@ pub(super) fn control(
             .model
             .may_hand_over(now, &may.id, may.a, may.e, rx)
         {
-            Ok(_) => InboxGrant {
-                q: may.q,
-                ok: true,
-                refusal: None,
-            },
+            Ok(_) => {
+                // Issue #2620 (review R7): a press on the native route is
+                // submitted right after this approval, so the turn it starts
+                // is the agent's first turn after `now`: the deck's
+                // one-press-per-turn gate counts from here, not from the
+                // post, which may be long before (a dialog, a busy agent).
+                if st.verbatim.iter().any(|id| id == &may.id) {
+                    st.verbatim_approved.insert(may.id.clone(), now);
+                }
+                InboxGrant {
+                    q: may.q,
+                    ok: true,
+                    refusal: None,
+                }
+            }
             Err(refusal) => InboxGrant {
                 q: may.q,
                 ok: false,

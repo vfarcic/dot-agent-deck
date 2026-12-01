@@ -273,6 +273,29 @@ async fn real_sleep(duration: Duration) {
     let _ = real_time_alarm(duration).await;
 }
 
+/// Issue #2620 (review R8): how long the typing task keeps asking a typed
+/// press's admission that reads [`TypedAdmission::Contended`] before it takes
+/// the press as no longer admitted (nothing written: the driver queues it
+/// again). Asked off the writer thread, between async sleeps, so no worker
+/// or writer is held meanwhile.
+const ADMISSION_CONTENDED_WAIT: Duration = Duration::from_millis(100);
+
+/// Issue #2620 (review R8): whether a typed press is still admitted, read
+/// from the async typing task: a contended read is asked again after a
+/// short async sleep, for at most [`ADMISSION_CONTENDED_WAIT`], and still
+/// contended then reads as not admitted.
+pub(super) async fn admission_now(admitted: &TypedAdmissionCheck) -> bool {
+    let until = Instant::now() + ADMISSION_CONTENDED_WAIT;
+    loop {
+        match admitted() {
+            TypedAdmission::Holds => return true,
+            TypedAdmission::Lapsed => return false,
+            TypedAdmission::Contended if Instant::now() >= until => return false,
+            TypedAdmission::Contended => real_sleep(Duration::from_millis(1)).await,
+        }
+    }
+}
+
 impl AgentPtyRegistry {
     /// `agent_id`'s handles, when it still holds `pane_id`.
     pub(crate) fn doorbell_generation(&self, pane_id: &str, agent_id: &str) -> Option<Generation> {
@@ -1553,6 +1576,10 @@ enum TypedJob {
     /// None of it written: the press's admission no longer held when the
     /// writer came to it (review R4).
     AdmissionLost,
+    /// None of it written: the writer could not read the press's admission
+    /// without waiting on a lock (review R8); [`AgentPtyRegistry::typed_job`]
+    /// asks again and queues it once more.
+    Contended,
     /// A failed or unfinished write that may have put some of it in.
     Partial,
 }
@@ -1634,11 +1661,14 @@ impl AgentPtyRegistry {
     /// may draw a long paste as a summary), and what proves the Enter took
     /// it: the box reads empty again with no dialog.
     ///
-    /// `admitted` is the press's admission, asked before the first byte and
-    /// again before the Enter, each time on the writer thread itself right
-    /// before the job's bytes ([`PaneWriter::queue_typed_job`]): no byte is
-    /// written once it says no ([`TypeOutcome::AdmissionLost`]), and no
-    /// Enter follows a paste once it says no ([`TypeOutcome::LeftInInput`]).
+    /// `admitted` is the press's admission, asked before each of its two
+    /// jobs (the paste, then the Enter): from this task, and again on the
+    /// writer thread itself right before the job's first byte
+    /// ([`PaneWriter::queue_typed_job`]). A job it says no to is not
+    /// started: no paste ([`TypeOutcome::AdmissionLost`]), or no Enter after
+    /// a paste ([`TypeOutcome::LeftInInput`]). A read it could not make
+    /// without waiting on a lock is asked again from this task and the job
+    /// queued again (review R8); the writer thread never waits for it.
     pub async fn type_press(
         self: &Arc<Self>,
         pane_id: &str,
@@ -1776,8 +1806,9 @@ impl AgentPtyRegistry {
         }
         // Review R4: the press's admission, read again under the writer
         // before anything is written (the writer thread asks once more right
-        // before the first byte).
-        if !admitted() {
+        // before the first byte). Review R8: a contended read is asked again
+        // here, asynchronously, not on the writer thread.
+        if !admission_now(&admitted).await {
             return TypeOutcome::AdmissionLost;
         }
         // A check of the input box holds the pane's input: a line queued now
@@ -1859,8 +1890,39 @@ impl AgentPtyRegistry {
     }
 
     /// Write one typed press job and wait for the writer's answer, until
-    /// `deadline`.
+    /// `deadline`. A job the writer refused because the press's admission
+    /// read contended there (review R8: the writer thread does not wait on
+    /// a lock) wrote nothing: it is queued again once the admission reads as
+    /// holding from here, and is [`TypedJob::AdmissionLost`] otherwise.
     async fn typed_job(
+        &self,
+        guard: &tokio::sync::OwnedMutexGuard<PaneWriter>,
+        bytes: Vec<u8>,
+        ring: crate::composer_probe::epoch::DeckJobId,
+        admitted: &TypedAdmissionCheck,
+        deadline: Instant,
+    ) -> TypedJob {
+        loop {
+            match self
+                .typed_job_once(guard, bytes.clone(), ring, admitted, deadline)
+                .await
+            {
+                TypedJob::Contended => {
+                    if Instant::now() >= deadline || !admission_now(admitted).await {
+                        return TypedJob::AdmissionLost;
+                    }
+                    tracing::debug!(
+                        target: "doorbell",
+                        "typed press job: admission read contended at the writer, queued again"
+                    );
+                }
+                done => return done,
+            }
+        }
+    }
+
+    /// One try of [`Self::typed_job`].
+    async fn typed_job_once(
         &self,
         guard: &tokio::sync::OwnedMutexGuard<PaneWriter>,
         bytes: Vec<u8>,
@@ -1880,6 +1942,7 @@ impl AgentPtyRegistry {
             tracing::debug!(target: "doorbell", ?why, "typed press job not started");
             Some(match why {
                 DeckLineRefusal::AdmissionLost => TypedJob::AdmissionLost,
+                DeckLineRefusal::AdmissionContended => TypedJob::Contended,
                 _ => TypedJob::NotWritten,
             })
         };
@@ -1965,7 +2028,7 @@ impl AgentPtyRegistry {
         {
             TypedJob::Written => {}
             TypedJob::NotWritten => return TypeOutcome::NotTyped(WaitReason::AgentBusy),
-            TypedJob::AdmissionLost => return TypeOutcome::AdmissionLost,
+            TypedJob::AdmissionLost | TypedJob::Contended => return TypeOutcome::AdmissionLost,
             TypedJob::Partial => return TypeOutcome::LeftInInput,
         }
         // The echo: the box no longer shows its empty placeholder, and no
@@ -1995,12 +2058,14 @@ impl AgentPtyRegistry {
             real_sleep(STEP).await;
         }
         real_sleep(txn::SUBMIT_DELAY.min(deadline.saturating_duration_since(Instant::now()))).await;
-        // The synchronous re-check before the Enter: still open, still
-        // admitted (review R4), no dialog, and nobody else's bytes went in
-        // after the text.
-        let fit = generation.open()
+        // The re-check before the Enter: still admitted (review R4; review
+        // R8: a contended read is asked again here, not on the writer
+        // thread), then, synchronously, still open, no dialog, and nobody
+        // else's bytes went in after the text.
+        let still_admitted = admission_now(admitted).await;
+        let fit = still_admitted
+            && generation.open()
             && !written_since()
-            && admitted()
             && frame_now().is_some_and(|frame| {
                 frame.clean
                     && frame.dialog.is_none()

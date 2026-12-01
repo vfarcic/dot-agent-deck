@@ -2005,6 +2005,10 @@ pub struct AppState {
     /// a turn under way. Typed delivery's one-press-per-turn gate reads it
     /// ([`Self::agent_busy_epoch`]). Forgotten with the pane's epochs.
     pane_busy_epochs: HashMap<String, HashMap<String, u64>>,
+    /// Issue #2620 (review R7): per pane, per agent generation, when the
+    /// change [`Self::pane_busy_epochs`] records was applied
+    /// ([`Self::agent_busy_at`]). Forgotten with the pane's epochs.
+    pane_busy_at: HashMap<String, HashMap<String, std::time::Instant>>,
     /// Issue #2347: per pane, the Claude Code prompt whose `Thinking` started
     /// the turn the card now shows, while nothing else has arrived from the
     /// pane since ([`Self::admit_prompt_not_taken`]). Daemon-side only.
@@ -2537,6 +2541,12 @@ impl DoorbellAdmission {
     /// change to what the pane's cards present does.
     pub fn still_holds(&self, now: &DoorbellAdmission) -> bool {
         now.epoch == self.epoch && now.readiness >= self.readiness
+    }
+
+    /// An admission at `epoch`, for a test that needs one without an agent.
+    #[cfg(test)]
+    pub(crate) fn for_test(epoch: u64, readiness: ReadinessLevel) -> Self {
+        DoorbellAdmission { epoch, readiness }
     }
 }
 
@@ -8762,6 +8772,18 @@ impl AppState {
             .unwrap_or(0)
     }
 
+    /// Issue #2620 (review R7): when generation `agent_id` in `pane_id` was
+    /// last seen not idle by its own hooks ([`Self::agent_busy_epoch`]'s
+    /// change), if it was since the pane's epochs began. A native press
+    /// whose submission was approved at `t` has had its turn once this is
+    /// after `t` and the agent is idle again.
+    pub fn agent_busy_at(&self, agent_id: &str, pane_id: &str) -> Option<std::time::Instant> {
+        self.pane_busy_at
+            .get(pane_id)
+            .and_then(|agents| agents.get(agent_id))
+            .copied()
+    }
+
     pub fn doorbell_admission(&self, agent_id: &str, pane_id: &str) -> Option<DoorbellAdmission> {
         (self.agent_doorbell_idle(agent_id, pane_id)
             && self.pane_writable(pane_id) == Writable::Live)
@@ -9240,6 +9262,7 @@ impl AppState {
         self.waiting_superseded_sessions.remove(pane_id);
         self.pane_event_epochs.remove(pane_id);
         self.pane_busy_epochs.remove(pane_id);
+        self.pane_busy_at.remove(pane_id);
         self.pane_doorbell_ready.remove(pane_id);
         self.prompt_turns.remove(pane_id);
     }
@@ -9952,6 +9975,7 @@ impl AppState {
         // the doorbell's writer re-checks the agent that owns the pane.
         self.pane_event_epochs.remove(pane_id);
         self.pane_busy_epochs.remove(pane_id);
+        self.pane_busy_at.remove(pane_id);
         self.pane_doorbell_ready.remove(pane_id);
         self.prompt_turns.remove(pane_id);
         if !self
@@ -11914,6 +11938,7 @@ impl AppState {
         self.pane_project_config.remove(pane_id);
         self.pane_event_epochs.remove(pane_id);
         self.pane_busy_epochs.remove(pane_id);
+        self.pane_busy_at.remove(pane_id);
         self.pane_doorbell_ready.remove(pane_id);
         self.prompt_turns.remove(pane_id);
         self.pane_role_map.remove(pane_id);
@@ -14007,9 +14032,14 @@ impl AppState {
                     .filter(|agent| !self.agent_doorbell_idle(agent, pane_id))
                     .collect();
                 if !busy.is_empty() {
+                    let at = std::time::Instant::now();
                     let epochs = self.pane_busy_epochs.entry(pane_id.clone()).or_default();
+                    for agent in &busy {
+                        epochs.insert(agent.clone(), epoch);
+                    }
+                    let times = self.pane_busy_at.entry(pane_id.clone()).or_default();
                     for agent in busy {
-                        epochs.insert(agent, epoch);
+                        times.insert(agent, at);
                     }
                 }
             }

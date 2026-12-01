@@ -2906,6 +2906,30 @@ impl CardStore {
         }
     }
 
+    /// Issue #2620: set the typed fields of the delivery recorded as
+    /// `message_id`; whether one was.
+    fn mark_delivery_typed(
+        &self,
+        message_id: &str,
+        typed: &crate::typed_delivery::TypedLedger,
+    ) -> bool {
+        let mut inner = self.lock();
+        inner.epoch += 1;
+        let epoch = inner.epoch;
+        for slot in inner.slots.values_mut() {
+            if let Some(delivery) = slot
+                .deliveries
+                .iter_mut()
+                .find(|d| d.message_id == message_id)
+            {
+                delivery.typed = typed.clone();
+                slot.epoch = epoch;
+                return true;
+            }
+        }
+        false
+    }
+
     fn record_delivery(&self, key: &str, record: CardDeliveryRecord) {
         let mut inner = self.lock();
         inner.epoch += 1;
@@ -4848,6 +4872,23 @@ pub(crate) async fn record_typed_press(
         .iter()
         .find(|e| e.key == press.key)
         .map(|e| e.revision)
+}
+
+/// Issue #2620 (ruling 1): a card press the typed verb posted to the
+/// agent's inbox as the card verb does: its delivery says so, and why
+/// (`typed`: [`crate::typed_delivery::TypedLedger::inbox`]), so the card can
+/// tell the user.
+pub(crate) async fn note_inbox_route(
+    registry: &Arc<AgentPtyRegistry>,
+    state: &crate::state::SharedState,
+    message_id: &str,
+    typed: crate::typed_delivery::TypedLedger,
+) {
+    let store = registry.agent_cards();
+    let _turn = store.serial.lock().await;
+    if store.mark_delivery_typed(message_id, &typed) {
+        refresh_in_turn(registry, state).await;
+    }
 }
 
 /// Issue #2620: the batch's distinct entries, each with the request id a

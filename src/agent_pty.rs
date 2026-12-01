@@ -6577,9 +6577,10 @@ impl PaneWriter {
                         return Err(DeckLineRefusal::Fenced);
                     }
                     deck_line_starts(ctx)?;
-                    match &admitted {
-                        Some(admitted) if !admitted() => Err(DeckLineRefusal::AdmissionLost),
-                        _ => Ok(()),
+                    match admitted.as_ref().map(|admitted| admitted()) {
+                        Some(TypedAdmission::Lapsed) => Err(DeckLineRefusal::AdmissionLost),
+                        Some(TypedAdmission::Contended) => Err(DeckLineRefusal::AdmissionContended),
+                        Some(TypedAdmission::Holds) | None => Ok(()),
                     }
                 },
                 refused_tx,
@@ -7094,12 +7095,32 @@ pub(crate) enum DeckLineRefusal {
     /// Issue #2620 (review R4): a typed press's admission no longer holds
     /// when the writer comes to its job ([`PaneWriter::queue_typed_job`]).
     AdmissionLost,
+    /// Issue #2620 (review R8): the writer could not read a typed press's
+    /// admission without waiting on a lock, so it wrote nothing of the job;
+    /// the caller reads it again off the writer thread and may queue the job
+    /// again ([`TypedAdmission::Contended`]).
+    AdmissionContended,
 }
 
-/// Issue #2620 (review R4): whether a typed press is still admitted, asked
-/// on the PTY writer thread right before its job's first byte. It must not
-/// block: it reads with `try_` locks and answers no when contended.
-pub(crate) type TypedAdmissionCheck = Arc<dyn Fn() -> bool + Send + Sync>;
+/// Issue #2620 (review R8): what a typed press's admission check read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TypedAdmission {
+    /// The press is still admitted as it was when the driver admitted it.
+    Holds,
+    /// It is not: the agent moved on, or a Fleet view was replaced.
+    Lapsed,
+    /// What it reads was locked at that instant, so it could not tell; it
+    /// did not wait. A job is not started on it, and the caller asks again.
+    Contended,
+}
+
+/// Issue #2620 (reviews R4, R8): whether a typed press is still admitted,
+/// asked on the PTY writer thread right before each of its jobs (the paste,
+/// the Enter), and by the typing task before each. It never blocks: it reads
+/// with `try_` locks once and answers [`TypedAdmission::Contended`] when one
+/// is held, rather than waiting or retrying, so neither the writer thread nor
+/// a runtime worker is held by it. Retrying is the async caller's.
+pub(crate) type TypedAdmissionCheck = Arc<dyn Fn() -> TypedAdmission + Send + Sync>;
 
 /// The deck line's start condition (core §4.8): the written stream where a
 /// line may start, and the generation not retired.
