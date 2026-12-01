@@ -598,11 +598,36 @@ fn codex_home_in(env: &HashMap<String, String>) -> Option<std::path::PathBuf> {
 /// #2492: the rollout file Codex keeps conversation `id` in, in the Codex
 /// home `env` names: `sessions/<year>/<month>/<day>/rollout-<time>-<id>.jsonl`
 /// (measured on Codex 0.164.0). `None` when there is none, or more than one.
+///
+/// Codex's ids are UUIDv7, whose first 48 bits are the conversation's
+/// creation time, so the day folders around that time (a day either side,
+/// for the local time zone Codex names them in) are looked in first; only
+/// when none of them holds it, or the id is not a v7 one, is the whole tree
+/// walked, looking at most [`MAX_CODEX_SESSION_ENTRIES`] entries. A year,
+/// month or day folder may be a link to a folder elsewhere.
 fn codex_rollout_for(env: &HashMap<String, String>, id: &str) -> Option<std::path::PathBuf> {
     if !is_canonical_uuid(id) {
         return None;
     }
     let sessions = codex_home_in(env)?.join("sessions");
+    let mut found = Vec::new();
+    for day in uuid_v7_days(id) {
+        let Ok(entries) = std::fs::read_dir(sessions.join(&day)) else {
+            continue;
+        };
+        found.extend(
+            entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| codex_rollout_names(path, id))
+                .take(2),
+        );
+    }
+    match found.len() {
+        1 => return found.pop(),
+        0 => {}
+        _ => return None,
+    }
     let mut seen = 0usize;
     let mut found = None;
     let mut dirs = vec![(sessions, 0u8)];
@@ -617,7 +642,8 @@ fn codex_rollout_for(env: &HashMap<String, String>, id: &str) -> Option<std::pat
             }
             let path = entry.path();
             if depth < 3 {
-                if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                // A link to a folder is followed; the depth bounds a loop.
+                if std::fs::metadata(&path).is_ok_and(|meta| meta.is_dir()) {
                     dirs.push((path, depth + 1));
                 }
             } else if codex_rollout_names(&path, id) {
@@ -629,6 +655,26 @@ fn codex_rollout_for(env: &HashMap<String, String>, id: &str) -> Option<std::pat
         }
     }
     found
+}
+
+/// The `YYYY/MM/DD` folders, the day before, of and after the creation time
+/// a UUIDv7 `id` carries; none for an id of another version.
+fn uuid_v7_days(id: &str) -> Vec<String> {
+    if id.as_bytes().get(14) != Some(&b'7') {
+        return Vec::new();
+    }
+    let hex: String = id.chars().filter(|c| *c != '-').take(12).collect();
+    let Some(created) = i64::from_str_radix(&hex, 16)
+        .ok()
+        .and_then(chrono::DateTime::from_timestamp_millis)
+    else {
+        return Vec::new();
+    };
+    [-1, 0, 1]
+        .into_iter()
+        .filter_map(|days| created.checked_add_signed(chrono::TimeDelta::days(days)))
+        .map(|at| at.format("%Y/%m/%d").to_string())
+        .collect()
 }
 
 /// Whether `path`'s file name is a Codex rollout of conversation `id`:
@@ -2841,9 +2887,15 @@ mod tests {
         for agent in ALL {
             if let Some(resume) = agent.resume {
                 // #2492: an agent whose hooks report nothing before its
-                // first prompt could never be confirmed by one.
+                // first prompt could never be confirmed by one. `first_hook`
+                // is the doorbell's reading, and Antigravity's says
+                // `BeforePrompt` because its OSC 7501 status reports idle
+                // first, although its hooks too come only with the first
+                // prompt (measured on #2629), so it is named here.
+                let silent_until_prompt = agent.first_hook == FirstHook::WithFirstPrompt
+                    || agent.agent_type == AgentType::Antigravity;
                 assert!(
-                    agent.first_hook == FirstHook::BeforePrompt || resume.witness.is_some(),
+                    !silent_until_prompt || resume.witness.is_some(),
                     "{:?} reports no hook before its prompt and has no witness",
                     agent.agent_type
                 );
@@ -2864,6 +2916,7 @@ mod tests {
     fn codex_witness_finds_the_rollout_and_reads_the_thread_it_names() {
         const ID: &str = "01a22c97-0fe7-70e1-b272-e6a3747b84e1";
         const OTHER: &str = "01a22c97-0fe7-70e1-b272-e6a3747b84e2";
+        const OTHER_V4: &str = "01234567-89ab-4cde-8fab-0123456789ab";
         let witness = &CODEX_ROLLOUT_WITNESS;
         let home = tempfile::tempdir().unwrap();
         let day = home.path().join(".codex/sessions/2026/11/30");
@@ -2908,6 +2961,31 @@ mod tests {
         )
         .unwrap();
         assert_eq!(witness.locate(&by_home, ID), None);
+
+        // A day folder that is a link to one elsewhere is followed.
+        std::fs::remove_dir_all(day.with_file_name("29")).unwrap();
+        #[cfg(unix)]
+        {
+            let elsewhere = home.path().join("elsewhere");
+            std::fs::create_dir_all(&elsewhere).unwrap();
+            let linked = elsewhere.join(format!("rollout-y-{OTHER_V4}.jsonl"));
+            std::fs::write(&linked, "").unwrap();
+            std::os::unix::fs::symlink(&elsewhere, day.with_file_name("28")).unwrap();
+            assert_eq!(
+                witness.locate(&by_home, OTHER_V4),
+                Some(
+                    day.with_file_name("28")
+                        .join(format!("rollout-y-{OTHER_V4}.jsonl"))
+                )
+            );
+        }
+        // A v7 id is looked for in the day folders of its creation time
+        // first: 0x01a22c970fe7 ms is 2026-11-30.
+        assert_eq!(
+            uuid_v7_days(ID),
+            ["2026/11/29", "2026/11/30", "2026/12/01"].map(String::from)
+        );
+        assert!(uuid_v7_days(OTHER_V4).is_empty(), "not a v7 id");
 
         assert!(witness.file_names(&rollout, ID));
         assert!(!witness.file_names(&rollout, OTHER));

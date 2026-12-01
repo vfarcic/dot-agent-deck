@@ -3038,14 +3038,53 @@ async fn confirm(
         }
         if let (Some(witness), Some((acks, token))) = (witness, ack) {
             if watch.is_none() && ack_state(acks, token) == AckState::Resumed {
-                watch = Some(ack_witness(acks, token).and_then(|(path, mark)| {
-                    crate::resume_witness::WitnessWatch::open(witness, &path, mark, session)
-                }));
+                // The file work runs on the blocking pool: the agent's store
+                // may be on a slow disk (PR #2634 review).
+                let opened = match ack_witness(acks, token) {
+                    None => {
+                        tracing::info!(
+                            requested = %session,
+                            "restore: the shim found no conversation file to confirm the resume from; only a hook can confirm it"
+                        );
+                        None
+                    }
+                    Some((path, mark)) => {
+                        let id = session.to_string();
+                        let shown = path.display().to_string();
+                        let opened = tokio::task::spawn_blocking(move || {
+                            crate::resume_witness::WitnessWatch::open(witness, &path, mark, &id)
+                        })
+                        .await
+                        .ok()
+                        .flatten();
+                        if opened.is_none() {
+                            tracing::info!(
+                                requested = %session,
+                                file = %shown,
+                                mark,
+                                "restore: the conversation file the shim named cannot be read for the resume; only a hook can confirm it"
+                            );
+                        }
+                        opened
+                    }
+                };
+                watch = Some(opened);
             }
-            if let Some(Some(reading)) = watch.as_mut()
-                && reading.poll(witness, session)
+            if let Some(slot) = watch.as_mut()
+                && let Some(mut reading) = slot.take()
             {
-                return Ok(());
+                let id = session.to_string();
+                let polled = tokio::task::spawn_blocking(move || {
+                    let named = reading.poll(witness, &id);
+                    (reading, named)
+                })
+                .await;
+                if let Ok((reading, named)) = polled {
+                    if named {
+                        return Ok(());
+                    }
+                    *slot = Some(reading);
+                }
             }
         }
         if Instant::now() >= deadline {

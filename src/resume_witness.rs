@@ -38,6 +38,8 @@ pub(crate) struct WitnessWatch {
     line: Vec<u8>,
     /// The current line grew past [`MAX_LINE`]: skip to its end.
     skipping: bool,
+    /// The read buffer, allocated once and kept across polls.
+    chunk: Vec<u8>,
 }
 
 impl WitnessWatch {
@@ -79,6 +81,7 @@ impl WitnessWatch {
             read: 0,
             line: Vec::new(),
             skipping: false,
+            chunk: Vec::new(),
         })
     }
 
@@ -92,12 +95,14 @@ impl WitnessWatch {
         if want == 0 {
             return false;
         }
-        let mut chunk = vec![0; want];
-        let Ok(got) = self.file.read(&mut chunk) else {
+        if self.chunk.len() < want {
+            self.chunk.resize(want, 0);
+        }
+        let Ok(got) = self.file.read(&mut self.chunk[..want]) else {
             return false;
         };
         self.read += got as u64;
-        for &byte in &chunk[..got] {
+        for &byte in &self.chunk[..got] {
             if byte == b'\n' {
                 let named = !self.skipping
                     && std::str::from_utf8(&self.line).is_ok_and(|line| witness.names(line, id));
