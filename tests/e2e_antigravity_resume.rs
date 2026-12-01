@@ -57,7 +57,9 @@ fn journal_restore_046_an_agy_started_by_a_script_resumes_through_the_shim() {
     write_executable(
         &launcher,
         &format!(
-            "#!/bin/sh\nagy --version >/dev/null\n{}=agy {}={ID} {}={token} exec agy --model gemini-4-hydrogen-low \"$@\"\n",
+            // Exported before both calls, as a restore spawn's environment
+            // carries it: the version call must leave it for the real start.
+            "#!/bin/sh\nexport {}=agy {}={ID} {}={token}\nagy --version >/dev/null\nexec agy --model gemini-4-hydrogen-low \"$@\"\n",
             shim::RESUME_AGENT_ENV,
             shim::RESUME_SESSION_ENV,
             shim::RESUME_TOKEN_ENV,
