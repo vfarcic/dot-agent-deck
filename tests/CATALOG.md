@@ -18157,6 +18157,69 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** how an already delivered request's text changes or desktop capability gating.
 - **Platform coverage:** mac+linux.
 
+#### fleet-view/typed
+
+##### fleet-view/typed/001 — A filled PromptButton becomes one exact user turn.
+- **Layer:** L2 native composer, daemon, CLI and attach, lane 1 (`tests/e2e_typed_delivery.rs`).
+- **Agent:** synthetic Claude Code dispatcher with a real composer probe.
+- **Asserts:** multiline Unicode text with a filled placeholder and the updated-view line arrives in one bracketed paste and one submitted turn; retrying the request id sends nothing twice; Fleet reads delivered.
+- **Does not assert:** live agent permission decisions or desktop drawing.
+- **Platform coverage:** linux.
+
+##### fleet-view/typed/002 — User messages arrive verbatim as typed turns.
+- **Layer:** L2 native composer, daemon and attach, lane 1 (`tests/e2e_typed_delivery.rs`).
+- **Agent:** synthetic Claude Code dispatcher.
+- **Asserts:** multiline Unicode messages and a leading slash command retain their exact text with only the updated-view line appended, no inbox marker; each uses one paste and submission and reads delivered.
+- **Does not assert:** execution of slash commands by a real agent or desktop message entry.
+- **Platform coverage:** linux.
+
+##### fleet-view/typed/003 — A busy dispatcher holds a press until idle.
+- **Layer:** L2 native composer, hooks, daemon and attach, lane 1 (`tests/e2e_typed_delivery.rs`).
+- **Agent:** synthetic Claude Code dispatcher.
+- **Asserts:** a thinking agent's press reads waiting with agent_busy, types nothing, and becomes one exact submitted turn and delivered after the idle hook.
+- **Does not assert:** real-agent work timing or desktop wait styling.
+- **Platform coverage:** linux.
+
+##### fleet-view/typed/004 — A waiting press preserves a human draft.
+- **Layer:** L2 native composer, attach input, daemon and probe, lane 1 (`tests/e2e_typed_delivery.rs`).
+- **Agent:** synthetic Claude Code dispatcher.
+- **Asserts:** a draft stays visible and unmodified while Fleet says input_not_empty; clearing it releases the press as a separate exact turn and delivered state.
+- **Does not assert:** a real agent's editing bindings or desktop drawing.
+- **Platform coverage:** linux.
+
+##### fleet-view/typed/005 — Card actions and suggestions type into their own agent.
+- **Layer:** L2 native composer, CLI, daemon and attach, lane 1 (`tests/e2e_typed_delivery.rs`).
+- **Agent:** synthetic Claude Code card owner and unrelated recording dispatcher.
+- **Asserts:** a reply action and an agent-written suggestion through typed-card-action-batch each reach the card owner's composer unchanged in one pasted turn; the unrelated dispatcher receives nothing.
+- **Does not assert:** real-agent interpretation or desktop batch controls.
+- **Platform coverage:** linux.
+
+##### fleet-view/typed/006 — Missing input facts wait transiently or choose inbox delivery.
+- **Layer:** fast pure policy (`tests/typed_delivery_policy.rs`).
+- **Agent:** none; registry agent types are policy inputs.
+- **Asserts:** an otherwise eligible press with an inconclusive composer reading waits with cannot_check_input and becomes typeable after an empty reading; Devin and unidentified agents with no input signal or native user-turn integration route to inbox, while Claude Code, Codex and Antigravity route to typing.
+- **Does not assert:** actual probe recovery or inbox delivery (existing control/message tests cover the latter).
+
+##### fleet-view/typed/007 — Agent-written command prefixes are refused; user messages stay verbatim.
+- **Layer:** fast compose/publish validators and text policy (`tests/typed_delivery_policy.rs`), plus L2 press-time validation, lane 1 (`tests/e2e_typed_delivery.rs`).
+- **Agent:** none in fast cases; synthetic dispatcher for press-time checks.
+- **Asserts:** after whitespace, slash, bang and hash prefixes are refused in PromptButtons and custom card suggestions by both schema and resolved-catalog validators, with component/action-specific reasons; placeholder-filled command text is refused at press time with text_invalid and no submitted turn; user-written messages preserve those prefixes exactly.
+- **Does not assert:** shell execution or real-agent permission handling.
+- **Platform coverage:** fast cases portable, L2 linux.
+
+##### fleet-view/typed/008 — New clients withhold typed verbs from old daemons.
+- **Layer:** fast client and fake daemon (`tests/typed_delivery_policy.rs`); legacy semantics in fleet-view/control/001 and fleet-view/message/001.
+- **Agent:** none.
+- **Asserts:** typed press, batch and cancellation return Unsupported and emit no command unless Hello advertises both typed-presses and hello-follow-on; the supported case emits exactly one appropriate verb and decodes its result. Legacy control/message tests explicitly check the new daemon advertises typed-presses while retaining inbox bodies and acknowledgements.
+- **Does not assert:** cross-version real binaries or desktop fallback rendering.
+
+##### fleet-view/typed/009 — A cancelled waiting press is never typed.
+- **Layer:** L2 native composer, hooks, daemon and attach, lane 1 (`tests/e2e_typed_delivery.rs`).
+- **Agent:** synthetic Claude Code dispatcher.
+- **Asserts:** cancel-typed-press changes a waiting busy press to cancelled in the response and Fleet listing; making the agent idle submits nothing and writes no input.
+- **Does not assert:** cancelling an already typing or terminal delivery, or desktop controls.
+- **Platform coverage:** linux.
+
 #### fleet-view/control
 
 ##### fleet-view/control/001 — A PromptButton sends its exact text with an updated-view request once and tracks acknowledgement.

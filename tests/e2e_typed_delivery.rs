@@ -1,0 +1,420 @@
+#![cfg(all(feature = "e2e", target_os = "linux"))]
+
+//! Fleet presses through the real daemon and a native synthetic composer.
+//! The turn log is the recipient's observation, independent of the ledger.
+dot_agent_deck_test_harness::link!(then = live::native_entry);
+#[path = "support/inbox_doorbell.rs"]
+mod inbox;
+#[path = "support/live_segments.rs"]
+mod live;
+#[path = "support/inbox_route.rs"]
+mod route;
+
+use live::{Fixture, WAIT};
+use serde_json::{Value, json};
+use spec::spec;
+use std::fs;
+use std::process::Output;
+use std::time::Duration;
+
+const PANE: &str = "live-segments";
+const UPDATE: &str =
+    "After acting on this press, send an updated fleet view with dot-agent-deck fleet send.";
+const ENV: &[(&str, &str)] = &[("DOT_AGENT_DECK_DOORBELL_SCHEDULE_MS", "30000")];
+
+fn fixture() -> Fixture {
+    let f = Fixture::dispatcher("claude", ENV);
+    f.hook_event("session_start");
+    f.hook_event("idle");
+    f
+}
+
+fn as_agent(f: &Fixture, args: &[&str]) -> Output {
+    let ready = live::read_json(&f.path("ready"));
+    let pid = ready["pid"].as_u64().unwrap();
+    let environment = fs::read(format!("/proc/{pid}/environ")).unwrap();
+    let token = environment
+        .split(|b| *b == 0)
+        .find_map(|e| e.strip_prefix(b"DOT_AGENT_DECK_PANE_CAPABILITY="))
+        .map(|s| std::str::from_utf8(s).unwrap())
+        .unwrap();
+    std::process::Command::new(common::contained_deck_binary())
+        .args(args)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", &f.daemon.home)
+        .env("DOT_AGENT_DECK_SOCKET", &f.daemon.hook_socket)
+        .env("DOT_AGENT_DECK_PANE_ID", PANE)
+        .env("DOT_AGENT_DECK_AGENT_ID", &f.agent)
+        .env("DOT_AGENT_DECK_PANE_CAPABILITY", token)
+        .current_dir(&f.daemon.home)
+        .output()
+        .unwrap()
+}
+
+fn view(text: &str) -> Value {
+    json!([
+        {"version":"1.0","createSurface":{"surfaceId":"fleet","catalogId":dot_agent_deck::fleet_view::CATALOG_ID}},
+        {"version":"1.0","updateComponents":{"surfaceId":"fleet","components":[
+            {"id":"root","component":"Column","children":["note","go"]},
+            {"id":"note","component":"TextField","path":"/note","multiline":true},
+            {"id":"go","component":"PromptButton","agent":"dispatcher","text":text}
+        ]}},
+        {"version":"1.0","updateDataModel":{"surfaceId":"fleet","path":"/composedAt","value":chrono::Utc::now().to_rfc3339()}}
+    ])
+}
+
+fn fleet(f: &Fixture) -> Value {
+    let r = inbox::attach(&f.daemon, json!({"op":"list-fleet-views"}));
+    assert_eq!(r["ok"], true, "Fleet listing: {r}");
+    r["fleet_views"]["dispatchers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["dispatcher_pane_id"] == PANE)
+        .unwrap_or_else(|| panic!("fixture must be a dispatcher: {r}"))
+        .clone()
+}
+
+fn publish_view(f: &Fixture, text: &str) -> Value {
+    let file = f.daemon.home.join("typed-view.json");
+    fs::write(&file, view(text).to_string()).unwrap();
+    let out = as_agent(f, &["fleet", "send", "--file", file.to_str().unwrap()]);
+    assert!(out.status.success(), "publish Fleet fixture: {out:?}");
+    fleet(f)
+}
+
+fn control(entry: &Value, text: &str, values: Value) -> Value {
+    json!({"kind":"fleet_control","dispatcher_pane_id":PANE,
+        "revision":entry["view"]["revision"], "view_id":entry["view"]["view_id"],
+        "source_component_id":"go","text":text,"values":values})
+}
+
+fn message(f: &Fixture, text: &str) -> Value {
+    json!({"kind":"fleet_message","dispatcher_pane_id":PANE,
+        "expected_agent_id":f.agent,"text":text})
+}
+
+fn request(f: &Fixture, press: Value, id: &str) -> Value {
+    inbox::attach(
+        &f.daemon,
+        json!({"op":"typed-press","request_id":id,"press":press}),
+    )
+}
+
+fn accepted(reply: &Value) -> Value {
+    assert_eq!(reply["ok"], true, "typed press must be supported: {reply}");
+    let result = reply["typed_press"].clone();
+    assert_eq!(result["outcome"], "accepted", "typed press: {reply}");
+    assert_eq!(result["route"], "typed", "typed press: {reply}");
+    assert!(result["delivery_id"].as_str().is_some(), "{reply}");
+    result
+}
+
+fn turns(f: &Fixture) -> Vec<String> {
+    fs::read_to_string(f.path("turns"))
+        .unwrap_or_default()
+        .lines()
+        .map(|s| {
+            serde_json::from_str::<Value>(s).unwrap()["line"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect()
+}
+
+fn assert_turns(f: &Fixture, expected: &[String]) {
+    assert!(
+        common::wait_until(Duration::from_secs(40), || turns(f) == expected),
+        "exact submitted turns: expected {expected:?}, got {:?}; input {:?}; screen {}",
+        turns(f),
+        f.input(),
+        f.screen()
+    );
+    let bytes = f.input();
+    f.stable(&bytes);
+    assert_eq!(turns(f), expected, "no second submission");
+}
+
+fn delivery(f: &Fixture, id: &str) -> Value {
+    fleet(f)["deliveries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|d| d["message_id"] == id)
+        .cloned()
+        .unwrap_or(Value::Null)
+}
+
+fn wait_state(f: &Fixture, id: &str, state: &str, reason: Option<&str>) {
+    assert!(
+        common::wait_until(WAIT, || {
+            let d = delivery(f, id);
+            d["typed_state"] == state && reason.is_none_or(|r| d["wait_reason"] == r)
+        }),
+        "delivery {id} must read {state}/{reason:?}: {}",
+        fleet(f)
+    );
+}
+
+fn assert_paste(f: &Fixture, text: &str) {
+    let expected = format!("\x1b[200~{text}\x1b[201~");
+    let input = f.input();
+    assert!(
+        input
+            .windows(expected.len())
+            .any(|w| w == expected.as_bytes()),
+        "one complete bracketed paste for the whole turn: {:?}",
+        f.input()
+    );
+    for boundary in [b"\x1b[200~", b"\x1b[201~"] {
+        assert_eq!(
+            input
+                .windows(boundary.len())
+                .filter(|w| *w == boundary)
+                .count(),
+            1,
+            "one paste boundary: {input:?}"
+        );
+    }
+    assert_eq!(
+        f.input().iter().filter(|b| **b == b'\r').count(),
+        1,
+        "one submit, even for multiline text"
+    );
+}
+
+/// Scenario: Press a multiline PromptButton with a filled text placeholder in an idle dispatcher's Fleet view and retry its request id. Its composer receives exactly one pasted turn including the updated-view line, and Fleet reads delivered.
+#[test]
+#[spec("fleet-view/typed/001")]
+fn typed_001_prompt_button_is_one_exact_user_turn() {
+    let f = fixture();
+    let entry = publish_view(&f, "Merge {/note}\nThen report — ✓");
+    let shown = "Merge #2620\nThen report — ✓";
+    let press = control(&entry, shown, json!({"/note":"#2620"}));
+    let first = accepted(&request(&f, press.clone(), "typed-control-once"));
+    let again = accepted(&request(&f, press, "typed-control-once"));
+    assert_eq!(again["delivery_id"], first["delivery_id"]);
+    let text = format!("{shown}\n{UPDATE}");
+    assert_eq!(first["typed_text"], text);
+    assert_turns(&f, std::slice::from_ref(&text));
+    assert_paste(&f, &text);
+    wait_state(
+        &f,
+        first["delivery_id"].as_str().unwrap(),
+        "delivered",
+        None,
+    );
+}
+
+/// Scenario: Send Unicode multiline text and a slash command through Message the dispatcher, to fresh idle composers. Each arrives verbatim with only the shown updated-view line, without inbox framing, in one turn.
+#[test]
+#[spec("fleet-view/typed/002")]
+fn typed_002_user_messages_including_slash_commands_are_verbatim() {
+    for shown in ["Please check ✓\nThen tell me", "/prd-next"] {
+        let f = fixture();
+        let result = accepted(&request(&f, message(&f, shown), "typed-message"));
+        let text = format!("{shown}\n{UPDATE}");
+        assert_eq!(result["typed_text"], text);
+        assert_turns(&f, std::slice::from_ref(&text));
+        assert_paste(&f, &text);
+        wait_state(
+            &f,
+            result["delivery_id"].as_str().unwrap(),
+            "delivered",
+            None,
+        );
+    }
+}
+
+/// Scenario: Press a Fleet button while its dispatcher is thinking. Fleet says it is waiting for the busy agent and nothing reaches the composer until an idle hook releases one turn.
+#[test]
+#[spec("fleet-view/typed/003")]
+fn typed_003_busy_dispatcher_waits_until_idle() {
+    let f = fixture();
+    let entry = publish_view(&f, "Busy press");
+    f.hook_event("thinking");
+    let result = accepted(&request(
+        &f,
+        control(&entry, "Busy press", json!({})),
+        "typed-busy",
+    ));
+    let id = result["delivery_id"].as_str().unwrap();
+    wait_state(&f, id, "waiting", Some("agent_busy"));
+    f.stable(b"");
+    assert!(turns(&f).is_empty());
+    f.hook_event("idle");
+    assert_turns(&f, &[format!("Busy press\n{UPDATE}")]);
+    wait_state(&f, id, "delivered", None);
+}
+
+/// Scenario: Type an unsent draft, then press a Fleet button. It waits without changing the draft; clearing the draft lets the exact button text arrive as its own submitted turn.
+#[test]
+#[spec("fleet-view/typed/004")]
+fn typed_004_a_press_never_merges_into_a_human_draft() {
+    let f = fixture();
+    let entry = publish_view(&f, "After the draft");
+    let mut human = f.connect();
+    human.write("human-draft-2620");
+    f.expect(b"human-draft-2620");
+    let result = accepted(&request(
+        &f,
+        control(&entry, "After the draft", json!({})),
+        "typed-draft",
+    ));
+    let id = result["delivery_id"].as_str().unwrap();
+    wait_state(&f, id, "waiting", Some("input_not_empty"));
+    let before = f.input();
+    f.stable(&before);
+    assert!(turns(&f).is_empty());
+    assert!(
+        f.screen().contains("human-draft-2620"),
+        "draft remains visible"
+    );
+    human.write("\x15");
+    assert_turns(&f, &[format!("After the draft\n{UPDATE}")]);
+    wait_state(&f, id, "delivered", None);
+}
+
+fn cards(f: &Fixture) -> Value {
+    let r = inbox::attach(&f.daemon, json!({"op":"list-agent-cards"}));
+    assert_eq!(r["ok"], true, "card listing: {r}");
+    r["agent_cards"].clone()
+}
+
+fn card_action(f: &Fixture, action_id: &str) -> (Value, Value) {
+    let list = cards(f);
+    let entry = list["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["pane_id"] == PANE && e["agent_id"] == f.agent)
+        .unwrap();
+    let action = entry["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == action_id)
+        .unwrap_or_else(|| panic!("card action {action_id}: {list}"));
+    (list.clone(), action.clone())
+}
+
+fn card_turn(batch: bool) {
+    let f = Fixture::with_env("claude", ENV);
+    f.hook_event("session_start");
+    f.hook_event("idle");
+    let other = route::start(
+        &f.daemon,
+        "other-dispatcher",
+        json!({"client_seeded_kind":"dispatcher"}),
+    );
+    let text = "Card's own turn ✓\nSecond line";
+    let file = f.daemon.home.join("typed-card.json");
+    fs::write(
+        &file,
+        json!({"status":"waiting","actions":[
+            {"name":"typed-go","label":"Go ahead","prompt":text}
+        ]})
+        .to_string(),
+    )
+    .unwrap();
+    let out = as_agent(&f, &["card", "publish", "--file", file.to_str().unwrap()]);
+    assert!(out.status.success(), "publish card: {out:?}");
+    let (list, action) = card_action(&f, if batch { "typed-go" } else { "reply" });
+    let other_before = fs::read(&other.capture).unwrap_or_default();
+    if batch {
+        assert_eq!(action["prompt_source"], "agent");
+        let r = inbox::attach(
+            &f.daemon,
+            json!({"op":"typed-card-action-batch",
+                "mode":"execute","action_id":"typed-go","request_id":"typed-card-batch",
+                "entries":[{"pane_id":PANE,"agent_id":f.agent,"action_token":action["token"],"instance_id":list["instance_id"]}]}),
+        );
+        assert_eq!(r["ok"], true, "typed card batch must be supported: {r}");
+        assert_eq!(
+            r["card_action_batch"]["entries"][0]["outcome"], "delivered",
+            "{r}"
+        );
+    } else {
+        accepted(&request(
+            &f,
+            json!({"kind":"card_action","pane_id":PANE,"agent_id":f.agent,
+                "action_id":"reply","action_token":action["token"],"instance_id":list["instance_id"],"text":text}),
+            "typed-card-reply",
+        ));
+    }
+    assert_turns(&f, &[text.to_owned()]);
+    assert_paste(&f, text);
+    assert_eq!(
+        fs::read(&other.capture).unwrap_or_default(),
+        other_before,
+        "the unrelated dispatcher receives nothing"
+    );
+}
+
+/// Scenario: Publish a card beside an unrelated dispatcher and press its reply action. The exact reply becomes one pasted turn in the card owner's composer, with no Fleet suffix and no text in the other agent.
+#[test]
+#[spec("fleet-view/typed/005")]
+fn typed_005_card_action_reaches_the_card_owner() {
+    card_turn(false);
+}
+
+/// Scenario: Publish an agent-written card suggestion beside an unrelated dispatcher and send it through typed-card-action-batch. The exact suggestion becomes one pasted turn in the card owner's composer and the other agent receives nothing.
+#[test]
+#[spec("fleet-view/typed/005")]
+fn typed_005_batch_suggestion_reaches_the_card_owner() {
+    card_turn(true);
+}
+
+/// Scenario: Fill a safe Fleet template with text that begins with slash, bang or hash. Press-time validation refuses every completed agent-written command as text_invalid and submits no turn.
+#[test]
+#[spec("fleet-view/typed/007")]
+fn typed_007_filled_agent_commands_are_refused_at_press_time() {
+    let f = fixture();
+    let entry = publish_view(&f, "{/note}");
+    for (n, text) in ["/prd-next", "  !touch sentinel", "\n#remember this"]
+        .iter()
+        .enumerate()
+    {
+        let r = request(
+            &f,
+            control(&entry, text, json!({"/note":text})),
+            &format!("typed-invalid-{n}"),
+        );
+        assert_eq!(
+            r["ok"], true,
+            "typed press validation must be supported: {r}"
+        );
+        assert_eq!(r["typed_press"]["outcome"], "refused", "{r}");
+        assert_eq!(r["typed_press"]["code"], "text_invalid", "{r}");
+    }
+    f.stable(b"");
+    assert!(turns(&f).is_empty());
+}
+
+/// Scenario: Queue a Fleet button while the dispatcher is busy, cancel it, and then make the agent idle. The delivery reads cancelled and its text never reaches the composer.
+#[test]
+#[spec("fleet-view/typed/009")]
+fn typed_009_cancelled_waiting_press_is_never_typed() {
+    let f = fixture();
+    let entry = publish_view(&f, "Never type cancelled press");
+    f.hook_event("thinking");
+    let result = accepted(&request(
+        &f,
+        control(&entry, "Never type cancelled press", json!({})),
+        "typed-cancel",
+    ));
+    let id = result["delivery_id"].as_str().unwrap();
+    wait_state(&f, id, "waiting", Some("agent_busy"));
+    let r = inbox::attach(
+        &f.daemon,
+        json!({"op":"cancel-typed-press","delivery_id":id}),
+    );
+    assert_eq!(r["ok"], true, "cancel typed press: {r}");
+    assert_eq!(r["typed_press"]["state"], "cancelled", "{r}");
+    wait_state(&f, id, "cancelled", None);
+    f.hook_event("idle");
+    f.stable(b"");
+    assert!(turns(&f).is_empty());
+}
