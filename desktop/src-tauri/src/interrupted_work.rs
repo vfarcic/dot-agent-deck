@@ -152,25 +152,32 @@ pub(crate) async fn start_over(
     .await
 }
 
-/// PRD #1790 decision D4: Send saved task for agent `agent`. `None` once
-/// sent; the sentence to show otherwise, including for a daemon that cannot
-/// send saved tasks. Bounded like a restore.
+/// PRD #1790 decision D4: send agent `agent` the saved task its deck held,
+/// bound to daemon process `instance`, the one whose card offered it (review
+/// R6): a process that replaced it is sent nothing. `None` once sent, else
+/// the sentence saying why not.
 pub(crate) async fn send_saved_task(
     client: &DaemonClient,
+    instance: &str,
     agent: &str,
 ) -> Result<Option<String>, String> {
-    match tokio::time::timeout(RESTORE_TIMEOUT, client.send_saved_task(agent, None)).await {
-        Err(_) => Ok(Some(
-            dot_agent_deck::interrupted_work::SAVED_TASK_FAILED.to_string(),
-        )),
+    use dot_agent_deck::daemon_client::PinnedQuery;
+    use dot_agent_deck::interrupted_work as words;
+    match tokio::time::timeout(
+        RESTORE_TIMEOUT,
+        client.send_saved_task(agent, None, instance),
+    )
+    .await
+    {
+        Err(_) => Ok(Some(words::SAVED_TASK_FAILED.to_string())),
         Ok(Err(e)) => Err(e.to_string()),
-        Ok(Ok(dot_agent_deck::daemon_client::GatedQuery::Answered(Ok(())))) => Ok(None),
-        Ok(Ok(dot_agent_deck::daemon_client::GatedQuery::Answered(Err(sentence)))) => Ok(Some(
-            dot_agent_deck::interrupted_work::display_value(&sentence),
-        )),
-        Ok(Ok(dot_agent_deck::daemon_client::GatedQuery::Unsupported)) => Ok(Some(
-            dot_agent_deck::interrupted_work::SAVED_TASK_UNSUPPORTED.to_string(),
-        )),
+        Ok(Ok(PinnedQuery::Answered { value: Ok(()), .. })) => Ok(None),
+        Ok(Ok(PinnedQuery::Answered {
+            value: Err(sentence),
+            ..
+        })) => Ok(Some(words::display_value(&sentence))),
+        Ok(Ok(PinnedQuery::OtherInstance)) => Ok(Some(words::SAVED_TASK_OTHER_PROCESS.to_string())),
+        Ok(Ok(PinnedQuery::Unsupported)) => Ok(Some(words::SAVED_TASK_UNSUPPORTED.to_string())),
     }
 }
 

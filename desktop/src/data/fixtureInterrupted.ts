@@ -184,7 +184,7 @@ export function fixtureInterruptedWork(enabled: boolean, extra = 0, unread = fal
       return answered(target, { items: items(target).map((item) => structuredClone(item)), ...(unread ? { incomplete: true } : {}), ...auto });
     },
     /** PRD #1790 decision D4 — Send saved task, once, for the agent the scene holds a task for. */
-    sendSavedTask(deckId: string, agentId: string): string | undefined {
+    sendSavedTask(deckId: string, _instance: string, agentId: string): string | undefined {
       const key = `${deckId}\u0000${agentId}`;
       if (agentId !== savedTaskAgent(automatic) || sentTasks.has(key)) return SAVED_TASK_NONE;
       sentTasks.add(key);

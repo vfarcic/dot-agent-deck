@@ -1,4 +1,4 @@
-import { SAVED_TASK_NONE } from "../lib/agentIdentity";
+import { AGENT_IDENTITY_UNKNOWN } from "../lib/agentIdentity";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createFixtureSnapshot } from "../data/fixture";
 import { FLEET_VIEWS_UNSUPPORTED, createDeckBridge, selectRuntimeMode } from "../lib/bridge";
@@ -22,7 +22,7 @@ import type { QuestionSelectionDto, QuestionTextSlotDto, VoiceQuestionTarget } f
 const EMPTY_TERMINAL_DATA: Record<string, TerminalBuffer> = {};
 import { acceptCardsSnapshot, reconcileCards, type CardsConnection } from "../lib/agentCards";
 import { useInterruptedWork } from "./useInterruptedWork";
-import { type AgentCardsSnapshot, type AgentCardTarget, type FleetControlRequest, type FleetViewMessageRequest, type FleetViewRequestAnswer, type FleetViews, type AgentTarget, type CardActionOptions, type CardBatchOptions, type CardCatalogEdit, type CleanupWarningEntry, type DeckAction, type DeckFleet, type DeckListingOptions, type DeckRuntimeState, type DeckSnapshot, type DesktopFeatures, type InboxActionVerb, type RuntimeMode, type TerminalBuffer } from "../types";
+import { type AgentCardsSnapshot, type AgentCardTarget, type FleetControlRequest, type FleetViewMessageRequest, type FleetViewRequestAnswer, type FleetViews, type AgentTarget, type CardActionOptions, type CardBatchOptions, type CardCatalogEdit, type CleanupWarningEntry, type DeckAction, type DeckFleet, type DeckListingOptions, type DeckRuntimeState, type DeckSnapshot, type DesktopFeatures, type InboxActionVerb, type RuntimeMode, type SavedTaskTarget, type TerminalBuffer } from "../types";
 
 /**
  * The snapshot a runtime starts with, before any deck has answered. Lifted out
@@ -814,19 +814,18 @@ export function useDeckRuntime(): DeckRuntimeState {
   }, [fleetPresses, fleetViews, fleetDeckIds]);
   /* PRD #1790 stage 2 — each deck's interrupted work, asked for once per daemon process. */
   const interruptedWork = useInterruptedWork(bridge, fleet);
-  /* PRD #1790 decision D4 — Send saved task, on the deck that runs the agent
-     (the selected deck first, since agent ids are per daemon), then that
-     deck's list asked again so its cards stop offering it. */
+  /* PRD #1790 decision D4 — Send saved task, on the deck and daemon process
+     the pressed row names (review R5/R6: agent ids are per daemon process, so
+     the deck is never looked up from an id), then that deck's list asked
+     again so its cards stop offering it. */
   const sendSavedTask = useMemo(() => (typeof bridge.sendSavedTask === "function"
-    ? async (agentId: string): Promise<string | undefined> => {
-      const deck = fleet.find((one) => one.agents.some((agent) => agent.id === agentId));
-      const deckId = deck?.connection.deckId;
-      if (deckId === undefined) return SAVED_TASK_NONE;
-      const refused = await bridge.sendSavedTask!(deckId, agentId);
-      void interruptedWork?.refresh(deckId);
+    ? async (target: SavedTaskTarget): Promise<string | undefined> => {
+      if (target.incarnation === undefined) return AGENT_IDENTITY_UNKNOWN;
+      const refused = await bridge.sendSavedTask!(target.deckId, target.incarnation, target.agentId);
+      void interruptedWork?.refresh(target.deckId);
       return refused;
     }
-    : undefined), [bridge, fleet, interruptedWork]);
+    : undefined), [bridge, interruptedWork]);
   const invokeCardAction = useMemo(() => (typeof bridge.invokeCardAction === "function"
     ? (target: AgentCardTarget, actionId: string, options: CardActionOptions) => bridge.invokeCardAction!(target, actionId, options)
     : undefined), [bridge]);

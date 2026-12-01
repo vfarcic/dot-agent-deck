@@ -923,12 +923,31 @@ pub async fn run_send_saved_task(
     agent: &str,
     identity: &AmbientIdentity,
 ) -> CliOutput {
-    match client.send_saved_task(agent, identity.claim()).await {
-        Ok(GatedQuery::Answered(Ok(()))) => {
+    // Review R6: bound to the daemon process whose list says the agent holds
+    // a saved task, so a daemon that replaced it in between is sent nothing.
+    let process = match client.list_interrupted_work_pinned(false, None).await {
+        Ok(PinnedQuery::Answered { value, instance }) => match (value.auto_restore, instance) {
+            (Some(auto), Some(instance)) if auto.process == instance => instance,
+            _ => return failed(words::SAVED_TASK_NONE, EXIT_REFUSED),
+        },
+        Ok(PinnedQuery::Unsupported | PinnedQuery::OtherInstance) => {
+            return failed(words::SAVED_TASK_UNSUPPORTED, EXIT_DAEMON_TOO_OLD);
+        }
+        Err(e) => return client_error(e),
+    };
+    match client
+        .send_saved_task(agent, identity.claim(), &process)
+        .await
+    {
+        Ok(PinnedQuery::Answered { value: Ok(()), .. }) => {
             ok(format!("{}\n", crate::interrupted_work::SAVED_TASK_SENT))
         }
-        Ok(GatedQuery::Answered(Err(sentence))) => failed(shown(&sentence), EXIT_REFUSED),
-        Ok(GatedQuery::Unsupported) => failed(words::SAVED_TASK_UNSUPPORTED, EXIT_DAEMON_TOO_OLD),
+        Ok(PinnedQuery::Answered {
+            value: Err(sentence),
+            ..
+        }) => failed(shown(&sentence), EXIT_REFUSED),
+        Ok(PinnedQuery::OtherInstance) => failed(words::SAVED_TASK_OTHER_PROCESS, EXIT_REFUSED),
+        Ok(PinnedQuery::Unsupported) => failed(words::SAVED_TASK_UNSUPPORTED, EXIT_DAEMON_TOO_OLD),
         Err(e) => client_error(e),
     }
 }

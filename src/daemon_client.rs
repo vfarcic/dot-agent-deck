@@ -4372,39 +4372,47 @@ impl DaemonClient {
 
     /// PRD #1790 decision D4: send agent `agent` the saved task the automatic
     /// restore held when it started it over
-    /// ([`AttachRequest::SendSavedTask`]). Withheld, answering
-    /// [`GatedQuery::Unsupported`], from a daemon that does not advertise
-    /// [`crate::daemon_protocol::CAP_SEND_SAVED_TASK`]. `Ok(Answered(Ok(())))`
+    /// ([`AttachRequest::SendSavedTask`]), bound to daemon process
+    /// `pinned_instance`, the one whose list or card offered it (review R6):
+    /// another process is sent nothing and answers
+    /// [`PinnedQuery::OtherInstance`], and the request names the process so
+    /// the daemon refuses it too. Withheld, answering
+    /// [`PinnedQuery::Unsupported`], from a daemon that does not advertise
+    /// [`crate::daemon_protocol::CAP_SEND_SAVED_TASK`]. `Answered(Ok(()))`
     /// when it was sent; `Answered(Err(sentence))` when the daemon refused.
     pub async fn send_saved_task(
         &self,
         agent: &str,
         caller: Option<crate::daemon_protocol::CallerClaim>,
-    ) -> Result<GatedQuery<Result<(), String>>, ClientError> {
+        pinned_instance: &str,
+    ) -> Result<PinnedQuery<Result<(), String>>, ClientError> {
         let request = AttachRequest::SendSavedTask {
             agent: agent.to_string(),
             caller,
+            instance: Some(pinned_instance.to_string()),
         };
-        let response = match self
+        let (response, instance) = match self
             .interrupted_work_needing(
                 &request,
-                None,
+                Some(pinned_instance),
                 Some(crate::daemon_protocol::CAP_SEND_SAVED_TASK),
             )
             .await?
         {
-            InterruptedAnswer::Answered { response, .. } => response,
-            InterruptedAnswer::Unsupported | InterruptedAnswer::OtherInstance => {
-                return Ok(GatedQuery::Unsupported);
-            }
+            InterruptedAnswer::Answered {
+                response, instance, ..
+            } => (response, instance),
+            InterruptedAnswer::Unsupported => return Ok(PinnedQuery::Unsupported),
+            InterruptedAnswer::OtherInstance => return Ok(PinnedQuery::OtherInstance),
         };
-        Ok(GatedQuery::Answered(if response.ok {
+        let value = if response.ok {
             Ok(())
         } else {
             Err(response
                 .error
                 .unwrap_or_else(|| crate::interrupted_work::SAVED_TASK_FAILED.to_string()))
-        }))
+        };
+        Ok(PinnedQuery::Answered { value, instance })
     }
 
     /// PRD #1589 — send [`AttachRequest::CloseAgents`] and return the daemon's

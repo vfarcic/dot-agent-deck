@@ -2,7 +2,7 @@ import { Children, cloneElement, createContext, isValidElement, useCallback, use
 import { Blocks, Boxes, CircleArrowUp, CircleStop, Columns3, Ellipsis, Filter, LayoutList, Layers, Network, Play, Plus, RefreshCw, RotateCcw, Server, ShieldAlert, Sparkles, SquareTerminal, Wrench, X } from "lucide-react";
 import { desktopFeaturesOf } from "../types";
 import { worktreePreview } from "../lib/worktreeClose";
-import { type AgentCardEntry, type AgentSession, type AgentStatus, type CardTabSection, type ConnectionView, type DeckRuntimeState, type DeckView, type EndedRole, type GenerateConfigResult } from "../types";
+import { type AgentCardEntry, type AgentSession, type AgentStatus, type CardTabSection, type ConnectionView, type DeckRuntimeState, type DeckView, type EndedRole, type GenerateConfigResult, type SavedTaskTarget } from "../types";
 import { STATUS_WORD_ORDER, statusWord, statusWordLabel, type StatusWord } from "../lib/statusWords";
 import { modeScopedKey, type DesktopAgentDto } from "../lib/bridge";
 import { buildDashboardFilterHeader, clearDashboardFilter, DASHBOARD_AGENT_TYPES, DASHBOARD_FILTER_TEXT_MAX, DASHBOARD_KINDS, DASHBOARD_STATUSES, dashboardFilterActive, filterDashboardAgents, removeDashboardFilterFacet, setDashboardFilter, useDashboardFilter, type DashboardFilter, type DashboardFilterFacts } from "../lib/dashboardFilter";
@@ -37,7 +37,7 @@ import { DISPLAY_LIMITS, deckName, displayActivity, displayIdentity, displayPath
 import { HookBinaryNotices } from "./HookBinaryNotice";
 import { InterruptedWorkBanner, InterruptedWorkDialog } from "./InterruptedWork";
 import { INTERRUPTED_COVERED, listedCount, mayHaveInterrupted, NOTHING_INTERRUPTED, shownInterruptedDialog, type InterruptedDialogControls } from "../lib/interruptedWork";
-import { sameIncarnation } from "../lib/agentKey";
+import { agentKey as deckAgentKey, boundAgentKey, sameIncarnation } from "../lib/agentKey";
 import { AGENT_GONE_AFTER_RESTART, SAVED_TASK_FAILED, SAVED_TASK_HELD, SAVED_TASK_NONE, SAVED_TASK_SENT, SEND_SAVED_TASK } from "../lib/agentIdentity";
 import { inboxAttentionWords, INBOX_WORDS } from "../lib/inboxWords";
 import { ENDED_ROLE_WORDS, endedRoleOfCard, endedRolesOf } from "../lib/endedRoles";
@@ -795,11 +795,14 @@ const StopControlsContext = createContext<OverviewStopControls | undefined>(unde
  * the voice context its button dispatches through.
  */
 interface SavedTaskControls {
-  held: (agent: Pick<OverviewAgent, "id" | "daemonId" | "savedTaskHeld">) => boolean;
-  /** The row's progress; `undefined` before its button was pressed. */
-  state: (agentId: string) => { pending: boolean; sent: boolean; message?: string } | undefined;
+  /** The press's target when the row holds a saved task: its deck, agent id and daemon process (review R5/R6). */
+  target: (agent: SavedTaskRow) => SavedTaskTarget | undefined;
+  /** The row's progress, kept by deck, agent and process, also once the daemon no longer holds the task; `undefined` before its button was pressed. */
+  state: (agent: SavedTaskRow) => { pending: boolean; sent: boolean; message?: string } | undefined;
   voice: Pick<VoiceActionContext, "sendSavedTask" | "reportRefused">;
 }
+/** What a row says of its agent that Send saved task reads. */
+type SavedTaskRow = Pick<OverviewAgent, "id" | "daemonId" | "savedTaskHeld" | "incarnation">;
 const SavedTaskContext = createContext<SavedTaskControls | undefined>(undefined);
 
 /**
@@ -1571,40 +1574,55 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
     over and has not sent the task yet. One press sends it once; the row then
     says so and its button is disabled, as the TUI's status line does.
   */
+  /* Review R5/R6: by deck and agent id, the daemon process whose list holds the task. */
   const autoHeld = useMemo(() => {
-    const keys = new Set<string>();
+    const held = new Map<string, string>();
     for (const [deckId, deck] of Object.entries(interrupted?.decks ?? {})) {
       const auto = deck.list?.auto_restore;
       if (auto === undefined || auto.process !== deck.instance) continue;
       for (const outcome of auto.outcomes ?? []) {
-        if (outcome.saved_task_held && outcome.successor_agent) keys.add(`${deckId}\u0000${outcome.successor_agent}`);
+        if (outcome.saved_task_held && outcome.successor_agent) held.set(deckAgentKey(deckId, outcome.successor_agent), auto.process);
       }
     }
-    return keys;
+    return held;
   }, [interrupted?.decks]);
   const [savedTasks, setSavedTasks] = useState<Readonly<Record<string, { pending: boolean; sent: boolean; message?: string }>>>({}); // voice-registry-exempt: each row's Send saved task progress, reporting what the press did
-  const savedTaskHeld = useCallback((agent: Pick<OverviewAgent, "id" | "daemonId" | "savedTaskHeld">) => agent.savedTaskHeld === true || autoHeld.has(`${agent.daemonId}\u0000${agent.id}`), [autoHeld]);
-  const sendSavedTask = useCallback((agentId?: string): string | undefined | Promise<string | undefined> => {
+  /* The row's own target: never its agent id alone (review R5/R6). A row of another process than the one that listed the task holds none. */
+  const savedTaskTarget = useCallback((agent: SavedTaskRow): SavedTaskTarget | undefined => {
+    const listed = autoHeld.get(deckAgentKey(agent.daemonId, agent.id));
+    if (listed !== undefined && (agent.incarnation === undefined || agent.incarnation === listed)) return { deckId: agent.daemonId, agentId: agent.id, incarnation: listed };
+    if (agent.savedTaskHeld === true) return { deckId: agent.daemonId, agentId: agent.id, incarnation: agent.incarnation };
+    return undefined;
+  }, [autoHeld]);
+  const sendSavedTask = useCallback((pressed?: SavedTaskTarget): string | undefined | Promise<string | undefined> => {
     const send = runtime.sendSavedTask;
     if (!send) return SAVED_TASK_NONE;
-    const holding = runtime.fleet.flatMap((deck) => deck.agents).filter((agent) => savedTaskHeld(agent) && !savedTasks[agent.id]?.sent);
-    const target = agentId ?? (holding.length === 1 ? holding[0].id : undefined);
+    const holding = runtime.fleet.flatMap((deck) => deck.agents).map(savedTaskTarget).filter((one): one is SavedTaskTarget => one !== undefined && !savedTasks[boundAgentKey(one)]?.sent);
+    const target = pressed ?? (holding.length === 1 ? holding[0] : undefined);
     if (target === undefined) return SAVED_TASK_NONE;
-    if (savedTasks[target]?.pending || savedTasks[target]?.sent) return SAVED_TASK_NONE;
-    setSavedTasks((held) => ({ ...held, [target]: { pending: true, sent: false } }));
+    const key = boundAgentKey(target);
+    if (savedTasks[key]?.pending || savedTasks[key]?.sent) return SAVED_TASK_NONE;
+    setSavedTasks((held) => ({ ...held, [key]: { pending: true, sent: false } }));
     return send(target).then((refused) => {
-      setSavedTasks((held) => ({ ...held, [target]: refused === undefined ? { pending: false, sent: true, message: SAVED_TASK_SENT } : { pending: false, sent: false, message: refused } }));
+      setSavedTasks((held) => ({ ...held, [key]: refused === undefined ? { pending: false, sent: true, message: SAVED_TASK_SENT } : { pending: false, sent: false, message: refused } }));
       return undefined;
     }, () => {
-      setSavedTasks((held) => ({ ...held, [target]: { pending: false, sent: false, message: SAVED_TASK_FAILED } }));
+      setSavedTasks((held) => ({ ...held, [key]: { pending: false, sent: false, message: SAVED_TASK_FAILED } }));
       return undefined;
     });
-  }, [runtime.fleet, runtime.sendSavedTask, savedTaskHeld, savedTasks]);
+  }, [runtime.fleet, runtime.sendSavedTask, savedTaskTarget, savedTasks]);
   const savedTaskControls = useMemo<SavedTaskControls>(() => ({
-    held: savedTaskHeld,
-    state: (agentId) => savedTasks[agentId],
+    target: savedTaskTarget,
+    state: (agent) => {
+      const target = savedTaskTarget(agent);
+      if (target) return savedTasks[boundAgentKey(target)];
+      /* Sent (or tried) before the list stopped holding it: the press's own record, for a row of the same process. */
+      const prefix = `${deckAgentKey(agent.daemonId, agent.id)}\0`;
+      const pressed = Object.keys(savedTasks).find((key) => key.startsWith(prefix) && (agent.incarnation === undefined || key.slice(prefix.length) === agent.incarnation));
+      return pressed === undefined ? undefined : savedTasks[pressed];
+    },
     voice: { sendSavedTask, reportRefused: setDaemonNotice },
-  }), [savedTaskHeld, savedTasks, sendSavedTask]);
+  }), [savedTaskTarget, savedTasks, sendSavedTask]);
   /*
     Final reviewer 2 — `I`, the restart notice's Show and "show interrupted
     work" never decide from a list held from before: with one daemon to ask,
@@ -3782,7 +3800,8 @@ function OverviewRow({ agent, hoistedCwd, now, columns }: { agent: OverviewAgent
   const openPullRequest = useContext(OpenPullRequest);
   const savedTask = useContext(SavedTaskContext);
   /* A row keeps its button, disabled, and its sentence once pressed, after its daemon stops listing the task as held. */
-  const savedTaskState = savedTask ? (savedTask.state(agent.id) ?? (savedTask.held(agent) ? { pending: false, sent: false } : undefined)) : undefined;
+  const savedTaskTarget = savedTask?.target(agent);
+  const savedTaskState = savedTask ? (savedTask.state(agent) ?? (savedTaskTarget ? { pending: false, sent: false } : undefined)) : undefined;
   // ONE instant for the whole screen, ticked by `useOverviewClock` so these two
   // cells keep counting between daemon events. Passed down rather than read
   // here so every row on a repaint is relative to the same moment rather than
@@ -3861,8 +3880,8 @@ function OverviewRow({ agent, hoistedCwd, now, columns }: { agent: OverviewAgent
                   type="button"
                   className="button secondary compact"
                   data-testid="overview-send-saved-task"
-                  disabled={savedTaskState.pending || savedTaskState.sent}
-                  onClick={() => VOICE_ACTIONS.sendSavedTask.run(savedTask.voice, { agentId: agent.id })}
+                  disabled={savedTaskState.pending || savedTaskState.sent || savedTaskTarget === undefined}
+                  onClick={() => VOICE_ACTIONS.sendSavedTask.run(savedTask.voice, savedTaskTarget)}
                 >{SEND_SAVED_TASK}</button>
                 {savedTaskState.message && <span role="status">{savedTaskState.message}</span>}
               </span>

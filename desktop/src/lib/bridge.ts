@@ -2735,8 +2735,8 @@ export interface DeckBridge {
   interruptedWorkRestore?(target: InterruptedTarget, id: string, agents: string[], mode: RestoreMode, dryRun: boolean): Promise<InterruptedReply<RestoreOutcome>>;
   /** PRD #1790 stage 3 — start attempt `agent` of item `id` over in its folder, without its conversation (`interrupted_work_start_over`). */
   interruptedWorkStartOver?(target: InterruptedTarget, id: string, agent: string, dryRun: boolean): Promise<InterruptedReply<StartOverOutcome>>;
-  /** PRD #1790 decision D4 — send agent `agentId` on deck `deckId` its held saved task (`send_saved_task`): `undefined` once sent, else the sentence saying why not. */
-  sendSavedTask?(deckId: string, agentId: string): Promise<string | undefined>;
+  /** PRD #1790 decision D4 — send agent `agentId` on deck `deckId` its held saved task (`send_saved_task`), bound to daemon process `instanceId`, the one whose row offered it (review R6): `undefined` once sent, else the sentence saying why not. */
+  sendSavedTask?(deckId: string, instanceId: string, agentId: string): Promise<string | undefined>;
   dispose(): Promise<void>;
 }
 
@@ -3817,8 +3817,8 @@ class FixtureDeckBridge implements DeckBridge {
     return this.interrupted.startOver(target, id, agent, dryRun);
   }
   /** PRD #1790 decision D4 — the preview's Send saved task: once per agent the `interrupted=auto-started-over` scene holds a task for. */
-  async sendSavedTask(deckId: string, agentId: string): Promise<string | undefined> {
-    return this.interrupted.sendSavedTask(deckId, agentId);
+  async sendSavedTask(deckId: string, instanceId: string, agentId: string): Promise<string | undefined> {
+    return this.interrupted.sendSavedTask(deckId, instanceId, agentId);
   }
   /**
    * PRD #2374 decision 2026-11-24 — the preview's card actions editor, for
@@ -6883,9 +6883,9 @@ export class TauriDeckBridge implements DeckBridge {
     return normalizeInterruptedReply(await invoke<unknown>("interrupted_work_start_over", { deckId: target.deckId, instanceId: target.instance, id, agent, dryRun }), isStartOverOutcome);
   }
 
-  async sendSavedTask(deckId: string, agentId: string): Promise<string | undefined> {
+  async sendSavedTask(deckId: string, instanceId: string, agentId: string): Promise<string | undefined> {
     const invoke = await this.getInvoke();
-    const refused = await invoke<unknown>("send_saved_task", { deckId, agentId });
+    const refused = await invoke<unknown>("send_saved_task", { deckId, instanceId, agentId });
     return typeof refused === "string" ? refused : undefined;
   }
 

@@ -736,11 +736,11 @@ pub(super) fn holds_saved_task(ui: &UiState) -> bool {
 /// PRD #1790 decision D4: send agent `agent`'s held saved task, from the
 /// selected card. The answer arrives as a status message, and the list is
 /// asked for again so the card stops offering it.
+///
+/// The request is bound to the daemon process whose list said the agent
+/// holds the task (review R6): a daemon that replaced it is sent nothing.
 pub(super) fn send_saved_task(ui: &mut UiState, agent: Option<&str>) {
-    let held = agent.filter(|agent| {
-        own_auto_status(&ui.interrupted).is_some_and(|auto| auto.saved_task_held(agent))
-    });
-    let Some(agent) = held else {
+    let Some((agent, process)) = saved_task_target(&ui.interrupted, agent) else {
         ui.status_message = Some((
             words::SAVED_TASK_SELECT.to_string(),
             std::time::Instant::now(),
@@ -751,16 +751,52 @@ pub(super) fn send_saved_task(ui: &mut UiState, agent: Option<&str>) {
         return;
     };
     let tx = ui.interrupted.saved_task_tx.clone();
-    let agent = agent.to_string();
     handle.spawn(async move {
-        let sentence = match bounded(LIST_TIMEOUT, client().send_saved_task(&agent, None)).await {
-            Ok(Some(Ok(()))) => words::SAVED_TASK_SENT.to_string(),
-            Ok(Some(Err(sentence))) => words::display_value(&sentence),
-            Ok(None) => words::SAVED_TASK_FAILED.to_string(),
-            Err(message) => message,
+        let sent = match tokio::time::timeout(
+            LIST_TIMEOUT,
+            client().send_saved_task(&agent, None, &process),
+        )
+        .await
+        {
+            Err(_) => Err(format!(
+                "{} {}",
+                words::DAEMON_FAILED,
+                ClientError::TimedOut(LIST_TIMEOUT)
+            )),
+            Ok(Err(e)) => Err(failure(e)),
+            Ok(Ok(answer)) => Ok(answer),
         };
-        let _ = tx.send(sentence);
+        let _ = tx.send(saved_task_sentence(sent));
     });
+}
+
+/// The agent a Send saved task press acts on and the daemon process that
+/// listed its held task, or `None` when the attached daemon's own list holds
+/// no task for it.
+pub(super) fn saved_task_target(
+    iw: &InterruptedWork,
+    agent: Option<&str>,
+) -> Option<(String, String)> {
+    let agent = agent?;
+    let auto = own_auto_status(iw).filter(|auto| auto.saved_task_held(agent))?;
+    Some((agent.to_string(), auto.process.clone()))
+}
+
+/// What the status line says of a Send saved task's answer.
+fn saved_task_sentence(
+    sent: Result<crate::daemon_client::PinnedQuery<Result<(), String>>, String>,
+) -> String {
+    use crate::daemon_client::PinnedQuery;
+    match sent {
+        Ok(PinnedQuery::Answered { value: Ok(()), .. }) => words::SAVED_TASK_SENT.to_string(),
+        Ok(PinnedQuery::Answered {
+            value: Err(sentence),
+            ..
+        }) => words::display_value(&sentence),
+        Ok(PinnedQuery::OtherInstance) => words::SAVED_TASK_OTHER_PROCESS.to_string(),
+        Ok(PinnedQuery::Unsupported) => words::SAVED_TASK_UNSUPPORTED.to_string(),
+        Err(message) => message,
+    }
 }
 
 /// PRD #1790: the restart notice follows the automatic restore. Raised once
@@ -1829,6 +1865,7 @@ fn details_body(
     git: Option<&GitFacts>,
     show: Option<&InterruptedShow>,
     asked: bool,
+    auto: Option<&words::AutoRestoreStatus>,
     width: usize,
 ) -> Vec<Line<'static>> {
     let mut lines = vec![row(
@@ -1940,6 +1977,10 @@ fn details_body(
             "      ",
             text_dim(),
         ));
+        // Review R12: what the automatic restore did with it, and why.
+        if let Some(said) = words::auto_outcome_detail(auto, agent.attempt.as_str()) {
+            lines.extend(wrapped(&said, width, "      ", text_dim()));
+        }
     }
     if item.agents_omitted > 0 {
         lines.extend(wrapped(
@@ -2303,8 +2344,9 @@ pub(super) fn render_overlay(
             let git = item
                 .and_then(|item| item.git.as_ref())
                 .or_else(|| iw.item(id).and_then(|listed| listed.git.as_ref()));
+            let auto = own_auto_status(iw);
             let body = item
-                .map(|item| details_body(item, git, show.as_deref(), *asked, width))
+                .map(|item| details_body(item, git, show.as_deref(), *asked, auto, width))
                 .unwrap_or_default();
             (body, None, Vec::new())
         }

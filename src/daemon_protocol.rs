@@ -2822,6 +2822,13 @@ pub enum AttachRequest {
         /// The calling agent's pane claim. Absent: a person.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         caller: Option<CallerClaim>,
+        /// Review R6 / audit A3: the daemon process ([`daemon_instance_id`])
+        /// whose list or card offered the action. Agent ids are per process,
+        /// so the request is refused unless it names this one: a press from
+        /// before a restart is not carried out on whichever agent now holds
+        /// the id. Additive and optional on the wire; required by the daemon.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instance: Option<String>,
     },
     CloseAgents {
         selector: CloseSelector,
@@ -5070,6 +5077,26 @@ pub struct AttachResponse {
 pub fn daemon_instance_id() -> &'static str {
     try_daemon_instance_id()
         .unwrap_or_else(|reason| panic!("this process has no daemon identity: {reason}"))
+}
+
+/// PRD #1790 decision D4: why [`AttachRequest::SendSavedTask`] is refused
+/// before anything is looked up, or `None`: a caller claim (an agent's
+/// request), and, review R6 / audit A3, a request that names no daemon
+/// process or another one than `ours`.
+pub(crate) fn send_saved_task_refusal(
+    from_agent: bool,
+    instance: Option<&str>,
+    ours: Option<&str>,
+) -> Option<&'static str> {
+    if from_agent {
+        return Some(crate::interrupted_work::restore_refusal_sentence(
+            crate::interrupted_work::RestoreRefusal::AgentCaller,
+        ));
+    }
+    match (instance, ours) {
+        (Some(theirs), Some(ours)) if theirs == ours => None,
+        _ => Some(crate::interrupted_work::SAVED_TASK_OTHER_PROCESS),
+    }
 }
 
 /// PRD #1666 part 2 (G-fix6): [`daemon_instance_id`], or why this process
@@ -8748,15 +8775,19 @@ async fn handle_connection(
             };
             write_resp(&mut stream, &resp).await?
         }
-        AttachRequest::SendSavedTask { agent, caller } => {
-            // PRD #1790 decision D4: a person's request only, like a restore.
-            let resp = if caller.is_some() {
-                AttachResponse::err(
-                    crate::interrupted_work::restore_refusal_sentence(
-                        crate::interrupted_work::RestoreRefusal::AgentCaller,
-                    )
-                    .to_string(),
-                )
+        AttachRequest::SendSavedTask {
+            agent,
+            caller,
+            instance,
+        } => {
+            // PRD #1790 decision D4: a person's request only, like a restore,
+            // and only for this daemon process's agent (review R6).
+            let resp = if let Some(refused) = send_saved_task_refusal(
+                caller.is_some(),
+                instance.as_deref(),
+                try_daemon_instance_id().ok(),
+            ) {
+                AttachResponse::err(refused.to_string())
             } else {
                 match crate::agent_restore::send_saved_task(&registry, &agent).await {
                     Ok(_) => AttachResponse::ok(),
@@ -20649,4 +20680,59 @@ mod question_answer_tests {
 /// PRD #1666 §6.4: a Retry or Cancel names a message by its exact id.
 fn is_valid_message_id_text(text: &str) -> bool {
     crate::inbox::is_valid_message_id(text)
+}
+
+#[cfg(test)]
+mod send_saved_task_tests {
+    use super::*;
+
+    /// PRD #1790 review R6 / audit A3: Send saved task is carried out only
+    /// for the daemon process that listed the agent. Agent ids are per
+    /// process, so a request naming no process, or one from before a
+    /// restart, is refused rather than sent to whichever agent now holds
+    /// the id; an agent's request is refused as before.
+    #[test]
+    fn an_unpinned_or_stale_send_saved_task_is_refused() {
+        let ours = "process-b";
+        let other = crate::interrupted_work::SAVED_TASK_OTHER_PROCESS;
+        assert_eq!(
+            send_saved_task_refusal(false, None, Some(ours)),
+            Some(other)
+        );
+        assert_eq!(
+            send_saved_task_refusal(false, Some("process-a"), Some(ours)),
+            Some(other)
+        );
+        assert_eq!(
+            send_saved_task_refusal(false, Some(ours), None),
+            Some(other)
+        );
+        assert_eq!(send_saved_task_refusal(false, Some(ours), Some(ours)), None);
+        assert_eq!(
+            send_saved_task_refusal(true, Some(ours), Some(ours)),
+            Some(crate::interrupted_work::restore_refusal_sentence(
+                crate::interrupted_work::RestoreRefusal::AgentCaller
+            ))
+        );
+    }
+
+    /// The pin is an additive optional field: absent from the wire when
+    /// unset, and an older request without it still decodes (and is then
+    /// refused by the daemon).
+    #[test]
+    fn the_send_saved_task_pin_is_additive_on_the_wire() {
+        let pinned = AttachRequest::SendSavedTask {
+            agent: "1".into(),
+            caller: None,
+            instance: Some("process-b".into()),
+        };
+        let json = serde_json::to_value(&pinned).unwrap();
+        assert_eq!(json["instance"], "process-b", "{json}");
+        let mut older = json.clone();
+        older.as_object_mut().unwrap().remove("instance");
+        match serde_json::from_value::<AttachRequest>(older).unwrap() {
+            AttachRequest::SendSavedTask { instance, .. } => assert_eq!(instance, None),
+            other => panic!("{other:?}"),
+        }
+    }
 }
