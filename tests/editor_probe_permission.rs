@@ -247,6 +247,24 @@ fn probe_012_production_reader_ignores_set_editor_assumption() {
             );
         }
         #[cfg(target_os = "linux")]
+        if let Some(features) = deck_under_test_features()
+            && features.iter().any(|feature| feature == "e2e")
+        {
+            // Cargo keeps one `target/debug/dot-agent-deck` for every feature
+            // set, so a `--features e2e` build in the same checkout (a
+            // `cargo test-e2e`, a docs-screenshots run) that finishes while
+            // this test runs leaves an e2e deck where the production one was.
+            // That deck honours the assumption by design, so what it does says
+            // nothing about the production daemon this half checks.
+            eprintln!(
+                "SKIP: probe_012's production daemon half: the deck under test {} was built \
+                 with features {features:?} by a concurrent build in this checkout; rerun \
+                 once no `--features e2e` build is running",
+                common::contained_deck_binary().display()
+            );
+            return;
+        }
+        #[cfg(target_os = "linux")]
         {
             use serde_json::{Value, json};
             let value = std::env::var(ASSUME).unwrap();
@@ -331,6 +349,37 @@ fn probe_012_production_reader_ignores_set_editor_assumption() {
             String::from_utf8_lossy(&output.stderr)
         );
     }
+}
+
+/// The cargo features the deck binary this process runs was built with, as
+/// cargo's own records give them: the build in `deps/` that cargo's
+/// `target/<profile>/dot-agent-deck` is a hard link to, and that build's
+/// fingerprint. Read just after the harness took its link or copy of that
+/// file, so both name one build unless another build replaces it in between.
+/// `None` when the records do not say (cargo laid them out differently), so
+/// the caller goes on as without the check.
+#[cfg(all(not(feature = "e2e"), target_os = "linux"))]
+fn deck_under_test_features() -> Option<Vec<String>> {
+    use std::os::unix::fs::MetadataExt;
+    common::contained_deck_binary();
+    let built = std::path::Path::new(common::deck_binary_path());
+    let inode = built.metadata().ok()?.ino();
+    let profile = built.parent()?;
+    let hash = std::fs::read_dir(profile.join("deps"))
+        .ok()?
+        .filter_map(Result::ok)
+        .find_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let hash = name.strip_prefix("dot_agent_deck-")?.to_string();
+            (entry.metadata().ok()?.ino() == inode).then_some(hash)
+        })?;
+    let fingerprint = profile
+        .join(".fingerprint")
+        .join(format!("dot-agent-deck-{hash}"))
+        .join("bin-dot-agent-deck.json");
+    let record: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(fingerprint).ok()?).ok()?;
+    serde_json::from_str(record["features"].as_str()?).ok()
 }
 
 /// Scenario: Parse e2e assumption lists naming `claude@release` entries, a release nobody recorded and a number from another agent's range among them, and lists with an entry that is not one: another agent (Codex included, since the Codex activation), the agent's serialized name, a pre-release or build, a missing agent or release, an empty entry, an entry named twice. A list of valid entries gives exactly those pairs; any other entry refuses the whole list, also next to valid ones.
