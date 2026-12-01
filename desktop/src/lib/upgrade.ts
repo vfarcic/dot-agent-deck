@@ -1,4 +1,4 @@
-import { forecastSentence, type ComesBackKind } from "./agentIdentity";
+import { forecastLine, type ComesBackKind } from "./agentIdentity";
 /**
  * PRD #1487 M5 — the desktop's half of upgrading a daemon: the shapes the
  * desktop crate sends, whether to offer the action, and what the user reads.
@@ -178,7 +178,7 @@ export function stopSetLines(set: UpgradeStopSet): string[] {
     const place = [agent.paneId ? `pane ${agent.paneId}` : undefined, agent.cwd ? `in ${agent.cwd}` : undefined].filter(Boolean);
     const line = place.length ? `Agent ${agent.label} (${place.join(", ")})` : `Agent ${agent.label}`;
     /* PRD #1790 — what the restart does to it, in the TUI's words. */
-    return agent.comesBack ? `${line} — ${forecastSentence(agent.comesBack.kind)}` : line;
+    return forecastLine(line, agent.comesBack);
   });
   const roles = set.roles.map((role) => `Role ${role.role} of ${role.orchestration}, pane ${role.paneId}${role.isOrchestrator ? " (the orchestrator)" : ""}`);
   return [...agents, ...roles];

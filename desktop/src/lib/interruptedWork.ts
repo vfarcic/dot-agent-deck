@@ -653,6 +653,27 @@ function startedOverSentence(name: string): string {
   return `Started ${name} over in this worktree.`;
 }
 
+/*
+ * PRD #1790 — the automatic restore's reasons, in the words both clients
+ * show (`src/interrupted_work.rs`, word for word; CLAUDE.md rule 22).
+ */
+/** The deck stopped unexpectedly soon after it last restored agents, so it held. */
+export const AUTO_RESTORE_HELD = "The deck stopped unexpectedly soon after it last restored agents, so this time it did not bring them back. They are listed in Interrupted work.";
+/** Bringing agents back after a restart is switched off. */
+export const AUTO_RESTORE_OFF = "Bringing agents back after a restart is switched off, so this agent was not brought back.";
+/** An agent past the most the deck brings back on its own after a restart. */
+export const AUTO_RESTORE_TOO_MANY = "The deck brings back at most 64 agents on its own after a restart, and this one is past that limit.";
+/** The deck could not read its record of earlier restarts. */
+export const AUTO_RESTORE_STORE_UNREADABLE = "The deck could not read its record of earlier restarts, so it does not bring agents back on its own. They are listed in Interrupted work.";
+/** The config file exists and could not be read. */
+export const AUTO_RESTORE_CONFIG_UNREADABLE = "The deck could not read its config file, so it does not bring agents back on its own until the file is fixed. They are listed in Interrupted work.";
+/** An agent from before the computer restarted. */
+export const AUTO_RESTORE_COMPUTER_RESTARTED = "The computer restarted since this agent ran, so the deck did not bring it back.";
+/** An item's details, under an agent the automatic restore started over. */
+export const AUTO_RESTORE_OUTCOME_STARTED_OVER = "After the restart the deck started this agent over without its conversation.";
+/** An item's details, under an agent the automatic restore did not bring back. */
+export const AUTO_RESTORE_OUTCOME_NOT_RESTORED = "After the restart the deck did not bring this agent back on its own.";
+
 const RESTORE_REASON_SENTENCES: Record<string, string> = {
   "agent-cannot-resume": "The agent cannot be restored with its conversation yet.",
   "no-session-id": "The deck does not know which conversation the agent was in.",
@@ -669,8 +690,43 @@ const RESTORE_REASON_SENTENCES: Record<string, string> = {
   "not-resumed": "The deck tried to restore the agent's conversation and could not.",
   "old-process-unknown": "An older version of the deck started this agent, so the deck cannot tell whether its old process is gone.",
   restored: "The deck already brought this agent back.",
+  "auto-held": AUTO_RESTORE_HELD,
+  "auto-off": AUTO_RESTORE_OFF,
+  "auto-too-many": AUTO_RESTORE_TOO_MANY,
+  "auto-store-unreadable": AUTO_RESTORE_STORE_UNREADABLE,
+  "auto-config-unreadable": AUTO_RESTORE_CONFIG_UNREADABLE,
 };
 const RESTORE_REASON_UNKNOWN = "The agent cannot be restored.";
+
+/** One outcome of the daemon's automatic restore, as the notice and an item's details read it. */
+export interface AutoOutcome { attempt: string; name?: string; outcome: string; reason?: string; message?: string }
+
+/**
+ * `auto_outcome_reason`: why an automatic outcome started its agent over or
+ * left it — the sentence of its reason code when this app knows the code,
+ * else the daemon's own message, else none (review R12).
+ */
+export function autoOutcomeReason(outcome: AutoOutcome): string | undefined {
+  if (outcome.outcome === "restored") return undefined;
+  const code = outcome.reason;
+  let known: string | undefined;
+  if (code === "computer-restarted") known = AUTO_RESTORE_COMPUTER_RESTARTED;
+  else if (code !== undefined && code !== "unknown" && Object.hasOwn(RESTORE_REASON_SENTENCES, code)) known = RESTORE_REASON_SENTENCES[code];
+  else if (code !== undefined && code !== "unknown" && Object.hasOwn(RESTORE_REFUSAL_SENTENCES, code)) known = RESTORE_REFUSAL_SENTENCES[code];
+  if (known !== undefined) return known;
+  if (outcome.message !== undefined) return displayValue(outcome.message);
+  return code === undefined ? undefined : RESTORE_REASON_UNKNOWN;
+}
+
+/** `auto_outcome_detail`: the line an item's details show under an agent the automatic restore started over or left, and why. */
+export function autoOutcomeDetail(outcomes: readonly AutoOutcome[] | undefined, attempt: string): string | undefined {
+  const outcome = outcomes?.find((one) => one.attempt === attempt);
+  if (outcome === undefined) return undefined;
+  const label = outcome.outcome === "started_over" ? AUTO_RESTORE_OUTCOME_STARTED_OVER : outcome.outcome === "not_restored" ? AUTO_RESTORE_OUTCOME_NOT_RESTORED : undefined;
+  if (label === undefined) return undefined;
+  const why = autoOutcomeReason(outcome);
+  return why === undefined ? label : `${label} ${why}`;
+}
 
 /** `restore_reason_sentence`: a reason of a newer daemon's reads as unknown. */
 export function restoreReasonSentence(reason: string | undefined): string {
