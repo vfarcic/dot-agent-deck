@@ -6,6 +6,7 @@ import { cardStatusClass, cardStatusLabel, exactTextString } from "../lib/agentC
 import { checkedRefLabels, isCommitUrl, openableReference, referenceView } from "../lib/agentCardsTree";
 import { DISPLAY_LIMITS, clampAfter, clampText, codePointPrefix, displayText, displayTitle, domIdentity, sanitizeText } from "../lib/displayText";
 import { FLEET_LIMITS, FLEET_PREPROCESS_MARGIN, FLEET_TOO_LONG, fleetProse, fleetTypedProblem } from "../lib/fleetLimits";
+import { FLEET_UPDATED_VIEW_LINE, typedRouteWords, typedStatus } from "../lib/typedDelivery";
 import { VOICE_ACTIONS } from "../lib/voiceActions";
 import type { AgentCardCheckedRef, FleetDelivery, FleetDispatcher, FleetViews } from "../types";
 import { ExactText, ExactTextNote, IssueLabelChip } from "./AgentCard";
@@ -68,6 +69,12 @@ export interface FleetDeckControls {
    * pressed until the dispatcher's next view. Answers why not, or `undefined`.
    */
   dismissUncertain?: (dispatcher: FleetDispatcher, sourceComponentId: string) => string | undefined;
+  /**
+   * Issue #2620 — Cancel a press the deck has not typed yet (its delivery's
+   * typed state is `waiting`): nothing of it is sent. Answers why not, or
+   * `undefined`.
+   */
+  cancelPress?: (delivery: FleetDelivery) => Promise<string | undefined>;
   /** Whether a control's presses in the view shown are awaiting an answer or unconfirmed; `undefined` when neither. */
   pressStateFor?: (dispatcher: FleetDispatcher, sourceComponentId: string) => FleetPressState | undefined;
   /** Why the control's latest press, by click or by voice, was not sent, until its next press starts. */
@@ -118,6 +125,8 @@ export interface FleetMessageControls {
   restore?: (dispatcher: FleetDispatcher) => void;
   /** Issue #2616 — "I checked, clear this": the field's Not confirmed warnings go and nothing is sent. Answers why not, or `undefined`. */
   dismissWarning?: (dispatcher: FleetDispatcher) => string | undefined;
+  /** Issue #2620 — Check again: the field's latest typed message whose answer was lost, sent under its own request id, which the deck never types twice. Answers why not, or `undefined`. */
+  checkAgain?: (dispatcher: FleetDispatcher) => Promise<string | undefined>;
 }
 
 /** Issue #2616 (review round 3, R3-B1) — the outcome the deck's ledger once listed for a followed message, kept after the ledger's rolling window drops it. */
@@ -135,11 +144,15 @@ export interface FleetSentMessage {
   settled?: boolean;
   /** Its answer was lost and no listing has shown it yet: it may have been sent (review round 3, R3-B2: the warning is this request's own). */
   unconfirmed?: boolean;
+  /** Issue #2620 — that lost send went the typed way: Check again asks the deck about it under the same request id, and it offers no "I checked, clear this". */
+  typed?: boolean;
   outcome?: FleetSentOutcome;
 }
 
 /** Issue #2616 — what the message field says while a message it sent lost its answer and no listing has shown it since. */
 export const FLEET_MESSAGE_UNCONFIRMED = "Not confirmed: the deck's answer did not arrive, so this may have been sent. If it was, it shows here as sent. Once you have checked, “I checked, clear this” clears this warning and sends nothing.";
+/** Issue #2620 — the same for a message that went the typed way: Check again asks the deck about it, and it is never sent twice. */
+export const FLEET_MESSAGE_UNCONFIRMED_TYPED = "Not confirmed: the deck's answer did not arrive, so this may have been sent. Check again asks the deck about this same message: it is never sent twice.";
 
 /** Issue #2616 — one dispatcher's message field: a send in flight, why the last send was not sent, and every message it sent that is still followed. */
 export interface FleetMessageState {
@@ -175,8 +188,10 @@ export function fleetDecisionWaiting(text: string): string {
 export interface FleetPressState {
   sending: boolean;
   uncertain: boolean;
-  /** Exactly the text the latest unconfirmed press sent: what its Send again sends. */
+  /** Exactly the text the latest unconfirmed press sent: what its Check again sends. */
   uncertainText?: string;
+  /** Issue #2620 — that press went the typed way: Check again settles it, and it offers no "I checked, clear this". */
+  typed?: boolean;
 }
 
 /**
@@ -190,10 +205,13 @@ export interface FleetPressState {
  * clears the warning and sends nothing. Send again sends that press's own
  * text as a new press, which may arrive twice. No timer clears it.
  */
-export const FLEET_CONTROL_UNCERTAIN = "Not confirmed: the deck's answer did not arrive, so this may have been sent. If it was, it shows below as sent and the button stays pressed until the dispatcher sends an updated view. Send again sends this same text as a new press, so the dispatcher may get it twice. If you checked and want to press the button afresh, choose “I checked, clear this”: it clears this warning and sends nothing.";
+export const FLEET_CONTROL_UNCERTAIN = "Not confirmed: the deck's answer did not arrive, so this may have been sent. If it was, it shows below as sent and the button stays pressed until the dispatcher sends an updated view. Check again asks the deck about this same press: it is never sent twice. If you checked and want to press the button afresh, choose “I checked, clear this”: it clears this warning and sends nothing.";
 
-/** The label of the Send again an unconfirmed press offers: it says the text may be sent twice. What follows it is the text it sends. */
-const FLEET_SEND_AGAIN = "Send again (may send it twice)";
+/** Issue #2620 — the same for a press that went the typed way: Check again settles it. */
+export const FLEET_CONTROL_UNCERTAIN_TYPED = "Not confirmed: the deck's answer did not arrive, so this may have been sent. If it was, it shows below as sent and the button stays pressed until the dispatcher sends an updated view. Check again asks the deck about this same press: it is never sent twice.";
+
+/** Issue #2620 — the label of the Check again an unconfirmed press offers: it asks the deck about that same press under its own request id, so the text is never sent twice. What follows it is the text the press sent. */
+const FLEET_SEND_AGAIN = "Check again";
 
 /** The label of the dismissal an unconfirmed press offers: the user checked, and wants the button back without sending. */
 const FLEET_DISMISS_UNCERTAIN = "I checked, clear this";
@@ -201,7 +219,7 @@ const FLEET_DISMISS_UNCERTAIN = "I checked, clear this";
 /** What pressing a button by voice says while its last press is unconfirmed: nothing is sent, and how to send it anyway or clear it. */
 export function fleetPressUncertain(text: string): string {
   const shown = displayText(text, DISPLAY_LIMITS.name);
-  return `Nothing was sent: the last press of “${shown}” was not confirmed, so it may have been sent. If it was, it shows under the button as sent. To send it anyway, say “send ${shown} again”: the dispatcher may then get it twice. If you checked and want to press it afresh, say “I checked ${shown}”: that sends nothing.`;
+  return `Nothing was sent: the last press of “${shown}” was not confirmed, so it may have been sent. If it was, it shows under the button as sent. To ask the deck about it, say “check ${shown} again”: it is never sent twice.`;
 }
 
 /** What a control sends besides its text: the value at each placeholder's path. */
@@ -1139,17 +1157,54 @@ function latestDelivery(deliveries: readonly FleetDelivery[], sourceComponentId:
   return [...deliveries].reverse().find((delivery) => delivery.sourceComponentId === sourceComponentId);
 }
 
+/**
+ * Issue #2620 — where a press or message is now, in words: the typed state
+ * (waiting and why, typing, delivered, not confirmed, not sent and why,
+ * cancelled) and the route it took when the deck typed it or handed it over;
+ * a press made with an inbox verb keeps the inbox's words.
+ */
+function deliveryWords(delivery: FleetDelivery): { route?: string; state: string; cancellable: boolean } {
+  const route = typedRouteWords(delivery.route);
+  const typed = typedStatus(delivery, "the dispatcher");
+  if (typed !== undefined) return { ...(route !== undefined ? { route } : {}), state: typed.text, cancellable: typed.cancellable };
+  return { ...(route !== undefined ? { route } : {}), state: own(DELIVERY_WORDS, delivery.state) ?? delivery.state.replace(/_/g, " "), cancellable: false };
+}
+
+/** Issue #2620 — the Cancel of a press the deck has not typed yet, and why it was not cancelled. */
+function CancelPress({ delivery, controls, testId }: { delivery: FleetDelivery; controls: FleetDeckControls | undefined; testId: string }) {
+  const [why, setWhy] = useState<string | undefined>(undefined);
+  const cancel = controls?.cancelPress;
+  if (cancel === undefined) return null;
+  return (
+    <>
+      <button
+        type="button"
+        className="button secondary compact fleet-cancel-press"
+        data-testid={testId}
+        title="Takes this press off the dispatcher's queue: nothing of it is sent"
+        onClick={() => VOICE_ACTIONS.cancelFleetPress.run({ cancelFleetPress: async () => {
+          const refused = await cancel(delivery);
+          setWhy(refused);
+          return refused;
+        } }, { text: delivery.text })}
+      >Cancel</button>
+      {why !== undefined && <span className="fleet-delivery-why" role="alert">{displayText(why, DISPLAY_LIMITS.message)}</span>}
+    </>
+  );
+}
+
 /** The receipt of a sent text: the text exactly as sent, every invisible or reordering character as a marker (review of 2026-11-28, blocker 1). */
-function DeliveryLine({ delivery }: { delivery: FleetDelivery }) {
-  const state = own(DELIVERY_WORDS, delivery.state) ?? delivery.state.replace(/_/g, " ");
+function DeliveryLine({ delivery, controls }: { delivery: FleetDelivery; controls?: FleetDeckControls }) {
+  const words = deliveryWords(delivery);
   const text = clampText(delivery.text, FLEET_LIMITS.sentText);
   return (
-    <div className={`fleet-delivery is-${domIdentity(delivery.state)}`} role="status" data-testid={`fleet-view-delivery-${domIdentity(delivery.sourceComponentId)}`} title={delivery.detail ? displayTitle(delivery.detail) : undefined}>
-      <span className="fleet-delivery-state">Sent {fleetClock(delivery.sentAt)} · {state}:</span>
+    <div className={`fleet-delivery is-${domIdentity(delivery.state)}`} role="status" data-testid={`fleet-view-delivery-${domIdentity(delivery.sourceComponentId)}`} data-typed-state={delivery.typedState} title={delivery.detail ? displayTitle(delivery.detail) : undefined}>
+      <span className="fleet-delivery-state">Sent {fleetClock(delivery.sentAt)}{words.route !== undefined ? ` · ${words.route}` : ""} · {words.state}:</span>
       <span className="fleet-delivery-text"><ExactText text={text} /></span>
       <ExactTextNote text={text} />
       {/* Issue #2616 — a press the dispatcher never got holds nothing: it says so, and why, and its control works again. */}
-      {delivery.state === "not_delivered" && <span className="fleet-delivery-why">Not sent: {displayText(delivery.detail ?? "the dispatcher did not get it", DISPLAY_LIMITS.message)}</span>}
+      {delivery.state === "not_delivered" && delivery.typedState === undefined && <span className="fleet-delivery-why">Not sent: {displayText(delivery.detail ?? "the dispatcher did not get it", DISPLAY_LIMITS.message)}</span>}
+      {words.cancellable && <CancelPress delivery={delivery} controls={controls} testId={`fleet-view-cancel-${domIdentity(delivery.sourceComponentId)}`} />}
     </div>
   );
 }
@@ -1226,19 +1281,19 @@ function PromptReceipts({ node, ctx }: { node: Component; ctx: DrawContext }) {
       {refusal !== undefined && <div className="fleet-delivery is-not_delivered" role="alert" data-testid={`fleet-view-not-sent-${domIdentity(node.id)}`}>{refusal}</div>}
       {state?.uncertain === true && (
         <div className="fleet-delivery is-uncertain" role="status" data-testid={`fleet-view-uncertain-${domIdentity(node.id)}`}>
-          <span>{FLEET_CONTROL_UNCERTAIN}</span>
+          <span>{state.typed === true ? FLEET_CONTROL_UNCERTAIN_TYPED : FLEET_CONTROL_UNCERTAIN}</span>
           {sendAgain !== undefined && again !== undefined && (
             <button
               type="button"
               className="button secondary compact fleet-send-again"
               disabled={state.sending}
               aria-label={`${FLEET_SEND_AGAIN}: ${exactTextString(again).replace(/\s+/g, " ").trim()}`}
-              title="Sends exactly this text, the text of the press that was not confirmed, as a new press. If the earlier press was sent, the dispatcher gets it twice."
+              title="Asks the deck about the press that was not confirmed, under that same press's id: if the deck took it, it answers for it and sends nothing again; if it did not, this text is sent once."
               onClick={() => VOICE_ACTIONS.sendFleetControlAgain.run({ sendFleetControlAgain: () => sendAgain(ctx.dispatcher, node.id) }, { text: state.uncertainText })}
             >{FLEET_SEND_AGAIN}: <ExactText text={again} /></button>
           )}
           {sendAgain !== undefined && again !== undefined && <ExactTextNote text={again} />}
-          {dismiss !== undefined && (
+          {dismiss !== undefined && state.typed !== true && (
             <button
               type="button"
               className="button secondary compact fleet-dismiss-uncertain"
@@ -1249,7 +1304,7 @@ function PromptReceipts({ node, ctx }: { node: Component; ctx: DrawContext }) {
           )}
         </div>
       )}
-      {delivery && <DeliveryLine delivery={delivery} />}
+      {delivery && <DeliveryLine delivery={delivery} controls={ctx.controls} />}
     </>
   );
 }
@@ -1634,6 +1689,9 @@ function MessageField({ dispatcher, controls }: { dispatcher: FleetDispatcher; c
   const receipts = [...retainedFailures, ...earlierFailures, ...(receipt !== undefined ? [receipt] : [])];
   /* Each unanswered message's warning is its own (review round 3, R3-B2): it stays until a listing shows that same request. */
   const unconfirmed = followed.some((sent) => sent.unconfirmed === true);
+  /* Issue #2620 — a typed message whose answer was lost is settled by Check again; only an inbox one needs "I checked, clear this". */
+  const unconfirmedTyped = followed.some((sent) => sent.unconfirmed === true && sent.typed === true);
+  const unconfirmedInbox = followed.some((sent) => sent.unconfirmed === true && sent.typed !== true);
   const name = displayText(dispatcher.name, DISPLAY_LIMITS.name) || "the dispatcher";
   const send = (): Promise<string | undefined> => message?.send(dispatcher, draft) ?? Promise.resolve(FLEET_CANNOT_MESSAGE);
   return (
@@ -1666,8 +1724,17 @@ function MessageField({ dispatcher, controls }: { dispatcher: FleetDispatcher; c
       {state?.line !== undefined && <div className="fleet-delivery is-not_delivered" role="alert" data-testid={`fleet-view-message-not-sent-${domIdentity(dispatcher.dispatcherPaneId)}`}>{displayText(state.line, DISPLAY_LIMITS.message)}</div>}
       {unconfirmed && (
         <div className="fleet-delivery is-uncertain" role="alert" data-testid={`fleet-view-message-unconfirmed-${domIdentity(dispatcher.dispatcherPaneId)}`}>
-          <span>{FLEET_MESSAGE_UNCONFIRMED}</span>
-          {message?.dismissWarning !== undefined && (
+          <span>{unconfirmedInbox ? FLEET_MESSAGE_UNCONFIRMED : FLEET_MESSAGE_UNCONFIRMED_TYPED}</span>
+          {unconfirmedTyped && message?.checkAgain !== undefined && (
+            <button
+              type="button"
+              className="button secondary compact fleet-send-again"
+              disabled={state?.sending === true}
+              title="Asks the deck about the message that was not confirmed, under that same message's id: if the deck took it, it answers for it and sends nothing again; if it did not, the message is sent once."
+              onClick={() => VOICE_ACTIONS.checkFleetMessageAgain.run({ checkFleetMessageAgain: () => message.checkAgain!(dispatcher) })}
+            >{FLEET_SEND_AGAIN}</button>
+          )}
+          {unconfirmedInbox && message?.dismissWarning !== undefined && (
             <button
               type="button"
               className="button secondary compact fleet-dismiss-uncertain"
@@ -1679,14 +1746,20 @@ function MessageField({ dispatcher, controls }: { dispatcher: FleetDispatcher; c
       )}
       {receipts.length > 0 && (
         <div className="fleet-message-receipts" role="status" data-testid={`fleet-view-message-receipt-${domIdentity(dispatcher.dispatcherPaneId)}`}>
-          {receipts.map((delivery) => (
-            <div key={delivery.requestId} className={`fleet-delivery is-${domIdentity(delivery.state)}`}>
-              <span className="fleet-delivery-state">Sent {fleetClock(delivery.sentAt)} · {own(DELIVERY_WORDS, delivery.state) ?? delivery.state.replace(/_/g, " ")}</span>
-              {delivery.state === "not_delivered" && <span className="fleet-delivery-why">Not sent: {displayText(delivery.detail ?? "the dispatcher did not get it", DISPLAY_LIMITS.message)}</span>}
-            </div>
-          ))}
+          {receipts.map((delivery) => {
+            const words = deliveryWords(delivery as FleetDelivery);
+            return (
+              <div key={delivery.requestId} className={`fleet-delivery is-${domIdentity(delivery.state)}`} data-typed-state={"typedState" in delivery ? delivery.typedState : undefined}>
+                <span className="fleet-delivery-state">Sent {fleetClock(delivery.sentAt)}{words.route !== undefined ? ` · ${words.route}` : ""} · {words.state}</span>
+                {delivery.state === "not_delivered" && !("typedState" in delivery && delivery.typedState !== undefined) && <span className="fleet-delivery-why">Not sent: {displayText(delivery.detail ?? "the dispatcher did not get it", DISPLAY_LIMITS.message)}</span>}
+                {words.cancellable && <CancelPress delivery={delivery as FleetDelivery} controls={controls} testId={`fleet-view-message-cancel-${domIdentity(dispatcher.dispatcherPaneId)}`} />}
+              </div>
+            );
+          })}
         </div>
       )}
+      {/* Issue #2620 — what the deck adds under every press and message it sends this dispatcher, shown so nothing it types is hidden. */}
+      <p className="fleet-updated-view-line" data-testid={`fleet-view-updated-line-${domIdentity(dispatcher.dispatcherPaneId)}`}>Every press and message also sends {name} this line: “{FLEET_UPDATED_VIEW_LINE}”</p>
     </div>
   );
 }
@@ -1724,7 +1797,7 @@ function DispatcherView({ dispatcher, controls, values, setValue }: { dispatcher
         : dispatcher.view
         ? <div className="fleet-surface"><Node id="root" ctx={ctx} />{view.cut && <p className="fleet-empty" role="note" data-testid="fleet-view-cut">Part of this view is not drawn: it is larger or deeper than Fleet draws. Ask the dispatcher for a smaller view.</p>}</div>
         : <p className="fleet-empty">This dispatcher has not sent a view yet. Opening Fleet asked it for one; it shows here when it arrives.</p>}
-      {orphaned.length > 0 && <div className="fleet-sent">{orphaned.map((delivery) => <DeliveryLine key={delivery.requestId} delivery={delivery} />)}</div>}
+      {orphaned.length > 0 && <div className="fleet-sent">{orphaned.map((delivery) => <DeliveryLine key={delivery.requestId} delivery={delivery} controls={controls} />)}</div>}
       <MessageField dispatcher={dispatcher} controls={controls} />
     </article>
   );

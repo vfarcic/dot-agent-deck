@@ -2926,22 +2926,24 @@ try_saying  = "press {text}"
 
 # PRD #2557 — a Fleet button whose last press was not confirmed (its answer
 # did not arrive, so it may have been sent) waits until a listing shows that
-# press sent; this sends its text again as a new press, which the dispatcher
-# may then get twice. Pressing it with `press_fleet_control` is refused.
+# press sent. Issue #2620: Check again asks the deck about that same press
+# under its own request id, which the deck answers with the first press's
+# result, so the dispatcher never gets it twice. Pressing it with
+# `press_fleet_control` is refused.
 [[commands]]
 id          = "send_fleet_control_again"
-description = """Send the text of one button of a dispatcher's view on the agent dashboard's Fleet view again,
-after its last press was not confirmed and the button says it may have been sent. It is sent as a
-new press, so the dispatcher may get the text twice. Use only when the user says "send <the
-button's text> again", "press <text> again" or "resend <text>" while the Fleet view is shown. Set
-`text` to the words of the button's text exactly as the user said them, without punctuation such as
-`#`. A first press of a button, "press <text>" or "send <text>", is `press_fleet_control`."""
+description = """Check again on one button of a dispatcher's view on the agent dashboard's Fleet view whose last
+press was not confirmed and which says it may have been sent: the deck is asked about that same press, so
+the dispatcher never gets the text twice. Use only when the user says "check <the button's text> again",
+"send <text> again", "press <text> again" or "resend <text>" while the Fleet view is shown. Set `text` to
+the words of the button's text exactly as the user said them, without punctuation such as `#`. A first
+press of a button, "press <text>" or "send <text>", is `press_fleet_control`."""
 invoke      = "sendFleetControlAgain"
 screens     = ["overview"]
-unavailable_hint = "a Fleet view's buttons are sent again on the agent dashboard's Fleet view"
-report      = "Sent {text} again."
-asks_to     = "send a Fleet view button's text again, possibly twice"
-try_saying  = "send {text} again"
+unavailable_hint = "a Fleet view's buttons are checked again on the agent dashboard's Fleet view"
+report      = "Checked {text} again."
+asks_to     = "check again on a Fleet view button's unconfirmed press"
+try_saying  = "check {text} again"
 
   [[commands.params]]
   name = "text"
@@ -3116,6 +3118,52 @@ unavailable_hint = "a message warning is cleared on the agent dashboard's Fleet 
 report      = "Cleared the message warning. Nothing was sent."
 asks_to     = "clear the Not confirmed warning of a Fleet message field"
 try_saying  = "clear the message warning"
+
+  [[commands.params]]
+  name = "agent"
+  kind = "agent_ref"
+  optional = true
+
+# Issue #2620 — Cancel on a press the deck has not typed yet: a button's press
+# or a message waiting for its dispatcher (busy, or text in its input box) is
+# taken off the queue, and nothing of it is sent.
+[[commands]]
+id          = "cancel_fleet_press"
+description = """Cancel a press on the agent dashboard's Fleet view that is still waiting to be typed into its
+dispatcher (a button's press or a message from the "Message the dispatcher" field, shown with "Waiting"
+and a Cancel button): nothing of it is sent. Use when the user says "cancel <the press's text>" or
+"cancel the press <text>" while the Fleet view is shown. Set `text` to the words of the press's text
+exactly as the user said them, without punctuation such as `#`. Clearing a "Not confirmed" warning is
+`dismiss_fleet_uncertain`; stopping an agent is not this one."""
+invoke      = "cancelFleetPress"
+screens     = ["overview"]
+unavailable_hint = "a waiting Fleet press is cancelled on the agent dashboard's Fleet view"
+report      = "Cancelled {text}. Nothing was sent."
+asks_to     = "cancel a Fleet press that is waiting to be typed"
+try_saying  = "cancel {text}"
+
+  [[commands.params]]
+  name = "text"
+  kind = "card_action"
+
+# Issue #2620 — Check again on a "Message the dispatcher" field whose message
+# lost its answer: the deck is asked about that same message under its own
+# request id, so the dispatcher never gets it twice.
+[[commands]]
+id          = "check_fleet_message_again"
+description = """Check again on the "Not confirmed" message under a dispatcher's "Message the dispatcher" field on the
+agent dashboard's Fleet view, as the warning's Check again button does: the deck is asked about that same
+message, so the dispatcher never gets it twice. Use when the user says "check my message again" or "check
+the message again" while the Fleet view is shown. When the Fleet view shows several dispatchers and the
+user names one ("check my message to the release dispatcher again"), set `agent` to that dispatcher the way
+`open_agent` does; leave `agent` empty when they name none. Sending a new message is
+`message_fleet_dispatcher`."""
+invoke      = "checkFleetMessageAgain"
+screens     = ["overview"]
+unavailable_hint = "a Fleet message is checked again on the agent dashboard's Fleet view"
+report      = "Checked your message again."
+asks_to     = "check again on a Fleet message that was not confirmed"
+try_saying  = "check my message again"
 
   [[commands.params]]
   name = "agent"

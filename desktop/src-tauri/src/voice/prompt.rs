@@ -825,6 +825,8 @@ pub(crate) mod tests {
                 "message_fleet_dispatcher".to_string(),
                 "restore_fleet_message".to_string(),
                 "dismiss_fleet_message_warning".to_string(),
+                "cancel_fleet_press".to_string(),
+                "check_fleet_message_again".to_string(),
                 "open_fleet_reference".to_string(),
                 "toggle_fleet_item".to_string(),
                 "show_agent_card".to_string(),

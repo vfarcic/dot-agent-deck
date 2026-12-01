@@ -785,6 +785,10 @@ export function useDeckRuntime(): DeckRuntimeState {
   const sendFleetViewMessage = useMemo(() => (typeof bridge.sendFleetViewMessage === "function"
     ? async (request: FleetViewMessageRequest, deckId?: string) => bridge.sendFleetViewMessage!(request, fleetDeckOf(request.dispatcherPaneId, deckId))
     : undefined), [bridge, fleetDeckOf]);
+  /* Issue #2620 — Cancel on a press the deck has not typed yet, for Fleet and the cards alike. */
+  const cancelTypedPress = useMemo(() => (typeof bridge.cancelTypedPress === "function"
+    ? async (deliveryId: string, deckId: string) => bridge.cancelTypedPress!(deliveryId, deckId)
+    : undefined), [bridge]);
   /* PRD #2557 round 15 — the presses the deck has not confirmed live here,
      above the dashboard, so an unconfirmed press keeps its button disabled
      when the overview is left and opened again. Every listing settles what
@@ -856,6 +860,7 @@ export function useDeckRuntime(): DeckRuntimeState {
     ...(requestFleetView ? { requestFleetView } : {}),
     ...(sendFleetControl ? { sendFleetControl } : {}),
     ...(sendFleetViewMessage ? { sendFleetViewMessage } : {}),
+    ...(cancelTypedPress ? { cancelTypedPress } : {}),
     /* The presses' and the message fields' store (PR #2622 review), wherever either can send. */
     ...(sendFleetControl || sendFleetViewMessage ? { fleetPresses } : {}),
     ...(invokeCardAction ? { invokeCardAction } : {}),

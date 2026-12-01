@@ -227,6 +227,11 @@ pub enum FailReason {
     /// The deck typed the text and could neither submit it nor take it back:
     /// it may still be in the agent's input box.
     LeftInInput,
+    /// The deck typed nothing: the agent's start-up screen ended without the
+    /// deck recognising it (Claude Code's `--ax-screen-reader` mode draws no
+    /// release), so it never will type into this agent. A new press to it
+    /// goes to its inbox.
+    ScreenNotRecognised,
     /// A reason a newer deck names.
     #[serde(other)]
     Unknown,
@@ -508,6 +513,66 @@ impl TypedLedger {
             ..TypedLedger::default()
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// A card press's answer, for a client that reads the card verbs' results
+// ---------------------------------------------------------------------------
+
+/// Issue #2620: the typed verb refused the press because its action sends
+/// no text, so it keeps the inbox verb (a close, an open).
+pub fn sends_no_text(result: &TypedPressResult) -> bool {
+    result.outcome == OUTCOME_REFUSED
+        && result.code.as_deref() == Some(CODE_CARD_REFUSED)
+        && result.message.as_deref().is_some_and(|m| {
+            m.starts_with(&format!("{}:", crate::agent_cards::CODE_CLIENT_SIDE_ACTION))
+        })
+}
+
+/// Issue #2620: a typed press's answer as `invoke-card-action` answers, for
+/// a client that reads the card verb's result (the desktop): accepted is
+/// `sent`, with the delivery's id as the message id (an inbox message's id on
+/// the inbox route), and a refusal carries the card path's own code where it
+/// has one. The press's state is read from the card's deliveries.
+pub fn typed_card_result(result: &TypedPressResult) -> crate::agent_cards::CardActionResult {
+    if result.outcome == OUTCOME_ACCEPTED {
+        return crate::agent_cards::CardActionResult {
+            request_id: result.request_id.clone(),
+            outcome: "sent".into(),
+            message_id: result.delivery_id.clone(),
+            kept_worktree: None,
+            code: None,
+            message: result.message.clone(),
+            entry_revision: result.entry_revision,
+        };
+    }
+    let message = result.message.as_deref().unwrap_or("refused");
+    let (code, message) = match result.code.as_deref() {
+        Some(CODE_CARD_REFUSED) => message
+            .split_once(": ")
+            .unwrap_or((CODE_CARD_REFUSED, message)),
+        Some(code) => (code, message),
+        None => ("refused", message),
+    };
+    crate::agent_cards::CardActionResult::refused(&result.request_id, code, message)
+}
+
+/// Issue #2620: an executed `typed-card-action-batch` refused its entries
+/// because the action sends no text (a close), and delivered none, so the
+/// whole request keeps the inbox verb, `invoke-card-action-batch`.
+pub fn typed_batch_sends_no_text(result: &crate::agent_cards::CardBatchResult) -> bool {
+    let client_side = format!("{}:", crate::agent_cards::CODE_CLIENT_SIDE_ACTION);
+    !result
+        .entries
+        .iter()
+        .any(|e| e.outcome == crate::agent_cards::BATCH_DELIVERED)
+        && result.entries.iter().any(|e| {
+            e.outcome == crate::agent_cards::BATCH_FAILED
+                && e.code.as_deref() == Some(CODE_CARD_REFUSED)
+                && e.message
+                    .as_deref()
+                    .is_some_and(|m| m.starts_with(&client_side))
+        })
 }
 
 // ---------------------------------------------------------------------------
@@ -1553,5 +1618,64 @@ mod tests {
         assert!(store.start_typing(&d.id));
         assert!(!store.note_prompt("a", "hi there"));
         assert_eq!(store.get(&d.id).unwrap().state, TypedState::Typing);
+    }
+
+    /// Scenario: read a typed card press's answers as a card client does. An accepted press reads as `sent` with the delivery id; a refusal keeps the card path's own code; a refusal because the action sends no text (a close) is told apart, and so is a batch whose entries were all refused for it with none delivered (issue #2620).
+    #[test]
+    fn typed_delivery_a_card_client_reads_a_typed_answer_as_the_card_verb_s() {
+        use crate::agent_cards::{
+            BATCH_DELIVERED, BATCH_FAILED, CODE_CLIENT_SIDE_ACTION, CardBatchOutcome,
+            CardBatchResult,
+        };
+        let accepted = TypedPressResult {
+            request_id: "r".into(),
+            outcome: OUTCOME_ACCEPTED.into(),
+            delivery_id: Some("t-1".into()),
+            message: Some("checkout-retry".into()),
+            ..TypedPressResult::default()
+        };
+        let card = typed_card_result(&accepted);
+        assert_eq!(card.outcome, "sent");
+        assert_eq!(card.message_id.as_deref(), Some("t-1"));
+        assert!(!sends_no_text(&accepted));
+        let stale = TypedPressResult {
+            request_id: "r".into(),
+            outcome: OUTCOME_REFUSED.into(),
+            code: Some(CODE_CARD_REFUSED.into()),
+            message: Some("stale_action: the action changed".into()),
+            ..TypedPressResult::default()
+        };
+        let card = typed_card_result(&stale);
+        assert_eq!(card.code.as_deref(), Some("stale_action"));
+        assert_eq!(card.message.as_deref(), Some("the action changed"));
+        assert!(!sends_no_text(&stale));
+        let close = TypedPressResult {
+            message: Some(format!("{CODE_CLIENT_SIDE_ACTION}: Close sends no text")),
+            ..stale
+        };
+        assert!(sends_no_text(&close));
+        let entry = |outcome: &str, code: &str, message: &str| CardBatchOutcome {
+            outcome: outcome.into(),
+            code: Some(code.into()),
+            message: Some(message.into()),
+            ..CardBatchOutcome::default()
+        };
+        let client_side = format!("{CODE_CLIENT_SIDE_ACTION}: Close sends no text");
+        let closes = CardBatchResult {
+            request_id: "b".into(),
+            entries: vec![
+                entry(BATCH_FAILED, CODE_CARD_REFUSED, "stale_action: changed"),
+                entry(BATCH_FAILED, CODE_CARD_REFUSED, &client_side),
+            ],
+        };
+        assert!(typed_batch_sends_no_text(&closes));
+        let mixed = CardBatchResult {
+            entries: vec![
+                entry(BATCH_DELIVERED, "", ""),
+                entry(BATCH_FAILED, CODE_CARD_REFUSED, &client_side),
+            ],
+            ..closes
+        };
+        assert!(!typed_batch_sends_no_text(&mixed));
     }
 }

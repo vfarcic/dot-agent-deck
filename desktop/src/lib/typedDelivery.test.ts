@@ -1,0 +1,90 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+
+import { deliverySentence, cardPressCancellable } from "./agentCards";
+import { FleetControlUnanswered, isTypedUnanswered } from "./bridge";
+import { FLEET_UPDATED_VIEW_LINE, cardTypedLedger, typedFailWords, typedRouteWords, typedStatus, typedWaitWords } from "./typedDelivery";
+
+/*
+ * Issue #2620 — what a press says once the deck types it into the agent's
+ * input box (or hands it to the agent's integration): the words the Fleet
+ * view and the agent cards share.
+ */
+describe("typed delivery words (issue #2620)", () => {
+  /// Scenario: a press waits for each reason the daemon names; each reads as "Waiting:" and a plain reason the user can act on, and only a waiting press can be cancelled.
+  it("says why a waiting press waits, in the user's words, and offers Cancel only while it waits", () => {
+    const reasons: Record<string, RegExp> = {
+      agent_busy: /the dispatcher is busy\. It is sent when the dispatcher is idle/,
+      agent_not_ready: /at a prompt or a dialog/,
+      input_not_empty: /you have text in its input box/,
+      cannot_check_input: /can't check that its input box is empty/,
+      paste_open: /paste/,
+      cannot_type: /can't type into the dispatcher/,
+      screen_not_recognised: /doesn't recognise its screen/,
+      behind_earlier: /behind an earlier press/,
+    };
+    for (const [reason, words] of Object.entries(reasons)) {
+      const status = typedStatus({ route: "typed", typedState: "waiting", waitReason: reason }, "the dispatcher");
+      expect(status?.text, reason).toMatch(/^Waiting: /);
+      expect(status?.text, reason).toMatch(words);
+      expect(status?.cancellable, reason).toBe(true);
+    }
+    expect(typedWaitWords("a_reason_from_a_newer_deck", "the dispatcher")).toBe("Waiting.");
+  });
+
+  /// Scenario: a press is typing, handed over, delivered, typed but not confirmed, failed for each reason, and cancelled; each reads as its own words and none can be cancelled.
+  it("says where a press is once it stopped waiting, and why one failed", () => {
+    expect(typedStatus({ route: "typed", typedState: "typing" }, "the dispatcher")?.text).toBe("Typing into its input box…");
+    expect(typedStatus({ route: "native", typedState: "typing" }, "the dispatcher")?.text).toBe("Handed to the dispatcher…");
+    expect(typedStatus({ route: "typed", typedState: "delivered" }, "the dispatcher")?.text).toBe("Delivered");
+    expect(typedStatus({ route: "typed", typedState: "unconfirmed" }, "the dispatcher")?.text).toBe("Typed, not confirmed — check its pane");
+    expect(typedStatus({ route: "typed", typedState: "cancelled" }, "the dispatcher")?.text).toBe("Cancelled: nothing was sent");
+    expect(typedFailWords("left_in_input", "the dispatcher")).toBe("Not sent: the text was left in its input box. Check its pane.");
+    expect(typedFailWords("agent_gone", "the dispatcher")).toMatch(/the dispatcher exited or was replaced/);
+    expect(typedFailWords("view_replaced", "the dispatcher")).toMatch(/newer view/);
+    expect(typedFailWords("not_taken", "the dispatcher")).toMatch(/did not take it/);
+    expect(typedFailWords("screen_not_recognised", "the dispatcher")).toMatch(/goes to its inbox/);
+    for (const state of ["typing", "delivered", "unconfirmed", "failed", "cancelled"]) {
+      expect(typedStatus({ route: "typed", typedState: state }, "x")?.cancellable, state).toBe(false);
+    }
+  });
+
+  /// Scenario: a press made with an inbox verb carries no typed state, so it keeps the inbox's words; each route reads as how the press reached its agent, the inbox route with why.
+  it("names the route a press took, and leaves an inbox verb's press to the inbox words", () => {
+    expect(typedStatus({}, "the dispatcher")).toBeUndefined();
+    expect(typedStatus({ route: "inbox" }, "the dispatcher")).toBeUndefined();
+    expect(typedRouteWords("typed")).toBe("typed into its input box");
+    expect(typedRouteWords("native")).toBe("sent as your message");
+    expect(typedRouteWords("inbox")).toMatch(/^sent to its inbox: the deck can't type into this agent/);
+    expect(typedRouteWords(undefined)).toBeUndefined();
+  });
+
+  /// Scenario: a card's delivery in snake_case reads in the same words as a Fleet press, with the card's name as the agent, and a card press made with the inbox verb keeps "Queued for the agent".
+  it("reads a card's delivery in the same words", () => {
+    const waiting = { state: "queued" as const, detail: null, route: "typed", typed_state: "waiting", wait_reason: "agent_busy" };
+    expect(cardTypedLedger(waiting)).toEqual({ route: "typed", typedState: "waiting", waitReason: "agent_busy" });
+    expect(deliverySentence(waiting, "checkout-retry")).toBe("Waiting: checkout-retry is busy. It is sent when checkout-retry is idle. (typed into its input box)");
+    expect(cardPressCancellable(waiting)).toBe(true);
+    expect(deliverySentence({ state: "delivered", detail: null, route: "native", typed_state: "delivered" })).toBe("Delivered (sent as your message)");
+    expect(cardPressCancellable({ route: "native", typed_state: "delivered" })).toBe(false);
+    expect(deliverySentence({ state: "queued", detail: null })).toBe("Queued for the agent");
+    expect(deliverySentence({ state: "queued", detail: null, route: "inbox" })).toMatch(/^Queued for the agent \(sent to its inbox/);
+  });
+
+  /// Scenario: the line the desktop shows under the view is the very line the daemon types under every press and message.
+  it("shows the daemon's own updated-view line", () => {
+    const daemon = readFileSync(resolve("../src/fleet_view_store.rs"), "utf8");
+    const line = /pub const UPDATED_VIEW_LINE: &str =\s*"([^"]+)";/.exec(daemon)?.[1];
+    expect(line).toBe(FLEET_UPDATED_VIEW_LINE);
+  });
+
+  /// Scenario: the backend marks an unanswered press that went the typed way; the bridge's error says so, so the press offers Check again and no "I checked, clear this".
+  it("tells a typed press's lost answer from an inbox one's", () => {
+    expect(isTypedUnanswered(new FleetControlUnanswered("lost", true))).toBe(true);
+    expect(isTypedUnanswered(new FleetControlUnanswered("lost"))).toBe(false);
+    expect(isTypedUnanswered(new Error("lost"))).toBe(false);
+    const backend = readFileSync(resolve("src-tauri/src/lib.rs"), "utf8");
+    expect(backend).toMatch(/const FLEET_TYPED_UNANSWERED: &str = "\(typed\)";/);
+  });
+});

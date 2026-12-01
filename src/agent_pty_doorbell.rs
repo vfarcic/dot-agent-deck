@@ -300,6 +300,21 @@ impl AgentPtyRegistry {
         })
     }
 
+    /// Issue #2620: whether the start-up window in which `agent_id`'s
+    /// generation in `pane_id` could latch its release from its header has
+    /// closed (its first prompt, the byte limit, its exit, or the scanner
+    /// dropped), so a release it has not latched by now it never will.
+    /// `None` when the pane holds no such generation.
+    pub fn release_window_closed(&self, pane_id: &str, agent_id: &str) -> Option<bool> {
+        let generation = self.doorbell_generation(pane_id, agent_id)?;
+        let state = generation
+            .bus
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        Some(state.release.closed().is_some())
+    }
+
     /// What the doorbell may type into `generation` under, or the clause
     /// that holds it (plan §4.6): the activation table over the
     /// generation's effective agent type and latched release, with the e2e

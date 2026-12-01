@@ -1,0 +1,103 @@
+/**
+ * Issue #2620 — what a press says once the deck types it into the agent's
+ * input box (or hands it to the agent's integration) instead of posting it to
+ * the agent's inbox: the route it took, where it is now, why it waits, and
+ * why it failed, in the words the Fleet view and the agent cards both show.
+ * The daemon's words come from `src/typed_delivery.rs` (`Route`,
+ * `TypedState`, `WaitReason`, `FailReason`); a word this build does not know
+ * reads as the plain state.
+ */
+
+/** The typed-delivery fields of one press, as the Fleet listing (camelCase) and the cards (snake_case, through {@link cardTypedLedger}) carry them. */
+export interface TypedLedger {
+  route?: string;
+  typedState?: string;
+  waitReason?: string;
+  failReason?: string;
+  typedText?: string;
+}
+
+/** A card delivery's typed fields as the cards spell them. */
+export interface CardTypedFields {
+  route?: string;
+  typed_state?: string;
+  wait_reason?: string;
+  fail_reason?: string;
+  typed_text?: string;
+}
+
+/** A card delivery's typed fields as {@link TypedLedger}. */
+export function cardTypedLedger(delivery: CardTypedFields): TypedLedger {
+  return {
+    ...(delivery.route !== undefined ? { route: delivery.route } : {}),
+    ...(delivery.typed_state !== undefined ? { typedState: delivery.typed_state } : {}),
+    ...(delivery.wait_reason !== undefined ? { waitReason: delivery.wait_reason } : {}),
+    ...(delivery.fail_reason !== undefined ? { failReason: delivery.fail_reason } : {}),
+    ...(delivery.typed_text !== undefined ? { typedText: delivery.typed_text } : {}),
+  };
+}
+
+/**
+ * Issue #2620 — the line the deck adds under every Fleet press and message
+ * it types (`UPDATED_VIEW_LINE` in `src/fleet_view_store.rs`, which a test
+ * reads), shown to the user under the view so nothing typed is hidden.
+ */
+export const FLEET_UPDATED_VIEW_LINE = "After acting on this press, send an updated fleet view with dot-agent-deck fleet send.";
+
+/** How the press reached its agent, as a phrase; `undefined` for a press made with an inbox verb. */
+export function typedRouteWords(route: string | undefined): string | undefined {
+  switch (route) {
+    case "typed": return "typed into its input box";
+    case "native": return "sent as your message";
+    case "inbox": return "sent to its inbox: the deck can't type into this agent";
+    default: return undefined;
+  }
+}
+
+/** Why a waiting press waits, in the user's words; `who` is the receiving agent ("the dispatcher", or a card's name). */
+export function typedWaitWords(reason: string | undefined, who: string): string {
+  switch (reason) {
+    case "agent_busy": return `Waiting: ${who} is busy. It is sent when ${who} is idle.`;
+    case "agent_not_ready": return `Waiting: ${who} is at a prompt or a dialog in its pane. It is sent once that is answered.`;
+    case "input_not_empty": return "Waiting: you have text in its input box. Submit or clear it in its pane, and this is sent.";
+    case "cannot_check_input": return "Waiting: the deck can't check that its input box is empty. Submit or clear what is in it in its pane.";
+    case "paste_open": return "Waiting: a paste into its pane has not finished.";
+    case "cannot_type": return `Waiting: the deck can't type into ${who} right now. Check its pane.`;
+    case "screen_not_recognised": return "Waiting: the deck doesn't recognise its screen yet, so it can't type into it.";
+    case "behind_earlier": return `Waiting: behind an earlier press to ${who}.`;
+    default: return "Waiting.";
+  }
+}
+
+/** Why a failed press was not sent, in the user's words. */
+export function typedFailWords(reason: string | undefined, who: string): string {
+  switch (reason) {
+    case "agent_gone": return `Not sent: ${who} exited or was replaced before it was sent.`;
+    case "view_replaced": return "Not sent: the dispatcher sent a newer view first. Press again in the new view if you still want it.";
+    case "not_taken": return `Not sent: ${who} did not take it.`;
+    case "left_in_input": return "Not sent: the text was left in its input box. Check its pane.";
+    case "screen_not_recognised": return "Not sent: the deck doesn't recognise its screen, so it typed nothing. Press again and it goes to its inbox.";
+    default: return "Not sent.";
+  }
+}
+
+/** Where a typed or native press is now: what it says, and whether it can still be cancelled. */
+export interface TypedStatus {
+  text: string;
+  /** Only a waiting press can be cancelled: the deck has typed nothing of it yet. */
+  cancellable: boolean;
+}
+
+/** Where the press is now; `undefined` when it carries no typed state (an inbox press, or an older daemon's). */
+export function typedStatus(ledger: TypedLedger, who: string): TypedStatus | undefined {
+  switch (ledger.typedState) {
+    case undefined: return undefined;
+    case "waiting": return { text: typedWaitWords(ledger.waitReason, who), cancellable: true };
+    case "typing": return { text: ledger.route === "native" ? `Handed to ${who}…` : "Typing into its input box…", cancellable: false };
+    case "delivered": return { text: "Delivered", cancellable: false };
+    case "unconfirmed": return { text: "Typed, not confirmed — check its pane", cancellable: false };
+    case "failed": return { text: typedFailWords(ledger.failReason, who), cancellable: false };
+    case "cancelled": return { text: "Cancelled: nothing was sent", cancellable: false };
+    default: return { text: ledger.typedState.replace(/_/g, " "), cancellable: false };
+  }
+}

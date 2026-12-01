@@ -3001,6 +3001,36 @@ pub struct FleetDeliveryDto {
     /// which no component of a view may have, and the revision shown when it
     /// was sent.
     pub revision: u64,
+    /// Issue #2620: how the press reached the dispatcher (`typed`, `native`
+    /// or `inbox`); absent for a press made with an inbox verb.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route: Option<String>,
+    /// Issue #2620: the typed or native route's state (`waiting`, `typing`,
+    /// `delivered`, `unconfirmed`, `failed`, `cancelled`), why it waits, and
+    /// why it failed, as the daemon spells them. A word this build does not
+    /// know reads `unknown`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub typed_state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wait_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fail_reason: Option<String>,
+    /// Issue #2620: exactly what is typed, or handed to the dispatcher's
+    /// integration: the shown text and the line asking for an updated view.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub typed_text: Option<String>,
+}
+
+/// Issue #2620: a typed-delivery word as the daemon spells it on the wire
+/// (`agent_busy`), or `unknown` for one an older build of this crate decoded
+/// as unknown.
+fn typed_word<T: Serialize>(value: &Option<T>) -> Option<String> {
+    value.as_ref().map(|value| {
+        serde_json::to_value(value)
+            .ok()
+            .and_then(|value| value.as_str().map(str::to_string))
+            .unwrap_or_else(|| "unknown".to_string())
+    })
 }
 
 /// PRD #2557: the daemon's answer to `request_fleet_view`.
@@ -3470,6 +3500,15 @@ impl FleetDispatcherDto {
                         String::new()
                     },
                     revision: delivery.revision,
+                    route: typed_word(&delivery.typed.route),
+                    typed_state: typed_word(&delivery.typed.typed_state),
+                    wait_reason: typed_word(&delivery.typed.wait_reason),
+                    fail_reason: typed_word(&delivery.typed.fail_reason),
+                    typed_text: delivery
+                        .typed
+                        .typed_text
+                        .as_deref()
+                        .map(|text| fleet_clamp(text, MAX_SENT_TEXT_CHARS + 200)),
                 })
                 .collect(),
         })
@@ -7397,6 +7436,49 @@ mod fleet_view_dto_tests {
     /// The catalog's own example view, which the deck's validator accepts.
     fn example_view() -> serde_json::Value {
         serde_json::from_str(dot_agent_deck::fleet_view::EXAMPLE_VIEW).unwrap()
+    }
+
+    /// Issue #2620: a press the deck typed carries its route, typed state,
+    /// wait and fail reasons and typed text to the webview in camelCase, a
+    /// word a newer daemon names reads `unknown`, and a press made with an
+    /// inbox verb carries none of them.
+    #[test]
+    fn a_typed_press_carries_its_route_and_state_to_the_webview() {
+        let list = listing(
+            serde_json::Value::Null,
+            json!([
+                {"request_id": "r1", "source_component_id": "go", "text": "Merge it",
+                 "sent_at": "2026-11-28T13:20:00Z", "state": "queued", "message_id": "t-1", "revision": 1,
+                 "route": "typed", "typed_state": "waiting", "wait_reason": "agent_busy",
+                 "typed_text": "Merge it\nAfter acting on this press, send an updated fleet view with dot-agent-deck fleet send."},
+                {"request_id": "r2", "source_component_id": "go", "text": "Hold it",
+                 "sent_at": "2026-11-28T13:21:00Z", "state": "not_delivered", "message_id": "t-2", "revision": 1,
+                 "route": "typed", "typed_state": "failed", "fail_reason": "a_reason_from_a_newer_deck"},
+                {"request_id": "r3", "source_component_id": "go", "text": "Old",
+                 "sent_at": "2026-11-28T13:22:00Z", "state": "queued", "message_id": "m-3", "revision": 1}
+            ]),
+        );
+        let (wire, _) = admitted(list);
+        let deliveries = wire["dispatchers"][0]["deliveries"].as_array().unwrap();
+        assert_eq!(deliveries[0]["route"], "typed");
+        assert_eq!(deliveries[0]["typedState"], "waiting");
+        assert_eq!(deliveries[0]["waitReason"], "agent_busy");
+        assert!(
+            deliveries[0]["typedText"]
+                .as_str()
+                .unwrap()
+                .starts_with("Merge it\n")
+        );
+        assert_eq!(deliveries[1]["failReason"], "unknown");
+        for field in [
+            "route",
+            "typedState",
+            "waitReason",
+            "failReason",
+            "typedText",
+        ] {
+            assert!(deliveries[2].get(field).is_none(), "{field}");
+        }
     }
 
     /// One dispatcher's listing, with `view` and `deliveries` as given.

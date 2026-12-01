@@ -1836,6 +1836,20 @@ async fn fleet_view_control(
     let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
     let daemon = state.daemon.trusted(scope.endpoint()).await?;
     daemon.require_compatible()?;
+    // Issue #2620: typed into the dispatcher's input box (or handed to its
+    // integration) when the daemon offers it; an older daemon takes the
+    // inbox verb exactly as before.
+    let typed = dot_agent_deck::typed_delivery::TypedPressRequest {
+        request_id: request_id.clone(),
+        press: dot_agent_deck::typed_delivery::PressSource::FleetControl {
+            dispatcher_pane_id: dispatcher_pane_id.clone(),
+            revision,
+            view_id: view_id.clone(),
+            source_component_id: source_component_id.clone(),
+            text: text.clone(),
+            values: values.clone(),
+        },
+    };
     let request = dot_agent_deck::fleet_view_store::FleetControlRequest {
         dispatcher_pane_id,
         revision,
@@ -1845,7 +1859,107 @@ async fn fleet_view_control(
         values,
         request_id,
     };
-    fleet_control_answer(daemon.client.fleet_control(&request)).await
+    let client = &daemon.client;
+    fleet_control_answer(typed_or_inbox(client.typed_press(&typed), || {
+        client.fleet_control(&request)
+    }))
+    .await
+}
+
+/// Issue #2620: a Fleet press or message sent with the typed verb, as the
+/// inbox verb's answer: accepted is the delivery's id (the inbox message's
+/// on the inbox route), a refusal the daemon's sentence. A daemon that does
+/// not advertise `typed-presses` (the client library answers `Unsupported`
+/// and sends nothing) gets `inbox`, the verb the press replaces. A typed
+/// press whose answer was lost is unanswered, as an inbox one is, and marked
+/// typed ([`FLEET_TYPED_UNANSWERED`]): asking again with the same request id
+/// answers the first press and types nothing twice.
+async fn typed_or_inbox<I>(
+    typed: impl std::future::Future<
+        Output = Result<GatedQuery<dot_agent_deck::typed_delivery::TypedPressResult>, ClientError>,
+    >,
+    inbox: impl FnOnce() -> I,
+) -> Result<GatedQuery<dot_agent_deck::fleet_view_store::FleetControlResult>, ClientError>
+where
+    I: std::future::Future<
+            Output = Result<
+                GatedQuery<dot_agent_deck::fleet_view_store::FleetControlResult>,
+                ClientError,
+            >,
+        >,
+{
+    match typed.await {
+        Ok(GatedQuery::Answered(result))
+            if result.outcome == dot_agent_deck::typed_delivery::OUTCOME_ACCEPTED =>
+        {
+            Ok(GatedQuery::Answered(
+                dot_agent_deck::fleet_view_store::FleetControlResult {
+                    message_id: result.delivery_id.unwrap_or_default(),
+                },
+            ))
+        }
+        Ok(GatedQuery::Answered(result)) => {
+            Err(ClientError::Server(result.message.unwrap_or_else(|| {
+                "the deck refused the press; nothing was sent".to_string()
+            })))
+        }
+        Ok(GatedQuery::Unsupported) => inbox().await,
+        Err(ClientError::Unanswered(detail)) => Err(ClientError::Unanswered(format!(
+            "{FLEET_TYPED_UNANSWERED} {detail}"
+        ))),
+        Err(error) => Err(error),
+    }
+}
+
+/// Issue #2620: what an unanswered typed press's detail starts with, after
+/// [`FLEET_CONTROL_UNANSWERED`]: the webview offers Check again (the same
+/// request id, which never types it twice) and no "I checked, clear this".
+/// The webview reads it (`FLEET_TYPED_UNANSWERED` in
+/// `desktop/src/lib/bridge.ts`).
+const FLEET_TYPED_UNANSWERED: &str = "(typed)";
+
+/// Issue #2620: cancel the typed press `delivery_id` on deck `deck_id` while
+/// it waits. Answers nothing on success; a refusal is the daemon's sentence
+/// (the press was already typed, or ended). A daemon that does not advertise
+/// `typed-presses` never typed anything, so it has nothing to cancel.
+#[tauri::command]
+async fn cancel_typed_press(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+    delivery_id: String,
+) -> Result<(), String> {
+    ensure_main_webview(&webview)?;
+    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    let answer = crate::daemon_bridge::bounded_reply(
+        "CancelTypedPress",
+        daemon.client.cancel_typed_press(&delivery_id),
+    )
+    .await?;
+    typed_cancel_answer(answer)
+}
+
+/// Issue #2620: [`cancel_typed_press`]'s answer from the daemon's.
+fn typed_cancel_answer(
+    answer: GatedQuery<dot_agent_deck::typed_delivery::TypedPressResult>,
+) -> Result<(), String> {
+    match answer {
+        GatedQuery::Answered(result)
+            if result.outcome == dot_agent_deck::typed_delivery::OUTCOME_ACCEPTED =>
+        {
+            Ok(())
+        }
+        GatedQuery::Answered(result) => {
+            Err(crate::dto::safe_message(result.message.unwrap_or_else(
+                || "the deck did not cancel it".to_string(),
+            )))
+        }
+        GatedQuery::Unsupported => {
+            Err("this deck's daemon types no presses, so there is nothing to cancel".to_string())
+        }
+    }
 }
 
 /// Issue #2616: send what the user wrote in the "Message the dispatcher"
@@ -1896,7 +2010,20 @@ async fn fleet_message_on(
     let daemon = state.daemon.trusted(scope.endpoint()).await?;
     daemon.require_compatible()?;
     let client = daemon.client.bound_to(incarnation.clone());
-    fleet_message_answer(client.send_fleet_view_message(request)).await
+    // Issue #2620: typed into the dispatcher's input box (or handed to its
+    // integration) when the daemon offers it, bound to the same process.
+    let typed = dot_agent_deck::typed_delivery::TypedPressRequest {
+        request_id: request.request_id.clone(),
+        press: dot_agent_deck::typed_delivery::PressSource::FleetMessage {
+            dispatcher_pane_id: request.dispatcher_pane_id.clone(),
+            expected_agent_id: request.expected_agent_id.clone(),
+            text: request.text.clone(),
+        },
+    };
+    fleet_message_answer(typed_or_inbox(client.typed_press(&typed), || {
+        client.send_fleet_view_message(request)
+    }))
+    .await
 }
 
 /// Issue #2616: what a message send answers when the deck's daemon predates
@@ -1952,12 +2079,20 @@ async fn fleet_control_answer(
             Ok(crate::dto::fleet_reply_message_id(result.message_id))
         }
         Ok(GatedQuery::Unsupported) => Err(FLEET_VIEW_UNSUPPORTED.to_string()),
-        Err(ClientError::Unanswered(detail)) => Err(format!(
-            "{FLEET_CONTROL_UNANSWERED}: {}",
-            crate::dto::safe_message(format!(
-                "the deck took the press but its answer was not read ({detail})"
+        Err(ClientError::Unanswered(detail)) => {
+            // Issue #2620: a typed press keeps its mark at the front, where
+            // the webview reads it.
+            let (typed, detail) = match detail.strip_prefix(FLEET_TYPED_UNANSWERED) {
+                Some(rest) => (format!("{FLEET_TYPED_UNANSWERED} "), rest.trim_start()),
+                None => (String::new(), detail.as_str()),
+            };
+            Err(format!(
+                "{FLEET_CONTROL_UNANSWERED}: {typed}{}",
+                crate::dto::safe_message(format!(
+                    "the deck took the press but its answer was not read ({detail})"
+                ))
             ))
-        )),
+        }
         Err(error) => Err(crate::dto::safe_message(error.to_string())),
     }
 }
@@ -2227,9 +2362,39 @@ pub(crate) async fn agent_card_invoke_on(
         }
     };
     daemon.require_compatible()?;
-    let reply = daemon
-        .client
-        .invoke_card_action(target, request_id, confirm, text);
+    let client = &daemon.client;
+    // Issue #2620: an action that sends text is typed into the agent's input
+    // box (or handed to its integration) when the daemon offers it; an older
+    // daemon, and an action that sends no text (a close, an open), take the
+    // card verb as before.
+    let reply = async {
+        let typed = dot_agent_deck::typed_delivery::TypedPressRequest {
+            request_id: request_id.to_string(),
+            press: dot_agent_deck::typed_delivery::PressSource::CardAction {
+                pane_id: target.pane_id.clone(),
+                agent_id: target.agent_id.clone(),
+                action_id: target.action_id.clone(),
+                action_token: target.action_token.clone(),
+                instance_id: target.instance_id.clone(),
+                confirm,
+                text: text.map(str::to_string),
+            },
+        };
+        match client.typed_press(&typed).await? {
+            GatedQuery::Answered(result)
+                if !dot_agent_deck::typed_delivery::sends_no_text(&result) =>
+            {
+                Ok(GatedQuery::Answered(
+                    dot_agent_deck::typed_delivery::typed_card_result(&result),
+                ))
+            }
+            _ => {
+                client
+                    .invoke_card_action(target, request_id, confirm, text)
+                    .await
+            }
+        }
+    };
     let answer = match tokio::time::timeout_at(until, reply).await {
         Ok(Ok(answer)) => answer,
         Ok(Err(ClientError::DaemonRestarted | ClientError::DaemonUnnamed)) => {
@@ -2654,13 +2819,26 @@ async fn agent_card_invoke_batch_on(
     if let Err(error) = daemon.require_compatible() {
         return declined(&error);
     }
-    let reply = daemon.client.invoke_card_action_batch(
-        instance_id,
-        mode,
-        action_id,
-        request_id,
-        entries.clone(),
-    );
+    let client = &daemon.client;
+    // Issue #2620: an executed batch of an action that sends text is typed
+    // into each agent's input box (or handed to its integration) when the
+    // daemon offers it; a preview, an older daemon, and an action that sends
+    // no text (a close) take the card verb as before.
+    let reply = async {
+        if mode == CardBatchMode::Execute {
+            let typed = client
+                .typed_card_action_batch(instance_id, mode, action_id, request_id, entries.clone())
+                .await?;
+            if let GatedQuery::Answered(result) = typed
+                && !dot_agent_deck::typed_delivery::typed_batch_sends_no_text(&result)
+            {
+                return Ok(GatedQuery::Answered(result));
+            }
+        }
+        client
+            .invoke_card_action_batch(instance_id, mode, action_id, request_id, entries.clone())
+            .await
+    };
     let answer = match tokio::time::timeout_at(until, reply).await {
         Ok(Ok(answer)) => answer,
         Ok(Err(ClientError::DaemonRestarted | ClientError::DaemonUnnamed)) => {
@@ -8539,6 +8717,7 @@ pub fn run() {
             fleet_view_request,
             fleet_view_control,
             send_fleet_view_message,
+            cancel_typed_press,
             interrupted_work_list,
             interrupted_work_show,
             interrupted_work_reclaim,
@@ -13368,6 +13547,98 @@ command = "configured-planner"
         assert!(
             !unreachable.starts_with(FLEET_CONTROL_UNANSWERED),
             "a press that never left is not uncertain: {unreachable}"
+        );
+    }
+    /// Issue #2620: a Fleet press goes the typed way when the daemon offers
+    /// it, and the inbox verb only when the client library answers
+    /// `Unsupported` (sending nothing). An accepted typed press answers its
+    /// delivery id, a refused one the daemon's sentence and never the inbox
+    /// verb, and a lost answer is unanswered with the typed mark in front.
+    #[tokio::test]
+    async fn fleet_press_is_typed_when_offered_and_falls_back_only_when_unsupported() {
+        use dot_agent_deck::fleet_view_store::FleetControlResult;
+        use dot_agent_deck::typed_delivery::{OUTCOME_ACCEPTED, OUTCOME_REFUSED, TypedPressResult};
+        type Inbox = Result<GatedQuery<FleetControlResult>, ClientError>;
+        let inbox_called = std::sync::atomic::AtomicUsize::new(0);
+        let inbox = || {
+            inbox_called.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async {
+                Ok(GatedQuery::Answered(FleetControlResult {
+                    message_id: "m-inbox".into(),
+                })) as Inbox
+            }
+        };
+        let accepted = typed_or_inbox(
+            async {
+                Ok(GatedQuery::Answered(TypedPressResult {
+                    request_id: "r".into(),
+                    outcome: OUTCOME_ACCEPTED.into(),
+                    delivery_id: Some("t-1".into()),
+                    ..TypedPressResult::default()
+                }))
+            },
+            inbox,
+        )
+        .await;
+        assert!(matches!(accepted, Ok(GatedQuery::Answered(ref r)) if r.message_id == "t-1"));
+        let refused = typed_or_inbox(
+            async {
+                Ok(GatedQuery::Answered(TypedPressResult {
+                    request_id: "r".into(),
+                    outcome: OUTCOME_REFUSED.into(),
+                    message: Some("the view is no longer shown; nothing was sent".into()),
+                    ..TypedPressResult::default()
+                }))
+            },
+            inbox,
+        )
+        .await;
+        assert!(
+            matches!(refused, Err(ClientError::Server(ref why)) if why.contains("no longer shown"))
+        );
+        assert_eq!(inbox_called.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let older = typed_or_inbox(async { Ok(GatedQuery::Unsupported) }, inbox).await;
+        assert!(matches!(older, Ok(GatedQuery::Answered(ref r)) if r.message_id == "m-inbox"));
+        assert_eq!(inbox_called.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let lost = fleet_control_answer(typed_or_inbox(
+            async { Err(ClientError::Unanswered("connection reset".into())) },
+            inbox,
+        ))
+        .await
+        .unwrap_err();
+        assert!(
+            lost.starts_with(&format!(
+                "{FLEET_CONTROL_UNANSWERED}: {FLEET_TYPED_UNANSWERED} "
+            )),
+            "{lost}"
+        );
+        assert!(lost.contains("connection reset"), "{lost}");
+    }
+
+    /// Issue #2620: Cancel answers nothing when the deck cancelled the
+    /// waiting press, the deck's sentence when it could not, and says there
+    /// is nothing to cancel on a daemon that types no presses.
+    #[test]
+    fn cancel_typed_press_reads_the_decks_answer() {
+        use dot_agent_deck::typed_delivery::{OUTCOME_ACCEPTED, OUTCOME_REFUSED, TypedPressResult};
+        assert_eq!(
+            typed_cancel_answer(GatedQuery::Answered(TypedPressResult {
+                outcome: OUTCOME_ACCEPTED.into(),
+                ..TypedPressResult::default()
+            })),
+            Ok(())
+        );
+        let late = typed_cancel_answer(GatedQuery::Answered(TypedPressResult {
+            outcome: OUTCOME_REFUSED.into(),
+            message: Some("the deck has already typed this press".into()),
+            ..TypedPressResult::default()
+        }))
+        .unwrap_err();
+        assert!(late.contains("already typed"), "{late}");
+        assert!(
+            typed_cancel_answer(GatedQuery::Unsupported)
+                .unwrap_err()
+                .contains("nothing to cancel")
         );
     }
 }

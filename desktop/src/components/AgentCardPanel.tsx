@@ -1,7 +1,7 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { BellRing } from "lucide-react";
 
-import { cardStatusClass, cardStatusLabel, deliverySentence, fieldValueText, formatClockTime, multilineText, needsYouSentence, reportStatusLabel, resultSentence, disabledReasonSentence, type CardResults, type PlacedCard } from "../lib/agentCards";
+import { cardPressCancellable, cardStatusClass, cardStatusLabel, deliverySentence, fieldValueText, formatClockTime, multilineText, needsYouSentence, reportStatusLabel, resultSentence, disabledReasonSentence, type CardResults, type PlacedCard } from "../lib/agentCards";
 import { DISPLAY_LIMITS, displayIdentity, displayText, displayTitle } from "../lib/displayText";
 import { agentTypeText, issueLabels, referenceDetail, referenceView } from "../lib/agentCardsTree";
 import { VOICE_ACTIONS } from "../lib/voiceActions";
@@ -126,7 +126,7 @@ export function AgentCardPanel({ card, name, results, tree, ended, notice, secti
                 <ol className="agent-card-deliveries">
                   {entry.recent_deliveries!.map((delivery) => (
                     <li key={delivery.message_id} className="agent-card-delivery-record" data-testid="agent-card-delivery-record" data-action={delivery.action_id}>
-                      <p><strong>{displayText(delivery.label, DISPLAY_LIMITS.name)}</strong>{" · "}<time dateTime={delivery.at}>{formatClockTime(delivery.at)}</time>{" · "}<span data-testid="agent-card-delivery-state">{displayText(deliverySentence(delivery), DISPLAY_LIMITS.message)}</span></p>
+                      <p><strong>{displayText(delivery.label, DISPLAY_LIMITS.name)}</strong>{" · "}<time dateTime={delivery.at}>{formatClockTime(delivery.at)}</time>{" · "}<span data-testid="agent-card-delivery-state">{displayText(deliverySentence(delivery, displayText(entry.name, DISPLAY_LIMITS.name) || "the agent"), DISPLAY_LIMITS.message)}</span>{!readOnly && cardPressCancellable(delivery) && <CancelCardPress deckId={card.deckId} deliveryId={delivery.message_id} controls={controls} />}</p>
                       <blockquote className="agent-card-prompt-text"><ExactText text={delivery.text} /></blockquote><ExactTextNote text={delivery.text} />
                     </li>
                   ))}
@@ -250,5 +250,24 @@ function PanelReference({ card, reference, controls }: { card: PlacedCard; refer
       <p className={`agent-card-panel-ref-note${view.status === "stale" ? " is-stale" : ""}`} data-testid="agent-card-panel-ref-note">{displayText(detail.note, DISPLAY_LIMITS.message)}</p>
       <p className="agent-card-panel-ref-claim" data-testid="agent-card-panel-ref-claim"><SourceBadge source="agent" /> {reference.kind === "issue" ? "Issue" : "Pull request"} as reported: {displayText(detail.claim, DISPLAY_LIMITS.detail)}</p>
     </li>
+  );
+}
+
+/** Issue #2620 — the Cancel of a card's press the deck has not typed yet, and why it was not cancelled. */
+function CancelCardPress({ deckId, deliveryId, controls }: { deckId: string; deliveryId: string; controls: PaneCardControls }) {
+  const [why, setWhy] = useState<string | undefined>(undefined);
+  const cancel = controls.cancelPress;
+  if (cancel === undefined) return null;
+  const cancelThis = async (): Promise<string | undefined> => {
+    const refused = await cancel(deckId, deliveryId);
+    setWhy(refused);
+    return refused;
+  };
+  return (
+    <>
+      {" "}
+      <button type="button" className="button secondary compact agent-card-cancel-press" data-testid="agent-card-cancel-press" title="Takes this press off the agent's queue: nothing of it is sent" onClick={() => VOICE_ACTIONS.cancelCardPress.run({ cancelCardPress: cancelThis })}>Cancel</button>
+      {why !== undefined && <span className="agent-card-cancel-why" role="alert">{" "}{displayText(why, DISPLAY_LIMITS.message)}</span>}
+    </>
   );
 }

@@ -725,6 +725,19 @@ export interface FleetDelivery {
   detail?: string;
   messageId?: string;
   revision?: number;
+  /**
+   * Issue #2620 — how the press reached the dispatcher (`typed` into its
+   * input box, `native` as the user's own message through its integration,
+   * or `inbox`) and, on the first two, where it is now (`typedState`), why it
+   * waits and why it failed, as the daemon spells them. Absent for a press
+   * made with an inbox verb (an older daemon).
+   */
+  route?: string;
+  typedState?: string;
+  waitReason?: string;
+  failReason?: string;
+  /** Issue #2620 — exactly what is typed: the shown text and the line asking for an updated view. */
+  typedText?: string;
 }
 
 /** A dispatcher's latest view: its revision, when the deck took it, and its messages. */
@@ -871,8 +884,21 @@ interface AgentCardQuestion {
   answered: { option_id: string; action_id: string; at: string } | null;
 }
 
-/** The latest delivery of one prompt action to the agent's inbox. */
-interface AgentCardDelivery {
+/**
+ * Issue #2620 — how a card's press reached its agent and where it is now,
+ * as the daemon spells them; every field absent for a press made with the
+ * inbox verb. `typed_text` is exactly what is typed.
+ */
+export interface CardTypedLedger {
+  route?: string;
+  typed_state?: string;
+  wait_reason?: string;
+  fail_reason?: string;
+  typed_text?: string;
+}
+
+/** The latest delivery of one prompt action to its agent: its inbox state, and (issue #2620) its typed state. */
+interface AgentCardDelivery extends CardTypedLedger {
   message_id: string;
   state: "queued" | "delivered" | "uncertain" | "not_delivered";
   detail: string | null;
@@ -915,7 +941,7 @@ export interface AgentCardAction {
 }
 
 /** One action the user invoked on a card: what was sent, exactly, and what became of it. Kept after the report stops offering the action. */
-interface AgentCardDeliveryRecord {
+interface AgentCardDeliveryRecord extends CardTypedLedger {
   action_id: string;
   label: string;
   /** The exact text sent: the action's prompt, or the user's reply. */
@@ -2286,6 +2312,8 @@ export interface DeckRuntimeState {
   sendFleetControl?: (request: FleetControlRequest, deckId?: string) => Promise<{ messageId: string }>;
   /** Issue #2616 — send what the user typed in a dispatcher's "Message the dispatcher" field to that dispatcher; `deckId` as for `requestFleetView`. */
   sendFleetViewMessage?: (request: FleetViewMessageRequest, deckId?: string) => Promise<{ messageId: string }>;
+  /** Issue #2620 — cancel a press the deck has not typed yet, by the delivery id its listing shows, on deck `deckId`. Rejects with the deck's reason. */
+  cancelTypedPress?: (deliveryId: string, deckId: string) => Promise<void>;
   /**
    * PRD #2557 — the Fleet presses the deck has not confirmed, held here
    * rather than by the overview so that leaving the dashboard and coming back

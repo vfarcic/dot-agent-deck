@@ -2693,3 +2693,7 @@ button.pr-badge:hover, button.pr-badge:focus-visible { border-color: var(--teal-
 .fleet-message-text { resize: vertical; min-height: 44px; white-space: pre-wrap; }
 .fleet-message .fleet-delivery, .fleet-message-receipts { flex-basis: 100%; }
 .fleet-message-receipts { display: flex; flex-direction: column; gap: 4px; }
+/* Issue #2620 — a waiting press's Cancel sits on its receipt line; the line the deck adds to every press is said under the message field. */
+.fleet-cancel-press { align-self: center; }
+.fleet-delivery.is-queued .fleet-delivery-state { color: var(--ink-soft); }
+.fleet-updated-view-line { flex-basis: 100%; margin: 0; font-size: var(--text-sm); color: var(--muted); overflow-wrap: anywhere; }

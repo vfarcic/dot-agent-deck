@@ -79,12 +79,29 @@ fn agent_type_of(
 /// that forwards the mark). An integration an older deck wrote, or none
 /// connected yet, gets the inbox route: posted exactly as the inbox verb
 /// posts it, and answered `route: inbox`.
+///
+/// A typed-route generation whose start-up screen the deck has settled on not
+/// recognising ([`screen_settled_unrecognised`]: Claude Code's
+/// `--ax-screen-reader` mode draws no release) gets the inbox route too: the
+/// deck will never type into it, so a press must not wait for it.
 fn route_of(registry: &Arc<AgentPtyRegistry>, pane_id: &str, agent_id: &str) -> Route {
     match route_for(agent_type_of(registry, agent_id)) {
         Route::Native if registry.inbox().honours_verbatim(pane_id, agent_id) => Route::Native,
         Route::Native => Route::Inbox,
+        Route::Typed if never_typed(registry, pane_id, agent_id) => Route::Inbox,
         route => route,
     }
+}
+
+/// Whether the deck has settled on never typing into `agent_id`'s generation
+/// in `pane_id` because it did not recognise its start-up screen.
+fn never_typed(registry: &Arc<AgentPtyRegistry>, pane_id: &str, agent_id: &str) -> bool {
+    // The release clauses do not depend on the hook route.
+    let clause = registry.doorbell_refusal(pane_id, agent_id, true);
+    let closed = registry
+        .release_window_closed(pane_id, agent_id)
+        .unwrap_or(false);
+    screen_settled_unrecognised(clause, closed)
 }
 
 /// Queue `text` on `route` (typed or native) for `agent_id` in `pane_id`;
@@ -786,6 +803,21 @@ async fn drive_one(
         Admission::Wait(WaitReason::CannotType)
             if read.refused.is_some_and(screen_unrecognised) =>
         {
+            let closed = registry
+                .release_window_closed(&pane, &agent)
+                .unwrap_or(false);
+            if screen_settled_unrecognised(read.refused, closed) {
+                // The deck will never type into this generation: end its
+                // waiting presses rather than hold them forever. A new press
+                // to it takes the inbox route (`route_of`).
+                if !store
+                    .fail_waiting(&pane, &agent, FailReason::ScreenNotRecognised, None)
+                    .is_empty()
+                {
+                    ring_ledgers(registry, &pane, &agent);
+                }
+                return;
+            }
             Some(WaitReason::ScreenNotRecognised)
         }
         Admission::Wait(reason) => Some(reason),
@@ -865,6 +897,21 @@ fn screen_unrecognised(clause: &str) -> bool {
     ]
     .iter()
     .any(|no| no.clause() == clause)
+}
+
+/// Issue #2620: whether the doorbell's refusal `clause` says the deck has
+/// settled on not recognising a generation's start-up screen, so it will
+/// never type into it: a release conflict or a dropped scanner at once, and
+/// no release latched (`unknown_release`) only once the start-up window
+/// closed (`window_closed`), since during start-up the header may still be
+/// drawn.
+fn screen_settled_unrecognised(clause: Option<&str>, window_closed: bool) -> bool {
+    use crate::doorbell_activation::NoGo;
+    match clause {
+        Some(clause) if clause == NoGo::UnknownRelease.clause() => window_closed,
+        Some(clause) => screen_unrecognised(clause),
+        None => false,
+    }
 }
 
 /// Issue #2620: why native press of `agent_id` in `pane_id` waits, or `None`
@@ -1055,8 +1102,36 @@ async fn settle_native(
 
 #[cfg(test)]
 mod tests {
-    use super::screen_unrecognised;
+    use super::{screen_settled_unrecognised, screen_unrecognised};
     use crate::doorbell_activation::NoGo;
+
+    /// Scenario: Ask whether the deck has settled on never typing into an agent whose start-up screen it did not recognise. No release seen is settled only once the start-up window has closed (during start-up the header may still be drawn), two releases or a dropped scanner are settled at once, and every other refusal, or none, is not (issue #2620).
+    #[test]
+    fn typed_delivery_an_unrecognised_screen_settles_once_the_start_up_window_closes() {
+        let unknown = Some(NoGo::UnknownRelease.clause());
+        assert!(!screen_settled_unrecognised(unknown, false));
+        assert!(screen_settled_unrecognised(unknown, true));
+        for no in [
+            NoGo::ReleaseConflict,
+            NoGo::ScannerGeometry,
+            NoGo::ScannerBudget,
+        ] {
+            for closed in [false, true] {
+                assert!(
+                    screen_settled_unrecognised(Some(no.clause()), closed),
+                    "{no:?}"
+                );
+            }
+        }
+        for no in [NoGo::TurnedOff, NoGo::AgentNotSupported, NoGo::UnknownAgent] {
+            assert!(
+                !screen_settled_unrecognised(Some(no.clause()), true),
+                "{no:?}"
+            );
+        }
+        assert!(!screen_settled_unrecognised(Some("suspended"), true));
+        assert!(!screen_settled_unrecognised(None, true));
+    }
 
     /// Scenario: Ask which of the doorbell's refusals mean the deck did not recognise an agent's start-up screen. No release shown in it (Claude Code's `--ax-screen-reader` mode), two releases, and a pane too large or too busy to read it are; a doorbell turned off, an agent never typed into, and the input-mode and suspension clauses are not, so their presses keep the plain `cannot_type` reason (issue #2620).
     #[test]

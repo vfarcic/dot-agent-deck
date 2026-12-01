@@ -34,6 +34,12 @@ interface FleetPress extends FleetControlIdentity {
    * listing the desktop keeps can show.
    */
   earlierRequestIds?: string[];
+  /**
+   * Issue #2620 — its unanswered send went the typed way: Check again asks
+   * the deck about it under the same request id, which never types it twice,
+   * so it offers no "I checked, clear this".
+   */
+  typed?: boolean;
 }
 
 /**
@@ -62,14 +68,18 @@ export interface FleetPressStore {
   ofControl: (control: FleetControlIdentity) => FleetPress[];
   /** Every press, oldest first. */
   all: () => FleetPress[];
-  /** A new press, `sending`. */
-  start: (control: FleetControlIdentity, requestId: string, text: string, values: Values) => FleetPress;
+  /**
+   * A new press, `sending`. Issue #2620 — Check again starts the unconfirmed
+   * press again under its own request id: it replaces that press, and keeps
+   * the request ids it stands for (`earlierRequestIds`).
+   */
+  start: (control: FleetControlIdentity, requestId: string, text: string, values: Values, earlierRequestIds?: readonly string[]) => FleetPress;
   /** The deck sent it: it, and every earlier uncertain press of its control and text, are settled. */
   sent: (press: FleetPress) => void;
   /** The deck refused it: nothing was sent. */
   refused: (press: FleetPress) => void;
-  /** Its answer was not read: it may have been sent. */
-  unanswered: (press: FleetPress) => void;
+  /** Its answer was not read: it may have been sent. `typed` when the send went the typed way (issue #2620). */
+  unanswered: (press: FleetPress, typed?: boolean) => void;
   /** The user checked and clears the control's uncertain presses; answers whether there were any. Sends nothing. */
   dismiss: (control: FleetControlIdentity) => boolean;
   /**
@@ -174,9 +184,9 @@ export function createFleetPressStore(): FleetPressStore {
     version: () => changes,
     ofControl,
     all: () => [...presses.values()].sort((a, b) => a.seq - b.seq),
-    start: (control, requestId, text, values) => {
+    start: (control, requestId, text, values, earlierRequestIds) => {
       seq += 1;
-      const press: FleetPress = { deckId: control.deckId, pane: control.pane, agentId: control.agentId, viewId: control.viewId, revision: control.revision, sourceComponentId: control.sourceComponentId, requestId, text, values, state: "sending", seq };
+      const press: FleetPress = { deckId: control.deckId, pane: control.pane, agentId: control.agentId, viewId: control.viewId, revision: control.revision, sourceComponentId: control.sourceComponentId, requestId, text, values, state: "sending", seq, ...(earlierRequestIds !== undefined && earlierRequestIds.length > 0 ? { earlierRequestIds: [...earlierRequestIds] } : {}) };
       presses.set(requestId, press);
       changed();
       return press;
@@ -190,7 +200,7 @@ export function createFleetPressStore(): FleetPressStore {
     refused: (press) => {
       if (held(press) && presses.delete(press.requestId)) changed();
     },
-    unanswered: (press) => {
+    unanswered: (press, typed = false) => {
       const now = held(press);
       if (!now || now.state === "uncertain") return;
       /* One unconfirmed press per control and text (round 16): the earlier
@@ -204,7 +214,7 @@ export function createFleetPressStore(): FleetPressStore {
         presses.delete(id);
       }
       const kept = [...earlier, ...(now.earlierRequestIds ?? [])].slice(-FLEET_LIMITS.deliveries);
-      presses.set(press.requestId, { ...now, state: "uncertain", ...(kept.length > 0 ? { earlierRequestIds: kept } : {}) });
+      presses.set(press.requestId, { ...now, state: "uncertain", ...(kept.length > 0 ? { earlierRequestIds: kept } : {}), ...(typed ? { typed: true } : {}) });
       changed();
     },
     dismiss: (control) => {

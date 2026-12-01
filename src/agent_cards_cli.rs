@@ -541,7 +541,7 @@ pub async fn run_act(
         },
     };
     match client.typed_press(&typed).await {
-        Ok(GatedQuery::Answered(result)) if !sends_no_text(&result) => {
+        Ok(GatedQuery::Answered(result)) if !crate::typed_delivery::sends_no_text(&result) => {
             return typed_act_output(&result, args.json);
         }
         Ok(_) => {}
@@ -555,16 +555,6 @@ pub async fn run_act(
         Ok(GatedQuery::Unsupported) => unsupported("act on cards"),
         Err(e) => act_error(client, e),
     }
-}
-
-/// Issue #2620: the typed verb refused the press because its action sends
-/// no text, so it keeps the inbox verb (a close, an open).
-fn sends_no_text(result: &crate::typed_delivery::TypedPressResult) -> bool {
-    result.outcome == crate::typed_delivery::OUTCOME_REFUSED
-        && result.code.as_deref() == Some(crate::typed_delivery::CODE_CARD_REFUSED)
-        && result.message.as_deref().is_some_and(|m| {
-            m.starts_with(&format!("{}:", crate::agent_cards::CODE_CLIENT_SIDE_ACTION))
-        })
 }
 
 /// What `card act` prints for an error reaching the daemon.

@@ -780,6 +780,26 @@ export type VoiceActionContext = {
    */
   dismissFleetMessageWarning: (dispatcher?: FleetDispatcherTarget) => string | undefined | void;
   /**
+   * Issue #2620 — cancel the press waiting on the Fleet view whose text is
+   * `text` (a button's press or a message the deck has not typed yet):
+   * nothing of it is sent. Refused when no waiting press, or more than one,
+   * has those words. A click passes a context bound to its own press.
+   */
+  cancelFleetPress: (text: string) => string | undefined | Promise<string | undefined>;
+  /**
+   * Issue #2620 — Check again on the message field of the dispatcher the
+   * user named (`dispatcher`), or of the one field whose typed message lost
+   * its answer when they named none: the message is sent again under its
+   * own request id, which the deck answers with that message's result and
+   * never types twice.
+   */
+  checkFleetMessageAgain: (dispatcher?: FleetDispatcherTarget) => string | undefined | Promise<string | undefined>;
+  /**
+   * Issue #2620 — Cancel on one waiting press in a card's "Sent from this
+   * card" list, bound by its click to that press: nothing of it is sent.
+   */
+  cancelCardPress: () => string | undefined | Promise<string | undefined>;
+  /**
    * Issue #2616 — open what a checked reference of a Fleet view names, by its
    * words: an issue or pull request in the app's browser at the address the
    * deck checked, the default branch's CI, or an agent's pane. Never an
@@ -975,7 +995,9 @@ const CARD_MODE_UNHEARD = "Say whether you want the table or the cards.";
 const CARD_MODE_UNHEARD_WITH_FLEET = "Say whether you want the table, the cards or the fleet.";
 /** PRD #2557 — what pressing a Fleet control by voice says when no words for its text were heard. */
 const FLEET_CONTROL_UNHEARD = "Say the text of the button to press.";
-const FLEET_CONTROL_AGAIN_UNHEARD = "Say the text of the button to send again.";
+const FLEET_CONTROL_AGAIN_UNHEARD = "Say the text of the button to check again.";
+/** Issue #2620 — what Cancel by voice says when no words were heard. */
+const FLEET_CANCEL_UNHEARD = "Say the text of the waiting press to cancel, such as “cancel” and its text.";
 const FLEET_DISMISS_UNHEARD = "Say the text of the button whose unconfirmed press you checked, such as “I checked” and its text.";
 const FLEET_PICK_UNHEARD = "Say which option to pick, such as “pick merge”.";
 const FLEET_UNPICK_UNHEARD = "Say which option to unpick, such as “unpick gamma”.";
@@ -1755,9 +1777,10 @@ export const VOICE_ACTIONS = {
     },
   },
   /* A press that was not confirmed may have been sent, so its button waits;
-     Send again sends the text as a new press, which may arrive twice. */
+     Check again sends it under the same request id (issue #2620), which the
+     deck answers with that press's result and never sends twice. */
   sendFleetControlAgain: {
-    label: "Send a Fleet view button's text again, possibly twice",
+    label: "Check again on a Fleet view button's unconfirmed press",
     voice: true,
     needs: ["sendFleetControlAgain"],
     run: async (context: Pick<VoiceActionContext, "sendFleetControlAgain"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "text">) => {
@@ -1849,6 +1872,36 @@ export const VOICE_ACTIONS = {
     needs: ["dismissFleetMessageWarning"],
     run: (context: Pick<VoiceActionContext, "dismissFleetMessageWarning"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "fleetDispatcher">) => {
       const refused = context.dismissFleetMessageWarning(target?.fleetDispatcher);
+      if (typeof refused === "string") context.reportRefused?.(refused);
+    },
+  },
+  /* Issue #2620 — a press the deck has not typed yet is taken off its agent's queue: nothing of it is sent. */
+  cancelFleetPress: {
+    label: "Cancel a Fleet view press the deck has not typed yet",
+    voice: true,
+    needs: ["cancelFleetPress"],
+    run: async (context: Pick<VoiceActionContext, "cancelFleetPress"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "text">) => {
+      const refused = target?.text ? await context.cancelFleetPress(target.text) : FLEET_CANCEL_UNHEARD;
+      if (typeof refused === "string") context.reportRefused?.(refused);
+    },
+  },
+  /* Issue #2620 — a card's press the deck has not typed yet is taken off its agent's queue: nothing of it is sent. */
+  cancelCardPress: {
+    label: "Cancel a card's press the deck has not typed yet",
+    no_voice: "the Cancel beside one waiting press in the Card tab's \"Sent from this card\" list, bound to that press by its click. Voice names a card press by the action's label, and that label is the same on every press of the action, so no words say which waiting press to cancel; and a card press waits only while its agent is busy or has text in its input box, which the user sees in that agent's own pane. A Fleet view press, whose words are its own text, is cancelled by voice through `cancelFleetPress`",
+    needs: ["cancelCardPress"],
+    run: async (context: Pick<VoiceActionContext, "cancelCardPress"> & Partial<Pick<VoiceActionContext, "reportRefused">>) => {
+      const refused = await context.cancelCardPress();
+      if (typeof refused === "string") context.reportRefused?.(refused);
+    },
+  },
+  /* Issue #2620 — a typed message whose answer was lost, asked about again under its own request id: never sent twice. */
+  checkFleetMessageAgain: {
+    label: "Check again on a dispatcher message field's unconfirmed message",
+    voice: true,
+    needs: ["checkFleetMessageAgain"],
+    run: async (context: Pick<VoiceActionContext, "checkFleetMessageAgain"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "fleetDispatcher">) => {
+      const refused = await context.checkFleetMessageAgain(target?.fleetDispatcher);
       if (typeof refused === "string") context.reportRefused?.(refused);
     },
   },
@@ -3037,7 +3090,7 @@ export type PullRequestContext = Pick<VoiceActionContext, "openPullRequest" | "o
 export type VoiceOverviewContext = Pick<VoiceActionContext, "openNewAgent" | "closeNewAgent" | "openDirectory" | "goToParentDirectory" | "useThisDirectory" | "filterDirectories" | "clearDirectoryFilter" | NewAgentFormMember | "confirmStopAgent" | "confirmCloseOrchestration" | "confirmGenerateConfig" | "scrollDashboard" | "revealAgent" | "showHostMetrics" | "closeHostMetrics" | "showDashboardCounters" | "closeDashboardCounters" | "showInterruptedWork" | "hideInterruptedWork" | "interruptedDialog" | AgentCardMember>;
 
 /** PRD #2374 — the agent cards' members, served by the overview. */
-type AgentCardMember = "setOverviewMode" | "refreshFleetView" | "pressFleetControl" | "sendFleetControlAgain" | "dismissFleetUncertain" | "pickFleetChoice" | "unpickFleetChoice" | "clearFleetChoice" | "messageFleetDispatcher" | "restoreFleetMessage" | "dismissFleetMessageWarning" | "openFleetReference" | "toggleFleetItem" | "showAgentCard" | "stepAgentCard" | "setNeedsYouFilter" | "closeCardReview" | "runCardAction" | "confirmCardAction" | "toggleOverviewRowMenu" | "setCardTree" | "openCardReference" | "runCardActionBatch" | "clearCardSelection" | "toggleCardSelected" | "runSelectionBatch" | "sendCardBatch" | "closeCardBatch" | CardActionsEditorMember;
+type AgentCardMember = "setOverviewMode" | "refreshFleetView" | "pressFleetControl" | "sendFleetControlAgain" | "dismissFleetUncertain" | "pickFleetChoice" | "unpickFleetChoice" | "clearFleetChoice" | "messageFleetDispatcher" | "restoreFleetMessage" | "dismissFleetMessageWarning" | "cancelFleetPress" | "checkFleetMessageAgain" | "cancelCardPress" | "openFleetReference" | "toggleFleetItem" | "showAgentCard" | "stepAgentCard" | "setNeedsYouFilter" | "closeCardReview" | "runCardAction" | "confirmCardAction" | "toggleOverviewRowMenu" | "setCardTree" | "openCardReference" | "runCardActionBatch" | "clearCardSelection" | "toggleCardSelected" | "runSelectionBatch" | "sendCardBatch" | "closeCardBatch" | CardActionsEditorMember;
 
 /** PRD #2374 decision 2026-11-24 — the card actions editor's members, served by the overview. */
 /** PR #2491 decision 2026-11-25 — "open card actions" with several daemons and none named: the sentence, and the daemons to choose from. */
