@@ -9,7 +9,7 @@
 //! Code: it opens Fleet with `RequestFleetView {force: false}` at the catalog
 //! version the desktop draws (version two), waits for the
 //! dispatcher to compose and send a view with the real `fleet catalog` and
-//! `fleet send`, presses one of the view's PromptButtons with `FleetControl`,
+//! `fleet send`, presses one of the view's PromptButtons with `typed-press`,
 //! and checks the dispatcher acted on the pressed text on disk.
 //!
 //! The pending decision the view is about is posted to the dispatcher as a
@@ -31,6 +31,8 @@ mod codex_live;
 mod inbox;
 #[path = "support/inbox_view.rs"]
 mod inbox_view;
+#[path = "support/fleet_typed_live.rs"]
+mod typed;
 
 use std::time::{Duration, Instant};
 
@@ -38,6 +40,7 @@ use common::TuiDeck;
 use dot_agent_deck::daemon_protocol::AttachRequest;
 use dot_agent_deck::fleet_view_store::{FleetDispatcher, FleetViewList};
 use dot_agent_deck::inbox::{Sender, StateName};
+use dot_agent_deck::typed_delivery::{PressSource, Route, TypedPressRequest};
 use serde_json::{Value, json};
 use spec::spec;
 
@@ -105,6 +108,8 @@ struct Dispatcher {
     /// Typed into the pane after each deck message, for an agent the deck
     /// does not wake (Devin).
     nudge: Option<&'static str>,
+    /// The route the design assigns this agent, independent of route_for.
+    route: Route,
 }
 
 fn fleet_views(deck: &TuiDeck) -> FleetViewList {
@@ -481,20 +486,23 @@ fn compose_and_press(deck: &TuiDeck, dispatcher: Dispatcher) {
         });
     assert!(sentinel.is_file(), "nothing acts before the user presses");
     let request_id = format!("fleet-view-agents-{label}-{}", std::process::id());
-    let response = common::attach_request_on(
-        deck.attach_socket_path(),
-        &AttachRequest::FleetControl {
-            dispatcher_pane_id: PANE.to_owned(),
-            revision: view.revision,
-            view_id: Some(view.view_id.clone()),
-            source_component_id: button_id.clone(),
-            text: text.clone(),
-            values: Default::default(),
+    let result = typed::press(
+        deck,
+        TypedPressRequest {
             request_id: request_id.clone(),
+            press: PressSource::FleetControl {
+                dispatcher_pane_id: PANE.to_owned(),
+                revision: view.revision,
+                view_id: view.view_id.clone(),
+                source_component_id: button_id.clone(),
+                text: text.clone(),
+                values: Default::default(),
+            },
         },
-    )
-    .expect("FleetControl over the attach socket");
-    assert!(response.ok, "FleetControl refused: {:?}", response.error);
+        dispatcher.route,
+        &text,
+    );
+    let delivery_id = result.delivery_id.as_deref().expect("accepted delivery id");
     nudge();
 
     let delivered = common::wait_until(DELIVERY_WAIT, || {
@@ -503,7 +511,7 @@ fn compose_and_press(deck: &TuiDeck, dispatcher: Dispatcher) {
                 d.request_id == request_id
                     && d.source_component_id == button_id
                     && d.text == text
-                    && d.state == "delivered"
+                    && typed::delivered(d, delivery_id, dispatcher.route)
             })
         })
     });
@@ -543,7 +551,7 @@ fn workdir_ready(deck: &TuiDeck) {
 
 /// Scenario: Start a real interactive Codex on its cheap model as a dispatcher, in Codex's workspace-write sandbox with network access allowed as the docs say, and post it one pending decision, a uniquely named file to keep or delete.
 /// Open Fleet with an ordinary request: the request must reach Codex, which must compose and send a view the deck stores with a PromptButton for the decision.
-/// Press that view's Delete button as the user: the delivery must read delivered, and Codex must delete the file.
+/// Press that view's Delete button through typed-press: the exact text plus the updated-view line must have route typed and confirmed delivery, and Codex must delete the file.
 #[spec("fleet-view/live/002")]
 #[test]
 fn fleet_view_live_002_codex_dispatcher_composes_the_view_and_acts_on_a_pressed_control() {
@@ -567,13 +575,14 @@ fn fleet_view_live_002_codex_dispatcher_composes_the_view_and_acts_on_a_pressed_
             env: vec![("CODEX_HOME".into(), home_path(&deck, ".codex"))],
             ready_screen: "? for shortcuts".into(),
             nudge: None,
+            route: Route::Typed,
         },
     );
 }
 
 /// Scenario: Start a real interactive OpenCode on its cheap model as a dispatcher, with the deck's OpenCode integration installed, and post it one pending decision, a uniquely named file to keep or delete.
 /// Open Fleet with an ordinary request: the request must reach OpenCode, which must compose and send a view the deck stores with a PromptButton for the decision.
-/// Press that view's Delete button as the user: the delivery must read delivered, and OpenCode must delete the file.
+/// Press that view's Delete button through typed-press: the exact text plus the updated-view line must have route native and confirmed user-turn delivery, and OpenCode must delete the file.
 #[spec("fleet-view/live/003")]
 #[test]
 fn fleet_view_live_003_opencode_dispatcher_composes_the_view_and_acts_on_a_pressed_control() {
@@ -599,13 +608,14 @@ fn fleet_view_live_003_opencode_dispatcher_composes_the_view_and_acts_on_a_press
             env: vec![],
             ready_screen: "Ask anything".into(),
             nudge: None,
+            route: Route::Native,
         },
     );
 }
 
 /// Scenario: Start a real interactive Pi on its cheap model as a dispatcher, with tool calls approved, and post it one pending decision, a uniquely named file to keep or delete.
 /// Open Fleet with an ordinary request: the request must reach Pi, which must compose and send a view the deck stores with a PromptButton for the decision.
-/// Press that view's Delete button as the user: the delivery must read delivered, and Pi must delete the file.
+/// Press that view's Delete button through typed-press: the exact text plus the updated-view line must have route native and confirmed user-turn delivery, and Pi must delete the file.
 #[spec("fleet-view/live/004")]
 #[test]
 fn fleet_view_live_004_pi_dispatcher_composes_the_view_and_acts_on_a_pressed_control() {
@@ -623,13 +633,14 @@ fn fleet_view_live_004_pi_dispatcher_composes_the_view_and_acts_on_a_pressed_con
             env: vec![("PI_CODING_AGENT_DIR".into(), home_path(&deck, ".pi/agent"))],
             ready_screen: common::pi_test_model().model.clone(),
             nudge: None,
+            route: Route::Native,
         },
     );
 }
 
 /// Scenario: Start a real interactive Devin on its free model as a dispatcher, with the deck's Devin hooks installed, and post it one pending decision, a uniquely named file to keep or delete; after each deck message type into its pane a request to run dot-agent-deck inbox fetch, as a Devin user does.
 /// Open Fleet with an ordinary request: the request must reach Devin, which must compose and send a view the deck stores with a PromptButton for the decision.
-/// Press that view's Delete button as the user: the delivery must read delivered, and Devin must delete the file.
+/// Press that view's Delete button through typed-press: the receipt must name the inbox fallback route, the fetched message must read delivered, and Devin must delete the file.
 #[spec("fleet-view/live/005")]
 #[test]
 fn fleet_view_live_005_devin_dispatcher_composes_the_view_and_acts_on_a_pressed_control() {
@@ -651,6 +662,7 @@ fn fleet_view_live_005_devin_dispatcher_composes_the_view_and_acts_on_a_pressed_
             env: vec![],
             ready_screen: "Ask Devin".into(),
             nudge: Some(DEVIN_FETCH),
+            route: Route::Inbox,
         },
     );
 }

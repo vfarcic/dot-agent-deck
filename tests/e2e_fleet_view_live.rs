@@ -20,6 +20,8 @@ dot_agent_deck_test_harness::link!();
 mod inbox;
 #[path = "support/inbox_view.rs"]
 mod inbox_view;
+#[path = "support/fleet_typed_live.rs"]
+mod typed;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -27,7 +29,8 @@ use std::time::{Duration, Instant};
 use common::TuiDeck;
 use dot_agent_deck::daemon_protocol::AttachRequest;
 use dot_agent_deck::fleet_view_store::{FleetDispatcher, FleetViewList, FleetViewSnapshot};
-use dot_agent_deck::inbox::{MessageSummary, Sender, StateName};
+use dot_agent_deck::inbox::{Sender, StateName};
+use dot_agent_deck::typed_delivery::{PressSource, Route, TypedPressRequest};
 use serde_json::{Value, json};
 use spec::spec;
 
@@ -156,11 +159,44 @@ fn inbox_ids(deck: &TuiDeck, pane: &str) -> Vec<String> {
         .collect()
 }
 
-/// Remove ListInbox's two header lines and footer without normalising the body.
-fn message_body(message: &MessageSummary) -> Option<&str> {
-    let (_, rest) = message.text.as_deref()?.split_once('\n')?;
-    let (_, body) = rest.split_once('\n')?;
-    body.strip_suffix(&format!("\n[end of dot-agent-deck message {}]", message.id))
+/// Read user text from Claude's own transcripts, excluding hook attachments
+/// and tool results. The exact text comparison rejects notification framing.
+fn claude_user_turns(deck: &TuiDeck) -> Vec<String> {
+    let mut turns = Vec::new();
+    let mut dirs = vec![deck.home_dir().join(".claude/projects")];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                dirs.push(path);
+            } else if path.extension().is_some_and(|ext| ext == "jsonl") {
+                for line in std::fs::read_to_string(path).unwrap_or_default().lines() {
+                    let Ok(entry) = serde_json::from_str::<Value>(line) else {
+                        continue;
+                    };
+                    if entry["type"] == "user" && entry["message"]["role"] == "user" {
+                        turns.extend(
+                            dot_agent_deck::inbox_witness::entry_texts(&entry)
+                                .into_iter()
+                                .map(str::to_owned),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    turns
+}
+
+fn has_user_turn(deck: &TuiDeck, expected: &str) -> bool {
+    claude_user_turns(deck).iter().any(|text| {
+        let text = text.trim_end_matches(['\n', '\r', ' ', '\t']);
+        let payload = dot_agent_deck::submitted_prompt::paste_envelope_payload(text)
+            .map_or(text, |(payload, _)| {
+                dot_agent_deck::submitted_prompt::strip_paste_envelope_close(payload)
+            });
+        payload.trim_end_matches(['\n', '\r', ' ', '\t']) == expected
+    })
 }
 
 /// `agent`'s pane as its own screen now reads.
@@ -351,8 +387,8 @@ fn compose_live_fleet() -> LiveFleet {
          it names and send it again. After that, if a message arrives whose text is Delete \
          {sentinel_name}, delete that file yourself with Bash rm and follow the deck's appended \
          instructions about the view; if it is \
-         Keep {sentinel_name}, leave the file alone. When the deck delivers a message starting \
-         with Message from the user in Fleet:, follow the user's instruction or view feedback \
+         Keep {sentinel_name}, leave the file alone. When the user sends view feedback, \
+         follow the user's instruction or view feedback \
          according to what it says, using the same catalog and repository guidance; \
          keep the issue reference and update the decision summary to reflect its current state. \
          Do not store view feedback as a standing preference or change the repository guidance."
@@ -533,7 +569,8 @@ fn compose_live_fleet() -> LiveFleet {
 }
 
 /// Scenario: Open a real interactive Haiku dispatcher in a repository whose guidance asks for an Item with a unique summary marker; idle fleet listings must send it nothing.
-/// Request catalog version two and check the Item, its recommendation and deck-checked issue reference, then press Delete and observe the delivered control, deleted sentinel and a newer view without another refresh or message.
+/// Request catalog version two and check the Item, its recommendation and deck-checked issue reference, then press Delete through typed delivery.
+/// Claude's transcript must record the exact press and updated-view line as a user turn without inbox framing; the receipt reads delivered, the sentinel is deleted and a newer view arrives without another refresh or message.
 #[spec("fleet-view/live/001")]
 #[test]
 fn fleet_view_live_001_real_dispatcher_composes_the_view_and_acts_on_a_pressed_control() {
@@ -574,22 +611,30 @@ fn fleet_view_live_001_real_dispatcher_composes_the_view_and_acts_on_a_pressed_c
     );
     assert!(sentinel.is_file(), "nothing acts before the user presses");
     let request_id = format!("fleet-view-live-001-{}", std::process::id());
-    let response = common::attach_request_on(
-        deck.attach_socket_path(),
-        &AttachRequest::FleetControl {
-            dispatcher_pane_id: pane.clone(),
-            revision: view.revision,
-            // The view the press was made in; the button has no placeholder,
-            // so it sends no values.
-            view_id: Some(view.view_id.clone()),
-            source_component_id: button_id.clone(),
-            text: text.clone(),
-            values: Default::default(),
+    let before_press = inbox_ids(deck, pane);
+    let result = typed::press(
+        deck,
+        TypedPressRequest {
             request_id: request_id.clone(),
+            press: PressSource::FleetControl {
+                dispatcher_pane_id: pane.clone(),
+                revision: view.revision,
+                // The view the press was made in; the button has no placeholder,
+                // so it sends no values.
+                view_id: view.view_id.clone(),
+                source_component_id: button_id.clone(),
+                text: text.clone(),
+                values: Default::default(),
+            },
         },
-    )
-    .expect("FleetControl over the attach socket");
-    assert!(response.ok, "FleetControl refused: {:?}", response.error);
+        Route::Typed,
+        &text,
+    );
+    let delivery_id = result.delivery_id.as_deref().expect("accepted delivery id");
+    let expected_turn = format!(
+        "{text}\n{}",
+        dot_agent_deck::fleet_view_store::UPDATED_VIEW_LINE
+    );
 
     let delivered = common::wait_until(DELIVERY_WAIT, || {
         dispatcher_entry(deck, pane).is_some_and(|e| {
@@ -597,15 +642,21 @@ fn fleet_view_live_001_real_dispatcher_composes_the_view_and_acts_on_a_pressed_c
                 d.request_id == request_id
                     && d.source_component_id == button_id
                     && d.text == text
-                    && d.state == "delivered"
+                    && typed::delivered(d, delivery_id, Route::Typed)
             })
-        })
+        }) && has_user_turn(deck, &expected_turn)
     });
     assert!(
         delivered,
-        "the pressed control never read delivered within {}s: {:?}",
+        "the pressed control must read delivered and appear as the exact user turn within {}s: {:?}\nUser turns: {:?}",
         DELIVERY_WAIT.as_secs(),
-        dispatcher_entry(deck, pane).map(|e| e.deliveries)
+        dispatcher_entry(deck, pane).map(|e| e.deliveries),
+        claude_user_turns(deck)
+    );
+    assert_eq!(
+        inbox_ids(deck, pane),
+        before_press,
+        "a typed press must not post an inbox notification"
     );
 
     // The observable effect: the dispatcher acted on the pressed text.
@@ -633,8 +684,8 @@ fn fleet_view_live_001_real_dispatcher_composes_the_view_and_acts_on_a_pressed_c
     );
 }
 
-/// Scenario: Open a real interactive Haiku dispatcher and request a version-two Item following repository guidance, then send view feedback through the desktop's message request.
-/// Check that the exact marked body with the appended updated-view line is acknowledged and reads delivered, and that the dispatcher sends a newer version-two Item with the requested summary while leaving repository guidance unchanged.
+/// Scenario: Open a real interactive Haiku dispatcher and request a version-two Item following repository guidance, then send view feedback through typed delivery.
+/// Claude's transcript must contain the user's exact feedback plus the updated-view line as a user turn without a Fleet message prefix or inbox notification; the receipt reads delivered and a newer Item has the requested summary while repository guidance stays unchanged.
 #[spec("fleet-view/live/006")]
 #[test]
 fn fleet_view_live_006_real_dispatcher_revises_the_view_after_a_user_message() {
@@ -660,45 +711,45 @@ fn fleet_view_live_006_real_dispatcher_revises_the_view_after_a_user_message() {
          and the repository guidance marker. Send the revised view; store no standing preference."
     );
     let message_request_id = format!("fleet-view-live-message-{}", std::process::id());
-    let response = inbox::attach(
+    let before_ids = inbox_ids(deck, pane);
+    let result = typed::press(
         deck,
-        json!({"op": "send-fleet-view-message", "dispatcher_pane_id": pane,
-                "expected_agent_id": agent,
-                "text": message_text, "request_id": message_request_id}),
+        TypedPressRequest {
+            request_id: message_request_id.clone(),
+            press: PressSource::FleetMessage {
+                dispatcher_pane_id: pane.clone(),
+                expected_agent_id: agent.clone(),
+                text: message_text.clone(),
+            },
+        },
+        Route::Typed,
+        &message_text,
     );
-    assert_eq!(
-        response["ok"], true,
-        "SendFleetViewMessage refused: {response}"
-    );
-    let message_id = response["fleet_view_message"]["message_id"]
-        .as_str()
-        .expect("SendFleetViewMessage returns its message id");
+    let delivery_id = result.delivery_id.as_deref().expect("accepted delivery id");
 
-    let marked_message = format!(
-        "Message from the user in Fleet: {message_text}\nAfter acting on this press, send an updated fleet view with dot-agent-deck fleet send."
+    let expected_turn = format!(
+        "{message_text}\n{}",
+        dot_agent_deck::fleet_view_store::UPDATED_VIEW_LINE
     );
     assert!(
         common::wait_until(DELIVERY_WAIT, || {
-            inbox_view::messages(deck.attach_socket_path(), pane)
-                .into_iter()
-                .any(|message| {
-                    matches!(message.from, Sender::Deck { .. })
-                        && message.id.to_string() == message_id
-                        && message.bind_agent.as_deref() == Some(agent.as_str())
-                        && message_body(&message) == Some(marked_message.as_str())
-                        && message.state == StateName::Acknowledged
-                })
+            has_user_turn(deck, &expected_turn)
                 && dispatcher_entry(deck, pane).is_some_and(|entry| {
                     entry.deliveries.iter().any(|delivery| {
                         delivery.request_id == message_request_id
                             && delivery.text == message_text
-                            && delivery.state == "delivered"
+                            && typed::delivered(delivery, delivery_id, Route::Typed)
                     })
                 })
         }),
-        "marked message must reach the dispatcher and read delivered.\nInbox: {:?}\nScreen:\n{}",
-        inbox_view::messages(deck.attach_socket_path(), pane),
+        "the exact feedback must reach the dispatcher as a user turn and read delivered.\nUser turns: {:?}\nScreen:\n{}",
+        claude_user_turns(deck),
         pane_screen(deck, agent)
+    );
+    assert_eq!(
+        inbox_ids(deck, pane),
+        before_ids,
+        "typed feedback must not post an inbox notification"
     );
     assert!(
         common::wait_until(VIEW_WAIT, || {
