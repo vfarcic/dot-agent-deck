@@ -197,6 +197,13 @@ pub enum WaitReason {
     /// cannot recognise, an input mode not proven, or a doorbell suspended
     /// on its own earlier line.
     CannotType,
+    /// Issue #2620: the deck did not recognise this run of the agent from
+    /// its start-up screen (no version shown in it, as with Claude Code's
+    /// `--ax-screen-reader` mode, two versions, or a pane too large to read
+    /// it in), so it does not type into it until the agent is restarted in a
+    /// mode whose screen it knows. [`Self::CannotType`] narrowed to that
+    /// cause, which no wait ends.
+    ScreenNotRecognised,
     /// An earlier press to the same agent is still ahead of this one.
     BehindEarlier,
     /// A reason a newer deck names.

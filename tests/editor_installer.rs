@@ -135,7 +135,7 @@ fn get<'a>(env: &'a [(String, String)], name: &str) -> Option<&'a str> {
         .map(|(_, v)| v.as_str())
 }
 
-/// Scenario: Classify pane commands: no command, each shell by basename (also after an assignment or with a path), declared and recognised agents run directly or below something else, agents the probe doesn't cover, and undeclared commands no agent is recognised in. Only a plain argv whose first word is the agent's executable is direct; a shell is a shell whatever runs inside it.
+/// Scenario: Classify pane commands: no command, each shell by basename (also after an assignment or with a path), declared and recognised agents run directly or below something else, agents the probe doesn't cover, and undeclared commands no agent is recognised in. Only a plain argv whose first word is the agent's executable is direct; a shell is a shell unless its pane's agent is declared and the shell is told to run something (a `-c` command or a script), when it is that agent's launcher (issue #2620); an interactive shell stays a shell, declared or not.
 #[spec("inbox/probe/064")]
 #[test]
 fn probe_064_a_pane_class_comes_from_the_command_and_its_declaration() {
@@ -225,8 +225,43 @@ fn probe_064_a_pane_class_comes_from_the_command_and_its_declaration() {
     for shell in SHELLS {
         assert_eq!(pane_class(Some(shell), None), PaneClass::Shell, "{shell}");
         let path = format!("/usr/bin/{shell} -c 'codex'");
-        assert_eq!(pane_class(Some(&path), Some(&codex)), PaneClass::Shell);
+        assert_eq!(pane_class(Some(&path), None), PaneClass::Shell, "{shell}");
+        assert_eq!(
+            pane_class(Some(&path), Some(&codex)),
+            PaneClass::Launcher(ProbeAgent::Codex),
+            "{shell}"
+        );
+        let interactive = format!("{shell} -l");
+        assert_eq!(
+            pane_class(Some(&interactive), Some(&claude)),
+            PaneClass::Shell,
+            "{shell}"
+        );
     }
+    for (command, class) in [
+        (
+            "sh -c 'exec \"$@\"' wrapper /opt/claude --flag",
+            PaneClass::Launcher(ProbeAgent::Claude),
+        ),
+        ("sh launch.sh", PaneClass::Launcher(ProbeAgent::Claude)),
+        ("bash -lc claude", PaneClass::Launcher(ProbeAgent::Claude)),
+        ("bash -- launch.sh", PaneClass::Launcher(ProbeAgent::Claude)),
+        ("bash --rcfile rc -i", PaneClass::Shell),
+        ("bash -o vi", PaneClass::Shell),
+        ("bash --noprofile -i", PaneClass::Shell),
+        (
+            "pwsh -NoLogo -Command claude",
+            PaneClass::Launcher(ProbeAgent::Claude),
+        ),
+        ("pwsh -ExecutionPolicy Bypass", PaneClass::Shell),
+    ] {
+        assert_eq!(pane_class(Some(command), Some(&claude)), class, "{command}");
+    }
+    assert_eq!(
+        pane_class(Some("sh -c opencode"), Some(&AgentType::OpenCode)),
+        PaneClass::Shell,
+        "an agent the probe doesn't cover is never installed below a shell"
+    );
 }
 
 fn probe() -> EditorProbe<'static> {
@@ -244,20 +279,20 @@ fn probe() -> EditorProbe<'static> {
     }
 }
 
-/// Scenario: Decide eligibility from the rollout: production's rollout holds Claude Code's direct class, the Claude activation's, and Codex's direct and launcher classes, the Codex activation's, so those are eligible, and every other class (Claude Code's launcher, an undeclared wrapper, an agent the probe doesn't cover) is not installed and the decision at a spawn says so without making anything; a shell is never installed, even under a rollout naming it; the assumption's Claude Code entries roll out Claude's direct, launcher and wrapper classes, each once, and a Codex entry, which the assumption no longer accepts, rolls out nothing.
+/// Scenario: Decide eligibility from the rollout: production's rollout holds Claude Code's direct class, the Claude activation's, Codex's direct and launcher classes, the Codex activation's, and Claude Code's launcher class, typed delivery's (issue #2620), so those are eligible, and every other class (an undeclared wrapper, an agent the probe doesn't cover) is not installed and the decision at a spawn says so without making anything; a shell is never installed, even under a rollout naming it; the assumption's Claude Code entries roll out Claude's direct, launcher and wrapper classes, each once, and a Codex entry, which the assumption no longer accepts, rolls out nothing.
 #[spec("inbox/probe/064")]
 #[test]
 fn probe_064_the_rollout_decides_and_production_installs_a_direct_claude_and_codex() {
     let launched_codex = PaneClass::Launcher(ProbeAgent::Codex);
-    assert_eq!(INSTALL_ROLLOUT, [CLAUDE, CODEX, launched_codex]);
-    for class in [CLAUDE, CODEX, launched_codex] {
+    let launched_claude = PaneClass::Launcher(ProbeAgent::Claude);
+    assert_eq!(
+        INSTALL_ROLLOUT,
+        [CLAUDE, CODEX, launched_codex, launched_claude]
+    );
+    for class in [CLAUDE, CODEX, launched_codex, launched_claude] {
         assert_eq!(eligible(class, INSTALL_ROLLOUT), Ok(()), "{class:?}");
     }
-    for class in [
-        PaneClass::Launcher(ProbeAgent::Claude),
-        PaneClass::Wrapper,
-        PaneClass::Unprobed,
-    ] {
+    for class in [PaneClass::Wrapper, PaneClass::Unprobed] {
         assert_eq!(eligible(class, INSTALL_ROLLOUT), Err(NotInstalled::Rollout));
         assert_eq!(eligible(class, &[class]), Ok(()), "{class:?}");
     }
@@ -266,7 +301,6 @@ fn probe_064_the_rollout_decides_and_production_installs_a_direct_claude_and_cod
         Err(NotInstalled::Shell)
     );
     for (command, why) in [
-        (Some("npx claude"), NotInstalled::Rollout),
         (Some("my-wrapper"), NotInstalled::Rollout),
         (Some("opencode"), NotInstalled::Rollout),
         (Some("bash"), NotInstalled::Shell),

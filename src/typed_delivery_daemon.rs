@@ -615,6 +615,9 @@ struct Read {
     facts: AdmissionFacts,
     hooked: bool,
     probe_could_check: bool,
+    /// The doorbell's clause for why the deck may not type into the
+    /// generation, when it may not.
+    refused: Option<&'static str>,
 }
 
 async fn read_facts(
@@ -689,6 +692,7 @@ async fn read_facts(
         },
         hooked,
         probe_could_check,
+        refused,
     }
 }
 
@@ -779,6 +783,11 @@ async fn drive_one(
     let verdict = crate::typed_delivery::admit(&read.facts);
     let reason = match verdict {
         Admission::Type => None,
+        Admission::Wait(WaitReason::CannotType)
+            if read.refused.is_some_and(screen_unrecognised) =>
+        {
+            Some(WaitReason::ScreenNotRecognised)
+        }
         Admission::Wait(reason) => Some(reason),
     };
     if let Some(reason) = reason {
@@ -839,6 +848,23 @@ async fn drive_one(
             .remove(&key);
         ring_ledgers(&registry, &pane, &agent);
     });
+}
+
+/// Issue #2620: whether the doorbell's refusal `clause` says the deck did not
+/// recognise the generation from its start-up screen
+/// ([`WaitReason::ScreenNotRecognised`]): no release latched from its header
+/// (Claude Code's `--ax-screen-reader` mode draws none), two releases, or a
+/// pane the release scanner could not read.
+fn screen_unrecognised(clause: &str) -> bool {
+    use crate::doorbell_activation::NoGo;
+    [
+        NoGo::UnknownRelease,
+        NoGo::ReleaseConflict,
+        NoGo::ScannerGeometry,
+        NoGo::ScannerBudget,
+    ]
+    .iter()
+    .any(|no| no.clause() == clause)
 }
 
 /// Issue #2620: why native press of `agent_id` in `pane_id` waits, or `None`
@@ -1024,5 +1050,30 @@ async fn settle_native(
     }
     if changed {
         ring_ledgers(registry, pane_id, agent_id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::screen_unrecognised;
+    use crate::doorbell_activation::NoGo;
+
+    /// Scenario: Ask which of the doorbell's refusals mean the deck did not recognise an agent's start-up screen. No release shown in it (Claude Code's `--ax-screen-reader` mode), two releases, and a pane too large or too busy to read it are; a doorbell turned off, an agent never typed into, and the input-mode and suspension clauses are not, so their presses keep the plain `cannot_type` reason (issue #2620).
+    #[test]
+    fn typed_delivery_a_start_up_screen_the_deck_did_not_recognise_has_its_own_wait_reason() {
+        for no in [
+            NoGo::UnknownRelease,
+            NoGo::ReleaseConflict,
+            NoGo::ScannerGeometry,
+            NoGo::ScannerBudget,
+        ] {
+            assert!(screen_unrecognised(no.clause()), "{no:?}");
+        }
+        for no in [NoGo::TurnedOff, NoGo::AgentNotSupported, NoGo::UnknownAgent] {
+            assert!(!screen_unrecognised(no.clause()), "{no:?}");
+        }
+        for clause in ["attempt_exhausted", "no_submit_route", "suspended"] {
+            assert!(!screen_unrecognised(clause), "{clause}");
+        }
     }
 }
