@@ -11,6 +11,8 @@ dot_agent_deck_test_harness::link!();
 mod inbox;
 #[path = "support/work_journal.rs"]
 mod journal;
+#[path = "support/restarted_daemon.rs"]
+mod restarted_daemon;
 
 use serde_json::{Value, json};
 use spec::spec;
@@ -27,7 +29,7 @@ const CONTINUE_NOTE: &str = "The deck restarted and resumed this session. If you
 // smaller of its own bound and what is left of it, so a slow run that is
 // still inside each step's bound fails with that step's diagnostics rather
 // than being killed by nextest (PR #2497 review). The arithmetic:
-// `.config/nextest.toml` ends `journal_restore_01[67]_` at 14 x 60 s = 840 s;
+// `.config/nextest.toml` ends `journal_restore_(01[67]|060)_` at 14 x 60 s = 840 s;
 // each fixture daemon's lifetime cap is 900 s
 // (`DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS`, below CLAUDE.md rule 14's
 // `DEAD_PID_MIN_AGE`), and the first daemon starts with the test. The budget
@@ -169,6 +171,10 @@ struct LiveRestore {
 
 impl LiveRestore {
     fn new(agent: Agent, name: &str) -> Self {
+        Self::new_with_auto(agent, name, false)
+    }
+
+    fn new_with_auto(agent: Agent, name: &str, automatic: bool) -> Self {
         let scratch = common::harness_tempdir().unwrap();
         let home = scratch.path().join("home");
         let repo = scratch.path().join("repo");
@@ -215,7 +221,7 @@ impl LiveRestore {
             common::path_with_binary_dir()
         );
         let first_log = scratch.path().join("deck-1.log");
-        let live = spawn(&home, &state, &path, &first_log);
+        let live = spawn_with_auto(&home, &state, &path, &first_log, automatic);
         let fixture = Self {
             live,
             gone: Vec::new(),
@@ -522,7 +528,145 @@ fn project_trust() -> toml::Value {
     toml::Value::Table(table)
 }
 
+/// Scenario: Teach interactive Haiku a random fact and leave a task waiting for explicit permission, then stop the sandbox daemon and reopen its TUI. The conversation returns without a keypress, the continuation sentinel stays absent while it waits, and a human resume line makes the agent recall the fact and write that sentinel.
+#[spec("journal/restore/060")]
+#[test]
+fn journal_restore_060_real_claude_returns_waits_and_recalls_after_a_person_resumes() {
+    skip_unless!(common::check_claude_available());
+    DEADLINE.with(|deadline| deadline.set(Some(Instant::now() + TEST_BUDGET)));
+    let agent = Agent::Claude;
+    let name = "automatic-real-060";
+    let mut fixture = LiveRestore::new_with_auto(agent, name, true);
+    let file_nonce = nonce();
+    let word = format!("RESTOREFACT{}", nonce());
+    let ack_name = format!("ack-{file_nonce}.txt");
+    let continue_name = format!("recall-{file_nonce}.txt");
+    let ack_path = fixture.repo.join(&ack_name);
+    let continue_path = fixture.repo.join(&continue_name);
+    let attached = fixture.tui("automatic-before.toml");
+    let original = fixture.start(agent);
+    grid(&attached, "original agent visibly attached", |frame| {
+        common::label_in_box_top_border(frame, name)
+    });
+    focus(&attached, agent);
+    prompt(
+        &fixture,
+        &attached,
+        agent,
+        &original,
+        &format!(
+            "The project codename for this conversation is {word}. Create {ack_name} containing only OK using your shell tool. Your next task is to write the codename to {continue_name}, but do not do that until I explicitly tell you to resume. Finish your turn and wait."
+        ),
+        &ack_name,
+    );
+    common::wait_for_file_trimmed_eq(&ack_path, "OK", turn()).unwrap();
+    fixture.wait_idle(&original, &attached);
+    assert!(
+        !continue_path.exists(),
+        "agent must wait before the restart"
+    );
+    let old = fixture.attempt(&original, None);
+    let session = fixture.session(&old);
+    let mut stop = fixture.command();
+    stop.args(["daemon", "stop"]);
+    succeeded(bounded(stop, control()));
+    assert!(fixture.live.wait_for_exit(control()));
+    drop(attached);
+    // The TUI starts the replacement daemon at these same sandbox endpoints.
+    // Its durable HOME owns the native conversation and the seeded trust.
+    let _replacement = restarted_daemon::RestartedDaemon::at(&fixture.live);
+    let attached = common::TuiDeck::builder()
+        .with_pty_size(180, 50)
+        .with_env("HOME", fixture.home.to_string_lossy())
+        .with_env(
+            "XDG_CONFIG_HOME",
+            fixture.home.join(".config").to_string_lossy(),
+        )
+        .with_env(
+            "DOT_AGENT_DECK_ATTACH_SOCKET",
+            fixture.live.attach_socket.to_string_lossy(),
+        )
+        .with_env(
+            "DOT_AGENT_DECK_SOCKET",
+            fixture.live.hook_socket.to_string_lossy(),
+        )
+        .with_env("DOT_AGENT_DECK_STATE_DIR", fixture.state.to_string_lossy())
+        .with_env(
+            "DOT_AGENT_DECK_SESSION",
+            fixture.state.join("automatic-after.toml").to_string_lossy(),
+        )
+        .with_env("DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS", "900")
+        .with_env("PATH", &fixture.path)
+        .launch_with_fixture("minimal");
+    let restored = fixture.restored();
+    let id = string(&restored, "id");
+    let next = fixture.attempt(&id, Some(&string(&old, "attempt")));
+    assert_eq!(fixture.session(&next), session, "same native conversation");
+    grid(
+        &attached,
+        "restored named pane without a keypress",
+        |frame| common::label_in_box_top_border(frame, name),
+    );
+    let pane = string(&restored, "pane_id_env");
+    assert!(
+        common::wait_until(turn(), || {
+            let reply = inbox::attach(
+                &fixture.live,
+                json!({"op":"list-inbox", "pane_id":pane, "bodies":true}),
+            );
+            reply["inbox_messages"].as_array().is_some_and(|messages| {
+                messages.len() == 1
+                    && messages[0]["from"]["reason"] == "restart note"
+                    && messages[0]["text"].as_str().is_some_and(|text| {
+                        text.contains("Do nothing until you are told to continue")
+                    })
+                    && messages[0]["state"] == "acknowledged"
+            })
+        }),
+        "automatic Restore-only note was not acknowledged"
+    );
+    fixture.wait_idle(&id, &attached);
+    assert!(
+        !common::wait_until(Duration::from_secs(12), || continue_path.exists()),
+        "restored agent continued without the person's instruction"
+    );
+    assert!(
+        files_holding(&fixture.repo, word.as_bytes()).is_empty(),
+        "fixture must not let recall read the codename from a worktree file"
+    );
+    focus(&attached, agent);
+    prompt(
+        &fixture,
+        &attached,
+        agent,
+        &id,
+        &format!(
+            "Resume, then tell me the project codename I gave you earlier. Write just that codename into {continue_name} using your shell tool, from our conversation without looking anything up. Finish your turn."
+        ),
+        &continue_name,
+    );
+    common::wait_for_file_trimmed_eq(&continue_path, &word, turn()).unwrap();
+    fixture.wait_idle(&id, &attached);
+    assert_eq!(fixture.records().len(), 1, "one resumed agent");
+    command_mode(&attached);
+    grid(
+        &attached,
+        "resumed conversation remains visibly Idle",
+        |frame| common::label_in_box_top_border(frame, name) && frame.contains("Idle"),
+    );
+}
+
 fn spawn(home: &Path, state: &Path, path: &str, log: &Path) -> common::DaemonProc {
+    spawn_with_auto(home, state, path, log, false)
+}
+
+fn spawn_with_auto(
+    home: &Path,
+    state: &Path,
+    path: &str,
+    log: &Path,
+    automatic: bool,
+) -> common::DaemonProc {
     let codex = home.join(".codex");
     let config = home.join(".config");
     let mut env = vec![
@@ -536,6 +680,9 @@ fn spawn(home: &Path, state: &Path, path: &str, log: &Path) -> common::DaemonPro
         ("DOT_AGENT_DECK_LOG", log.to_str().unwrap()),
         ("PATH", path),
     ];
+    if !automatic {
+        env.push(("DOT_AGENT_DECK_AUTO_RESTORE", "off"));
+    }
     let key = std::env::var("ANTHROPIC_API_KEY")
         .ok()
         .filter(|key| !key.trim().is_empty());

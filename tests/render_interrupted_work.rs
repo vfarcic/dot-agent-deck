@@ -161,6 +161,71 @@ fn at(shown: &str, needle: &str) -> usize {
         .unwrap_or_else(|| panic!("the frame shows {needle:?}:\n{shown}"))
 }
 
+/// Scenario: After a restart the daemon supplies restored, started-over and refused outcomes, then a crash-loop hold and a running restore. The TUI names the outcomes and keeps the Interrupted work key available.
+#[spec("journal/restore/057")]
+#[test]
+fn journal_restore_057_restart_notice_renders_automatic_outcomes_and_a_crash_hold() {
+    use serde_json::json;
+    let status = |phase: &str| {
+        json!({
+            "process":INTERRUPTED_SEAM_FIRST_DAEMON, "phase":phase,
+            "claimed":["auto-notice/1", "auto-notice/2", "auto-notice/3"],
+            "outcomes":[
+                {"attempt":"auto-notice/1", "name":"restored-coder", "outcome":"restored", "successor_agent":"1"},
+                {"attempt":"auto-notice/2", "name":"fresh-worker", "outcome":"started_over", "reason":"agent-cannot-resume", "successor_agent":"2"},
+            {"attempt":"auto-notice/3", "name":"moved-agent", "outcome":"not_restored", "reason":"folder-moved"}
+            ]
+        })
+    };
+    let render = |auto: serde_json::Value, mode| {
+        let mut wire = serde_json::to_value(three()).unwrap();
+        wire["auto_restore"] = auto;
+        let list: InterruptedList = serde_json::from_value(wire).unwrap();
+        text(
+            &render_interrupted_work_to_buffers(
+                &list,
+                &["restored-coder", "fresh-worker", "moved-agent"],
+                mode,
+                &[],
+                140,
+                40,
+            )[0],
+        )
+    };
+    let settled = render(status("settled"), UiMode::RestartNotice);
+    for phrase in [
+        "Back with their conversations, waiting for you",
+        "restored-coder",
+        "Started over without their conversations",
+        "fresh-worker",
+        "Not brought back",
+        "moved-agent",
+    ] {
+        assert!(
+            settled.contains(phrase),
+            "automatic notice must show {phrase:?}:\n{settled}"
+        );
+    }
+    insta::assert_snapshot!("automatic_restore_notice_outcomes", settled);
+    let mut held = status("held");
+    held["held"] = json!({"reason":"crash-after-restore", "of_run":"crashed-daemon"});
+    let held = render(held, UiMode::RestartNotice);
+    assert!(
+        popup_text(&held).contains(&squeezed(
+            "The deck stopped unexpectedly soon after it last restored agents"
+        )),
+        "{held}"
+    );
+    assert!(held.contains("Interrupted work"), "{held}");
+    insta::assert_snapshot!("automatic_restore_notice_held", held);
+    let running = render(status("running"), UiMode::RestartNotice);
+    assert!(
+        running.contains("Bringing agents back after the restart"),
+        "{running}"
+    );
+    insta::assert_snapshot!("automatic_restore_notice_running", running);
+}
+
 /// Scenario: A deck restart left one interrupted unit. On the dashboard the
 /// footer shows "1 interrupted item from before the restart" with a `[Show I]`
 /// and a `[Hide X]` button; with three items it says "3 interrupted items";
@@ -452,10 +517,7 @@ fn interrupted_012_dismiss_and_dismiss_all_confirm() {
     assert!(refreshed.contains(&interrupted_footer(2)), "{refreshed}");
 }
 
-/// Scenario: A deck restart stopped two agents and left three interrupted
-/// items. The restart notice's list (`a`) keeps its words and gains a line
-/// saying how many interrupted items there are and that `I` shows them;
-/// pressing `I` there opens the "Interrupted work" list.
+/// Scenario: A deck restart leaves three interrupted items and the notice's I key opens their list. An older daemon keeps its stopped-agent sentence; automatic outcomes replace that sentence with the agents back with their conversations while keeping I working.
 #[spec("journal/interrupted/013")]
 #[test]
 fn interrupted_013_the_restart_notice_leads_to_the_list() {
@@ -481,6 +543,33 @@ fn interrupted_013_the_restart_notice_leads_to_the_list() {
     assert!(
         shown[1].contains(INTERRUPTED_WORK_TITLE) && shown[1].contains("fix-login"),
         "`I` opens the interrupted work list:\n{}",
+        shown[1]
+    );
+    let mut wire = serde_json::to_value(three()).unwrap();
+    wire["auto_restore"] = serde_json::json!({"process":INTERRUPTED_SEAM_FIRST_DAEMON,
+    "phase":"settled", "claimed":["notice-agent/1"], "outcomes":[
+        {"attempt":"notice-agent/1", "name":"coder", "outcome":"restored", "successor_agent":"11"}
+    ]});
+    let automatic: InterruptedList = serde_json::from_value(wire).unwrap();
+    let shown = render_interrupted_work_to_buffers(
+        &automatic,
+        &["coder"],
+        UiMode::RestartNotice,
+        &[ch('I')],
+        WIDTH,
+        HEIGHT,
+    )
+    .iter()
+    .map(text)
+    .collect::<Vec<_>>();
+    assert!(
+        shown[0].contains("Back with their conversations"),
+        "{}",
+        shown[0]
+    );
+    assert!(
+        shown[1].contains(INTERRUPTED_WORK_TITLE) && shown[1].contains("fix-login"),
+        "{}",
         shown[1]
     );
 }
@@ -2041,11 +2130,7 @@ fn interrupted_034_opening_the_reports_keeps_the_items_git_facts() {
     );
 }
 
-/// Scenario: A deck restart stopped two agents and the interrupted work list
-/// came back empty but incomplete. The restart notice still adds its line
-/// leading to the list, saying some interrupted work may not be listed, and
-/// pressing `I` there opens "Interrupted work", which says the list is
-/// incomplete.
+/// Scenario: After a restart an empty incomplete list still has the notice's I key opening Interrupted work with its incomplete-read explanation. A daemon reporting a crash-loop hold keeps that route and explains why its agents did not return.
 #[spec("journal/interrupted/035")]
 #[test]
 fn interrupted_035_the_restart_notice_leads_to_an_incomplete_empty_list() {
@@ -2075,6 +2160,35 @@ fn interrupted_035_the_restart_notice_leads_to_an_incomplete_empty_list() {
         shown[1].contains(INTERRUPTED_WORK_TITLE)
             && popup_text(&shown[1]).contains(&squeezed(LIST_INCOMPLETE)),
         "`I` opens the interrupted work list:\n{}",
+        shown[1]
+    );
+    let mut wire = serde_json::to_value(&unread).unwrap();
+    wire["auto_restore"] = serde_json::json!({"process":INTERRUPTED_SEAM_FIRST_DAEMON,
+        "phase":"held", "claimed":[], "outcomes":[],
+        "held":{"reason":"crash-after-restore", "of_run":"crashed-run"}});
+    let held: InterruptedList = serde_json::from_value(wire).unwrap();
+    let shown = render_interrupted_work_to_buffers(
+        &held,
+        &["coder"],
+        UiMode::RestartNotice,
+        &[ch('I')],
+        WIDTH,
+        HEIGHT,
+    )
+    .iter()
+    .map(text)
+    .collect::<Vec<_>>();
+    assert!(
+        popup_text(&shown[0]).contains(&squeezed(
+            "The deck stopped unexpectedly soon after it last restored agents"
+        )),
+        "{}",
+        shown[0]
+    );
+    assert!(
+        shown[1].contains(INTERRUPTED_WORK_TITLE)
+            && popup_text(&shown[1]).contains(&squeezed(LIST_INCOMPLETE)),
+        "{}",
         shown[1]
     );
 }

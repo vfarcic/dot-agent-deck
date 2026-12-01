@@ -90,6 +90,7 @@ const SEAMS: &str = "interrupted-seams";
 fn daemon_on(state_env: &str) -> common::DaemonProc {
     inbox::daemon_unbound(&[
         ("DOT_AGENT_DECK_STATE_DIR", state_env),
+        ("DOT_AGENT_DECK_AUTO_RESTORE", "off"),
         ("DOT_AGENT_DECK_TEST_WORK_DONE_PAUSE_DIR", SEAMS),
     ])
 }

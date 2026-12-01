@@ -258,6 +258,7 @@ fn interrupted_028_a_real_agents_unit_is_listed_and_reclaimed_after_a_restart() 
         .filter(|k| !k.trim().is_empty());
     let mut env: Vec<(&str, &str)> = vec![
         ("DOT_AGENT_DECK_STATE_DIR", &state_env),
+        ("DOT_AGENT_DECK_AUTO_RESTORE", "off"),
         // The agent may run the deck's own CLI, as a dispatched agent does.
         ("PATH", &path),
         // A real agent's boot and turn outlast the harness's 300 s default.

@@ -37,6 +37,28 @@ function controlledRuntime() {
 const progress = (stage: "installing" | "restarting" | "verifying"): UpgradeEvent => ({ type: "progress", deckId: "deck-remote", attemptId: "attempt-1", upgradeId: "upgrade-1", progress: { stage } });
 const decision: Extract<UpgradeEvent, { type: "decision" }> = { type: "decision", deckId: "deck-remote", attemptId: "attempt-1", upgradeId: "upgrade-1", questionId: 1, atStake: AT_STAKE, stale: false };
 
+describe("automatic forecast", () => {
+  /** Scenario: Upgrade and Replace each show the per-agent restart forecast before a person confirms. A conversation returns waiting, a fresh agent's saved task is held, and an unrestorable shell is named. */
+  it.each([TARGET, { ...LOCAL_TARGET, kind: "replace" as const }])("shows what comes back in $kind", (target) => {
+    const { runtime, emit } = controlledRuntime();
+    render(<UpgradeDialog target={target} runtime={runtime} onClose={vi.fn()} />);
+    fireEvent.click(screen.getByTestId("upgrade-start"));
+    const atStake = { agents: [
+      { id: "1", label: "restored-coder", comesBack: { kind: "conversation" } },
+      { id: "2", label: "fresh-worker", comesBack: { kind: "start_over", reason: "agent-cannot-resume" } },
+      { id: "3", label: "scratch-shell", comesBack: { kind: "none", reason: "default-shell" } },
+    ], roles: [] };
+    emit({ ...decision, atStake });
+    const dialog = screen.getByRole("alertdialog");
+    expect(dialog).toHaveTextContent("restored-coder");
+    expect(dialog).toHaveTextContent("back with its conversation, waiting for you");
+    expect(dialog).toHaveTextContent("fresh-worker");
+    expect(dialog).toHaveTextContent("starts over without its conversation; its saved task is not sent");
+    expect(dialog).toHaveTextContent("scratch-shell");
+    expect(dialog).toHaveTextContent("will not come back");
+  });
+});
+
 describe("UpgradeDialog", () => {
   /** Scenario: Confirms, shows each stage as it runs, then the outcome in plain words; Close dismisses it. */
   it("walks confirm → stages → outcome for an idle daemon", async () => {

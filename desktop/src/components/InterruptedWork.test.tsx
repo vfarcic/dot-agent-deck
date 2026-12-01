@@ -138,6 +138,60 @@ beforeEach(() => {
   window.sessionStorage.clear();
 });
 
+describe("automatic restore notice", () => {
+  /** Scenario: a replacement daemon reports restored, started-over and refused agents. Its restart toast names those outcomes and still opens Interrupted work. */
+  it("shows the daemon's outcomes instead of calling restored agents stopped", async () => {
+    const status = {
+      process: "process-b", phase: "settled", claimed: ["auto/1", "auto/2", "auto/3"],
+      outcomes: [
+        { attempt: "auto/1", name: "restored-coder", outcome: "restored", successor_agent: "11" },
+        { attempt: "auto/2", name: "fresh-worker", outcome: "started_over", reason: "agent-cannot-resume", successor_agent: "12" },
+        { attempt: "auto/3", name: "moved-agent", outcome: "not_restored", reason: "folder-moved" },
+      ],
+    };
+    const { bridge } = recordingBridge({ list: { ...three(), auto_restore: status } as InterruptedList });
+    const view = render(<Shell bridge={bridge} deck={deckOf("process-a")} />);
+    await act(async () => { view.rerender(<Shell bridge={bridge} deck={deckOf("process-b")} />); });
+    const toast = await screen.findByTestId("restart-toast");
+    await waitFor(() => expect(toast).toHaveTextContent("Back with their conversations, waiting for you: restored-coder"));
+    expect(toast).toHaveTextContent("Started over without their conversations: fresh-worker");
+    expect(toast).toHaveTextContent("Not brought back: moved-agent");
+    fireEvent.click(within(toast).getByTestId("restart-toast-interrupted-show"));
+    expect(await screen.findByTestId("interrupted-dialog")).toBeInTheDocument();
+  });
+
+  /** Scenario: the replacement daemon held a crash loop. The toast explains why agents stayed interrupted and offers the work list even when no agent returned. */
+  it("renders the held notice and keeps the work list reachable", async () => {
+    const { bridge } = recordingBridge({ list: { ...three(), auto_restore: {
+      process: "process-b", phase: "held", claimed: [], outcomes: [],
+      held: { reason: "crash-after-restore", of_run: "crashed-daemon" },
+    } } as InterruptedList });
+    const view = render(<Shell bridge={bridge} deck={deckOf("process-a")} />);
+    await act(async () => { view.rerender(<Shell bridge={bridge} deck={deckOf("process-b")} />); });
+    const toast = await screen.findByTestId("restart-toast");
+    await waitFor(() => expect(toast).toHaveTextContent("The deck stopped unexpectedly soon after it last restored agents, so this time it did not bring them back. They are listed in Interrupted work."));
+    expect(within(toast).getByTestId("restart-toast-interrupted-show")).toBeEnabled();
+  });
+});
+
+describe("saved task control", () => {
+  /** Scenario: a unit brought back fresh has a saved task waiting on its card. Pressing Send saved task dispatches through the voice action registry for that agent. */
+  it("routes the card button through VOICE_ACTIONS", () => {
+    const base = deckOf("process-b");
+    const deck = { ...base, agents: [{ ...base.agents[0], id: "fresh-unit-050", displayName: "fresh-unit-050", savedTaskHeld: true }] };
+    const sendSavedTask = vi.fn(async () => undefined);
+    const runtime = { ...baseRuntime(deck), sendSavedTask } as DeckRuntimeState;
+    render(<AgentOverview runtime={runtime} onNavigate={vi.fn()} />);
+    const button = screen.getByRole("button", { name: "Send saved task" });
+    const entry = (VOICE_ACTIONS as unknown as Record<string, { run: (...args: unknown[]) => unknown }>).sendSavedTask;
+    expect(entry).toBeDefined();
+    const dispatch = vi.spyOn(entry, "run");
+    fireEvent.click(button);
+    expect(dispatch).toHaveBeenCalledTimes(1);
+    expect(sendSavedTask).toHaveBeenCalledWith("fresh-unit-050");
+  });
+});
+
 describe("the interrupted work banner", () => {
   /** Scenario: a deck whose daemon lists three items shows "3 interrupted items from before the restart" on its section; one listing a single item reads it singular, and items the daemon left out are counted. */
   it("counts what the daemon listed", async () => {
