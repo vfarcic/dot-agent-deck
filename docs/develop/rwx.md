@@ -35,7 +35,7 @@ The exceptions, and why:
 - **RWX** (`.rwx/ci.yml`): the `backend` task reads the file. Unless it says `rwx`, every check task is skipped and the run passes in seconds, so RWX's check, `RWX: linux`, can be required whichever side is active.
 - **Both skip the same jobs for the same change**: `scripts/ci-changes.sh` holds the path classification (a Renovate PR touching only the devbox or flake files, whether the change feeds the binary, whether the manifests changed), and both call it. GitHub Actions takes the PR's files from the API (a renamed file by both its paths); RWX computes them against the merge-base with the PR's base with `git diff --no-renames`, which is the same list.
 
-Flipping the switch is a one-line pull request, and it takes effect on that pull request itself.
+Flipping the switch is a one-line pull request. `ci.yml` moves a pull request's Linux jobs to RWX only when both the pull request's head and its base say `rwx` (since PR #2633), so turning RWX off takes effect on the flipping pull request itself, while turning it on takes effect from the next pull request cut from or merged with the updated `main`. Reading the head alone let a branch that said `rwx` skip the GitHub Actions Linux jobs when nothing required `RWX: linux`.
 
 ### What to know before turning it on
 
