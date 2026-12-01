@@ -1319,6 +1319,18 @@ pub fn first_forbidden_char(text: &str) -> Option<char> {
 /// Why a text holding `c` is refused: the character named by its code point,
 /// since showing it would show nothing.
 pub fn forbidden_reason(c: char) -> String {
+    format!(
+        "{}; a view and a control send only text that shows as \
+         itself, so no control or text-direction character and no invisible one (a joiner is \
+         accepted only inside a word or an emoji sequence, a variation selector only after the \
+         emoji or symbol it styles)",
+        forbidden_char_named(c)
+    )
+}
+
+/// What [`forbidden_reason`] says of `c` before its rule: `contains`, the
+/// kind of character and its code point, and why it is refused where it is.
+pub fn forbidden_char_named(c: char) -> String {
     let kind = if c.is_control() {
         "a control character"
     } else if crate::untrusted_text::is_bidi_format_char(c) || matches!(c, '\u{2028}' | '\u{2029}')
@@ -1334,13 +1346,7 @@ pub fn forbidden_reason(c: char) -> String {
     } else {
         ""
     };
-    format!(
-        "contains {kind} (U+{:04X}{place}); a view and a control send only text that shows as \
-         itself, so no control or text-direction character and no invisible one (a joiner is \
-         accepted only inside a word or an emoji sequence, a variation selector only after the \
-         emoji or symbol it styles)",
-        c as u32
-    )
+    format!("contains {kind} (U+{:04X}{place})", c as u32)
 }
 
 fn check_text(value: &str, max: usize) -> Result<(), String> {

@@ -1530,9 +1530,31 @@ pub enum TypeOutcome {
     /// again within the wait.
     Unconfirmed,
     /// The text was written and no Enter followed (a dialog opened, the box
-    /// never showed it, a person typed meanwhile): it may still be in the
-    /// input box.
+    /// never showed it, bytes other than the deck's reached it, or the
+    /// press's admission lapsed after the paste): it may still be in the
+    /// input box. The deck never presses Enter on text whose admission no
+    /// longer holds: an agent that turned busy, or a Fleet view replaced,
+    /// after the paste leaves the text in the box for the person to see.
     LeftInInput,
+    /// Issue #2620 (review R4): the press's admission (the agent idle as it
+    /// was when the driver admitted it, the Fleet view it was pressed in)
+    /// no longer held before its first byte: nothing was written, and the
+    /// driver says why.
+    AdmissionLost,
+}
+
+/// How one typed press job ended ([`AgentPtyRegistry::typed_job`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TypedJob {
+    /// All of it written.
+    Written,
+    /// None of it written: refused at the writer, or taken back.
+    NotWritten,
+    /// None of it written: the press's admission no longer held when the
+    /// writer came to it (review R4).
+    AdmissionLost,
+    /// A failed or unfinished write that may have put some of it in.
+    Partial,
 }
 
 /// `text` as the one bracketed paste a press types: line breaks as LF
@@ -1611,12 +1633,19 @@ impl AgentPtyRegistry {
     /// text arrived: the box no longer shows the empty placeholder (an agent
     /// may draw a long paste as a summary), and what proves the Enter took
     /// it: the box reads empty again with no dialog.
+    ///
+    /// `admitted` is the press's admission, asked before the first byte and
+    /// again before the Enter, each time on the writer thread itself right
+    /// before the job's bytes ([`PaneWriter::queue_typed_job`]): no byte is
+    /// written once it says no ([`TypeOutcome::AdmissionLost`]), and no
+    /// Enter follows a paste once it says no ([`TypeOutcome::LeftInInput`]).
     pub async fn type_press(
         self: &Arc<Self>,
         pane_id: &str,
         agent_id: &str,
         text: &str,
         hook_route: bool,
+        admitted: TypedAdmissionCheck,
     ) -> TypeOutcome {
         use crate::typed_delivery::WaitReason;
         match self.writer_target_for_pane(pane_id) {
@@ -1654,7 +1683,7 @@ impl AgentPtyRegistry {
         // caller does not release it mid-transaction.
         let task = tokio::spawn(async move {
             registry
-                .run_typed(generation, guard, payload, text, hook_route)
+                .run_typed(generation, guard, payload, text, hook_route, admitted)
                 .await
         });
         task.await
@@ -1668,6 +1697,7 @@ impl AgentPtyRegistry {
         payload: Vec<u8>,
         text: String,
         hook_route: bool,
+        admitted: TypedAdmissionCheck,
     ) -> TypeOutcome {
         use crate::typed_delivery::WaitReason;
         let pane = generation.pane_id.clone();
@@ -1744,6 +1774,18 @@ impl AgentPtyRegistry {
                 WaitReason::CannotType
             });
         }
+        // Review R4: the press's admission, read again under the writer
+        // before anything is written (the writer thread asks once more right
+        // before the first byte).
+        if !admitted() {
+            return TypeOutcome::AdmissionLost;
+        }
+        // A check of the input box holds the pane's input: a line queued now
+        // would be refused at the writer, and its queueing would mark the
+        // box touched for nothing.
+        if guard.fenced() {
+            return TypeOutcome::NotTyped(WaitReason::InputNotEmpty);
+        }
         let Some(attempt) = generation.doorbell.counter().allocate() else {
             return TypeOutcome::NotTyped(WaitReason::CannotType);
         };
@@ -1765,11 +1807,26 @@ impl AgentPtyRegistry {
                 typing.profile,
                 payload,
                 ring,
-                marks.watermark,
+                (marks.watermark, marks.job_mark),
+                &admitted,
                 deadline,
             )
             .await;
-        if outcome == TypeOutcome::Submitted
+        // The deck's own verified submit leaves the box untouched again, as
+        // a ring's does. So does a job of this press that wrote nothing
+        // (refused at the writer, its admission lost, or taken back): its
+        // queueing moved the input epoch, and the box is still what it was
+        // when admission proved it empty. Either way only while this press's
+        // op is the last one and nothing foreign came since admission
+        // (`reconcile_ring`), with the ledger held so no person's op is
+        // admitted between the check and the update. Without it, a press
+        // that wrote nothing would leave the box to the composer probe,
+        // whose check fences the pane, which refuses the next attempt.
+        let wrote_nothing = matches!(
+            outcome,
+            TypeOutcome::NotTyped(_) | TypeOutcome::AdmissionLost
+        );
+        if (outcome == TypeOutcome::Submitted || wrote_nothing)
             && let Some(ledger) = generation.ledger.try_hold()
             && ledger.marks().job_mark == marks.job_mark
         {
@@ -1801,53 +1858,65 @@ impl AgentPtyRegistry {
         outcome
     }
 
-    /// Write one ring job and wait for the writer's answer, until
-    /// `deadline`: `Some(true)` all of it written, `Some(false)` none of it
-    /// (refused at the writer, or taken back before it started), `None` a
-    /// failed or unfinished write that may have put some of it in.
+    /// Write one typed press job and wait for the writer's answer, until
+    /// `deadline`.
     async fn typed_job(
         &self,
         guard: &tokio::sync::OwnedMutexGuard<PaneWriter>,
         bytes: Vec<u8>,
         ring: crate::composer_probe::epoch::DeckJobId,
+        admitted: &TypedAdmissionCheck,
         deadline: Instant,
-    ) -> Option<bool> {
+    ) -> TypedJob {
         let claim = Arc::new(txn::JobClaim::default());
-        let Some(mut job) = guard.queue_ring_job(bytes, Arc::clone(&claim), ring) else {
-            return Some(false);
+        let Some(mut job) =
+            guard.queue_typed_job(bytes, Arc::clone(&claim), ring, Arc::clone(admitted))
+        else {
+            tracing::debug!(target: "doorbell", "typed press job not queued");
+            return TypedJob::NotWritten;
+        };
+        let refusal = |job: &mut DeckJob| {
+            let why = job.refused()?;
+            tracing::debug!(target: "doorbell", ?why, "typed press job not started");
+            Some(match why {
+                DeckLineRefusal::AdmissionLost => TypedJob::AdmissionLost,
+                _ => TypedJob::NotWritten,
+            })
         };
         loop {
-            if job.refused().is_some() {
-                return Some(false);
+            if let Some(refused) = refusal(&mut job) {
+                return refused;
             }
             let now = Instant::now();
             if now >= deadline {
                 if claim.withdraw() {
                     job.reconcile_take_back();
-                    return Some(false);
+                    return TypedJob::NotWritten;
                 }
                 return match job.try_done() {
-                    Some((_, true)) => Some(true),
-                    _ => None,
+                    Some((_, true)) => TypedJob::Written,
+                    _ => TypedJob::Partial,
                 };
             }
             tokio::select! {
                 biased;
                 done = job.done() => {
                     return match done {
-                        Some((_, true)) => Some(true),
-                        Some(_) => None,
+                        Some((_, true)) => TypedJob::Written,
+                        Some(_) => TypedJob::Partial,
                         // No answer: the writer refused the job at its start
-                        // check (a closed fence, input off a line start) or it
-                        // was taken back, and none of it was written.
+                        // check (a closed fence, input off a line start, the
+                        // admission lost) or it was taken back, and none of
+                        // it was written.
                         None if matches!(
                             claim.state(),
                             txn::ClaimState::Refused | txn::ClaimState::Withdrawn
                         ) => {
+                            let lost = refusal(&mut job);
                             job.reconcile_take_back();
-                            Some(false)
+                            lost.unwrap_or(TypedJob::NotWritten)
                         }
-                        None => None,
+                        None => TypedJob::Partial,
                     };
                 }
                 _ = real_sleep(STEP.min(deadline.saturating_duration_since(now))) => {}
@@ -1866,7 +1935,8 @@ impl AgentPtyRegistry {
         profile: &'static crate::doorbell_screen::ScreenProfile,
         payload: Vec<u8>,
         ring: crate::composer_probe::epoch::DeckJobId,
-        watermark: u64,
+        (watermark, job_mark): (u64, u64),
+        admitted: &TypedAdmissionCheck,
         deadline: Instant,
     ) -> TypeOutcome {
         use crate::typed_delivery::WaitReason;
@@ -1878,11 +1948,25 @@ impl AgentPtyRegistry {
                 .ok()
                 .map(|state| frame_of(&state, profile, None))
         };
-        let human_since = || generation.ledger.marks().watermark != watermark;
-        match self.typed_job(guard, payload, ring, deadline).await {
-            Some(true) => {}
-            Some(false) => return TypeOutcome::NotTyped(WaitReason::AgentBusy),
-            None => return TypeOutcome::LeftInInput,
+        // Audit A2, the doorbell's rule (`doorbell_txn`'s final seam): before
+        // the first byte, no person's operation may have been admitted since
+        // the admission's reads (the watermark); after it, none may have
+        // been written (the job mark). An operation admitted after the paste
+        // waits behind this hold of the writer and is written after the
+        // Enter, as its own input, rather than ending the press with the text
+        // left in the box for the person's keys to join.
+        if generation.ledger.marks().watermark != watermark {
+            return TypeOutcome::NotTyped(WaitReason::InputNotEmpty);
+        }
+        let written_since = || generation.ledger.marks().job_mark != job_mark;
+        match self
+            .typed_job(guard, payload, ring, admitted, deadline)
+            .await
+        {
+            TypedJob::Written => {}
+            TypedJob::NotWritten => return TypeOutcome::NotTyped(WaitReason::AgentBusy),
+            TypedJob::AdmissionLost => return TypeOutcome::AdmissionLost,
+            TypedJob::Partial => return TypeOutcome::LeftInInput,
         }
         // The echo: the box no longer shows its empty placeholder, and no
         // dialog opened over it.
@@ -1911,10 +1995,12 @@ impl AgentPtyRegistry {
             real_sleep(STEP).await;
         }
         real_sleep(txn::SUBMIT_DELAY.min(deadline.saturating_duration_since(Instant::now()))).await;
-        // The synchronous re-check before the Enter: still open, no dialog,
-        // and nobody else's keys went in after the text.
+        // The synchronous re-check before the Enter: still open, still
+        // admitted (review R4), no dialog, and nobody else's bytes went in
+        // after the text.
         let fit = generation.open()
-            && !human_since()
+            && !written_since()
+            && admitted()
             && frame_now().is_some_and(|frame| {
                 frame.clean
                     && frame.dialog.is_none()
@@ -1926,8 +2012,11 @@ impl AgentPtyRegistry {
         if !fit {
             return TypeOutcome::LeftInInput;
         }
-        match self.typed_job(guard, b"\r".to_vec(), ring, deadline).await {
-            Some(true) => {}
+        match self
+            .typed_job(guard, b"\r".to_vec(), ring, admitted, deadline)
+            .await
+        {
+            TypedJob::Written => {}
             _ => return TypeOutcome::LeftInInput,
         }
         let submit_until = (Instant::now() + TYPE_SUBMIT_WAIT).min(deadline);

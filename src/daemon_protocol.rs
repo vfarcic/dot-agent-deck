@@ -3930,6 +3930,13 @@ pub enum AttachRequest {
     /// nothing again. The reply rides back on
     /// [`AttachResponse::typed_press`]. **Withheld unless the daemon
     /// advertises [`CAP_TYPED_PRESSES`]**, so no [`PROTOCOL_VERSION`] bump.
+    ///
+    /// The daemon does not authenticate who sends it: any process running as
+    /// the same OS user can, the boundary `docs/develop/hook-provenance.md`
+    /// records for the attach stream. So a typed press does not prove that a
+    /// person pressed anything, and does not keep one orchestration's agents
+    /// from pressing another's controls; the checks above bind it to the
+    /// view, card and generation it names, not to its sender.
     TypedPress {
         request_id: String,
         press: crate::typed_delivery::PressSource,

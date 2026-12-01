@@ -38,7 +38,7 @@ use crate::agent_cards::{CardActionRequest, CardBatchEntry, CardBatchMode, CardB
 use crate::agent_pty::{AgentPtyRegistry, TypeOutcome};
 use crate::fleet_view_store::{FleetControlRequest, FleetMessageRequest};
 use crate::typed_delivery::{
-    Admission, AdmissionFacts, CODE_CARD_REFUSED, CODE_REQUEST_INVALID, CODE_TEXT_INVALID,
+    Admission, AdmissionFacts, CODE_CARD_REFUSED, CODE_REQUEST_INVALID, CODE_TEXT_INVALID, Claim,
     ComposerReading, Delivery, FailReason, NativePost, OUTCOME_ACCEPTED, PressSource, Route,
     StatusClass, TextAuthor, TypedLedger, TypedPressRequest, TypedPressResult, TypedState,
     WaitReason, accepted_typed, press_text_refusal, refused, route_for,
@@ -145,17 +145,19 @@ pub async fn press(
     }
     let fingerprint = crate::typed_delivery::fingerprint(&request.press);
     let store = registry.typed_deliveries();
-    match store.recall(&rid, &fingerprint) {
-        Some(Ok(first)) => return first,
-        Some(Err(())) => {
+    // Review R1: the id is reserved before anything is checked, queued or
+    // posted for it, so two callers of one id never both act on it.
+    let reservation = match store.claim_press(&rid, &fingerprint).await {
+        Claim::Run(reservation) => reservation,
+        Claim::Answer(first) => return first,
+        Claim::Conflict => {
             return refused(
                 &rid,
                 CODE_REQUEST_INVALID,
                 "this request id was already used for a different press; nothing was sent",
             );
         }
-        None => {}
-    }
+    };
     let result = match &request.press {
         PressSource::FleetControl {
             dispatcher_pane_id,
@@ -211,9 +213,9 @@ pub async fn press(
             card_press(registry, state, card).await
         }
     };
-    if result.outcome == OUTCOME_ACCEPTED {
-        store.remember(&rid, fingerprint, result.clone());
-    }
+    // Only an accepted press is remembered: a refused one may be retried
+    // under the same id. A caller waiting on this one shares either.
+    reservation.complete(result.clone(), result.outcome == OUTCOME_ACCEPTED);
     result
 }
 
@@ -238,7 +240,9 @@ async fn fleet_control(
         Ok(agent_id) => agent_id,
         Err((code, why)) => return refused(&rid, code, why),
     };
-    if let Some(why) = press_text_refusal(TextAuthor::Agent, &control.text) {
+    // The whole body the press sends, on every route (audit A1).
+    let body = crate::typed_delivery::typed_text(press, &control.text);
+    if let Some(why) = press_text_refusal(TextAuthor::Agent, &body) {
         return refused(&rid, CODE_TEXT_INVALID, format!("{why}; nothing was sent"));
     }
     let pane_id = control.dispatcher_pane_id.clone();
@@ -318,6 +322,12 @@ async fn fleet_message(
         Ok(agent_id) => agent_id,
         Err((code, why)) => return refused(&rid, code, why),
     };
+    // The whole body the press sends, on every route (audit A1): the user's
+    // text may start with anything, but must show as itself.
+    let body = crate::typed_delivery::typed_text(press, &message.text);
+    if let Some(why) = press_text_refusal(TextAuthor::User, &body) {
+        return refused(&rid, CODE_TEXT_INVALID, format!("{why}; nothing was sent"));
+    }
     let pane_id = message.dispatcher_pane_id.clone();
     match route_of(registry, &pane_id, &agent_id) {
         route @ (Route::Typed | Route::Native) => {
@@ -539,16 +549,17 @@ pub async fn card_batch(
     let fingerprint =
         serde_json::to_string(&("typed-card-action-batch", action_id, &cards)).unwrap_or_default();
     let store = registry.typed_deliveries();
-    match store.recall_batch(request_id, &fingerprint) {
-        Some(Ok(first)) => return Ok(first),
-        Some(Err(())) => {
+    // Review R1: reserved before any entry is pressed.
+    let reservation = match store.claim_batch(request_id, &fingerprint).await {
+        Claim::Run(reservation) => reservation,
+        Claim::Answer(first) => return Ok(first),
+        Claim::Conflict => {
             return Err(
                 "this batch request id was already used for a different batch; nothing was sent"
                     .to_string(),
             );
         }
-        None => {}
-    }
+    };
     let mut outcomes = Vec::with_capacity(requests.len());
     for (target, request) in requests {
         let result = card_press_checked(registry, state, request).await;
@@ -577,7 +588,7 @@ pub async fn card_batch(
         request_id: request_id.to_string(),
         entries: outcomes,
     };
-    store.remember_batch(request_id, fingerprint, answer.clone());
+    reservation.complete(answer.clone(), true);
     Ok(answer)
 }
 
@@ -635,6 +646,15 @@ struct Read {
     /// The doorbell's clause for why the deck may not type into the
     /// generation, when it may not.
     refused: Option<&'static str>,
+    /// The admission the facts were read under (the agent idle by its own
+    /// hooks, at one pane event epoch), which the typing transaction asks
+    /// again before each byte it writes (review R4).
+    admission: Option<crate::state::DoorbellAdmission>,
+    /// The pane event epoch the admission is bound to.
+    epoch: u64,
+    /// The latest pane event epoch at which the agent was busy
+    /// ([`crate::state::AppState::agent_busy_epoch`]).
+    busy_epoch: u64,
 }
 
 async fn read_facts(
@@ -643,7 +663,7 @@ async fn read_facts(
     pane_id: &str,
     agent_id: &str,
 ) -> Read {
-    let (admission, hooked, status) = {
+    let (admission, hooked, status, epoch, busy_epoch) = {
         let state = state.read().await;
         (
             state.doorbell_admission(agent_id, pane_id),
@@ -654,6 +674,8 @@ async fn read_facts(
             state
                 .agent_status_and_activity(agent_id, pane_id)
                 .map(|(status, _)| status),
+            state.pane_event_epoch(pane_id),
+            state.agent_busy_epoch(agent_id, pane_id),
         )
     };
     let mut status = if status == Some(crate::state::SessionStatus::WaitingForInput) {
@@ -710,7 +732,74 @@ async fn read_facts(
         hooked,
         probe_could_check,
         refused,
+        admission,
+        epoch,
+        busy_epoch,
     }
+}
+
+/// Issue #2620 (reviews R2, R3): whether `agent_id`'s generation in
+/// `pane_id` is still on the turn its latest press started: a press reached
+/// it at the generation's turn gate ([`crate::typed_delivery::TypedDeliveryStore::turn_gate`])
+/// and the agent has not been seen busy since (`busy_epoch`). Its next press
+/// waits ([`WaitReason::AgentBusy`]) until the agent's own hooks report the
+/// turn under way and then idle again: one press per agent turn, however
+/// soon the input box empties after the Enter and however late the receipt
+/// of a native press is read.
+fn turn_unfinished(
+    registry: &Arc<AgentPtyRegistry>,
+    pane_id: &str,
+    agent_id: &str,
+    busy_epoch: u64,
+) -> bool {
+    registry
+        .typed_deliveries()
+        .turn_gate(pane_id, agent_id)
+        .is_some_and(|gate| busy_epoch <= gate)
+}
+
+/// How long [`admission_check`] tries for a read of the deck's state before
+/// it answers no.
+const ADMISSION_READ_WAIT: Duration = Duration::from_millis(100);
+
+/// Issue #2620 (review R4): the check a typing transaction asks before each
+/// byte it writes, on the PTY writer thread right before the job: the agent
+/// is still admitted as it was when the driver admitted the press
+/// (`admission`: idle by its own hooks at the same pane event epoch, so not
+/// even a turn that started and ended in between), and a Fleet control's
+/// view (`view_id`) is still the dispatcher's current one. It never waits on
+/// a lock: a state it cannot read within [`ADMISSION_READ_WAIT`] answers no.
+fn admission_check(
+    registry: &Arc<AgentPtyRegistry>,
+    state: &crate::state::SharedState,
+    pane_id: &str,
+    agent_id: &str,
+    admission: crate::state::DoorbellAdmission,
+    view_id: Option<String>,
+) -> crate::agent_pty::TypedAdmissionCheck {
+    let registry = Arc::clone(registry);
+    let state = Arc::clone(state);
+    let (pane, agent) = (pane_id.to_string(), agent_id.to_string());
+    Arc::new(move || {
+        if let Some(view) = &view_id
+            && crate::fleet_view_store::current_view_id(&registry, &pane, &agent).as_deref()
+                != Some(view.as_str())
+        {
+            return false;
+        }
+        let until = std::time::Instant::now() + ADMISSION_READ_WAIT;
+        loop {
+            if let Ok(state) = state.try_read() {
+                return state
+                    .doorbell_admission(&agent, &pane)
+                    .is_some_and(|now| admission.still_holds(&now));
+            }
+            if std::time::Instant::now() >= until {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    })
 }
 
 /// Run the typed-delivery driver for as long as the returned task lives.
@@ -759,7 +848,7 @@ async fn drive_one(
     {
         return;
     }
-    settle_native(registry, state, &pane, &agent).await;
+    settle_native(registry, &pane, &agent).await;
     if registry.pane_current_agent_id(&pane).as_deref() != Some(agent.as_str())
         || !registry.agent_is_live_on_pane(&agent, &pane)
     {
@@ -787,16 +876,21 @@ async fn drive_one(
     }
     if first.route == Route::Native {
         match native_wait(registry, state, &pane, &agent).await {
-            Some(reason) => {
+            Err(reason) => {
                 if store.set_waiting(&pane, &agent, reason) {
                     ring_ledgers(registry, &pane, &agent);
                 }
             }
-            None => hand_over(registry, first).await,
+            Ok(epoch) => hand_over(registry, first, epoch).await,
         }
         return;
     }
-    let read = read_facts(registry, state, &pane, &agent).await;
+    let mut read = read_facts(registry, state, &pane, &agent).await;
+    if read.facts.status == StatusClass::Idle
+        && turn_unfinished(registry, &pane, &agent, read.busy_epoch)
+    {
+        read.facts.status = StatusClass::Busy;
+    }
     let verdict = crate::typed_delivery::admit(&read.facts);
     let reason = match verdict {
         Admission::Type => None,
@@ -833,6 +927,10 @@ async fn drive_one(
         }
         return;
     }
+    // Admitted only while the agent is idle, so its admission is there.
+    let Some(admission) = read.admission else {
+        return;
+    };
     if !store.start_typing(&first.id) {
         return;
     }
@@ -841,29 +939,49 @@ async fn drive_one(
         .lock()
         .unwrap_or_else(|e| e.into_inner())
         .insert(key.clone());
+    let admitted = admission_check(
+        registry,
+        state,
+        &pane,
+        &agent,
+        admission,
+        first.view_id.clone(),
+    );
     let registry = Arc::clone(registry);
     let typing = Arc::clone(typing);
     let id = first.id.clone();
     let text = first.text.clone();
+    let view_id = first.view_id.clone();
     let hooked = read.hooked;
+    let epoch = read.epoch;
     tokio::spawn(async move {
-        let outcome = registry.type_press(&pane, &agent, &text, hooked).await;
+        let outcome = registry
+            .type_press(&pane, &agent, &text, hooked, admitted)
+            .await;
         let store = registry.typed_deliveries();
         match outcome {
             TypeOutcome::NotTyped(reason) => store.back_to_waiting(&id, reason),
             TypeOutcome::Gone => store.finish(&id, TypedState::Failed, Some(FailReason::AgentGone)),
-            TypeOutcome::Submitted => store.finish(&id, TypedState::Delivered, None),
-            TypeOutcome::Unconfirmed => {
-                // A prompt hook that already reported it made it delivered.
-                if store
-                    .get(&id)
-                    .is_some_and(|d| d.state == TypedState::Typing)
-                {
-                    store.finish(&id, TypedState::Unconfirmed, None);
-                }
-            }
+            // The admission still held at the Enter, so `epoch` is the one
+            // the turn the press started is counted from.
+            TypeOutcome::Submitted => store.submitted(&id, TypedState::Delivered, epoch),
+            TypeOutcome::Unconfirmed => store.submitted(&id, TypedState::Unconfirmed, epoch),
             TypeOutcome::LeftInInput => {
                 store.finish(&id, TypedState::Failed, Some(FailReason::LeftInInput))
+            }
+            TypeOutcome::AdmissionLost => {
+                let current = crate::fleet_view_store::current_view_id(&registry, &pane, &agent);
+                if view_id
+                    .as_deref()
+                    .is_some_and(|view| current.as_deref() != Some(view))
+                {
+                    // "A press acts only on the view you made it in."
+                    store.finish(&id, TypedState::Failed, Some(FailReason::ViewReplaced));
+                } else {
+                    // The agent moved on (a turn started, a dialog): the
+                    // press waits for it to be idle again.
+                    store.back_to_waiting(&id, WaitReason::AgentBusy);
+                }
             }
         }
         tracing::info!(
@@ -914,22 +1032,23 @@ fn screen_settled_unrecognised(clause: Option<&str>, window_closed: bool) -> boo
     }
 }
 
-/// Issue #2620: why native press of `agent_id` in `pane_id` waits, or `None`
-/// when it may be handed over now. The typed route's busy gate without its
-/// input-box checks (the integration never touches the box): the
-/// generation's integration still honours the verbatim mark, the agent's own
-/// hooks report it idle and not at a dialog, and, after a native press it
-/// took, its status has changed since (one press per turn).
+/// Issue #2620: why native press of `agent_id` in `pane_id` waits, or, when
+/// it may be handed over now, the pane event epoch it is handed over at. The
+/// typed route's busy gate without its input-box checks (the integration
+/// never touches the box): the generation's integration still honours the
+/// verbatim mark, the agent's own hooks report it idle and not at a dialog,
+/// and the turn its latest press started has ended (`turn_unfinished`: one
+/// press per turn).
 async fn native_wait(
     registry: &Arc<AgentPtyRegistry>,
     state: &crate::state::SharedState,
     pane_id: &str,
     agent_id: &str,
-) -> Option<WaitReason> {
+) -> Result<u64, WaitReason> {
     if !registry.inbox().honours_verbatim(pane_id, agent_id) {
-        return Some(WaitReason::AgentNotReady);
+        return Err(WaitReason::AgentNotReady);
     }
-    let (status, hooked, idle, epoch) = {
+    let (status, hooked, idle, epoch, busy_epoch) = {
         let state = state.read().await;
         (
             state
@@ -941,29 +1060,23 @@ async fn native_wait(
             ),
             state.doorbell_admission(agent_id, pane_id).is_some(),
             state.pane_event_epoch(pane_id),
+            state.agent_busy_epoch(agent_id, pane_id),
         )
     };
     if status == Some(crate::state::SessionStatus::WaitingForInput) || !hooked {
-        return Some(WaitReason::AgentNotReady);
+        return Err(WaitReason::AgentNotReady);
     }
-    if !idle {
-        return Some(WaitReason::AgentBusy);
+    if !idle || turn_unfinished(registry, pane_id, agent_id, busy_epoch) {
+        return Err(WaitReason::AgentBusy);
     }
-    if registry
-        .typed_deliveries()
-        .native_gate(pane_id, agent_id)
-        .is_some_and(|gate| epoch <= gate)
-    {
-        return Some(WaitReason::AgentBusy);
-    }
-    None
+    Ok(epoch)
 }
 
-/// Issue #2620: hand native press `first` over: post it to its agent's inbox
-/// marked verbatim, for the integration to submit as a user message. A post
-/// the inbox refuses ends the press failed: the agent is gone, or the inbox
-/// would not take it.
-async fn hand_over(registry: &Arc<AgentPtyRegistry>, first: &Delivery) {
+/// Issue #2620: hand native press `first` over at pane event epoch `epoch`:
+/// post it to its agent's inbox marked verbatim, for the integration to
+/// submit as a user message. A post the inbox refuses ends the press failed:
+/// the agent is gone, or the inbox would not take it.
+async fn hand_over(registry: &Arc<AgentPtyRegistry>, first: &Delivery, epoch: u64) {
     let store = registry.typed_deliveries();
     let Some(post) = first.native.clone() else {
         return;
@@ -987,7 +1100,7 @@ async fn hand_over(registry: &Arc<AgentPtyRegistry>, first: &Delivery) {
                 message_id = %inbox_id,
                 "native press handed to the agent's integration"
             );
-            store.hand_native(&first.id, inbox_id);
+            store.hand_native(&first.id, inbox_id, epoch);
         }
         Err(fail) => {
             tracing::warn!(
@@ -1053,12 +1166,7 @@ fn post_native(
 /// the next native press only once the agent's status moves on; a message
 /// the inbox gave up on is failed; one the inbox no longer keeps is
 /// unconfirmed. Anything else is still on its way.
-async fn settle_native(
-    registry: &Arc<AgentPtyRegistry>,
-    state: &crate::state::SharedState,
-    pane_id: &str,
-    agent_id: &str,
-) {
+async fn settle_native(registry: &Arc<AgentPtyRegistry>, pane_id: &str, agent_id: &str) {
     let store = registry.typed_deliveries();
     let handed: Vec<Delivery> = store
         .open_of(pane_id, agent_id)
@@ -1076,8 +1184,10 @@ async fn settle_native(
         use crate::inbox::StateName;
         match registry.inbox().message_state(pane_id, inbox_id) {
             Some((StateName::Acknowledged, _)) => {
-                let epoch = state.read().await.pane_event_epoch(pane_id);
-                store.native_taken(&delivery.id, epoch);
+                // Review R2: the turn gate is the hand-over's epoch, not
+                // this moment's: the agent may have finished its turn
+                // before the receipt was read.
+                store.native_taken(&delivery.id);
                 changed = true;
             }
             Some((StateName::Undeliverable, reason)) => {

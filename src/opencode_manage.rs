@@ -271,7 +271,7 @@ fn existing_plugin_artifacts() -> Vec<PathBuf> {
 /// file at its pin, so it writes its own template. Only a daemon built with
 /// this check keeps from downgrading: one built before it writes its own
 /// template as it always did.
-const PLUGIN_TEMPLATE_REVISION: u32 = 6;
+const PLUGIN_TEMPLATE_REVISION: u32 = 7;
 
 /// Render the plugin JavaScript with `BINARY_PATH` pinned to `binary_path`.
 ///
@@ -2202,10 +2202,10 @@ const v2Call = (call) => async () => {
   }
 };
 // Record which deck message ids an OpenCode inbox item carries.
-const v2NotePending = (inboxID, text) => {
+const v2NotePending = (inboxID, text, sessionID) => {
   const receiver = serverReceiver();
   if (!receiver || !inboxID) return;
-  const ids = inboxIdsOf(receiver, text).filter((id) => receiver.of(id).length > 0);
+  const ids = inboxIdsOf(receiver, text, sessionID, inboxID).filter((id) => receiver.of(id).length > 0);
   if (ids.length) {
     inboxRemember(miniPending, inboxID, [...new Set([...(miniPending.get(inboxID) ?? []), ...ids])]);
   }
@@ -2341,7 +2341,7 @@ const v2MiniDeliver = async (ctx, message, generation) => {
       sessionID,
       v2Call(async () => {
         const item = await ctx.session.prompt({ sessionID, text });
-        if (item?.id) v2NotePending(item.id, text);
+        if (item?.id) v2NotePending(item.id, text, sessionID);
         return item;
       }),
       () => generation === inboxGeneration() && miniTarget === sessionID,
@@ -2402,7 +2402,7 @@ const observeInboxV2 = (event) => {
     }
     if (!receiver) return;
     if (type === "session.inbox.enqueued") {
-      if (data.item?.type === "user") v2NotePending(data.inboxID, data.item.payload?.text);
+      if (data.item?.type === "user") v2NotePending(data.inboxID, data.item.payload?.text, data.sessionID);
     } else if (type === "session.inbox.delivered") {
       // OpenCode took the item into a turn: every attempt it carries is
       // committed.
@@ -2807,10 +2807,12 @@ const inboxJoin = (messages) => {
   return plain.join("\n\n");
 };
 // The deck message ids a prompt's `text` is the hand-over of: the blocks it
-// carries, and (issue #2620) the verbatim presses `receiver` holds whose text
-// it is, since such a press carries no block naming its id.
-const inboxIdsOf = (receiver, text) => [
-  ...new Set([...inboxIdsIn(text), ...(receiver?.verbatimIds?.(text) ?? [])]),
+// carries, and (issue #2620) the verbatim presses `receiver` handed to
+// `sessionID` whose text it is exactly, since such a press carries no block
+// naming its id. `key` is OpenCode's id for the message: the first message
+// that matches a press is its hand-over, and no later one is.
+const inboxIdsOf = (receiver, text, sessionID, key) => [
+  ...new Set([...inboxIdsIn(text), ...(receiver?.verbatimIds?.(text, sessionID, key) ?? [])]),
 ];
 "#;
 
@@ -3058,7 +3060,7 @@ const observeInbox = (event) => {
     } else if (type === "message.part.updated") {
       const part = properties?.part;
       if (part?.type !== "text" || !part.messageID || !receiver) return;
-      const ids = inboxIdsOf(receiver, part.text).filter((id) => receiver.of(id).length > 0);
+      const ids = inboxIdsOf(receiver, part.text, part.sessionID, part.messageID).filter((id) => receiver.of(id).length > 0);
       if (ids.length) {
         inboxRemember(miniPending, part.messageID, [...new Set([...(miniPending.get(part.messageID) ?? []), ...ids])]);
       }
@@ -3321,9 +3323,9 @@ const setup = async (api) => {
         await inboxSleep(20);
       }
     };
-    const notePending = (inboxID, text) => {
+    const notePending = (inboxID, text, sessionID) => {
       if (!inboxID) return;
-      const ids = inboxIdsOf(receiver, text).filter((id) => receiver.of(id).length > 0);
+      const ids = inboxIdsOf(receiver, text, sessionID, inboxID).filter((id) => receiver.of(id).length > 0);
       if (ids.length) inboxRemember(pending, inboxID, [...new Set([...(pending.get(inboxID) ?? []), ...ids])]);
     };
     let receiver;
@@ -3346,7 +3348,7 @@ const setup = async (api) => {
           async () => {
             try {
               const item = await api.client.session.prompt({ sessionID, text });
-              notePending(item?.id ?? item?.data?.id, text);
+              notePending(item?.id ?? item?.data?.id, text, sessionID);
               return item;
             } catch (error) {
               const status = error?.status ?? error?.response?.status ?? error?.cause?.status;
@@ -3379,7 +3381,7 @@ const setup = async (api) => {
       } catch (_) {}
     };
     on("session.inbox.enqueued", (data) => {
-      if (data.item?.type === "user") notePending(data.inboxID, data.item.payload?.text);
+      if (data.item?.type === "user") notePending(data.inboxID, data.item.payload?.text, data.sessionID);
     });
     on("session.inbox.delivered", (data) => {
       const refs = [];
@@ -3718,7 +3720,7 @@ const tui = async (api) => {
       try {
         const part = event?.properties?.part;
         if (part?.type !== "text" || !part.messageID) return;
-        const ids = inboxIdsOf(receiver, part.text).filter((id) => receiver.of(id).length > 0);
+        const ids = inboxIdsOf(receiver, part.text, part.sessionID, part.messageID).filter((id) => receiver.of(id).length > 0);
         if (ids.length) {
           inboxRemember(pending, part.messageID, [...new Set([...(pending.get(part.messageID) ?? []), ...ids])]);
         }
@@ -8960,8 +8962,9 @@ check(inboxIdsIn("[dot-agent-deck message " + A + " from x]\nhead"), [A], "an un
     /// Issue #2620: a press marked verbatim reaches OpenCode as exactly its
     /// text, alone or ahead of the framed blocks a doorbell fetch brought
     /// with it, and the prompt carrying that text is recognised as its
-    /// hand-over (it has no block naming its id). An unmarked message is
-    /// framed as before.
+    /// hand-over (it has no block naming its id) only once the plugin handed
+    /// it over, in the session it went to, with exactly that text, and only
+    /// the first such message. An unmarked message is framed as before.
     #[cfg(unix)]
     #[test]
     fn opencode_a_verbatim_press_is_the_users_text_and_is_recognised_by_it() {
@@ -8995,9 +8998,16 @@ check(inboxJoin([inbox, press]), press.text + "\n\n" + INBOX_FRAMING + "\n\n" + 
   "the press first, then the framed blocks");
 const receiver = inboxReceiver({ agent: "opencode", active: () => true });
 receiver.take([press, inbox]);
-check(inboxIdsOf(receiver, press.text), [A], "the prompt carrying the press's text is its hand-over");
-check(inboxIdsOf(receiver, "  " + press.text + "\n"), [A], "whitespace at either end is ignored");
-check(inboxIdsOf(receiver, "/review the PR"), [], "a different text is not");
+check(inboxIdsOf(receiver, press.text, "s-1", "msg-human"), [],
+  "a press not yet handed over is not acknowledged by a person's turn with its text");
+receiver.calling(press);
+receiver.session(press, "s-1");
+check(inboxIdsOf(receiver, press.text, "s-2", "msg-other"), [], "a message in another session is not its hand-over");
+check(inboxIdsOf(receiver, "  " + press.text + "\n", "s-1", "msg-space"), [], "text that differs in whitespace is not");
+check(inboxIdsOf(receiver, "/review the PR", "s-1", "msg-short"), [], "a different text is not");
+check(inboxIdsOf(receiver, press.text, "s-1", "msg-1"), [A], "the prompt carrying the press's text is its hand-over");
+check(inboxIdsOf(receiver, press.text, "s-1", "msg-1"), [A], "and stays it");
+check(inboxIdsOf(receiver, press.text, "s-1", "msg-2"), [], "a later message with the same text is not");
 check(inboxIdsOf(receiver, INBOX_FRAMING + "\n\n" + block), [B], "blocks still name their ids");
 check(inboxReceiver({ agent: "opencode", active: () => true }).verbatimIds(press.text), [],
   "a receiver that holds no press recognises nothing");
@@ -11149,8 +11159,8 @@ await wait(1500);
     fn the_template_revision_is_bumped_with_the_template() {
         use sha2::Digest;
         const RECORDED: (u32, &str) = (
-            6,
-            "d38a8fc65137f8ba391f68f3d984f96b80d804515d5399f0e503a1d9d9d48475",
+            7,
+            "c0323de26c787faaf9d39332d0847459bc397d863becd7d03cee124a24ca644b",
         );
         let digest = sha2::Sha256::digest(plugin_template("/opt/dot-agent-deck").as_bytes());
         let digest: String = digest.iter().map(|b| format!("{b:02x}")).collect();

@@ -1999,6 +1999,12 @@ pub struct AppState {
     /// it. Forgotten with the pane, so it does not grow by one entry per pane
     /// id ever seen.
     pane_event_epochs: HashMap<String, u64>,
+    /// Issue #2620 (reviews R2, R3): per pane, per agent generation, the
+    /// latest [`Self::pane_event_epochs`] value at which a change left that
+    /// generation not idle by its own hooks ([`Self::agent_doorbell_idle`]):
+    /// a turn under way. Typed delivery's one-press-per-turn gate reads it
+    /// ([`Self::agent_busy_epoch`]). Forgotten with the pane's epochs.
+    pane_busy_epochs: HashMap<String, HashMap<String, u64>>,
     /// Issue #2347: per pane, the Claude Code prompt whose `Thinking` started
     /// the turn the card now shows, while nothing else has arrived from the
     /// pane since ([`Self::admit_prompt_not_taken`]). Daemon-side only.
@@ -8743,6 +8749,19 @@ impl AppState {
         self.pane_event_epochs.get(pane_id).copied().unwrap_or(0)
     }
 
+    /// Issue #2620 (reviews R2, R3): the latest pane event epoch
+    /// ([`Self::pane_event_epoch`]) at which generation `agent_id` in
+    /// `pane_id` was not idle by its own hooks, or 0 if never since the
+    /// pane's epochs began. A press that reached the agent at epoch `e` has
+    /// had its turn once this is past `e` and the agent is idle again.
+    pub fn agent_busy_epoch(&self, agent_id: &str, pane_id: &str) -> u64 {
+        self.pane_busy_epochs
+            .get(pane_id)
+            .and_then(|agents| agents.get(agent_id))
+            .copied()
+            .unwrap_or(0)
+    }
+
     pub fn doorbell_admission(&self, agent_id: &str, pane_id: &str) -> Option<DoorbellAdmission> {
         (self.agent_doorbell_idle(agent_id, pane_id)
             && self.pane_writable(pane_id) == Writable::Live)
@@ -9220,6 +9239,7 @@ impl AppState {
         self.untagged_status_panes.remove(pane_id);
         self.waiting_superseded_sessions.remove(pane_id);
         self.pane_event_epochs.remove(pane_id);
+        self.pane_busy_epochs.remove(pane_id);
         self.pane_doorbell_ready.remove(pane_id);
         self.prompt_turns.remove(pane_id);
     }
@@ -9931,6 +9951,7 @@ impl AppState {
         // at 0 cannot satisfy an admission captured for the previous agent:
         // the doorbell's writer re-checks the agent that owns the pane.
         self.pane_event_epochs.remove(pane_id);
+        self.pane_busy_epochs.remove(pane_id);
         self.pane_doorbell_ready.remove(pane_id);
         self.prompt_turns.remove(pane_id);
         if !self
@@ -11892,6 +11913,7 @@ impl AppState {
         self.pane_inboxes.remove(pane_id);
         self.pane_project_config.remove(pane_id);
         self.pane_event_epochs.remove(pane_id);
+        self.pane_busy_epochs.remove(pane_id);
         self.pane_doorbell_ready.remove(pane_id);
         self.prompt_turns.remove(pane_id);
         self.pane_role_map.remove(pane_id);
@@ -13971,10 +13993,26 @@ impl AppState {
         {
             self.apply_antigravity_call_change(change);
         }
-        if let (Some(pane_id), Some(before)) = (&pane_id, doorbell_view_before)
-            && self.doorbell_view(pane_id) != before
-        {
-            *self.pane_event_epochs.entry(pane_id.clone()).or_default() += 1;
+        if let (Some(pane_id), Some(before)) = (&pane_id, doorbell_view_before) {
+            let after = self.doorbell_view(pane_id);
+            if after != before {
+                let epoch = {
+                    let epoch = self.pane_event_epochs.entry(pane_id.clone()).or_default();
+                    *epoch += 1;
+                    *epoch
+                };
+                let busy: Vec<String> = after
+                    .iter()
+                    .filter_map(|(_, agent, ..)| agent.clone())
+                    .filter(|agent| !self.agent_doorbell_idle(agent, pane_id))
+                    .collect();
+                if !busy.is_empty() {
+                    let epochs = self.pane_busy_epochs.entry(pane_id.clone()).or_default();
+                    for agent in busy {
+                        epochs.insert(agent, epoch);
+                    }
+                }
+            }
         }
         // PRD #1666 §2.8: a card-surfacing start's inbox is the pane's from
         // this point of the stream, drawn on the card the start drew.

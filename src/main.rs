@@ -1069,7 +1069,9 @@ enum CardAction {
     /// or a question option's), its text reaches you as the user's own turn,
     /// typed into your input box where the deck can, so it must not start
     /// with `/`, `!` or `#` (after any spaces): those run a command there. A
-    /// card with such a prompt is refused.
+    /// card with such a prompt is refused, and so is one whose prompts,
+    /// labels or question text hold an invisible, control or text-direction
+    /// character: the user must see exactly what a press sends.
     Publish {
         /// Read the whole report from this file (`-` for stdin).
         #[arg(

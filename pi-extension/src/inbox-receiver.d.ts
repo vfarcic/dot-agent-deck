@@ -18,7 +18,7 @@ export interface InboxApproval {
   valid: number;
 }
 export interface InboxReceiverState {
-  held?: (InboxRef & { d?: number; stage?: string; verbatim?: string })[];
+  held?: (InboxRef & { d?: number; stage?: string; verbatim?: string; sessionID?: string; bound?: string })[];
   called?: string[];
   forgot?: boolean;
   revoked?: string[];
@@ -54,7 +54,7 @@ export interface InboxReceiver {
   rejected(ref: InboxRef): void;
   lost(ref: InboxRef): void;
   of(id: string): InboxRef[];
-  verbatimIds(text: unknown): string[];
+  verbatimIds(text: unknown, sessionID?: string, key?: string): string[];
   inSession(sessionID: string): InboxRef[];
   session(ref: InboxRef, sessionID: string): void;
 }

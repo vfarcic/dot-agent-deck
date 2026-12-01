@@ -467,15 +467,37 @@ pub fn agent_text_refusal(what: &str, text: &str) -> Option<String> {
     })
 }
 
-/// The press-time check on the text a press would deliver: `None` when it
-/// may be delivered, or the [`CODE_TEXT_INVALID`] reason. User-written text
-/// is never refused here; agent-written text is refused when
-/// [`agent_text_refusal`] refuses it.
+/// Issue #2620 (audit A1): why `text`, which a press would send as the
+/// user's turn, may not be sent because it does not show as itself, naming
+/// `what`, or `None` when it does. Fleet's visibility rule
+/// ([`crate::fleet_view::first_forbidden_char`]): no control character but a
+/// tab or a line break, no text-direction or line-separator character, and
+/// no invisible one (Unicode tags, default-ignorable characters), with a
+/// joiner accepted only inside a word or an emoji sequence and a variation
+/// selector only after what it styles. A user who presses a button sees its
+/// text; text that hides characters, or reorders what is shown, would send
+/// something other than what the user saw.
+pub fn invisible_text_refusal(what: &str, text: &str) -> Option<String> {
+    crate::fleet_view::first_forbidden_char(text).map(|c| {
+        format!(
+            "{what} {}; text sent as the user's turn must show as itself, so it may hold no control, text-direction or invisible character",
+            crate::fleet_view::forbidden_char_named(c)
+        )
+    })
+}
+
+/// The press-time check on the text a press would deliver, on every route:
+/// `None` when it may be delivered, or the [`CODE_TEXT_INVALID`] reason. Any
+/// text that does not show as itself is refused
+/// ([`invisible_text_refusal`]); agent-written text is refused too when
+/// [`agent_text_refusal`] refuses it. User-written text may start with
+/// anything.
 pub fn press_text_refusal(author: TextAuthor, text: &str) -> Option<String> {
-    match author {
+    let what = "the text this control sends";
+    invisible_text_refusal(what, text).or_else(|| match author {
         TextAuthor::User => None,
-        TextAuthor::Agent => agent_text_refusal("the text this control sends", text),
-    }
+        TextAuthor::Agent => agent_text_refusal(what, text),
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -628,6 +650,11 @@ pub struct Delivery {
     pub native: Option<NativePost>,
     /// On the native route, the inbox message it was handed over as.
     pub inbox_id: Option<String>,
+    /// Issue #2620 (review R2): on the native route, the pane event epoch
+    /// when it was handed over, with the agent idle. Once the agent takes
+    /// it, the generation's next press waits for the agent to be seen busy
+    /// after this epoch and idle again ([`TypedDeliveryStore::turn_gate`]).
+    pub turn_epoch: Option<u64>,
 }
 
 impl Delivery {
@@ -657,10 +684,146 @@ impl Delivery {
     }
 }
 
-struct Remembered {
+/// Issue #2620 (review R1): one request id a verb was given, from the moment
+/// a caller reserved it ([`TypedDeliveryStore::claim_press`]) to the end of
+/// its memory.
+enum RequestEntry<T> {
+    /// A caller is acting on it now: a caller with the same fingerprint waits
+    /// for `done` and shares its answer; one with another is refused.
+    InFlight {
+        fingerprint: String,
+        token: u64,
+        done: tokio::sync::watch::Receiver<Option<T>>,
+    },
+    /// Answered, and remembered until [`crate::fleet_view_store::REQUEST_ID_MEMORY`]
+    /// passes.
+    Done {
+        fingerprint: String,
+        result: T,
+        at: std::time::Instant,
+    },
+}
+
+/// The request ids of one verb, reserved before anything is done for them.
+struct RequestTable<T> {
+    entries: std::collections::HashMap<String, RequestEntry<T>>,
+}
+
+impl<T> Default for RequestTable<T> {
+    fn default() -> Self {
+        RequestTable {
+            entries: std::collections::HashMap::new(),
+        }
+    }
+}
+
+impl<T> RequestTable<T> {
+    /// Forget the answers older than the memory, and, while the table is at
+    /// its cap, the oldest answer. An id in flight is never forgotten.
+    fn tidy(&mut self, now: std::time::Instant) {
+        self.entries.retain(|_, entry| match entry {
+            RequestEntry::Done { at, .. } => {
+                now.saturating_duration_since(*at) < crate::fleet_view_store::REQUEST_ID_MEMORY
+            }
+            RequestEntry::InFlight { .. } => true,
+        });
+        while self.entries.len() >= MAX_REMEMBERED_REQUESTS {
+            let oldest = self
+                .entries
+                .iter()
+                .filter_map(|(id, entry)| match entry {
+                    RequestEntry::Done { at, .. } => Some((id.clone(), *at)),
+                    RequestEntry::InFlight { .. } => None,
+                })
+                .min_by_key(|(_, at)| *at)
+                .map(|(id, _)| id);
+            let Some(oldest) = oldest else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+    }
+
+    fn in_flight_is(&self, request_id: &str, token: u64) -> bool {
+        matches!(
+            self.entries.get(request_id),
+            Some(RequestEntry::InFlight { token: t, .. }) if *t == token
+        )
+    }
+}
+
+/// What reserving a request id answered ([`TypedDeliveryStore::claim_press`],
+/// [`TypedDeliveryStore::claim_batch`]).
+#[must_use]
+pub enum Claim<'a, T: Clone> {
+    /// The id is new, and is now this caller's: act on it, then
+    /// [`Reservation::complete`]. Until then every other caller of the same
+    /// id waits for, and shares, this caller's answer.
+    Run(Reservation<'a, T>),
+    /// The same request was answered, by an earlier caller or a concurrent
+    /// one this caller waited for: its answer, and nothing to do.
+    Answer(T),
+    /// The id was used, or is in use, for a different request.
+    Conflict,
+}
+
+/// A request id one caller reserved. Completing it answers every caller
+/// waiting on it; dropping it uncompleted (the caller went away) frees the
+/// id, and a waiting caller reserves it again.
+pub struct Reservation<'a, T: Clone> {
+    store: &'a TypedDeliveryStore,
+    table: fn(&mut StoreInner) -> &mut RequestTable<T>,
+    request_id: String,
     fingerprint: String,
-    result: TypedPressResult,
-    at: std::time::Instant,
+    token: u64,
+    sender: Option<tokio::sync::watch::Sender<Option<T>>>,
+}
+
+impl<T: Clone> Reservation<'_, T> {
+    /// Answer the request with `result`. With `keep`, a later repeat of the
+    /// same request is answered `result` too (while the memory keeps it);
+    /// without, the id is free again once the callers waiting now have
+    /// `result` (a refused press may be retried under its id).
+    pub fn complete(mut self, result: T, keep: bool) {
+        let sender = self.sender.take();
+        {
+            let mut inner = self.store.lock();
+            let table = (self.table)(&mut inner);
+            if table.in_flight_is(&self.request_id, self.token) {
+                if keep {
+                    table.entries.insert(
+                        self.request_id.clone(),
+                        RequestEntry::Done {
+                            fingerprint: std::mem::take(&mut self.fingerprint),
+                            result: result.clone(),
+                            at: std::time::Instant::now(),
+                        },
+                    );
+                } else {
+                    table.entries.remove(&self.request_id);
+                }
+            }
+        }
+        if let Some(sender) = sender {
+            let _ = sender.send(Some(result));
+        }
+    }
+}
+
+impl<T: Clone> Drop for Reservation<'_, T> {
+    fn drop(&mut self) {
+        if self.sender.is_none() {
+            return;
+        }
+        let mut inner = self.store.lock();
+        let table = (self.table)(&mut inner);
+        if table.in_flight_is(&self.request_id, self.token) {
+            table.entries.remove(&self.request_id);
+        }
+        drop(inner);
+        // Dropping the sender wakes the waiting callers, which reserve again.
+        self.sender.take();
+    }
 }
 
 #[derive(Default)]
@@ -669,22 +832,20 @@ struct StoreInner {
     /// Every delivery id, oldest first: the FIFO order of each generation's
     /// queue, and the eviction order of ended ones.
     order: std::collections::VecDeque<String>,
-    requests: std::collections::HashMap<String, Remembered>,
+    /// `typed-press` request ids (review R1: reserved before any effect).
+    requests: RequestTable<TypedPressResult>,
     /// Executed `typed-card-action-batch` requests, by batch id.
-    batches: std::collections::HashMap<
-        String,
-        (
-            String,
-            crate::agent_cards::CardBatchResult,
-            std::time::Instant,
-        ),
-    >,
-    /// Issue #2620: per generation, the pane event epoch at its latest
-    /// native hand-over the agent took. The next native press waits until
-    /// the epoch has moved past it (the agent's status changed since, so the
-    /// idle it reads is the end of that turn, not the moment before it
-    /// started).
-    native_gates: std::collections::HashMap<(String, String), u64>,
+    batches: RequestTable<crate::agent_cards::CardBatchResult>,
+    /// The next reservation's token.
+    next_token: u64,
+    /// Issue #2620 (reviews R2, R3): per generation, the pane event epoch at
+    /// which its latest press reached the agent with the agent idle: a typed
+    /// press's admission, which still held at its Enter, or a native press's
+    /// hand-over the agent then took. One press per agent turn: the next
+    /// press waits until the agent was seen busy after that epoch and is idle
+    /// again ([`TypedDeliveryStore::turn_gate`]), however late the evidence
+    /// that the press was taken is read.
+    turn_gates: std::collections::HashMap<(String, String), u64>,
 }
 
 /// The daemon's typed presses, held on
@@ -728,97 +889,97 @@ impl TypedDeliveryStore {
         let _ = tokio::time::timeout(at_most, self.wake.notified()).await;
     }
 
-    /// The answer remembered for `request_id`: `Ok` with the first press's
-    /// result when `fingerprint` is the same press, `Err` when the id was
-    /// used for another, `None` when it is new (or forgotten).
-    pub fn recall(
+    /// Issue #2620 (review R1): reserve `request_id` for a `typed-press`
+    /// whose press is `fingerprint`, before anything is checked, queued or
+    /// posted for it. A new id is this caller's to run ([`Claim::Run`]); a
+    /// repeat of an answered press, or of one a concurrent caller is running
+    /// now (waited for), is that press's answer ([`Claim::Answer`]); another
+    /// press under the id is [`Claim::Conflict`].
+    pub async fn claim_press(
         &self,
         request_id: &str,
         fingerprint: &str,
-    ) -> Option<Result<TypedPressResult, ()>> {
-        let mut inner = self.lock();
-        let now = std::time::Instant::now();
-        inner.requests.retain(|_, r| {
-            now.saturating_duration_since(r.at) < crate::fleet_view_store::REQUEST_ID_MEMORY
-        });
-        inner.requests.get(request_id).map(|r| {
-            if r.fingerprint == fingerprint {
-                Ok(r.result.clone())
-            } else {
-                Err(())
-            }
-        })
+    ) -> Claim<'_, TypedPressResult> {
+        self.claim(|inner| &mut inner.requests, request_id, fingerprint)
+            .await
     }
 
-    /// Remember what `request_id` answered.
-    pub fn remember(&self, request_id: &str, fingerprint: String, result: TypedPressResult) {
-        let mut inner = self.lock();
-        if !inner.requests.contains_key(request_id) {
-            while inner.requests.len() >= MAX_REMEMBERED_REQUESTS {
-                let Some(oldest) = inner
-                    .requests
-                    .iter()
-                    .min_by_key(|(_, r)| r.at)
-                    .map(|(id, _)| id.clone())
-                else {
-                    break;
-                };
-                inner.requests.remove(&oldest);
-            }
-        }
-        inner.requests.insert(
-            request_id.to_string(),
-            Remembered {
-                fingerprint,
-                result,
-                at: std::time::Instant::now(),
-            },
-        );
-    }
-
-    /// [`Self::recall`] for an executed batch's id.
-    pub fn recall_batch(
+    /// [`Self::claim_press`] for an executed `typed-card-action-batch`.
+    pub async fn claim_batch(
         &self,
         request_id: &str,
         fingerprint: &str,
-    ) -> Option<Result<crate::agent_cards::CardBatchResult, ()>> {
-        let mut inner = self.lock();
-        let now = std::time::Instant::now();
-        inner.batches.retain(|_, (_, _, at)| {
-            now.saturating_duration_since(*at) < crate::fleet_view_store::REQUEST_ID_MEMORY
-        });
-        inner.batches.get(request_id).map(|(seen, result, _)| {
-            if seen == fingerprint {
-                Ok(result.clone())
-            } else {
-                Err(())
-            }
-        })
+    ) -> Claim<'_, crate::agent_cards::CardBatchResult> {
+        self.claim(|inner| &mut inner.batches, request_id, fingerprint)
+            .await
     }
 
-    /// Remember an executed batch's answer.
-    pub fn remember_batch(
+    async fn claim<T: Clone>(
         &self,
+        table: fn(&mut StoreInner) -> &mut RequestTable<T>,
         request_id: &str,
-        fingerprint: String,
-        result: crate::agent_cards::CardBatchResult,
-    ) {
-        let mut inner = self.lock();
-        while inner.batches.len() >= MAX_REMEMBERED_REQUESTS {
-            let Some(oldest) = inner
-                .batches
-                .iter()
-                .min_by_key(|(_, (_, _, at))| *at)
-                .map(|(id, _)| id.clone())
-            else {
-                break;
+        fingerprint: &str,
+    ) -> Claim<'_, T> {
+        loop {
+            let mut done = {
+                let mut inner = self.lock();
+                inner.next_token += 1;
+                let token = inner.next_token;
+                let entries = table(&mut inner);
+                entries.tidy(std::time::Instant::now());
+                match entries.entries.get(request_id) {
+                    None => {
+                        let (sender, done) = tokio::sync::watch::channel(None);
+                        entries.entries.insert(
+                            request_id.to_string(),
+                            RequestEntry::InFlight {
+                                fingerprint: fingerprint.to_string(),
+                                token,
+                                done,
+                            },
+                        );
+                        return Claim::Run(Reservation {
+                            store: self,
+                            table,
+                            request_id: request_id.to_string(),
+                            fingerprint: fingerprint.to_string(),
+                            token,
+                            sender: Some(sender),
+                        });
+                    }
+                    Some(RequestEntry::Done {
+                        fingerprint: seen,
+                        result,
+                        ..
+                    }) => {
+                        return if seen == fingerprint {
+                            Claim::Answer(result.clone())
+                        } else {
+                            Claim::Conflict
+                        };
+                    }
+                    Some(RequestEntry::InFlight {
+                        fingerprint: seen,
+                        done,
+                        ..
+                    }) => {
+                        if seen != fingerprint {
+                            return Claim::Conflict;
+                        }
+                        done.clone()
+                    }
+                }
             };
-            inner.batches.remove(&oldest);
+            let answered = done
+                .wait_for(Option::is_some)
+                .await
+                .ok()
+                .and_then(|v| v.clone());
+            if let Some(result) = answered {
+                return Claim::Answer(result);
+            }
+            // The first caller went away without answering: reserve again.
         }
-        inner.batches.insert(
-            request_id.to_string(),
-            (fingerprint, result, std::time::Instant::now()),
-        );
     }
 
     /// Queue `text` for `agent_id`'s generation in `pane_id`, behind its
@@ -887,6 +1048,7 @@ impl TypedDeliveryStore {
             },
             native,
             inbox_id: None,
+            turn_epoch: None,
         };
         inner
             .deliveries
@@ -924,13 +1086,13 @@ impl TypedDeliveryStore {
             .map(|d| (d.pane_id.as_str(), d.agent_id.as_str()))
             .collect();
         let gates: Vec<(String, String)> = inner
-            .native_gates
+            .turn_gates
             .keys()
             .filter(|(p, a)| !held.contains(&(p.as_str(), a.as_str())))
             .cloned()
             .collect();
         for key in gates {
-            inner.native_gates.remove(&key);
+            inner.turn_gates.remove(&key);
         }
     }
 
@@ -965,8 +1127,10 @@ impl TypedDeliveryStore {
     }
 
     /// Issue #2620: a native press `id`, taken up by [`Self::start_typing`],
-    /// was posted to the agent's inbox as `inbox_id`.
-    pub fn hand_native(&self, id: &str, inbox_id: String) {
+    /// was posted to the agent's inbox as `inbox_id` at pane event epoch
+    /// `epoch`, with the agent idle (review R2: the turn it starts is bound
+    /// to its hand-over, not to when its receipt is read).
+    pub fn hand_native(&self, id: &str, inbox_id: String, epoch: u64) {
         let mut inner = self.lock();
         if let Some(d) = inner
             .deliveries
@@ -974,13 +1138,14 @@ impl TypedDeliveryStore {
             .filter(|d| d.route == Route::Native && d.state == TypedState::Typing)
         {
             d.inbox_id = Some(inbox_id);
+            d.turn_epoch = Some(epoch);
         }
     }
 
-    /// Issue #2620: the agent took native press `id` at pane event epoch
-    /// `epoch`: it is delivered, and the generation's next native press
-    /// waits for the epoch to move past it ([`Self::native_gate`]).
-    pub fn native_taken(&self, id: &str, epoch: u64) {
+    /// Issue #2620: the agent took native press `id`: it is delivered, and
+    /// the generation's next press waits for the turn that began at its
+    /// hand-over to end ([`Self::turn_gate`]).
+    pub fn native_taken(&self, id: &str) {
         let mut inner = self.lock();
         let Some(d) = inner
             .deliveries
@@ -994,15 +1159,41 @@ impl TypedDeliveryStore {
         d.fail_reason = None;
         d.submitted_at.get_or_insert_with(std::time::Instant::now);
         let key = (d.pane_id.clone(), d.agent_id.clone());
-        inner.native_gates.insert(key, epoch);
+        if let Some(epoch) = d.turn_epoch {
+            inner.turn_gates.insert(key, epoch);
+        }
         Self::evict(&mut inner);
     }
 
-    /// Issue #2620: the pane event epoch the generation's next native press
-    /// waits to see passed, if any.
-    pub fn native_gate(&self, pane_id: &str, agent_id: &str) -> Option<u64> {
+    /// Issue #2620 (review R3): typed press `id` was typed and Enter pressed,
+    /// with its admission at pane event epoch `epoch` still holding at the
+    /// Enter: it ends in `state` ([`TypedState::Delivered`] or
+    /// [`TypedState::Unconfirmed`]), and the generation's next press waits
+    /// for the turn it started to end ([`Self::turn_gate`]).
+    pub fn submitted(&self, id: &str, state: TypedState, epoch: u64) {
+        let mut inner = self.lock();
+        let Some(d) = inner.deliveries.get_mut(id) else {
+            return;
+        };
+        let key = (d.pane_id.clone(), d.agent_id.clone());
+        // A prompt hook that already reported it made it delivered.
+        if d.state == TypedState::Typing {
+            d.state = state;
+            d.wait_reason = None;
+            d.fail_reason = None;
+        }
+        d.submitted_at.get_or_insert_with(std::time::Instant::now);
+        inner.turn_gates.insert(key, epoch);
+        Self::evict(&mut inner);
+    }
+
+    /// Issue #2620 (reviews R2, R3): the pane event epoch at which the
+    /// generation's latest press reached its agent, if one did. Its next
+    /// press waits until the agent has been seen busy after that epoch
+    /// ([`crate::state::AppState::agent_busy_epoch`]) and is idle again.
+    pub fn turn_gate(&self, pane_id: &str, agent_id: &str) -> Option<u64> {
         self.lock()
-            .native_gates
+            .turn_gates
             .get(&(pane_id.to_string(), agent_id.to_string()))
             .copied()
     }
@@ -1419,6 +1610,54 @@ mod tests {
             assert_eq!(press_text_refusal(TextAuthor::User, text), None, "{text:?}");
         }
     }
+
+    /// Hidden or reordering characters, for audit A1: a bidi override, an
+    /// isolate, Unicode tags spelling hidden words, invisible separators and
+    /// a stray joiner or selector.
+    pub(crate) const HIDING: [&str; 8] = [
+        "Merge \u{202E}1# RP\u{202C}",
+        "Merge \u{2067}#1\u{2069}",
+        "Review only\u{E0001}\u{E004D}\u{E0065}\u{E0072}\u{E0067}\u{E0065}",
+        "Review\u{2063}only",
+        "Review\u{2060}only",
+        "Review\u{200B}only",
+        "Review\u{2028}only",
+        "\u{200D}Review",
+    ];
+
+    /// Scenario: Check the text a press would send for characters that do not show as themselves (audit A1). A bidi override or isolate, Unicode tags spelling hidden words, invisible separators, a line separator and a stray joiner are refused on every press, whoever wrote the text, naming the character; plain text, line breaks, tabs, emoji sequences and the command-leader rule for agent text keep working (issue #2620).
+    #[test]
+    fn typed_delivery_a_press_never_sends_text_that_hides_characters() {
+        for text in HIDING {
+            for author in [TextAuthor::Agent, TextAuthor::User] {
+                let why = press_text_refusal(author, text)
+                    .unwrap_or_else(|| panic!("{author:?} {text:?} passed"));
+                assert!(why.contains("U+"), "{why}");
+                assert!(why.contains("must show as itself"), "{why}");
+            }
+            assert!(invisible_text_refusal("x", text).is_some(), "{text:?}");
+        }
+        for text in [
+            "Merge #41\nthen tag",
+            "a\tb",
+            "Ship it 🏳️‍🌈",
+            "Approve 👍🏽",
+            "Привет, שלום",
+        ] {
+            assert_eq!(
+                press_text_refusal(TextAuthor::Agent, text),
+                None,
+                "{text:?}"
+            );
+            assert_eq!(invisible_text_refusal("x", text), None, "{text:?}");
+        }
+        assert!(
+            press_text_refusal(TextAuthor::Agent, "!rm -rf /")
+                .unwrap()
+                .contains("starts with `!`"),
+            "the command-leader rule still holds"
+        );
+    }
     #[test]
     fn the_store_queues_per_generation_in_order_and_refuses_past_the_cap() {
         let store = TypedDeliveryStore::default();
@@ -1519,19 +1758,107 @@ mod tests {
         assert_eq!(store.get(&d.id).unwrap().state, TypedState::Delivered);
     }
 
-    #[test]
-    fn a_request_id_answers_its_first_press_and_refuses_another() {
-        let store = TypedDeliveryStore::default();
-        assert!(store.recall("r", "press-a").is_none());
-        let result = TypedPressResult {
+    fn answer(delivery: &str) -> TypedPressResult {
+        TypedPressResult {
             request_id: "r".into(),
             outcome: OUTCOME_ACCEPTED.into(),
-            delivery_id: Some("t-1".into()),
+            delivery_id: Some(delivery.into()),
             ..TypedPressResult::default()
+        }
+    }
+
+    fn run<T: Clone>(claim: Claim<'_, T>) -> Reservation<'_, T> {
+        match claim {
+            Claim::Run(reservation) => reservation,
+            Claim::Answer(_) => panic!("answered, not reserved"),
+            Claim::Conflict => panic!("conflict, not reserved"),
+        }
+    }
+
+    fn now<F: std::future::Future>(future: F) -> F::Output {
+        use futures_util::FutureExt;
+        future.now_or_never().expect("the claim did not wait")
+    }
+
+    /// Scenario: Reserve a typed-press request id, then ask for it again while the first caller is still acting on it (review R1). A caller with the same press waits and then shares the first answer, nothing else running for it; a caller with a different press is refused at once, while the first is in flight and after it answered; a repeat after the answer is answered from memory (issue #2620).
+    #[tokio::test]
+    async fn typed_delivery_a_request_id_is_reserved_before_any_effect_and_shared() {
+        use futures_util::FutureExt;
+        let store = TypedDeliveryStore::default();
+        let first = run(now(store.claim_press("r", "press-a")));
+        let mut waiting = Box::pin(store.claim_press("r", "press-a"));
+        assert!(
+            (&mut waiting).now_or_never().is_none(),
+            "a concurrent repeat waits for the first caller"
+        );
+        assert!(
+            matches!(now(store.claim_press("r", "press-b")), Claim::Conflict),
+            "another press under an id in flight is refused"
+        );
+        first.complete(answer("t-1"), true);
+        match now(waiting) {
+            Claim::Answer(shared) => assert_eq!(shared, answer("t-1")),
+            _ => panic!("the waiting repeat shares the first answer"),
+        }
+        match now(store.claim_press("r", "press-a")) {
+            Claim::Answer(again) => assert_eq!(again, answer("t-1")),
+            _ => panic!("a later repeat is answered from memory"),
+        }
+        assert!(matches!(
+            now(store.claim_press("r", "press-b")),
+            Claim::Conflict
+        ));
+    }
+
+    /// Scenario: A reserved request id whose press was refused, or whose caller went away before answering, is free again (review R1): a caller waiting on it gets the refusal, and a later repeat runs afresh; a waiting caller whose first caller vanished reserves the id itself (issue #2620).
+    #[tokio::test]
+    async fn typed_delivery_a_refused_or_abandoned_reservation_frees_its_id() {
+        use futures_util::FutureExt;
+        let store = TypedDeliveryStore::default();
+        let first = run(now(store.claim_press("r", "press-a")));
+        let mut waiting = Box::pin(store.claim_press("r", "press-a"));
+        assert!((&mut waiting).now_or_never().is_none());
+        let no = refused("r", CODE_QUEUE_FULL, "full");
+        first.complete(no.clone(), false);
+        match now(waiting) {
+            Claim::Answer(shared) => assert_eq!(shared, no),
+            _ => panic!("the waiting repeat shares the refusal"),
+        }
+        let retry = run(now(store.claim_press("r", "press-b")));
+        let mut waiting = Box::pin(store.claim_press("r", "press-b"));
+        assert!((&mut waiting).now_or_never().is_none());
+        drop(retry);
+        let taken_over = run(now(waiting));
+        taken_over.complete(answer("t-2"), true);
+        assert!(matches!(
+            now(store.claim_press("r", "press-b")),
+            Claim::Answer(_)
+        ));
+    }
+
+    /// Scenario: An executed typed card batch reserves its batch id before any entry is pressed (review R1): a concurrent repeat of the same batch waits and shares the first answer, a different batch under the id is refused, and the batch ids are their own namespace beside the press ids (issue #2620).
+    #[tokio::test]
+    async fn typed_delivery_a_batch_id_is_reserved_and_shared() {
+        use futures_util::FutureExt;
+        let store = TypedDeliveryStore::default();
+        let first = run(now(store.claim_batch("b", "cards-a")));
+        let mut waiting = Box::pin(store.claim_batch("b", "cards-a"));
+        assert!((&mut waiting).now_or_never().is_none());
+        assert!(matches!(
+            now(store.claim_batch("b", "cards-b")),
+            Claim::Conflict
+        ));
+        let press = run(now(store.claim_press("b", "press")));
+        drop(press);
+        let result = crate::agent_cards::CardBatchResult {
+            request_id: "b".into(),
+            entries: Vec::new(),
         };
-        store.remember("r", "press-a".into(), result.clone());
-        assert_eq!(store.recall("r", "press-a"), Some(Ok(result)));
-        assert_eq!(store.recall("r", "press-b"), Some(Err(())));
+        first.complete(result.clone(), true);
+        match now(waiting) {
+            Claim::Answer(shared) => assert_eq!(shared, result),
+            _ => panic!("the waiting repeat shares the first batch's answer"),
+        }
     }
 
     #[test]
@@ -1577,7 +1904,7 @@ mod tests {
             "a waiting native press holds the doorbell"
         );
         assert!(store.start_typing(&d.id));
-        store.hand_native(&d.id, "m-1".into());
+        store.hand_native(&d.id, "m-1".into(), 3);
         let handed = store.get(&d.id).unwrap();
         assert!(handed.handed_native());
         assert_eq!(handed.inbox_id.as_deref(), Some("m-1"));
@@ -1592,21 +1919,43 @@ mod tests {
         );
     }
 
+    /// Scenario: Hand a native press over at one pane event epoch, and let the agent's receipt for it be read only later, after the agent's turn already ended (review R2). The press is delivered, and the generation's turn gate is the hand-over's epoch, not the epoch when the receipt was read, so a turn that ended before the receipt still releases the next press (issue #2620).
     #[test]
-    fn a_taken_native_press_is_delivered_and_gates_the_next_until_the_epoch_moves() {
+    fn typed_delivery_a_taken_native_press_gates_the_next_from_its_hand_over() {
         let store = TypedDeliveryStore::default();
         let d = store
             .enqueue_native("p", "a", "hi".into(), None, post())
             .unwrap();
-        assert_eq!(store.native_gate("p", "a"), None);
+        assert_eq!(store.turn_gate("p", "a"), None);
         assert!(store.start_typing(&d.id));
-        store.hand_native(&d.id, "m-1".into());
-        store.native_taken(&d.id, 7);
+        store.hand_native(&d.id, "m-1".into(), 7);
+        assert_eq!(store.turn_gate("p", "a"), None, "not taken yet");
+        store.native_taken(&d.id);
         let taken = store.get(&d.id).unwrap();
         assert_eq!(taken.state, TypedState::Delivered);
         assert_eq!(taken.ledger().typed_state, Some(TypedState::Delivered));
-        assert_eq!(store.native_gate("p", "a"), Some(7));
+        assert_eq!(store.turn_gate("p", "a"), Some(7));
         assert!(store.open_of("p", "a").is_empty());
+    }
+
+    /// Scenario: Submit a typed press whose admission held at epoch 4 (review R3). It ends in the state given (or stays delivered when its prompt hook already said so), and the generation's turn gate is epoch 4, so the next typed press waits for the turn it started; a press that typed nothing sets no gate (issue #2620).
+    #[test]
+    fn typed_delivery_a_submitted_typed_press_gates_the_next_turn() {
+        let store = TypedDeliveryStore::default();
+        let d = store.enqueue("p", "a", "one".into(), None).unwrap();
+        assert!(store.start_typing(&d.id));
+        store.back_to_waiting(&d.id, WaitReason::AgentBusy);
+        assert_eq!(store.turn_gate("p", "a"), None, "nothing typed, no gate");
+        assert!(store.start_typing(&d.id));
+        store.submitted(&d.id, TypedState::Unconfirmed, 4);
+        assert_eq!(store.get(&d.id).unwrap().state, TypedState::Unconfirmed);
+        assert_eq!(store.turn_gate("p", "a"), Some(4));
+        let e = store.enqueue("p", "a", "two".into(), None).unwrap();
+        assert!(store.start_typing(&e.id));
+        assert!(store.note_prompt("a", "two"));
+        store.submitted(&e.id, TypedState::Unconfirmed, 6);
+        assert_eq!(store.get(&e.id).unwrap().state, TypedState::Delivered);
+        assert_eq!(store.turn_gate("p", "a"), Some(6));
     }
 
     #[test]

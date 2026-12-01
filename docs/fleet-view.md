@@ -100,7 +100,7 @@ Under the button, a press then reads:
   - *the deck doesn't recognise its screen yet*: the dispatcher is still starting.
   - *behind an earlier press to the dispatcher*.
 - **Cancel** takes a waiting press off the queue: nothing of it is sent, it reads **Cancelled: nothing was sent**, and its button works again. Once the deck has started typing a press, it can no longer be cancelled.
-- **Typing into its input box…**, or **Handed to the dispatcher…** for OpenCode and Pi, while it goes in.
+- **Typing into its input box…**, or **Handed to the dispatcher…** for OpenCode and Pi, while it goes in. Keys you type in the dispatcher's pane once the deck has typed the press wait until the deck has submitted it, and then go in as your own separate turn; if the deck could not submit it (*the text was left in its input box*, below), they go in after its text.
 - **Delivered** once the dispatcher took it as your turn.
 - **Typed, not confirmed — check its pane** when the deck typed and submitted it but saw no sign that the dispatcher took it. The deck does not type it again; look at the dispatcher's pane.
 - **Not sent** and why, and the button works again:

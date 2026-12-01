@@ -884,7 +884,13 @@ function commit(proc: InboxProcess, instance: Instance, message: unknown): void 
 		return;
 	}
 	const refs: InboxRef[] = [];
-	for (const id of idsToAck(proc, message)) {
+	const { blocks, verbatim } = idsToAck(proc, message);
+	for (const id of new Set([...blocks, ...verbatim])) {
+		// Issue #2620: a press recognised by its text alone carries no block
+		// naming it, so only an attempt that passed its own tagged gate can
+		// be the message: one still sent may be a person's turn with the same
+		// text, and its own hand-over has not reached Pi yet.
+		const byText = !blocks.includes(id);
 		for (const key of proc.byId.get(id) ?? []) {
 			if (proc.committed.has(key)) {
 				continue;
@@ -893,7 +899,7 @@ function commit(proc: InboxProcess, instance: Instance, message: unknown): void 
 			const sent = proc.sent.get(key);
 			if (passed !== undefined) {
 				refs.push(passed.ref);
-			} else if (sent !== undefined) {
+			} else if (sent !== undefined && !byText) {
 				proc.sent.delete(key);
 				clearRecheck(proc, key);
 				proc.receiver.calling(sent.ref);
@@ -904,7 +910,10 @@ function commit(proc: InboxProcess, instance: Instance, message: unknown): void 
 			proc.passed.delete(key);
 			rememberKey(proc.committed, key);
 		}
-		proc.byId.delete(id);
+		// One of its attempts still sent keeps the id for its own commit.
+		if (!byText || ![...(proc.byId.get(id) ?? [])].some((key) => proc.sent.has(key))) {
+			proc.byId.delete(id);
+		}
 	}
 	if (refs.length > 0) {
 		proc.receiver.committed(refs);
@@ -914,15 +923,16 @@ function commit(proc: InboxProcess, instance: Instance, message: unknown): void 
 
 /**
  * The ids a committed Pi message acknowledges: a user message's deck blocks
- * and (issue #2620) the verbatim presses this receiver holds whose text it
- * is, since such a press carries no block naming its id.
+ * and (issue #2620) the verbatim presses this receiver handed over whose
+ * text it is exactly, since such a press carries no block naming its id.
  */
-function idsToAck(proc: InboxProcess, message: unknown): string[] {
-	const ids = inboxIdsToAck(message);
-	if ((message as { role?: unknown } | null | undefined)?.role === "user") {
-		ids.push(...proc.receiver.verbatimIds(piMessageText(message)));
-	}
-	return [...new Set(ids)];
+function idsToAck(proc: InboxProcess, message: unknown): { blocks: string[]; verbatim: string[] } {
+	const blocks = inboxIdsToAck(message);
+	const verbatim =
+		(message as { role?: unknown } | null | undefined)?.role === "user"
+			? proc.receiver.verbatimIds(piMessageText(message))
+			: [];
+	return { blocks, verbatim };
 }
 
 /** A `before_agent_start` prompt carries these attempts: they are about to run, or be refused. */

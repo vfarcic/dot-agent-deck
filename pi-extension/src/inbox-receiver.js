@@ -299,8 +299,9 @@ const inboxReceiver = ({ agent, doorbellOnly = false, active, deliver, exited, r
   // that issued it can return after the deck revoked it.
   // Issue #2620: a hand-out marked `verbatim` (a press on the native route)
   // carries the user's text alone, with no block naming its id, so its held
-  // entry keeps that text: `verbatimIds` recognises the agent's user message
-  // as this hand-over when the agent starts on it.
+  // entry keeps that text: once the receiver handed it over, `verbatimIds`
+  // recognises the agent's user message carrying exactly that text as this
+  // hand-over when the agent starts on it.
   const take = (entry) => {
     observe(entry.d);
     if (!held.has(inboxKey(entry)) && !revoked.has(inboxKey(entry))) {
@@ -646,15 +647,27 @@ const inboxReceiver = ({ agent, doorbellOnly = false, active, deliver, exited, r
     // The held attempts of deck message `id`.
     of: (id) => [...held.values()].filter((entry) => entry.id === id).map(inboxRef),
     // Issue #2620: the deck messages a user message whose text is `text` is
-    // the hand-over of: the held verbatim hand-outs with exactly that text
-    // (ignoring whitespace at either end).
-    verbatimIds: (text) => {
-      if (typeof text !== "string") return [];
-      const wanted = text.trim();
-      if (!wanted) return [];
-      const ids = [...held.values()]
-        .filter((entry) => typeof entry.verbatim === "string" && entry.verbatim.trim() === wanted)
-        .map((entry) => entry.id);
+    // the hand-over of. Only a verbatim hand-out this receiver has handed
+    // over (`calling`: the integration made, or is making, the native call)
+    // can be: one still waiting for its final approval is not, so a person's
+    // own turn with the same text never acknowledges it. The text is compared
+    // exactly, with nothing trimmed. `sessionID`, when given, must be the
+    // session the attempt was handed to; `key`, when given, names the agent's
+    // message: the first one that matches an attempt is that attempt's
+    // hand-over, and no other message is.
+    verbatimIds: (text, sessionID, key) => {
+      if (typeof text !== "string" || !text) return [];
+      const ids = [];
+      for (const entry of held.values()) {
+        if (typeof entry.verbatim !== "string" || entry.verbatim !== text) continue;
+        if (entry.stage !== "handed") continue;
+        if (sessionID !== undefined && entry.sessionID !== sessionID) continue;
+        if (key !== undefined) {
+          if (entry.bound !== undefined && entry.bound !== key) continue;
+          entry.bound = key;
+        }
+        ids.push(entry.id);
+      }
       return [...new Set(ids)];
     },
     // The attempts handed to OpenCode in `sessionID` and not yet started on.
