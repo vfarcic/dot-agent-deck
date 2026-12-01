@@ -12317,7 +12317,13 @@ impl AgentPtyRegistry {
         session: &str,
         agent: &crate::event::AgentType,
     ) {
-        if let Some(pane) = pane {
+        // #2492: the Codex wrapper's own `SessionStart` carries the pane's
+        // `<pane>-session`, never a conversation (the journal drops it too,
+        // `crate::work_tracking::is_resumable_session`); taken as the first
+        // report, it failed every wrapped Codex restore as a mismatch.
+        if let Some(pane) = pane
+            && session != format!("{pane}-session")
+        {
             self.note_restore_session(pane, agent_id, session);
         }
         let inner = self.inner.lock();

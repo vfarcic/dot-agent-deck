@@ -864,7 +864,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 ##### journal/restore/001 — A single interrupted agent offers conversation restore.
 
 - **Layer:** L1 pure-data unit (`src/interrupted_work_tests.rs`).
-- **Agent:** none; in-memory Claude journal records (Codex is a documented gap since #2492 and is listed in 002).
+- **Agent:** none; in-memory Claude and Codex journal records (Codex is resumed since #2492).
 - **Asserts:** single pane and dispatch items list their attempt, name, type and folder with a `resume` verdict; the latest session by sequence wins even when the reader order differs; older replies without the additive fields still read; a team with twenty attempts lists sixteen distinct agents and reports four omitted.
 - **Does not assert:** filesystem checks, process liveness, or starting an agent.
 - **Platform coverage:** mac+linux.
@@ -873,7 +873,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L1 pure-data unit (`src/interrupted_work_tests.rs`).
 - **Agent:** none; synthetic records for the supported agent types.
-- **Asserts:** Codex, Pi, OpenCode, Devin and Antigravity yield `start_over` with `agent-cannot-resume`; a default shell yields `default-shell`; orchestration roles, multi-attempt dispatches and a single-attempt unit with a delegation yield `none` with `orchestration-later`, listing each distinct attempt once.
+- **Asserts:** Pi, OpenCode, Devin and Antigravity yield `start_over` with `agent-cannot-resume`; a default shell yields `default-shell`; orchestration roles, multi-attempt dispatches and a single-attempt unit with a delegation yield `none` with `orchestration-later`, listing each distinct attempt once.
 - **Does not assert:** start-over execution or saved-task delivery.
 - **Platform coverage:** mac+linux.
 
@@ -889,7 +889,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L1 unit (`src/telemetry/shim.rs`), real temporary files, no child launched; registry inputs also pinned by `journal_restore_resume_specs_define_literal_arguments_and_safe_inputs` in `src/agent_registry.rs`.
 - **Agent:** synthetic executable files and shell-script launchers named Claude or Codex.
-- **Asserts:** Claude gets `--resume <uuid>` and Codex gets `resume <uuid>` before user and embedded args (the shim reads each agent's `session_args`, which Codex keeps although the daemon does not resume it yet, #2492); matching requests remove their one-shot variables from the child plan; private acknowledgement creation is exclusive; unmatched and absent requests pass through, and ordinary Claude gets no telemetry args. The existing installation tests also require Claude, Codex and Devin shims with telemetry on or off, while ordinary spawn PATH remains conditional on telemetry.
+- **Asserts:** Claude gets `--resume <uuid>` and Codex gets `resume <uuid>` before user and embedded args (the shim reads each agent's `session_args`); an applied Codex resume names its conversation's rollout file and that file's length before Codex starts, read back by the daemon (`an_applied_codex_resume_marks_its_rollout_file`, #2492); matching requests remove their one-shot variables from the child plan; private acknowledgement creation is exclusive; unmatched and absent requests pass through, and ordinary Claude gets no telemetry args. The existing installation tests also require Claude, Codex and Devin shims with telemetry on or off, while ordinary spawn PATH remains conditional on telemetry.
 - **Does not assert:** `exec` applying the child plan, agent session confirmation, or a real conversation.
 - **Platform coverage:** mac+linux.
 
@@ -978,8 +978,8 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Layer:** L2 real interactive Codex under an attached TUI, lane 2 (`tests/e2e_agent_restore_live.rs`); the restore choice uses the real CLI `interrupted restore <item> --agent <old-attempt> --continue --yes` without a pane identity. Developer machine only, never CI or RWX.
 - **Agent:** real Codex on `common::codex_test_model()`, the harness's auth-appropriate cheap mini model, with workspace-write sandbox, low reasoning effort and approvals set to never. Existing `check_codex_available` verifies the installed CLI, persisted auth and a bounded live model request; `skip_unless!` produces a clean skip when unauthenticated and a failure under `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`. A refused configured model remains the harness's deliberate hard failure.
 - **Asserts:** the same unique conversation-memory (with the same work-folder and visible-lookup checks), unchanged acknowledgement, first acknowledged restart-note, new-attempt/same-native-session, exactly-one-agent and attached live-card checks as 016, exercising Codex's `resume <session>` launch through the saved command. Native SessionStart, UserPromptSubmit and Stop hooks must be trusted before startup, and both lifetimes share the scratch CODEX_HOME and HOME.
-- **Does not assert:** Claude resume syntax (016), Codex picker navigation, remote state, orchestration/report-route recovery, or a start-over fallback. A passing 017 is required before Codex graduates from conditional support; the test's existence alone is no graduation evidence.
-- **Quarantined** (`#[ignore = "quarantined: vfarcic, #2492"]`): every run timed out because Codex sends its first hook only with its first prompt, so the restore never confirmed before the restart note. Stage 3 ships Codex as a documented gap (registry `resume: None`); #2492 is the design change that lifts this, with the body unchanged.
+- **Does not assert:** Claude resume syntax (016), Codex picker navigation, remote state, orchestration/report-route recovery, or a start-over fallback.
+- **Confirmation (#2492):** Codex sends no hook before its first prompt, so the restore is confirmed from the record the resumed Codex appends to the conversation's rollout file when it loads it (`StoreWitness`), with no model turn; the restart note is posted only after that. This test was quarantined against #2492 until then.
 - **Platform coverage:** mac+linux intended; lane 2 is run locally. The real CLI must preserve its native thread id and reach the composer after resume; no unmeasured `tui.resume_cwd` setting is added.
 
 ##### journal/restore/018 — Saved-workspace startup leaves a matching resumable agent for the question.
@@ -1205,6 +1205,30 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Asserts:** no answer within the bound, a failed request, or launch records that cannot be read each defer nothing and name a reason (the caller logs it with `warn!` and starts every saved pane fresh, PR #2497 review); a daemon that does not list interrupted work or offers no resume defers nothing without a reason; a readable answer offering a resume defers by it.
 - **Does not assert:** the match between a saved pane and a launch record (`journal/restore/018`); the `warn!` line itself or a real slow daemon.
 - **Platform coverage:** mac+linux.
+
+##### journal/restore/046 — A Codex started by a launcher is confirmed from its rollout file.
+
+- **Layer:** L2 headless `daemon serve`, restarted, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic `codex` (`CODEX_STAND_IN`): like Codex 0.164.0, a resumed one sends no hook before a prompt and appends a `thread_settings_applied` record naming the thread to that conversation's rollout file; started through `codex-launcher`, a script that sets `CODEX_HOME` and runs `codex` by name.
+- **Asserts:** the interrupted Codex is offered `resume`; `interrupted restore --continue --yes` launches it once with `resume <id>` in front of the launcher's own arguments, in the Codex home the launcher set; the restore is confirmed with no hook from the restored agent, the restart note is its one first inbox message, and the item leaves the list. Fails (times out) with Codex's witness removed from the registry.
+- **Does not assert:** a real Codex (`journal/restore/017`, `/048`). It does pass through the deck's Codex wrapper, whose own `SessionStart` (the pane's `<pane>-session`) the confirmation must not take for the agent's conversation; before #2492 that failed it as `session_mismatch`.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/047 — A blank Codex is never taken for a restored one.
+
+- **Layer:** L2 headless `daemon serve`, restarted with a 4-second confirmation bound, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** the 046 stand-in, told to ignore `resume <id>` and start blank, as a wrapper that drops its arguments would.
+- **Asserts:** the shim applied the resume (`shim: resumed`), but nothing names the conversation in its rollout file, so the restore answers `not-resumed`, records `restore_failed` with `failure: timed_out`, stops the blank Codex, sends it nothing, and leaves the item listed.
+- **Does not assert:** an id Codex cannot find, which Codex answers by exiting 1, read as the agent exiting.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/048 — Real Codex started by a launcher script recalls its conversation after a CLI restore.
+
+- **Layer:** L2 real interactive Codex under an attached TUI, lane 2 (`tests/e2e_agent_restore_live.rs`), the 017 flow. Developer machine only, never CI or RWX.
+- **Agent:** real Codex on `common::codex_test_model()`, started by `codex-launcher`, a script on `PATH` that runs `codex` by name with 017's arguments: the shape of `devbox run codex-big`.
+- **Asserts:** everything 017 asserts, with the resume reaching Codex through the launch shim behind the launcher, and the restore confirmed from the rollout file before any prompt.
+- **Does not assert:** `devbox` itself, or a launcher that changes `CODEX_HOME` (lane-1 `journal/restore/046` covers that with a stand-in).
+- **Platform coverage:** mac+linux intended; lane 2 is run locally.
 
 #### journal/compat
 

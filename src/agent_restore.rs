@@ -111,7 +111,10 @@
 //! [`crate::telemetry::shim::mint_token`]) and the installed shim directory
 //! first on that one spawn's `PATH` ([`restore_path`]). It is confirmed only
 //! when its first attested hook session
-//! ([`AgentPtyRegistry::watch_restore_session`]) is the requested one, within
+//! ([`AgentPtyRegistry::watch_restore_session`]) is the requested one, or, for
+//! an agent that reports nothing before its first prompt (Codex), when it
+//! writes the requested conversation into its own store after the shim
+//! applied the resume ([`crate::agent_registry::StoreWitness`], #2492), within
 //! [`CONFIRM_TIMEOUT`]. A different session, a refused acknowledgement from
 //! the shim, the agent exiting, or no confirmation in time stops the new
 //! agent before anything is posted to it ([`stop_proven`]), writes
@@ -180,7 +183,9 @@
 //! (a second Claude Code in a conversation it chose, say) is not checked: the
 //! deck verifies the first conversation the launch reports (round 5, B3). An
 //! agent started some other way than a restore or start over takes no
-//! restore lock and reads no fence.
+//! restore lock and reads no fence. A Codex restore confirmed from its
+//! rollout file (#2492) is not told apart from another Codex, one the deck
+//! did not start, resuming the same conversation while the restore waits.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -2269,6 +2274,11 @@ async fn start(
                 &agent_id,
                 session,
                 shim.as_ref().map(|(_, acks)| acks).zip(token.as_deref()),
+                target
+                    .agent_type
+                    .as_ref()
+                    .and_then(|agent| crate::agent_registry::spec(agent).resume)
+                    .and_then(|resume| resume.witness),
                 confirm_timeout(),
             )
             .await;
@@ -2979,6 +2989,14 @@ struct Unconfirmed {
 /// [`crate::telemetry::shim::ack_state`]) and on the agent exiting. An
 /// acknowledgement only says the shim gave the arguments; the session the
 /// agent attests is what confirms.
+///
+/// #2492: for an agent with a store `witness` (Codex, which reports
+/// nothing before its first prompt), a line the agent appends to the
+/// conversation's own file after the shim applied the resume confirms too
+/// ([`crate::resume_witness`]): the file and its length at the agent's
+/// start are the ones the applied acknowledgement names. An attested
+/// session that comes first still decides, a different one failing as
+/// before.
 #[cfg(unix)]
 async fn confirm(
     registry: &AgentPtyRegistry,
@@ -2986,15 +3004,19 @@ async fn confirm(
     agent_id: &str,
     session: &str,
     ack: Option<(&crate::platform::trusted_dir::TrustedDir, &str)>,
+    witness: Option<&'static crate::agent_registry::StoreWitness>,
     bound: Duration,
 ) -> Result<(), Unconfirmed> {
-    use crate::telemetry::shim::{AckState, ack_outcome, ack_state};
+    use crate::telemetry::shim::{AckState, ack_outcome, ack_state, ack_witness};
     let deadline = Instant::now() + bound;
     let give_up = |failure, seen| Unconfirmed {
         failure,
         shim: ack.map(|(acks, token)| ack_outcome(acks, token)),
         seen,
     };
+    // Opened once, from the applied acknowledgement; `Some(None)` when it
+    // named no file that could be watched.
+    let mut watch: Option<Option<crate::resume_witness::WitnessWatch>> = None;
     loop {
         if let Some((generation, seen)) = registry.restore_session_seen(pane)
             && generation == agent_id
@@ -3013,6 +3035,18 @@ async fn confirm(
         if registry.agent_record_any(agent_id).is_none() || registry.pane_occupant_has_exited(pane)
         {
             return Err(give_up(RestoreFailure::Exited, None));
+        }
+        if let (Some(witness), Some((acks, token))) = (witness, ack) {
+            if watch.is_none() && ack_state(acks, token) == AckState::Resumed {
+                watch = Some(ack_witness(acks, token).and_then(|(path, mark)| {
+                    crate::resume_witness::WitnessWatch::open(witness, &path, mark, session)
+                }));
+            }
+            if let Some(Some(reading)) = watch.as_mut()
+                && reading.poll(witness, session)
+            {
+                return Ok(());
+            }
         }
         if Instant::now() >= deadline {
             let applied =
