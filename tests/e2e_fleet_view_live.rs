@@ -2,7 +2,7 @@
 
 //! Real-agent coverage for the fleet view (PRD #2557, CLAUDE.md rule 4): a
 //! live interactive Claude Code dispatcher on Haiku, opened through the
-//! new-pane form's dispatcher mode as a user opens one, so it runs with the
+//! new-pane form's dispatcher mode or declared through a launcher, so it runs with the
 //! deck's real dispatcher seed and its fleet line. The test then plays the
 //! desktop: it opens Fleet at catalog version two, waits for the dispatcher
 //! to compose an Item following repository guidance with the real `fleet catalog`
@@ -62,8 +62,7 @@ fn real_claude_path() -> PathBuf {
         .expect("`claude` on PATH — `check_claude_available` already passed")
 }
 
-/// Start the ordinary interactive Haiku UI directly, so the deck installs
-/// Claude's composer probe and can read its startup header. Allow Bash (the
+/// Start the ordinary interactive Haiku UI. Allow Bash (the
 /// two fleet commands and `rm`) and reading and writing the view file.
 fn claude_command() -> String {
     format!(
@@ -214,6 +213,12 @@ struct LiveFleet {
     view: FleetViewSnapshot,
 }
 
+#[derive(Clone, Copy)]
+enum Launch {
+    Direct,
+    Script,
+}
+
 // Every wait a scenario can sit in, in seconds. Their worst-case sum must fit
 // inside the nextest window `.config/nextest.toml` gives live/001 and live/006
 // (15 x 60 s = 900 s), which equals the deck's pinned lifetime below, so a slow
@@ -262,7 +267,7 @@ fn settle_dispatcher(deck: &TuiDeck, agent: &str, what: &str) {
 }
 
 /// Open the real dispatcher and request its initial guided version-two Item.
-fn compose_live_fleet() -> LiveFleet {
+fn compose_live_fleet(launch: Launch) -> LiveFleet {
     let scratch = common::race_safe_tempdir();
     let launcher = claude_command();
     let lookup_bin = write_issue_lookup(scratch.path());
@@ -314,15 +319,41 @@ fn compose_live_fleet() -> LiveFleet {
     )
     .expect("write the sentinel");
 
-    // A dispatcher pane through the new-pane form, as a user opens one.
-    deck.send_keys(b"\x0e"); // Ctrl+n -> directory picker
-    deck.send_keys(b" "); // Space -> current dir -> new-pane form
-    deck.wait_for_string("No mode");
-    deck.send_keys(b"\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C");
-    deck.wait_for_string("dispatcher mode");
-    let (col, row) = deck.wait_for_in_grid("[Submit]");
-    deck.click(col, row);
-    deck.wait_for_absence("[Submit]");
+    match launch {
+        Launch::Direct => {
+            // A dispatcher pane through the new-pane form, as a user opens one.
+            deck.send_keys(b"\x0e"); // Ctrl+n -> directory picker
+            deck.send_keys(b" "); // Space -> current dir -> new-pane form
+            deck.wait_for_string("No mode");
+            deck.send_keys(b"\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C");
+            deck.wait_for_string("dispatcher mode");
+            let (col, row) = deck.wait_for_in_grid("[Submit]");
+            deck.click(col, row);
+            deck.wait_for_absence("[Submit]");
+        }
+        Launch::Script => {
+            let script = scratch.path().join("dispatcher-launcher.sh");
+            std::fs::write(&script, format!("#!/bin/sh\nexec {launcher}\n"))
+                .expect("write the real Claude launcher");
+            // An orchestration role's `agent = "claude"` reaches spawn as
+            // this explicit agent_type, even though its command names a shell.
+            let response = inbox::attach(
+                &deck,
+                json!({"op":"start-agent",
+                    "command":format!("sh {}", shell_quote(&script.to_string_lossy())),
+                    "agent_type":"claude_code", "cwd":deck.workdir(),
+                    "rows":60,"cols":220,"display_name":"dispatcher",
+                    "authoring_kind":"dispatcher",
+                    "env":[["DOT_AGENT_DECK_PANE_ID","fleet-launcher-dispatcher"]]}),
+            );
+            assert_eq!(
+                response["ok"], true,
+                "start the launcher dispatcher: {response}"
+            );
+            deck.wait_for_absence("No active agents");
+            deck.send_keys(b"1"); // Focus the externally started dispatcher's pane.
+        }
+    }
 
     // The seed acknowledged names the dispatcher's agent and pane.
     let seed = || {
@@ -569,7 +600,20 @@ fn compose_live_fleet() -> LiveFleet {
 #[test]
 fn fleet_view_live_001_real_dispatcher_composes_the_view_and_acts_on_a_pressed_control() {
     skip_unless!(common::check_claude_available());
-    let fixture = compose_live_fleet();
+    press_live_fleet(Launch::Direct);
+}
+
+/// Scenario: Start a real interactive Haiku dispatcher through a shell launcher with its Claude agent type explicitly declared, then request the guided version-two Item and press Delete.
+/// The receipt must read typed and delivered, Claude's transcript must contain the exact pressed text and updated-view line as a user turn, and the sentinel must disappear before a newer view arrives.
+#[spec("fleet-view/live/001")]
+#[test]
+fn fleet_view_live_001_launcher_dispatcher_receives_a_pressed_control_as_a_user_turn() {
+    skip_unless!(common::check_claude_available());
+    press_live_fleet(Launch::Script);
+}
+
+fn press_live_fleet(launch: Launch) {
+    let fixture = compose_live_fleet(launch);
     let LiveFleet {
         deck,
         agent,
@@ -684,7 +728,7 @@ fn fleet_view_live_001_real_dispatcher_composes_the_view_and_acts_on_a_pressed_c
 #[test]
 fn fleet_view_live_006_real_dispatcher_revises_the_view_after_a_user_message() {
     skip_unless!(common::check_claude_available());
-    let fixture = compose_live_fleet();
+    let fixture = compose_live_fleet(Launch::Direct);
     let LiveFleet {
         deck,
         agent,
