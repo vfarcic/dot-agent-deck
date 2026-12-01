@@ -137,7 +137,11 @@ RENOVATE_APP_ID="${RENOVATE_APP_ID:-2740}"
 # Apply this only after `.rwx/ci.yml` is on `main`: a pull request whose branch
 # lacks it gets no RWX run, so `RWX: linux` never reports and it cannot merge
 # until it merges `main`.
-REQUIRED_CHECKS="${REQUIRED_CHECKS-build,build-macos,build-windows,security,e2e-deterministic,RWX: linux}"
+#
+# `RWX: linux` is left out of the default while `.github/ci-backend` says `gha`
+# (2026-12-01: RWX's credits were running out, docs/develop/rwx.md). Turning the
+# RWX backend back on means adding `,RWX: linux` here again and re-applying.
+REQUIRED_CHECKS="${REQUIRED_CHECKS-build,build-macos,build-windows,security,e2e-deterministic}"
 
 # Acknowledge that an empty REQUIRED_CHECKS is intended. Without this set to
 # `true`, an empty (or whitespace-only) REQUIRED_CHECKS is a hard error rather

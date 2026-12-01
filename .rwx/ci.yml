@@ -42,20 +42,13 @@ on:
       trigger: cli
       base-sha: ""
       author: ""
-  # The run that writes the tool caches. The vault is locked to `main`, so a
-  # pull request's run reads the caches and cannot write them: a PR's
-  # build code cannot plant files a later PR restores (the RWX counterpart of
-  # ci.yml saving Rust caches only from `main`, #1743). Crons run on the
-  # default branch, so this daily full run repopulates every cache well
-  # inside its 48-hour lifetime, and is a daily RWX signal on `main` besides.
-  cron:
-    - key: main-tool-caches
-      schedule: '0 4 * * *'
-      init:
-        commit-sha: ${{ event.git.sha }}
-        trigger: cron
-        base-sha: ""
-        author: ""
+  # The daily `main-tool-caches` cron (a 04:00 UTC full run that rewrote
+  # the tool caches on `main`) is REMOVED while `.github/ci-backend` says
+  # `gha` (PR #2633, RWX's credits are running out): even a run whose `backend` task
+  # finds nothing to do starts, clones and bills. To turn RWX back on, restore
+  # it from git history (`git log -S main-tool-caches -- .rwx/ci.yml`) with the
+  # backend switch; docs/develop/rwx.md says so. The `backend` task's cron
+  # guard below stays as a fallback for when it is restored.
 
 base:
   image: ubuntu:24.04
@@ -123,9 +116,25 @@ tasks:
     run: |
       set -euo pipefail
       active=true
-      if [ "$TRIGGER" = pull_request ] \
-          && [ "$(tr -d '[:space:]' < .github/ci-backend 2>/dev/null)" != rwx ]; then
+      head_backend=$(tr -d '[:space:]' < .github/ci-backend 2>/dev/null || true)
+      # The daily cron honours the switch too (PR #2633): with `main` on `gha`
+      # it does nothing, so a switched-off backend spends no credits.
+      if [ "$TRIGGER" = cron ] && [ "$head_backend" != rwx ]; then
         active=false
+      fi
+      # A pull request is RWX's only when BOTH its head and its base say
+      # `rwx`, the same rule ci.yml's `backend` step applies (PR #2633), so the
+      # two systems agree and a branch cut while `main` said `rwx` neither runs
+      # here nor skips GitHub Actions' Linux jobs. An unreadable base counts
+      # as `gha`.
+      if [ "$TRIGGER" = pull_request ]; then
+        base_backend=""
+        if [ -n "$BASE_SHA" ] && git fetch -q origin "$BASE_SHA" 2>/dev/null; then
+          base_backend=$(git show "$BASE_SHA:.github/ci-backend" 2>/dev/null | tr -d '[:space:]' || true)
+        fi
+        if [ "$head_backend" != rwx ] || [ "$base_backend" != rwx ]; then
+          active=false
+        fi
       fi
       files=""
       if [ "$TRIGGER" = pull_request ] && [ -n "$BASE_SHA" ]; then
