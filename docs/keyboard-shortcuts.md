@@ -113,6 +113,7 @@ Command mode. If you are typing in a pane, press `Ctrl+D` first.
 | `m` | Open the **Host of this deck** overlay: disk, load and memory of the machine the deck runs on (see [Session Management](session-management.md#check-the-machine-a-deck-runs-on)); `Esc` closes it |
 | `u` | Open the upgrade dialog while the footer shows an update notice (see [Upgrade from the TUI](installation.md#upgrade-from-the-tui)) |
 | `a` / `c` | While the footer says the deck restarted: `a` lists every agent the restart stopped, `c` dismisses the notice (see [The deck restarted and its agents disappeared](troubleshooting.md#the-deck-restarted-and-its-agents-disappeared)) |
+| `T` | Send the selected agent its saved task, when the deck started that dispatched unit over after a restart without sending it (see [Interrupted Work → Send saved task](interrupted-work.md#send-saved-task)). The desktop app has no `T`: press **Send saved task** on the agent's row, or say "send saved task" |
 | `y` / `n` | Approve / deny a pending permission request; only when the selected card shows **Needs Input**. Otherwise `n` starts a new agent (see [Plain letters in command mode](#plain-letters-in-command-mode)). |
 | `d`, `n`, `w`, `t`, `z`, `e` | The same as `Ctrl+` with that letter (see [Plain letters in command mode](#plain-letters-in-command-mode)) |
 | `Ctrl+M`, `Ctrl+S`, `Ctrl+G`, `Ctrl+U`, `Ctrl+R` | The same as the letter alone (see [Plain letters in command mode](#plain-letters-in-command-mode)) |
@@ -327,11 +328,12 @@ Modifier and named-key names are case-insensitive (`ctrl+enter` equals `Ctrl+Ent
 | `scroll_pane_up` | `PageUp` | Scroll the focused pane back |
 | `scroll_pane_down` | `PageDown` | Scroll the focused pane forward |
 | `host_metrics` | `m` | Open the Host of this deck overlay |
-| `restart_notice` | `a` | List the agents a deck restart stopped |
+| `restart_notice` | `a` | Show the whole restart notice: the agents a deck restart stopped, or what it brought back |
 | `dismiss_restart_notice` | `c` | Dismiss the restart notice |
 | `copy_mode` | `v` | Open copy mode on the focused pane |
 | `interrupted_work` | `I` | Open the [Interrupted work](interrupted-work.md) list |
 | `hide_interrupted_work` | `X` | Hide the interrupted work row above the footer |
+| `send_saved_task` | `T` | Send the selected agent the saved task the deck held when it started it over after a restart ([Interrupted Work](interrupted-work.md#send-saved-task)) |
 
 Not remappable, and they work alongside your bindings: `Down` / `Up` for card selection, `Tab` / `Shift+Tab` / `Left` / `Right` for tabs, `Ctrl+PageUp` / `Ctrl+PageDown`, `S` for the Schedules manager, and `Ctrl+C`, which always opens the quit dialog from command mode. There is no `quit` action.
 

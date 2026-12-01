@@ -380,7 +380,7 @@ When it connects, the app checks whether it and the daemon can work together:
 
 When the daemon on this machine is an older release that the app can still work with, the app restarts it onto the app's version without being asked when nothing is running on it, and asks first, listing what would stop, when agents are running. See [Desktop app → Daemons → Upgrade the CLI and the daemon on this machine](desktop/daemons.md#upgrade-the-cli-and-the-daemon-on-this-machine).
 
-`daemon restart` refuses while agents or orchestration roles are live; see [Recycling the local daemon](#recycling-the-local-daemon). Upgrade the CLI and the desktop app together to avoid all of this: `dot-agent-deck upgrade` and the TUI offer to upgrade the desktop app too, and the desktop app offers the CLI on its Dashboard's **Local daemon** section ([Keep the CLI and the desktop app on the same release](#keep-the-cli-and-the-desktop-app-on-the-same-release)).
+`daemon restart` refuses while orchestration roles, or agents that would not come back with their conversation, are live; see [Recycling the local daemon](#recycling-the-local-daemon). Upgrade the CLI and the desktop app together to avoid all of this: `dot-agent-deck upgrade` and the TUI offer to upgrade the desktop app too, and the desktop app offers the CLI on its Dashboard's **Local daemon** section ([Keep the CLI and the desktop app on the same release](#keep-the-cli-and-the-desktop-app-on-the-same-release)).
 
 ## How it runs
 
@@ -508,7 +508,7 @@ dot-agent-deck
 Upgrading does not stop a running daemon or its agents. On launch the TUI compares its build with the running daemon's. If they differ:
 
 - **No agents running**: the old daemon is restarted on the new binary without asking.
-- **Agents running, TUI in a terminal**: the TUI prints `Daemon version mismatch`, the two builds, and the agents a restart would stop. Press `S` to restart the daemon (stopping those agents), or any other key to keep the current daemon and attach to it with your agents intact. Upgrade later, when no agents are running.
+- **Agents running, TUI in a terminal**: the TUI prints `Daemon version mismatch`, the two builds, and the agents a restart would stop, each with what becomes of it after the restart, such as `coder — back with its conversation, waiting for you` ([Interrupted Work → Before you stop, restart or upgrade](interrupted-work.md#before-you-stop-restart-or-upgrade)). Press `S` to restart the daemon (stopping those agents, which the new daemon then brings back where it can), or any other key to keep the current daemon and attach to it with your agents intact. Upgrade later, when no agents are running.
 - **Agents running, protocol changed**: the prompt says this binary cannot attach. `S` restarts as above. Any other key exits with `error: daemon speaks attach protocol vN, but this binary speaks vM` and leaves the daemon and its agents running. To keep working with them, run the binary version the daemon came from (the message names it). To move to the new binary, stop the daemon when you are ready to lose those agents (see [Recycling the local daemon](#recycling-the-local-daemon)).
 - **Agents running, TUI not attached to a terminal** (a script or CI): it cannot ask, so it prints a recovery hint to stderr and exits non-zero. Run `dot-agent-deck daemon stop` first, then relaunch.
 
@@ -647,7 +647,7 @@ dot-agent-deck daemon stop
 ```
 
 - **No daemon running**: prints `no daemon running` and exits 0.
-- **Managed agents running**: refuses, lists their ids and exits non-zero, because stopping the daemon stops them. Detach or close them first, or pass `--force`.
+- **Managed agents running**: stopping the daemon stops them, and the next daemon brings back on its own the ones it can ([Interrupted Work → What comes back on its own](interrupted-work.md#what-comes-back-on-its-own)). So `daemon stop` goes ahead when every running agent would come back with its conversation. When some would start over or not come back, it refuses, lists their ids and exits non-zero. Close them first, or pass `--force`.
 - **Orchestration roles held**: if the daemon holds [orchestration](orchestration.md) roles whose panes still have a live agent, it refuses and lists each pane id, role and orchestration. The daemon keeps role registrations in memory only, so after a forced stop an agent that survives keeps running but can no longer delegate; its card is marked `orphaned` (see [Session statuses](session-management.md#diagnostic-markers-on-a-card)). Let the orchestration finish, or pass `--force` accepting that.
 - **Shutdown**: sends `SIGTERM` and waits up to 5 seconds for the daemon to stop. If it has not, the command exits non-zero; with `--force` it sends `SIGKILL` instead.
 

@@ -115,7 +115,7 @@ These stop agents:
 - **Stop** in the same `Ctrl+C` dialog: it stops every agent the daemon manages and shuts the daemon down, asking once more first while agents are running.
 - Closing one agent: press `Ctrl+D` to reach command mode, then `Ctrl+W`, and choose **Close**. That stops that agent and removes its card.
 - An upgrade, from `remote upgrade`, `connect`'s upgrade offer or the desktop app's **Upgrade**, when you choose **Restart now** at the question naming them (see [Upgrade a remote](#upgrade-a-remote)).
-- Anything that stops the host: a reboot, a shutdown, or system sleep. After a reboot the agents are gone; the next `connect` recreates the saved workspace (panes, names, directories, commands) and starts each command again, without the agents' conversations (see [Resuming Sessions](session-management.md#resuming-sessions)). [Keep the daemon running](remote-requirements.md#keep-the-daemon-running) covers the daemon itself.
+- Anything that stops the host: a reboot, a shutdown, or system sleep. After a reboot the agents are gone, and the deck does not bring them back on its own: they are listed in [Interrupted Work](interrupted-work.md), where you can restore them. The next `connect` recreates the saved workspace (panes, names, directories, commands) and starts each command again, without the agents' conversations (see [Resuming Sessions](session-management.md#resuming-sessions)). [Keep the daemon running](remote-requirements.md#keep-the-daemon-running) covers the daemon itself.
 
 The `Ctrl+C` dialog looks like this:
 
@@ -178,19 +178,19 @@ Restarted the daemon on 'my-vm' onto the new build (was 0.43.0, now 0.44.0).
 What happens to the running daemon depends on what it is running:
 
 - **Nothing running**: the daemon restarts onto the new release without asking.
-- **Agents or orchestration roles running**, in a terminal: the command lists every agent and role the restart would stop, then asks.
+- **Agents or orchestration roles running**, in a terminal: the command lists every agent and role the restart would stop, each agent with what becomes of it once the new daemon starts ([Interrupted Work → Before you stop, restart or upgrade](interrupted-work.md#before-you-stop-restart-or-upgrade)), then asks.
 
   ```
   Restarting the daemon on 'my-vm' onto the new build stops:
     Agents:
-      api-refactor (pane 3, in /home/deck/api)
+      api-refactor (pane 3, in /home/deck/api) — back with its conversation, waiting for you
     Orchestration roles:
       tdd: orchestrator in pane 1 (orchestrator)
   Restart now? [r] / Keep current daemon [K]:
   ```
 
-  `r` restarts now and stops exactly what is listed. Anything else, including `Enter`, keeps the current daemon: the new release stays installed, the old daemon keeps running with your agents, and the next time it restarts it runs the new release. If what is running changes while you are deciding, nothing is stopped and you are asked again with the new list.
-- **Agents or roles running, and no terminal** (a script, a pipe, a scheduled job): nobody can answer, so the command installs the new release, keeps the current daemon, and lists what is still running. Run `remote upgrade` again from a terminal to choose, or once that work has finished.
+  `r` restarts now and stops exactly what is listed; the new daemon then brings back the agents it can. Anything else, including `Enter`, keeps the current daemon: the new release stays installed, the old daemon keeps running with your agents, and the next time it restarts it runs the new release. If what is running changes while you are deciding, nothing is stopped and you are asked again with the new list.
+- **Agents or roles running, and no terminal** (a script, a pipe, a scheduled job): nobody can answer. When no orchestration role is running and every agent would come back with its conversation, the command restarts the daemon, since those agents lose nothing. Otherwise it installs the new release, keeps the current daemon, and lists what is still running. Run `remote upgrade` again from a terminal to choose, or once that work has finished.
 - **No daemon running**: the command installs and says so; the next daemon to start runs the new release.
 
 Once the daemon has agreed to restart, it starts no new agents: starting one, from any terminal or the desktop app, fails with `the daemon is restarting; start the agent again once it is back`. Start it again once the upgrade has finished. An agent that starts while you are still deciding is added to the list, and you are asked again.

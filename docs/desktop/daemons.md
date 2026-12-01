@@ -120,7 +120,7 @@ Each daemon's section on the Dashboard has a **Stop daemon** button while that d
 1. On the Dashboard, press **Stop daemon** on the daemon's section header.
 2. The app asks first, naming where the daemon runs (`Stop the daemon on this machine?`, or the remote's name) and how many agents it reports running. Press **Stop daemon** in that dialog; **Cancel** stops nothing.
 
-The stop is refused while agents are running on that daemon: the app says how many are still running, and the daemon and its agents keep running. Close them first ([Dashboard → Closing agents and orchestrations](dashboard.md#closing-agents-and-orchestrations)), then press **Stop daemon** again.
+The next time that daemon starts, it brings back on its own the agents it can ([Interrupted Work → What comes back on its own](../interrupted-work.md#what-comes-back-on-its-own)), so agents that would come back with their conversation do not hold the stop up. The stop is refused while agents that would start over or not come back are running on that daemon: the app says how many, and the daemon and its agents keep running. Close them first ([Dashboard → Closing agents and orchestrations](dashboard.md#closing-agents-and-orchestrations)), then press **Stop daemon** again.
 
 **Check it worked:** the section shows **Daemon disconnected**, with **Start daemon** to start it again ([Start a daemon from the app](#start-a-daemon-from-the-app)). A remote daemon that is still closing after a few seconds is reported as still shutting down; its section turns to **Daemon disconnected** once it has gone.
 
@@ -143,7 +143,7 @@ It does not appear when the daemon runs the same release as the app, when the da
 
 1. A dialog says what it will do, for example `This installs 0.45.0 on build-box (its daemon runs 0.44.0 now) and restarts the daemon onto it.` Press **Upgrade**, or **Cancel** to do nothing.
 2. The dialog shows its progress: **Installing the new version**, **Restarting the daemon**, **Checking the new daemon answers**.
-3. If agents or orchestration roles are running on that daemon, the dialog stops before restarting, asks **Restart and stop these?** and lists every one the restart would stop, by name, with its pane and directory where the daemon knows them.
+3. If agents or orchestration roles are running on that daemon, the dialog stops before restarting, asks **Restart and stop these?** and lists every one the restart would stop, by name, with its pane and directory where the daemon knows them, and what becomes of it once the daemon starts again, such as `back with its conversation, waiting for you` ([Interrupted Work → Before you stop, restart or upgrade](../interrupted-work.md#before-you-stop-restart-or-upgrade)).
    - **Restart now** stops exactly those and restarts the daemon onto the new version.
    - **Keep current daemon**, the default, stops nothing: the new version stays installed, the old daemon keeps running your agents, and it runs the new version the next time it restarts. Closing the dialog or pressing `Escape` at this point is the same as **Keep current daemon**.
    - If what is running changes while you decide, nothing is stopped and the dialog shows the new list and asks again.
