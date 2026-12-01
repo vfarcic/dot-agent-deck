@@ -1824,3 +1824,171 @@ fn an_attempt_brought_back_reads_restored_and_the_item_closes_once_all_are_back(
         "an item the read does not hold"
     );
 }
+
+// -- PRD #1790 review R12: the automatic restore says why. --
+
+fn auto_outcome(
+    name: &str,
+    outcome: AutoRestoreOutcomeKind,
+    reason: Option<&str>,
+    message: Option<&str>,
+) -> AutoRestoreOutcome {
+    AutoRestoreOutcome {
+        attempt: format!("r/{name}"),
+        name: Some(name.into()),
+        outcome,
+        reason: reason.map(str::to_string),
+        message: message.map(str::to_string),
+        successor_agent: None,
+        saved_task_held: false,
+    }
+}
+
+fn settled(outcomes: Vec<AutoRestoreOutcome>) -> AutoRestoreStatus {
+    AutoRestoreStatus {
+        process: "p".into(),
+        phase: AutoRestorePhase::Settled,
+        claimed: Vec::new(),
+        outcomes,
+        held: None,
+        reason: None,
+    }
+}
+
+/// Review R12: the notice names why each agent was started over or left,
+/// one sentence per reason, after the list it belongs to.
+#[test]
+fn the_notice_says_why_each_agent_was_not_brought_back() {
+    let status = settled(vec![
+        auto_outcome("planner", AutoRestoreOutcomeKind::Restored, None, None),
+        auto_outcome(
+            "helper",
+            AutoRestoreOutcomeKind::StartedOver,
+            Some("agent-cannot-resume"),
+            None,
+        ),
+        auto_outcome(
+            "coder",
+            AutoRestoreOutcomeKind::NotRestored,
+            Some(AUTO_RESTORE_REASON_COMPUTER_RESTARTED),
+            None,
+        ),
+        auto_outcome(
+            "tester",
+            AutoRestoreOutcomeKind::NotRestored,
+            Some(AUTO_RESTORE_REASON_COMPUTER_RESTARTED),
+            None,
+        ),
+        auto_outcome(
+            "reviewer",
+            AutoRestoreOutcomeKind::NotRestored,
+            Some("not-resumed"),
+            None,
+        ),
+        auto_outcome(
+            "newer",
+            AutoRestoreOutcomeKind::NotRestored,
+            Some("a-newer-reason"),
+            Some("A newer daemon's sentence."),
+        ),
+    ]);
+    assert_eq!(
+        auto_restore_notice(&status).unwrap(),
+        format!(
+            "{AUTO_RESTORE_DECK_RESTARTED} {AUTO_RESTORE_CONVERSATIONS}: planner. \
+             {AUTO_RESTORE_STARTED_OVER}: helper. helper: {} \
+             {AUTO_RESTORE_NOT_RESTORED}: coder, tester, reviewer, newer — {AUTO_RESTORE_SEE_LIST}. \
+             coder, tester: {AUTO_RESTORE_COMPUTER_RESTARTED} reviewer: {} newer: A newer daemon's sentence.",
+            restore_reason_sentence(RestoreReason::AgentCannotResume),
+            restore_reason_sentence(RestoreReason::NotResumed),
+        )
+    );
+}
+
+/// Review R12: a held notice says why it held.
+#[test]
+fn a_held_notice_says_why_it_held() {
+    for (reason, said) in [
+        (Some(RestoreReason::AutoHeld), AUTO_RESTORE_HELD),
+        (None, AUTO_RESTORE_HELD),
+        (
+            Some(RestoreReason::AutoStoreUnreadable),
+            AUTO_RESTORE_STORE_UNREADABLE,
+        ),
+        (
+            Some(RestoreReason::AutoConfigUnreadable),
+            AUTO_RESTORE_CONFIG_UNREADABLE,
+        ),
+    ] {
+        let status = AutoRestoreStatus {
+            phase: AutoRestorePhase::Held,
+            reason,
+            ..settled(Vec::new())
+        };
+        assert_eq!(
+            auto_restore_notice(&status).as_deref(),
+            Some(said),
+            "{reason:?}"
+        );
+    }
+}
+
+/// Review R12: a forecast line says why an agent starts over or does not
+/// come back, and nothing more for one that comes back.
+#[test]
+fn a_forecast_line_says_why() {
+    assert_eq!(
+        forecast_line("coder", Some(&ComesBack::conversation())),
+        format!("coder — {FORECAST_CONVERSATION}")
+    );
+    assert_eq!(
+        forecast_line(
+            "coder",
+            Some(&ComesBack::start_over(RestoreReason::AgentCannotResume))
+        ),
+        format!(
+            "coder — {FORECAST_START_OVER}. {}",
+            restore_reason_sentence(RestoreReason::AgentCannotResume)
+        )
+    );
+    assert_eq!(
+        forecast_line("coder", Some(&ComesBack::none(RestoreReason::AutoTooMany))),
+        format!("coder — {FORECAST_NONE}. {AUTO_RESTORE_TOO_MANY}")
+    );
+    assert_eq!(forecast_line("coder", None), "coder");
+}
+
+/// Review R12: an item's details say what the automatic restore did with an
+/// agent it did not bring back with its conversation, and why.
+#[test]
+fn item_details_say_what_the_automatic_restore_did() {
+    let status = settled(vec![
+        auto_outcome("planner", AutoRestoreOutcomeKind::Restored, None, None),
+        auto_outcome(
+            "coder",
+            AutoRestoreOutcomeKind::NotRestored,
+            Some("auto-too-many"),
+            None,
+        ),
+        auto_outcome(
+            "helper",
+            AutoRestoreOutcomeKind::StartedOver,
+            Some("agent-cannot-resume"),
+            None,
+        ),
+    ]);
+    assert_eq!(
+        auto_outcome_detail(Some(&status), "r/coder").unwrap(),
+        format!("{AUTO_RESTORE_OUTCOME_NOT_RESTORED} {AUTO_RESTORE_TOO_MANY}")
+    );
+    assert_eq!(
+        auto_outcome_detail(Some(&status), "r/helper").unwrap(),
+        format!(
+            "{AUTO_RESTORE_OUTCOME_STARTED_OVER} {}",
+            restore_reason_sentence(RestoreReason::AgentCannotResume)
+        )
+    );
+    assert_eq!(auto_outcome_detail(Some(&status), "r/planner"), None);
+    assert_eq!(auto_outcome_detail(Some(&status), "r/other"), None);
+    assert_eq!(auto_outcome_detail(None, "r/coder"), None);
+}

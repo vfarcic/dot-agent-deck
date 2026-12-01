@@ -255,6 +255,16 @@ pub enum RestoreReason {
     /// switched off (`[daemon] restore_after_restart = false`, or
     /// `DOT_AGENT_DECK_AUTO_RESTORE=off`).
     AutoOff,
+    /// PRD #1790 (automatic restore, review R3/A6): the deck brings back at
+    /// most [`crate::auto_restore::MAX_AUTO_RESTORE`] agents on its own per
+    /// start, and this one was past that limit.
+    AutoTooMany,
+    /// PRD #1790 (automatic restore, audit A7): the deck could not read its
+    /// record of earlier restarts, so it brought nothing back on its own.
+    AutoStoreUnreadable,
+    /// PRD #1790 (automatic restore, audit A9): the deck's config file exists
+    /// but could not be read, so it brought nothing back on its own.
+    AutoConfigUnreadable,
     /// A reason of a newer daemon's.
     #[serde(other)]
     Unknown,
@@ -1316,6 +1326,9 @@ pub fn restore_reason_sentence(reason: RestoreReason) -> &'static str {
         RestoreReason::Restored => "The deck already brought this agent back.",
         RestoreReason::AutoHeld => AUTO_RESTORE_HELD,
         RestoreReason::AutoOff => AUTO_RESTORE_OFF,
+        RestoreReason::AutoTooMany => AUTO_RESTORE_TOO_MANY,
+        RestoreReason::AutoStoreUnreadable => AUTO_RESTORE_STORE_UNREADABLE,
+        RestoreReason::AutoConfigUnreadable => AUTO_RESTORE_CONFIG_UNREADABLE,
         RestoreReason::Unknown => "The agent cannot be restored.",
     }
 }
@@ -1796,8 +1809,15 @@ pub struct AutoRestoreHeld {
     pub of_run: String,
 }
 
-/// The wire code of [`AutoRestoreHeld::reason`].
+/// The wire code of [`AutoRestoreHeld::reason`]: the deck stopped
+/// unexpectedly soon after it last restored agents.
 pub const AUTO_RESTORE_HELD_CRASH: &str = "crash-after-restore";
+/// [`AutoRestoreHeld::reason`]: the record of earlier restarts could not be
+/// read (audit A7).
+pub const AUTO_RESTORE_HELD_STORE: &str = "store-unreadable";
+/// [`AutoRestoreHeld::reason`]: the config file exists and could not be read
+/// (audit A9).
+pub const AUTO_RESTORE_HELD_CONFIG: &str = "config-unreadable";
 /// The outcome reason of an agent from before the computer restarted.
 pub const AUTO_RESTORE_REASON_COMPUTER_RESTARTED: &str = "computer-restarted";
 
@@ -1820,8 +1840,10 @@ pub struct AutoRestoreStatus {
     /// Set when the phase is [`AutoRestorePhase::Held`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held: Option<AutoRestoreHeld>,
-    /// [`RestoreReason::AutoHeld`] or [`RestoreReason::AutoOff`]: why
-    /// nothing was brought back.
+    /// Why nothing was brought back: [`RestoreReason::AutoOff`], or, with
+    /// [`AutoRestorePhase::Held`], [`RestoreReason::AutoHeld`],
+    /// [`RestoreReason::AutoStoreUnreadable`] or
+    /// [`RestoreReason::AutoConfigUnreadable`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<RestoreReason>,
 }
@@ -1851,6 +1873,12 @@ impl AutoRestoreStatus {
 pub const AUTO_RESTORE_RUNNING: &str = "Bringing agents back after the restart…";
 /// The automatic restore held: the deck crashed soon after it last restored.
 pub const AUTO_RESTORE_HELD: &str = "The deck stopped unexpectedly soon after it last restored agents, so this time it did not bring them back. They are listed in Interrupted work.";
+/// An agent past the most the deck brings back on its own after a restart.
+pub const AUTO_RESTORE_TOO_MANY: &str = "The deck brings back at most 64 agents on its own after a restart, and this one is past that limit.";
+/// The deck could not read its record of earlier restarts.
+pub const AUTO_RESTORE_STORE_UNREADABLE: &str = "The deck could not read its record of earlier restarts, so it does not bring agents back on its own. They are listed in Interrupted work.";
+/// The config file exists and could not be read.
+pub const AUTO_RESTORE_CONFIG_UNREADABLE: &str = "The deck could not read its config file, so it does not bring agents back on its own until the file is fixed. They are listed in Interrupted work.";
 /// Bringing agents back after a restart is switched off.
 pub const AUTO_RESTORE_OFF: &str =
     "Bringing agents back after a restart is switched off, so this agent was not brought back.";
@@ -1894,6 +1922,9 @@ pub fn send_saved_task_key_hint(key: &str) -> String {
 /// Send saved task with no card selected that holds one.
 pub const SAVED_TASK_SELECT: &str =
     "Select the card of an agent the deck started over whose saved task was not sent.";
+/// Send saved task pressed on an agent listed by another daemon process than
+/// the one running now (review R6): the deck restarted since.
+pub const SAVED_TASK_OTHER_PROCESS: &str = "Refused: the deck restarted since this agent was shown, so its saved task was not sent. Look at the agent again and send it from there.";
 /// Send saved task against a daemon that cannot send saved tasks.
 pub const SAVED_TASK_UNSUPPORTED: &str =
     "This deck's daemon cannot send saved tasks; upgrade it to use Send saved task.";
@@ -1955,10 +1986,21 @@ pub fn forecast_sentence(kind: ComesBackKind) -> &'static str {
     }
 }
 
-/// `label — <forecast>`, the line a restart question shows per agent.
+/// `label — <forecast>`, the line a restart question shows per agent, and,
+/// when the agent starts over or does not come back, why (review R12):
+/// `label — <forecast>. <reason sentence>`.
 pub fn forecast_line(label: &str, comes_back: Option<&ComesBack>) -> String {
     match comes_back {
-        Some(comes_back) => format!("{label} — {}", forecast_sentence(comes_back.kind)),
+        Some(comes_back) => {
+            let said = forecast_sentence(comes_back.kind);
+            match comes_back
+                .reason
+                .filter(|_| comes_back.kind != ComesBackKind::Conversation)
+            {
+                Some(reason) => format!("{label} — {said}. {}", restore_reason_sentence(reason)),
+                None => format!("{label} — {said}"),
+            }
+        }
         None => label.to_string(),
     }
 }
@@ -1980,59 +2022,157 @@ pub fn auto_outcome_sentence(code: &str) -> String {
     }
 }
 
+/// The sentence saying why an automatic outcome started its agent over or
+/// left it (review R12): the sentence of its reason code when this build
+/// knows the code, else the daemon's own `message` (a newer daemon's reason),
+/// else `None`.
+pub fn auto_outcome_reason(outcome: &AutoRestoreOutcome) -> Option<String> {
+    if outcome.outcome == AutoRestoreOutcomeKind::Restored {
+        return None;
+    }
+    let known = outcome.reason.as_deref().and_then(|code| {
+        if code == AUTO_RESTORE_REASON_COMPUTER_RESTARTED {
+            return Some(AUTO_RESTORE_COMPUTER_RESTARTED.to_string());
+        }
+        let quoted = serde_json::Value::String(code.to_string());
+        if let Ok(reason) = serde_json::from_value::<RestoreReason>(quoted.clone())
+            && reason != RestoreReason::Unknown
+        {
+            return Some(restore_reason_sentence(reason).to_string());
+        }
+        match serde_json::from_value::<RestoreRefusal>(quoted) {
+            Ok(refusal) if refusal != RestoreRefusal::Unknown => {
+                Some(restore_refusal_sentence(refusal).to_string())
+            }
+            _ => None,
+        }
+    });
+    known
+        .or_else(|| outcome.message.as_deref().map(display_value))
+        .or_else(|| {
+            outcome
+                .reason
+                .as_ref()
+                .map(|_| restore_reason_sentence(RestoreReason::Unknown).to_string())
+        })
+}
+
+/// The sentence of a held automatic restore: why it held (review R12).
+pub fn auto_restore_held_sentence(status: &AutoRestoreStatus) -> &'static str {
+    match status.reason {
+        Some(
+            reason @ (RestoreReason::AutoStoreUnreadable | RestoreReason::AutoConfigUnreadable),
+        ) => restore_reason_sentence(reason),
+        _ => AUTO_RESTORE_HELD,
+    }
+}
+
 /// The after-restart notice built from the daemon's automatic restore, or
-/// `None` when it has nothing to say. One sentence per kind of outcome.
+/// `None` when it has nothing to say. One sentence per kind of outcome, each
+/// followed by why its agents were started over or left (review R12), one
+/// sentence per reason: `name, name: <why>`.
 pub fn auto_restore_notice(status: &AutoRestoreStatus) -> Option<String> {
     if !status.has_notice() {
         return None;
     }
     match status.phase {
-        AutoRestorePhase::Held => return Some(AUTO_RESTORE_HELD.to_string()),
+        AutoRestorePhase::Held => return Some(auto_restore_held_sentence(status).to_string()),
         AutoRestorePhase::Running if status.outcomes.is_empty() => {
             return Some(AUTO_RESTORE_RUNNING.to_string());
         }
         _ => {}
     }
-    let names = |kind: AutoRestoreOutcomeKind| -> Vec<String> {
+    let of = |kind: AutoRestoreOutcomeKind| -> Vec<&AutoRestoreOutcome> {
         status
             .outcomes
             .iter()
             .filter(|outcome| outcome.outcome == kind)
-            .map(|outcome| {
-                outcome
-                    .name
-                    .clone()
-                    .unwrap_or_else(|| outcome.attempt.clone())
-            })
             .collect()
     };
+    let name = |outcome: &AutoRestoreOutcome| {
+        outcome
+            .name
+            .clone()
+            .unwrap_or_else(|| outcome.attempt.clone())
+    };
+    let names = |outcomes: &[&AutoRestoreOutcome]| -> String {
+        outcomes
+            .iter()
+            .map(|outcome| name(outcome))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    // The outcomes' reasons, in the order first given, each with the names
+    // it is the reason of.
+    let why = |outcomes: &[&AutoRestoreOutcome], parts: &mut Vec<String>| {
+        let mut grouped: Vec<(String, Vec<String>)> = Vec::new();
+        for outcome in outcomes {
+            let Some(sentence) = auto_outcome_reason(outcome) else {
+                continue;
+            };
+            match grouped.iter_mut().find(|(said, _)| *said == sentence) {
+                Some((_, who)) => who.push(name(outcome)),
+                None => grouped.push((sentence, vec![name(outcome)])),
+            }
+        }
+        for (sentence, who) in grouped {
+            parts.push(format!("{}: {sentence}", who.join(", ")));
+        }
+    };
     let mut parts = vec![AUTO_RESTORE_DECK_RESTARTED.to_string()];
-    let restored = names(AutoRestoreOutcomeKind::Restored);
+    let restored = of(AutoRestoreOutcomeKind::Restored);
     if !restored.is_empty() {
         parts.push(format!(
             "{AUTO_RESTORE_CONVERSATIONS}: {}.",
-            restored.join(", ")
+            names(&restored)
         ));
     }
-    let started = names(AutoRestoreOutcomeKind::StartedOver);
+    let started = of(AutoRestoreOutcomeKind::StartedOver);
     if !started.is_empty() {
-        parts.push(format!(
-            "{AUTO_RESTORE_STARTED_OVER}: {}.",
-            started.join(", ")
-        ));
+        parts.push(format!("{AUTO_RESTORE_STARTED_OVER}: {}.", names(&started)));
+        why(&started, &mut parts);
     }
-    let left = names(AutoRestoreOutcomeKind::NotRestored);
+    let left = of(AutoRestoreOutcomeKind::NotRestored);
     if !left.is_empty() {
         parts.push(format!(
             "{AUTO_RESTORE_NOT_RESTORED}: {} — {AUTO_RESTORE_SEE_LIST}.",
-            left.join(", ")
+            names(&left)
         ));
+        why(&left, &mut parts);
     }
     if status.phase == AutoRestorePhase::Running {
         parts.push(AUTO_RESTORE_RUNNING.to_string());
     }
     Some(parts.join(" "))
 }
+
+/// The line an item's details show under an agent the automatic restore
+/// handled and did not bring back with its conversation (review R12):
+/// [`AUTO_RESTORE_OUTCOME_STARTED_OVER`] or
+/// [`AUTO_RESTORE_OUTCOME_NOT_RESTORED`], then why. `None` for an agent it
+/// did not handle, or brought back.
+pub fn auto_outcome_detail(status: Option<&AutoRestoreStatus>, attempt: &str) -> Option<String> {
+    let outcome = status?
+        .outcomes
+        .iter()
+        .find(|outcome| outcome.attempt == attempt)?;
+    let label = match outcome.outcome {
+        AutoRestoreOutcomeKind::StartedOver => AUTO_RESTORE_OUTCOME_STARTED_OVER,
+        AutoRestoreOutcomeKind::NotRestored => AUTO_RESTORE_OUTCOME_NOT_RESTORED,
+        _ => return None,
+    };
+    Some(match auto_outcome_reason(outcome) {
+        Some(sentence) => format!("{label} {sentence}"),
+        None => label.to_string(),
+    })
+}
+
+/// An item's details, under an agent the automatic restore started over.
+pub const AUTO_RESTORE_OUTCOME_STARTED_OVER: &str =
+    "After the restart the deck started this agent over without its conversation.";
+/// An item's details, under an agent the automatic restore did not bring back.
+pub const AUTO_RESTORE_OUTCOME_NOT_RESTORED: &str =
+    "After the restart the deck did not bring this agent back on its own.";
 
 /// The list.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

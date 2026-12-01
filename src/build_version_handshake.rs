@@ -1024,37 +1024,50 @@ pub fn render_mismatch_prompt_forecast(
     )
 }
 
-/// PRD #1790: the restart forecast for `agents`, in their order: the
-/// daemon's (`summary.forecast`) when it gave one per agent, else this
-/// build's over the local state directory, matched by label. Empty when
-/// neither says anything.
+/// PRD #1790: the restart forecast for `agents`, in their order: this
+/// build's over the local state directory where it names the agent (matched
+/// by label, else id), since this build is the one a restart brings up and
+/// restores them (review R11); else the daemon's (`summary.forecast`) when it
+/// gave one per agent. Empty when neither says anything.
 async fn restart_forecast(
     summary: Option<&RunningAgentsSummary>,
     agents: &[String],
 ) -> Vec<Option<ComesBack>> {
-    if let Some(summary) = summary
-        && !summary.forecast.is_empty()
-        && summary.forecast.len() == agents.len()
-    {
-        return summary.forecast.clone();
-    }
     let state_dir = crate::config::state_dir();
     let local =
         tokio::task::spawn_blocking(move || crate::auto_restore::local_forecast(&state_dir).ok())
             .await
             .ok()
             .flatten();
-    let Some(local) = local else {
+    merge_restart_forecast(
+        summary.map(|summary| summary.forecast.as_slice()),
+        agents,
+        local.as_ref(),
+    )
+}
+
+/// [`restart_forecast`]'s choice, given what each side said.
+pub(crate) fn merge_restart_forecast(
+    daemon: Option<&[Option<ComesBack>]>,
+    agents: &[String],
+    local: Option<&crate::auto_restore::LocalForecast>,
+) -> Vec<Option<ComesBack>> {
+    let daemon = daemon.filter(|forecast| forecast.len() == agents.len());
+    if daemon.is_none() && local.is_none() {
         return Vec::new();
-    };
+    }
     agents
         .iter()
-        .map(|name| {
+        .enumerate()
+        .map(|(i, name)| {
             local
-                .agents
-                .iter()
-                .find(|agent| agent.label.as_deref() == Some(name.as_str()) || agent.id == *name)
+                .and_then(|local| {
+                    local.agents.iter().find(|agent| {
+                        agent.label.as_deref() == Some(name.as_str()) || agent.id == *name
+                    })
+                })
                 .map(|agent| agent.comes_back)
+                .or_else(|| daemon.and_then(|forecast| forecast[i]))
         })
         .collect()
 }
@@ -1921,5 +1934,37 @@ mod tests {
                 c as u32
             );
         }
+    }
+
+    /// PRD #1790 review R11: the mismatch prompt shows this build's forecast
+    /// ahead of the running daemon's, since this build is the one a restart
+    /// brings up; the daemon's fills in an agent this build does not name.
+    #[test]
+    fn the_mismatch_prompt_prefers_this_builds_forecast() {
+        use crate::interrupted_work::RestoreReason;
+        let back = ComesBack::conversation();
+        let over = ComesBack::start_over(RestoreReason::AgentCannotResume);
+        let agents = vec!["coder".to_string(), "reviewer".to_string()];
+        let local = crate::auto_restore::LocalForecast {
+            enabled: true,
+            agents: vec![crate::auto_restore::LocalForecastAgent {
+                id: "1".into(),
+                label: Some("coder".into()),
+                comes_back: back,
+            }],
+        };
+        assert_eq!(
+            merge_restart_forecast(Some(&[Some(over), Some(over)]), &agents, Some(&local)),
+            vec![Some(back), Some(over)]
+        );
+        assert_eq!(
+            merge_restart_forecast(Some(&[Some(over), Some(over)]), &agents, None),
+            vec![Some(over), Some(over)]
+        );
+        assert_eq!(
+            merge_restart_forecast(None, &agents, Some(&local)),
+            vec![Some(back), None]
+        );
+        assert!(merge_restart_forecast(None, &agents, None).is_empty());
     }
 }

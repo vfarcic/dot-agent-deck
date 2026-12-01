@@ -802,26 +802,18 @@ fn run_upgrade(
                 mut at_stake,
                 stale,
             })) => {
-                // PRD #1790 (§7.3): the installed build restores after the
-                // restart, so its forecast says what becomes of each agent
-                // the daemon did not forecast itself. Display only: the
-                // confirmation compares ids.
-                if at_stake.agents.iter().any(|a| a.comes_back.is_none()) {
-                    if forecast.is_none() {
-                        forecast = Some(daemon.forecast());
-                    }
-                    if let Some(Some(installed)) = &forecast {
-                        for agent in &mut at_stake.agents {
-                            if agent.comes_back.is_none() {
-                                agent.comes_back = installed
-                                    .agents
-                                    .iter()
-                                    .find(|a| a.id == agent.id)
-                                    .map(|a| a.comes_back);
-                            }
-                        }
-                    }
+                // PRD #1790 (§7.3, review R11 / audit A5): the installed
+                // build restores after the restart, so its forecast, read
+                // again whenever the daemon's stop set moved, says what
+                // becomes of each agent, ahead of the running daemon's own.
+                // The prompt shows it; decision D11 authorizes only on it.
+                if forecast.is_none() || stale {
+                    forecast = Some(daemon.forecast());
                 }
+                crate::auto_restore::prefer_installed(
+                    &mut at_stake.agents,
+                    forecast.as_ref().and_then(Option::as_ref),
+                );
                 // A question whose answer could not be sent is not asked.
                 if round + 1 == MAX_CONFIRM_ROUNDS {
                     return not_restarted(NotRestartedReason::StaleConfirmation { at_stake });

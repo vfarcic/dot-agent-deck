@@ -247,13 +247,19 @@ impl DaemonConfig {
 }
 
 /// PRD #1790: `[daemon] restore_after_restart` from the config file, read
-/// bounded the way the daemon reads its doorbell switch; on when the file
-/// is absent or unreadable.
-pub fn restore_after_restart() -> bool {
-    DashboardConfig::load_bounded_status()
-        .config
-        .daemon
-        .restore_after_restart
+/// bounded the way the daemon reads its doorbell switch: on when there is no
+/// file, and `None` when a file exists and could not be read (audit A9), so a
+/// broken file that said `false` does not turn it back on.
+pub fn restore_after_restart() -> Option<bool> {
+    restore_after_restart_from(DashboardConfig::load_bounded_status())
+}
+
+/// [`restore_after_restart`] from one bounded load.
+pub(crate) fn restore_after_restart_from(load: BoundedLoad) -> Option<bool> {
+    match load.file {
+        ConfigFile::Failed => None,
+        ConfigFile::Absent | ConfigFile::Read => Some(load.config.daemon.restore_after_restart),
+    }
 }
 
 /// Issue #519: the removed `[idle_art]` section is deliberately NOT declared
@@ -7577,5 +7583,45 @@ max_per_run = 3
                 None => std::env::remove_var("DOT_AGENT_DECK_CONFIG_GEN_STATE"),
             }
         }
+    }
+
+    /// PRD #1790 audit A9: a config file that says
+    /// `restore_after_restart = false` and is broken elsewhere must not turn
+    /// the automatic restore back on; with no file it is on.
+    #[test]
+    fn a_broken_config_that_opted_out_does_not_turn_automatic_restore_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let broken = dir.path().join("broken.toml");
+        std::fs::write(
+            &broken,
+            "[daemon]\nrestore_after_restart = false\n[host_metrics\n",
+        )
+        .unwrap();
+        assert_eq!(
+            restore_after_restart_from(DashboardConfig::load_bounded_status_from(&broken)),
+            None
+        );
+        let wrong_type = dir.path().join("wrong-type.toml");
+        std::fs::write(
+            &wrong_type,
+            "default_command = 3\n[daemon]\nrestore_after_restart = false\n",
+        )
+        .unwrap();
+        assert_eq!(
+            restore_after_restart_from(DashboardConfig::load_bounded_status_from(&wrong_type)),
+            None
+        );
+        let opted_out = dir.path().join("opted-out.toml");
+        std::fs::write(&opted_out, "[daemon]\nrestore_after_restart = false\n").unwrap();
+        assert_eq!(
+            restore_after_restart_from(DashboardConfig::load_bounded_status_from(&opted_out)),
+            Some(false)
+        );
+        assert_eq!(
+            restore_after_restart_from(DashboardConfig::load_bounded_status_from(
+                &dir.path().join("absent.toml")
+            )),
+            Some(true)
+        );
     }
 }

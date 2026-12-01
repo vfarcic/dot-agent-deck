@@ -51,11 +51,13 @@ use tokio::sync::broadcast;
 use crate::agent_pty::AgentPtyRegistry;
 use crate::event::{AgentType, BroadcastMsg};
 use crate::interrupted_work::{
-    AUTO_RESTORE_HELD_CRASH, AUTO_RESTORE_REASON_COMPUTER_RESTARTED, AutoRestoreHeld,
-    AutoRestoreOutcome, AutoRestoreOutcomeKind, AutoRestorePhase, AutoRestoreStatus, ComesBack,
-    ItemKind, RestoreReason, RestoreRefusal, RestoreVerdict,
+    AUTO_RESTORE_HELD_CONFIG, AUTO_RESTORE_HELD_CRASH, AUTO_RESTORE_HELD_STORE,
+    AUTO_RESTORE_REASON_COMPUTER_RESTARTED, AutoRestoreHeld, AutoRestoreOutcome,
+    AutoRestoreOutcomeKind, AutoRestorePhase, AutoRestoreStatus, ComesBack, ItemKind,
+    RestoreReason, RestoreRefusal, RestoreVerdict,
 };
-use crate::launch_records::LaunchRecord;
+use crate::launch_records::{LaunchRead, LaunchRecord};
+use crate::platform::trusted_dir::{TrustedDir, valid_component};
 use crate::work_journal::{AttemptId, Event, JournalRead, WorkId};
 
 pub use crate::interrupted_work::AUTO_RESTORE_PENDING;
@@ -88,6 +90,12 @@ const BUSY_BOUND: Duration = Duration::from_secs(120);
 pub const STORE_DIR: &str = "auto-restore";
 /// The largest run file read.
 const MAX_FILE_BYTES: u64 = 256 * 1024;
+/// At most this many entries of the store are looked at, and at most this
+/// many bytes of run files read, before the read counts as incomplete
+/// (audit A7). A daemon writes one file per start, and dead runs' files are
+/// pruned after [`RETENTION_MS`], so a store holds far fewer.
+const MAX_STORE_ENTRIES: usize = 4096;
+const MAX_STORE_BYTES: u64 = 64 * 1024 * 1024;
 /// Files of dead runs older than this are removed, keeping the newest
 /// [`KEEP_FILES`].
 const RETENTION_MS: u64 = 30 * 24 * 60 * 60 * 1000;
@@ -163,7 +171,8 @@ struct Guarded {
 #[derive(Default)]
 struct Inner {
     status: Option<AutoRestoreStatus>,
-    store: Option<PathBuf>,
+    /// The store's directory, held open (audit A8).
+    store: Option<Arc<TrustedDir>>,
     file: Option<RunFile>,
     stopped: bool,
     guarded: Vec<Guarded>,
@@ -176,6 +185,11 @@ struct Inner {
 #[derive(Default)]
 pub struct AutoRestore {
     inner: Mutex<Inner>,
+    /// Held across a run file's write, so the disk I/O never holds `inner`,
+    /// which status reads and a client's start take (audit A8), and two
+    /// writes cannot land out of order: each writes the file as it is when
+    /// its turn comes.
+    writing: Mutex<()>,
 }
 
 impl AutoRestore {
@@ -191,28 +205,54 @@ impl AutoRestore {
     }
 
     /// This run stopped on purpose: written into its run file before any
-    /// agent is stopped. Every graceful stop reaches it.
+    /// agent is stopped. Every graceful stop reaches it. Blocking.
     pub fn record_stopped(&self) {
-        let mut inner = self.lock();
-        inner.stopped = true;
         let stopped = Stopped {
             how: "stop".into(),
             ms: crate::launch_records::now_ms(),
         };
-        if let Some(file) = inner.file.as_mut() {
-            file.stopped = Some(stopped);
+        {
+            let mut inner = self.lock();
+            inner.stopped = true;
+            if let Some(file) = inner.file.as_mut() {
+                file.stopped = Some(stopped);
+            }
         }
-        persist(&inner);
+        self.persist();
     }
 
-    /// Update the run file and write it.
+    /// Update the run file and write it. Blocking: the write happens off the
+    /// status lock.
     fn update_file(&self, change: impl FnOnce(&mut RunFile)) -> bool {
-        let mut inner = self.lock();
-        let Some(file) = inner.file.as_mut() else {
+        {
+            let mut inner = self.lock();
+            let Some(file) = inner.file.as_mut() else {
+                return false;
+            };
+            change(file);
+        }
+        self.persist()
+    }
+
+    /// Write the run file as it is now, atomically. Answers whether it was
+    /// written, its directory synced included. Blocking; `inner` is held
+    /// only to copy the file.
+    fn persist(&self) -> bool {
+        let _writing = self.writing.lock().unwrap_or_else(|e| e.into_inner());
+        let (store, file) = {
+            let inner = self.lock();
+            (inner.store.clone(), inner.file.clone())
+        };
+        let (Some(store), Some(file)) = (store, file) else {
             return false;
         };
-        change(file);
-        persist(&inner)
+        match write_run_file(&store, &file) {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::warn!(%error, run = %file.run, "automatic restore: could not write its run file");
+                false
+            }
+        }
     }
 
     fn update_status(&self, change: impl FnOnce(&mut AutoRestoreStatus)) {
@@ -277,104 +317,192 @@ impl AutoRestore {
     }
 }
 
-/// Write the run file, atomically. Answers whether it was written.
-fn persist(inner: &Inner) -> bool {
-    let (Some(store), Some(file)) = (&inner.store, &inner.file) else {
-        return false;
-    };
-    match write_run_file(store, file) {
-        Ok(()) => true,
-        Err(error) => {
-            tracing::warn!(%error, run = %file.run, "automatic restore: could not write its run file");
-            false
-        }
-    }
-}
-
 fn file_name(run: &str) -> String {
     format!("run-{run}.json")
 }
 
-/// The store's directory, created owner-only.
-fn store_dir(state_dir: &Path) -> std::io::Result<PathBuf> {
-    let dir = state_dir.join(STORE_DIR);
-    match std::fs::create_dir(&dir) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(e) => return Err(e),
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt as _;
-        let meta = std::fs::symlink_metadata(&dir)?;
-        if !meta.is_dir() {
-            return Err(std::io::Error::other("the store is not a directory"));
-        }
-        if meta.permissions().mode() & 0o077 != 0 {
-            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
-        }
+/// The temporary name a write of `run`'s file goes through: fresh and random
+/// each time (audit A8), so nothing can be waiting at it.
+fn temp_name(run: &str, nonce: u64) -> String {
+    format!(".run-{run}.json.{nonce:016x}.tmp")
+}
+
+/// The run a temporary name was written for.
+fn temp_run(name: &str) -> Option<&str> {
+    let rest = name.strip_prefix(".run-")?.strip_suffix(".tmp")?;
+    let (run, _) = rest.rsplit_once(".json.")?;
+    Some(run)
+}
+
+/// The store's directory under `state_dir`, through held, verified
+/// descriptors: created owner-only when `create`.
+fn open_store(state_dir: &Path, create: bool) -> std::io::Result<TrustedDir> {
+    let anchor = TrustedDir::anchor(state_dir)?;
+    let fresh = create && anchor.entry(STORE_DIR).is_err();
+    let dir = anchor.child(STORE_DIR, create)?;
+    if fresh {
+        anchor.sync()?;
     }
     Ok(dir)
 }
 
-/// Temporary file, fsync, rename, directory fsync.
-fn write_run_file(store: &Path, file: &RunFile) -> std::io::Result<()> {
-    use std::io::Write as _;
-    let body = serde_json::to_vec(file).map_err(std::io::Error::other)?;
-    let name = file_name(&file.run);
-    let tmp = store.join(format!(".{name}.tmp"));
-    {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt as _;
-            options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
-        }
-        let mut out = options.open(&tmp)?;
-        out.write_all(&body)?;
-        out.sync_all()?;
-    }
-    std::fs::rename(&tmp, store.join(name))?;
-    if let Ok(dir) = std::fs::File::open(store) {
-        let _ = dir.sync_all();
-    }
-    Ok(())
+/// Write `file` into the store: a new owner-only temporary file at a fresh
+/// random name (`O_EXCL`, no link followed, so a FIFO or anything else at
+/// the name is refused rather than opened), synced, renamed into place, and
+/// the directory synced; any failure is the answer (audit A8).
+fn write_run_file(store: &TrustedDir, file: &RunFile) -> std::io::Result<()> {
+    let mut nonce = [0u8; 8];
+    getrandom::fill(&mut nonce).map_err(std::io::Error::other)?;
+    write_run_file_through(
+        store,
+        file,
+        &temp_name(&file.run, u64::from_le_bytes(nonce)),
+    )
 }
 
-/// Every run file in the store that reads; one that does not is skipped.
-pub fn read_store(state_dir: &Path) -> Vec<RunFile> {
-    use std::io::Read as _;
-    let Ok(entries) = std::fs::read_dir(state_dir.join(STORE_DIR)) else {
-        return Vec::new();
+fn write_run_file_through(store: &TrustedDir, file: &RunFile, temp: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    if !valid_component(&file.run) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the run id names no file",
+        ));
+    }
+    let body = serde_json::to_vec(file).map_err(std::io::Error::other)?;
+    let mut out = store.create_new_owner_only(temp)?;
+    let result = (|| {
+        out.write_all(&body)?;
+        out.sync_all()?;
+        store.rename(temp, &file_name(&file.run))?;
+        store.sync()
+    })();
+    drop(out);
+    if result.is_err() {
+        let _ = store.remove_file(temp);
+    }
+    result
+}
+
+/// What [`read_store`] read.
+#[derive(Debug, Default)]
+pub struct StoreRead {
+    /// The run files that read and validated.
+    pub files: Vec<RunFile>,
+    /// Every run file in the store read and validated, within the store's
+    /// bounds. When `false`, a run's guard evidence or its decision may be
+    /// missing, and nothing is brought back on its own (audit A7).
+    pub complete: bool,
+}
+
+/// Every run file in the store, validated: schema version 1, a run id the
+/// deck could have written, the file named for its run, no run twice, and
+/// lists within their bounds; at most [`MAX_STORE_ENTRIES`] entries looked at
+/// and [`MAX_STORE_BYTES`] read. A file that fails any of these is left out
+/// and the read is not complete. A missing store is complete and empty.
+pub fn read_store(state_dir: &Path) -> StoreRead {
+    match open_store(state_dir, false) {
+        Ok(dir) => read_store_in(&dir),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => StoreRead {
+            files: Vec::new(),
+            complete: true,
+        },
+        Err(error) => {
+            tracing::warn!(%error, "automatic restore: its store could not be opened");
+            StoreRead::default()
+        }
+    }
+}
+
+fn read_store_in(dir: &TrustedDir) -> StoreRead {
+    let mut read = StoreRead {
+        files: Vec::new(),
+        complete: true,
     };
-    entries
-        .flatten()
-        .filter(|entry| {
-            let name = entry.file_name();
-            let name = name.to_string_lossy();
-            name.starts_with("run-") && name.ends_with(".json")
-        })
-        .filter_map(|entry| {
-            let meta = std::fs::symlink_metadata(entry.path()).ok()?;
-            if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
-                return None;
+    let mut stream = match dir.stream() {
+        Ok(stream) => stream,
+        Err(error) => {
+            tracing::warn!(%error, "automatic restore: its store could not be listed");
+            read.complete = false;
+            return read;
+        }
+    };
+    let (mut entries, mut bytes) = (0usize, 0u64);
+    let mut runs = HashSet::new();
+    while let Some(name) = stream.next_name() {
+        entries += 1;
+        if entries > MAX_STORE_ENTRIES {
+            tracing::warn!("automatic restore: its store holds too many entries");
+            read.complete = false;
+            break;
+        }
+        let name = match name {
+            Ok(name) => name,
+            Err(_) => {
+                read.complete = false;
+                break;
             }
-            let mut body = Vec::new();
-            std::fs::File::open(entry.path())
-                .ok()?
-                .take(MAX_FILE_BYTES)
-                .read_to_end(&mut body)
-                .ok()?;
-            serde_json::from_slice(&body).ok()
-        })
-        .collect()
+        };
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !(name.starts_with("run-") && name.ends_with(".json")) {
+            continue;
+        }
+        match read_run_file(dir, name, &mut bytes) {
+            Ok(file) if runs.insert(file.run.clone()) => read.files.push(file),
+            Ok(_) => read.complete = false,
+            Err(error) => {
+                tracing::warn!(%name, %error, "automatic restore: a run file could not be read");
+                read.complete = false;
+            }
+        }
+        if bytes > MAX_STORE_BYTES {
+            tracing::warn!("automatic restore: its store is too large");
+            read.complete = false;
+            break;
+        }
+    }
+    read
+}
+
+/// One run file, read bounded and validated. `bytes` counts what was read.
+fn read_run_file(dir: &TrustedDir, name: &str, bytes: &mut u64) -> std::io::Result<RunFile> {
+    use std::io::Read as _;
+    let invalid =
+        |what: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, what.to_string());
+    let file = dir.open_regular(name)?;
+    let mut body = Vec::new();
+    file.take(MAX_FILE_BYTES + 1).read_to_end(&mut body)?;
+    *bytes = bytes.saturating_add(body.len() as u64);
+    if body.len() as u64 > MAX_FILE_BYTES {
+        return Err(invalid("the run file is too large"));
+    }
+    let run: RunFile = serde_json::from_slice(&body).map_err(|_| invalid("not a run file"))?;
+    if run.v != 1 {
+        return Err(invalid("a run file of another schema version"));
+    }
+    if !valid_component(&run.run) || file_name(&run.run) != name {
+        return Err(invalid("the run file is not named for its run"));
+    }
+    if run.decided_runs.len() > MAX_DECIDED_RUNS
+        || run.claimed.len() > MAX_AUTO_RESTORE
+        || !run
+            .decided_runs
+            .iter()
+            .all(|decided| valid_component(decided))
+    {
+        return Err(invalid("the run file's lists are out of bounds"));
+    }
+    Ok(run)
 }
 
 /// Remove files of dead runs older than [`RETENTION_MS`], keeping the
-/// newest [`KEEP_FILES`]. Blocking.
+/// newest [`KEEP_FILES`], and temporary files dead runs left. Blocking.
 fn prune_store(state_dir: &Path, own_run: &str, live: &dyn Fn(&str) -> bool) {
-    let mut files = read_store(state_dir);
+    let Ok(dir) = open_store(state_dir, false) else {
+        return;
+    };
+    let mut files = read_store_in(&dir).files;
     files.sort_by_key(|file| std::cmp::Reverse(file.started_ms));
     let now = crate::launch_records::now_ms();
     for file in files.iter().skip(KEEP_FILES) {
@@ -382,24 +510,75 @@ fn prune_store(state_dir: &Path, own_run: &str, live: &dyn Fn(&str) -> bool) {
             && !live(&file.run)
             && now.saturating_sub(file.started_ms) > RETENTION_MS
         {
-            let _ = std::fs::remove_file(state_dir.join(STORE_DIR).join(file_name(&file.run)));
+            let _ = dir.remove_file(file_name(&file.run));
         }
+    }
+    let Ok(mut stream) = dir.stream() else {
+        return;
+    };
+    let mut temps = Vec::new();
+    while let Some(Ok(name)) = stream.next_name() {
+        if temps.len() >= MAX_STORE_ENTRIES {
+            break;
+        }
+        if let Some(name) = name.to_str()
+            && temp_run(name)
+                .is_some_and(|run| run != own_run && valid_component(run) && !live(run))
+        {
+            temps.push(name.to_string());
+        }
+    }
+    for name in temps {
+        let _ = dir.remove_file(name);
     }
 }
 
-/// Whether automatic restore is on: [`AUTO_RESTORE_ENV`] when it is set,
-/// else `[daemon] restore_after_restart` (default on). Never off Unix, where
-/// no agent can be restored.
-pub fn enabled() -> bool {
+/// Whether the automatic restore may run, and why not.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Switch {
+    On,
+    /// [`AUTO_RESTORE_ENV`] or `[daemon] restore_after_restart` says off.
+    Off,
+    /// The config file exists and could not be read, and the environment
+    /// does not decide (audit A9): held.
+    ConfigUnreadable,
+}
+
+/// Whether automatic restore is on: [`AUTO_RESTORE_ENV`] when it holds a
+/// value it understands, else `[daemon] restore_after_restart` (default on
+/// when there is no config file; held when the file exists and could not be
+/// read). Never on off Unix, where no agent can be restored.
+pub fn switch() -> Switch {
     if !cfg!(unix) {
-        return false;
+        return Switch::Off;
     }
-    match std::env::var(AUTO_RESTORE_ENV) {
-        Ok(value) => !matches!(
-            value.trim().to_ascii_lowercase().as_str(),
-            "off" | "0" | "false" | "no"
-        ),
-        Err(_) => crate::config::restore_after_restart(),
+    let env = std::env::var(AUTO_RESTORE_ENV).ok();
+    if let Some(decided) = env.as_deref().and_then(env_decides) {
+        return decided;
+    }
+    switch_from(env.as_deref(), crate::config::restore_after_restart())
+}
+
+/// What a value of [`AUTO_RESTORE_ENV`] decides, when it is one this build
+/// understands.
+fn env_decides(value: &str) -> Option<Switch> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "off" | "0" | "false" | "no" => Some(Switch::Off),
+        "on" | "1" | "true" | "yes" => Some(Switch::On),
+        _ => None,
+    }
+}
+
+/// [`switch`] from the environment's value and the config's
+/// (`None`: the config file exists and could not be read).
+fn switch_from(env: Option<&str>, config: Option<bool>) -> Switch {
+    if let Some(decided) = env.and_then(env_decides) {
+        return decided;
+    }
+    match config {
+        Some(true) => Switch::On,
+        Some(false) => Switch::Off,
+        None => Switch::ConfigUnreadable,
     }
 }
 
@@ -508,13 +687,99 @@ struct Plan {
     items: Vec<PlannedItem>,
 }
 
+/// A NotRestored outcome for `agent`, with `reason`.
+fn left_out(
+    agent: &crate::interrupted_work::ItemAgent,
+    reason: &str,
+    message: String,
+) -> AutoRestoreOutcome {
+    AutoRestoreOutcome {
+        attempt: agent.attempt.to_string(),
+        name: agent.name.clone(),
+        outcome: AutoRestoreOutcomeKind::NotRestored,
+        reason: Some(reason.to_string()),
+        message: Some(message),
+        successor_agent: None,
+        saved_task_held: false,
+    }
+}
+
+/// [`left_out`] for a [`RestoreReason`].
+fn left_for(
+    agent: &crate::interrupted_work::ItemAgent,
+    reason: RestoreReason,
+) -> AutoRestoreOutcome {
+    left_out(
+        agent,
+        &code(reason),
+        crate::interrupted_work::restore_reason_sentence(reason).to_string(),
+    )
+}
+
+/// Whether an agent of a run this start is responsible for, which it does not
+/// bring back for `reason`, is named in its outcomes (review R12): not a
+/// shell, which the saved workspace starts again, and not one the restart did
+/// not stop or that is already back.
+fn reported_left(reason: Option<RestoreReason>) -> bool {
+    !matches!(
+        reason,
+        Some(RestoreReason::DefaultShell | RestoreReason::NotInterrupted | RestoreReason::Restored)
+    )
+}
+
+/// Why a start that would decide `undecided` holds its automatic restore,
+/// as the held wire code, the run it is about and the status reason, or
+/// `None`:
+/// - the guard (decision D12): a dead run that brought agents back and was
+///   neither stable nor stopped;
+/// - audit A7: a run file that could not be read, which may be the one that
+///   trips the guard or decides a run;
+/// - audit A9: a config file that exists and could not be read, which may be
+///   the one that switched it off, unless the environment decided.
+///
+/// Nothing to decide holds nothing.
+fn hold_reason(
+    files: &HashMap<&str, &RunFile>,
+    store_complete: bool,
+    undecided: &[&str],
+    switch: Switch,
+) -> Option<(&'static str, String, RestoreReason)> {
+    if let Some(tripped) = undecided
+        .iter()
+        .find_map(|run| files.get(run).filter(|f| f.tripped()))
+    {
+        return Some((
+            AUTO_RESTORE_HELD_CRASH,
+            tripped.run.clone(),
+            RestoreReason::AutoHeld,
+        ));
+    }
+    if undecided.is_empty() {
+        return None;
+    }
+    if !store_complete {
+        return Some((
+            AUTO_RESTORE_HELD_STORE,
+            String::new(),
+            RestoreReason::AutoStoreUnreadable,
+        ));
+    }
+    (switch == Switch::ConfigUnreadable).then(|| {
+        (
+            AUTO_RESTORE_HELD_CONFIG,
+            String::new(),
+            RestoreReason::AutoConfigUnreadable,
+        )
+    })
+}
+
 /// Decide what this start brings back. Blocking.
 fn plan(
     journal: &crate::work_journal::WorkJournal,
     retained: Option<&crate::retained_store::RetainedStore>,
     state_dir: &Path,
     process: &str,
-    on: bool,
+    switch: Switch,
     boot: Option<String>,
 ) -> Plan {
     let own_run = journal.run().to_string();
@@ -550,8 +815,24 @@ fn plan(
             items: Vec::new(),
         }
     };
+    let hold = |mut file: RunFile,
+                mut status: AutoRestoreStatus,
+                code: &str,
+                of_run: String,
+                reason: RestoreReason| {
+        let held = AutoRestoreHeld {
+            reason: code.to_string(),
+            of_run,
+        };
+        file.held = Some(held.clone());
+        status.held = Some(held);
+        status.reason = Some(reason);
+        done(file, status, AutoRestorePhase::Held)
+    };
     let live = |run: &str| journal.run_is_live(run);
-    let store: Vec<RunFile> = read_store(state_dir)
+    let store_read = read_store(state_dir);
+    let store: Vec<RunFile> = store_read
+        .files
         .into_iter()
         .filter(|f| f.run != own_run)
         .collect();
@@ -587,24 +868,21 @@ fn plan(
         undecided.iter().map(|(run, _)| *run).collect()
     };
     let files: HashMap<&str, &RunFile> = store.iter().map(|f| (f.run.as_str(), f)).collect();
-    // The guard (decision D12).
-    if let Some(tripped) = undecided
-        .iter()
-        .find_map(|(run, _)| files.get(run).filter(|f| f.tripped()))
+    let undecided_runs: Vec<&str> = undecided.iter().map(|(run, _)| *run).collect();
+    if let Some((code, of_run, reason)) =
+        hold_reason(&files, store_read.complete, &undecided_runs, switch)
     {
-        let held = AutoRestoreHeld {
-            reason: AUTO_RESTORE_HELD_CRASH.to_string(),
-            of_run: tripped.run.clone(),
-        };
-        tracing::warn!(of_run = %tripped.run, "automatic restore: held; the deck stopped unexpectedly soon after it last restored agents");
-        file.held = Some(held.clone());
-        status.held = Some(held);
-        status.reason = Some(RestoreReason::AutoHeld);
-        return done(file, status, AutoRestorePhase::Held);
+        tracing::warn!(%code, %of_run, "automatic restore: held");
+        return hold(file, status, code, of_run, reason);
     }
-    if !on {
-        status.reason = Some(RestoreReason::AutoOff);
-        return done(file, status, AutoRestorePhase::Off);
+    match switch {
+        Switch::On => {}
+        Switch::Off => {
+            status.reason = Some(RestoreReason::AutoOff);
+            return done(file, status, AutoRestorePhase::Off);
+        }
+        // Nothing to decide: nothing held.
+        Switch::ConfigUnreadable => return done(file, status, AutoRestorePhase::Settled),
     }
     // Decision D1: a run from another boot is not brought back.
     let rebooted: HashSet<&str> = candidates
@@ -618,13 +896,18 @@ fn plan(
         })
         .collect();
     candidates.retain(|run| !rebooted.contains(run));
-    if snap.list.incomplete {
-        return done(file, status, AutoRestorePhase::Settled);
-    }
-    let launches = match crate::launch_records::read_all_with_stats(state_dir) {
-        Ok(read) if !read.truncated && read.skipped == 0 => read.records,
-        _ => return done(file, status, AutoRestorePhase::Settled),
+    // An incomplete read brings nothing back; its agents are named, with why.
+    let launch_read = crate::launch_records::read_all_with_stats(state_dir);
+    let launches: Vec<LaunchRecord> = match &launch_read {
+        Ok(read) if !snap.list.incomplete && !read.truncated && read.skipped == 0 => {
+            read.records.clone()
+        }
+        _ => Vec::new(),
     };
+    let incomplete = snap.list.incomplete
+        || launch_read
+            .as_ref()
+            .map_or(true, |read| read.truncated || read.skipped > 0);
     let mut items: Vec<&crate::interrupted_work::InterruptedItem> =
         snap.list.items.iter().collect();
     items.sort_by_key(|item| item.last_entry.ts_ms);
@@ -634,26 +917,46 @@ fn plan(
         let mut agents = Vec::new();
         for agent in &item.agents {
             let run = agent.attempt.run();
-            let Some(resume) = automatic_action(agent.restore, agent.agent_type.as_ref()) else {
-                continue;
-            };
             if rebooted.contains(run) {
-                status.outcomes.push(AutoRestoreOutcome {
-                    attempt: agent.attempt.to_string(),
-                    name: agent.name.clone(),
-                    outcome: AutoRestoreOutcomeKind::NotRestored,
-                    reason: Some(AUTO_RESTORE_REASON_COMPUTER_RESTARTED.to_string()),
-                    message: Some(crate::interrupted_work::AUTO_RESTORE_COMPUTER_RESTARTED.into()),
-                    successor_agent: None,
-                    saved_task_held: false,
-                });
+                if automatic_action(agent.restore, agent.agent_type.as_ref()).is_some() {
+                    status.outcomes.push(left_out(
+                        agent,
+                        AUTO_RESTORE_REASON_COMPUTER_RESTARTED,
+                        crate::interrupted_work::AUTO_RESTORE_COMPUTER_RESTARTED.into(),
+                    ));
+                }
                 continue;
             }
-            if !candidates.contains(run) || count >= MAX_AUTO_RESTORE {
+            if !candidates.contains(run) {
+                continue;
+            }
+            let Some(resume) = automatic_action(agent.restore, agent.agent_type.as_ref()) else {
+                // Review R12: excluded while planning, and why.
+                let reason = agent.restore.reason();
+                if reported_left(reason) {
+                    status
+                        .outcomes
+                        .push(left_for(agent, reason.unwrap_or(RestoreReason::Unknown)));
+                }
+                continue;
+            };
+            if incomplete {
+                status
+                    .outcomes
+                    .push(left_for(agent, RestoreReason::IncompleteRead));
+                continue;
+            }
+            if count >= MAX_AUTO_RESTORE {
+                status
+                    .outcomes
+                    .push(left_for(agent, RestoreReason::AutoTooMany));
                 continue;
             }
             let mut records = launches.iter().filter(|r| r.attempt == agent.attempt);
             let Some(record) = records.next() else {
+                status
+                    .outcomes
+                    .push(left_for(agent, RestoreReason::NoLaunchRecord));
                 continue;
             };
             count += 1;
@@ -732,7 +1035,7 @@ async fn run(
     process: String,
 ) {
     let retained = registry.inbox().retained_store();
-    let on = enabled();
+    let switch = switch();
     let boot = boot_id();
     let planned = {
         let journal = journal.clone();
@@ -744,7 +1047,7 @@ async fn run(
                 retained.as_deref(),
                 &state_dir,
                 &process,
-                on,
+                switch,
                 boot,
             );
             let live = |run: &str| journal.run_is_live(run);
@@ -764,44 +1067,56 @@ async fn run(
             .update_status(|status| status.phase = AutoRestorePhase::Settled);
         return;
     };
-    let store = store_dir(&state_dir);
+    // The plan goes on disk before anything is brought back: the guard needs
+    // it. Off the status lock, on the blocking pool (audit A8).
     let written = {
+        let writer = Arc::clone(&registry);
+        let state_dir = state_dir.clone();
+        tokio::task::spawn_blocking(move || {
+            let auto = writer.auto_restore();
+            let store = open_store(&state_dir, true);
+            {
+                let mut inner = auto.lock();
+                if inner.stopped {
+                    file.stopped = Some(Stopped {
+                        how: "stop".into(),
+                        ms: crate::launch_records::now_ms(),
+                    });
+                }
+                if let Err(error) = &store {
+                    tracing::warn!(%error, "automatic restore: its store could not be opened");
+                }
+                inner.store = store.ok().map(Arc::new);
+                inner.file = Some(file);
+            }
+            auto.persist()
+        })
+        .await
+        .unwrap_or(false)
+    };
+    let guarded: Vec<Guarded> = items
+        .iter()
+        .flat_map(|item| item.agents.iter())
+        .filter_map(|agent| {
+            let cwd = agent.cwd.clone()?;
+            Some(Guarded {
+                canonical: std::fs::canonicalize(&cwd).ok(),
+                cwd,
+                command: agent.command.clone(),
+            })
+        })
+        .collect();
+    {
         let mut inner = registry.auto_restore().lock();
-        if inner.stopped {
-            file.stopped = Some(Stopped {
-                how: "stop".into(),
-                ms: crate::launch_records::now_ms(),
-            });
-        }
-        inner.store = store.as_ref().ok().cloned();
-        if let Err(error) = &store {
-            tracing::warn!(%error, "automatic restore: its store could not be opened");
-        }
-        inner.file = Some(file);
-        let written = persist(&inner);
-        // Nothing is brought back unless the plan is on disk: the guard needs
-        // it.
         let mut status = status;
         if !written && !items.is_empty() {
             status.phase = AutoRestorePhase::Settled;
             status.claimed.clear();
         } else {
-            inner.guarded = items
-                .iter()
-                .flat_map(|item| item.agents.iter())
-                .filter_map(|agent| {
-                    let cwd = agent.cwd.clone()?;
-                    Some(Guarded {
-                        canonical: std::fs::canonicalize(&cwd).ok(),
-                        cwd,
-                        command: agent.command.clone(),
-                    })
-                })
-                .collect();
+            inner.guarded = guarded;
         }
         inner.status = Some(status);
-        written
-    };
+    }
     if !written || items.is_empty() {
         return;
     }
@@ -888,12 +1203,18 @@ async fn run(
         }
     }
     let settled = crate::launch_records::now_ms();
-    auto.update_file(|file| {
-        file.phase = AutoRestorePhase::Settled;
-        file.settled_ms = Some(settled);
-        file.started = started;
-        file.stable = started == 0;
-    });
+    {
+        let writer = Arc::clone(&registry);
+        let _ = tokio::task::spawn_blocking(move || {
+            writer.auto_restore().update_file(|file| {
+                file.phase = AutoRestorePhase::Settled;
+                file.settled_ms = Some(settled);
+                file.started = started;
+                file.stable = started == 0;
+            })
+        })
+        .await;
+    }
     {
         let mut inner = auto.lock();
         inner.guarded.clear();
@@ -904,7 +1225,11 @@ async fn run(
     tracing::info!(started, "automatic restore: settled");
     if started > 0 {
         tokio::time::sleep(stable_after()).await;
-        auto.update_file(|file| file.stable = true);
+        let writer = Arc::clone(&registry);
+        let _ = tokio::task::spawn_blocking(move || {
+            writer.auto_restore().update_file(|file| file.stable = true)
+        })
+        .await;
     }
 }
 
@@ -1048,24 +1373,100 @@ pub fn forecast(
     }
 }
 
+/// Everything a forecast reads, as the next start would read it.
+pub struct ForecastBasis<'a> {
+    /// The journal, `None` when it could not be read.
+    pub read: Option<&'a JournalRead>,
+    /// The launch records, `None` when they could not be read.
+    pub launches: Option<&'a LaunchRead>,
+    pub switch: Switch,
+    /// [`StoreRead::complete`].
+    pub store_complete: bool,
+}
+
+impl ForecastBasis<'_> {
+    /// Why the next start would bring none of them back on its own whatever
+    /// each agent is: switched off or held, or a read it would refuse to plan
+    /// from (review R3 / audit A6).
+    fn blocker(&self) -> Option<RestoreReason> {
+        match self.switch {
+            Switch::Off => return Some(RestoreReason::AutoOff),
+            Switch::ConfigUnreadable => return Some(RestoreReason::AutoConfigUnreadable),
+            Switch::On => {}
+        }
+        if !self.store_complete {
+            return Some(RestoreReason::AutoStoreUnreadable);
+        }
+        let journal_incomplete = self
+            .read
+            .is_none_or(|read| crate::work_tracking::launch_read_incomplete(&read.stats));
+        let launches_incomplete = self
+            .launches
+            .is_none_or(|read| read.truncated || read.skipped > 0);
+        (journal_incomplete || launches_incomplete).then_some(RestoreReason::IncompleteRead)
+    }
+}
+
+/// What a restart would do to each of the running agents `attempts`, as the
+/// plan the next start makes would treat them (review R3 / audit A6): every
+/// one not coming back when that start would not plan at all, and, when more
+/// would come back than the start brings back at once
+/// ([`MAX_AUTO_RESTORE`]), every one of those not coming back, since which
+/// of them would is not known now.
+pub fn forecast_batch(basis: &ForecastBasis<'_>, attempts: &[AttemptId]) -> Vec<ComesBack> {
+    if let Some(reason) = basis.blocker() {
+        return attempts.iter().map(|_| ComesBack::none(reason)).collect();
+    }
+    let (Some(read), Some(launches)) = (basis.read, basis.launches) else {
+        return attempts
+            .iter()
+            .map(|_| ComesBack::none(RestoreReason::IncompleteRead))
+            .collect();
+    };
+    let mut forecasts: Vec<ComesBack> = attempts
+        .iter()
+        .map(|attempt| forecast(read, &launches.records, attempt, true))
+        .collect();
+    let back = |kind| {
+        matches!(
+            kind,
+            crate::interrupted_work::ComesBackKind::Conversation
+                | crate::interrupted_work::ComesBackKind::StartOver
+        )
+    };
+    if forecasts.iter().filter(|f| back(f.kind)).count() > MAX_AUTO_RESTORE {
+        for one in forecasts.iter_mut().filter(|f| back(f.kind)) {
+            *one = ComesBack::none(RestoreReason::AutoTooMany);
+        }
+    }
+    forecasts
+}
+
 /// The daemon's forecast for each of its agents, by agent id. Blocking.
 pub fn forecast_agents(
     journal: &crate::work_journal::WorkJournal,
     ids: &[String],
 ) -> HashMap<String, ComesBack> {
     journal.flush();
-    let on = enabled();
-    let read = journal.read().unwrap_or_default();
-    let launches = journal
-        .state_dir()
-        .and_then(|dir| crate::launch_records::read_all_with_stats(dir).ok())
-        .map(|read| read.records)
-        .unwrap_or_default();
-    ids.iter()
-        .filter_map(|id| {
-            let attempt = journal.attempt_id(id.parse().ok()?)?;
-            Some((id.clone(), forecast(&read, &launches, &attempt, on)))
-        })
+    let read = journal.read().ok();
+    let state_dir = journal.state_dir();
+    let launches = state_dir.and_then(|dir| crate::launch_records::read_all_with_stats(dir).ok());
+    let store_complete = state_dir.is_some_and(|dir| read_store(dir).complete);
+    let basis = ForecastBasis {
+        read: read.as_ref(),
+        launches: launches.as_ref(),
+        switch: switch(),
+        store_complete,
+    };
+    let known: Vec<(String, AttemptId)> = ids
+        .iter()
+        .filter_map(|id| Some((id.clone(), journal.attempt_id(id.parse().ok()?)?)))
+        .collect();
+    let attempts: Vec<AttemptId> = known.iter().map(|(_, attempt)| attempt.clone()).collect();
+    known
+        .into_iter()
+        .map(|(id, _)| id)
+        .zip(forecast_batch(&basis, &attempts))
         .collect()
 }
 
@@ -1119,9 +1520,11 @@ pub fn not_coming_back_local(state_dir: &Path, ids: &[String]) -> Vec<String> {
 
 /// PRD #1790 decision D11: whether a restart that would stop `at_stake` may
 /// go ahead with no one to ask: it stops agents and no orchestration role,
-/// and every one comes back with its conversation, by `forecast` (the
-/// installed build's) where it names the agent, else by the daemon's own
-/// `comes_back`.
+/// and the installed build's forecast (`forecast`, the build that will
+/// restore them) was read, is switched on, and says of every one, by a
+/// single entry, that it comes back with its conversation (review R11 /
+/// audit A5). The running daemon's own `comes_back` never decides: it is
+/// the build being replaced.
 pub fn all_come_back(
     at_stake: &crate::daemon_protocol::RestartStopSet,
     forecast: Option<&LocalForecast>,
@@ -1129,16 +1532,34 @@ pub fn all_come_back(
     if !at_stake.roles.is_empty() || at_stake.agents.is_empty() {
         return false;
     }
-    if forecast.is_some_and(|f| !f.enabled) {
+    let Some(forecast) = forecast.filter(|f| f.enabled) else {
         return false;
-    }
+    };
     at_stake.agents.iter().all(|agent| {
-        let named = forecast
-            .and_then(|f| f.agents.iter().find(|a| a.id == agent.id))
-            .map(|a| a.comes_back);
-        named.or(agent.comes_back).map(|c| c.kind)
-            == Some(crate::interrupted_work::ComesBackKind::Conversation)
+        let mut named = forecast.agents.iter().filter(|a| a.id == agent.id);
+        matches!(
+            (named.next(), named.next()),
+            (Some(one), None)
+                if one.comes_back.kind == crate::interrupted_work::ComesBackKind::Conversation
+        )
     })
+}
+
+/// The restart forecast to show for `agents`: the installed build's entry
+/// where it names the agent, since that build restores them, else what the
+/// running daemon said (review R11).
+pub fn prefer_installed(
+    agents: &mut [crate::daemon_protocol::RestartAgent],
+    installed: Option<&LocalForecast>,
+) {
+    let Some(installed) = installed else {
+        return;
+    };
+    for agent in agents {
+        if let Some(named) = installed.agents.iter().find(|a| a.id == agent.id) {
+            agent.comes_back = Some(named.comes_back);
+        }
+    }
 }
 
 /// One running agent in `daemon forecast --json`.
@@ -1160,11 +1581,9 @@ pub struct LocalForecast {
 
 /// [`LocalForecast`] over `state_dir`. Blocking.
 pub fn local_forecast(state_dir: &Path) -> std::io::Result<LocalForecast> {
-    let on = enabled();
+    let switch = switch();
     let read = crate::work_journal::read_journal(state_dir)?;
-    let launches = crate::launch_records::read_all_with_stats(state_dir)
-        .map(|read| read.records)
-        .unwrap_or_default();
+    let launches = crate::launch_records::read_all_with_stats(state_dir).ok();
     let mut ended: HashSet<&AttemptId> = HashSet::new();
     let mut started: Vec<(&AttemptId, u64)> = Vec::new();
     for line in &read.lines {
@@ -1177,7 +1596,7 @@ pub fn local_forecast(state_dir: &Path) -> std::io::Result<LocalForecast> {
         }
     }
     let mut live_runs: HashMap<&str, bool> = HashMap::new();
-    let mut agents = Vec::new();
+    let mut running: Vec<(&AttemptId, u64)> = Vec::new();
     let mut seen = HashSet::new();
     for (attempt, agent) in started {
         if ended.contains(attempt) || !seen.insert(attempt) {
@@ -1186,21 +1605,33 @@ pub fn local_forecast(state_dir: &Path) -> std::io::Result<LocalForecast> {
         let live = *live_runs
             .entry(attempt.run())
             .or_insert_with(|| crate::work_journal::run_is_live_in(state_dir, attempt.run()));
-        if !live {
-            continue;
+        if live {
+            running.push((attempt, agent));
         }
-        let label = launches
-            .iter()
-            .find(|r| r.attempt == *attempt)
-            .and_then(|r| r.name.clone());
-        agents.push(LocalForecastAgent {
-            id: agent.to_string(),
-            label,
-            comes_back: forecast(&read, &launches, attempt, on),
-        });
     }
+    let basis = ForecastBasis {
+        read: Some(&read),
+        launches: launches.as_ref(),
+        switch,
+        store_complete: read_store(state_dir).complete,
+    };
+    let attempts: Vec<AttemptId> = running.iter().map(|(a, _)| (*a).clone()).collect();
+    let forecasts = forecast_batch(&basis, &attempts);
+    let records: &[LaunchRecord] = launches.as_ref().map_or(&[], |l| l.records.as_slice());
+    let agents = running
+        .iter()
+        .zip(forecasts)
+        .map(|((attempt, agent), comes_back)| LocalForecastAgent {
+            id: agent.to_string(),
+            label: records
+                .iter()
+                .find(|r| r.attempt == **attempt)
+                .and_then(|r| r.name.clone()),
+            comes_back,
+        })
+        .collect();
     Ok(LocalForecast {
-        enabled: on,
+        enabled: switch == Switch::On,
         agents,
     })
 }
@@ -1288,19 +1719,587 @@ mod tests {
     #[test]
     fn the_store_round_trips_a_run_file_owner_only() {
         let dir = tempfile::tempdir().unwrap();
-        let store = store_dir(dir.path()).unwrap();
+        let store = open_store(dir.path(), true).unwrap();
         write_run_file(&store, &file(AutoRestorePhase::Running)).unwrap();
         let read = read_store(dir.path());
-        assert_eq!(read.len(), 1);
-        assert_eq!(read[0].phase, AutoRestorePhase::Running);
+        assert!(read.complete);
+        assert_eq!(read.files.len(), 1);
+        assert_eq!(read.files[0].phase, AutoRestorePhase::Running);
+        let path = dir.path().join(STORE_DIR);
         let value: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(store.join(file_name("r"))).unwrap()).unwrap();
+            serde_json::from_slice(&std::fs::read(path.join(file_name("r"))).unwrap()).unwrap();
         assert!(value["stopped"].is_null(), "{value}");
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
-            let mode = std::fs::metadata(&store).unwrap().permissions().mode();
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
+            assert_eq!(mode & 0o077, 0);
+            let mode = std::fs::metadata(path.join(file_name("r")))
+                .unwrap()
+                .permissions()
+                .mode();
             assert_eq!(mode & 0o077, 0);
         }
+        // No temporary file is left behind.
+        let names: Vec<String> = std::fs::read_dir(&path)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec![file_name("r")]);
+    }
+
+    #[test]
+    fn a_missing_store_reads_complete_and_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let read = read_store(dir.path());
+        assert!(read.complete);
+        assert!(read.files.is_empty());
+    }
+
+    /// A run that brought agents back and died before it was stable.
+    fn tripped_run(run: &str) -> RunFile {
+        RunFile {
+            run: run.into(),
+            ..file(AutoRestorePhase::Settled)
+        }
+    }
+
+    fn write_raw(dir: &Path, name: &str, body: &[u8]) {
+        let path = dir.join(STORE_DIR);
+        std::fs::create_dir_all(&path).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        std::fs::write(path.join(name), body).unwrap();
+    }
+
+    /// Audit A7: corrupting the run file of the run that crashed after
+    /// bringing agents back must not let the next start bring them back
+    /// again. The read says it is incomplete, and a start with a run to
+    /// decide holds.
+    #[test]
+    fn a_corrupt_run_file_holds_instead_of_losing_the_guard() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(dir.path(), true).unwrap();
+        write_run_file(&store, &tripped_run("dead")).unwrap();
+        // Intact, the guard trips.
+        let read = read_store(dir.path());
+        let files: HashMap<&str, &RunFile> =
+            read.files.iter().map(|f| (f.run.as_str(), f)).collect();
+        assert_eq!(
+            hold_reason(&files, read.complete, &["dead"], Switch::On).map(|h| h.0),
+            Some(AUTO_RESTORE_HELD_CRASH)
+        );
+        // Corrupted, it is not silently gone: the read is incomplete and the
+        // start holds.
+        write_raw(dir.path(), &file_name("dead"), b"{ not json");
+        let read = read_store(dir.path());
+        assert!(!read.complete, "a run file that does not parse");
+        assert!(read.files.is_empty());
+        let files: HashMap<&str, &RunFile> =
+            read.files.iter().map(|f| (f.run.as_str(), f)).collect();
+        assert_eq!(
+            hold_reason(&files, read.complete, &["dead"], Switch::On),
+            Some((
+                AUTO_RESTORE_HELD_STORE,
+                String::new(),
+                RestoreReason::AutoStoreUnreadable
+            ))
+        );
+        // With nothing to decide, nothing is held.
+        assert_eq!(hold_reason(&files, read.complete, &[], Switch::On), None);
+    }
+
+    /// Audit A7: a run file is read only under its own run's name. A crafted
+    /// `run-extra.json` cannot stand in for the crashed run (`stable: true`)
+    /// nor decide other runs.
+    #[test]
+    fn a_run_file_under_another_name_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = open_store(dir.path(), true).unwrap();
+        write_run_file(&store, &tripped_run("dead")).unwrap();
+        let mut crafted = tripped_run("dead");
+        crafted.stable = true;
+        crafted.decided_runs = vec!["victim".into()];
+        write_raw(
+            dir.path(),
+            "run-extra.json",
+            &serde_json::to_vec(&crafted).unwrap(),
+        );
+        let read = read_store(dir.path());
+        assert!(!read.complete, "an unbound run file");
+        assert_eq!(read.files.len(), 1);
+        assert_eq!(read.files[0].run, "dead");
+        assert!(!read.files[0].stable, "the crafted copy did not replace it");
+        assert!(read.files[0].decided_runs.is_empty());
+    }
+
+    /// Audit A7: another schema version, a run id the deck never writes, and
+    /// lists past their bounds are refused.
+    #[test]
+    fn invalid_run_files_are_refused() {
+        let cases: Vec<(&str, RunFile)> = vec![
+            (
+                "schema",
+                RunFile {
+                    v: 2,
+                    ..tripped_run("a")
+                },
+            ),
+            (
+                "decided",
+                RunFile {
+                    decided_runs: (0..=MAX_DECIDED_RUNS).map(|i| format!("r{i}")).collect(),
+                    ..tripped_run("a")
+                },
+            ),
+            (
+                "claimed",
+                RunFile {
+                    claimed: (0..=MAX_AUTO_RESTORE).map(|i| format!("a/{i}")).collect(),
+                    ..tripped_run("a")
+                },
+            ),
+            (
+                "decided id",
+                RunFile {
+                    decided_runs: vec!["../x".into()],
+                    ..tripped_run("a")
+                },
+            ),
+        ];
+        for (what, run) in cases {
+            let dir = tempfile::tempdir().unwrap();
+            write_raw(
+                dir.path(),
+                &file_name("a"),
+                &serde_json::to_vec(&run).unwrap(),
+            );
+            let read = read_store(dir.path());
+            assert!(!read.complete, "{what}");
+            assert!(read.files.is_empty(), "{what}");
+        }
+        // A run id the deck never writes cannot name a file the reader
+        // accepts: a body naming it under any name is unbound.
+        let dir = tempfile::tempdir().unwrap();
+        write_raw(
+            dir.path(),
+            "run-a.json",
+            &serde_json::to_vec(&tripped_run("a b")).unwrap(),
+        );
+        assert!(!read_store(dir.path()).complete, "an invalid run id");
+    }
+
+    /// Audit A7: the read is bounded in entries and stops there, incomplete.
+    #[test]
+    fn a_store_past_its_entry_bound_is_incomplete() {
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..=MAX_STORE_ENTRIES {
+            write_raw(dir.path(), &format!("other-{i}"), b"");
+        }
+        let read = read_store(dir.path());
+        assert!(!read.complete);
+    }
+
+    /// Audit A8: a FIFO waiting at the temporary name is refused at once,
+    /// never opened for writing (which would block with no reader); and a
+    /// FIFO at the predictable name an earlier build used is never reached,
+    /// since every write goes through a fresh random name. Neither can block
+    /// this test: each write runs on a thread the test waits for with a
+    /// bound, and a writer still blocked is released by opening its FIFO for
+    /// reading.
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_at_the_temporary_name_cannot_block_the_write() {
+        use std::sync::mpsc;
+        fn fifo(path: &Path) {
+            let c = std::ffi::CString::new(path.as_os_str().as_encoded_bytes()).unwrap();
+            // SAFETY: a valid NUL-terminated path.
+            assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        }
+        fn bounded(
+            run: impl FnOnce() -> std::io::Result<()> + Send + 'static,
+            release: PathBuf,
+        ) -> std::io::Result<()> {
+            let (tx, rx) = mpsc::channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(run());
+            });
+            match rx.recv_timeout(Duration::from_secs(10)) {
+                Ok(result) => result,
+                Err(_) => {
+                    // Let the blocked writer go before failing.
+                    let _ = std::fs::OpenOptions::new()
+                        .read(true)
+                        .custom_flags_nonblock()
+                        .open(&release);
+                    panic!("the run file's write blocked on a FIFO");
+                }
+            }
+        }
+        trait NonBlock {
+            fn custom_flags_nonblock(&mut self) -> &mut Self;
+        }
+        impl NonBlock for std::fs::OpenOptions {
+            fn custom_flags_nonblock(&mut self) -> &mut Self {
+                use std::os::unix::fs::OpenOptionsExt as _;
+                self.custom_flags(libc::O_NONBLOCK)
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(open_store(dir.path(), true).unwrap());
+        let path = dir.path().join(STORE_DIR);
+        // The predictable name of an earlier build's writes.
+        let old = path.join(format!(".{}.tmp", file_name("r")));
+        fifo(&old);
+        let writer = Arc::clone(&store);
+        bounded(
+            move || write_run_file(&writer, &file(AutoRestorePhase::Running)),
+            old,
+        )
+        .expect("written past a FIFO at the old name");
+        assert_eq!(read_store(dir.path()).files.len(), 1);
+        // A FIFO at the very name a write goes through is refused, not
+        // opened.
+        let temp = temp_name("r", 7);
+        fifo(&path.join(&temp));
+        let writer = Arc::clone(&store);
+        let name = temp.clone();
+        let error = bounded(
+            move || write_run_file_through(&writer, &file(AutoRestorePhase::Settled), &name),
+            path.join(&temp),
+        )
+        .expect_err("a FIFO at the temporary name");
+        assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+        // The FIFO is left alone, and the run file is the earlier one.
+        assert!(path.join(&temp).exists());
+        assert_eq!(
+            read_store(dir.path()).files[0].phase,
+            AutoRestorePhase::Running
+        );
+    }
+
+    /// Audit A8: temporary files a dead run left are pruned; a live run's are
+    /// not.
+    #[test]
+    fn pruning_removes_temporary_files_of_dead_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        open_store(dir.path(), true).unwrap();
+        write_raw(dir.path(), &temp_name("dead", 1), b"x");
+        write_raw(dir.path(), &temp_name("alive", 2), b"x");
+        write_raw(dir.path(), &temp_name("own", 3), b"x");
+        prune_store(dir.path(), "own", &|run: &str| run == "alive");
+        let path = dir.path().join(STORE_DIR);
+        assert!(!path.join(temp_name("dead", 1)).exists());
+        assert!(path.join(temp_name("alive", 2)).exists());
+        assert!(path.join(temp_name("own", 3)).exists());
+    }
+
+    /// Audit A9: a config file that exists and could not be read holds the
+    /// automatic restore unless the environment says on or off; no file is
+    /// on.
+    #[test]
+    fn an_unreadable_config_holds_unless_the_environment_decides() {
+        assert_eq!(switch_from(None, None), Switch::ConfigUnreadable);
+        assert_eq!(switch_from(Some("off"), None), Switch::Off);
+        assert_eq!(switch_from(Some(" ON "), None), Switch::On);
+        assert_eq!(switch_from(Some("maybe"), None), Switch::ConfigUnreadable);
+        assert_eq!(switch_from(None, Some(false)), Switch::Off);
+        assert_eq!(switch_from(None, Some(true)), Switch::On);
+        assert_eq!(switch_from(Some("0"), Some(true)), Switch::Off);
+        let files = HashMap::new();
+        assert_eq!(
+            hold_reason(&files, true, &["dead"], Switch::ConfigUnreadable),
+            Some((
+                AUTO_RESTORE_HELD_CONFIG,
+                String::new(),
+                RestoreReason::AutoConfigUnreadable
+            ))
+        );
+        assert_eq!(
+            hold_reason(&files, true, &[], Switch::ConfigUnreadable),
+            None
+        );
+    }
+
+    // -- The forecast (review R3 / audit A6). --
+
+    const SESSION: &str = "fedcba98-7654-4321-8fab-0123456789ab";
+
+    fn attempt(agent: u64) -> AttemptId {
+        AttemptId::new("r-live", agent).unwrap()
+    }
+
+    fn work() -> WorkId {
+        WorkId::parse("w-abcdefgh-0000000000000001").unwrap()
+    }
+
+    /// A journal in which each of `agents` reported a Claude conversation.
+    fn journal_of(agents: std::ops::RangeInclusive<u64>) -> JournalRead {
+        JournalRead {
+            lines: agents
+                .map(|agent| crate::work_journal::Line {
+                    v: 1,
+                    seq: agent,
+                    ts_ms: agent,
+                    run: "r-live".into(),
+                    event: Event::AttemptSession {
+                        work: work(),
+                        attempt: attempt(agent),
+                        session: SESSION.into(),
+                        agent: AgentType::ClaudeCode,
+                    },
+                })
+                .collect(),
+            ..JournalRead::default()
+        }
+    }
+
+    /// One launch record per agent, each resumable.
+    fn launches_of(agents: std::ops::RangeInclusive<u64>) -> LaunchRead {
+        LaunchRead {
+            records: agents
+                .map(|agent| LaunchRecord {
+                    v: crate::launch_records::SCHEMA_VERSION,
+                    work: work(),
+                    attempt: attempt(agent),
+                    command: Some("claude".into()),
+                    shell: None,
+                    agent_type: Some(AgentType::ClaudeCode),
+                    cwd: Some("/w".into()),
+                    cwd_moved_from: None,
+                    name: None,
+                    role: None,
+                    orchestration: None,
+                    orchestration_id: None,
+                    ts_ms: 1,
+                    pid: Some(1),
+                    pid_start: Some(1),
+                    launch_nonce: None,
+                })
+                .collect(),
+            ..LaunchRead::default()
+        }
+    }
+
+    fn kinds(
+        forecasts: &[ComesBack],
+    ) -> Vec<(
+        crate::interrupted_work::ComesBackKind,
+        Option<RestoreReason>,
+    )> {
+        forecasts.iter().map(|f| (f.kind, f.reason)).collect()
+    }
+
+    #[test]
+    fn a_complete_read_forecasts_each_agent() {
+        let (read, launches) = (journal_of(1..=2), launches_of(1..=2));
+        let basis = ForecastBasis {
+            read: Some(&read),
+            launches: Some(&launches),
+            switch: Switch::On,
+            store_complete: true,
+        };
+        let forecasts = forecast_batch(&basis, &[attempt(1), attempt(2)]);
+        assert!(forecasts.iter().all(|f| *f == ComesBack::conversation()));
+    }
+
+    /// Review R3 / audit A6: one malformed launch record makes the next
+    /// start plan nothing, so no agent is forecast to come back, and a stop
+    /// or an unattended upgrade is not waved through.
+    #[test]
+    fn an_incomplete_read_forecasts_no_agent_back() {
+        let (read, launches) = (journal_of(1..=2), launches_of(1..=2));
+        let skipped = LaunchRead {
+            skipped: 1,
+            ..launches.clone()
+        };
+        let truncated_journal = JournalRead {
+            stats: crate::work_journal::ReadStats {
+                truncated: true,
+                ..Default::default()
+            },
+            ..read.clone()
+        };
+        let none = vec![
+            (
+                crate::interrupted_work::ComesBackKind::None,
+                Some(RestoreReason::IncompleteRead)
+            );
+            2
+        ];
+        for (what, basis) in [
+            (
+                "a skipped launch record",
+                ForecastBasis {
+                    read: Some(&read),
+                    launches: Some(&skipped),
+                    switch: Switch::On,
+                    store_complete: true,
+                },
+            ),
+            (
+                "an unreadable launch store",
+                ForecastBasis {
+                    read: Some(&read),
+                    launches: None,
+                    switch: Switch::On,
+                    store_complete: true,
+                },
+            ),
+            (
+                "a truncated journal",
+                ForecastBasis {
+                    read: Some(&truncated_journal),
+                    launches: Some(&launches),
+                    switch: Switch::On,
+                    store_complete: true,
+                },
+            ),
+            (
+                "an unreadable journal",
+                ForecastBasis {
+                    read: None,
+                    launches: Some(&launches),
+                    switch: Switch::On,
+                    store_complete: true,
+                },
+            ),
+        ] {
+            assert_eq!(
+                kinds(&forecast_batch(&basis, &[attempt(1), attempt(2)])),
+                none,
+                "{what}"
+            );
+        }
+        // An unreadable run store or config holds the next start.
+        for (switch, store_complete, reason) in [
+            (Switch::On, false, RestoreReason::AutoStoreUnreadable),
+            (
+                Switch::ConfigUnreadable,
+                true,
+                RestoreReason::AutoConfigUnreadable,
+            ),
+            (Switch::Off, true, RestoreReason::AutoOff),
+        ] {
+            let basis = ForecastBasis {
+                read: Some(&read),
+                launches: Some(&launches),
+                switch,
+                store_complete,
+            };
+            assert_eq!(
+                forecast_batch(&basis, &[attempt(1)]),
+                vec![ComesBack::none(reason)]
+            );
+        }
+    }
+
+    /// Review R3 / audit A6: the next start brings back at most
+    /// [`MAX_AUTO_RESTORE`] agents, so a stop set larger than that does not
+    /// forecast every agent back.
+    #[test]
+    fn more_agents_than_a_start_brings_back_forecast_none_back() {
+        let at_most = MAX_AUTO_RESTORE as u64;
+        let (read, launches) = (journal_of(1..=at_most + 1), launches_of(1..=at_most + 1));
+        let basis = ForecastBasis {
+            read: Some(&read),
+            launches: Some(&launches),
+            switch: Switch::On,
+            store_complete: true,
+        };
+        let all: Vec<AttemptId> = (1..=at_most + 1).map(attempt).collect();
+        let forecasts = forecast_batch(&basis, &all);
+        assert_eq!(forecasts.len(), MAX_AUTO_RESTORE + 1);
+        assert!(
+            forecasts
+                .iter()
+                .all(|f| *f == ComesBack::none(RestoreReason::AutoTooMany)),
+            "{forecasts:?}"
+        );
+        // At the limit, every one comes back.
+        let forecasts = forecast_batch(&basis, &all[..MAX_AUTO_RESTORE]);
+        assert!(forecasts.iter().all(|f| *f == ComesBack::conversation()));
+    }
+
+    // -- Decision D11's authority (review R11 / audit A5). --
+
+    fn stop_set(daemon_says: Option<ComesBack>) -> crate::daemon_protocol::RestartStopSet {
+        let agent: crate::daemon_protocol::RestartAgent =
+            serde_json::from_value(serde_json::json!({
+                "id": "1",
+                "label": "coder",
+            }))
+            .unwrap();
+        crate::daemon_protocol::RestartStopSet {
+            agents: vec![crate::daemon_protocol::RestartAgent {
+                comes_back: daemon_says,
+                ..agent
+            }],
+            roles: Vec::new(),
+        }
+    }
+
+    fn installed(enabled: bool, comes_back: ComesBack) -> LocalForecast {
+        LocalForecast {
+            enabled,
+            agents: vec![LocalForecastAgent {
+                id: "1".into(),
+                label: None,
+                comes_back,
+            }],
+        }
+    }
+
+    /// Review R11 / audit A5: an unattended restart is authorized only by the
+    /// installed build's forecast, never by the old daemon's own answer.
+    #[test]
+    fn only_the_installed_builds_forecast_authorizes_an_unattended_restart() {
+        let back = ComesBack::conversation();
+        let over = ComesBack::start_over(RestoreReason::AgentCannotResume);
+        // The old daemon promises it; the installed build could not be read.
+        assert!(!all_come_back(&stop_set(Some(back)), None));
+        // The old daemon promises it; the installed build cannot do it.
+        assert!(!all_come_back(
+            &stop_set(Some(back)),
+            Some(&installed(true, over))
+        ));
+        // The installed build is switched off.
+        assert!(!all_come_back(
+            &stop_set(Some(back)),
+            Some(&installed(false, back))
+        ));
+        // The installed build does not name the agent.
+        let unnamed = LocalForecast {
+            enabled: true,
+            agents: Vec::new(),
+        };
+        assert!(!all_come_back(&stop_set(Some(back)), Some(&unnamed)));
+        // Named twice, ambiguously.
+        let mut twice = installed(true, back);
+        twice.agents.push(twice.agents[0].clone());
+        assert!(!all_come_back(&stop_set(Some(back)), Some(&twice)));
+        // The old daemon says it starts over; the installed build resumes it.
+        assert!(all_come_back(
+            &stop_set(Some(over)),
+            Some(&installed(true, back))
+        ));
+        assert!(all_come_back(&stop_set(None), Some(&installed(true, back))));
+    }
+
+    /// Review R11: the prompt shows the installed build's forecast ahead of
+    /// the old daemon's.
+    #[test]
+    fn the_installed_builds_forecast_is_shown_ahead_of_the_daemons() {
+        let back = ComesBack::conversation();
+        let over = ComesBack::start_over(RestoreReason::AgentCannotResume);
+        let mut set = stop_set(Some(over));
+        prefer_installed(&mut set.agents, Some(&installed(true, back)));
+        assert_eq!(set.agents[0].comes_back, Some(back));
+        let mut set = stop_set(Some(over));
+        prefer_installed(&mut set.agents, None);
+        assert_eq!(set.agents[0].comes_back, Some(over));
     }
 }
