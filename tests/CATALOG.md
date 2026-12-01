@@ -888,8 +888,8 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 ##### journal/restore/004 — The launch shim injects resume arguments once and acknowledges them privately.
 
 - **Layer:** L1 unit (`src/telemetry/shim.rs`), real temporary files, no child launched; registry inputs also pinned by `journal_restore_resume_specs_define_literal_arguments_and_safe_inputs` in `src/agent_registry.rs`.
-- **Agent:** synthetic executable files and shell-script launchers named Claude or Codex.
-- **Asserts:** Claude gets `--resume <uuid>` and Codex gets `resume <uuid>` before user and embedded args (the shim reads each agent's `session_args`, which Codex keeps although the daemon does not resume it yet, #2492); matching requests remove their one-shot variables from the child plan; private acknowledgement creation is exclusive; unmatched and absent requests pass through, and ordinary Claude gets no telemetry args. The existing installation tests also require Claude, Codex and Devin shims with telemetry on or off, while ordinary spawn PATH remains conditional on telemetry.
+- **Agent:** synthetic executable files and shell-script launchers named Claude, Codex or `agy`.
+- **Asserts:** Claude gets `--resume <uuid>`, Codex gets `resume <uuid>` and Antigravity gets `--conversation <uuid>` before user and embedded args (the shim reads each agent's `session_args`, which Codex and Antigravity keep although the daemon does not resume them yet, #2492, #2629); matching requests remove their one-shot variables from the child plan; private acknowledgement creation is exclusive; unmatched and absent requests pass through, and ordinary Claude gets no telemetry args. The existing installation tests also require Claude, Codex and Devin shims with telemetry on or off, while ordinary spawn PATH remains conditional on telemetry.
 - **Does not assert:** `exec` applying the child plan, agent session confirmation, or a real conversation.
 - **Platform coverage:** mac+linux.
 
@@ -897,7 +897,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L1 unit (`src/telemetry/shim.rs` and registry inputs in `src/agent_registry.rs`).
 - **Agent:** synthetic executable files; no agent launched.
-- **Asserts:** Claude conversation-selecting and print arguments and Codex subcommands or prompts leave argv unchanged and write a private `resume-args-conflict` refusal; invalid ids write `session-id-invalid`; each refusal removes the one-shot environment. Registry inputs require canonical lowercase UUIDs, reject leading dashes and shell text, preserve supported option/value pairs, and expose no resume specification for GAP agents.
+- **Asserts:** Claude conversation-selecting and print arguments, Codex subcommands or prompts, and Antigravity's `--continue`, `-conversation=<id>` and `-i <prompt>` leave argv unchanged and write a private `resume-args-conflict` refusal; invalid ids write `session-id-invalid`; each refusal removes the one-shot environment. Registry inputs require canonical lowercase UUIDs, reject leading dashes and shell text, preserve supported option/value pairs, and expose no resume specification for GAP agents.
 - **Does not assert:** daemon handling of refused acknowledgements.
 - **Platform coverage:** mac+linux.
 
@@ -1205,6 +1205,23 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Asserts:** no answer within the bound, a failed request, or launch records that cannot be read each defer nothing and name a reason (the caller logs it with `warn!` and starts every saved pane fresh, PR #2497 review); a daemon that does not list interrupted work or offers no resume defers nothing without a reason; a readable answer offering a resume defers by it.
 - **Does not assert:** the match between a saved pane and a launch record (`journal/restore/018`); the `warn!` line itself or a real slow daemon.
 - **Platform coverage:** mac+linux.
+
+##### journal/restore/046 — An agy started by a launcher script resumes through the daemon's shim.
+
+- **Layer:** L2 TUI + daemon, lane 1 (`tests/e2e_antigravity_resume.rs`); telemetry on (an unreachable endpoint), which is what puts the shim on an ordinary spawn's `PATH`.
+- **Agent:** the `agy` stand-in (`tests/fixtures/antigravity/agy`), on `PATH` behind the shim, started by `start-agy.sh`, which first runs `agy --version` and then `exec agy --model …` with a one-shot resume request in its own environment (the deck does not restore Antigravity yet, #2629, so no restore spawn carries one).
+- **Asserts:** the stand-in gets `--conversation <id>` in front of the script's own arguments, through the shim (its guard names `agy`), without the request in its environment; the acknowledgement is `agy`'s and nothing was refused, so the version call claimed nothing; its first prompt hook (`PreInvocation` alone, as a resumed real `agy` sends no `SessionStart`) shows Thinking with the prompt, and the journal records the requested conversation for the attempt.
+- **Does not assert:** a restore by the daemon (`journal/restore/047`, quarantined); a real `agy`.
+- **Platform coverage:** mac+linux.
+
+##### journal/restore/047 — Real Antigravity recalls its conversation after the human CLI restores and continues it.
+
+- **Layer:** L2 real interactive `agy` under an attached TUI, lane 2 (`tests/e2e_agent_restore_live.rs`), the `journal/restore/017` scenario. Developer machine only, never CI or RWX.
+- **Agent:** real `agy` on `antigravity_test_model()` (default `gemini-4-hydrogen-low`), `--mode auto --dangerously-skip-permissions`, its HOME seeded by `antigravity_live::seed_home`; `check_antigravity_available` skips cleanly without a sign-in, and fails under `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`.
+- **Asserts:** the same checks as 017, through `agy --conversation <session>` from the saved command.
+- **Does not assert:** what 017 does not.
+- **Quarantined** (`#[ignore = "quarantined: vfarcic, #2629"]`): a resumed `agy` reports nothing before its first prompt, so the restore cannot confirm the conversation before the restart note. The registry's `resume` is `None`; run with it switched on (2026-12-01) the restore timed out with the shim's resume applied. A confirmation that needs no turn, or the maintainer's acceptance of one, lifts this with the body unchanged.
+- **Platform coverage:** mac+linux intended; lane 2 is run locally.
 
 #### journal/compat
 
@@ -8690,7 +8707,7 @@ These entries cover PRD #89 Phase 4: with auto-restore now the default, a user w
 
 ##### antigravity/live/001 — A real attached Antigravity writes a sentinel with visible Working and Idle status.
 - **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_antigravity_live.rs`), mac+linux; developer credentials required.
-- **Agent:** real interactive `agy`, default `gemini-3.8-flash-low`, overridable with `DOT_AGENT_DECK_ANTIGRAVITY_TEST_MODEL`; availability probes that same model.
+- **Agent:** real interactive `agy`, default `gemini-4-hydrogen-low`, overridable with `DOT_AGENT_DECK_ANTIGRAVITY_TEST_MODEL`; availability probes that same model.
 - **Asserts:** isolated token copy (mode 600) or `GEMINI_API_KEY`, seeded onboarding and workspace trust reach the real composer; a prompt typed through the attached TUI creates a unique sentinel with the requested content and the Antigravity card shows its submitted prompt and goes Working then Idle.
 - **Does not assert:** the installer (hooks/install/031–034), permissions, quota exhaustion or real subagents.
 

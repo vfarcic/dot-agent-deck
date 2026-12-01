@@ -369,24 +369,24 @@ pub struct AgentSpec {
     pub status_osc7501: Option<StatusOsc7501>,
     /// PRD #1790 stage 3: how this agent is resumed into a conversation it
     /// was in, by the id the deck holds for it. `None` for an agent the deck
-    /// cannot resume today (a documented gap: OpenCode, Pi, Devin,
-    /// Antigravity) and the placeholder; such an agent's restore offers a
-    /// fresh start instead. Codex is a gap too for now (#2492): it reports
-    /// the conversation it reopened only with its first prompt, so a restore
-    /// cannot confirm it came back before the restart note is due.
+    /// cannot resume today (a documented gap: OpenCode, Pi, Devin) and the
+    /// placeholder; such an agent's restore offers a fresh start instead.
+    /// Codex (#2492) and Antigravity (#2629) are gaps too for now: each
+    /// reports the conversation it reopened only with its first prompt, so a
+    /// restore cannot confirm it came back before the restart note is due.
     pub resume: Option<&'static ResumeSpec>,
     /// PRD #1790 stage 3: how this agent's own arguments choose a
     /// conversation for a resume, read even where [`Self::resume`] is
     /// `None`, by the launch shim, which resumes by id only when the daemon
     /// asked it to (it asks only for an agent with [`Self::resume`]). Codex
-    /// keeps its table here for #2492.
+    /// keeps its table here for #2492, Antigravity for #2629.
     pub session_args: Option<&'static ResumeSpec>,
     /// Audit B3/F3: how a Start over is held to a fresh start for this
     /// agent, separately from whether the deck can resume it: the program
     /// the launch shim stands in front of, the arguments that select an
     /// existing conversation, and for Claude Code the option that starts one
-    /// under an id the deck chooses ([`FreshSpec`]). `None` for an agent the
-    /// shim does not stand in front of (Antigravity) and the placeholder:
+    /// under an id the deck chooses ([`FreshSpec`]). `None` for Antigravity,
+    /// whose arguments a Start over does not read yet, and the placeholder:
     /// a Start over of it is not checked for freshness.
     pub fresh_start: Option<&'static FreshSpec>,
 }
@@ -1236,6 +1236,138 @@ fn devin_inspects(args: &[std::ffi::OsString]) -> bool {
     )
 }
 
+/// Antigravity's options (`agy --help`, `agy` 1.5.21, #2629) that take a
+/// value, the next argument whatever it looks like unless given as
+/// `-opt=value`: each measured with `agy -<opt>` alone answering "flag needs
+/// an argument". `v`, `vmodule` and `log_dir` are its logger's, not listed
+/// in its help.
+const AGY_VALUE_OPTIONS: [&str; 23] = [
+    "add-dir",
+    "agent",
+    "conversation",
+    "effort",
+    "i",
+    "input-format",
+    "json-schema",
+    "log-file",
+    "mode",
+    "model",
+    "output-format",
+    "p",
+    "print",
+    "print-timeout",
+    "project",
+    "prompt",
+    "prompt-interactive",
+    "r",
+    "resume",
+    "settings",
+    "v",
+    "vmodule",
+    "log_dir",
+];
+
+/// Antigravity's options that choose a conversation (`-c`/`--continue`,
+/// `-r`/`--resume`/`--conversation`), run a prompt (`-p`/`--print`/
+/// `--prompt`, and `-i`/`--prompt-interactive`, whose prompt a resume would
+/// send again as a new turn), or start the session somewhere else
+/// (`--remote-agent`, `--new-project`; neither measured with
+/// `--conversation`, so a resume refuses them rather than guess).
+const AGY_CONFLICTS: [&str; 12] = [
+    "c",
+    "continue",
+    "conversation",
+    "r",
+    "resume",
+    "p",
+    "print",
+    "prompt",
+    "i",
+    "prompt-interactive",
+    "remote-agent",
+    "new-project",
+];
+
+/// Antigravity's subcommands, none of which starts a session in the pane
+/// (`agy --help`, 1.5.21).
+const AGY_MANAGING_SUBCOMMANDS: [&str; 14] = [
+    "acp",
+    "agent",
+    "agents",
+    "changelog",
+    "conversations",
+    "help",
+    "install",
+    "mcp",
+    "mic-serve",
+    "models",
+    "plugin",
+    "plugins",
+    "remote-control",
+    "update",
+];
+
+/// What Antigravity's own arguments ask for, read the way its parser (Go's
+/// `flag` package) reads them: `-opt` and `--opt` are the same option, a
+/// value is attached with `=` or is the next argument, there are no short
+/// clusters, and options end at `--` or the first other argument, which is a
+/// subcommand or, for anything else, an error (`unexpected argument`).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct AgyArgs {
+    /// They choose a conversation, run a prompt, or are not a session start
+    /// this reading understands.
+    conflict: bool,
+    /// They start no conversation: help, `--version`, or a subcommand.
+    inspect: bool,
+}
+
+fn classify_agy(args: &[std::ffi::OsString]) -> AgyArgs {
+    let mut out = AgyArgs::default();
+    let mut at = 0;
+    while let Some(arg) = args.get(at) {
+        let arg = arg.to_string_lossy();
+        if arg == "--" {
+            // Whatever follows is an argument agy refuses, never an option.
+            out.conflict |= args.len() > at + 1;
+            break;
+        }
+        let Some(flag) = arg.strip_prefix('-').filter(|f| !f.is_empty()) else {
+            if AGY_MANAGING_SUBCOMMANDS.contains(&arg.as_ref()) {
+                out.inspect = true;
+            } else {
+                out.conflict = true;
+            }
+            break;
+        };
+        let flag = flag.strip_prefix('-').unwrap_or(flag);
+        let (name, attached) = match flag.split_once('=') {
+            Some((name, _)) => (name, true),
+            None => (flag, false),
+        };
+        if matches!(name, "h" | "help" | "version") {
+            out.inspect = true;
+        }
+        // An empty name or one starting with `-` or `=` is a usage error in
+        // agy's parser; read as a conflict, the safe side.
+        if name.is_empty() || name.starts_with(['-', '=']) || AGY_CONFLICTS.contains(&name) {
+            out.conflict = true;
+        }
+        if !attached && AGY_VALUE_OPTIONS.contains(&name) {
+            at += 1;
+        }
+        at += 1;
+    }
+    out
+}
+
+fn agy_resume_conflicts(args: &[std::ffi::OsString]) -> bool {
+    classify_agy(args).conflict
+}
+
+fn agy_inspects(args: &[std::ffi::OsString]) -> bool {
+    classify_agy(args).inspect
+}
+
 /// Claude Code's fresh start: started under a new id the deck chooses.
 pub static CLAUDE_FRESH: FreshSpec = FreshSpec {
     program: "claude",
@@ -1292,6 +1424,19 @@ pub static CODEX_RESUME: ResumeSpec = ResumeSpec {
     valid_id: is_canonical_uuid,
     conflicting: codex_resume_conflicts,
     inspecting: codex_inspects,
+};
+
+/// Antigravity: `agy --conversation <id> <its own arguments>` (#2629). The
+/// id is the `conversationId` its hooks report, a canonical lowercase UUID;
+/// measured on `agy` 1.5.21, `--conversation` with it reopens that
+/// conversation, and an id it does not know starts a blank one with only a
+/// warning.
+pub static ANTIGRAVITY_RESUME: ResumeSpec = ResumeSpec {
+    program: "agy",
+    placement: ResumePlacement::Flag(&["--conversation"]),
+    valid_id: is_canonical_uuid,
+    conflicting: agy_resume_conflicts,
+    inspecting: agy_inspects,
 };
 
 /// PRD #211 ([`AgentSpec::status_osc7501`]): how one agent reports its status
@@ -2385,8 +2530,16 @@ pub static ANTIGRAVITY: AgentSpec = AgentSpec {
         app: "antigravity",
         enable_env: ("AGY_CLI_OSC7501", "on"),
     }),
+    // PRD #1790 stage 3: a documented gap (#2629), for Codex's reason
+    // (#2492). Measured on `agy` 1.5.21: resumed, it reports nothing before
+    // its first prompt (no hook, and no conversation id in its OSC 7501
+    // status), writes nothing naming the conversation to its store, and
+    // then sends no `SessionStart` at all, only `PreInvocation` onwards. So
+    // a restore cannot confirm the conversation came back before the restart
+    // note. The table stays for the shim.
     resume: None,
-    session_args: None,
+    session_args: Some(&ANTIGRAVITY_RESUME),
+    // No fresh-start check yet: Start over reads no Antigravity arguments.
     fresh_start: None,
 };
 
@@ -2617,12 +2770,17 @@ mod tests {
         // keeps its table for the shim and for Start over.
         assert!(spec(&AgentType::Codex).resume.is_none(), "Codex is a gap");
         let codex: &ResumeSpec = spec(&AgentType::Codex).session_args.unwrap();
+        // #2629: nor Antigravity, for Codex's reason; its table is the shim's.
+        let agy: &ResumeSpec = spec(&AgentType::Antigravity).session_args.unwrap();
         assert_eq!(claude.program, "claude");
         assert_eq!(claude.placement, ResumePlacement::Flag(&["--resume"]));
         assert_eq!(codex.program, "codex");
         assert_eq!(codex.placement, ResumePlacement::Subcommand("resume"));
+        assert_eq!(agy.program, "agy");
+        assert_eq!(agy.placement, ResumePlacement::Flag(&["--conversation"]));
+        assert_eq!(agy.args(ID), [OsString::from("--conversation"), ID.into()]);
         let os = |args: &[&str]| args.iter().map(OsString::from).collect::<Vec<_>>();
-        for resume in [claude, codex] {
+        for resume in [claude, codex, agy] {
             assert!(resume.valid_session_id(ID));
             for invalid in [
                 "",
@@ -2673,6 +2831,58 @@ mod tests {
             vec!["-C", "/some/folder"],
         ] {
             assert!(!codex.conflicts(&os(&args)), "Codex refused {args:?}");
+        }
+        // Antigravity's parser is Go's `flag`: one dash or two, `=` or the
+        // next argument for a value, no clusters, options end at `--` or the
+        // first other argument.
+        for args in [
+            vec!["-c"],
+            vec!["--continue"],
+            vec!["-continue=true"],
+            vec!["--conversation", ID],
+            vec!["-conversation=another"],
+            vec!["-r", ID],
+            vec!["--resume", ID],
+            vec!["-p", "hello"],
+            vec!["--print=hello"],
+            vec!["--prompt", "hello"],
+            vec!["-i", "do the task"],
+            vec!["--prompt-interactive", "do the task"],
+            vec!["--remote-agent"],
+            vec!["--new-project"],
+            vec!["--model", "gemini-4-hydrogen-low", "-c"],
+            vec!["hello"],
+            vec!["--", "hello"],
+            vec!["-"],
+            vec!["---model"],
+        ] {
+            assert!(agy.conflicts(&os(&args)), "Antigravity accepted {args:?}");
+        }
+        for args in [
+            vec!["--model", "gemini-4-hydrogen-low"],
+            vec!["--model", "--continue"],
+            vec!["-model=--continue"],
+            vec!["--mode", "auto", "--dangerously-skip-permissions"],
+            vec!["--settings", "{\"x\":1}", "--sandbox"],
+            vec!["--add-dir", "-c"],
+            vec!["--log-file", "/tmp/agy.log", "-v", "2"],
+            vec!["--"],
+        ] {
+            assert!(!agy.conflicts(&os(&args)), "Antigravity refused {args:?}");
+        }
+        for args in [
+            vec!["--version"],
+            vec!["-version"],
+            vec!["-h"],
+            vec!["--help"],
+            vec!["models"],
+            vec!["conversations", "list"],
+            vec!["--model", "x", "mcp", "list"],
+        ] {
+            assert!(agy.inspects(&os(&args)), "Antigravity started {args:?}");
+        }
+        for args in [vec![], vec!["--model", "version"], vec!["-v", "2"]] {
+            assert!(!agy.inspects(&os(&args)), "Antigravity inspected {args:?}");
         }
         for agent in [
             AgentType::OpenCode,

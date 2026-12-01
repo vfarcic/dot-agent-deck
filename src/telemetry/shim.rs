@@ -76,9 +76,9 @@ use super::config::EnvMap;
 pub const SUBCOMMAND: &str = "__telemetry-shim";
 
 /// The programs the shim stands in front of. OpenCode and Pi only for a
-/// Start over's fresh-start check (audit B3): the shim adds nothing to them
-/// otherwise.
-pub const PROGRAMS: [&str; 5] = ["claude", "codex", "devin", "opencode", "pi"];
+/// Start over's fresh-start check (audit B3), and Antigravity's `agy` only
+/// for a restore's resume (#2629): the shim adds nothing to them otherwise.
+pub const PROGRAMS: [&str; 6] = ["agy", "claude", "codex", "devin", "opencode", "pi"];
 
 /// PRD #1790 stage 3: the program a restore spawn asks to resume, by the
 /// name the shim stands in front of ([`crate::agent_registry::ResumeSpec`]).
@@ -1131,11 +1131,15 @@ mod tests {
         }
     }
 
-    /// Scenario: Launch Claude or Codex through the shim with a one-shot resume request, including a shell-script launcher and Codex's embedded arguments. The child receives separate resume arguments, loses the request environment and gets a private exclusive acknowledgement; unrelated launches pass through.
+    /// Scenario: Launch Claude, Codex or Antigravity through the shim with a one-shot resume request, including a shell-script launcher and Codex's embedded arguments. The child receives separate resume arguments, loses the request environment and gets a private exclusive acknowledgement; unrelated launches pass through.
     #[spec("journal/restore/004")]
     #[test]
     fn journal_restore_004_the_shim_resumes_once_before_user_and_embedded_args() {
-        for (program, prefix) in [("claude", "--resume"), ("codex", "resume")] {
+        for (program, prefix) in [
+            ("claude", "--resume"),
+            ("codex", "resume"),
+            ("agy", "--conversation"),
+        ] {
             let f = fixture();
             // A wrapper is deliberately not a telemetry-certain launcher.
             crate::test_isolation::write_script(f.real.join(program), b"#!/bin/sh\nexit 0\n")
@@ -1172,7 +1176,7 @@ mod tests {
             );
             assert_resume_env_removed(&repeated);
         }
-        for program in ["claude", "codex"] {
+        for program in ["claude", "codex", "agy"] {
             let f = fixture();
             executable(&f.real.join(program));
             let plain = f.plan(program, &["--model", "mini"], &env(&[])).unwrap();
@@ -1282,6 +1286,20 @@ mod tests {
                 "session-id-invalid",
             ),
             ("claude", vec![], "$(touch sentinel)", "session-id-invalid"),
+            ("agy", vec!["--continue"], RESUME_ID, "resume-args-conflict"),
+            (
+                "agy",
+                vec!["-conversation=another"],
+                RESUME_ID,
+                "resume-args-conflict",
+            ),
+            (
+                "agy",
+                vec!["-i", "the task again"],
+                RESUME_ID,
+                "resume-args-conflict",
+            ),
+            ("agy", vec![], "not-a-conversation", "session-id-invalid"),
         ] {
             let f = fixture();
             executable(&f.real.join(program));

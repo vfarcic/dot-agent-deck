@@ -188,7 +188,7 @@ dot-agent-deck interrupted start-over <id> --agent <attempt>      # start the ag
 | OpenCode | Not yet | The deck does not yet learn reliably which conversation the agent was in, so it could bring back an older conversation or a blank one. Start over is offered |
 | Pi | Not yet | The deck does not yet learn which conversation the agent was in. Start over is offered |
 | Devin | Not yet | It is not yet confirmed that the conversation the deck hears about is the one Devin can resume. Start over is offered |
-| Antigravity | Not yet | The deck knows no way to resume an Antigravity conversation by its id. Start over is offered |
+| Antigravity | Not yet | Antigravity does not tell the deck which conversation it reopened until it is sent a message, so the deck cannot confirm it came back. Start over is offered |
 | A pane started without an agent, such as a plain shell | No | There is no conversation to restore. Start over is offered |
 
 Some ways of starting an agent cannot be restored, even for Claude Code. The deck then stops the agent it started before sending it anything, and the item stays listed with Start over offered:
