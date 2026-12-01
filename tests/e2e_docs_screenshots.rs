@@ -24,6 +24,10 @@ dot_agent_deck_test_harness::link!();
 mod fake_releases;
 #[path = "support/inbox_doorbell.rs"]
 mod inbox;
+#[path = "support/work_journal.rs"]
+mod journal;
+#[path = "support/inbox_route.rs"]
+mod route;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -1852,4 +1856,448 @@ fn docs_screenshot_project_trust() {
     }
     write_page("project-trust", &page);
     drop(deck);
+}
+
+// ---------------------------------------------------------------------------
+// PRD #1790: the daemon brings agents back on its own after a restart.
+// ---------------------------------------------------------------------------
+
+/// The stand-in `claude` (and, copied, `opencode`) the automatic-restore
+/// scenes run: never a real agent. It reports `SessionStart` through the real
+/// hook with a fixed conversation on its first fresh start (a new one on
+/// every later fresh start), the conversation it was given on `--resume`,
+/// and draws an empty prompt. `__ROOT__` and `__DECK__` are JSON strings.
+/// SIGALRM ends it after 300 seconds, whatever happens to the scene.
+const AUTO_RESTORE_STAND_IN: &str = r#"#!/usr/bin/env python3
+import json, os, select, signal, subprocess, sys, tty
+root = __ROOT__
+deck = __DECK__
+signal.signal(signal.SIGALRM, lambda *_: os._exit(0))
+signal.alarm(300)
+pane = os.environ['DOT_AGENT_DECK_PANE_ID']
+args = sys.argv[1:]
+session = '01100000-89ab-4cde-8fab-0123456789ab'
+source = 'startup'
+if '--resume' in args:
+    session = args[args.index('--resume') + 1]
+    source = 'resume'
+elif '--session-id' in args:
+    session = args[args.index('--session-id') + 1]
+else:
+    try:
+        os.close(os.open(os.path.join(root, 'session-taken'),
+                         os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600))
+    except FileExistsError:
+        import uuid
+        session = str(uuid.uuid4())
+record = {'agent':os.environ['DOT_AGENT_DECK_AGENT_ID'], 'pane':pane,
+          'cwd':os.getcwd(), 'session':session}
+tmp = os.path.join(root, 'start-' + pane + '.tmp')
+with open(tmp, 'w') as f:
+    json.dump(record, f)
+os.replace(tmp, os.path.join(root, 'start-' + pane + '.json'))
+payload = {'hook_event_name':'SessionStart', 'session_id':session,
+           'source':source, 'cwd':os.getcwd()}
+hook = subprocess.run([deck, 'hook', '--agent', 'claude-code'],
+                      input=json.dumps(payload).encode(), capture_output=True, timeout=8)
+if hook.returncode:
+    sys.exit(97)
+open(os.path.join(root, 'ready-' + pane), 'w').close()
+tty.setraw(0)
+os.write(1, '────────────────────\r\n❯\r\n────────────────────\r\n'.encode())
+while True:
+    if select.select([0], [], [], 0.05)[0] and not os.read(0, 4096):
+        break
+"#;
+
+/// The saved task of the automatic-restore scenes' dispatched unit.
+const AUTO_RESTORE_TASK: &str = "Verify the checkout retry from the user's side.";
+
+/// A deck whose daemon ran agents and was restarted, for the PRD #1790
+/// scenes: stand-in agents only, in a private scratch directory.
+struct AutoRestoreScene {
+    live: common::DaemonProc,
+    gone: Vec<common::DaemonProc>,
+    state: PathBuf,
+    repo: PathBuf,
+    root: PathBuf,
+    path: String,
+    _scratch: tempfile::TempDir,
+}
+
+impl AutoRestoreScene {
+    /// A daemon running two stand-in Claude Code agents, `Plan /
+    /// architecture` and `Contract review`, side by side in one project, and
+    /// a dispatched unit, `user-path-verification`, recorded as an OpenCode
+    /// agent so the deck can only start it over.
+    fn start() -> Self {
+        let scratch = common::harness_tempdir().expect("the scene's scratch dir");
+        let root = scratch.path().join("sentinels");
+        let bin = scratch.path().join("bin");
+        let repo = scratch.path().join("storefront");
+        for dir in [&root, &bin, &repo] {
+            std::fs::create_dir_all(dir).unwrap();
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let script = AUTO_RESTORE_STAND_IN
+            .replace("__ROOT__", &serde_json::to_string(&root).unwrap())
+            .replace(
+                "__DECK__",
+                &serde_json::to_string(common::contained_deck_binary()).unwrap(),
+            );
+        for name in ["claude", "opencode"] {
+            std::fs::write(bin.join(name), &script).unwrap();
+            std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o700))
+                .unwrap();
+        }
+        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
+        let state = scratch.path().join("state");
+        let live = auto_restore_daemon(&state, &path, &[]);
+        journal::init_repo(&repo);
+        std::fs::write(
+            repo.join(".git/info/exclude"),
+            "/.dot-agent-deck/\n.test-capability-*\n.route-*\n",
+        )
+        .unwrap();
+        let scene = Self {
+            live,
+            gone: Vec::new(),
+            state,
+            repo,
+            root,
+            path,
+            _scratch: scratch,
+        };
+        scene.start_claude("plan", "Plan / architecture");
+        scene.start_claude("review", "Contract review");
+        scene.dispatch_unit("user-path-verification");
+        scene
+    }
+
+    fn command(&self) -> String {
+        common::capability_export_command("exec claude --model docs-synthetic")
+    }
+
+    fn start_claude(&self, pane: &str, name: &str) {
+        let reply = inbox::attach(
+            &self.live,
+            serde_json::json!({
+                "op":"start-agent", "command":self.command(), "cwd":self.repo,
+                "display_name":name, "agent_type":"claude_code", "rows":40, "cols":140,
+                "env":[["DOT_AGENT_DECK_PANE_ID", pane]]
+            }),
+        );
+        assert_eq!(reply["ok"], true, "scene launch: {reply}");
+        let started = self.wait_start(pane);
+        self.wait_journaled(&started);
+    }
+
+    /// Dispatch a single-agent unit from a dispatcher pane, then record its
+    /// agent as OpenCode, which the deck cannot bring back with its
+    /// conversation, so the restart starts it over and holds its task.
+    fn dispatch_unit(&self, name: &str) {
+        let before: Vec<String> = self.starts();
+        let caller = route::start(
+            &self.live,
+            "dispatcher",
+            serde_json::json!({"cwd":self.repo}),
+        );
+        inbox::status(&self.live, &caller, "session_start", "codex");
+        inbox::status(&self.live, &caller, "thinking", "codex");
+        let sent = route::messages(&self.live, &caller).len();
+        route::cli(
+            &self.live,
+            &caller,
+            &self.repo,
+            &[
+                "dispatch",
+                name,
+                "--single",
+                "--command",
+                &self.command(),
+                "--agent",
+                "claude",
+                "--task",
+                AUTO_RESTORE_TASK,
+            ],
+        );
+        assert!(
+            common::wait_until(common::load_scaled(Duration::from_secs(30)), || {
+                route::messages(&self.live, &caller).len() > sent
+            }),
+            "the dispatch never answered"
+        );
+        assert!(
+            common::wait_until(common::child_boot_budget(), || self.starts().len()
+                > before.len()),
+            "the unit never started"
+        );
+        let pane = self
+            .starts()
+            .into_iter()
+            .find(|pane| !before.contains(pane))
+            .unwrap();
+        let started = self.wait_start(&pane);
+        let attempt = self.wait_journaled(&started);
+        let records = self.state.join("launch-records");
+        let mut changed = false;
+        for entry in std::fs::read_dir(records).unwrap().flatten() {
+            let mut record: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(entry.path()).unwrap()).unwrap();
+            if record["attempt"] == attempt {
+                record["agent_type"] = serde_json::json!("open_code");
+                record["command"] = serde_json::json!(self.command().replace("claude", "opencode"));
+                std::fs::write(entry.path(), serde_json::to_vec(&record).unwrap()).unwrap();
+                changed = true;
+            }
+        }
+        assert!(changed, "the unit's launch record was not found");
+    }
+
+    /// The panes whose stand-in wrote its start record.
+    fn starts(&self) -> Vec<String> {
+        std::fs::read_dir(&self.root)
+            .unwrap()
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                name.strip_prefix("start-")
+                    .and_then(|rest| rest.strip_suffix(".json"))
+                    .map(str::to_string)
+            })
+            .collect()
+    }
+
+    fn wait_start(&self, pane: &str) -> serde_json::Value {
+        let file = self.root.join(format!("start-{pane}.json"));
+        assert!(
+            common::wait_until(common::child_boot_budget(), || file.is_file()
+                && self.root.join(format!("ready-{pane}")).is_file()),
+            "stand-in in pane {pane} never reported SessionStart"
+        );
+        serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap()
+    }
+
+    /// Wait until the journal holds the agent's attempt and conversation, so
+    /// a restart can bring it back; answers the attempt id.
+    fn wait_journaled(&self, started: &serde_json::Value) -> String {
+        let agent = started["agent"].as_str().unwrap().to_string();
+        let attempt = journal::wait_for(&self.state, "the scene's attempt", |lines| {
+            journal::attempt_of(lines, &agent).cloned()
+        });
+        let suffix = format!("/{agent}");
+        journal::wait_for(&self.state, "the scene's conversation", |lines| {
+            journal::find(lines, "attempt_session", |line| {
+                line["session"] == started["session"]
+                    && line["attempt"]
+                        .as_str()
+                        .is_some_and(|attempt| attempt.ends_with(&suffix))
+            })
+            .cloned()
+        });
+        attempt["attempt"].as_str().unwrap().to_string()
+    }
+
+    /// Stop the daemon as `daemon stop` does (SIGTERM to its own pid) and
+    /// start a new one on the same state directory, which brings the agents
+    /// back on its own.
+    fn restart(&mut self, extra: &[(&str, &str)]) {
+        // SAFETY: signal only the daemon pid this scene started.
+        assert_eq!(
+            unsafe { libc::kill(self.live.pid() as libc::pid_t, libc::SIGTERM) },
+            0
+        );
+        assert!(
+            self.live
+                .wait_for_exit(common::load_scaled(Duration::from_secs(20))),
+            "the scene's daemon did not stop"
+        );
+        self.replace(extra);
+    }
+
+    /// Kill the daemon outright, as a crash would, and start a new one.
+    fn crash(&mut self, extra: &[(&str, &str)]) {
+        // SAFETY: signal only the daemon pid this scene started.
+        assert_eq!(
+            unsafe { libc::kill(self.live.pid() as libc::pid_t, libc::SIGKILL) },
+            0
+        );
+        assert!(self.live.wait_for_exit(common::child_boot_budget()));
+        self.replace(extra);
+    }
+
+    fn replace(&mut self, extra: &[(&str, &str)]) {
+        let next = auto_restore_daemon(&self.state, &self.path, extra);
+        self.gone.push(std::mem::replace(&mut self.live, next));
+    }
+
+    /// Wait until the daemon's automatic restore reaches `phase`.
+    fn wait_phase(&self, phase: &str) {
+        let attach = self.live.attach_socket.clone();
+        assert!(
+            common::wait_until(common::load_scaled(Duration::from_secs(120)), || {
+                let out = std::process::Command::new(common::contained_deck_binary())
+                    .args(["interrupted", "list", "--json", "--no-git"])
+                    .env_clear()
+                    .env("PATH", &self.path)
+                    .env("HOME", &self.live.home)
+                    .env("DOT_AGENT_DECK_SOCKET", &self.live.hook_socket)
+                    .env("DOT_AGENT_DECK_ATTACH_SOCKET", &self.live.attach_socket)
+                    .env("DOT_AGENT_DECK_STATE_DIR", &self.state)
+                    .stdin(std::process::Stdio::null())
+                    .current_dir(&self.repo)
+                    .output()
+                    .expect("run interrupted list");
+                serde_json::from_slice::<serde_json::Value>(&out.stdout)
+                    .is_ok_and(|list| list["auto_restore"]["phase"] == phase)
+            }),
+            "the automatic restore on {} never reached {phase}",
+            attach.display()
+        );
+    }
+
+    /// The TUI attached to the scene's current daemon.
+    fn attach_tui(&self) -> TuiDeck {
+        let attach = self.live.attach_socket.to_string_lossy().into_owned();
+        let hooks = self.live.hook_socket.to_string_lossy().into_owned();
+        let state = self.state.to_string_lossy().into_owned();
+        let path = self.path.clone();
+        launch_with(|builder| {
+            builder
+                .with_env("DOT_AGENT_DECK_ATTACH_SOCKET", attach)
+                .with_env("DOT_AGENT_DECK_SOCKET", hooks)
+                .with_env("DOT_AGENT_DECK_STATE_DIR", state)
+                .with_env("PATH", path)
+        })
+    }
+}
+
+fn auto_restore_daemon(state: &Path, path: &str, extra: &[(&str, &str)]) -> common::DaemonProc {
+    let mut env = vec![
+        ("DOT_AGENT_DECK_STATE_DIR", state.to_str().unwrap()),
+        ("PATH", path),
+    ];
+    env.extend_from_slice(extra);
+    inbox::daemon_unbound(&env)
+}
+
+/// What the automatic-restore notice says in these scenes, as far as a
+/// 180-column footer shows it.
+const AUTO_NOTICE_BACK: &str = "Back with their conversations, waiting for you";
+
+/// Scenario: Run two stand-in Claude Code agents and a dispatched unit the
+/// deck can only start over, stop the daemon and start a new one. Attach the
+/// TUI: the footer's notice says which agents came back with their
+/// conversations and which started over, and that frame is written as
+/// `auto-restore-notice-tui.html`.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_auto_restore_notice() {
+    html_dir();
+    let mut scene = AutoRestoreScene::start();
+    scene.restart(&[]);
+    scene.wait_phase("settled");
+    let deck = scene.attach_tui();
+    capture(&deck, "auto-restore-notice", |grid| {
+        grid.contains("The deck restarted.")
+            && grid.contains(AUTO_NOTICE_BACK)
+            && grid.contains("Started over")
+    });
+}
+
+/// Scenario: Bring the scene's agents back after a restart, then kill the
+/// daemon within the five minutes after, as a crash would, and start a new
+/// one. Attach the TUI: the notice says the deck did not bring the agents
+/// back this time, and that frame is written as
+/// `auto-restore-held-tui.html`.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_auto_restore_held() {
+    html_dir();
+    let mut scene = AutoRestoreScene::start();
+    scene.restart(&[("DOT_AGENT_DECK_TEST_AUTO_RESTORE_STABLE_SECS", "600")]);
+    scene.wait_phase("settled");
+    scene.crash(&[]);
+    scene.wait_phase("held");
+    let deck = scene.attach_tui();
+    capture(&deck, "auto-restore-held", |grid| {
+        grid.contains("The deck stopped unexpectedly soon after it last restored agents")
+    });
+}
+
+/// Select the card titled `name` the way a user finds one card among many:
+/// filter the cards by its name (`/`, the name, `Enter`), which keeps the
+/// filter and selects the one card left.
+fn select_card(deck: &TuiDeck, name: &str) {
+    deck.send_keys(b"/");
+    deck.send_keys(name.as_bytes());
+    deck.send_keys(b"\r");
+}
+
+/// Scenario: After the restart started the dispatched unit over, attach the
+/// TUI, select that unit's card and press `a`: the whole notice says its
+/// saved task was not sent and that `T` sends it, and that frame is written as
+/// `send-saved-task-tui.html`.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_send_saved_task() {
+    html_dir();
+    let mut scene = AutoRestoreScene::start();
+    scene.restart(&[]);
+    scene.wait_phase("settled");
+    let deck = scene.attach_tui();
+    deck.wait_until_grid("the restart notice is up", |grid| {
+        grid.contains("The deck restarted.") && grid.contains("Started over")
+    });
+    select_card(&deck, "user-path-verification");
+    // The footer row shows as much of the notice as fits; `a` shows all of
+    // it, the line about the saved task included.
+    deck.send_keys(b"a");
+    capture(&deck, "send-saved-task", |grid| {
+        grid.contains("Started over") && grid.contains("press T to send it")
+    });
+}
+
+/// Scenario: As `send-saved-task`, then press `T` on the unit's card: the
+/// status line says `Saved task sent.`, and that frame is written as
+/// `send-saved-task-sent-tui.html`.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_send_saved_task_sent() {
+    html_dir();
+    let mut scene = AutoRestoreScene::start();
+    scene.restart(&[]);
+    scene.wait_phase("settled");
+    let deck = scene.attach_tui();
+    deck.wait_until_grid("the restart notice is up", |grid| {
+        grid.contains("The deck restarted.") && grid.contains("Started over")
+    });
+    select_card(&deck, "user-path-verification");
+    deck.send_keys(b"T");
+    capture(&deck, "send-saved-task-sent", |grid| {
+        grid.contains("Saved task sent.")
+    });
+}
+
+/// Scenario: After the restart brought the agents back, attach the TUI and
+/// press `Ctrl+C`: the quit dialog lists, under its choices, what becomes of
+/// each running agent when the deck starts again after Stop, and that frame
+/// is written as `restart-forecast-tui.html`.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_restart_forecast() {
+    html_dir();
+    let mut scene = AutoRestoreScene::start();
+    scene.restart(&[]);
+    scene.wait_phase("settled");
+    let deck = scene.attach_tui();
+    deck.wait_until_grid("the restored agents have cards", |grid| {
+        grid.contains("Plan / architecture") && grid.contains("Contract review")
+    });
+    deck.send_keys(b"\x03");
+    capture(&deck, "restart-forecast", |grid| {
+        grid.contains("When the deck starts again after Stop:")
+            && grid.contains("back with its conversation")
+            && grid.contains("starts over without")
+    });
 }

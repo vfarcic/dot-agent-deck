@@ -120,13 +120,42 @@ function fixtureRestoreItemsLong(): InterruptedItem[] {
 /** PRD #1790 — the agent the `interrupted=auto-started-over` scene started over and holds a saved task for: the fixture deck's first agent. */
 export const FIXTURE_SAVED_TASK_AGENT = "planner";
 
+/** PRD #1790 — the `docs` agent the `interrupted=auto-docs` scene started over and holds a saved task for: User-path verification. */
+export const FIXTURE_DOCS_SAVED_TASK_AGENT = "4";
+
+/** The fixture's automatic-restore scenes. */
+export type FixtureAutomatic = "held" | "started-over" | "docs";
+
+/** The agent a scene holds a saved task for. */
+function savedTaskAgent(automatic: FixtureAutomatic | undefined): string | undefined {
+  if (automatic === "started-over") return FIXTURE_SAVED_TASK_AGENT;
+  if (automatic === "docs") return FIXTURE_DOCS_SAVED_TASK_AGENT;
+  return undefined;
+}
+
 /**
  * PRD #1790 — the preview daemon's automatic restore, for `automatic`:
- * `held` after a crash loop, or `started-over`, a unit started over whose
- * saved task waits for Send saved task (`sent` once it was sent).
+ * `held` after a crash loop; `started-over`, a unit started over whose
+ * saved task waits for Send saved task (`sent` once it was sent); or `docs`,
+ * the `docs` state's agents as the docs screenshots show them: the two
+ * Claude Code agents back with their conversations, the Codex and the
+ * OpenCode unit started over, the unit's saved task held.
  */
-function fixtureAutoRestore(automatic: "held" | "started-over", process: string, sent: boolean): AutoRestoreStatus {
+function fixtureAutoRestore(automatic: FixtureAutomatic, process: string, sent: boolean): AutoRestoreStatus {
   if (automatic === "held") return { process, phase: "held", claimed: [], outcomes: [], held: { reason: "crash-after-restore", of_run: "fixture-crashed-run" } };
+  if (automatic === "docs") {
+    return {
+      process,
+      phase: "settled",
+      claimed: ["fixture-run/1", "fixture-run/2", "fixture-run/3", "fixture-run/4"],
+      outcomes: [
+        { attempt: "fixture-run/1", name: "Plan / architecture", outcome: "restored", successor_agent: "1" },
+        { attempt: "fixture-run/3", name: "Contract review", outcome: "restored", successor_agent: "3" },
+        { attempt: "fixture-run/2", name: "Desktop implementation", outcome: "started_over", reason: "agent-cannot-resume", successor_agent: "2" },
+        { attempt: "fixture-run/4", name: "User-path verification", outcome: "started_over", reason: "agent-cannot-resume", successor_agent: FIXTURE_DOCS_SAVED_TASK_AGENT, ...(sent ? {} : { saved_task_held: true }) },
+      ],
+    };
+  }
   return {
     process,
     phase: "settled",
@@ -135,7 +164,7 @@ function fixtureAutoRestore(automatic: "held" | "started-over", process: string,
   };
 }
 
-export function fixtureInterruptedWork(enabled: boolean, extra = 0, unread = false, restorable = false, longName = false, automatic?: "held" | "started-over") {
+export function fixtureInterruptedWork(enabled: boolean, extra = 0, unread = false, restorable = false, longName = false, automatic?: FixtureAutomatic) {
   const decks = new Map<string, InterruptedItem[]>();
   /* PRD #1790 — the agents whose saved task was sent, by deck. */
   const sentTasks = new Set<string>();
@@ -151,13 +180,13 @@ export function fixtureInterruptedWork(enabled: boolean, extra = 0, unread = fal
   return {
     list(target: InterruptedTarget): InterruptedReply<InterruptedList> {
       if (!enabled) return { outcome: "unsupported" };
-      const auto = automatic ? { auto_restore: fixtureAutoRestore(automatic, target.instance, sentTasks.has(`${target.deckId}\u0000${FIXTURE_SAVED_TASK_AGENT}`)) } : {};
+      const auto = automatic ? { auto_restore: fixtureAutoRestore(automatic, target.instance, sentTasks.has(`${target.deckId}\u0000${savedTaskAgent(automatic)}`)) } : {};
       return answered(target, { items: items(target).map((item) => structuredClone(item)), ...(unread ? { incomplete: true } : {}), ...auto });
     },
     /** PRD #1790 decision D4 — Send saved task, once, for the agent the scene holds a task for. */
     sendSavedTask(deckId: string, agentId: string): string | undefined {
       const key = `${deckId}\u0000${agentId}`;
-      if (automatic !== "started-over" || agentId !== FIXTURE_SAVED_TASK_AGENT || sentTasks.has(key)) return SAVED_TASK_NONE;
+      if (agentId !== savedTaskAgent(automatic) || sentTasks.has(key)) return SAVED_TASK_NONE;
       sentTasks.add(key);
       return undefined;
     },

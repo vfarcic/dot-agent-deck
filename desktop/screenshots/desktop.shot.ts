@@ -617,6 +617,62 @@ desktopScenario("interrupted-work", async (page) => {
   await expect(dialog.getByTestId("interrupted-other-agents")).toHaveText("Other agents");
 });
 
+// PRD #1790 — the daemon brought the `docs` agents back on its own after a
+// restart (`interrupted=auto-docs`): the two Claude Code agents with their
+// conversations, the Codex and the OpenCode unit started over, the unit's
+// saved task held. The corner notice says so, as the TUI's footer does.
+desktopScenario("auto-restore-notice", async (page) => {
+  await overview(page, "docs", "&interrupted=auto-docs");
+  const toast = page.getByTestId("restart-toast");
+  await expect(toast).toContainText("The deck restarted. Back with their conversations, waiting for you: Plan / architecture, Contract review.");
+  await expect(toast).toContainText("Started over without their conversations: Desktop implementation, User-path verification.");
+  await expect(page.locator(".overview-row")).toHaveCount(4);
+});
+
+// PRD #1790 — the deck stopped unexpectedly soon after it brought agents
+// back, so this start brought none back (`interrupted=auto-held`).
+desktopScenario("auto-restore-held", async (page) => {
+  await overview(page, "docs", "&interrupted=auto-held");
+  await expect(page.getByTestId("restart-toast")).toContainText("The deck stopped unexpectedly soon after it last restored agents, so this time it did not bring them back.");
+});
+
+// PRD #1790 decision D4 — the started-over unit's row offers Send saved task.
+desktopScenario("send-saved-task", async (page) => {
+  await overview(page, "docs", "&interrupted=auto-docs");
+  await page.getByRole("button", { name: "Dismiss restart notice" }).click();
+  await expect(page.getByTestId("restart-toast")).toHaveCount(0);
+  const send = page.getByTestId("overview-send-saved-task");
+  await expect(send).toHaveCount(1);
+  await expect(send).toBeEnabled();
+  await expect(page.locator(".overview-row").filter({ has: send })).toContainText("User-path verification");
+});
+
+// PRD #1790 decision D4 — the same row after Send saved task was pressed.
+desktopScenario("send-saved-task-sent", async (page) => {
+  await overview(page, "docs", "&interrupted=auto-docs");
+  await page.getByRole("button", { name: "Dismiss restart notice" }).click();
+  await expect(page.getByTestId("restart-toast")).toHaveCount(0);
+  const send = page.getByTestId("overview-send-saved-task");
+  await send.click();
+  await expect(page.getByTestId("overview-saved-task").getByRole("status")).toHaveText("Saved task sent.");
+  await expect(send).toBeDisabled();
+});
+
+// PRD #1790 — before a restart, the deck says what becomes of each agent:
+// the Upgrade dialog's restart question on the `upgrade` fixture with the
+// forecast on (`forecast=1`).
+desktopScenario("restart-forecast", async (page) => {
+  await page.goto("/?fixture=1&state=upgrade&forecast=1");
+  await expect(page.getByRole("complementary", { name: "Primary navigation" })).toBeVisible();
+  await page.getByTestId("open-overview").click();
+  const buildBox = page.getByTestId("daemon-group").filter({ has: page.getByTestId("daemon-identity").getByText("dev@build-box", { exact: true }) });
+  await buildBox.getByTestId("daemon-upgrade").click();
+  await page.getByTestId("upgrade-start").click();
+  await expect(page.getByTestId("upgrade-decision")).toBeVisible();
+  await expect(page.getByTestId("upgrade-at-stake")).toContainText("will not come back");
+  await expect(page.getByTestId("upgrade-at-stake")).toContainText("starts over without its conversation; its saved task is not sent");
+});
+
 /** Select the fixture project's directory in the shared New agent form. */
 async function projectInNewAgent(page: Page, query = ""): Promise<void> {
   await page.goto(`/?fixture=1&state=docs${query}`);
