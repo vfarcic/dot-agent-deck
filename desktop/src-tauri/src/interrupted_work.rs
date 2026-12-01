@@ -152,6 +152,28 @@ pub(crate) async fn start_over(
     .await
 }
 
+/// PRD #1790 decision D4: Send saved task for agent `agent`. `None` once
+/// sent; the sentence to show otherwise, including for a daemon that cannot
+/// send saved tasks. Bounded like a restore.
+pub(crate) async fn send_saved_task(
+    client: &DaemonClient,
+    agent: &str,
+) -> Result<Option<String>, String> {
+    match tokio::time::timeout(RESTORE_TIMEOUT, client.send_saved_task(agent, None)).await {
+        Err(_) => Ok(Some(
+            dot_agent_deck::interrupted_work::SAVED_TASK_FAILED.to_string(),
+        )),
+        Ok(Err(e)) => Err(e.to_string()),
+        Ok(Ok(dot_agent_deck::daemon_client::GatedQuery::Answered(Ok(())))) => Ok(None),
+        Ok(Ok(dot_agent_deck::daemon_client::GatedQuery::Answered(Err(sentence)))) => Ok(Some(
+            dot_agent_deck::interrupted_work::display_value(&sentence),
+        )),
+        Ok(Ok(dot_agent_deck::daemon_client::GatedQuery::Unsupported)) => Ok(Some(
+            dot_agent_deck::interrupted_work::SAVED_TASK_UNSUPPORTED.to_string(),
+        )),
+    }
+}
+
 /// Dismiss exactly the items `ids` name — never "all", so an item listed
 /// after the person was asked is not dismissed unseen. No pane claim.
 ///

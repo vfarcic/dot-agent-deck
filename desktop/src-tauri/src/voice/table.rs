@@ -1465,6 +1465,7 @@ mod tests {
                     "askRestoreInterrupted",
                     vec!["overview"]
                 ),
+                ("send_saved_task", "sendSavedTask", vec!["overview"]),
                 ("switch_deck", "switchDeck", vec!["deck", "overview"]),
                 // No screens: see the row's own comment — stopping must never
                 // be unavailable.
@@ -2723,6 +2724,7 @@ mod tests {
                 "next_interrupted_reports",
                 "previous_interrupted_reports",
                 "restore_interrupted",
+                "send_saved_task",
                 "switch_deck",
                 "voice_off",
                 "list_commands",

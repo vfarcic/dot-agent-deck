@@ -38,7 +38,7 @@ import { HookBinaryNotices } from "./HookBinaryNotice";
 import { InterruptedWorkBanner, InterruptedWorkDialog } from "./InterruptedWork";
 import { INTERRUPTED_COVERED, listedCount, mayHaveInterrupted, NOTHING_INTERRUPTED, shownInterruptedDialog, type InterruptedDialogControls } from "../lib/interruptedWork";
 import { sameIncarnation } from "../lib/agentKey";
-import { AGENT_GONE_AFTER_RESTART } from "../lib/agentIdentity";
+import { AGENT_GONE_AFTER_RESTART, SAVED_TASK_FAILED, SAVED_TASK_HELD, SAVED_TASK_NONE, SAVED_TASK_SENT, SEND_SAVED_TASK } from "../lib/agentIdentity";
 import { inboxAttentionWords, INBOX_WORDS } from "../lib/inboxWords";
 import { ENDED_ROLE_WORDS, endedRoleOfCard, endedRolesOf } from "../lib/endedRoles";
 import { DeckAttention } from "./DeckAttention";
@@ -87,6 +87,8 @@ export type OverviewAgent = Pick<
   | "incarnation" | "paneId"
   /* PRD #2119 — Generate config reads Update config when the daemon says the project already has one. */
   | "projectConfigExists"
+  /* PRD #1790 decision D4 — the row's Send saved task. */
+  | "savedTaskHeld"
 > & {
   /**
    * HONEST, and optional exactly as `AgentSession.cwd` is. It was optional here
@@ -141,6 +143,7 @@ export function toOverviewAgent(agent: AgentSession): OverviewAgent {
     ...(incarnation ? { incarnation } : {}),
     ...(paneId ? { paneId } : {}),
     ...(projectConfigExists !== undefined ? { projectConfigExists } : {}),
+    ...(agent.savedTaskHeld ? { savedTaskHeld: true } : {}),
     ...withHoldWords(inboxAttentionWords(agent.inbox)),
   };
 }
@@ -785,6 +788,19 @@ interface OverviewStopControls {
 }
 
 const StopControlsContext = createContext<OverviewStopControls | undefined>(undefined);
+
+/**
+ * PRD #1790 decision D4 — Send saved task on a row: which agents hold a saved
+ * task (by deck and agent id), which were sent, each row's last sentence, and
+ * the voice context its button dispatches through.
+ */
+interface SavedTaskControls {
+  held: (agent: Pick<OverviewAgent, "id" | "daemonId" | "savedTaskHeld">) => boolean;
+  /** The row's progress; `undefined` before its button was pressed. */
+  state: (agentId: string) => { pending: boolean; sent: boolean; message?: string } | undefined;
+  voice: Pick<VoiceActionContext, "sendSavedTask" | "reportRefused">;
+}
+const SavedTaskContext = createContext<SavedTaskControls | undefined>(undefined);
 
 /**
  * PR #1451 round 3, change 3 — the number each row shows while voice is on,
@@ -1550,6 +1566,46 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
   const interrupted = runtime.interruptedWork;
   const interruptedControls = useRef<InterruptedDialogControls | undefined>(undefined);
   /*
+    PRD #1790 decision D4 — Send saved task. An agent holds a saved task when
+    its session says so, or when its daemon's automatic restore started it
+    over and has not sent the task yet. One press sends it once; the row then
+    says so and its button is disabled, as the TUI's status line does.
+  */
+  const autoHeld = useMemo(() => {
+    const keys = new Set<string>();
+    for (const [deckId, deck] of Object.entries(interrupted?.decks ?? {})) {
+      const auto = deck.list?.auto_restore;
+      if (auto === undefined || auto.process !== deck.instance) continue;
+      for (const outcome of auto.outcomes ?? []) {
+        if (outcome.saved_task_held && outcome.successor_agent) keys.add(`${deckId}\u0000${outcome.successor_agent}`);
+      }
+    }
+    return keys;
+  }, [interrupted?.decks]);
+  const [savedTasks, setSavedTasks] = useState<Readonly<Record<string, { pending: boolean; sent: boolean; message?: string }>>>({}); // voice-registry-exempt: each row's Send saved task progress, reporting what the press did
+  const savedTaskHeld = useCallback((agent: Pick<OverviewAgent, "id" | "daemonId" | "savedTaskHeld">) => agent.savedTaskHeld === true || autoHeld.has(`${agent.daemonId}\u0000${agent.id}`), [autoHeld]);
+  const sendSavedTask = useCallback((agentId?: string): string | undefined | Promise<string | undefined> => {
+    const send = runtime.sendSavedTask;
+    if (!send) return SAVED_TASK_NONE;
+    const holding = runtime.fleet.flatMap((deck) => deck.agents).filter((agent) => savedTaskHeld(agent) && !savedTasks[agent.id]?.sent);
+    const target = agentId ?? (holding.length === 1 ? holding[0].id : undefined);
+    if (target === undefined) return SAVED_TASK_NONE;
+    if (savedTasks[target]?.pending || savedTasks[target]?.sent) return SAVED_TASK_NONE;
+    setSavedTasks((held) => ({ ...held, [target]: { pending: true, sent: false } }));
+    return send(target).then((refused) => {
+      setSavedTasks((held) => ({ ...held, [target]: refused === undefined ? { pending: false, sent: true, message: SAVED_TASK_SENT } : { pending: false, sent: false, message: refused } }));
+      return undefined;
+    }, () => {
+      setSavedTasks((held) => ({ ...held, [target]: { pending: false, sent: false, message: SAVED_TASK_FAILED } }));
+      return undefined;
+    });
+  }, [runtime.fleet, runtime.sendSavedTask, savedTaskHeld, savedTasks]);
+  const savedTaskControls = useMemo<SavedTaskControls>(() => ({
+    held: savedTaskHeld,
+    state: (agentId) => savedTasks[agentId],
+    voice: { sendSavedTask, reportRefused: setDaemonNotice },
+  }), [savedTaskHeld, savedTasks, sendSavedTask]);
+  /*
     Final reviewer 2 — `I`, the restart notice's Show and "show interrupted
     work" never decide from a list held from before: with one daemon to ask,
     its dialog opens and asks it again, as the TUI's `I` does, even when its
@@ -1754,6 +1810,8 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
          the open dialog's reclaim and dismissals, while the runtime offers
          it; withheld while the New agent dialog is open over the dashboard. */
       ...(interrupted && !newAgent ? { showInterruptedWork, hideInterruptedWork, interruptedDialog } : {}),
+      /* PRD #1790 decision D4 — Send saved task, while the runtime offers it. */
+      ...(runtime.sendSavedTask && !newAgent ? { sendSavedTask } : {}),
       /* PRD #2374 — the cards' members, only while the runtime offers cards;
          `closeCardReview` only while a review is open. */
       ...(cards.shown ? cards.voice : {}),
@@ -2715,7 +2773,7 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
       )}
     </div>
   );
-  return <OpenAgentContext.Provider value={openAgent}><StopControlsContext.Provider value={stopControls}><RowNumbersContext.Provider value={rowNumbers}><RowCardsContext.Provider value={cards.shown ? cards : undefined}>{overviewScreen}</RowCardsContext.Provider></RowNumbersContext.Provider></StopControlsContext.Provider></OpenAgentContext.Provider>;
+  return <SavedTaskContext.Provider value={savedTaskControls}><OpenAgentContext.Provider value={openAgent}><StopControlsContext.Provider value={stopControls}><RowNumbersContext.Provider value={rowNumbers}><RowCardsContext.Provider value={cards.shown ? cards : undefined}>{overviewScreen}</RowCardsContext.Provider></RowNumbersContext.Provider></StopControlsContext.Provider></OpenAgentContext.Provider></SavedTaskContext.Provider>;
 }
 
 /** One deck of the fleet, as {@link AgentOverview} prepares it for rendering. */
@@ -3722,6 +3780,9 @@ function OverviewRow({ agent, hoistedCwd, now, columns }: { agent: OverviewAgent
   const openAgent = useContext(OpenAgentContext);
   const stopControls = useContext(StopControlsContext);
   const openPullRequest = useContext(OpenPullRequest);
+  const savedTask = useContext(SavedTaskContext);
+  /* A row keeps its button, disabled, and its sentence once pressed, after its daemon stops listing the task as held. */
+  const savedTaskState = savedTask ? (savedTask.state(agent.id) ?? (savedTask.held(agent) ? { pending: false, sent: false } : undefined)) : undefined;
   // ONE instant for the whole screen, ticked by `useOverviewClock` so these two
   // cells keep counting between daemon events. Passed down rather than read
   // here so every row on a repaint is relative to the same moment rather than
@@ -3789,6 +3850,23 @@ function OverviewRow({ agent, hoistedCwd, now, columns }: { agent: OverviewAgent
               rest of the row.
             */}
             {rowCard?.entry.needs_you && <span className="overview-needs-you" data-testid="overview-needs-you" title={needsYouSentence(rowCard.entry)}>Needs you</span>}
+            {/*
+              PRD #1790 decision D4 — the deck started this unit over after a
+              restart and holds its saved task: Send saved task posts it once,
+              through the action registry its voice command uses too.
+            */}
+            {savedTask && savedTaskState && (
+              <span className="overview-saved-task" data-testid="overview-saved-task" title={SAVED_TASK_HELD}>
+                <button
+                  type="button"
+                  className="button secondary compact"
+                  data-testid="overview-send-saved-task"
+                  disabled={savedTaskState.pending || savedTaskState.sent}
+                  onClick={() => VOICE_ACTIONS.sendSavedTask.run(savedTask.voice, { agentId: agent.id })}
+                >{SEND_SAVED_TASK}</button>
+                {savedTaskState.message && <span role="status">{savedTaskState.message}</span>}
+              </span>
+            )}
             {(stopControls || (rowCard && rowCards)) && (
               <span className="overview-row-actions">
                 {/*

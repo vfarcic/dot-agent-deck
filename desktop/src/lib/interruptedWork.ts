@@ -131,6 +131,34 @@ export interface InterruptedList {
   items: InterruptedItem[];
   incomplete?: boolean;
   omitted?: number;
+  /** PRD #1790 — what the daemon's automatic restore after its start did; absent from an older daemon. */
+  auto_restore?: AutoRestoreStatus;
+}
+
+/** PRD #1790 — where the daemon's automatic restore is. A newer daemon's phase reads as unknown. */
+export type AutoRestorePhase = "planning" | "running" | "settled" | "held" | "off" | (string & {});
+
+/** PRD #1790 — one agent the automatic restore handled. */
+export interface AutoRestoreOutcome {
+  attempt: string;
+  name?: string;
+  outcome: "restored" | "started_over" | "not_restored" | (string & {});
+  reason?: string;
+  message?: string;
+  successor_agent?: string;
+  /** A started-over unit whose saved task was not sent yet (Send saved task). */
+  saved_task_held?: boolean;
+}
+
+/** PRD #1790 — the daemon's automatic restore, on the interrupted work list (`InterruptedList.auto_restore`). */
+export interface AutoRestoreStatus {
+  /** The daemon process it is of: a client shows it only for the process it is connected to. */
+  process: string;
+  phase: AutoRestorePhase;
+  claimed?: string[];
+  outcomes?: AutoRestoreOutcome[];
+  held?: { reason: string; of_run: string };
+  reason?: string;
 }
 
 interface ShownReport {

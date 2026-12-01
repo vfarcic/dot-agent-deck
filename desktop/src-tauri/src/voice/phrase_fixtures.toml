@@ -1359,6 +1359,16 @@ screen = "overview"
 action = "dismiss_all_interrupted"
 outcome = "dispatch"
 
+# PRD #1790 decision D4 — Send saved task (`send_saved_task`), with no agent
+# named: the one agent on the dashboard holding a saved task gets it. Not yet
+# measured against a live backend.
+[[fixtures]]
+name = "send-saved-task"
+utterance = "send saved task"
+screen = "overview"
+action = "send_saved_task"
+outcome = "dispatch"
+
 [[fixtures]]
 name = "close-counters-hide-stats"
 utterance = "hide the stats"

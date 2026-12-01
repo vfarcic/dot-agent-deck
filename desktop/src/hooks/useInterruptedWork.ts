@@ -178,6 +178,18 @@ export function useInterruptedWork(bridge: DeckBridge, fleet: DeckFleet): Interr
   }, [fetchList, fleet, offered]);
 
   const refresh = useCallback((deckId: string, git = false) => fetchList(deckId, git), [fetchList]);
+  /* PRD #1790 — while a deck's daemon is still bringing agents back after its
+     restart, its list is asked for again each second, so the restart notice
+     follows the automatic restore as the TUI's does. */
+  useEffect(() => {
+    const busy = Object.entries(decks).filter(([, deck]) => {
+      const auto = deck.list?.auto_restore;
+      return auto !== undefined && auto.process === deck.instance && (auto.phase === "planning" || auto.phase === "running");
+    }).map(([deckId]) => deckId);
+    if (busy.length === 0) return;
+    const timer = setTimeout(() => { for (const deckId of busy) void fetchList(deckId, false); }, 1000);
+    return () => clearTimeout(timer);
+  }, [decks, fetchList]);
   const hide = useCallback((deckId: string) => {
     const instance = current.current.get(deckId);
     if (instance !== undefined) setHiddenFor((held) => ({ ...held, [deckId]: instance }));

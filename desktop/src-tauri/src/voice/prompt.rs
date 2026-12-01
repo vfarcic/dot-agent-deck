@@ -767,6 +767,7 @@ pub(crate) mod tests {
                 "next_interrupted_reports".to_string(),
                 "previous_interrupted_reports".to_string(),
                 "restore_interrupted".to_string(),
+                "send_saved_task".to_string(),
                 "switch_deck".to_string(),
                 "voice_off".to_string(),
                 "list_commands".to_string(),

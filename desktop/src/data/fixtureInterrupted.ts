@@ -1,4 +1,5 @@
-import { RECLAIM_REMOVED, RECLAIM_WOULD_REMOVE, REFUSED_NOT_LISTED, REFUSED_PLAIN_AGENT, restoreRefusalSentence, type DismissOutcome, type InterruptedItem, type InterruptedList, type InterruptedReply, type InterruptedShow, type InterruptedTarget, type ReclaimOutcome, type RestoreMode, type RestoreOutcome, type RestoreRefused, type StartOverOutcome } from "../lib/interruptedWork";
+import { SAVED_TASK_NONE } from "../lib/agentIdentity";
+import { RECLAIM_REMOVED, RECLAIM_WOULD_REMOVE, REFUSED_NOT_LISTED, REFUSED_PLAIN_AGENT, restoreRefusalSentence, type DismissOutcome, type InterruptedItem, type InterruptedList, type InterruptedReply, type InterruptedShow, type InterruptedTarget, type ReclaimOutcome, type RestoreMode, type RestoreOutcome, type RestoreRefused, type StartOverOutcome, type AutoRestoreStatus } from "../lib/interruptedWork";
 
 /** 2026-11-19 10:00 UTC, the last journal entry of every fixture item. */
 const LAST_TS = 1_795_082_400_000;
@@ -116,8 +117,28 @@ function fixtureRestoreItemsLong(): InterruptedItem[] {
   return items;
 }
 
-export function fixtureInterruptedWork(enabled: boolean, extra = 0, unread = false, restorable = false, longName = false) {
+/** PRD #1790 — the agent the `interrupted=auto-started-over` scene started over and holds a saved task for: the fixture deck's first agent. */
+export const FIXTURE_SAVED_TASK_AGENT = "planner";
+
+/**
+ * PRD #1790 — the preview daemon's automatic restore, for `automatic`:
+ * `held` after a crash loop, or `started-over`, a unit started over whose
+ * saved task waits for Send saved task (`sent` once it was sent).
+ */
+function fixtureAutoRestore(automatic: "held" | "started-over", process: string, sent: boolean): AutoRestoreStatus {
+  if (automatic === "held") return { process, phase: "held", claimed: [], outcomes: [], held: { reason: "crash-after-restore", of_run: "fixture-crashed-run" } };
+  return {
+    process,
+    phase: "settled",
+    claimed: ["fixture-run/7"],
+    outcomes: [{ attempt: "fixture-run/7", name: "Plan / architecture", outcome: "started_over", reason: "agent-cannot-resume", successor_agent: FIXTURE_SAVED_TASK_AGENT, ...(sent ? {} : { saved_task_held: true }) }],
+  };
+}
+
+export function fixtureInterruptedWork(enabled: boolean, extra = 0, unread = false, restorable = false, longName = false, automatic?: "held" | "started-over") {
   const decks = new Map<string, InterruptedItem[]>();
+  /* PRD #1790 — the agents whose saved task was sent, by deck. */
+  const sentTasks = new Set<string>();
   const items = (target: InterruptedTarget) => {
     let held = decks.get(target.deckId);
     if (!held) {
@@ -130,7 +151,15 @@ export function fixtureInterruptedWork(enabled: boolean, extra = 0, unread = fal
   return {
     list(target: InterruptedTarget): InterruptedReply<InterruptedList> {
       if (!enabled) return { outcome: "unsupported" };
-      return answered(target, { items: items(target).map((item) => structuredClone(item)), ...(unread ? { incomplete: true } : {}) });
+      const auto = automatic ? { auto_restore: fixtureAutoRestore(automatic, target.instance, sentTasks.has(`${target.deckId}\u0000${FIXTURE_SAVED_TASK_AGENT}`)) } : {};
+      return answered(target, { items: items(target).map((item) => structuredClone(item)), ...(unread ? { incomplete: true } : {}), ...auto });
+    },
+    /** PRD #1790 decision D4 — Send saved task, once, for the agent the scene holds a task for. */
+    sendSavedTask(deckId: string, agentId: string): string | undefined {
+      const key = `${deckId}\u0000${agentId}`;
+      if (automatic !== "started-over" || agentId !== FIXTURE_SAVED_TASK_AGENT || sentTasks.has(key)) return SAVED_TASK_NONE;
+      sentTasks.add(key);
+      return undefined;
     },
     show(target: InterruptedTarget, id: string, reportsFrom: number): InterruptedReply<InterruptedShow> {
       if (!enabled) return { outcome: "unsupported" };

@@ -1421,6 +1421,12 @@ export interface AgentPullRequestChecks {
 export interface AgentSession {
   /** HONEST. Per-daemon monotonic integer, so it is unique only within a daemon. */
   id: string;
+  /**
+   * PRD #1790 decision D4 — the deck started this dispatched unit over after
+   * a restart, without its conversation, and holds its saved task until a
+   * person sends it (Send saved task). Absent otherwise.
+   */
+  savedTaskHeld?: boolean;
   /** HONEST. */
   paneId?: string;
   /** HONEST. Orchestration role name, else the agent type. */
@@ -2326,6 +2332,13 @@ export interface DeckRuntimeState {
    * it. Absent where the bridge offers none (a render-only test runtime).
    */
   interruptedWork?: import("./hooks/useInterruptedWork").InterruptedWorkRuntime;
+  /**
+   * PRD #1790 decision D4 — send agent `agentId` the saved task the deck held
+   * when it started the agent over after a restart. Settles with `undefined`
+   * once sent, or the sentence saying why it was not. Absent where the bridge
+   * offers none.
+   */
+  sendSavedTask?: (agentId: string) => Promise<string | undefined>;
   sendTerminalInput: (target: AgentTarget, data: string, precondition?: () => boolean) => Promise<void>;
   resizeTerminal: (target: AgentTarget, cols: number, rows: number) => Promise<void>;
   /**

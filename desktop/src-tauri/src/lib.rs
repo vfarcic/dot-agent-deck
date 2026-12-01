@@ -2112,6 +2112,24 @@ async fn interrupted_work_start_over(
     crate::interrupted_work::start_over(&daemon.client, &instance_id, &id, &agent, dry_run).await
 }
 
+/// PRD #1790 decision D4: send agent `agent_id` on deck `deck_id` the saved
+/// task the deck held when its automatic restore started the agent over.
+/// Answers `None` once it was sent, or the sentence saying why it was not.
+/// Sent with no pane claim: a person's request.
+#[tauri::command]
+async fn send_saved_task(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+    agent_id: String,
+) -> Result<Option<String>, String> {
+    ensure_main_webview(&webview)?;
+    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    crate::interrupted_work::send_saved_task(&daemon.client, &agent_id).await
+}
+
 /// PRD #2374: invoke action `action_id` of the card of agent `agent_id` in
 /// `pane_id` on deck `deck_id`. `instance_id` is the daemon process that
 /// listed the card and `action_token` the version of the action the user was
@@ -8545,6 +8563,7 @@ pub fn run() {
             interrupted_work_dismiss,
             interrupted_work_restore,
             interrupted_work_start_over,
+            send_saved_task,
             desktop_new_agent_options,
             desktop_bootstrap,
             desktop_reconnect_deck,

@@ -1,3 +1,4 @@
+import { SAVED_TASK_NONE } from "../lib/agentIdentity";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createFixtureSnapshot } from "../data/fixture";
 import { FLEET_VIEWS_UNSUPPORTED, createDeckBridge, selectRuntimeMode } from "../lib/bridge";
@@ -813,6 +814,19 @@ export function useDeckRuntime(): DeckRuntimeState {
   }, [fleetPresses, fleetViews, fleetDeckIds]);
   /* PRD #1790 stage 2 — each deck's interrupted work, asked for once per daemon process. */
   const interruptedWork = useInterruptedWork(bridge, fleet);
+  /* PRD #1790 decision D4 — Send saved task, on the deck that runs the agent
+     (the selected deck first, since agent ids are per daemon), then that
+     deck's list asked again so its cards stop offering it. */
+  const sendSavedTask = useMemo(() => (typeof bridge.sendSavedTask === "function"
+    ? async (agentId: string): Promise<string | undefined> => {
+      const deck = fleet.find((one) => one.agents.some((agent) => agent.id === agentId));
+      const deckId = deck?.connection.deckId;
+      if (deckId === undefined) return SAVED_TASK_NONE;
+      const refused = await bridge.sendSavedTask!(deckId, agentId);
+      void interruptedWork?.refresh(deckId);
+      return refused;
+    }
+    : undefined), [bridge, fleet, interruptedWork]);
   const invokeCardAction = useMemo(() => (typeof bridge.invokeCardAction === "function"
     ? (target: AgentCardTarget, actionId: string, options: CardActionOptions) => bridge.invokeCardAction!(target, actionId, options)
     : undefined), [bridge]);
@@ -863,6 +877,7 @@ export function useDeckRuntime(): DeckRuntimeState {
     ...(readCardCatalog ? { readCardCatalog } : {}),
     ...(editCardCatalog ? { editCardCatalog } : {}),
     ...(interruptedWork ? { interruptedWork } : {}),
+    ...(sendSavedTask ? { sendSavedTask } : {}),
     sendTerminalInput,
     resizeTerminal,
     previewWorktreeClose,
