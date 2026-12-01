@@ -34,8 +34,9 @@ describe("saved task voice action", () => {
     expect(entry, "Send saved task must be in VOICE_ACTIONS").toBeDefined();
     expect(entry.voice).toBe(true);
     const sendSavedTask = vi.fn();
-    entry.run({ sendSavedTask }, { agentId: "restored-unit-050" });
-    expect(sendSavedTask).toHaveBeenCalledWith("restored-unit-050");
+    const target = { deckId: "deck-a", agentId: "restored-unit-050", incarnation: "process-a" };
+    entry.run({ sendSavedTask }, target);
+    expect(sendSavedTask).toHaveBeenCalledWith(target);
     const commands = readFileSync(resolve("src-tauri/src/voice/commands.toml"), "utf8");
     expect(commands).toMatch(/id\s*=\s*"send_saved_task"/);
     expect(commands).toMatch(/invoke\s*=\s*"sendSavedTask"/);

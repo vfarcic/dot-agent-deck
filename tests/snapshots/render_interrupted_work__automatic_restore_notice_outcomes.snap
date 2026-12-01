@@ -16,19 +16,19 @@ expression: settled
                                                                                                                                             
                                                                                                                                             
                                                                                                                                             
-                                                                                                                                            
-                                                                                                                                            
                                   ┌ Restart notice ──────────────────────────────────────────────────────┐                                  
                                   │  The deck restarted. Back with their conversations, waiting for you: │                                  
                                   │  restored-coder. Started over without their conversations:           │                                  
-                                  │  fresh-worker. Not brought back: moved-agent — see Interrupted work. │                                  
+                                  │  fresh-worker. fresh-worker: The agent cannot be restored with its   │                                  
+                                  │  conversation yet. Not brought back: moved-agent — see Interrupted   │                                  
+                                  │  work. moved-agent: The agent's folder was moved, is gone, or others │                                  
+                                  │  can write to it.                                                    │                                  
                                   │                                                                      │                                  
                                   │                                                                      │                                  
                                   │  [Dismiss c] [Close]                                                 │                                  
                                   │  j/k scroll · c dismiss · Esc to close                               │                                  
                                   │  3 interrupted items from before the restart · I to show them        │                                  
                                   └──────────────────────────────────────────────────────────────────────┘                                  
-                                                                                                                                            
                                                                                                                                             
                                                                                                                                             
                                                                                                                                             

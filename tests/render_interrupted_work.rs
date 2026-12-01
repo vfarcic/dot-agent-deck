@@ -164,9 +164,9 @@ fn at(shown: &str, needle: &str) -> usize {
 }
 
 /// Scenario: After a restart the daemon supplies restored, started-over and refused outcomes, then a crash-loop hold and a running restore. The TUI names the outcomes and keeps the Interrupted work key available. Before a restart, the build-mismatch prompt and quit dialog describe all three forecast kinds in the shared words.
-#[spec("journal/restore/057")]
+#[spec("journal/restore/111")]
 #[test]
-fn journal_restore_057_restart_notice_renders_automatic_outcomes_and_a_crash_hold() {
+fn journal_restore_111_restart_notice_renders_automatic_outcomes_and_a_crash_hold() {
     use dot_agent_deck::interrupted_work::{
         ComesBack, FORECAST_CONVERSATION, FORECAST_NONE, FORECAST_START_OVER, RestoreReason,
     };

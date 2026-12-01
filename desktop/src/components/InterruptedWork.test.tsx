@@ -188,7 +188,7 @@ describe("saved task control", () => {
     const dispatch = vi.spyOn(entry, "run");
     fireEvent.click(button);
     expect(dispatch).toHaveBeenCalledTimes(1);
-    expect(sendSavedTask).toHaveBeenCalledWith("fresh-unit-050");
+    expect(sendSavedTask).toHaveBeenCalledWith({ deckId: deck.connection.deckId, agentId: "fresh-unit-050", incarnation: "process-b" });
   });
 });
 

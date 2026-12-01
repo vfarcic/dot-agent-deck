@@ -89,8 +89,7 @@ fn squeezed(text: &str) -> String {
 /// Scenario: Open the quit dialog with three agents' restart forecasts on
 /// 140×30, 80×30 and 44×30 terminals. Every forecast sentence reads in full —
 /// on one row at 140 columns, where the dialog widens to fit it, wrapped over
-/// rows where it cannot —
-/// and the `[Detach] [Stop] [Cancel]` buttons and the key hint stay inside
+/// rows where it cannot — and the buttons and full key hint (where width permits) stay inside
 /// the dialog's border. On an 80×18 terminal, too short for every row, the
 /// forecast ends in `…` and the buttons and hint still sit inside the border.
 #[spec("prompt/quit/007")]
@@ -128,7 +127,11 @@ fn quit_007_forecast_reads_in_full_and_buttons_stay_inside_the_border() {
             rows.join("\n")
         );
         assert!(
-            rows[n - 2].contains("Up/Down: navigate"),
+            rows[n - 2].contains(if width >= 80 {
+                "Up/Down: navigate  Enter: confirm  Esc: cancel"
+            } else {
+                "Up/Down: navigate"
+            }),
             "{}",
             rows.join("\n")
         );
@@ -148,7 +151,7 @@ fn quit_007_forecast_reads_in_full_and_buttons_stay_inside_the_border() {
         rows.join("\n")
     );
     assert!(
-        rows[n - 2].contains("Up/Down: navigate"),
+        rows[n - 2].contains("Up/Down: navigate  Enter: confirm  Esc: cancel"),
         "{}",
         rows.join("\n")
     );

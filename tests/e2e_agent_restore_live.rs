@@ -529,9 +529,9 @@ fn project_trust() -> toml::Value {
 }
 
 /// Scenario: Teach interactive Haiku a random fact and leave a task waiting for explicit permission, then stop the sandbox daemon and reopen its TUI. The conversation returns without a keypress, the continuation sentinel stays absent while it waits, and a human resume line makes the agent recall the fact and write that sentinel.
-#[spec("journal/restore/060")]
+#[spec("journal/restore/114")]
 #[test]
-fn journal_restore_060_real_claude_returns_waits_and_recalls_after_a_person_resumes() {
+fn journal_restore_114_real_claude_returns_waits_and_recalls_after_a_person_resumes() {
     skip_unless!(common::check_claude_available());
     DEADLINE.with(|deadline| deadline.set(Some(Instant::now() + TEST_BUDGET)));
     let agent = Agent::Claude;
