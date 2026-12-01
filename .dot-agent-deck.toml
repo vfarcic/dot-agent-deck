@@ -9,7 +9,7 @@ worker_response_timeout_minutes = 120
 # who has credentials for only one provider can still run the team, and so work
 # survives one provider's credits drying up mid-PRD:
 #
-#   mixed      the dogfooding default — four harnesses across two providers
+#   mixed      the dogfooding default — five harnesses across three providers
 #   anthropic  Claude everywhere
 #   GPT        OpenCode on GPT models everywhere
 #
@@ -39,7 +39,7 @@ worker_response_timeout_minutes = 120
 # every later worker is delegated to without its prompt_template and without its
 # clear flag — the daemon logs a warning saying so. Close the tab first.
 
-# Dogfood: mixed agents — orchestrator/coder=claude (Opus), release=claude (Sonnet), reviewer=pi on GPT (`pi-sol`, high thinking), and two GPT harnesses: auditor=opencode, tester=codex — each at xhigh reasoning effort (opencode's comes from the `agent.build.variant` in opencode.json, since its TUI has no CLI flag for it). Flip any role via the commented alternative `command` and `agent` under it, or switch the whole team with `--orchestration 'anthropic'` / `--orchestration 'GPT'`.
+# Dogfood: mixed agents — orchestrator/coder=claude (Opus), reviewer=Antigravity on Gemini (`agy-neon`, gemini-4-neon-high, Gemini API key; issue #2440), release=pi on GPT (`pi-release`, gpt-6.1-sol at low thinking, since release is procedural), and two other GPT harnesses: auditor=opencode, tester=codex — each at xhigh reasoning effort (opencode's comes from the `agent.build.variant` in opencode.json, since its TUI has no CLI flag for it). Flip any role via the commented alternative `command` and `agent` under it, or switch the whole team with `--orchestration 'anthropic'` / `--orchestration 'GPT'`.
 # DO NOT commit a provider outage here. `mixed` has been flipped to all-Claude twice for exhausted OpenAI credits (2026-08-26/09-06, restored by #1024; 2026-09-13, restored by #1079) and each time it silently became a near-duplicate of `anthropic`, removing the cross-provider choice this file exists to offer. One machine's billing state is not a repo-wide default: if a provider is unavailable to you, dispatch with `--orchestration 'anthropic'` instead of editing this.
 [[orchestrations]]
 name = "mixed"
@@ -136,8 +136,10 @@ prompt_template = "Implement the requested change. If the task references a PRD 
 
 [[orchestrations.roles]]
 name = "reviewer"
-command = "devbox run pi-sol"   # pi on GPT (gpt-6.1-sol, high thinking)
-agent = "pi"
+command = "devbox run agy-neon"   # Antigravity on Gemini (gemini-4-neon-high, Gemini API key)
+agent = "agy"
+# command = "devbox run pi-sol"   # pi on GPT (gpt-6.1-sol, high thinking)
+# agent = "pi"
 # command = "devbox run pi-big"   # pi on Opus
 # agent = "pi"
 # command = "devbox run agent-reviewer"   # all-claude default
@@ -181,8 +183,10 @@ Whenever you are blocked or missing critical context — including the out-of-re
 
 [[orchestrations.roles]]
 name = "release"
-command = "devbox run agent-release"
-agent = "claude"
+command = "devbox run pi-release"   # pi on GPT (gpt-6.1-sol, low thinking)
+agent = "pi"
+# command = "devbox run agent-release"   # claude (Sonnet)
+# agent = "claude"
 # command = "devbox run oc-release"
 # agent = "opencode"
 clear = false
@@ -258,7 +262,7 @@ agent = "claude"
 # carries no such coupling it is reused: `agent-reviewer-oc` / `agent-auditor-oc`
 # (gpt-5.5, deliberately a different model from the implementers, mirroring how
 # `mixed` runs its review roles on a different harness) and `oc-release`
-# (gpt-5.4-mini, mirroring `mixed`'s cheaper Sonnet release role).
+# (gpt-5.4-mini, mirroring how `mixed` runs its release role cheaper than its implementers).
 # ---------------------------------------------------------------------------
 [[orchestrations]]
 name = "GPT"

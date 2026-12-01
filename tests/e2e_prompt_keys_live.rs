@@ -1041,7 +1041,7 @@ fn prompt_voice_keys_005_opencode_honours_the_served_keys() {
     exercise_prompt_keys(&launch, &deck, &agent_id, &keys, SENTINEL);
 }
 
-/// Scenario: Open genuine interactive Antigravity on the cheap Flash model with credentials and onboarding seeded into an isolated HOME, dismissing its first-run announcement even when it arrives after the composer. Write the keys served by the daemon through the desktop's attach stream, respecting its delete cap and pause: delete removes exactly the draft tail, clear empties the draft, interrupt stops a visibly streaming beginner gardening guide, and the next turn reports the fixture sentinel with the agent still running.
+/// Scenario: Open genuine interactive Antigravity on the cheap default test model with credentials and onboarding seeded into an isolated HOME, dismissing its first-run announcement even when it arrives after the composer. Write the keys served by the daemon through the desktop's attach stream, respecting its delete cap and pause: delete removes exactly the draft tail, clear empties the draft, interrupt stops a visibly streaming beginner gardening guide, and the next turn reports the fixture sentinel with the agent still running.
 #[spec("prompt/voice-keys/006")]
 #[test]
 fn prompt_voice_keys_006_antigravity_honours_the_served_keys() {
