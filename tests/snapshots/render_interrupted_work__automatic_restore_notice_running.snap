@@ -1,0 +1,45 @@
+---
+source: tests/render_interrupted_work.rs
+assertion_line: 234
+expression: running
+---
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                  ┌ Restart notice ──────────────────────────────────────────────────────┐                                  
+                                  │  The deck restarted. Back with their conversations, waiting for you: │                                  
+                                  │  restored-coder. Started over without their conversations:           │                                  
+                                  │  fresh-worker. Not brought back: moved-agent — see Interrupted work. │                                  
+                                  │  Bringing agents back after the restart…                             │                                  
+                                  │                                                                      │                                  
+                                  │                                                                      │                                  
+                                  │  [Dismiss c] [Close]                                                 │                                  
+                                  │  j/k scroll · c dismiss · Esc to close                               │                                  
+                                  │  3 interrupted items from before the restart · I to show them        │                                  
+                                  └──────────────────────────────────────────────────────────────────────┘                                  
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+The deck restarted. Back with their conversations, waiting for you: restored-coder. Started over without their conversations: fresh-worker. 
+                                                                                                                      [Agents a] [Dismiss c]
+3 interrupted items from before the restart                                                                                    [Show] [Hide]
+ COMMAND  [Command Mode Ctrl+D] [New Agent Ctrl+N] [Close Ctrl+W] [Help ?] [Quit Ctrl+C] [Filter /] [Rename r] [Generate g] [Schedules s]

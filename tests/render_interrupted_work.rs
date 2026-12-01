@@ -163,10 +163,13 @@ fn at(shown: &str, needle: &str) -> usize {
         .unwrap_or_else(|| panic!("the frame shows {needle:?}:\n{shown}"))
 }
 
-/// Scenario: After a restart the daemon supplies restored, started-over and refused outcomes, then a crash-loop hold and a running restore. The TUI names the outcomes and keeps the Interrupted work key available.
+/// Scenario: After a restart the daemon supplies restored, started-over and refused outcomes, then a crash-loop hold and a running restore. The TUI names the outcomes and keeps the Interrupted work key available. Before a restart, the build-mismatch prompt and quit dialog describe all three forecast kinds in the shared words.
 #[spec("journal/restore/057")]
 #[test]
 fn journal_restore_057_restart_notice_renders_automatic_outcomes_and_a_crash_hold() {
+    use dot_agent_deck::interrupted_work::{
+        ComesBack, FORECAST_CONVERSATION, FORECAST_NONE, FORECAST_START_OVER, RestoreReason,
+    };
     use serde_json::json;
     let status = |phase: &str| {
         json!({
@@ -218,7 +221,10 @@ fn journal_restore_057_restart_notice_renders_automatic_outcomes_and_a_crash_hol
         )),
         "{held}"
     );
-    assert!(held.contains("Interrupted work"), "{held}");
+    assert!(
+        popup_text(&held).contains(&squeezed("Interrupted work")),
+        "{held}"
+    );
     insta::assert_snapshot!("automatic_restore_notice_held", held);
     let running = render(status("running"), UiMode::RestartNotice);
     assert!(
@@ -226,6 +232,56 @@ fn journal_restore_057_restart_notice_renders_automatic_outcomes_and_a_crash_hol
         "{running}"
     );
     insta::assert_snapshot!("automatic_restore_notice_running", running);
+
+    let forecast = [
+        ("restored-coder".to_string(), ComesBack::conversation()),
+        (
+            "fresh-worker".to_string(),
+            ComesBack::start_over(RestoreReason::AgentCannotResume),
+        ),
+        (
+            "moved-agent".to_string(),
+            ComesBack::none(RestoreReason::FolderMoved),
+        ),
+    ];
+    let labels: Vec<_> = forecast.iter().map(|(label, _)| label.clone()).collect();
+    let predictions: Vec<_> = forecast.iter().map(|(_, kind)| Some(*kind)).collect();
+    let mismatch = dot_agent_deck::build_version_handshake::render_mismatch_prompt_forecast(
+        Some("old-build"),
+        "new-build",
+        &labels,
+        &predictions,
+    );
+    let quit = text(&dot_agent_deck::ui::render_quit_confirm_forecast_to_buffer(
+        1, &forecast, 140, 40,
+    ));
+    assert!(
+        mismatch.contains("Restarting to upgrade restarts these agents:"),
+        "{mismatch}"
+    );
+    assert!(
+        quit.contains("When the deck starts again after Stop:"),
+        "{quit}"
+    );
+    let lines: Vec<_> = labels
+        .iter()
+        .zip([FORECAST_CONVERSATION, FORECAST_START_OVER, FORECAST_NONE])
+        .map(|(label, words)| format!("{label} — {words}"))
+        .collect();
+    for line in &lines {
+        assert!(
+            mismatch.contains(line),
+            "build-mismatch prompt must show {line:?}:\n{mismatch}"
+        );
+    }
+    insta::assert_snapshot!("automatic_restore_mismatch_forecast", mismatch);
+    for line in &lines {
+        assert!(
+            popup_text(&quit).contains(&squeezed(line)),
+            "quit dialog must show {line:?}:\n{quit}"
+        );
+    }
+    insta::assert_snapshot!("automatic_restore_quit_forecast", quit);
 }
 
 /// Scenario: A deck restart left one interrupted unit. On the dashboard the

@@ -598,15 +598,20 @@ fn journal_restore_060_real_claude_returns_waits_and_recalls_after_a_person_resu
         .with_env("DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS", "900")
         .with_env("PATH", &fixture.path)
         .launch_with_fixture("minimal");
-    let restored = fixture.restored();
-    let id = string(&restored, "id");
-    let next = fixture.attempt(&id, Some(&string(&old, "attempt")));
-    assert_eq!(fixture.session(&next), session, "same native conversation");
+    // The old attach path can remain on disk after shutdown. Observe the
+    // replacement TUI before querying it: launch returns while its lazy
+    // daemon start is still in flight, and a connect to that stale path
+    // would otherwise panic instead of waiting for the restore.
     grid(
         &attached,
         "restored named pane without a keypress",
         |frame| common::label_in_box_top_border(frame, name),
     );
+    eprintln!("automatic restore: named pane returned without a keypress");
+    let restored = fixture.restored();
+    let id = string(&restored, "id");
+    let next = fixture.attempt(&id, Some(&string(&old, "attempt")));
+    assert_eq!(fixture.session(&next), session, "same native conversation");
     let pane = string(&restored, "pane_id_env");
     assert!(
         common::wait_until(turn(), || {
@@ -630,6 +635,7 @@ fn journal_restore_060_real_claude_returns_waits_and_recalls_after_a_person_resu
         !common::wait_until(Duration::from_secs(12), || continue_path.exists()),
         "restored agent continued without the person's instruction"
     );
+    eprintln!("automatic restore: continuation sentinel absent for 12 seconds after idle");
     assert!(
         files_holding(&fixture.repo, word.as_bytes()).is_empty(),
         "fixture must not let recall read the codename from a worktree file"
@@ -646,6 +652,7 @@ fn journal_restore_060_real_claude_returns_waits_and_recalls_after_a_person_resu
         &continue_name,
     );
     common::wait_for_file_trimmed_eq(&continue_path, &word, turn()).unwrap();
+    eprintln!("automatic restore: conversation fact recalled after the person typed Resume");
     fixture.wait_idle(&id, &attached);
     assert_eq!(fixture.records().len(), 1, "one resumed agent");
     command_mode(&attached);

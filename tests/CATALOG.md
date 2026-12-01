@@ -1294,12 +1294,12 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** reading the operating system's boot id.
 - **Platform coverage:** mac+linux.
 
-##### journal/restore/057 — The restart notice names automatic outcomes and a crash-loop hold.
+##### journal/restore/057 — The restart notice names automatic outcomes and a crash-loop hold, and restart prompts explain the forecast.
 
 - **Layer:** L1 TestBackend and insta (`tests/render_interrupted_work.rs`); desktop vitest (`desktop/src/components/InterruptedWork.test.tsx`, `desktop/src/components/UpgradeDialog.test.tsx`, `desktop/src/lib/autoRestore.test.ts`) and Playwright fixture (`desktop/e2e/interrupted-work.spec.ts`).
 - **Agent:** none; injected daemon outcomes and forecasts.
-- **Asserts:** restored, started-over and refused outcomes render by name; running and held states explain what happened; the work-list control remains available; desktop restart dialogs describe the forecast; shared words match Rust constants.
-- **Does not assert:** the TUI build-mismatch prompt's forecast (its private renderer takes names only) or quit-dialog forecasts (the public renderer takes the selected option, with no live forecast input); daemon planning (`046`–`056`).
+- **Asserts:** restored, started-over and refused outcomes render by name; running and held states explain what happened; the work-list control remains available; the TUI build-mismatch prompt, quit dialog and desktop restart dialogs describe all three forecast kinds; shared words match Rust constants.
+- **Does not assert:** fetching a forecast from a live daemon; daemon planning (`046`–`056`).
 - **Platform coverage:** mac+linux.
 
 ##### journal/restore/058 — TUI startup restores the conversation and its saved shell without input.

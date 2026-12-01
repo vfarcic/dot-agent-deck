@@ -1,0 +1,15 @@
+---
+source: tests/render_interrupted_work.rs
+assertion_line: 277
+expression: mismatch
+---
+⚠  Daemon version mismatch  (3 agent(s) running)
+   running daemon:  old-build
+   this binary:     new-build
+
+   Restarting to upgrade restarts these agents:
+   restored-coder — back with its conversation, waiting for you
+   fresh-worker — starts over without its conversation; its saved task is not sent
+   moved-agent — will not come back
+
+   [S] restart daemon and continue   [any other key] keep current daemon

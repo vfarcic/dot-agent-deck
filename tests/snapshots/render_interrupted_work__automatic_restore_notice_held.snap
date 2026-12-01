@@ -1,0 +1,45 @@
+---
+source: tests/render_interrupted_work.rs
+assertion_line: 228
+expression: held
+---
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                  ┌ Restart notice ──────────────────────────────────────────────────────┐                                  
+                                  │  The deck stopped unexpectedly soon after it last restored agents, so│                                  
+                                  │  this time it did not bring them back. They are listed in Interrupted│                                  
+                                  │  work.                                                               │                                  
+                                  │                                                                      │                                  
+                                  │                                                                      │                                  
+                                  │  [Dismiss c] [Close]                                                 │                                  
+                                  │  j/k scroll · c dismiss · Esc to close                               │                                  
+                                  │  3 interrupted items from before the restart · I to show them        │                                  
+                                  └──────────────────────────────────────────────────────────────────────┘                                  
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+                                                                                                                                            
+The deck stopped unexpectedly soon after it last restored agents, so this time it did not bring them back. They are listed in Interrupted wo
+                                                                                                                      [Agents a] [Dismiss c]
+3 interrupted items from before the restart                                                                                    [Show] [Hide]
+ COMMAND  [Command Mode Ctrl+D] [New Agent Ctrl+N] [Close Ctrl+W] [Help ?] [Quit Ctrl+C] [Filter /] [Rename r] [Generate g] [Schedules s]
