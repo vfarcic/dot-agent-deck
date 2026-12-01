@@ -125,6 +125,10 @@ pub const REFUSED_AGENT_CANNOT_RESUME: &str = "agent-cannot-resume";
 /// and a refusal share (audit S2).
 pub const CLAIM_SUFFIX: &str = ".claim";
 
+/// #2492: the most bytes of an acknowledgement [`ack_witness`] reads: a
+/// program name, a path and a length.
+const MAX_ACK_BODY: u64 = 8 * 1024;
+
 /// The longest resume token the shim accepts.
 const MAX_TOKEN_LEN: usize = 64;
 
@@ -457,7 +461,7 @@ fn plan_with(
     // for another program is left in the environment for it.
     let (mut resumed, mut remove_env) = if resume.agent.as_deref() == Some(name) {
         (
-            resume_args(name, dir, &args, resume),
+            resume_args(name, dir, &args, resume, env),
             RESUME_ENV_KEYS.iter().map(OsString::from).collect(),
         )
     } else {
@@ -515,6 +519,7 @@ fn resume_args(
     dir: &Path,
     args: &[OsString],
     request: &ResumeRequest,
+    env: Option<&EnvMap>,
 ) -> Vec<OsString> {
     let Some(token) = request.token.as_deref().filter(|t| is_resume_token(t)) else {
         return Vec::new();
@@ -532,7 +537,15 @@ fn resume_args(
     let Ok(acks) = open_acks(dir, true) else {
         return Vec::new();
     };
-    settle(&acks, token, name, spec, request.session.as_deref(), args)
+    settle(
+        &acks,
+        token,
+        name,
+        spec,
+        request.session.as_deref(),
+        args,
+        env,
+    )
 }
 
 #[cfg(not(unix))]
@@ -541,6 +554,7 @@ fn resume_args(
     _dir: &Path,
     _args: &[OsString],
     _request: &ResumeRequest,
+    _env: Option<&EnvMap>,
 ) -> Vec<OsString> {
     Vec::new()
 }
@@ -637,6 +651,7 @@ fn settle(
     spec: Option<&crate::agent_registry::ResumeSpec>,
     session: Option<&str>,
     args: &[OsString],
+    env: Option<&EnvMap>,
 ) -> Vec<OsString> {
     if count_entries(acks, MAX_ACK_ENTRIES) >= MAX_ACK_ENTRIES {
         return Vec::new();
@@ -658,10 +673,65 @@ fn settle(
         let _ = publish(acks, token, &format!("{token}{REFUSED_SUFFIX}"), reason);
         return Vec::new();
     }
-    match (spec, publish(acks, token, token, name)) {
+    let body = applied_body(name, spec, session, env);
+    match (spec, publish(acks, token, token, &body)) {
         (Some(spec), Ok(())) => spec.args(session),
         _ => Vec::new(),
     }
+}
+
+/// #2492: the body of an applied resume's acknowledgement: the program, and,
+/// for an agent confirmed from its own store
+/// ([`crate::agent_registry::StoreWitness`]), the file it keeps the
+/// conversation in and that file's length now, before the agent is started,
+/// one per line ([`ack_witness`] reads them). The file is found in the
+/// agent's own environment `env`, after any script or launcher; with no
+/// environment read exactly, no file found, or a path that is not one line
+/// of UTF-8, the body is the program alone and the restore is not
+/// confirmed from the store.
+#[cfg(unix)]
+fn applied_body(
+    name: &str,
+    spec: Option<&crate::agent_registry::ResumeSpec>,
+    session: &str,
+    env: Option<&EnvMap>,
+) -> String {
+    let mark = || {
+        let witness = spec?.witness?;
+        let path = witness.locate(env?, session)?;
+        let text = path.to_str().filter(|p| !p.contains(['\n', '\r']))?;
+        let len = std::fs::symlink_metadata(&path)
+            .ok()
+            .filter(|meta| meta.is_file())?
+            .len();
+        Some(format!("{name}\n{text}\n{len}"))
+    };
+    mark().unwrap_or_else(|| name.to_string())
+}
+
+/// #2492: the witness file and its length at the agent's start, as the
+/// applied acknowledgement of `token` names them ([`applied_body`]); `None`
+/// for one that names none, or that cannot be read (a regular file, at most
+/// [`MAX_ACK_BODY`] bytes, never through a link).
+#[cfg(unix)]
+pub(crate) fn ack_witness(
+    acks: &crate::platform::trusted_dir::TrustedDir,
+    token: &str,
+) -> Option<(PathBuf, u64)> {
+    use std::io::Read;
+    let mut body = String::new();
+    acks.open_regular(token)
+        .ok()?
+        .take(MAX_ACK_BODY)
+        .read_to_string(&mut body)
+        .ok()?;
+    let mut lines = body.strip_suffix('\n')?.split('\n');
+    let (_program, path, len) = (lines.next()?, lines.next()?, lines.next()?);
+    if lines.next().is_some() {
+        return None;
+    }
+    let path = PathBuf::from(path);
+    Some((path, len.parse().ok()?)).filter(|(path, _)| path.is_absolute())
 }
 
 /// Write `body` and a newline to a staging file beside `name` in `acks`,
@@ -1468,7 +1538,15 @@ mod tests {
         std::fs::rename(&acks, &moved).unwrap();
         std::os::unix::fs::symlink(&elsewhere, &acks).unwrap();
         let spec = crate::agent_registry::spec(&crate::event::AgentType::ClaudeCode).resume;
-        let args = settle(&held, "held-token", "claude", spec, Some(RESUME_ID), &[]);
+        let args = settle(
+            &held,
+            "held-token",
+            "claude",
+            spec,
+            Some(RESUME_ID),
+            &[],
+            None,
+        );
         assert_eq!(args, os(&["--resume", RESUME_ID]));
         assert!(moved.join("held-token").is_file());
         assert!(moved.join("held-token.claim").is_file());
@@ -1477,6 +1555,57 @@ mod tests {
             open_acks(&f.shim, true).is_err(),
             "a link where the directory was is refused"
         );
+    }
+
+    /// #2492: an applied Codex resume names, in its acknowledgement, the
+    /// conversation's rollout file in the Codex home the agent's own
+    /// environment names, and its length before Codex started; the daemon
+    /// reads both back. With no environment, or no such file, it names the
+    /// program alone and nothing is read back.
+    #[test]
+    fn an_applied_codex_resume_marks_its_rollout_file() {
+        let f = fixture();
+        let held = open_acks(&f.shim, true).unwrap();
+        let spec = crate::agent_registry::spec(&crate::event::AgentType::Codex).resume;
+        let codex_home = f.telemetry.join("codex-home");
+        let day = codex_home.join("sessions/2026/11/30");
+        std::fs::create_dir_all(&day).unwrap();
+        let rollout = day.join(format!("rollout-2026-11-30T13-13-47-{RESUME_ID}.jsonl"));
+        std::fs::write(&rollout, "{}\n{}\n").unwrap();
+        let env: EnvMap = [("CODEX_HOME".to_string(), codex_home.display().to_string())].into();
+        let args = settle(
+            &held,
+            "codex-token",
+            "codex",
+            spec,
+            Some(RESUME_ID),
+            &[],
+            Some(&env),
+        );
+        assert_eq!(args, os(&["resume", RESUME_ID]));
+        assert_eq!(ack_state(&held, "codex-token"), AckState::Resumed);
+        assert_eq!(ack_witness(&held, "codex-token"), Some((rollout, 6)));
+
+        for (token, env) in [
+            ("no-env-token", None),
+            (
+                "no-file-token",
+                Some(EnvMap::from([("HOME".to_string(), "/nowhere".to_string())])),
+            ),
+        ] {
+            let args = settle(
+                &held,
+                token,
+                "codex",
+                spec,
+                Some(RESUME_ID),
+                &[],
+                env.as_ref(),
+            );
+            assert_eq!(args, os(&["resume", RESUME_ID]), "{token}");
+            assert_eq!(ack_state(&held, token), AckState::Resumed, "{token}");
+            assert_eq!(ack_witness(&held, token), None, "{token}");
+        }
     }
 
     /// PRD #1790 stage 3 (audit S3): a minted token names its expiry; one past

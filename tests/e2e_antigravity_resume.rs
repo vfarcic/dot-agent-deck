@@ -37,9 +37,9 @@ fn launch_test_shell(root: &Path) -> std::path::PathBuf {
 }
 
 /// Scenario: A pane runs a launcher script that first asks agy for its version and then starts it by name with a one-shot resume request, as a restore spawn carries one. The daemon's launch shim gives the agy stand-in `--conversation <id>` in front of the script's own arguments and acknowledges it privately, the version call claims nothing, and the stand-in's first prompt hook, with no SessionStart as real agy sends on resume, shows on the card and is recorded under the requested conversation.
-#[spec("journal/restore/046")]
+#[spec("journal/restore/080")]
 #[test]
-fn journal_restore_046_an_agy_started_by_a_script_resumes_through_the_shim() {
+fn journal_restore_080_an_agy_started_by_a_script_resumes_through_the_shim() {
     let scratch = common::harness_tempdir().unwrap();
     let bin = scratch.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
