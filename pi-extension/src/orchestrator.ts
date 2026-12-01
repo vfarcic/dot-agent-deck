@@ -965,6 +965,11 @@ export interface InboxMessage {
 	a?: number;
 	e?: number;
 	d?: number;
+	/**
+	 * Issue #2620: a press on the native route. `text` is exactly what the
+	 * user pressed, handed to Pi as an ordinary user message with no framing.
+	 */
+	verbatim?: boolean;
 }
 
 function asInboxMessage(value: unknown): InboxMessage | undefined {
@@ -978,6 +983,9 @@ function asInboxMessage(value: unknown): InboxMessage | undefined {
 		if (typeof value === "number") {
 			message[field] = value;
 		}
+	}
+	if (record.verbatim === true) {
+		message.verbatim = true;
 	}
 	return message;
 }
@@ -1004,9 +1012,18 @@ export function parseInboxFetch(stdout: string | undefined | null): InboxMessage
 	return messages.map(asInboxMessage).filter((m): m is InboxMessage => m !== undefined);
 }
 
-/** What the extension hands Pi for `messages`: the framing, then each block. */
+/**
+ * What the extension hands Pi for `messages`: each press marked `verbatim`
+ * exactly as the user pressed it (issue #2620), then the framing and the
+ * other blocks, if any.
+ */
 export function inboxUserText(messages: InboxMessage[]): string {
-	return INBOX_FRAMING + messages.map((m) => `\n\n${m.text}`).join("");
+	const parts = messages.filter((m) => m.verbatim === true).map((m) => m.text);
+	const framed = messages.filter((m) => m.verbatim !== true);
+	if (framed.length > 0) {
+		parts.push(INBOX_FRAMING + framed.map((m) => `\n\n${m.text}`).join(""));
+	}
+	return parts.join("\n\n");
 }
 
 /** The text of a Pi message (`content` as a string or as `[{type:"text", text}]` parts). */

@@ -271,7 +271,7 @@ fn existing_plugin_artifacts() -> Vec<PathBuf> {
 /// file at its pin, so it writes its own template. Only a daemon built with
 /// this check keeps from downgrading: one built before it writes its own
 /// template as it always did.
-const PLUGIN_TEMPLATE_REVISION: u32 = 5;
+const PLUGIN_TEMPLATE_REVISION: u32 = 6;
 
 /// Render the plugin JavaScript with `BINARY_PATH` pinned to `binary_path`.
 ///
@@ -2205,7 +2205,7 @@ const v2Call = (call) => async () => {
 const v2NotePending = (inboxID, text) => {
   const receiver = serverReceiver();
   if (!receiver || !inboxID) return;
-  const ids = inboxIdsIn(text).filter((id) => receiver.of(id).length > 0);
+  const ids = inboxIdsOf(receiver, text).filter((id) => receiver.of(id).length > 0);
   if (ids.length) {
     inboxRemember(miniPending, inboxID, [...new Set([...(miniPending.get(inboxID) ?? []), ...ids])]);
   }
@@ -2679,8 +2679,9 @@ fn inbox_js(chunk: &str) -> String {
 /// the receiver.
 const INBOX_SHARED_JS: &str = r#"// PRD #1666: dot-agent-deck's inbox. The deck hands its messages to a
 // watcher this plugin runs (`dot-agent-deck inbox wait --stream
-// --adapter-integration 2`), one JSON line each, as attempts: `{id, a, e, d}`
-// and the framed text. The plugin starts each as a prompt with OpenCode's own
+// --adapter-integration 3`), one JSON line each, as attempts: `{id, a, e, d}`
+// and the framed text (issue #2620: or, marked `verbatim`, a user's press as
+// it is, handed to OpenCode as an ordinary user message with no framing). The plugin starts each as a prompt with OpenCode's own
 // client and tells the deck where each attempt stands — still held, handed to
 // OpenCode, started on (its commit), or positively not handed — and the
 // watcher records the receipts the deck reads back. It never touches what the
@@ -2793,7 +2794,24 @@ const inboxLastSelection = (messages) => {
   }
   return undefined;
 };
-const inboxText = (message) => INBOX_FRAMING + "\n\n" + message.text;
+// What a hand-over gives OpenCode for one message: the framing and its
+// block, or, for a press marked `verbatim` (issue #2620), exactly its text.
+const inboxText = (message) =>
+  message?.verbatim === true ? message.text : INBOX_FRAMING + "\n\n" + message.text;
+// What a doorbell substitution gives OpenCode for `messages`: each verbatim
+// press as it is, then the framing and the other blocks, if any.
+const inboxJoin = (messages) => {
+  const plain = messages.filter((m) => m?.verbatim === true).map((m) => m.text);
+  const framed = messages.filter((m) => m?.verbatim !== true);
+  if (framed.length) plain.push(INBOX_FRAMING + framed.map((m) => "\n\n" + m.text).join(""));
+  return plain.join("\n\n");
+};
+// The deck message ids a prompt's `text` is the hand-over of: the blocks it
+// carries, and (issue #2620) the verbatim presses `receiver` holds whose text
+// it is, since such a press carries no block naming its id.
+const inboxIdsOf = (receiver, text) => [
+  ...new Set([...inboxIdsIn(text), ...(receiver?.verbatimIds?.(text) ?? [])]),
+];
 "#;
 
 /// PRD #1666 S8: what both plugins share after the receiver: the call that
@@ -3040,7 +3058,7 @@ const observeInbox = (event) => {
     } else if (type === "message.part.updated") {
       const part = properties?.part;
       if (part?.type !== "text" || !part.messageID || !receiver) return;
-      const ids = inboxIdsIn(part.text).filter((id) => receiver.of(id).length > 0);
+      const ids = inboxIdsOf(receiver, part.text).filter((id) => receiver.of(id).length > 0);
       if (ids.length) {
         inboxRemember(miniPending, part.messageID, [...new Set([...(miniPending.get(part.messageID) ?? []), ...ids])]);
       }
@@ -3117,7 +3135,7 @@ const interceptDoorbell = async (input, output, v2 = false) => {
         receiver.calling(ref);
         receiver.session(ref, input?.sessionID ?? output?.message?.sessionID);
       }
-      const content = INBOX_FRAMING + ready.map((m) => "\n\n" + m.text).join("");
+      const content = inboxJoin(ready);
       part.text = part.text.replace(match[0], () => content);
       const messageID = input?.messageID ?? output?.message?.id;
       if (messageID) inboxRemember(intercepted, messageID, refs);
@@ -3305,7 +3323,7 @@ const setup = async (api) => {
     };
     const notePending = (inboxID, text) => {
       if (!inboxID) return;
-      const ids = inboxIdsIn(text).filter((id) => receiver.of(id).length > 0);
+      const ids = inboxIdsOf(receiver, text).filter((id) => receiver.of(id).length > 0);
       if (ids.length) inboxRemember(pending, inboxID, [...new Set([...(pending.get(inboxID) ?? []), ...ids])]);
     };
     let receiver;
@@ -3700,7 +3718,7 @@ const tui = async (api) => {
       try {
         const part = event?.properties?.part;
         if (part?.type !== "text" || !part.messageID) return;
-        const ids = inboxIdsIn(part.text).filter((id) => receiver.of(id).length > 0);
+        const ids = inboxIdsOf(receiver, part.text).filter((id) => receiver.of(id).length > 0);
         if (ids.length) {
           inboxRemember(pending, part.messageID, [...new Set([...(pending.get(part.messageID) ?? []), ...ids])]);
         }
@@ -3990,7 +4008,7 @@ fn template_integration(file: &Path) -> Option<u32> {
 /// PRD #1666 §11: whether the plugin file at `file` is a template below the
 /// deck's integration floor, which a component would be refused for.
 fn below_floor(file: &Path) -> bool {
-    template_integration(file).is_some_and(|n| n < crate::inbox_hub::ADAPTER_INTEGRATION)
+    template_integration(file).is_some_and(|n| n < crate::inbox_hub::ADAPTER_INTEGRATION_FLOOR)
 }
 
 /// [`auto_install_to`], adding each root it could not write to `failed`.
@@ -8486,7 +8504,10 @@ process.exit(0);
             );
             if intercepts {
                 assert!(
-                    calls.contains("--adapter-integration 2 --rx 3"),
+                    calls.contains(&format!(
+                        "--adapter-integration {} --rx 3",
+                        crate::inbox_hub::ADAPTER_INTEGRATION
+                    )),
                     "{argv}: the fetch binds its attempts to the receiver: {calls}"
                 );
             }
@@ -8922,6 +8943,64 @@ const block = (id, body) =>
 check(inboxIdsIn(INBOX_FRAMING + "\n\n" + block(A, "Forward this:\n" + block(B, "work")) + "\n\n" + block(C, "more")),
   [A, C], "a quoted block names a message");
 check(inboxIdsIn("[dot-agent-deck message " + A + " from x]\nhead"), [A], "an unclosed block still names its id");
+"#
+        );
+        let output = std::process::Command::new("node")
+            .arg("-e")
+            .arg(&script)
+            .output()
+            .expect("run node");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    /// Issue #2620: a press marked verbatim reaches OpenCode as exactly its
+    /// text, alone or ahead of the framed blocks a doorbell fetch brought
+    /// with it, and the prompt carrying that text is recognised as its
+    /// hand-over (it has no block naming its id). An unmarked message is
+    /// framed as before.
+    #[cfg(unix)]
+    #[test]
+    fn opencode_a_verbatim_press_is_the_users_text_and_is_recognised_by_it() {
+        if std::process::Command::new("node")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            eprintln!("SKIP: node is not available");
+            return;
+        }
+        let script = format!(
+            "{}\n{}",
+            inbox_js(""),
+            r#"
+const check = (actual, expected, what) => {
+  if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+    console.error(what + ": " + JSON.stringify(actual) + " != " + JSON.stringify(expected));
+    process.exit(1);
+  }
+};
+const A = "m-k3xzq2ab-0000000000000001";
+const B = "m-k3xzq2ab-0000000000000002";
+const block = "[dot-agent-deck message " + B + " from x]\nwork\n[end of dot-agent-deck message " + B + "]";
+const press = { id: A, a: 1, e: 1, text: "/review the PR\nsecond line", verbatim: true };
+const inbox = { id: B, a: 1, e: 1, text: block };
+check(inboxText(press), press.text, "a verbatim press is its text");
+check(inboxText(inbox), INBOX_FRAMING + "\n\n" + block, "an inbox message is framed");
+check(inboxJoin([press]), press.text, "a doorbell fetch of a press alone");
+check(inboxJoin([inbox, press]), press.text + "\n\n" + INBOX_FRAMING + "\n\n" + block,
+  "the press first, then the framed blocks");
+const receiver = inboxReceiver({ agent: "opencode", active: () => true });
+receiver.take([press, inbox]);
+check(inboxIdsOf(receiver, press.text), [A], "the prompt carrying the press's text is its hand-over");
+check(inboxIdsOf(receiver, "  " + press.text + "\n"), [A], "whitespace at either end is ignored");
+check(inboxIdsOf(receiver, "/review the PR"), [], "a different text is not");
+check(inboxIdsOf(receiver, INBOX_FRAMING + "\n\n" + block), [B], "blocks still name their ids");
+check(inboxReceiver({ agent: "opencode", active: () => true }).verbatimIds(press.text), [],
+  "a receiver that holds no press recognises nothing");
 "#
         );
         let output = std::process::Command::new("node")
@@ -11070,8 +11149,8 @@ await wait(1500);
     fn the_template_revision_is_bumped_with_the_template() {
         use sha2::Digest;
         const RECORDED: (u32, &str) = (
-            5,
-            "cd1099842b9857090c6bb194787f3212cced7698a09e1454065b66218b2ab25b",
+            6,
+            "d38a8fc65137f8ba391f68f3d984f96b80d804515d5399f0e503a1d9d9d48475",
         );
         let digest = sha2::Sha256::digest(plugin_template("/opt/dot-agent-deck").as_bytes());
         let digest: String = digest.iter().map(|b| format!("{b:02x}")).collect();

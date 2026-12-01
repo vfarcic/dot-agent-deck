@@ -7058,7 +7058,7 @@ fn handle_inbox_fetch(
     if let Some(rx) = req.rx {
         if req
             .adapter_integration
-            .is_none_or(|declared| declared < crate::inbox_hub::ADAPTER_INTEGRATION)
+            .is_none_or(|declared| declared < crate::inbox_hub::ADAPTER_INTEGRATION_FLOOR)
         {
             registry.inbox().refuse_old_adapter(&req.pane_id, agent_id);
             return crate::event::InboxWaitReply::refused(
@@ -7979,6 +7979,10 @@ async fn run_hook_loop_with_limits(
                                     }
                                     let arm = crate::inbox_hub::ReceiptArm {
                                         adapter_integration: req.adapter_integration,
+                                        verbatim: req.forwards_verbatim
+                                            && req.adapter_integration.is_some_and(|declared| {
+                                                declared >= crate::inbox_hub::VERBATIM_INTEGRATION
+                                            }),
                                         doorbell_only: req.doorbell_only,
                                         resumed: req.resumed,
                                         hook_integration: req.hook_integration,
@@ -15346,6 +15350,7 @@ mod hook_ingestion_tests {
             doorbell_only: false,
             resumed: false,
             hook_integration: None,
+            forwards_verbatim: false,
         };
         use crate::event::{InboxComponent::*, InboxWaitMode::*};
         for source in ["fork", "resume"] {

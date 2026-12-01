@@ -99,11 +99,32 @@ pub const LATE_ACK_MAX_RECORDS: usize = 256;
 /// hand-overs is remembered for a late ack.
 pub const LATE_ACK_MEMORY: Duration = Duration::from_secs(60 * 60);
 
-/// PRD #1666 §11: the integration the deck's hand-over components declare
-/// (`--adapter-integration`). A component the receipt policy covers that
-/// declares less, or nothing, is refused: its generation's mail waits queued
-/// and its card says the integration is out of date.
-pub const ADAPTER_INTEGRATION: u32 = 2;
+/// PRD #1666 §11: the integration this binary's hand-over components declare
+/// (`--adapter-integration`, filled into the receiver's
+/// `INBOX_ADAPTER_INTEGRATION`). Issue #2620 raised it to
+/// [`VERBATIM_INTEGRATION`]; the floor a component is refused below stays
+/// [`ADAPTER_INTEGRATION_FLOOR`], so an integration an older deck wrote keeps
+/// working against this daemon.
+pub const ADAPTER_INTEGRATION: u32 = 3;
+
+/// PRD #1666 §11: the lowest integration a component the receipt policy
+/// covers may declare. One that declares less, or nothing, is refused: its
+/// generation's mail waits queued and its card says the integration is out
+/// of date.
+pub const ADAPTER_INTEGRATION_FLOOR: u32 = 2;
+
+/// Issue #2620: the first integration whose receiver honours a hand-out
+/// marked `verbatim` ([`crate::event::InboxDelivery::verbatim`]): it hands
+/// the agent `text` as it is, without the inbox framing, as an ordinary user
+/// message, and recognises that message as the hand-over when the agent
+/// starts on it. The deck marks a message verbatim only for a receiver that
+/// declared this or above and whose watcher said it forwards the mark
+/// ([`crate::event::InboxWaitRequest::forwards_verbatim`]).
+pub const VERBATIM_INTEGRATION: u32 = 3;
+
+/// Issue #2620: how many verbatim marks the hub keeps at once
+/// ([`InboxHub::post_verbatim_where`]); the oldest mark goes first.
+pub const MAX_VERBATIM_MARKS: usize = 1024;
 
 /// PRD #1666 part 2 §2.7: the one-shot receipt integration every one-shot
 /// receiver of this binary declares — Claude's once-waiter and its prompt
@@ -665,6 +686,13 @@ struct HubState {
     /// daemon opened one ([`InboxHub::set_retained_store`]). Rank R5: taken
     /// only under this lock or with nothing ranked held.
     retained: Option<Arc<crate::retained_store::RetainedStore>>,
+    /// Issue #2620: the messages posted to be handed over verbatim (a press
+    /// on the native route), oldest first, at most [`MAX_VERBATIM_MARKS`].
+    /// Only a stream hand-out to a receiver that honours the mark, and only
+    /// a message's first, unmarked attempt, is rendered as its body alone
+    /// ([`engine`]'s `issue_to`); every other reading of the message is the
+    /// ordinary block.
+    verbatim: std::collections::VecDeque<String>,
 }
 
 impl HubState {
@@ -986,6 +1014,7 @@ impl InboxHub {
                 ),
                 torn_logged: false,
                 retained: None,
+                verbatim: std::collections::VecDeque::new(),
             }),
             spill_manifest: Mutex::new(None),
             state_dir: Mutex::new(None),
@@ -1136,7 +1165,7 @@ impl InboxHub {
     /// Post one direct message and hand it straight to an armed waiter if the
     /// recipient has one.
     pub fn post_direct(&self, to: Recipient, content: Content) -> Result<MessageId, PostError> {
-        self.post_with(to, content, Inbox::post_direct, None, None)
+        self.post_with(to, content, Inbox::post_direct, None, None, false)
     }
 
     /// [`Self::post_direct`] for a message bound to an agent generation that
@@ -1149,7 +1178,54 @@ impl InboxHub {
         content: Content,
         live: &dyn Fn() -> bool,
     ) -> Result<MessageId, PostError> {
-        self.post_with(to, content, Inbox::post_direct, Some(live), None)
+        self.post_with(to, content, Inbox::post_direct, Some(live), None, false)
+    }
+
+    /// Issue #2620: [`Self::post_direct_where`] for a press on the native
+    /// route, marked to be handed over verbatim: a receiver that honours the
+    /// mark ([`VERBATIM_INTEGRATION`]) hands the agent the body alone as an
+    /// ordinary user message. Anything else that reads the message (a
+    /// receiver that predates the mark, a marked repeat, `inbox fetch`) reads
+    /// the ordinary block.
+    pub fn post_verbatim_where(
+        &self,
+        to: Recipient,
+        content: Content,
+        live: &dyn Fn() -> bool,
+    ) -> Result<MessageId, PostError> {
+        self.post_with(to, content, Inbox::post_direct, Some(live), None, true)
+    }
+
+    /// Issue #2620: whether a press to `agent_id`'s generation in `pane_id`
+    /// can take the native route now: the generation has a live receipt
+    /// stream that takes pushed mail, and every live stream of it honours
+    /// the verbatim mark. `false` with no such stream (none registered yet,
+    /// or one an older deck wrote).
+    pub fn honours_verbatim(&self, pane_id: &str, agent_id: &str) -> bool {
+        let st = self.lock();
+        engine::honours_verbatim(&st, &(pane_id.to_string(), agent_id.to_string()))
+    }
+
+    /// Issue #2620: the state of message `id` in `pane_id`'s inbox, as
+    /// [`Self::list`] reports it, while the inbox keeps it.
+    pub fn message_state(
+        &self,
+        pane_id: &str,
+        id: &str,
+    ) -> Option<(
+        crate::inbox::StateName,
+        Option<crate::inbox::UndeliverableReason>,
+    )> {
+        let st = self.lock();
+        let now = Instant::now();
+        st.inbox
+            .list(pane_id)
+            .into_iter()
+            .find(|m| m.id.as_str() == id)
+            .map(|m| {
+                let summary = m.summary(now);
+                (summary.state, summary.undeliverable_reason)
+            })
     }
 
     /// Issue #1947: [`Inbox::admit_agent_direct`] — [`Self::admit_direct`]
@@ -1169,7 +1245,14 @@ impl InboxHub {
         content: Content,
         live: &dyn Fn() -> bool,
     ) -> Result<MessageId, PostError> {
-        self.post_with(to, content, Inbox::post_agent_direct, Some(live), None)
+        self.post_with(
+            to,
+            content,
+            Inbox::post_agent_direct,
+            Some(live),
+            None,
+            false,
+        )
     }
 
     /// PR #1735 second review: [`Inbox::reserve_reply`], held until the
@@ -1272,7 +1355,14 @@ impl InboxHub {
         live: Option<&dyn Fn() -> bool>,
         accepted: Option<crate::report_recovery::AcceptedReport>,
     ) -> Result<MessageId, PostError> {
-        let id = self.post_with(to, content, Inbox::post_reserved_reply, live, accepted)?;
+        let id = self.post_with(
+            to,
+            content,
+            Inbox::post_reserved_reply,
+            live,
+            accepted,
+            false,
+        )?;
         // The post used the reservation's room.
         reservation.hub = None;
         Ok(id)
@@ -1291,6 +1381,7 @@ impl InboxHub {
         post: fn(&mut Inbox, Instant, Recipient, Content) -> Result<MessageId, PostError>,
         live: Option<&dyn Fn() -> bool>,
         accepted: Option<crate::report_recovery::AcceptedReport>,
+        verbatim: bool,
     ) -> Result<MessageId, PostError> {
         let id = {
             let mut st = self.lock();
@@ -1309,6 +1400,14 @@ impl InboxHub {
                 }
             }
             let id = post(&mut st.inbox, Instant::now(), to.clone(), content)?;
+            if verbatim {
+                // Marked under the lock it was posted under, so no hand-out
+                // can read the message before its mark.
+                while st.verbatim.len() >= MAX_VERBATIM_MARKS {
+                    st.verbatim.pop_front();
+                }
+                st.verbatim.push_back(id.to_string());
+            }
             match accepted {
                 Some(entry) => {
                     let store = st.retained.clone();
@@ -3068,6 +3167,10 @@ fn summary_of(st: &HubState, pane_id: &str, agent_id: &str) -> InboxSummary {
 pub struct ReceiptArm {
     /// `--adapter-integration`, as the watcher forwarded it.
     pub adapter_integration: Option<u32>,
+    /// Issue #2620: the stream's receiver honours the verbatim mark: it
+    /// declared [`VERBATIM_INTEGRATION`] or above and its watcher forwards
+    /// the mark ([`crate::event::InboxWaitRequest::forwards_verbatim`]).
+    pub verbatim: bool,
     pub doorbell_only: bool,
     pub resumed: bool,
     /// Part 2 §2.7: the one-shot integration a once-waiter declared
@@ -3088,7 +3191,7 @@ pub struct ReceiptArm {
 
 /// PRD #1666 §13 step 4: whether `component`'s streams are owned by the
 /// receipt policy. A component it covers is refused below
-/// [`ADAPTER_INTEGRATION`].
+/// [`ADAPTER_INTEGRATION_FLOOR`].
 pub fn receipt_component(component: InboxComponent) -> bool {
     engine::slot_for(component).is_some()
 }
@@ -3943,6 +4046,11 @@ async fn serve_receipt<R, W, P>(
                 spool,
                 now,
             );
+            if arm.verbatim
+                && let Some(rx) = first.as_ref().and_then(|reply| reply.registered.as_ref())
+            {
+                engine::honour_verbatim(&mut st, &key, crate::inbox_attempts::Rx(rx.rx));
+            }
             if !arm.doorbell_only {
                 let list = st.waiters.entry(key.clone()).or_default();
                 list.retain(|w| w.component != component);
@@ -6668,6 +6776,7 @@ pub fn render_marked(
         from,
         text,
         attempt: None,
+        verbatim: false,
     }
 }
 
@@ -6764,7 +6873,7 @@ pub async fn serve_waiter<R, W, P>(
     if mode == InboxWaitMode::Stream
         && arm
             .adapter_integration
-            .is_some_and(|declared| declared >= ADAPTER_INTEGRATION)
+            .is_some_and(|declared| declared >= ADAPTER_INTEGRATION_FLOOR)
     {
         serve_receipt(
             hub, pane_id, agent_id, component, instance, arm, reader, writer, repaint,
@@ -7208,7 +7317,7 @@ mod tests {
             let (read, write) = tokio::io::split(server);
             let calls = Arc::new(Mutex::new(Vec::<String>::new()));
             let seen = Arc::clone(&calls);
-            // PRD #1666 §11: the receipt streams declare the floor.
+            // PRD #1666 §11: the receipt streams declare this binary's integration.
             let arm = ReceiptArm {
                 adapter_integration: Some(ADAPTER_INTEGRATION),
                 ..ReceiptArm::default()

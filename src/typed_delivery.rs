@@ -501,26 +501,6 @@ impl TypedLedger {
             ..TypedLedger::default()
         }
     }
-
-    /// The inbox ledger's `state` word read as a native-route state: the
-    /// integration has the text queued (`waiting`, the agent busy), the
-    /// agent took it (`delivered`), the deck cannot tell (`unconfirmed`), or
-    /// it never reached the agent (`failed`, the agent gone).
-    pub fn native_from_inbox(state: &str, text: &str) -> Self {
-        let (typed_state, wait_reason, fail_reason) = match state {
-            "delivered" => (TypedState::Delivered, None, None),
-            "uncertain" => (TypedState::Unconfirmed, None, None),
-            "not_delivered" => (TypedState::Failed, None, Some(FailReason::AgentGone)),
-            _ => (TypedState::Waiting, Some(WaitReason::AgentBusy), None),
-        };
-        TypedLedger {
-            route: Some(Route::Native),
-            typed_state: Some(typed_state),
-            wait_reason,
-            fail_reason,
-            typed_text: Some(text.to_string()),
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -535,7 +515,25 @@ pub const MAX_ENDED: usize = 1024;
 /// How many typed request ids the store remembers at once.
 pub const MAX_REMEMBERED_REQUESTS: usize = 1024;
 
-/// One press on the typed route, from its queueing to its end.
+/// Issue #2620: what a press on the native route is posted to its agent's
+/// inbox as once the agent is idle: the inbox verb's reason and subject, and
+/// whether its body is framed as another agent's text should anything read
+/// it as an ordinary block (a receiver that predates the verbatim mark, a
+/// marked repeat).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NativePost {
+    pub reason: &'static str,
+    pub subject: String,
+    pub untrusted: bool,
+}
+
+/// One press on the typed or the native route, from its queueing to its end.
+///
+/// On the native route [`TypedState::Typing`] means handed over: posted to
+/// the agent's inbox marked verbatim ([`Self::inbox_id`]), for its
+/// integration to submit as a user message; it is
+/// [`TypedState::Delivered`] once the integration reports the agent started
+/// on it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Delivery {
     pub id: String,
@@ -552,13 +550,19 @@ pub struct Delivery {
     pub view_id: Option<String>,
     /// When the deck pressed Enter after the text, for the submit evidence.
     pub submitted_at: Option<std::time::Instant>,
+    /// [`Route::Typed`] or [`Route::Native`].
+    pub route: Route,
+    /// On the native route, what the press is posted as.
+    pub native: Option<NativePost>,
+    /// On the native route, the inbox message it was handed over as.
+    pub inbox_id: Option<String>,
 }
 
 impl Delivery {
     /// The ledger fields this delivery shows.
     pub fn ledger(&self) -> TypedLedger {
         TypedLedger {
-            route: Some(Route::Typed),
+            route: Some(self.route),
             typed_state: Some(self.state),
             wait_reason: (self.state == TypedState::Waiting)
                 .then_some(self.wait_reason)
@@ -572,6 +576,12 @@ impl Delivery {
 
     fn ended(&self) -> bool {
         !matches!(self.state, TypedState::Waiting | TypedState::Typing)
+    }
+
+    /// A native press handed over and not yet taken: it waits on the inbox,
+    /// not on the deck.
+    pub fn handed_native(&self) -> bool {
+        self.route == Route::Native && self.state == TypedState::Typing
     }
 }
 
@@ -597,6 +607,12 @@ struct StoreInner {
             std::time::Instant,
         ),
     >,
+    /// Issue #2620: per generation, the pane event epoch at its latest
+    /// native hand-over the agent took. The next native press waits until
+    /// the epoch has moved past it (the agent's status changed since, so the
+    /// idle it reads is the end of that turn, not the moment before it
+    /// started).
+    native_gates: std::collections::HashMap<(String, String), u64>,
 }
 
 /// The daemon's typed presses, held on
@@ -744,6 +760,30 @@ impl TypedDeliveryStore {
         text: String,
         view_id: Option<String>,
     ) -> Result<Delivery, &'static str> {
+        self.enqueue_on(pane_id, agent_id, text, view_id, None)
+    }
+
+    /// [`Self::enqueue`] on the native route: once the agent is idle the
+    /// driver posts `text` to its inbox as `post` says, marked verbatim.
+    pub fn enqueue_native(
+        &self,
+        pane_id: &str,
+        agent_id: &str,
+        text: String,
+        view_id: Option<String>,
+        post: NativePost,
+    ) -> Result<Delivery, &'static str> {
+        self.enqueue_on(pane_id, agent_id, text, view_id, Some(post))
+    }
+
+    fn enqueue_on(
+        &self,
+        pane_id: &str,
+        agent_id: &str,
+        text: String,
+        view_id: Option<String>,
+        native: Option<NativePost>,
+    ) -> Result<Delivery, &'static str> {
         let mut inner = self.lock();
         let open = inner
             .deliveries
@@ -768,6 +808,13 @@ impl TypedDeliveryStore {
             text,
             view_id,
             submitted_at: None,
+            route: if native.is_some() {
+                Route::Native
+            } else {
+                Route::Typed
+            },
+            native,
+            inbox_id: None,
         };
         inner
             .deliveries
@@ -799,6 +846,20 @@ impl TypedDeliveryStore {
                 true
             }
         });
+        let held: std::collections::HashSet<(&str, &str)> = inner
+            .deliveries
+            .values()
+            .map(|d| (d.pane_id.as_str(), d.agent_id.as_str()))
+            .collect();
+        let gates: Vec<(String, String)> = inner
+            .native_gates
+            .keys()
+            .filter(|(p, a)| !held.contains(&(p.as_str(), a.as_str())))
+            .cloned()
+            .collect();
+        for key in gates {
+            inner.native_gates.remove(&key);
+        }
     }
 
     /// A copy of delivery `id`, while the store keeps it.
@@ -821,14 +882,57 @@ impl TypedDeliveryStore {
         out
     }
 
-    /// Whether `agent_id`'s generation in `pane_id` has a press that has not
-    /// ended: the doorbell does not ring it meanwhile (typed presses go
-    /// first).
+    /// Whether `agent_id`'s generation in `pane_id` has a press the deck
+    /// still holds: the doorbell does not ring it meanwhile (typed presses go
+    /// first). A native press already handed over is the inbox's message
+    /// now, so it holds nothing.
     pub fn has_open(&self, pane_id: &str, agent_id: &str) -> bool {
-        self.lock()
+        self.lock().deliveries.values().any(|d| {
+            d.pane_id == pane_id && d.agent_id == agent_id && !d.ended() && !d.handed_native()
+        })
+    }
+
+    /// Issue #2620: a native press `id`, taken up by [`Self::start_typing`],
+    /// was posted to the agent's inbox as `inbox_id`.
+    pub fn hand_native(&self, id: &str, inbox_id: String) {
+        let mut inner = self.lock();
+        if let Some(d) = inner
             .deliveries
-            .values()
-            .any(|d| d.pane_id == pane_id && d.agent_id == agent_id && !d.ended())
+            .get_mut(id)
+            .filter(|d| d.route == Route::Native && d.state == TypedState::Typing)
+        {
+            d.inbox_id = Some(inbox_id);
+        }
+    }
+
+    /// Issue #2620: the agent took native press `id` at pane event epoch
+    /// `epoch`: it is delivered, and the generation's next native press
+    /// waits for the epoch to move past it ([`Self::native_gate`]).
+    pub fn native_taken(&self, id: &str, epoch: u64) {
+        let mut inner = self.lock();
+        let Some(d) = inner
+            .deliveries
+            .get_mut(id)
+            .filter(|d| d.route == Route::Native && !d.ended())
+        else {
+            return;
+        };
+        d.state = TypedState::Delivered;
+        d.wait_reason = None;
+        d.fail_reason = None;
+        d.submitted_at.get_or_insert_with(std::time::Instant::now);
+        let key = (d.pane_id.clone(), d.agent_id.clone());
+        inner.native_gates.insert(key, epoch);
+        Self::evict(&mut inner);
+    }
+
+    /// Issue #2620: the pane event epoch the generation's next native press
+    /// waits to see passed, if any.
+    pub fn native_gate(&self, pane_id: &str, agent_id: &str) -> Option<u64> {
+        self.lock()
+            .native_gates
+            .get(&(pane_id.to_string(), agent_id.to_string()))
+            .copied()
     }
 
     /// The generation's presses that have not ended, oldest first.
@@ -989,12 +1093,14 @@ impl TypedDeliveryStore {
 
     /// The agent's prompt hook reported `prompt` as submitted by
     /// `agent_id`: a typed delivery to it whose text that is, typing or
-    /// unconfirmed, is delivered. Whether one was.
+    /// unconfirmed, is delivered. Whether one was. A native press's evidence
+    /// is its integration's report instead, read from the inbox.
     pub fn note_prompt(&self, agent_id: &str, prompt: &str) -> bool {
         let mut inner = self.lock();
         let mut hit = false;
         for d in inner.deliveries.values_mut() {
             if d.agent_id == agent_id
+                && d.route == Route::Typed
                 && matches!(d.state, TypedState::Typing | TypedState::Unconfirmed)
                 && crate::submitted_prompt::prompt_submission_matches(&d.text, prompt)
             {
@@ -1026,13 +1132,13 @@ pub fn refused(request_id: &str, code: &str, message: impl Into<String>) -> Type
     }
 }
 
-/// The answer for a press the deck took on the typed route.
+/// The answer for a press the deck took on the typed or the native route.
 pub fn accepted_typed(request_id: &str, delivery: &Delivery) -> TypedPressResult {
     TypedPressResult {
         request_id: request_id.to_string(),
         outcome: OUTCOME_ACCEPTED.to_string(),
         delivery_id: Some(delivery.id.clone()),
-        route: Some(Route::Typed),
+        route: Some(delivery.route),
         state: Some(delivery.state),
         wait_reason: delivery.wait_reason,
         fail_reason: delivery.fail_reason,
@@ -1362,12 +1468,83 @@ mod tests {
         assert_eq!(none, serde_json::json!({}));
         let inbox = serde_json::to_value(TypedLedger::inbox()).unwrap();
         assert_eq!(inbox, serde_json::json!({"route": "inbox"}));
-        let native = TypedLedger::native_from_inbox("queued", "hi");
-        assert_eq!(native.typed_state, Some(TypedState::Waiting));
-        assert_eq!(native.wait_reason, Some(WaitReason::AgentBusy));
-        assert_eq!(
-            TypedLedger::native_from_inbox("delivered", "hi").typed_state,
-            Some(TypedState::Delivered)
+    }
+
+    fn post() -> NativePost {
+        NativePost {
+            reason: "fleet_control",
+            subject: "fleet control: b".into(),
+            untrusted: false,
+        }
+    }
+
+    #[test]
+    fn a_native_press_queues_on_its_route_and_its_ledger_says_so() {
+        let store = TypedDeliveryStore::default();
+        let typed = store.enqueue("p", "a", "first".into(), None).unwrap();
+        let native = store
+            .enqueue_native("p", "a", "second".into(), None, post())
+            .unwrap();
+        assert_eq!(typed.route, Route::Typed);
+        assert_eq!(native.route, Route::Native);
+        assert_eq!(native.ledger().route, Some(Route::Native));
+        assert_eq!(native.wait_reason, Some(WaitReason::BehindEarlier));
+        assert_eq!(accepted_typed("r", &native).route, Some(Route::Native));
+        let open: Vec<String> = store.open_of("p", "a").into_iter().map(|d| d.id).collect();
+        assert_eq!(open, vec![typed.id, native.id], "one FIFO for both routes");
+    }
+
+    #[test]
+    fn a_handed_native_press_holds_no_doorbell_and_is_not_cancellable() {
+        let store = TypedDeliveryStore::default();
+        let d = store
+            .enqueue_native("p", "a", "hi".into(), None, post())
+            .unwrap();
+        assert!(
+            store.has_open("p", "a"),
+            "a waiting native press holds the doorbell"
         );
+        assert!(store.start_typing(&d.id));
+        store.hand_native(&d.id, "m-1".into());
+        let handed = store.get(&d.id).unwrap();
+        assert!(handed.handed_native());
+        assert_eq!(handed.inbox_id.as_deref(), Some("m-1"));
+        assert!(
+            !store.has_open("p", "a"),
+            "once handed over it is the inbox's message"
+        );
+        assert_eq!(
+            store.cancel(&d.id).unwrap_err().0,
+            CODE_NOT_WAITING,
+            "a press handed over is not withdrawn"
+        );
+    }
+
+    #[test]
+    fn a_taken_native_press_is_delivered_and_gates_the_next_until_the_epoch_moves() {
+        let store = TypedDeliveryStore::default();
+        let d = store
+            .enqueue_native("p", "a", "hi".into(), None, post())
+            .unwrap();
+        assert_eq!(store.native_gate("p", "a"), None);
+        assert!(store.start_typing(&d.id));
+        store.hand_native(&d.id, "m-1".into());
+        store.native_taken(&d.id, 7);
+        let taken = store.get(&d.id).unwrap();
+        assert_eq!(taken.state, TypedState::Delivered);
+        assert_eq!(taken.ledger().typed_state, Some(TypedState::Delivered));
+        assert_eq!(store.native_gate("p", "a"), Some(7));
+        assert!(store.open_of("p", "a").is_empty());
+    }
+
+    #[test]
+    fn the_prompt_hook_delivers_typed_presses_only() {
+        let store = TypedDeliveryStore::default();
+        let d = store
+            .enqueue_native("p", "a", "hi there".into(), None, post())
+            .unwrap();
+        assert!(store.start_typing(&d.id));
+        assert!(!store.note_prompt("a", "hi there"));
+        assert_eq!(store.get(&d.id).unwrap().state, TypedState::Typing);
     }
 }

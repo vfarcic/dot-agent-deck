@@ -991,7 +991,11 @@ fn compute(
             row.not_answering = slot.not_answering(now, timeout);
             for d in slot.deliveries.iter_mut() {
                 match d.typed.route {
-                    Some(crate::typed_delivery::Route::Typed) => {
+                    // Issue #2620: a typed or native press lives in the typed
+                    // store until it ends, under its delivery id.
+                    Some(
+                        crate::typed_delivery::Route::Typed | crate::typed_delivery::Route::Native,
+                    ) => {
                         if let Some(typed) = registry.typed_deliveries().get(&d.message_id) {
                             d.typed = typed.ledger();
                             let failed = typed.fail_reason.and_then(|r| {
@@ -1005,15 +1009,9 @@ fn compute(
                             );
                         }
                     }
-                    route => {
+                    _ => {
                         if let Some(state) = states.get(&d.message_id) {
                             d.last = state.clone();
-                            if route == Some(crate::typed_delivery::Route::Native) {
-                                let text = d.typed.typed_text.clone().unwrap_or_default();
-                                d.typed = crate::typed_delivery::TypedLedger::native_from_inbox(
-                                    &state.0, &text,
-                                );
-                            }
                         }
                     }
                 }

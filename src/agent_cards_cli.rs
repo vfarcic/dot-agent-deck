@@ -614,7 +614,7 @@ pub fn typed_act_output(result: &crate::typed_delivery::TypedPressResult, json: 
         }
         return error(message, code, EXIT_REFUSED);
     }
-    if result.route != Some(Route::Typed) {
+    if !matches!(result.route, Some(Route::Typed | Route::Native)) {
         // Posted as the inbox verb posts it: the same answer it gave.
         let card = crate::agent_cards::CardActionResult {
             request_id: result.request_id.clone(),
@@ -652,8 +652,13 @@ pub fn typed_act_output(result: &crate::typed_delivery::TypedPressResult, json: 
             .unwrap_or_default(),
         _ => "waiting".into(),
     };
+    let how = if result.route == Some(Route::Native) {
+        format!("Sending to {name} as your message once it is idle")
+    } else {
+        format!("Typing into {name}'s input box once it is idle and empty")
+    };
     ok(format!(
-        "Typing into {name}'s input box once it is idle and empty: delivery {} ({state}).\n",
+        "{how}: delivery {} ({state}).\n",
         result.delivery_id.as_deref().unwrap_or("?")
     ))
 }

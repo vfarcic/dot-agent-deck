@@ -2571,10 +2571,6 @@ impl StoreInner {
                     // map, its fields under the typed key.
                     if let Some(typed) = typed_ledger_of(states, &delivery.message_id) {
                         delivery.typed = typed;
-                    } else if delivery.typed.route == Some(crate::typed_delivery::Route::Native) {
-                        let text = delivery.typed.typed_text.clone().unwrap_or_default();
-                        delivery.typed =
-                            crate::typed_delivery::TypedLedger::native_from_inbox(state, &text);
                     }
                 }
             }
@@ -3335,7 +3331,14 @@ fn delivery_states(registry: &Arc<AgentPtyRegistry>) -> HashMap<String, (String,
             .slots
             .values()
             .flat_map(|s| s.deliveries.iter())
-            .filter(|d| d.typed.route == Some(crate::typed_delivery::Route::Typed))
+            .filter(|d| {
+                matches!(
+                    d.typed.route,
+                    Some(
+                        crate::typed_delivery::Route::Typed | crate::typed_delivery::Route::Native
+                    )
+                )
+            })
             .map(|d| d.message_id.clone())
             .collect()
     };

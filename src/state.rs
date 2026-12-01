@@ -8736,6 +8736,13 @@ impl AppState {
     /// whose readiness is short of what its agent needs. It is read from the
     /// generation's own reports alone, never from how long its card or
     /// process has existed.
+    /// Issue #2620: how many times the doorbell's view of `pane_id` (its
+    /// agent's status and idleness) has changed, the epoch
+    /// [`DoorbellAdmission::epoch`] carries, read whatever the agent's state.
+    pub fn pane_event_epoch(&self, pane_id: &str) -> u64 {
+        self.pane_event_epochs.get(pane_id).copied().unwrap_or(0)
+    }
+
     pub fn doorbell_admission(&self, agent_id: &str, pane_id: &str) -> Option<DoorbellAdmission> {
         (self.agent_doorbell_idle(agent_id, pane_id)
             && self.pane_writable(pane_id) == Writable::Live)

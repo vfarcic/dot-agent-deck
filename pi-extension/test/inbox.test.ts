@@ -177,16 +177,16 @@ async function started(reason = "startup") {
 test("pi_005 the watcher and the doorbell fetch declare the receipt integration", async (t) => {
 	t.mock.timers.enable({ apis: ["setTimeout"] });
 	const { pi, child } = await started();
-	assert.deepEqual(spawned[0].argv, ["inbox", "wait", "--agent", "pi", "--stream", "--adapter-integration", "2"]);
+	assert.deepEqual(spawned[0].argv, ["inbox", "wait", "--agent", "pi", "--stream", "--adapter-integration", "3"]);
 	assert.equal(spawned[0].options.stdio[0], "pipe", "EOF must end an orphaned watcher");
 	child.exit(1);
 	t.mock.timers.tick(1000);
-	assert.deepEqual(spawned[1].argv, ["inbox", "wait", "--agent", "pi", "--stream", "--adapter-integration", "2", "--resumed"]);
+	assert.deepEqual(spawned[1].argv, ["inbox", "wait", "--agent", "pi", "--stream", "--adapter-integration", "3", "--resumed"]);
 	watcher().register(9);
 	await settle();
 	pi.pi.exec = async (_bin: string, argv: string[]) => { pi.execs.push(argv); return { code: 0, stdout: JSON.stringify({ messages: [] }), stderr: "", killed: false }; };
 	await pi.emit("input", { text: `dot-agent-deck: message ${ID} waiting, run: dot-agent-deck inbox fetch`, source: "interactive" });
-	assert.deepEqual(pi.execs.find((argv) => argv[1] === "fetch"), ["inbox", "fetch", "--json", "--doorbell", ID, "--adapter-integration", "2", "--rx", "9"]);
+	assert.deepEqual(pi.execs.find((argv) => argv[1] === "fetch"), ["inbox", "fetch", "--json", "--doorbell", ID, "--adapter-integration", "3", "--rx", "9"]);
 });
 
 /// Scenario: The deck hands one attempt to Pi's receiver, then the same attempt again, then a marked repeat of it. Pi gets one follow-up for the attempt and one for the repeat, each behind the deck's approval.
@@ -205,6 +205,37 @@ test("pi_007 a repeated hand-out is sent once, and a marked repeat is its own at
 	child.hand(ref(ID, 1, 2));
 	await settle();
 	assert.equal(pi.sends.length, 2, "the marked repeat is its own attempt, sent once");
+});
+
+/// Scenario: The deck hands Pi's receiver a press marked verbatim (issue #2620): the user's text alone, starting with a slash. Pi gets exactly that text as a follow-up user message behind the hand-over tag, with no framing, and the gate passes it untagged. When Pi starts the user message carrying that text, the attempt is reported committed and nothing is left held.
+test("pi_037 a press marked verbatim is the user's text and commits when Pi starts it", async () => {
+	const { pi, child } = await started();
+	const text = "/review the PR\nand say what you found";
+	child.say({ messages: [{ ...ref(), d: 1, text, verbatim: true }] });
+	await settle();
+	assert.equal(pi.sends.length, 1, "handed to Pi once");
+	assert.deepEqual(pi.sends[0].options, { deliverAs: "followUp" });
+	assert.ok(pi.sends[0].text.endsWith(`]\n${text}`), "exactly the user's text after the hand-over tag");
+	assert.ok(!pi.sends[0].text.includes("dot-agent-deck message"), "no framing");
+	const passed = await pi.gate();
+	assert.deepEqual(passed, { action: "transform", text }, "the gate hands Pi the text alone");
+	await pi.emit("message_start", { message: { role: "user", content: [{ type: "text", text }] } });
+	assert.deepEqual(child.refs("committed"), [ref()], "the user message is the press's hand-over");
+	assert.deepEqual(child.sent("possess").at(-1).held, [], "nothing is left held");
+});
+
+/// Scenario: The deck hands Pi's receiver a press marked verbatim, and an assistant message with the same text, then a user message with other text, start. Neither commits the press: only a user message whose text is the press's does.
+test("pi_037 only a user message with the press's text commits it", async () => {
+	const { pi, child } = await started();
+	const text = "Keep the file";
+	child.say({ messages: [{ ...ref(), d: 1, text, verbatim: true }] });
+	await settle();
+	await pi.gate();
+	await pi.emit("message_start", { message: { role: "assistant", content: [{ type: "text", text }] } });
+	await pi.emit("message_start", { message: { role: "user", content: [{ type: "text", text: "Delete the file" }] } });
+	assert.deepEqual(child.refs("committed"), [], "neither is the press's hand-over");
+	await pi.emit("message_start", { message: { role: "user", content: [{ type: "text", text }] } });
+	assert.deepEqual(child.refs("committed"), [ref()]);
 });
 
 /// Scenario: Pi starts on a deck message, and the deck then hands the same attempt out again and a marked repeat of it, as it does when the commit has not reached it. Pi runs the message once: neither is sent to Pi or asks for an approval, each is reported committed, and nothing is left held.

@@ -13,10 +13,18 @@
 //! - **typed**: queued in [`crate::typed_delivery::TypedDeliveryStore`] for
 //!   that agent generation and typed by the driver through
 //!   [`AgentPtyRegistry::type_press`];
+//! - **native** (OpenCode, Pi): queued in the same store and held there
+//!   until the agent is idle (the typed route's busy gate, FIFO, one per
+//!   turn, cancellable while it waits), then posted to the agent's inbox
+//!   marked verbatim ([`crate::inbox_hub::InboxHub::post_verbatim_where`]):
+//!   the agent's integration submits exactly the text as an ordinary user
+//!   message, and the press is delivered once the integration reports the
+//!   agent started on it (the inbox ledger). Only while every live receipt
+//!   stream of the generation honours the mark (`route_of`); otherwise
+//!   the inbox route;
 //! - **inbox**: posted by the inbox verb, unchanged, and answered
-//!   `route: inbox`. A press to an agent whose route would be native
-//!   (OpenCode, Pi) goes this way too until their integrations carry the
-//!   verbatim mark (`route_of`).
+//!   `route: inbox`: Devin, an agent the deck cannot identify, and OpenCode
+//!   or Pi whose integration predates the verbatim mark.
 //!
 //! Every press is recorded in the ledger its client reads (the dispatcher's
 //! Fleet deliveries, the card's delivery records) with its route and typed
@@ -31,9 +39,9 @@ use crate::agent_pty::{AgentPtyRegistry, TypeOutcome};
 use crate::fleet_view_store::{FleetControlRequest, FleetMessageRequest};
 use crate::typed_delivery::{
     Admission, AdmissionFacts, CODE_CARD_REFUSED, CODE_REQUEST_INVALID, CODE_TEXT_INVALID,
-    ComposerReading, FailReason, OUTCOME_ACCEPTED, PressSource, Route, StatusClass, TextAuthor,
-    TypedLedger, TypedPressRequest, TypedPressResult, TypedState, WaitReason, accepted_typed,
-    press_text_refusal, refused, route_for,
+    ComposerReading, Delivery, FailReason, NativePost, OUTCOME_ACCEPTED, PressSource, Route,
+    StatusClass, TextAuthor, TypedLedger, TypedPressRequest, TypedPressResult, TypedState,
+    WaitReason, accepted_typed, press_text_refusal, refused, route_for,
 };
 
 /// How often the driver looks at the generations with a press waiting.
@@ -63,17 +71,38 @@ fn agent_type_of(
         .or_else(|| registry.reported_agent_type(agent_id))
 }
 
-/// The route a press to `agent_id` takes now: [`route_for`] its agent type,
-/// with the native route answered as the inbox route. The native route needs
-/// the agent's integration (OpenCode's plugin, Pi's extension) to hand a
-/// message marked verbatim to the agent without the inbox framing, and to
-/// announce that it does; neither integration in this build carries that
-/// mark yet, so a press to OpenCode or Pi is posted to its inbox exactly as
-/// the inbox verb posts it, and answered `route: inbox`.
-fn route_of(registry: &Arc<AgentPtyRegistry>, agent_id: &str) -> Route {
+/// The route a press to `agent_id` in `pane_id` takes now: [`route_for`]
+/// its agent type, with the native route taken only while the generation's
+/// integration honours the verbatim mark
+/// ([`crate::inbox_hub::InboxHub::honours_verbatim`]: its receipt streams
+/// declared [`crate::inbox_hub::VERBATIM_INTEGRATION`] through a watcher
+/// that forwards the mark). An integration an older deck wrote, or none
+/// connected yet, gets the inbox route: posted exactly as the inbox verb
+/// posts it, and answered `route: inbox`.
+fn route_of(registry: &Arc<AgentPtyRegistry>, pane_id: &str, agent_id: &str) -> Route {
     match route_for(agent_type_of(registry, agent_id)) {
+        Route::Native if registry.inbox().honours_verbatim(pane_id, agent_id) => Route::Native,
         Route::Native => Route::Inbox,
         route => route,
+    }
+}
+
+/// Queue `text` on `route` (typed or native) for `agent_id` in `pane_id`;
+/// `post` is what a native press is posted as once handed over.
+fn enqueue(
+    registry: &Arc<AgentPtyRegistry>,
+    route: Route,
+    pane_id: &str,
+    agent_id: &str,
+    text: String,
+    view_id: Option<String>,
+    post: NativePost,
+) -> Result<Delivery, &'static str> {
+    let store = registry.typed_deliveries();
+    if route == Route::Native {
+        store.enqueue_native(pane_id, agent_id, text, view_id, post)
+    } else {
+        store.enqueue(pane_id, agent_id, text, view_id)
     }
 }
 
@@ -196,13 +225,16 @@ async fn fleet_control(
         return refused(&rid, CODE_TEXT_INVALID, format!("{why}; nothing was sent"));
     }
     let pane_id = control.dispatcher_pane_id.clone();
-    match route_of(registry, &agent_id) {
-        Route::Typed => {
+    match route_of(registry, &pane_id, &agent_id) {
+        route @ (Route::Typed | Route::Native) => {
             let text = crate::typed_delivery::typed_text(press, &control.text);
             let view_id = control.view_id.clone();
-            let delivery = match registry
-                .typed_deliveries()
-                .enqueue(&pane_id, &agent_id, text, view_id)
+            let post = NativePost {
+                reason: crate::fleet_view_store::CONTROL_POST_REASON,
+                subject: format!("fleet control: {}", control.source_component_id),
+                untrusted: false,
+            };
+            let delivery = match enqueue(registry, route, &pane_id, &agent_id, text, view_id, post)
             {
                 Ok(delivery) => delivery,
                 Err(code) => return refused(&rid, code, queue_full()),
@@ -270,13 +302,15 @@ async fn fleet_message(
         Err((code, why)) => return refused(&rid, code, why),
     };
     let pane_id = message.dispatcher_pane_id.clone();
-    match route_of(registry, &agent_id) {
-        Route::Typed => {
+    match route_of(registry, &pane_id, &agent_id) {
+        route @ (Route::Typed | Route::Native) => {
             let text = crate::typed_delivery::typed_text(press, &message.text);
-            let delivery = match registry
-                .typed_deliveries()
-                .enqueue(&pane_id, &agent_id, text, None)
-            {
+            let post = NativePost {
+                reason: crate::fleet_view_store::MESSAGE_POST_REASON,
+                subject: "fleet view message".to_string(),
+                untrusted: false,
+            };
+            let delivery = match enqueue(registry, route, &pane_id, &agent_id, text, None, post) {
                 Ok(delivery) => delivery,
                 Err(code) => return refused(&rid, code, queue_full()),
             };
@@ -386,8 +420,8 @@ async fn card_press_checked(
     if let Some(why) = press_text_refusal(author, &checked.body) {
         return refused(&rid, CODE_TEXT_INVALID, format!("{why}; nothing was sent"));
     }
-    match route_of(registry, &card.agent_id) {
-        Route::Typed => {
+    match route_of(registry, &card.pane_id, &card.agent_id) {
+        route @ (Route::Typed | Route::Native) => {
             let press = PressSource::CardAction {
                 pane_id: card.pane_id.clone(),
                 agent_id: card.agent_id.clone(),
@@ -398,14 +432,30 @@ async fn card_press_checked(
                 text: card.text.clone(),
             };
             let text = crate::typed_delivery::typed_text(&press, &checked.body);
-            let delivery =
-                match registry
-                    .typed_deliveries()
-                    .enqueue(&card.pane_id, &card.agent_id, text, None)
-                {
-                    Ok(delivery) => delivery,
-                    Err(code) => return refused(&rid, code, queue_full()),
-                };
+            // As the card verb posts it: text the agent wrote is its own
+            // suggestion the user chose, framed as untrusted should anything
+            // read it as a block (audit A1).
+            let post = NativePost {
+                reason: if checked.user_text {
+                    crate::agent_cards::CARD_ACTION_POST_REASON
+                } else {
+                    crate::agent_cards::CARD_SUGGESTION_POST_REASON
+                },
+                subject: format!("card action: {}", checked.label),
+                untrusted: !checked.user_text,
+            };
+            let delivery = match enqueue(
+                registry,
+                route,
+                &card.pane_id,
+                &card.agent_id,
+                text,
+                None,
+                post,
+            ) {
+                Ok(delivery) => delivery,
+                Err(code) => return refused(&rid, code, queue_full()),
+            };
             let revision = crate::agent_cards::record_typed_press(
                 registry,
                 state,
@@ -526,7 +576,7 @@ pub fn cancel(registry: &Arc<AgentPtyRegistry>, delivery_id: &str) -> TypedPress
                 request_id: String::new(),
                 outcome: OUTCOME_ACCEPTED.to_string(),
                 delivery_id: Some(delivery.id.clone()),
-                route: Some(Route::Typed),
+                route: Some(delivery.route),
                 state: Some(delivery.state),
                 typed_text: Some(delivery.text.clone()),
                 ..TypedPressResult::default()
@@ -539,11 +589,12 @@ pub fn cancel(registry: &Arc<AgentPtyRegistry>, delivery_id: &str) -> TypedPress
                 }
                 _ => "the deck holds no typed press with this id (the daemon may have restarted)",
             };
+            let route = store.get(delivery_id).map(|d| d.route);
             TypedPressResult {
                 delivery_id: Some(delivery_id.to_string()),
                 state: current.map(|(state, _)| state),
                 fail_reason: current.and_then(|(_, fail)| fail),
-                route: current.map(|_| Route::Typed),
+                route,
                 ..refused("", code, message)
             }
         }
@@ -687,6 +738,7 @@ async fn drive_one(
     {
         return;
     }
+    settle_native(registry, state, &pane, &agent).await;
     if registry.pane_current_agent_id(&pane).as_deref() != Some(agent.as_str())
         || !registry.agent_is_live_on_pane(&agent, &pane)
     {
@@ -710,6 +762,17 @@ async fn drive_one(
         return;
     };
     if first.state != TypedState::Waiting {
+        return;
+    }
+    if first.route == Route::Native {
+        match native_wait(registry, state, &pane, &agent).await {
+            Some(reason) => {
+                if store.set_waiting(&pane, &agent, reason) {
+                    ring_ledgers(registry, &pane, &agent);
+                }
+            }
+            None => hand_over(registry, first).await,
+        }
         return;
     }
     let read = read_facts(registry, state, &pane, &agent).await;
@@ -776,4 +839,190 @@ async fn drive_one(
             .remove(&key);
         ring_ledgers(&registry, &pane, &agent);
     });
+}
+
+/// Issue #2620: why native press of `agent_id` in `pane_id` waits, or `None`
+/// when it may be handed over now. The typed route's busy gate without its
+/// input-box checks (the integration never touches the box): the
+/// generation's integration still honours the verbatim mark, the agent's own
+/// hooks report it idle and not at a dialog, and, after a native press it
+/// took, its status has changed since (one press per turn).
+async fn native_wait(
+    registry: &Arc<AgentPtyRegistry>,
+    state: &crate::state::SharedState,
+    pane_id: &str,
+    agent_id: &str,
+) -> Option<WaitReason> {
+    if !registry.inbox().honours_verbatim(pane_id, agent_id) {
+        return Some(WaitReason::AgentNotReady);
+    }
+    let (status, hooked, idle, epoch) = {
+        let state = state.read().await;
+        (
+            state
+                .agent_status_and_activity(agent_id, pane_id)
+                .map(|(status, _)| status),
+            !matches!(
+                state.doorbell_readiness(agent_id, pane_id).0,
+                crate::state::ReadinessLevel::Unproven
+            ),
+            state.doorbell_admission(agent_id, pane_id).is_some(),
+            state.pane_event_epoch(pane_id),
+        )
+    };
+    if status == Some(crate::state::SessionStatus::WaitingForInput) || !hooked {
+        return Some(WaitReason::AgentNotReady);
+    }
+    if !idle {
+        return Some(WaitReason::AgentBusy);
+    }
+    if registry
+        .typed_deliveries()
+        .native_gate(pane_id, agent_id)
+        .is_some_and(|gate| epoch <= gate)
+    {
+        return Some(WaitReason::AgentBusy);
+    }
+    None
+}
+
+/// Issue #2620: hand native press `first` over: post it to its agent's inbox
+/// marked verbatim, for the integration to submit as a user message. A post
+/// the inbox refuses ends the press failed: the agent is gone, or the inbox
+/// would not take it.
+async fn hand_over(registry: &Arc<AgentPtyRegistry>, first: &Delivery) {
+    let store = registry.typed_deliveries();
+    let Some(post) = first.native.clone() else {
+        return;
+    };
+    if !store.start_typing(&first.id) {
+        return;
+    }
+    match post_native(
+        registry,
+        &first.pane_id,
+        &first.agent_id,
+        &first.text,
+        &post,
+    ) {
+        Ok(inbox_id) => {
+            tracing::info!(
+                target: "doorbell",
+                pane_id = %first.pane_id,
+                agent_id = %first.agent_id,
+                delivery_id = %first.id,
+                message_id = %inbox_id,
+                "native press handed to the agent's integration"
+            );
+            store.hand_native(&first.id, inbox_id);
+        }
+        Err(fail) => {
+            tracing::warn!(
+                target: "doorbell",
+                pane_id = %first.pane_id,
+                agent_id = %first.agent_id,
+                delivery_id = %first.id,
+                ?fail,
+                "native press: the inbox did not take it"
+            );
+            store.finish(&first.id, TypedState::Failed, Some(fail));
+        }
+    }
+    ring_ledgers(registry, &first.pane_id, &first.agent_id);
+}
+
+/// Issue #2620: post `text` to `agent_id`'s inbox in `pane_id` as `post`
+/// says, marked verbatim, while that generation still holds its pane. The
+/// inbox message's id, or why the press failed.
+fn post_native(
+    registry: &Arc<AgentPtyRegistry>,
+    pane_id: &str,
+    agent_id: &str,
+    text: &str,
+    post: &NativePost,
+) -> Result<String, FailReason> {
+    let still_live = || registry.pane_current_agent_id(pane_id).as_deref() == Some(agent_id);
+    if !still_live() {
+        return Err(FailReason::AgentGone);
+    }
+    let content = crate::inbox::Content {
+        from: crate::inbox::Sender::Deck {
+            reason: post.reason.to_string(),
+        },
+        subject: post.subject.clone(),
+        body: text.to_string(),
+        body_trust: if post.untrusted {
+            crate::inbox::BodyTrust::Untrusted
+        } else {
+            crate::inbox::BodyTrust::Trusted
+        },
+        spill_path: None,
+        id: None,
+        preface: None,
+        provenance: None,
+    };
+    let to = crate::inbox::Recipient::bound(pane_id, agent_id.to_string());
+    let inbox = registry.inbox();
+    let refusal = |error: crate::inbox::PostError| match error {
+        crate::inbox::PostError::RecipientGone { .. } => FailReason::AgentGone,
+        _ => FailReason::NotTaken,
+    };
+    inbox.admit_direct(&to, &content).map_err(refusal)?;
+    inbox
+        .post_verbatim_where(to, content, &still_live)
+        .map(|id| id.to_string())
+        .map_err(refusal)
+}
+
+/// Issue #2620: settle the native presses of `agent_id` in `pane_id` that
+/// were handed over, from the inbox: taken by the agent (its integration
+/// reported it started on the message) is delivered, and opens the gate for
+/// the next native press only once the agent's status moves on; a message
+/// the inbox gave up on is failed; one the inbox no longer keeps is
+/// unconfirmed. Anything else is still on its way.
+async fn settle_native(
+    registry: &Arc<AgentPtyRegistry>,
+    state: &crate::state::SharedState,
+    pane_id: &str,
+    agent_id: &str,
+) {
+    let store = registry.typed_deliveries();
+    let handed: Vec<Delivery> = store
+        .open_of(pane_id, agent_id)
+        .into_iter()
+        .filter(Delivery::handed_native)
+        .collect();
+    if handed.is_empty() {
+        return;
+    }
+    let mut changed = false;
+    for delivery in handed {
+        let Some(inbox_id) = delivery.inbox_id.as_deref() else {
+            continue;
+        };
+        use crate::inbox::StateName;
+        match registry.inbox().message_state(pane_id, inbox_id) {
+            Some((StateName::Acknowledged, _)) => {
+                let epoch = state.read().await.pane_event_epoch(pane_id);
+                store.native_taken(&delivery.id, epoch);
+                changed = true;
+            }
+            Some((StateName::Undeliverable, reason)) => {
+                let fail = match reason {
+                    Some(crate::inbox::UndeliverableReason::AgentExited) => FailReason::AgentGone,
+                    _ => FailReason::NotTaken,
+                };
+                store.finish(&delivery.id, TypedState::Failed, Some(fail));
+                changed = true;
+            }
+            Some(_) => {}
+            None => {
+                store.finish(&delivery.id, TypedState::Unconfirmed, None);
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        ring_ledgers(registry, pane_id, agent_id);
+    }
 }

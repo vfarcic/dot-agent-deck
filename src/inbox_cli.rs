@@ -212,6 +212,10 @@ pub fn wait(agent: &str, stream: bool, receipt: Receipt) -> ExitCode {
         } else {
             crate::inbox_oneshot::declared_hook_integration()
         },
+        forwards_verbatim: stream
+            && receipt
+                .adapter_integration
+                .is_some_and(|declared| declared >= crate::inbox_hub::VERBATIM_INTEGRATION),
     };
     // A waiter that declares no integration stands in for an older
     // dot-agent-deck, and speaks its legacy `inbox_wait` unasked.
@@ -1333,6 +1337,7 @@ mod tests {
             from: "deck".to_string(),
             text: "[dot-agent-deck message m-k3xzq2ab-0123456789abcdef from deck]".to_string(),
             attempt: None,
+            verbatim: false,
         };
         let answer =
             serde_json::to_string(&InboxWaitReply::messages(vec![delivery.clone()])).unwrap();

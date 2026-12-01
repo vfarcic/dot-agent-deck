@@ -1328,6 +1328,7 @@ mod tests {
                 repeat: false,
                 caps: None,
             }),
+            verbatim: false,
         }]);
         let attempts = batch.attempts();
         let injection = OneShotInjection {
@@ -1393,6 +1394,7 @@ mod tests {
                 repeat: false,
                 caps: None,
             }),
+            verbatim: false,
         }]);
         let parts = Envelope::Block.parts("framing", &[batch.text(0).unwrap()]);
         let pieces = parts.pieces();
@@ -1455,6 +1457,7 @@ mod tests {
                 repeat: false,
                 caps: None,
             }),
+            verbatim: false,
         };
         for (granted, printed) in [
             ([false, false], vec![]),
@@ -1534,6 +1537,7 @@ mod tests {
                     commit: commit.to_string(),
                 }),
             }),
+            verbatim: false,
         };
         let messages = vec![
             block(ID, "quote \" slash \\ tab \t é"),

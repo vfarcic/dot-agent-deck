@@ -39,6 +39,7 @@ fn hub_with(keepalive: Duration, ack_wait: Duration) -> Arc<InboxHub> {
 
 const INTEGRATION: ReceiptArm = ReceiptArm {
     adapter_integration: Some(ADAPTER_INTEGRATION),
+    verbatim: false,
     doorbell_only: false,
     resumed: false,
     hook_integration: None,
@@ -3725,6 +3726,7 @@ fn once_waiter_fenced(
                 kind: engine::LinkKind::Once { spent: true },
                 registered_at: t,
                 compaction: false,
+                verbatim: false,
             },
         );
         rx
@@ -5992,4 +5994,66 @@ fn a_waiter_armed_before_a_turn_or_by_its_compaction_is_held_until_the_stop_grac
             "{ack_wait:?}: the next turn holds the waiter its Stop armed"
         );
     }
+}
+
+/// Issue #2620: a message posted verbatim reaches a stream that honours the
+/// mark as its body alone, marked `verbatim`; an ordinary message on that
+/// stream, and the same verbatim post to a stream that does not honour the
+/// mark, are the ordinary block. Only a generation whose live streams all
+/// honour the mark takes the native route.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_verbatim_post_is_the_body_alone_only_where_the_stream_honours_it() {
+    let hub = hub_with(Duration::from_secs(30), Duration::from_secs(60));
+    let live = || true;
+    assert!(!hub.honours_verbatim("p", "a"), "no stream yet");
+
+    let verbatim = ReceiptArm {
+        verbatim: true,
+        ..INTEGRATION
+    };
+    let mut peer = Peer::open(&hub, "p", "a", InboxComponent::PiExtension, verbatim).await;
+    assert!(peer.next().await.registered.is_some());
+    assert!(hub.honours_verbatim("p", "a"));
+    let press = hub
+        .post_verbatim_where(
+            Recipient::bound("p", "a"),
+            content("/review the PR\nsecond line"),
+            &live,
+        )
+        .unwrap();
+    let handed = peer.handout().await;
+    assert_eq!(handed[0].id, press.as_str());
+    assert!(handed[0].verbatim);
+    assert_eq!(handed[0].text, "/review the PR\nsecond line");
+    let plain = hub
+        .post_direct(Recipient::bound("p", "a"), content("plain"))
+        .unwrap();
+    let handed = peer.handout().await;
+    assert_eq!(handed[0].id, plain.as_str());
+    assert!(!handed[0].verbatim);
+    assert!(
+        handed[0].text.starts_with(BLOCK_OPENER),
+        "{}",
+        handed[0].text
+    );
+    peer.close().await;
+
+    let mut older = Peer::open(&hub, "q", "b", InboxComponent::PiExtension, INTEGRATION).await;
+    assert!(older.next().await.registered.is_some());
+    assert!(
+        !hub.honours_verbatim("q", "b"),
+        "a stream that predates the mark"
+    );
+    let press = hub
+        .post_verbatim_where(Recipient::bound("q", "b"), content("Keep it"), &live)
+        .unwrap();
+    let handed = older.handout().await;
+    assert_eq!(handed[0].id, press.as_str());
+    assert!(!handed[0].verbatim);
+    assert!(
+        handed[0].text.starts_with(BLOCK_OPENER),
+        "{}",
+        handed[0].text
+    );
+    older.close().await;
 }

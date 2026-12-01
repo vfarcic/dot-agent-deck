@@ -61,6 +61,7 @@ import {
 	isAbsoluteOverride,
 	parseInboxFetch,
 	piEventReport,
+	piMessageText,
 	resolveDeckBin,
 	spawnFailureMessage,
 	tagHandOver,
@@ -883,7 +884,7 @@ function commit(proc: InboxProcess, instance: Instance, message: unknown): void 
 		return;
 	}
 	const refs: InboxRef[] = [];
-	for (const id of inboxIdsToAck(message)) {
+	for (const id of idsToAck(proc, message)) {
 		for (const key of proc.byId.get(id) ?? []) {
 			if (proc.committed.has(key)) {
 				continue;
@@ -911,12 +912,25 @@ function commit(proc: InboxProcess, instance: Instance, message: unknown): void 
 	}
 }
 
+/**
+ * The ids a committed Pi message acknowledges: a user message's deck blocks
+ * and (issue #2620) the verbatim presses this receiver holds whose text it
+ * is, since such a press carries no block naming its id.
+ */
+function idsToAck(proc: InboxProcess, message: unknown): string[] {
+	const ids = inboxIdsToAck(message);
+	if ((message as { role?: unknown } | null | undefined)?.role === "user") {
+		ids.push(...proc.receiver.verbatimIds(piMessageText(message)));
+	}
+	return [...new Set(ids)];
+}
+
 /** A `before_agent_start` prompt carries these attempts: they are about to run, or be refused. */
 function starting(proc: InboxProcess, instance: Instance, prompt: unknown): void {
 	if (proc.current?.token !== instance.token) {
 		return;
 	}
-	const ids = new Set(inboxIdsIn(prompt));
+	const ids = new Set([...inboxIdsIn(prompt), ...proc.receiver.verbatimIds(prompt)]);
 	for (const passed of proc.passed.values()) {
 		if (passed.token === instance.token && passed.stage === "input" && ids.has(passed.ref.id)) {
 			passed.stage = "start";

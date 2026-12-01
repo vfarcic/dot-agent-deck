@@ -29,7 +29,7 @@ const hookBinary = () => {
   const path = inboxBinaryOf();
   return inboxRunnable(path) ? path : undefined;
 };
-const INBOX_ADAPTER_INTEGRATION = 2;
+const INBOX_ADAPTER_INTEGRATION = 3;
 const INBOX_MAX_CALLED = 4096;
 const INBOX_GRANT_TIMEOUT_MS = 5000;
 // Keepalives from a stream's close to the deck retiring it with no successor
@@ -297,10 +297,16 @@ const inboxReceiver = ({ agent, doorbellOnly = false, active, deliver, exited, r
   };
   // An attempt a revoke already answered is not held again: a doorbell fetch
   // that issued it can return after the deck revoked it.
+  // Issue #2620: a hand-out marked `verbatim` (a press on the native route)
+  // carries the user's text alone, with no block naming its id, so its held
+  // entry keeps that text: `verbatimIds` recognises the agent's user message
+  // as this hand-over when the agent starts on it.
   const take = (entry) => {
     observe(entry.d);
     if (!held.has(inboxKey(entry)) && !revoked.has(inboxKey(entry))) {
-      held.set(inboxKey(entry), { id: entry.id, a: entry.a, e: entry.e, d: entry.d, stage: "queued" });
+      const kept = { id: entry.id, a: entry.a, e: entry.e, d: entry.d, stage: "queued" };
+      if (entry.verbatim === true && typeof entry.text === "string") kept.verbatim = entry.text;
+      held.set(inboxKey(entry), kept);
     }
     return held.get(inboxKey(entry));
   };
@@ -639,6 +645,18 @@ const inboxReceiver = ({ agent, doorbellOnly = false, active, deliver, exited, r
     },
     // The held attempts of deck message `id`.
     of: (id) => [...held.values()].filter((entry) => entry.id === id).map(inboxRef),
+    // Issue #2620: the deck messages a user message whose text is `text` is
+    // the hand-over of: the held verbatim hand-outs with exactly that text
+    // (ignoring whitespace at either end).
+    verbatimIds: (text) => {
+      if (typeof text !== "string") return [];
+      const wanted = text.trim();
+      if (!wanted) return [];
+      const ids = [...held.values()]
+        .filter((entry) => typeof entry.verbatim === "string" && entry.verbatim.trim() === wanted)
+        .map((entry) => entry.id);
+      return [...new Set(ids)];
+    },
     // The attempts handed to OpenCode in `sessionID` and not yet started on.
     inSession: (sessionID) =>
       [...held.values()].filter((entry) => entry.stage === "handed" && entry.sessionID === sessionID).map(inboxRef),
