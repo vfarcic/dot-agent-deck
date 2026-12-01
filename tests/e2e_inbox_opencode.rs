@@ -192,6 +192,88 @@ fn typed_013_native_presses_arrive_in_separate_agent_turns() {
     }
 }
 
+/// Scenario: An idle native press waits behind an OpenCode dialog while an unrelated human turn runs to idle. After that dialog closes, the first press is submitted and confirmed before its own busy hook; the next press must still wait for that press's turn to finish and then arrive alone.
+#[test]
+#[spec("fleet-view/typed/013")]
+fn typed_013_an_unrelated_turn_before_native_submission_does_not_release_the_next_press() {
+    let op = OpenCode::new(
+        "session",
+        json!({"dispatcher":true,"integration":3,"ackWaitMs":"10000","dialogOpen":true}),
+    );
+    armed(&op.daemon, &op.pane, 1);
+    status(&op.daemon, &op.pane, "session_start", "open_code");
+    status(&op.daemon, &op.pane, "idle", "open_code");
+    let shown = "First native press after an unrelated turn";
+    let entry = native::publish(&op.daemon, &op.pane, shown);
+    let first = native::press(
+        &op.daemon,
+        &op.pane,
+        &entry,
+        shown,
+        "native-before-unrelated-turn",
+        "native",
+    );
+    let a = first["delivery_id"].as_str().unwrap();
+    assert!(
+        common::wait_until(WAIT, || listing(&op.daemon, &op.pane)["messages"]
+            .as_array()
+            .unwrap()
+            .len()
+            == 1),
+        "the first press must be posted before the unrelated turn: {}",
+        listing(&op.daemon, &op.pane)
+    );
+    assert_no_native_prompt(&op, 0);
+    let second_text = "Second distinct native press";
+    let reply = attach(
+        &op.daemon,
+        json!({"op":"typed-press","request_id":"native-after-unrelated-turn","press":{
+            "kind":"fleet_message","dispatcher_pane_id":op.pane.id,
+            "expected_agent_id":op.pane.agent,"text":second_text
+        }}),
+    );
+    assert_eq!(reply["ok"], true, "{reply}");
+    let second = &reply["typed_press"];
+    assert_eq!(second["outcome"], "accepted", "{reply}");
+    assert_eq!(second["route"], "native", "{reply}");
+    let b = second["delivery_id"].as_str().unwrap();
+    native::wait(&op.daemon, &op.pane, b, "waiting", Some("behind_earlier"));
+
+    // The dialog keeps A before the native API call throughout this other turn.
+    status(&op.daemon, &op.pane, "thinking", "open_code");
+    status(&op.daemon, &op.pane, "idle", "open_code");
+    assert_no_native_prompt(&op, 0);
+    op.control(json!({"dialogOpen":false}));
+    op.wait_kind("user-message");
+    assert_eq!(
+        op.prompts()[0]["parts"][0]["text"],
+        format!("{shown}\n{}", native::UPDATE)
+    );
+    native_ack(&op);
+    native::wait(&op.daemon, &op.pane, a, "delivered", None);
+    assert!(
+        !common::wait_until(Duration::from_secs(1), || op.prompts().len() > 1),
+        "an unrelated turn before A's submission must not release B before A's own busy hook; delivery {}; prompts {:?}",
+        native::delivery(&op.daemon, &op.pane, b),
+        op.prompts()
+    );
+    native::wait(&op.daemon, &op.pane, b, "waiting", Some("agent_busy"));
+    status(&op.daemon, &op.pane, "thinking", "open_code");
+    status(&op.daemon, &op.pane, "idle", "open_code");
+    assert!(
+        common::wait_until(WAIT, || op.prompts().len() == 2),
+        "B must arrive after A finishes: {:?}",
+        op.events()
+    );
+    assert_eq!(
+        op.prompts()[1]["parts"][0]["text"],
+        format!("{second_text}\n{}", native::UPDATE)
+    );
+    native_ack(&op);
+    native::wait(&op.daemon, &op.pane, b, "delivered", None);
+    assert_no_native_prompt(&op, 2);
+}
+
 /// Scenario: An idle OpenCode stand-in takes and acknowledges a native press without reporting a busy hook, then receives another press. The second must reach its API as a separate user message within 30 seconds, with neither message repeated or combined.
 #[test]
 #[spec("fleet-view/typed/017")]

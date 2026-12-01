@@ -27,7 +27,7 @@ fn message(text: &str) -> PressSource {
     }
 }
 
-/// Scenario: Hold a native press before hand-over, then independently submit equal human text with and without surrounding whitespace. The receiver must leave the pending press unmatched instead of treating the human turn as delivery evidence.
+/// Scenario: Independently submit matching human text before native hand-over and while another input handler holds a press past its tagged gate. Neither human turn acknowledges the press; reloading the actual pre-fix Pi receiver also must activate exact-text matching so whitespace-distinct human text remains unmatched.
 #[test]
 #[spec("fleet-view/typed/015")]
 fn typed_015_human_text_cannot_acknowledge_a_pending_native_press() {
@@ -38,6 +38,7 @@ fn typed_015_human_text_cannot_acknowledge_a_pending_native_press() {
             "--test-name-pattern",
             "typed_015",
             "pi-extension/test/inbox-receiver.test.ts",
+            "pi-extension/test/inbox.test.ts",
         ])
         .current_dir(env!("CARGO_MANIFEST_DIR"))
         .output()

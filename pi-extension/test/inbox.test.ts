@@ -7,7 +7,8 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { EventEmitter } from "node:events";
-import { registerHooks, syncBuiltinESMExports } from "node:module";
+import { readFileSync } from "node:fs";
+import { registerHooks, stripTypeScriptTypes, syncBuiltinESMExports } from "node:module";
 import { afterEach, beforeEach, mock, test } from "node:test";
 
 // The generated receiver runs only an absolute path to an executable file.
@@ -101,7 +102,7 @@ afterEach(() => {
 });
 
 /** One extension instance on a stand-in Pi. */
-function instance() {
+function instance(load = extension) {
 	const handlers = new Map<string, Handler>();
 	const sends: { text: string; options: any }[] = [];
 	const execs: string[][] = [];
@@ -119,7 +120,7 @@ function instance() {
 			return undefined;
 		},
 	};
-	extension(pi);
+	load(pi);
 	const emit = async (name: string, event: any = {}) => handlers.get(name)?.(event, ctx);
 	/** Run the gate on the hand-over `i` sent, as Pi's `input` hooks would. */
 	const gate = (i = sends.length - 1) => emit("input", { text: sends[i].text, source: "extension" }) as Promise<any>;
@@ -236,6 +237,104 @@ test("pi_037 only a user message with the press's text commits it", async () => 
 	assert.deepEqual(child.refs("committed"), [], "neither is the press's hand-over");
 	await pi.emit("message_start", { message: { role: "user", content: [{ type: "text", text }] } });
 	assert.deepEqual(child.refs("committed"), [ref()]);
+});
+
+/// Scenario: A native press passes the deck's tagged gate and waits in another input handler. An independent equal-text human turn completes first; it must not report the still-paused press committed, including when that press is later consumed by the other handler.
+test("typed_015 an equal-text human turn after the tagged gate cannot commit the paused native press", async (t) => {
+	for (const nativeOutcome of ["handled", "start"] as const) {
+		await t.test(nativeOutcome, async () => {
+			const { pi, child } = await started();
+			const text = "Keep the file";
+			let release!: () => void;
+			const held = new Promise<void>((resolve) => { release = resolve; });
+			let pastGate!: () => void;
+			const atGate = new Promise<void>((resolve) => { pastGate = resolve; });
+			const startedTurns: string[] = [];
+			// Pi awaits input handlers independently for each concurrent prompt.
+			// This second handler holds only the native invocation, after the deck's gate.
+			const submit = async (input: string, source: string) => {
+				const answer: any = await pi.emit("input", { text: input, source });
+				if (answer?.action === "handled") return;
+				const prompt = answer?.action === "transform" ? answer.text : input;
+				if (source === "extension") {
+					assert.equal(prompt, text, "the tagged gate passed exactly the native text");
+					pastGate();
+					await held;
+					if (nativeOutcome === "handled") return;
+				}
+				startedTurns.push(source);
+				await pi.emit("before_agent_start", { prompt });
+				await pi.emit("agent_start");
+				await pi.emit("message_start", { message: { role: "user", content: [{ type: "text", text: prompt }] } });
+				await pi.emit("agent_settled");
+			};
+			child.say({ messages: [{ ...ref(), d: 1, text, verbatim: true }] });
+			await settle();
+			assert.equal(pi.sends.length, 1);
+			const native = submit(pi.sends[0].text, "extension");
+			await atGate;
+			try {
+				await submit(text, "interactive");
+				await settle();
+				assert.deepEqual(startedTurns, ["interactive"], "only the independent human turn started");
+				assert.deepEqual(child.refs("committed"), [], "an equal-text human turn after the tagged gate must not commit a native press still paused in another input handler");
+			} finally {
+				release();
+				await native;
+			}
+			if (nativeOutcome === "handled") assert.deepEqual(child.refs("committed"), [], "a consumed native submission never committed");
+			// Without a per-submission identity, leaving the native turn unconfirmed is valid.
+			else assert.ok(child.refs("committed").length <= 1, "its own start may commit it once");
+		});
+	}
+});
+
+/// Scenario: A process runs the actual pre-fix v5 extension and receiver from bb8bac93, and a native press passes its tagged gate. Reloading the current extension must replace that receiver, so a whitespace-distinct human message cannot acknowledge the held press.
+test("typed_015 reload replaces the actual pre-fix receiver before matching human text", async () => {
+	// Archive source rather than reading git at runtime: CI can use a shallow checkout.
+	const archived = new URL("./fixtures/inbox-v5/index.ts.txt", import.meta.url);
+	const source = readFileSync(archived, "utf8").replace(/from "\.\/([^\"]+)"/g, (_match, name: string) => {
+		const url = name === "inbox-receiver.js"
+			? new URL("./fixtures/inbox-v5/inbox-receiver.js", import.meta.url)
+			: new URL(`../src/${name}`, import.meta.url);
+		return `from ${JSON.stringify(url.href)}`;
+	});
+	const types = registerHooks({ resolve(specifier, context, next) {
+		if (specifier === "typebox") return { url: "data:text/javascript,export const Type = new Proxy({}, {get:()=> (...args)=>({args})});", shortCircuit: true };
+		return next(specifier, context);
+	} });
+	let previous: typeof extension;
+	try {
+		previous = (await import(`data:text/javascript;base64,${Buffer.from(stripTypeScriptTypes(source)).toString("base64")}`)).default;
+	} finally { types.deregister(); }
+	freshProcess();
+	const oldPi = instance(previous);
+	await oldPi.emit("session_start", { reason: "startup" });
+	const oldWatcher = watcher();
+	oldWatcher.register();
+	await settle();
+	const text = "Keep the file";
+	oldWatcher.say({ messages: [{ ...ref(), d: 1, text, verbatim: true }] });
+	await settle();
+	assert.deepEqual(await oldPi.gate(), { action: "transform", text });
+	const old = (globalThis as any)[PROCESS];
+	assert.deepEqual(old.receiver.verbatimIds(`  ${text}  `), [ID], "the actual old receiver still trims text");
+	await oldPi.emit("session_shutdown", { reason: "reload" });
+	const next = instance();
+	const start = next.emit("session_start", { reason: "reload" });
+	await settle();
+	// A replacement awaits the old watcher's drain; a same-version reload keeps it.
+	if (oldWatcher.ended) oldWatcher.exit(0);
+	await start;
+	const currentWatcher = watcher();
+	if (currentWatcher !== oldWatcher) {
+		currentWatcher.register(8, { resume: [ref()] });
+		await settle();
+	}
+	await next.emit("message_start", { message: { role: "user", content: [{ type: "text", text: `  ${text}  ` }] } });
+	assert.deepEqual(currentWatcher.refs("committed"), [], "reload must activate the exact-text matcher; whitespace-distinct human text cannot commit the native press");
+	assert.notEqual((globalThis as any)[PROCESS].receiver, old.receiver, "reload must replace the pre-fix receiver");
+	assert.equal(oldWatcher.ended, true, "the pre-fix watcher is drained");
 });
 
 /// Scenario: Pi starts on a deck message, and the deck then hands the same attempt out again and a marked repeat of it, as it does when the commit has not reached it. Pi runs the message once: neither is sent to Pi or asks for an approval, each is reported committed, and nothing is left held.
