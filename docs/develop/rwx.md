@@ -7,6 +7,8 @@ This repository can use [RWX](https://www.rwx.com) in two places, each behind it
 | Linux CI backend for pull requests | the file `.github/ci-backend` | `rwx` | `gha`, or delete the file |
 | test commands of `cargo xtask affected-checks --run` in an RWX sandbox | the environment variable `DAD_REMOTE_EXEC` | `rwx` | unset |
 
+**Both switches are off since 2026-12-01**, because RWX's credits were running out: `.github/ci-backend` says `gha`, `DAD_REMOTE_EXEC` was removed from the maintainer's shell and systemd user environment, and `RWX: linux` was dropped from `scripts/apply-branch-protection.sh`'s default list and from the `main` ruleset, so no required check depends on RWX. RWX's GitHub trigger in `.rwx/ci.yml` stays: on a pull request it now only reports `RWX: linux` as a pass within seconds, and it is no longer required. To turn RWX back on, flip the file, add `RWX: linux` back to that list and re-apply the ruleset, as [What to know before turning it on](#what-to-know-before-turning-it-on) says.
+
 ## The CI backend switch
 
 **Where each job runs.** `.github/ci-backend` decides which system runs a **pull request's** Linux jobs. Pushes to `main` run everything on GitHub Actions whatever the file says, so `main`'s post-merge verification and the cache saves from #1743 never depend on RWX.
