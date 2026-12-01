@@ -42,22 +42,13 @@ on:
       trigger: cli
       base-sha: ""
       author: ""
-  # The run that writes the tool caches. The vault is locked to `main`, so a
-  # pull request's run reads the caches and cannot write them: a PR's
-  # build code cannot plant files a later PR restores (the RWX counterpart of
-  # ci.yml saving Rust caches only from `main`, #1743). Crons run on the
-  # default branch, so this daily full run repopulates every cache well
-  # inside its 48-hour lifetime, and is a daily RWX signal on `main` besides.
-  # It does nothing while `main`'s `.github/ci-backend` is not `rwx` (the
-  # `backend` task, PR #2633).
-  cron:
-    - key: main-tool-caches
-      schedule: '0 4 * * *'
-      init:
-        commit-sha: ${{ event.git.sha }}
-        trigger: cron
-        base-sha: ""
-        author: ""
+  # The daily `main-tool-caches` cron (a 04:00 UTC full run that rewrote
+  # the tool caches on `main`) is REMOVED while `.github/ci-backend` says
+  # `gha` (PR #2633, RWX's credits are running out): even a run whose `backend` task
+  # finds nothing to do starts, clones and bills. To turn RWX back on, restore
+  # it from git history (`git log -S main-tool-caches -- .rwx/ci.yml`) with the
+  # backend switch; docs/develop/rwx.md says so. The `backend` task's cron
+  # guard below stays as a fallback for when it is restored.
 
 base:
   image: ubuntu:24.04
