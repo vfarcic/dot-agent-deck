@@ -55,4 +55,40 @@ describe("desktop/fleet-view — voice contract", () => {
     expect(refusal({})).not.toMatch(/fleet/i);
     expect(refusal({ refreshFleetView: vi.fn() })).toBe("Say whether you want the table, the cards or the fleet.");
   });
+
+  /// Scenario: inspect the registry and embedded command table for message, message restoration, message warning dismissal, checked-reference opening and Item details. Each control is voice enabled with one command on the overview, so the click controls have spoken counterparts.
+  it.each([
+    ["messageFleetDispatcher", "message_fleet_dispatcher"],
+    ["restoreFleetMessage", "restore_fleet_message"],
+    ["dismissFleetMessageWarning", "dismiss_fleet_message_warning"],
+    ["openFleetReference", "open_fleet_reference"],
+    ["toggleFleetItem", "toggle_fleet_item"],
+  ])("desktop/fleet-view/024: %s is voice-enabled with its %s row", (action, rowId) => {
+    expect(registry[action]?.voice, `${action} must be voice: true`).toBe(true);
+    expect(registry[action]).not.toHaveProperty("no_voice");
+    const matched = rows.filter((row) => row.invoke === action);
+    expect(matched.map((row) => row.id)).toEqual([rowId]);
+    expect(matched[0].chunk).toMatch(/screens\s*=\s*\[[^\]]*"overview"/);
+  });
+
+  /// Scenario: inspect the command offered for dictating a Fleet message with one dispatcher or several shown. It accepts an optional agent reference named agent and keeps the dictated text as a reply_text slice rather than a generated paraphrase.
+  it("desktop/fleet-view/024: a message command can name its dispatcher as well as dictate text", () => {
+    const row = rows.find((row) => row.id === "message_fleet_dispatcher")!;
+    expect(row.chunk).toMatch(/\[\[commands\.params\]\]\s*\n\s*name\s*=\s*"agent"\s*\n\s*kind\s*=\s*"agent_ref"/);
+    const agent = row.chunk.split("[[commands.params]]").find((param) => /name\s*=\s*"agent"/.test(param))!;
+    expect(agent, "an unnamed single dispatcher must reach the frontend fallback").toMatch(/optional\s*=\s*true/);
+    expect(row.chunk).toMatch(/\[\[commands\.params\]\]\s*\n\s*name\s*=\s*"text"\s*\n\s*kind\s*=\s*"reply_text"/);
+  });
+
+  /// Scenario: inspect the spoken restore and message warning dismissal commands. Each accepts an optional dispatcher target and no message text, changing only the selected field without sending a replacement.
+  it.each([["restore_fleet_message", "restoreFleetMessage"], ["dismiss_fleet_message_warning", "dismissFleetMessageWarning"]])("desktop/fleet-view/024: %s takes only an optional dispatcher target", (id, invoke) => {
+    const row = rows.find((row) => row.id === id);
+    expect(row, `${id} has a native voice row`).toBeDefined();
+    expect(row!.invoke).toBe(invoke);
+    const params = row!.chunk.split("[[commands.params]]").slice(1);
+    expect(params).toHaveLength(1);
+    expect(params[0]).toMatch(/name\s*=\s*"agent"/);
+    expect(params[0]).toMatch(/kind\s*=\s*"agent_ref"/);
+    expect(params[0]).toMatch(/optional\s*=\s*true/);
+  });
 });

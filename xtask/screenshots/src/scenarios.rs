@@ -353,6 +353,36 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Desktop],
     },
     Scenario {
+        name: "fleet-view-items",
+        description: "The desktop Dashboard's Fleet view (experimental) with a dispatcher's view of three Items, a pull request, an issue and main's CI, each with the deck's checked title and badge, a summary, a recommendation, its buttons and Details, collapsed, and the Message the dispatcher field below (issue #2616).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "fleet-view-item-details",
+        description: "The same Fleet view with the pull request Item's Details pressed, showing its timeline under it (issue #2616).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "fleet-view-reference-hover",
+        description: "The same Fleet view with the pull request's checked reference under the pointer and keyboard focus: its title and badge are the button that opens it in the app's browser (issue #2616).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "fleet-view-reference-browser",
+        description: "The app's own browser on pull request #412, opened by clicking its reference on the Fleet view (issue #2616).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "fleet-view-pressed",
+        description: "The same Fleet view after Merge #412 was pressed: Merge #412 marked pressed and Hold #412 beside it held until the dispatcher's next view, the other Items' buttons usable, and the press's receipt (issue #2616).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "fleet-view-message-sent",
+        description: "The Message the dispatcher field under the Fleet view after a message was sent: the field empty and ready for another, and the receipt under it with the time it was sent and its delivery state (issue #2616).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
         name: "schedules",
         description: "The TUI Schedules manager with one configured task.",
         clients: &[Client::Tui],

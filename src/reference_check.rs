@@ -685,7 +685,7 @@ const MAX_BRANCH_CHARS: usize = 255;
 /// `None` for anything that is not a repository slug.
 pub fn main_ci_key(repo: &str) -> Option<String> {
     let repo = repo.trim();
-    crate::github_refs::is_repo_slug(repo).then(|| repo.to_ascii_lowercase())
+    crate::github_names::is_repo_slug(repo).then(|| repo.to_ascii_lowercase())
 }
 
 /// The arguments of the `gh api graphql` call that reads `repo_slug`'s

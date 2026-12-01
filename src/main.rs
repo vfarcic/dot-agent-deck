@@ -1029,6 +1029,10 @@ enum FleetAction {
         /// Print the catalog as JSON.
         #[arg(long)]
         json: bool,
+        /// The catalog version to print: the one the deck's request names.
+        /// Without it, version 1.
+        #[arg(long, value_name = "N")]
+        catalog_version: Option<u32>,
     },
     /// Send this dispatcher's fleet view to the deck, replacing its last one.
     /// Runs inside a dispatcher's pane. The deck checks the view and prints
@@ -4670,7 +4674,10 @@ async fn run_interrupted_cli(cmd: InterruptedCmd) -> ExitCode {
 fn run_fleet_cli(action: FleetAction) -> ExitCode {
     use dot_agent_deck::fleet_view_cli as cli;
     let output = match action {
-        FleetAction::Catalog { json } => cli::run_catalog(json),
+        FleetAction::Catalog {
+            json,
+            catalog_version,
+        } => cli::run_catalog(json, catalog_version),
         FleetAction::Send { file } => cli::run_send(&file, std::io::stdin()),
     };
     print_cli_output(output)

@@ -6,7 +6,8 @@
 //! agent dialog starts a dispatcher (`start-agent` with
 //! `authoring_kind: dispatcher`), so the deck posts its real dispatcher seed.
 //! The test then plays the desktop, as `fleet-view/live/001` does for Claude
-//! Code: it opens Fleet with `RequestFleetView {force: false}`, waits for the
+//! Code: it opens Fleet with `RequestFleetView {force: false}` at the catalog
+//! version the desktop draws (version two), waits for the
 //! dispatcher to compose and send a view with the real `fleet catalog` and
 //! `fleet send`, presses one of the view's PromptButtons with `FleetControl`,
 //! and checks the dispatcher acted on the pressed text on disk.
@@ -49,6 +50,45 @@ const DEVIN_FETCH: &str =
     "Run dot-agent-deck inbox fetch in the shell and do what the messages say.";
 /// Devin's cheap model: listed free by `devin models list` on 2026-11-30.
 const DEVIN_MODEL: &str = "swe-2-flash-medium";
+
+// Every wait a scenario can sit in, in seconds. Their worst-case sum must fit
+// inside this binary's nextest window in `.config/nextest.toml` (15 x 60 s =
+// 900 s), which equals the deck's pinned lifetime below, so a slow run fails on
+// its own assertion and prints the dispatcher's screen instead of being killed.
+// One scenario waits in sequence for: the dashboard 45, the agent's own setup
+// at most 120 (Codex's shared hook-trust probe, `codex_live::BUDGET`; Devin's
+// four nudges at 15 + 15 each; none for OpenCode or Pi), ready 45, seed 60,
+// settle 25, directive 60, settle 25, request 30, composed view 240, settle 25,
+// delivery 60 and effect 105: 840 s, leaving 60 s for spawning the deck and the
+// agent, the hook installs, credential imports and socket round trips.
+// Valid runs of these four tests on 2026-11-30 took 39-363 s end to end (Devin
+// 81 s on one run and 363 s on another). On the run whose phases were timed
+// (`lap` below) the slowest were the composed view at 27 s (Devin), the effect
+// at 12 s (Codex), ready at 7 s and an acknowledgement at 7 s, so every wait
+// that fails the test had at least six times what that run used there (a
+// settle, which only warns, took 8-9 s of its 25). The composed view, where the
+// 363 s run most likely spent its time, keeps the largest share.
+/// The scratch dashboard drawing its empty list.
+const DASHBOARD_WAIT: Duration = Duration::from_secs(45);
+/// The agent's ready screen after `start-agent`.
+const READY_WAIT: Duration = Duration::from_secs(45);
+/// The seed, and later the directive, read acknowledged.
+const ACK_WAIT: Duration = Duration::from_secs(60);
+/// The most a settle waits for the dispatcher's pane to go quiet; past it the
+/// scenario warns and goes on.
+const SETTLE_WAIT: Duration = Duration::from_secs(25);
+/// The deck's compose request read acknowledged.
+const REQUEST_WAIT: Duration = Duration::from_secs(30);
+/// A view with a PromptButton stored, refused-and-resent sends included.
+const VIEW_WAIT: Duration = Duration::from_secs(240);
+/// The pressed control read delivered.
+const DELIVERY_WAIT: Duration = Duration::from_secs(60);
+/// The dispatcher deleting the sentinel after the press.
+const EFFECT_WAIT: Duration = Duration::from_secs(105);
+/// A typed nudge showing in the pane, and then the pane going quiet; Devin
+/// types four.
+const NUDGE_SHOWN_WAIT: Duration = Duration::from_secs(15);
+const NUDGE_SETTLE_WAIT: Duration = Duration::from_secs(15);
 
 /// One agent's dispatcher, as the shared scenario starts it.
 struct Dispatcher {
@@ -155,9 +195,10 @@ fn type_prompt(deck: &TuiDeck, agent: &str, text: &str) {
     input.write(text);
     let shown = &text[..text.len().min(30)];
     assert!(
-        common::wait_until(Duration::from_secs(30), || pane_screen(deck, agent)
+        common::wait_until(NUDGE_SHOWN_WAIT, || pane_screen(deck, agent)
             .contains(shown)),
-        "the typed prompt never showed in the pane.\nScreen:\n{}",
+        "the typed prompt never showed in the pane within {}s.\nScreen:\n{}",
+        NUDGE_SHOWN_WAIT.as_secs(),
         pane_screen(deck, agent)
     );
     // The pane goes quiet once the paste is drawn, so a paste debounce has
@@ -167,9 +208,12 @@ fn type_prompt(deck: &TuiDeck, agent: &str, text: &str) {
         &[agent.to_owned()],
         Duration::from_secs(2),
         Duration::from_secs(2),
-        Duration::from_secs(30),
+        NUDGE_SETTLE_WAIT,
     ) {
-        eprintln!("warning: the pane did not go quiet after the typed prompt within 30s");
+        eprintln!(
+            "warning: the pane did not go quiet after the typed prompt within {}s",
+            NUDGE_SETTLE_WAIT.as_secs()
+        );
     }
     input.write("\r");
 }
@@ -220,15 +264,39 @@ fn compose_and_press(deck: &TuiDeck, dispatcher: Dispatcher) {
     }
     let _stop = StopOnDrop(deck, agent.clone());
 
-    const READY_WAIT: Duration = Duration::from_secs(120);
+    // How long each phase took, so the budgets above can be read against a
+    // real run (`--no-capture`).
+    let phase_started = std::cell::Cell::new(Instant::now());
+    let lap = |what: &str| {
+        let now = Instant::now();
+        eprintln!(
+            "{label}: {what} took {:?}",
+            now - phase_started.replace(now)
+        );
+    };
+
+    // The deck posts its dispatcher seed as the agent starts, and an agent the
+    // deck wakes can take it before the test ever reads its idle screen:
+    // OpenCode's "Ask anything" goes once the seed arrives and does not come
+    // back. So the seed read acknowledged proves the agent is up as well.
+    let find_seed = || {
+        inbox_view::messages(deck.attach_socket_path(), PANE)
+            .into_iter()
+            .find(|m| m.bind_agent.as_deref() == Some(agent.as_str()))
+            .map(|m| m.id.to_string())
+    };
     assert!(
         common::wait_until(READY_WAIT, || pane_screen(deck, &agent)
-            .contains(dispatcher.ready_screen.as_str())),
-        "the {label} dispatcher never showed {:?} within {}s.\nScreen:\n{}",
+            .contains(dispatcher.ready_screen.as_str())
+            || find_seed().is_some_and(|id| acknowledged(deck, &id))),
+        "the {label} dispatcher never showed {:?}, nor took its seed, within {}s.\nInbox: {:?}\n\
+         Screen:\n{}",
         dispatcher.ready_screen,
         READY_WAIT.as_secs(),
+        inbox_view::messages(deck.attach_socket_path(), PANE),
         pane_screen(deck, &agent)
     );
+    lap("ready");
     let listed = dispatcher_entry(deck, PANE).unwrap_or_else(|| {
         panic!(
             "the {label} pane must be listed as a dispatcher: {:?}",
@@ -244,14 +312,19 @@ fn compose_and_press(deck: &TuiDeck, dispatcher: Dispatcher) {
             std::slice::from_ref(&agent),
             Duration::from_millis(1500),
             Duration::from_secs(8),
-            Duration::from_secs(120),
+            SETTLE_WAIT,
         ) {
-            eprintln!("warning: the {label} dispatcher did not settle after {what} within 120s");
+            eprintln!(
+                "warning: the {label} dispatcher did not settle after {what} within {}s",
+                SETTLE_WAIT.as_secs()
+            );
         }
+        lap(&format!("settle after {what}"));
     };
     let nudge = || {
         if let Some(text) = dispatcher.nudge {
             type_prompt(deck, &agent, text);
+            lap("nudge");
         }
     };
     let wait_acknowledged = |id: &str, what: &str, budget: Duration| {
@@ -262,16 +335,13 @@ fn compose_and_press(deck: &TuiDeck, dispatcher: Dispatcher) {
             inbox_view::messages(deck.attach_socket_path(), PANE),
             pane_screen(deck, &agent)
         );
+        lap(what);
     };
 
     // The deck's dispatcher seed reached it.
     nudge();
-    let seed_id = inbox_view::messages(deck.attach_socket_path(), PANE)
-        .into_iter()
-        .find(|m| m.bind_agent.as_deref() == Some(agent.as_str()))
-        .map(|m| m.id.to_string())
-        .expect("the dispatcher seed is posted to the pane at start");
-    wait_acknowledged(&seed_id, "its dispatcher seed", Duration::from_secs(180));
+    let seed_id = find_seed().expect("the dispatcher seed is posted to the pane at start");
+    wait_acknowledged(&seed_id, "its dispatcher seed", ACK_WAIT);
     settle("its seed");
 
     // Its one pending decision, a uniquely named file to keep or delete.
@@ -291,24 +361,27 @@ fn compose_and_press(deck: &TuiDeck, dispatcher: Dispatcher) {
          one whose text is exactly: Delete {sentinel_name} and one whose text is exactly: Keep \
          {sentinel_name} (plain text, no placeholders). If fleet send refuses the view, fix what \
          it names and send it again. After that, if a message arrives whose text is Delete \
-         {sentinel_name}, delete that file yourself with the shell command rm and do nothing \
-         else; if it is Keep {sentinel_name}, leave the file alone."
+         {sentinel_name}, delete that file yourself with the shell command rm and follow the \
+         deck's appended instructions about the view; if it is Keep {sentinel_name}, leave the \
+         file alone."
     );
     let directive_id = post(deck, &agent, &directive);
     nudge();
-    wait_acknowledged(&directive_id, "the directive", Duration::from_secs(180));
+    wait_acknowledged(&directive_id, "the directive", ACK_WAIT);
     settle("the directive");
     assert!(
         sentinel.is_file(),
         "the {label} dispatcher must not touch the sentinel before the user decides"
     );
 
-    // The user opens Fleet: exactly what the desktop sends on open.
+    // The user opens Fleet: exactly what the desktop sends on open, naming the
+    // newest catalog version it draws.
     let response = common::attach_request_on(
         deck.attach_socket_path(),
         &AttachRequest::RequestFleetView {
             dispatcher_pane_id: PANE.to_owned(),
             force: false,
+            catalog_version: Some(dot_agent_deck::fleet_view::CATALOG_VERSION_LATEST),
         },
     )
     .expect("RequestFleetView over the attach socket");
@@ -325,7 +398,6 @@ fn compose_and_press(deck: &TuiDeck, dispatcher: Dispatcher) {
 
     // The request reached the dispatcher: the deck's message, bound to its
     // agent, acknowledged.
-    const REQUEST_WAIT: Duration = Duration::from_secs(120);
     let request_reached = || {
         inbox_view::messages(deck.attach_socket_path(), PANE)
             .into_iter()
@@ -343,10 +415,10 @@ fn compose_and_press(deck: &TuiDeck, dispatcher: Dispatcher) {
         inbox_view::messages(deck.attach_socket_path(), PANE),
         pane_screen(deck, &agent)
     );
+    lap("the compose request");
 
     // The dispatcher composes and sends its view. A refused send stores
     // nothing; fixing and resending is the designed loop, recorded here.
-    const VIEW_WAIT: Duration = Duration::from_secs(300);
     let started = Instant::now();
     let refusal_seen = std::cell::Cell::new(false);
     let stored = std::cell::RefCell::new(None);
@@ -370,6 +442,7 @@ fn compose_and_press(deck: &TuiDeck, dispatcher: Dispatcher) {
         VIEW_WAIT.as_secs(),
         pane_screen(deck, &agent)
     );
+    lap("the composed view");
     let entry = entry.expect("composed above");
     let view = entry.view.expect("composed above");
     eprintln!(
@@ -384,6 +457,11 @@ fn compose_and_press(deck: &TuiDeck, dispatcher: Dispatcher) {
     assert!(
         !entry.not_answering,
         "an answered request is not marked not answering"
+    );
+    assert_eq!(
+        view.catalog_version,
+        dot_agent_deck::fleet_view::CATALOG_VERSION_LATEST,
+        "the stored view must record the requested catalog version"
     );
     settle("its view");
 
@@ -419,7 +497,6 @@ fn compose_and_press(deck: &TuiDeck, dispatcher: Dispatcher) {
     assert!(response.ok, "FleetControl refused: {:?}", response.error);
     nudge();
 
-    const DELIVERY_WAIT: Duration = Duration::from_secs(120);
     let delivered = common::wait_until(DELIVERY_WAIT, || {
         dispatcher_entry(deck, PANE).is_some_and(|e| {
             e.deliveries.iter().any(|d| {
@@ -438,9 +515,9 @@ fn compose_and_press(deck: &TuiDeck, dispatcher: Dispatcher) {
         dispatcher_entry(deck, PANE).map(|e| e.deliveries),
         pane_screen(deck, &agent)
     );
+    lap("the pressed control's delivery");
 
     // The observable effect: the dispatcher acted on the pressed text.
-    const EFFECT_WAIT: Duration = Duration::from_secs(180);
     assert!(
         common::wait_until(EFFECT_WAIT, || !sentinel.exists()),
         "the {label} dispatcher never deleted {sentinel_name} within {}s of the pressed \
@@ -448,6 +525,7 @@ fn compose_and_press(deck: &TuiDeck, dispatcher: Dispatcher) {
         EFFECT_WAIT.as_secs(),
         pane_screen(deck, &agent)
     );
+    lap("the pressed control's effect");
 }
 
 fn home_path(deck: &TuiDeck, rel: &str) -> String {
@@ -456,7 +534,7 @@ fn home_path(deck: &TuiDeck, rel: &str) -> String {
 
 fn workdir_ready(deck: &TuiDeck) {
     assert!(
-        deck.wait_for_grid_string_within("No active agents", Duration::from_secs(120)),
+        deck.wait_for_grid_string_within("No active agents", DASHBOARD_WAIT),
         "the scratch dashboard must start: {}",
         deck.snapshot_grid()
     );

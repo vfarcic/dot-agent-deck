@@ -21,6 +21,16 @@ const REQUEST = { dispatcherPaneId: "pane-1", revision: 3, viewId: "view-3", sou
 describe("desktop/fleet-view — the bridge marks an unanswered press", () => {
   beforeEach(() => invoke.mockReset());
 
+  /// Scenario: the field sends a message bound to the daemon process that supplied its listing. The native invoke receives that same incarnation, as inbox Retry and Cancel do, rather than dropping it before the daemon can refuse a restart.
+  it("desktop/fleet-view/023: a message invoke preserves its listed daemon incarnation", async () => {
+    const { TauriDeckBridge } = await import("./bridge");
+    const bridge = new TauriDeckBridge();
+    const request = { dispatcherPaneId: "pane-1", expectedAgentId: "1", incarnation: "listed-process", text: "Only for this dispatcher.", requestId: "message-bound-process" };
+    invoke.mockResolvedValueOnce("m-bound-process");
+    await bridge.sendFleetViewMessage(request, DECK);
+    expect(invoke).toHaveBeenLastCalledWith("send_fleet_view_message", { deckId: DECK, ...request });
+  });
+
   /** Scenario: the backend answers a press with the unanswered code, then with an ordinary refusal. The first rejects as `FleetControlUnanswered` with the code taken out of its words; the second rejects with the refusal unchanged. The backend's constant is the same word. */
   it("turns the backend's unanswered code into FleetControlUnanswered and leaves a refusal alone", async () => {
     const { TauriDeckBridge, FLEET_CONTROL_UNANSWERED, FleetControlUnanswered, isFleetControlUnanswered } = await import("./bridge");

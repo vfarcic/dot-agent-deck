@@ -31,6 +31,22 @@ use serde_json::Value;
 /// The catalog id a view's `createSurface` names.
 pub const CATALOG_ID: &str = "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json";
 
+/// Issue #2616: the catalog version a request that names none asks for, and
+/// the one `dot-agent-deck fleet catalog` prints without
+/// `--catalog-version`: the round-3 catalog.
+pub const CATALOG_VERSION_FIRST: u32 = 1;
+
+/// Issue #2616: the newest catalog version this build knows: version 1 plus
+/// `Item`. A view is validated against the version the deck asked its
+/// dispatcher for; the `catalogId` a view names is the same for every
+/// version.
+pub const CATALOG_VERSION_LATEST: u32 = 2;
+
+/// Whether this build knows catalog version `version`.
+pub fn known_catalog_version(version: u32) -> bool {
+    (CATALOG_VERSION_FIRST..=CATALOG_VERSION_LATEST).contains(&version)
+}
+
 /// The A2UI message version every message carries.
 pub const A2UI_VERSION: &str = "1.0";
 
@@ -154,6 +170,9 @@ pub enum PropType {
     TextOrNumber,
     /// A list of component ids.
     Children,
+    /// The id of one component, drawn where this property says (issue
+    /// #2616: an `Item`'s `reference`).
+    ChildId,
     /// A data-model path such as `/toClose`.
     Path,
     /// A list of strings, each at most [`MAX_SHORT_CHARS`].
@@ -176,6 +195,7 @@ impl PropType {
             PropType::PositiveInteger => "a whole number".into(),
             PropType::TextOrNumber => "a number or short text".into(),
             PropType::Children => format!("a list of component ids, at most {MAX_CHILDREN}"),
+            PropType::ChildId => "the id of one component".into(),
             PropType::Path => "a path such as `/toClose`".into(),
             PropType::Options => format!("a list of strings, at most {MAX_OPTIONS}"),
             PropType::Repo => "`owner/name`".into(),
@@ -197,6 +217,7 @@ impl PropType {
             PropType::PositiveInteger => "integer",
             PropType::TextOrNumber => "text_or_number",
             PropType::Children => "children",
+            PropType::ChildId => "child_id",
             PropType::Path => "path",
             PropType::Options => "options",
             PropType::Repo => "repo",
@@ -246,15 +267,55 @@ pub struct ComponentDef {
     pub props: &'static [PropDef],
     /// What it draws: the catalog's description.
     pub draws: &'static str,
+    /// The first catalog version that has it (issue #2616).
+    pub since: u32,
 }
 
 impl ComponentDef {
     fn is_container(&self) -> bool {
-        self.props.iter().any(|p| p.ty == PropType::Children)
+        self.props
+            .iter()
+            .any(|p| matches!(p.ty, PropType::Children | PropType::ChildId))
+    }
+
+    /// The component ids `c` (a component of this type) names as its
+    /// children, in the order its properties list them: every list of
+    /// children and every single child id. Values of the wrong type name
+    /// nothing; the validator refuses them on their own.
+    pub fn child_ids<'a>(&self, c: &'a serde_json::Map<String, Value>) -> Vec<&'a str> {
+        let mut ids = Vec::new();
+        for p in self.props {
+            match (p.ty, c.get(p.name)) {
+                (PropType::Children, Some(Value::Array(items))) => {
+                    ids.extend(items.iter().filter_map(Value::as_str))
+                }
+                (PropType::ChildId, Some(Value::String(id))) => ids.push(id.as_str()),
+                _ => {}
+            }
+        }
+        ids
+    }
+
+    /// Whether catalog version `version` has this component.
+    pub fn in_version(&self, version: u32) -> bool {
+        self.since <= version
     }
 
     fn prop(&self, name: &str) -> Option<&PropDef> {
         self.props.iter().find(|p| p.name == name)
+    }
+
+    /// Whether this component takes a property called `name`: one of its
+    /// own, or `weight`, which every component takes. The desktop drops a
+    /// property for which this is false rather than refusing the view, so a
+    /// view composed against a newer catalog still draws (issue #2616).
+    pub fn takes(&self, name: &str) -> bool {
+        name == WEIGHT.name || self.prop(name).is_some()
+    }
+
+    /// Whether `name` is a property binding a data-model path.
+    pub fn is_path_prop(&self, name: &str) -> bool {
+        self.prop(name).is_some_and(|p| p.ty == PropType::Path)
     }
 }
 
@@ -264,6 +325,7 @@ pub const COMPONENTS: &[ComponentDef] = &[
     ComponentDef {
         name: "Text",
         section: Section::LayoutAndText,
+        since: 1,
         props: &[
             required("text", PropType::Text(MAX_TEXT_CHARS), ""),
             prop(
@@ -278,12 +340,14 @@ pub const COMPONENTS: &[ComponentDef] = &[
     ComponentDef {
         name: "Column",
         section: Section::LayoutAndText,
+        since: 1,
         props: &[CHILDREN, GAP],
         draws: "Children top to bottom.",
     },
     ComponentDef {
         name: "Row",
         section: Section::LayoutAndText,
+        since: 1,
         props: &[
             CHILDREN,
             GAP,
@@ -299,6 +363,7 @@ pub const COMPONENTS: &[ComponentDef] = &[
     ComponentDef {
         name: "List",
         section: Section::LayoutAndText,
+        since: 1,
         props: &[
             CHILDREN,
             prop(
@@ -312,24 +377,28 @@ pub const COMPONENTS: &[ComponentDef] = &[
     ComponentDef {
         name: "Card",
         section: Section::LayoutAndText,
+        since: 1,
         props: &[CHILDREN, TONE],
         draws: "A bordered panel; a tone colours its edge. `muted` is a borderless, sunken panel.",
     },
     ComponentDef {
         name: "Divider",
         section: Section::LayoutAndText,
+        since: 1,
         props: &[],
         draws: "A horizontal rule.",
     },
     ComponentDef {
         name: "Icon",
         section: Section::LayoutAndText,
+        since: 1,
         props: &[required("name", PropType::OneOf(ICONS), "")],
         draws: "A small icon, inline.",
     },
     ComponentDef {
         name: "Stat",
         section: Section::Pictures,
+        since: 1,
         props: &[
             required("value", PropType::TextOrNumber, ""),
             required("label", PropType::Text(MAX_SHORT_CHARS), ""),
@@ -340,12 +409,14 @@ pub const COMPONENTS: &[ComponentDef] = &[
     ComponentDef {
         name: "Chip",
         section: Section::Pictures,
+        since: 1,
         props: &[required("text", PropType::Text(MAX_SHORT_CHARS), ""), TONE],
         draws: "A small coloured label, such as \"blocked\" or \"needs you\".",
     },
     ComponentDef {
         name: "Progress",
         section: Section::Pictures,
+        since: 1,
         props: &[
             required("value", PropType::Number, ""),
             required("max", PropType::Number, "greater than 0"),
@@ -357,6 +428,7 @@ pub const COMPONENTS: &[ComponentDef] = &[
     ComponentDef {
         name: "Chart",
         section: Section::Pictures,
+        since: 1,
         props: &[
             required("kind", PropType::OneOf(&["bar", "donut"]), ""),
             prop("title", PropType::Text(MAX_SHORT_CHARS), ""),
@@ -367,12 +439,14 @@ pub const COMPONENTS: &[ComponentDef] = &[
     ComponentDef {
         name: "Board",
         section: Section::Pictures,
+        since: 1,
         props: &[prop("children", PropType::Children, "ids of `Lane`s only")],
         draws: "Lanes side by side, like a kanban board.",
     },
     ComponentDef {
         name: "Lane",
         section: Section::Pictures,
+        since: 1,
         props: &[
             required("title", PropType::Text(MAX_SHORT_CHARS), ""),
             TONE,
@@ -383,12 +457,14 @@ pub const COMPONENTS: &[ComponentDef] = &[
     ComponentDef {
         name: "Timeline",
         section: Section::Pictures,
+        since: 1,
         props: &[required("items", PropType::TimelineItems, "")],
         draws: "Events in order, with a time and a dot coloured by tone.",
     },
     ComponentDef {
         name: "DeckRef",
         section: Section::DeckChecked,
+        since: 1,
         props: &[
             required("kind", PropType::OneOf(DECK_REF_KINDS), ""),
             prop(
@@ -412,6 +488,7 @@ pub const COMPONENTS: &[ComponentDef] = &[
     ComponentDef {
         name: "AgentRef",
         section: Section::DeckChecked,
+        since: 1,
         props: &[
             required(
                 "agent",
@@ -427,8 +504,42 @@ pub const COMPONENTS: &[ComponentDef] = &[
         draws: "The agent's name and its live status. `full` adds the tool it is running.",
     },
     ComponentDef {
+        name: "Item",
+        section: Section::DeckChecked,
+        since: 2,
+        props: &[
+            required(
+                "reference",
+                PropType::ChildId,
+                "the id of a `DeckRef` or `AgentRef`: what this item is about",
+            ),
+            required(
+                "summary",
+                PropType::Text(MAX_SHORT_CHARS),
+                "what it is and why it is in the view",
+            ),
+            prop(
+                "recommendation",
+                PropType::Text(MAX_TEXT_CHARS),
+                "what you recommend the user do",
+            ),
+            prop(
+                "actions",
+                PropType::Children,
+                "ids of `PromptButton`s only: the next actions, drawn on the item",
+            ),
+            prop(
+                "details",
+                PropType::Children,
+                "ids of any components, drawn when the user expands the item; collapsed at first",
+            ),
+        ],
+        draws: "One thing that needs the user, in one place: the deck-checked reference it is about, your summary and recommendation, the buttons that act on it, and details the user can expand. Use one `Item` per pull request, issue, CI run or agent rather than a list of references with one picker below them.",
+    },
+    ComponentDef {
         name: "ChoicePicker",
         section: Section::AskingTheUser,
+        since: 1,
         props: &[
             required("path", PropType::Path, ""),
             required("options", PropType::Options, ""),
@@ -445,6 +556,7 @@ pub const COMPONENTS: &[ComponentDef] = &[
     ComponentDef {
         name: "TextField",
         section: Section::AskingTheUser,
+        since: 1,
         props: &[
             required("path", PropType::Path, ""),
             prop("label", PropType::Text(MAX_SHORT_CHARS), ""),
@@ -456,6 +568,7 @@ pub const COMPONENTS: &[ComponentDef] = &[
     ComponentDef {
         name: "PromptButton",
         section: Section::AskingTheUser,
+        since: 1,
         props: &[
             required(
                 "agent",
@@ -537,16 +650,52 @@ fn describe_prop(p: &PropDef) -> String {
     line
 }
 
-/// The catalog as `dot-agent-deck fleet catalog` prints it: what a view is,
-/// each component with its properties, the limits and an example, all from
-/// [`COMPONENTS`].
+/// Issue #2616: how to compose a view the user can act on, printed near the
+/// top of the catalog. Prose for the dispatcher, not rules the deck checks.
+pub const CATALOG_GUIDANCE: &str = "## Composing a useful view\n\n\
+- Every thing you show says what it is, why it is in the view, and what you recommend, and ends in the next action the user can take.\n\
+- Put that action on the thing it concerns: a button beside each pull request or issue, not one picker of everything and one button below it.\n\
+- With nothing running, the view is still useful: show what your conversation with the user is about, such as the work you discussed and what is ready to start.\n\
+- Name pull requests, issues, CI and agents with the deck-checked components rather than describing them yourself.\n\
+- When something can only be shown by the app (a terminal, a diff, a live log), say so in a sentence rather than imitating it with `Text`.\n\
+- After acting on a press of one of your controls, or on a message from the user in Fleet, send an updated fleet view, so the user sees the outcome and the pressed control is released.\n\
+- A message that starts with `Message from the user in Fleet:` is the user's own message, typed under your view. Treat it as an instruction or as feedback about the view according to what it says.\n\
+- When it is feedback about the view, act on it by sending a new view; there is nothing to save. If what they ask for is something only the app can change, say so and offer to file an issue for it, rather than faking it with `Text`.\n\n";
+
+/// The catalog as `dot-agent-deck fleet catalog` prints it without
+/// `--catalog-version`: [`catalog_text_at`] version [`CATALOG_VERSION_FIRST`].
 pub fn catalog_text() -> String {
+    catalog_text_at(CATALOG_VERSION_FIRST)
+}
+
+/// The command that prints catalog version `version`, as the request and a
+/// refusal name it.
+pub fn catalog_command(version: u32) -> String {
+    format!(
+        "{} fleet catalog --catalog-version {version}",
+        crate::platform::paths::binary_name()
+    )
+}
+
+/// What version 2 adds, said once under the composing guidance.
+const ITEM_GUIDANCE: &str = "This is catalog version 2: version 1 plus `Item`. Prefer one `Item` for each thing that needs the user: it holds the reference, why it is here, your recommendation, its buttons and its details together.\n\nEach `Item`'s `actions` are one decision: once the user presses one of them, the others are held until your next view. A `PromptButton` placed directly in `details` is a decision of its own, and the buttons of a `Card` or `Item` inside `details` belong to that one. Put independent choices in their own `Item` or `Card`, not side by side in one `Item`'s `actions`.\n\n";
+
+/// Catalog version `version` as `dot-agent-deck fleet catalog
+/// --catalog-version <version>` prints it: what a view is, each component
+/// of that version with its properties, the limits and an example, all from
+/// [`COMPONENTS`]. An unknown version prints the latest.
+pub fn catalog_text_at(version: u32) -> String {
+    let version = version.clamp(CATALOG_VERSION_FIRST, CATALOG_VERSION_LATEST);
     let mut out = String::new();
     out.push_str("# The fleet view catalog\n\n");
     out.push_str(
         "Your fleet view is your picture of the work you run and what needs the user. You choose the components and arrange them; nothing inside the view is predefined. Above it the deck keeps one line you do not control: who composed the view, when, and whether you have stopped answering.\n\n",
     );
     out.push_str("Send it with `dot-agent-deck fleet send --file <path>` (or `--file -` for stdin). The deck refuses a view outside this catalog and says why.\n\n");
+    out.push_str(CATALOG_GUIDANCE);
+    if version >= 2 {
+        out.push_str(ITEM_GUIDANCE);
+    }
     out.push_str("## Format: A2UI v1.0\n\n");
     out.push_str(&format!(
         "A JSON array of A2UI messages: one `createSurface` naming `catalogId` `{CATALOG_ID}`, `updateComponents` with the components, and an `updateDataModel` setting `{COMPOSED_AT_PATH}` to when you composed it (ISO 8601 UTC). Every message carries `\"version\": \"{A2UI_VERSION}\"` and the same `surfaceId`.\n\n"
@@ -562,7 +711,10 @@ pub fn catalog_text() -> String {
             out.push_str(section.intro());
             out.push_str("\n\n");
         }
-        for c in COMPONENTS.iter().filter(|c| c.section == section) {
+        for c in COMPONENTS
+            .iter()
+            .filter(|c| c.section == section && c.in_version(version))
+        {
             out.push_str(&format!("- `{}`: {}", c.name, c.draws));
             if c.props.is_empty() {
                 out.push_str(" No properties.\n");
@@ -574,7 +726,7 @@ pub fn catalog_text() -> String {
     }
     out.push_str("\n## Not here\n\nNo colours, fonts or sizes, no HTML, no images, no links other than through DeckRef, no home-directory paths. A component type or property outside this catalog is refused.\n\n");
     out.push_str(&format!(
-        "## Limits\n\nAt most {} KiB of JSON, {MAX_COMPONENTS} components and {MAX_MESSAGES} messages; at most {MAX_CHILDREN} children in a container and {MAX_DEPTH} levels below `root` (`root`'s children are level 1); ids up to {MAX_ID_CHARS} characters (letters, digits, `-`, `_`, `.`, `:`), and not a name every JavaScript object already has (`__proto__`, `constructor`, `prototype`, `toString` and the like); a PromptButton's text up to {MAX_SENT_TEXT_CHARS} characters once its placeholders are filled.\n\n",
+        "## Limits\n\nAt most {} KiB of JSON, {MAX_COMPONENTS} components and {MAX_MESSAGES} messages; at most {MAX_CHILDREN} children in a container and {MAX_DEPTH} levels below `root` (`root`'s children are level 1); ids up to {MAX_ID_CHARS} characters (letters, digits, `-`, `_`, `.`, `:`), not a name every JavaScript object already has (`__proto__`, `constructor`, `prototype`, `toString` and the like), and not `{MESSAGE_SOURCE_ID}`, which the deck keeps for the user's messages; a PromptButton's text up to {MAX_SENT_TEXT_CHARS} characters once its placeholders are filled.\n\n",
         MAX_VIEW_BYTES / 1024
     ));
     out.push_str("## Example\n\n```json\n");
@@ -583,10 +735,19 @@ pub fn catalog_text() -> String {
     out
 }
 
-/// The catalog as JSON, for `dot-agent-deck fleet catalog --json`.
+/// The catalog as JSON, for `dot-agent-deck fleet catalog --json`: version
+/// [`CATALOG_VERSION_FIRST`].
 pub fn catalog_json() -> Value {
+    catalog_json_at(CATALOG_VERSION_FIRST)
+}
+
+/// Catalog version `version` as JSON (`fleet catalog --json
+/// --catalog-version <version>`). An unknown version gives the latest.
+pub fn catalog_json_at(version: u32) -> Value {
+    let version = version.clamp(CATALOG_VERSION_FIRST, CATALOG_VERSION_LATEST);
     let components: Vec<Value> = COMPONENTS
         .iter()
+        .filter(|c| c.in_version(version))
         .map(|c| {
             let props: Vec<Value> = c
                 .props
@@ -619,6 +780,7 @@ pub fn catalog_json() -> Value {
         .collect();
     serde_json::json!({
         "catalog_id": CATALOG_ID,
+        "catalog_version": version,
         "version": A2UI_VERSION,
         "components": components,
         "tones": TONES,
@@ -783,6 +945,8 @@ impl InputSpec {
 pub struct ValidatedView {
     /// The A2UI messages, exactly as the composer sent them.
     pub messages: Value,
+    /// The catalog version the view was validated against (issue #2616).
+    pub catalog_version: u32,
     pub surface_id: String,
     /// The `/composedAt` the composer set.
     pub composed_at: DateTime<Utc>,
@@ -1013,6 +1177,12 @@ fn prototype_name(id: &str) -> bool {
     PROTOTYPE_NAMES.contains(&id)
 }
 
+/// Issue #2616: the `source_component_id` the deck gives a message from the
+/// "Message the dispatcher" field in a dispatcher's delivery ledger. A view
+/// may not give a component this id, so a message's delivery is never read
+/// as a press of one of the view's controls.
+pub const MESSAGE_SOURCE_ID: &str = "fleet-view-message";
+
 fn valid_path(path: &str) -> bool {
     path.len() > 1
         && path.chars().count() <= MAX_PATH_CHARS
@@ -1242,6 +1412,10 @@ fn check_value(ty: PropType, v: &Value) -> Result<(), String> {
             }
             _ => wrong("a list of component ids"),
         },
+        PropType::ChildId => match v {
+            Value::String(_) => Ok(()),
+            _ => wrong("a component id"),
+        },
         PropType::Path => match v {
             Value::String(s) if valid_path(s) => Ok(()),
             Value::String(s) => Err(format!(
@@ -1274,7 +1448,7 @@ fn check_value(ty: PropType, v: &Value) -> Result<(), String> {
             _ => wrong("a list of options"),
         },
         PropType::Repo => match v {
-            Value::String(s) if crate::github_refs::is_repo_slug(s) => Ok(()),
+            Value::String(s) if crate::github_names::is_repo_slug(s) => Ok(()),
             Value::String(s) => Err(format!("`{}` is not `owner/name`", shown_value(s))),
             _ => wrong("`owner/name`"),
         },
@@ -1432,10 +1606,21 @@ pub fn fill_placeholders(text: &str, picked: &HashMap<String, Value>) -> Option<
     Some(out)
 }
 
-/// Check a view sent as JSON `bytes` against the catalog. Every reason found
-/// is returned (at most [`MAX_REPORTED_REFUSALS`], then one saying how many
-/// more), so a composer can fix them in one round.
+/// Check a view sent as JSON `bytes` against the latest catalog
+/// ([`CATALOG_VERSION_LATEST`]): what a client that draws every version this
+/// build knows accepts. Every reason found is returned (at most
+/// [`MAX_REPORTED_REFUSALS`], then one saying how many more), so a composer
+/// can fix them in one round.
 pub fn validate_view(bytes: &[u8]) -> Result<ValidatedView, Vec<Refusal>> {
+    validate_view_at(bytes, CATALOG_VERSION_LATEST)
+}
+
+/// [`validate_view`] against catalog version `version` (issue #2616): a
+/// component that version does not have is refused with the version it
+/// needs, the version asked for, and the command that prints the catalog
+/// asked for. An unknown version is checked as the latest.
+pub fn validate_view_at(bytes: &[u8], version: u32) -> Result<ValidatedView, Vec<Refusal>> {
+    let version = version.clamp(CATALOG_VERSION_FIRST, CATALOG_VERSION_LATEST);
     let mut problems = Problems::default();
     if bytes.len() > MAX_VIEW_BYTES {
         problems.view(format!(
@@ -1452,7 +1637,7 @@ pub fn validate_view(bytes: &[u8]) -> Result<ValidatedView, Vec<Refusal>> {
             return Err(problems.0);
         }
     };
-    match check_messages(&messages, &mut problems) {
+    match check_messages(&messages, version, &mut problems) {
         Some(view) if problems.0.is_empty() => Ok(view),
         _ => {
             let mut refusals = problems.0;
@@ -1470,7 +1655,11 @@ pub fn validate_view(bytes: &[u8]) -> Result<ValidatedView, Vec<Refusal>> {
     }
 }
 
-fn check_messages(messages: &Value, problems: &mut Problems) -> Option<ValidatedView> {
+fn check_messages(
+    messages: &Value,
+    version: u32,
+    problems: &mut Problems,
+) -> Option<ValidatedView> {
     let Value::Array(list) = messages else {
         problems.view("the view must be a JSON array of A2UI messages");
         return None;
@@ -1607,6 +1796,13 @@ fn check_messages(messages: &Value, problems: &mut Problems) -> Option<Validated
                 );
                 continue;
             }
+            Some(Value::String(id)) if id == MESSAGE_SOURCE_ID => {
+                problems.component(
+                    id,
+                    format!("the deck keeps the id `{MESSAGE_SOURCE_ID}` for the user's messages; choose another"),
+                );
+                continue;
+            }
             Some(Value::String(id)) if valid_id(id) => id.as_str(),
             Some(Value::String(id)) => {
                 problems.component(
@@ -1638,6 +1834,17 @@ fn check_messages(messages: &Value, problems: &mut Problems) -> Option<Validated
             problems.component(id, format!("`{}` is not in the catalog", shown_value(kind)));
             continue;
         };
+        if !def.in_version(version) {
+            problems.component(
+                id,
+                format!(
+                    "`{}` is in catalog version {}; the deck asked for version {version}, so use only what `{}` prints",
+                    def.name,
+                    def.since,
+                    catalog_command(version)
+                ),
+            );
+        }
         if by_id.contains_key(id) {
             problems.component(id, "this id is used twice");
             continue;
@@ -1784,11 +1991,7 @@ fn check_messages(messages: &Value, problems: &mut Problems) -> Option<Validated
         if !def.is_container() {
             continue;
         }
-        let children = c
-            .get("children")
-            .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>())
-            .unwrap_or_default();
+        let children = def.child_ids(c);
         let mut seen = BTreeSet::new();
         for child in children {
             if !seen.insert(child) {
@@ -1832,13 +2035,14 @@ fn check_messages(messages: &Value, problems: &mut Problems) -> Option<Validated
                 _ => {}
             }
         }
+        if def.name == "Item" {
+            check_item(id, c, &by_id, problems);
+        }
     }
     let children_of = |id: &str| -> Vec<&str> {
         by_id
             .get(id)
-            .filter(|(def, _)| def.is_container())
-            .and_then(|(_, c)| c.get("children").and_then(Value::as_array))
-            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .map(|(def, c)| def.child_ids(c))
             .unwrap_or_default()
     };
     let mut reachable: BTreeSet<&str> = BTreeSet::new();
@@ -2042,6 +2246,7 @@ fn check_messages(messages: &Value, problems: &mut Problems) -> Option<Validated
 
     Some(ValidatedView {
         messages: messages.clone(),
+        catalog_version: version,
         surface_id: surface.unwrap_or_default(),
         composed_at: composed_at?,
         component_count: by_id.len(),
@@ -2051,6 +2256,51 @@ fn check_messages(messages: &Value, problems: &mut Problems) -> Option<Validated
         text_fields,
         inputs,
     })
+}
+
+/// Issue #2616: what an `Item` names beyond the types of its properties: its
+/// `reference` is a `DeckRef` or an `AgentRef`, and its `actions` are
+/// `PromptButton`s. A child id that names no component is reported by the
+/// walk over every container's children.
+fn check_item(
+    id: &str,
+    c: &serde_json::Map<String, Value>,
+    by_id: &BTreeMap<&str, (&ComponentDef, &serde_json::Map<String, Value>)>,
+    problems: &mut Problems,
+) {
+    if let Some(reference) = c.get("reference").and_then(Value::as_str)
+        && let Some((def, _)) = by_id.get(reference)
+        && !matches!(def.name, "DeckRef" | "AgentRef")
+    {
+        problems.component(
+            id,
+            format!(
+                "an Item's `reference` must be a DeckRef or an AgentRef; `{}` is a {}",
+                shown_id(reference),
+                def.name
+            ),
+        );
+    }
+    for action in c
+        .get("actions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+    {
+        if let Some((def, _)) = by_id.get(action)
+            && def.name != "PromptButton"
+        {
+            problems.component(
+                id,
+                format!(
+                    "an Item's `actions` must be PromptButtons; `{}` is a {}",
+                    shown_id(action),
+                    def.name
+                ),
+            );
+        }
+    }
 }
 
 #[cfg(test)]
@@ -2145,9 +2395,151 @@ mod tests {
         assert!(catalog_text().contains(EXAMPLE_VIEW));
     }
 
+    /// Issue #2616: the catalog tells a dispatcher how to compose a view the
+    /// user can act on, before the format, how to treat a message from the
+    /// user in Fleet, and to send an updated view after acting.
+    #[test]
+    fn the_catalog_text_carries_the_composing_guidance() {
+        let text = catalog_text();
+        let guidance = text
+            .find(CATALOG_GUIDANCE)
+            .expect("the guidance is printed");
+        assert!(guidance < text.find("## Format").unwrap());
+        for words in [
+            "why it is in the view",
+            "what you recommend",
+            "next action",
+            "on the thing it concerns",
+            "With nothing running",
+            "only be shown by the app",
+            "feedback about the view",
+            "file an issue",
+            "Message from the user in Fleet:",
+            "instruction",
+            "send an updated fleet view",
+        ] {
+            assert!(CATALOG_GUIDANCE.contains(words), "{words}");
+        }
+    }
+
+    /// Issue #2616: an Item whose reference, action and detail are each a
+    /// child of it.
+    const ITEM: &str = r#"{"id": "root", "component": "Column", "children": ["item"]},
+        {"id": "item", "component": "Item", "reference": "ref", "summary": "A decision needs you",
+         "recommendation": "Hold it", "actions": ["go"], "details": ["why"]},
+        {"id": "ref", "component": "DeckRef", "kind": "issue", "number": 2616},
+        {"id": "go", "component": "PromptButton", "agent": "dispatcher", "text": "Hold issue 2616"},
+        {"id": "why", "component": "Text", "text": "It waits on a person."}"#;
+
+    /// Issue #2616: `Item` is in catalog version 2 only. Version 2 accepts it,
+    /// with its reference, actions and details reachable through it; version
+    /// 1 refuses it naming both versions and the command for version 1.
+    #[test]
+    fn an_item_is_accepted_at_version_two_and_refused_at_version_one() {
+        let json = view_of(ITEM);
+        let view = validate_view_at(json.as_bytes(), 2).expect("version 2 has Item");
+        assert_eq!(view.catalog_version, 2);
+        assert_eq!(view.component_count, 5);
+        assert_eq!(view.deck_refs.len(), 1);
+        assert!(view.prompt_button("go").is_some());
+        assert_eq!(validate_view(json.as_bytes()).unwrap().catalog_version, 2);
+
+        let refusals = validate_view_at(json.as_bytes(), 1).expect_err("version 1 lacks Item");
+        let reason = refusals
+            .iter()
+            .find(|r| r.component_id.as_deref() == Some("item"))
+            .map(|r| r.reason.clone())
+            .expect("the Item is named");
+        for words in [
+            "`Item` is in catalog version 2",
+            "asked for version 1",
+            &catalog_command(1),
+        ] {
+            assert!(reason.contains(words), "{words:?} in {reason}");
+        }
+        assert_eq!(refusals.len(), 1, "only the version is wrong: {refusals:?}");
+        // A view without Item is the same at either version.
+        assert_eq!(
+            validate_view_at(DISPATCHER_VIEW.as_bytes(), 1)
+                .unwrap()
+                .catalog_version,
+            1
+        );
+    }
+
+    /// Issue #2616: an Item's reference is a DeckRef or AgentRef, its
+    /// actions are PromptButtons, its child ids must name components, and
+    /// it needs a reference and a summary.
+    #[test]
+    fn an_item_names_a_reference_and_prompt_buttons() {
+        let wrong_reference = view_of(
+            &ITEM
+                .replace(r#""reference": "ref""#, r#""reference": "why""#)
+                .replace(r#""details": ["why"]"#, r#""details": ["ref"]"#),
+        );
+        assert_refused_naming(&wrong_reference, "item", "must be a DeckRef or an AgentRef");
+        let wrong_action = view_of(&ITEM.replace(
+            r#""actions": ["go"], "details": ["why"]"#,
+            r#""actions": ["why"], "details": ["go"]"#,
+        ));
+        assert_refused_naming(&wrong_action, "item", "must be PromptButtons");
+        let missing = view_of(&ITEM.replace(r#""reference": "ref""#, r#""reference": "nobody""#));
+        assert_refused_naming(&missing, "item", "names no component");
+        let bare = view_of(&ITEM.replace(
+            r#""reference": "ref", "summary": "A decision needs you","#,
+            "",
+        ));
+        assert_refused_naming(&bare, "item", "needs `reference`");
+        assert_refused_naming(&bare, "item", "needs `summary`");
+        let twice = view_of(&ITEM.replace(r#""details": ["why"]"#, r#""details": ["why", "ref"]"#));
+        assert_refused_naming(&twice, "item", "names child `ref` twice");
+        let not_text = view_of(&ITEM.replace(r#""reference": "ref""#, r#""reference": ["ref"]"#));
+        assert_refused_naming(&not_text, "item", "must be a component id");
+    }
+
+    /// Scenario: print the first and second catalog versions. Only version two
+    /// lists Item and explains that its actions form one decision, while
+    /// independent choices belong in their own Item or Card.
+    #[test]
+    fn the_catalog_text_is_versioned() {
+        let first = catalog_text();
+        assert_eq!(first, catalog_text_at(1));
+        assert!(!first.contains("`Item`"));
+        assert!(!first.contains(ITEM_GUIDANCE));
+        let second = catalog_text_at(2);
+        assert!(second.contains("- `Item`:"));
+        assert!(second.contains(ITEM_GUIDANCE));
+        let decision_guidance = second
+            .split("\n\n")
+            .find(|paragraph| {
+                paragraph.contains("`Item`")
+                    && paragraph.contains("actions")
+                    && paragraph.contains("one decision")
+            })
+            .expect("catalog v2 must explain that each Item's actions are one decision");
+        assert!(
+            decision_guidance.contains("independent") && decision_guidance.contains("`Card`"),
+            "catalog v2 must tell composers to wrap independent choices in their own Item or Card: {decision_guidance}"
+        );
+        assert_eq!(catalog_text_at(99), second);
+        assert!(known_catalog_version(1) && known_catalog_version(2));
+        assert!(!known_catalog_version(0) && !known_catalog_version(3));
+        let names = |v: Value| -> Vec<String> {
+            v["components"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|c| c["name"].as_str().unwrap().to_string())
+                .collect()
+        };
+        assert!(!names(catalog_json()).contains(&"Item".to_string()));
+        assert!(names(catalog_json_at(2)).contains(&"Item".to_string()));
+        assert_eq!(catalog_json_at(2)["catalog_version"], 2);
+    }
+
     #[test]
     fn the_catalog_text_lists_every_component_and_property() {
-        let text = catalog_text();
+        let text = catalog_text_at(CATALOG_VERSION_LATEST);
         for c in COMPONENTS {
             assert!(text.contains(&format!("- `{}`:", c.name)), "{}", c.name);
             for p in c.props {
@@ -2162,17 +2554,35 @@ mod tests {
         assert!(text.contains(CATALOG_ID));
         assert!(text.contains("main-ci"));
         assert!(text.contains("fleet send"));
-        let json = catalog_json();
+        let json = catalog_json_at(CATALOG_VERSION_LATEST);
         assert_eq!(
             json["components"].as_array().unwrap().len(),
             COMPONENTS.len()
+        );
+        // Version 1 lists every component but the ones version 2 added.
+        assert_eq!(
+            catalog_json()["components"].as_array().unwrap().len(),
+            COMPONENTS.iter().filter(|c| c.since == 1).count()
         );
         assert_eq!(json["catalog_id"], CATALOG_ID);
     }
 
     #[test]
     fn the_catalog_is_the_round_three_catalog() {
-        let names: Vec<&str> = COMPONENTS.iter().map(|c| c.name).collect();
+        // Version 1 is the round-3 catalog; version 2 adds only `Item`
+        // (issue #2616).
+        let added: Vec<&str> = COMPONENTS
+            .iter()
+            .filter(|c| c.since == 2)
+            .map(|c| c.name)
+            .collect();
+        assert_eq!(added, ["Item"]);
+        assert!(COMPONENTS.iter().all(|c| matches!(c.since, 1 | 2)));
+        let names: Vec<&str> = COMPONENTS
+            .iter()
+            .filter(|c| c.since == 1)
+            .map(|c| c.name)
+            .collect();
         assert_eq!(
             names,
             [
@@ -2944,6 +3354,17 @@ mod tests {
                {"id": "proto", "component": "Text", "text": "y"}"#,
         );
         assert!(validate_view(fine.as_bytes()).is_ok());
+    }
+
+    /// Issue #2616: the id the deck gives a message's delivery is refused as
+    /// a component id, so no control shares it.
+    #[test]
+    fn the_message_source_id_is_reserved() {
+        let json = view_of(&format!(
+            r#"{{"id": "root", "component": "Column", "children": ["{MESSAGE_SOURCE_ID}"]}},
+               {{"id": "{MESSAGE_SOURCE_ID}", "component": "PromptButton", "agent": "dispatcher", "text": "Merge"}}"#
+        ));
+        assert_refused_naming(&json, MESSAGE_SOURCE_ID, "keeps the id");
     }
 
     /// The blocker of the 2026-11-28 review: twelve adjacent placeholders and

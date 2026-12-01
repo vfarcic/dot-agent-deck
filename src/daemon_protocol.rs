@@ -1356,6 +1356,26 @@ pub const CAP_AGENT_OPENED: &str = "agent-opened";
 /// Fleet segment is (CLAUDE.md rule 9).
 pub const CAP_FLEET_VIEW: &str = "fleet-view";
 
+/// Capability string for issue #2616's catalog versions: the daemon reads
+/// [`AttachRequest::RequestFleetView`]'s `catalog_version`, names it in the
+/// request it sends the dispatcher and validates the dispatcher's next view
+/// against it, and [`crate::fleet_view_store::FleetViewSnapshot`] carries
+/// the version a stored view was validated against. A client sends the
+/// field only to a daemon that advertises this
+/// ([`crate::daemon_client::DaemonClient::request_fleet_view`]); an older
+/// daemon would ignore it and validate against version 1 anyway, so the
+/// gate is about saying only what is heard. Additive: no
+/// [`PROTOCOL_VERSION`] bump. Advertised on every platform.
+pub const CAP_FLEET_VIEW_CATALOG_VERSIONS: &str = "fleet-view-catalog-versions";
+
+/// Capability string for issue #2616's "Message the dispatcher" field:
+/// [`AttachRequest::SendFleetViewMessage`]. Withheld by
+/// [`crate::daemon_client::DaemonClient::send_fleet_view_message`] unless
+/// the `Hello` on the same connection named this, so no
+/// [`PROTOCOL_VERSION`] bump: an older daemon is sent nothing. Advertised on
+/// every platform: the arm is not `#[cfg]`-gated.
+pub const CAP_FLEET_VIEW_MESSAGE: &str = "fleet-view-message";
+
 /// Capability string for [`AttachRequest::ListOutcomes`] (PRD #1666 part 3,
 /// round 5, plan D10): the deck's recovery rows — reports and dispatch results
 /// set aside because their recipient was gone. Sent only by
@@ -1602,6 +1622,8 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_REARM_ORCHESTRATOR,
     CAP_AGENT_OPENED,
     CAP_FLEET_VIEW,
+    CAP_FLEET_VIEW_CATALOG_VERSIONS,
+    CAP_FLEET_VIEW_MESSAGE,
 ];
 #[cfg(not(unix))]
 pub const DAEMON_CAPABILITIES: &[&str] = &[
@@ -1640,6 +1662,8 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_REARM_ORCHESTRATOR,
     CAP_AGENT_OPENED,
     CAP_FLEET_VIEW,
+    CAP_FLEET_VIEW_CATALOG_VERSIONS,
+    CAP_FLEET_VIEW_MESSAGE,
 ];
 
 // ---------------------------------------------------------------------------
@@ -3849,6 +3873,33 @@ pub enum AttachRequest {
         dispatcher_pane_id: String,
         #[serde(default)]
         force: bool,
+        /// Issue #2616: the catalog version the asking app draws. Omitted, the
+        /// daemon asks for version 1. Sent only to a daemon advertising
+        /// [`CAP_FLEET_VIEW_CATALOG_VERSIONS`]; additive, so no
+        /// [`PROTOCOL_VERSION`] bump.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        catalog_version: Option<u32>,
+    },
+    /// Issue #2616: the client says the user wrote `text` in the "Message
+    /// the dispatcher" field under the fleet view of the dispatcher in
+    /// `dispatcher_pane_id`: send it to that dispatcher only, marked as the
+    /// user's message from Fleet, and track it in its
+    /// delivery ledger. `request_id` names the send, so a repeat answers the
+    /// first send's message id and sends nothing again
+    /// ([`crate::fleet_view_store::message`]). The reply rides back on
+    /// [`AttachResponse::fleet_view_message`]. **Withheld unless the daemon
+    /// advertises [`CAP_FLEET_VIEW_MESSAGE`]**, so no [`PROTOCOL_VERSION`]
+    /// bump.
+    SendFleetViewMessage {
+        dispatcher_pane_id: String,
+        /// The agent id of the dispatcher the field was drawn for (audit of
+        /// issue #2616, finding S1): the daemon refuses the message unless
+        /// that agent is still the dispatcher in `dispatcher_pane_id`.
+        /// Required: the variant is new in the same unreleased change, so no
+        /// sender predates it.
+        expected_agent_id: String,
+        text: String,
+        request_id: String,
     },
     /// PRD #2557: the user pressed control `source_component_id` in revision
     /// `revision` of a dispatcher's view: send exactly `text` to that
@@ -4864,6 +4915,11 @@ pub struct AttachResponse {
     /// capability-gated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fleet_control: Option<crate::fleet_view_store::FleetControlResult>,
+    /// Issue #2616: the answer to [`AttachRequest::SendFleetViewMessage`]:
+    /// the inbox message the user's message went in. A refusal is `ok: false` with
+    /// the reason. Additive and optional; the request is capability-gated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fleet_view_message: Option<crate::fleet_view_store::FleetControlResult>,
     /// PRD #1666 part 3 (Q35-15): the `e2e` build's answer to
     /// [`AttachRequest::E2eComposerControl`]'s `fence-status`. Compiled into
     /// that build alone, which is the only one that can ask for it.
@@ -8834,12 +8890,14 @@ async fn handle_connection(
         AttachRequest::RequestFleetView {
             dispatcher_pane_id,
             force,
+            catalog_version,
         } => {
             let resp = match crate::fleet_view_store::request(
                 &registry,
                 &state,
                 &dispatcher_pane_id,
                 force,
+                catalog_version,
             )
             .await
             {
@@ -8875,6 +8933,27 @@ async fn handle_connection(
                     ..AttachResponse::ok()
                 },
                 Err(reason) => AttachResponse::err(format!("fleet-control: {reason}")),
+            };
+            write_resp(&mut stream, &resp).await?
+        }
+        AttachRequest::SendFleetViewMessage {
+            dispatcher_pane_id,
+            expected_agent_id,
+            text,
+            request_id,
+        } => {
+            let request = crate::fleet_view_store::FleetMessageRequest {
+                dispatcher_pane_id,
+                expected_agent_id,
+                text,
+                request_id,
+            };
+            let resp = match crate::fleet_view_store::message(&registry, &state, request).await {
+                Ok(result) => AttachResponse {
+                    fleet_view_message: Some(result),
+                    ..AttachResponse::ok()
+                },
+                Err(reason) => AttachResponse::err(format!("send-fleet-view-message: {reason}")),
             };
             write_resp(&mut stream, &resp).await?
         }

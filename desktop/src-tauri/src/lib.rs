@@ -1732,12 +1732,17 @@ async fn fleet_views_list(
     let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
     let daemon = state.daemon.trusted(scope.endpoint()).await?;
     daemon.require_compatible()?;
-    match crate::daemon_bridge::bounded_reply("ListFleetViews", daemon.client.list_fleet_views())
-        .await?
+    match crate::daemon_bridge::bounded_reply(
+        "ListFleetViews",
+        daemon.client.list_fleet_views_identified(),
+    )
+    .await?
     {
-        GatedQuery::Answered(list) => {
-            Ok(Some(crate::dto::FleetViewsDto::new(scope.endpoint(), list)))
-        }
+        GatedQuery::Answered((list, incarnation)) => Ok(Some(crate::dto::FleetViewsDto::new(
+            scope.endpoint(),
+            list,
+            incarnation,
+        ))),
         GatedQuery::Unsupported => Ok(None),
     }
 }
@@ -1752,13 +1757,15 @@ async fn emit_fleet_views(app: &AppHandle, endpoint: &Endpoint, links: &DaemonLi
     if daemon.require_compatible().is_err() {
         return;
     }
-    if let Ok(GatedQuery::Answered(list)) =
-        crate::daemon_bridge::bounded_reply("ListFleetViews", daemon.client.list_fleet_views())
-            .await
+    if let Ok(GatedQuery::Answered((list, incarnation))) = crate::daemon_bridge::bounded_reply(
+        "ListFleetViews",
+        daemon.client.list_fleet_views_identified(),
+    )
+    .await
     {
         let _ = app.emit(
             "desktop://fleet-views",
-            crate::dto::FleetViewsDto::new(endpoint, list),
+            crate::dto::FleetViewsDto::new(endpoint, list, incarnation),
         );
     }
 }
@@ -1768,6 +1775,11 @@ async fn emit_fleet_views(app: &AppHandle, endpoint: &Endpoint, links: &DaemonLi
 /// daemon asks only when there is no view or the view is older than its
 /// limit, and never while a request is unanswered. Refused when the daemon
 /// does not advertise `fleet-view`.
+///
+/// Issue #2616: the request names the catalog version this app draws (the
+/// deck validator's latest, which [`crate::dto`] re-validates every view
+/// with); the client sends it only to a daemon advertising
+/// `fleet-view-catalog-versions`.
 #[tauri::command]
 async fn fleet_view_request(
     webview: Webview,
@@ -1782,7 +1794,11 @@ async fn fleet_view_request(
     daemon.require_compatible()?;
     match crate::daemon_bridge::bounded_reply(
         "RequestFleetView",
-        daemon.client.request_fleet_view(&dispatcher_pane_id, force),
+        daemon.client.request_fleet_view(
+            &dispatcher_pane_id,
+            force,
+            Some(dot_agent_deck::fleet_view::CATALOG_VERSION_LATEST),
+        ),
     )
     .await?
     {
@@ -1830,6 +1846,81 @@ async fn fleet_view_control(
         request_id,
     };
     fleet_control_answer(daemon.client.fleet_control(&request)).await
+}
+
+/// Issue #2616: send what the user wrote in the "Message the dispatcher"
+/// field under the view of the dispatcher in `dispatcher_pane_id` on deck
+/// `deck_id` to that dispatcher, marked as the user's message from Fleet. Answers the
+/// inbox message's id; a repeat of `request_id` sends nothing again. Errors
+/// read as [`fleet_view_control`]'s, so an unanswered send starts with
+/// [`FLEET_CONTROL_UNANSWERED`]; a daemon that does not advertise
+/// `fleet-view-message` answers [`FLEET_VIEW_MESSAGE_UNSUPPORTED`].
+///
+/// Audit round 2's N1: `incarnation` is the daemon process whose listing
+/// drew the field ([`crate::dto::FleetViewsDto::incarnation`]), as
+/// [`desktop_inbox_action`]'s is the one that listed the tile. The message is
+/// sent bound to it, so a successor process that numbered another dispatcher
+/// with the same pane and agent id is sent nothing; one the listing did not
+/// name is refused the same way. It is never learned again at send time.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn send_fleet_view_message(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+    dispatcher_pane_id: String,
+    expected_agent_id: String,
+    text: String,
+    request_id: String,
+    incarnation: Option<String>,
+) -> Result<String, String> {
+    ensure_main_webview(&webview)?;
+    let request = dot_agent_deck::fleet_view_store::FleetMessageRequest {
+        dispatcher_pane_id,
+        expected_agent_id,
+        text,
+        request_id,
+    };
+    fleet_message_on(&state, &deck_id, &request, &Incarnation::from(incarnation)).await
+}
+
+/// [`send_fleet_view_message`] minus the webview: the message sent on a
+/// client bound to `incarnation`.
+async fn fleet_message_on(
+    state: &DesktopState,
+    deck_id: &str,
+    request: &dot_agent_deck::fleet_view_store::FleetMessageRequest,
+    incarnation: &Incarnation,
+) -> Result<String, String> {
+    let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    let client = daemon.client.bound_to(incarnation.clone());
+    fleet_message_answer(client.send_fleet_view_message(request)).await
+}
+
+/// Issue #2616: what a message send answers when the deck's daemon predates
+/// messages from Fleet.
+const FLEET_VIEW_MESSAGE_UNSUPPORTED: &str =
+    "this deck's daemon does not take messages from Fleet; upgrade it to message the dispatcher";
+
+/// Issue #2616: a message send's answer: [`fleet_control_answer`]'s, with
+/// its own word for a daemon that does not take messages.
+async fn fleet_message_answer(
+    reply: impl std::future::Future<
+        Output = Result<
+            GatedQuery<dot_agent_deck::fleet_view_store::FleetControlResult>,
+            ClientError,
+        >,
+    >,
+) -> Result<String, String> {
+    fleet_control_answer(reply).await.map_err(|error| {
+        if error == FLEET_VIEW_UNSUPPORTED {
+            FLEET_VIEW_MESSAGE_UNSUPPORTED.to_string()
+        } else {
+            error
+        }
+    })
 }
 
 /// PRD #2557: a control press's answer, bounded at the deck reply timeout
@@ -8447,6 +8538,7 @@ pub fn run() {
             fleet_view_open,
             fleet_view_request,
             fleet_view_control,
+            send_fleet_view_message,
             interrupted_work_list,
             interrupted_work_show,
             interrupted_work_reclaim,
@@ -9387,7 +9479,7 @@ mod tests {
     /// Scenario (PRD #2557, round 18): with the experimental flag off, an
     /// utterance on the agent dashboard sends the Commands backend and the
     /// meaning check none of the Fleet view's commands and no word of the
-    /// fleet. The control: with the flag on, all seven are sent, callable.
+    /// fleet. The control: with the flag on, every one is sent, callable.
     #[tokio::test]
     async fn voice_resolve_sends_the_fleet_view_only_while_it_is_shown() {
         let said = "please do the usual thing";
@@ -13198,6 +13290,33 @@ command = "configured-planner"
             !refused.starts_with(FLEET_CONTROL_UNANSWERED),
             "a refusal the deck answered is not uncertain: {refused}"
         );
+    }
+
+    /// Issue #2616: a message send answers the message id, names a daemon
+    /// without messages from Fleet in its own words, and is unanswered as a press
+    /// is when its reply was lost.
+    #[tokio::test]
+    async fn fleet_message_answers_like_a_control_with_its_own_unsupported() {
+        type Reply =
+            Result<GatedQuery<dot_agent_deck::fleet_view_store::FleetControlResult>, ClientError>;
+        let answered = fleet_message_answer(async {
+            Ok(GatedQuery::Answered(
+                dot_agent_deck::fleet_view_store::FleetControlResult {
+                    message_id: "m-1".to_string(),
+                },
+            )) as Reply
+        })
+        .await;
+        assert_eq!(answered.as_deref(), Ok("m-1"));
+        let unsupported =
+            fleet_message_answer(async { Ok(GatedQuery::Unsupported) as Reply }).await;
+        assert_eq!(unsupported.unwrap_err(), FLEET_VIEW_MESSAGE_UNSUPPORTED);
+        let lost = fleet_message_answer(async {
+            Err(ClientError::Unanswered("reply cut off".into())) as Reply
+        })
+        .await
+        .unwrap_err();
+        assert!(lost.starts_with(FLEET_CONTROL_UNANSWERED), "{lost}");
     }
 
     /// PRD #2557, round 13 of the 2026-11-28 review: a press whose reply was

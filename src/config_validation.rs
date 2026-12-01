@@ -318,6 +318,16 @@ pub fn validate_config(config: &ProjectConfig) -> Vec<ValidationIssue> {
 
     validate_subscriptions(config, &mut issues);
 
+    // Issue #2616: `[fleet_view]` is read leniently, so its mistakes surface
+    // here — above all a top-level key swallowed by the table.
+    for problem in &config.fleet_view.problems {
+        issues.push(ValidationIssue {
+            severity: Severity::Warning,
+            scope: "[fleet_view]".to_string(),
+            message: problem.clone(),
+        });
+    }
+
     // Check for duplicate orchestration names.
     let mut seen_orch_names = HashSet::new();
     for orch in &config.orchestrations {
@@ -599,6 +609,7 @@ mod tests {
                 crate::project_config::DEFAULT_WORKER_RESPONSE_TIMEOUT_MINUTES,
 
             inbox: Default::default(),
+            fleet_view: Default::default(),
         }
     }
 

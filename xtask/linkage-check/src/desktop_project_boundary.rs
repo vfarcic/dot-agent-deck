@@ -291,6 +291,18 @@ const ALLOWED_ROOT_MODULES: &[&str] = &[
     // project, reads no file, names no FORBIDDEN_SYMBOL or project-state
     // literal, and contains no `std::env::current_dir` — all zero for it.
     "fleet_view_store",
+    // Issue #2616, argued rather than added quietly. The desktop's PR browser
+    // checks a fleet view's commit address with `is_github_owner` and
+    // `is_github_repo_name`, the grammar the deck checks references with, so
+    // the two clients and the daemon agree on which owner and repository
+    // names are GitHub's. A desktop-side copy would be a second grammar to
+    // keep in step. The module was split out of `github_refs` for exactly
+    // this rule, as `pull_request_info` was out of `pull_request`:
+    // `github_refs` parses card fields and stays off this list. Checked
+    // against this rule's lines: three `&str -> bool` predicates, no I/O, no
+    // project, no FORBIDDEN_SYMBOL or project-state literal, and no
+    // `std::env::current_dir` — all zero for it.
+    "github_names",
     // PRD #1666 part 3 (Q15-2), argued rather than added quietly. This rule
     // allows a MODULE, so the entry admits every `pub` item in
     // `inbox_display`, not only the one the desktop names today:

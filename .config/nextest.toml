@@ -438,15 +438,23 @@ slow-timeout = { period = "60s", terminate-after = 6 }
 filter = 'test(close_verb_008_real_dispatcher_closes_its_reported_single_unit)'
 slow-timeout = { period = "60s", terminate-after = 15 }
 
-# PRD #2557: `fleet-view/live/001` waits on a real interactive Haiku
-# dispatcher through its seed (120s), two settles (up to 90s each), the
-# compose request (90s), the composed view (240s), the pressed control's
-# delivery (90s) and its effect on disk (150s). The default 3 x 60s window
-# would kill a slow run before its assertion prints the dispatcher's screen;
-# 900s matches the test's pinned pane/daemon lifetime. Keyed by the TEST
-# FUNCTION name, so keep it in lockstep with a rename.
+# PRD #2557: `fleet-view/live/001` and `/006` each start a real Haiku
+# dispatcher, compose a guided version-two Item, and either press its control
+# or send a message. Each gets 900s, matching its pinned pane/daemon lifetime
+# without raising the orphan-reaper floor, and the test's waits are cut to fit
+# under it: the shared setup's dashboard and form steps 150s, ready 90s, two
+# settles 30s each, prompt submission 20s load-scaled to at most 120s, the idle
+# listing 15s, request 45s, composition 120s and reference check 20s (620s);
+# the press adds delivery 45s, effect 60s and repaint 90s, the message settle
+# 30s, delivery 45s and revised view 120s. Both come to 815s, leaving 85s for
+# spawns and setup (the constants in tests/e2e_fleet_view_live.rs). Keep
+# filters with function names.
 [[profile.default.overrides]]
 filter = 'test(fleet_view_live_001_real_dispatcher_composes_the_view_and_acts_on_a_pressed_control)'
+slow-timeout = { period = "60s", terminate-after = 15 }
+
+[[profile.default.overrides]]
+filter = 'test(fleet_view_live_006_real_dispatcher_revises_the_view_after_a_user_message)'
 slow-timeout = { period = "60s", terminate-after = 15 }
 
 # PRD #1790 stage 2: `journal/interrupted/028` waits up to 240s for a real
@@ -459,13 +467,18 @@ filter = 'test(interrupted_028_a_real_agents_unit_is_listed_and_reclaimed_after_
 slow-timeout = { period = "60s", terminate-after = 8 }
 
 # PRD #2557: `fleet-view/live/002`-`005` drive real Codex, OpenCode, Pi and
-# Devin dispatchers through the same steps as `fleet-view/live/001`: the seed
-# and the decision (up to 180s each), three settles (up to 120s each), the
-# compose request (120s), the composed view (300s), the pressed control's
-# delivery (120s) and its effect on disk (180s). The default 3 x 60s window
-# would kill a slow run before its assertion prints the dispatcher's screen;
-# 900s matches the file's pinned pane/daemon lifetime. Keyed by the BINARY
-# name, so keep it in lockstep with a rename of the file.
+# Devin dispatchers through the compose-and-press steps of `fleet-view/live/001`.
+# The default 3 x 60s window would kill a slow run before its assertion prints
+# the dispatcher's screen; 900s matches the file's pinned pane/daemon lifetime,
+# which is not raised past the orphan-reaper floor, so the test's waits are cut
+# to fit under it: the dashboard 45s, the agent's own setup at most 120s
+# (Codex's hook-trust probe, or Devin's four nudges), ready 45s, the seed and
+# the decision 60s each, three settles 25s each, the compose request 30s, the
+# composed view 240s, the pressed control's delivery 60s and its effect on disk
+# 105s: 840s, leaving 60s for spawns and setup (the constants in
+# tests/e2e_fleet_view_agents_live.rs). The slowest valid run, Devin's, took
+# 363s. Keyed by the BINARY name, so keep it in lockstep with a rename of the
+# file.
 [[profile.default.overrides]]
 filter = 'binary(e2e_fleet_view_agents_live)'
 slow-timeout = { period = "60s", terminate-after = 15 }

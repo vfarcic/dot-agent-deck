@@ -4565,6 +4565,29 @@ impl DaemonClient {
         capability: &str,
     ) -> Result<Option<(TransportReadHalf, TransportWriteHalf, DaemonCapabilities)>, ClientError>
     {
+        Ok(self
+            .follow_on_connection_learning(capability)
+            .await?
+            .map(|(rd, wr, caps, _)| (rd, wr, caps)))
+    }
+
+    /// [`Self::follow_on_connection`], also answering which daemon process
+    /// the connection's own `Hello` named (issue #2616, audit round 2's N1):
+    /// a caller that hands on ids learned on the connection hands this
+    /// beside them, so a later request about them can be bound to it
+    /// ([`Self::bound_to`]).
+    async fn follow_on_connection_learning(
+        &self,
+        capability: &str,
+    ) -> Result<
+        Option<(
+            TransportReadHalf,
+            TransportWriteHalf,
+            DaemonCapabilities,
+            Incarnation,
+        )>,
+        ClientError,
+    > {
         let supported = |caps: &DaemonCapabilities| {
             caps.supports(capability) && caps.supports(crate::daemon_protocol::CAP_HELLO_FOLLOW_ON)
         };
@@ -4572,8 +4595,8 @@ impl DaemonClient {
             if !supported(&self.capabilities().await?) {
                 return Ok(None);
             }
-            let (rd, wr, caps, _) = self.protocol_hello(true).await?;
-            return Ok(supported(&caps).then_some((rd, wr, caps)));
+            let (rd, wr, caps, incarnation) = self.protocol_hello(true).await?;
+            return Ok(supported(&caps).then_some((rd, wr, caps, incarnation)));
         }
         let (mut rd, mut wr) = self.connect().await?;
         let hello = issue_command(
@@ -4594,7 +4617,8 @@ impl DaemonClient {
             ));
         }
         let caps = DaemonCapabilities::from_hello(&hello);
-        Ok(supported(&caps).then_some((rd, wr, caps)))
+        let incarnation = Incarnation::of_hello(&hello);
+        Ok(supported(&caps).then_some((rd, wr, caps, incarnation)))
     }
 
     /// PRD #2374: every live agent card, as the daemon computed it, in
@@ -4674,8 +4698,24 @@ impl DaemonClient {
     pub async fn list_fleet_views(
         &self,
     ) -> Result<GatedQuery<crate::fleet_view_store::FleetViewList>, ClientError> {
-        let Some((mut rd, mut wr, _)) = self
-            .follow_on_connection(crate::daemon_protocol::CAP_FLEET_VIEW)
+        Ok(match self.list_fleet_views_identified().await? {
+            GatedQuery::Answered((list, _)) => GatedQuery::Answered(list),
+            GatedQuery::Unsupported => GatedQuery::Unsupported,
+        })
+    }
+
+    /// [`Self::list_fleet_views`], with the daemon process whose `Hello`
+    /// answered on the listing's own connection (issue #2616, audit round
+    /// 2's N1). The desktop keeps it beside every dispatcher it lists and
+    /// binds that dispatcher's message to it ([`Self::bound_to`]), so a
+    /// restarted daemon that numbers a different dispatcher with the same
+    /// pane and agent id is sent nothing.
+    pub async fn list_fleet_views_identified(
+        &self,
+    ) -> Result<GatedQuery<(crate::fleet_view_store::FleetViewList, Incarnation)>, ClientError>
+    {
+        let Some((mut rd, mut wr, _, incarnation)) = self
+            .follow_on_connection_learning(crate::daemon_protocol::CAP_FLEET_VIEW)
             .await?
         else {
             return Ok(GatedQuery::Unsupported);
@@ -4688,7 +4728,7 @@ impl DaemonClient {
             ));
         }
         resp.fleet_views
-            .map(GatedQuery::Answered)
+            .map(|list| GatedQuery::Answered((list, incarnation)))
             .ok_or_else(|| ClientError::Malformed("list-fleet-views answered no list".into()))
     }
 
@@ -4697,12 +4737,18 @@ impl DaemonClient {
     /// asks only when there is no view or it is older than the max age. The
     /// daemon dedupes while a request is unanswered. Withheld like
     /// [`Self::list_fleet_views`].
+    ///
+    /// Issue #2616: `catalog_version` is the catalog version the caller
+    /// draws. It is sent only when the same connection's `Hello` advertised
+    /// [`crate::daemon_protocol::CAP_FLEET_VIEW_CATALOG_VERSIONS`], and
+    /// withheld otherwise, so an older daemon asks for version 1 as before.
     pub async fn request_fleet_view(
         &self,
         dispatcher_pane_id: &str,
         force: bool,
+        catalog_version: Option<u32>,
     ) -> Result<GatedQuery<crate::fleet_view_store::FleetViewRequestResult>, ClientError> {
-        let Some((mut rd, mut wr, _)) = self
+        let Some((mut rd, mut wr, caps)) = self
             .follow_on_connection(crate::daemon_protocol::CAP_FLEET_VIEW)
             .await?
         else {
@@ -4714,6 +4760,9 @@ impl DaemonClient {
             &AttachRequest::RequestFleetView {
                 dispatcher_pane_id: dispatcher_pane_id.to_string(),
                 force,
+                catalog_version: catalog_version.filter(|_| {
+                    caps.supports(crate::daemon_protocol::CAP_FLEET_VIEW_CATALOG_VERSIONS)
+                }),
             },
         )
         .await?;
@@ -4773,6 +4822,52 @@ impl DaemonClient {
         resp.fleet_control
             .map(GatedQuery::Answered)
             .ok_or_else(|| ClientError::Unanswered("fleet-control answered no result".into()))
+    }
+
+    /// Issue #2616: send what the user wrote in the "Message the dispatcher"
+    /// field under the fleet view of the dispatcher in
+    /// `request.dispatcher_pane_id` to that dispatcher, marked as the user's
+    /// message from Fleet. A repeat of `request_id` answers
+    /// the first send's message id and sends nothing again. Errors read as
+    /// [`Self::fleet_control`]'s: a refusal the daemon answered is
+    /// [`ClientError::Server`], nothing sent; a failure from the request's
+    /// first byte on is [`ClientError::Unanswered`]. **Withheld unless the
+    /// daemon's `Hello` on the same connection advertised
+    /// [`crate::daemon_protocol::CAP_FLEET_VIEW_MESSAGE`]**, answering
+    /// [`GatedQuery::Unsupported`] without sending anything.
+    pub async fn send_fleet_view_message(
+        &self,
+        request: &crate::fleet_view_store::FleetMessageRequest,
+    ) -> Result<GatedQuery<crate::fleet_view_store::FleetControlResult>, ClientError> {
+        let Some((mut rd, mut wr, _)) = self
+            .follow_on_connection(crate::daemon_protocol::CAP_FLEET_VIEW_MESSAGE)
+            .await?
+        else {
+            return Ok(GatedQuery::Unsupported);
+        };
+        let resp = issue_command(
+            &mut rd,
+            &mut wr,
+            &AttachRequest::SendFleetViewMessage {
+                dispatcher_pane_id: request.dispatcher_pane_id.clone(),
+                expected_agent_id: request.expected_agent_id.clone(),
+                text: request.text.clone(),
+                request_id: request.request_id.clone(),
+            },
+        )
+        .await
+        .map_err(|error| ClientError::Unanswered(error.to_string()))?;
+        if !resp.ok {
+            return Err(ClientError::Server(
+                resp.error
+                    .unwrap_or_else(|| "send-fleet-view-message failed".into()),
+            ));
+        }
+        resp.fleet_view_message
+            .map(GatedQuery::Answered)
+            .ok_or_else(|| {
+                ClientError::Unanswered("send-fleet-view-message answered no result".into())
+            })
     }
 
     /// PRD #2374: the resolved agent-card catalog. Withheld like
@@ -7784,6 +7879,70 @@ mod tests {
         });
     }
 
+    /// Issue #2616: a message from Fleet is withheld unless the `Hello` advertised
+    /// `fleet-view-message` (and `hello-follow-on`), and a request's
+    /// `catalog_version` is sent only to a daemon advertising
+    /// `fleet-view-catalog-versions`: to any other the request goes without
+    /// it.
+    #[cfg(unix)]
+    #[test]
+    fn fleet_view_message_and_catalog_versions_are_withheld_unless_advertised() {
+        use crate::daemon_protocol::{
+            CAP_FLEET_VIEW, CAP_FLEET_VIEW_CATALOG_VERSIONS, CAP_FLEET_VIEW_MESSAGE,
+            CAP_HELLO_FOLLOW_ON, DAEMON_CAPABILITIES,
+        };
+        assert!(DAEMON_CAPABILITIES.contains(&CAP_FLEET_VIEW_MESSAGE));
+        assert!(DAEMON_CAPABILITIES.contains(&CAP_FLEET_VIEW_CATALOG_VERSIONS));
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("build runtime");
+        runtime.block_on(async {
+            for advertised in [
+                None,
+                Some(&[CAP_FLEET_VIEW, CAP_HELLO_FOLLOW_ON][..]),
+                Some(&[CAP_FLEET_VIEW_MESSAGE][..]),
+            ] {
+                assert_eq!(
+                    agent_card_request_inner(advertised, 23).await,
+                    (false, 0),
+                    "{advertised:?}: the message is Unsupported, nothing after the Hello"
+                );
+            }
+            assert_eq!(
+                agent_card_request_inner(
+                    Some(&[CAP_FLEET_VIEW_MESSAGE, CAP_HELLO_FOLLOW_ON][..]),
+                    23
+                )
+                .await,
+                (true, 1),
+                "the message rides the Hello's connection"
+            );
+            assert_eq!(
+                agent_card_request_inner(Some(&[CAP_FLEET_VIEW, CAP_HELLO_FOLLOW_ON][..]), 24)
+                    .await,
+                (false, 1),
+                "a daemon without catalog versions is asked without the field"
+            );
+            assert_eq!(
+                agent_card_request_inner(
+                    Some(
+                        &[
+                            CAP_FLEET_VIEW,
+                            CAP_HELLO_FOLLOW_ON,
+                            CAP_FLEET_VIEW_CATALOG_VERSIONS
+                        ][..]
+                    ),
+                    24
+                )
+                .await,
+                (true, 1),
+                "a daemon with catalog versions is sent the field"
+            );
+        });
+    }
+
     /// Issue #2418 (T8) — the daemon advertises `agent-cards-tree` beside
     /// `agent-cards`, and a client reads the tree only from a daemon whose
     /// `Hello` on the list's own connection named it: against one that
@@ -8267,8 +8426,23 @@ mod tests {
                                 fleet_views: Some(Default::default()),
                                 ..AttachResponse::ok()
                             },
+                            // Issue #2616: `asked` reports whether the
+                            // request carried `catalog_version`.
                             "request-fleet-view" => AttachResponse {
-                                fleet_view_request: Some(Default::default()),
+                                fleet_view_request: Some(
+                                    crate::fleet_view_store::FleetViewRequestResult {
+                                        asked: request.get("catalog_version").is_some(),
+                                        asked_at: None,
+                                    },
+                                ),
+                                ..AttachResponse::ok()
+                            },
+                            "send-fleet-view-message" => AttachResponse {
+                                fleet_view_message: Some(
+                                    crate::fleet_view_store::FleetControlResult {
+                                        message_id: "m-2".into(),
+                                    },
+                                ),
                                 ..AttachResponse::ok()
                             },
                             "fleet-control" => AttachResponse {
@@ -8325,8 +8499,25 @@ mod tests {
             // PRD #2557: the fleet view's three requests.
             20 => matches!(client.list_fleet_views().await, Ok(GatedQuery::Answered(_))),
             21 => matches!(
-                client.request_fleet_view("p", false).await,
+                client.request_fleet_view("p", false, None).await,
                 Ok(GatedQuery::Answered(_))
+            ),
+            // Issue #2616: a message from Fleet.
+            23 => matches!(
+                client
+                    .send_fleet_view_message(&crate::fleet_view_store::FleetMessageRequest {
+                        dispatcher_pane_id: "p".into(),
+                        expected_agent_id: "1".into(),
+                        text: "Show each pull request on its own".into(),
+                        request_id: "f-1".into(),
+                    })
+                    .await,
+                Ok(GatedQuery::Answered(r)) if r.message_id == "m-2"
+            ),
+            // Issue #2616: answered AND the request carried its version.
+            24 => matches!(
+                client.request_fleet_view("p", false, Some(2)).await,
+                Ok(GatedQuery::Answered(r)) if r.asked
             ),
             22 => matches!(
                 client

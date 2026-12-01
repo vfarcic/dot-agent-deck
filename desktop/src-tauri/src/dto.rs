@@ -2937,6 +2937,15 @@ pub struct FleetViewsDto {
     pub dispatchers: Vec<FleetDispatcherDto>,
     /// The panes of the live agents that belong to no dispatcher.
     pub unowned_agents: Vec<String>,
+    /// Issue #2616 (audit round 2, N1): the daemon process whose `Hello`
+    /// answered on this listing's own connection, as [`DesktopAgent::incarnation`]
+    /// is for an agent listing. The webview keys each dispatcher's message
+    /// field by it and sends the message bound to it, so a restarted daemon
+    /// that numbers another dispatcher with the same pane and agent id
+    /// inherits no draft and is sent nothing. Absent from a daemon that names
+    /// no process, whose messages are then refused.
+    #[serde(skip_serializing_if = "Incarnation::is_unnamed")]
+    pub incarnation: Incarnation,
 }
 
 /// PRD #2557: one dispatcher's row of a [`FleetViewsDto`].
@@ -2986,6 +2995,11 @@ pub struct FleetDeliveryDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
     pub message_id: String,
+    /// The revision of the view the control was pressed in. A message from
+    /// the "Message the dispatcher" field (issue #2616) has
+    /// `sourceComponentId` [`dot_agent_deck::fleet_view_store::MESSAGE_SOURCE_ID`],
+    /// which no component of a view may have, and the revision shown when it
+    /// was sent.
     pub revision: u64,
 }
 
@@ -3094,6 +3108,193 @@ fn fleet_bound_fact(value: serde_json::Value, depth: usize) -> serde_json::Value
     }
 }
 
+/// Issue #2616: the component type the desktop puts in place of a component
+/// its own catalog does not know. It is the deck's own, not the view's: it
+/// carries no property of the view but its id (and `weight`), and the
+/// webview draws it as [`FLEET_PLACEHOLDER_TEXT`] and nothing else.
+pub(crate) const FLEET_PLACEHOLDER_COMPONENT: &str = "NeedsNewerApp";
+/// What the placeholder says, and what it is validated as.
+pub(crate) const FLEET_PLACEHOLDER_TEXT: &str = "This part needs a newer version of the app.";
+
+/// What [`fleet_tolerate`] made of a view.
+#[derive(Debug, Clone, PartialEq)]
+struct FleetTolerated {
+    /// The messages the webview gets.
+    shown: serde_json::Value,
+    /// The same messages with every placeholder written as the `Text` it
+    /// draws, for the deck's validator; `None` when `shown` holds no
+    /// placeholder, and so is itself what is validated.
+    checked: Option<serde_json::Value>,
+}
+
+/// Issue #2616: a view composed against a newer catalog than this app's,
+/// made into one this app's catalog describes, before the deck's validator
+/// checks it ([`fleet_view_refusal`]):
+///
+/// - a property a known component does not take is dropped, not refused;
+/// - a component of a type this catalog does not know becomes a
+///   [`FLEET_PLACEHOLDER_COMPONENT`] keeping only its id and `weight`, and
+///   what only it reached (its children, and their data-model values) is
+///   left out, since this app cannot know which of its properties named
+///   children.
+///
+/// Everything else passes through unchanged, so a required property a known
+/// component lacks, or a value of the wrong type, is still refused, and the
+/// result is drawn only if the validator accepts it: nothing outside this
+/// app's catalog is drawn.
+fn fleet_tolerate(messages: serde_json::Value) -> FleetTolerated {
+    use dot_agent_deck::fleet_view::{COMPOSED_AT_PATH, component};
+    use serde_json::{Map, Value};
+    let Value::Array(mut list) = messages else {
+        return FleetTolerated {
+            shown: messages,
+            checked: None,
+        };
+    };
+    let mut placeheld = false;
+    for message in &mut list {
+        let Some(Value::Array(components)) = message
+            .get_mut("updateComponents")
+            .and_then(|body| body.get_mut("components"))
+        else {
+            continue;
+        };
+        for item in components.iter_mut() {
+            let Value::Object(fields) = item else {
+                continue;
+            };
+            let Some(kind) = fields.get("component").and_then(Value::as_str) else {
+                continue;
+            };
+            match component(kind) {
+                Some(def) => {
+                    fields.retain(|name, _| name == "id" || name == "component" || def.takes(name))
+                }
+                None => {
+                    let Some(Value::String(id)) = fields.get("id") else {
+                        continue;
+                    };
+                    let mut placeholder = Map::new();
+                    placeholder.insert("id".into(), Value::String(id.clone()));
+                    placeholder.insert(
+                        "component".into(),
+                        Value::String(FLEET_PLACEHOLDER_COMPONENT.into()),
+                    );
+                    if let Some(weight) = fields.get("weight").filter(|w| w.is_number()) {
+                        placeholder.insert("weight".into(), weight.clone());
+                    }
+                    placeheld = true;
+                    *fields = placeholder;
+                }
+            }
+        }
+    }
+    if !placeheld {
+        return FleetTolerated {
+            shown: Value::Array(list),
+            checked: None,
+        };
+    }
+    // What is still reachable from `root` once the placeholders hold no
+    // children, and the data-model paths its inputs bind.
+    let mut children: std::collections::HashMap<String, Vec<String>> = Default::default();
+    let mut paths: std::collections::HashMap<String, Vec<String>> = Default::default();
+    for message in &list {
+        let Some(Value::Array(components)) = message
+            .get("updateComponents")
+            .and_then(|body| body.get("components"))
+        else {
+            continue;
+        };
+        for fields in components.iter().filter_map(Value::as_object) {
+            let (Some(id), Some(def)) = (
+                fields.get("id").and_then(Value::as_str),
+                fields
+                    .get("component")
+                    .and_then(Value::as_str)
+                    .and_then(component),
+            ) else {
+                continue;
+            };
+            children
+                .entry(id.to_string())
+                .or_default()
+                .extend(def.child_ids(fields).into_iter().map(str::to_string));
+            for (name, value) in fields {
+                if def.is_path_prop(name)
+                    && let Some(path) = value.as_str()
+                {
+                    paths
+                        .entry(id.to_string())
+                        .or_default()
+                        .push(path.to_string());
+                }
+            }
+        }
+    }
+    let mut reached = std::collections::HashSet::new();
+    let mut queue = vec!["root".to_string()];
+    while let Some(id) = queue.pop() {
+        if reached.insert(id.clone())
+            && let Some(kids) = children.get(&id)
+        {
+            queue.extend(kids.iter().cloned());
+        }
+    }
+    let mut bound: std::collections::HashSet<String> = reached
+        .iter()
+        .filter_map(|id| paths.get(id))
+        .flatten()
+        .cloned()
+        .collect();
+    bound.insert(COMPOSED_AT_PATH.to_string());
+    list.retain_mut(|message| {
+        if let Some(Value::Array(components)) = message
+            .get_mut("updateComponents")
+            .and_then(|body| body.get_mut("components"))
+        {
+            components.retain(|item| {
+                item.get("id")
+                    .and_then(Value::as_str)
+                    .is_none_or(|id| reached.contains(id))
+            });
+        }
+        match message
+            .get("updateDataModel")
+            .and_then(|body| body.get("path"))
+            .and_then(Value::as_str)
+        {
+            Some(path) => bound.contains(path),
+            None => true,
+        }
+    });
+    let shown = Value::Array(list);
+    let mut checked = shown.clone();
+    if let Value::Array(list) = &mut checked {
+        for message in list {
+            let Some(Value::Array(components)) = message
+                .get_mut("updateComponents")
+                .and_then(|body| body.get_mut("components"))
+            else {
+                continue;
+            };
+            for item in components.iter_mut() {
+                if let Value::Object(fields) = item
+                    && fields.get("component").and_then(Value::as_str)
+                        == Some(FLEET_PLACEHOLDER_COMPONENT)
+                {
+                    fields.insert("component".into(), Value::String("Text".into()));
+                    fields.insert("text".into(), Value::String(FLEET_PLACEHOLDER_TEXT.into()));
+                }
+            }
+        }
+    }
+    FleetTolerated {
+        shown,
+        checked: Some(checked),
+    }
+}
+
 /// A writer that holds at most `cap` bytes and fails past them, so a view
 /// that cannot be a valid one costs no more than the bound to find out.
 struct CappedBytes {
@@ -3146,8 +3347,12 @@ impl FleetViewsDto {
     pub(crate) fn new(
         endpoint: &Endpoint,
         list: dot_agent_deck::fleet_view_store::FleetViewList,
+        incarnation: Incarnation,
     ) -> Self {
-        Self::admit(deck_wire_id(endpoint), list)
+        Self {
+            incarnation,
+            ..Self::admit(deck_wire_id(endpoint), list)
+        }
     }
 
     /// PRD #2557 (review of 2026-11-28, round 6, B1/S1): the one boundary a
@@ -3175,6 +3380,7 @@ impl FleetViewsDto {
                 .filter(|pane| dot_agent_deck::agent_pty::is_valid_pane_id_env(pane))
                 .take(FLEET_MAX_UNOWNED_AGENTS)
                 .collect(),
+            incarnation: Incarnation::UNNAMED,
         }
     }
 }
@@ -3196,18 +3402,21 @@ impl FleetDispatcherDto {
                 None,
                 Some("its identity is not one the deck gives a view".to_string()),
             ),
-            Some(view) => match fleet_view_refusal(&view.messages) {
-                Some(reason) => (None, Some(reason)),
-                None => (
-                    Some(FleetViewSnapshotDto {
-                        revision: view.revision,
-                        view_id: view.view_id,
-                        composed_at: rfc3339(&view.composed_at),
-                        messages: view.messages,
-                    }),
-                    None,
-                ),
-            },
+            Some(view) => {
+                let tolerated = fleet_tolerate(view.messages);
+                match fleet_view_refusal(tolerated.checked.as_ref().unwrap_or(&tolerated.shown)) {
+                    Some(reason) => (None, Some(reason)),
+                    None => (
+                        Some(FleetViewSnapshotDto {
+                            revision: view.revision,
+                            view_id: view.view_id,
+                            composed_at: rfc3339(&view.composed_at),
+                            messages: tolerated.shown,
+                        }),
+                        None,
+                    ),
+                }
+            }
         };
         let checked_refs = if view.is_some() {
             row.checked_refs
@@ -7012,6 +7221,179 @@ mod fleet_view_dto_tests {
         assert_eq!(wire["unownedAgents"], json!(["p9"]));
     }
 
+    /// A view with `components` and the data-model values `data`, as a
+    /// dispatcher composing against a newer catalog than this app's could
+    /// send it.
+    fn view_of(
+        components: serde_json::Value,
+        data: &[(&str, serde_json::Value)],
+    ) -> serde_json::Value {
+        let mut messages = vec![
+            json!({"version": "1.0", "createSurface": {"surfaceId": "fleet", "catalogId": dot_agent_deck::fleet_view::CATALOG_ID}}),
+            json!({"version": "1.0", "updateComponents": {"surfaceId": "fleet", "components": components}}),
+        ];
+        for (path, value) in data {
+            messages.push(json!({"version": "1.0", "updateDataModel": {"surfaceId": "fleet", "path": path, "value": value}}));
+        }
+        messages.push(json!({"version": "1.0", "updateDataModel": {"surfaceId": "fleet", "path": "/composedAt", "value": "2026-11-30T10:00:00Z"}}));
+        serde_json::Value::Array(messages)
+    }
+
+    /// The admitted row for a dispatcher whose stored view is `messages`.
+    fn admitted_row(messages: serde_json::Value) -> serde_json::Value {
+        let (wire, _) = admitted(listing(
+            json!({"revision": 1, "view_id": "a1-1-00ff", "composed_at": "2026-11-30T10:00:00Z", "messages": messages}),
+            json!([]),
+        ));
+        wire["dispatchers"][0].clone()
+    }
+
+    /// The components the webview gets for `row`, by id.
+    fn shown_components(
+        row: &serde_json::Value,
+    ) -> std::collections::BTreeMap<String, serde_json::Value> {
+        row["view"]["messages"]
+            .as_array()
+            .expect("an admitted view")
+            .iter()
+            .filter_map(|m| m["updateComponents"]["components"].as_array())
+            .flatten()
+            .map(|c| (c["id"].as_str().unwrap().to_string(), c.clone()))
+            .collect()
+    }
+
+    /// Issue #2616: an app older than the catalog a view was composed at is
+    /// given a known component carrying a property its own catalog does not
+    /// have. The property is dropped and the view drawn, rather than the
+    /// whole view refused.
+    #[test]
+    fn fleet_tolerance_drops_an_unknown_optional_property() {
+        let row = admitted_row(view_of(
+            json!([
+                {"id": "root", "component": "Column", "children": ["why"], "density": "compact"},
+                {"id": "why", "component": "Text", "text": "Approved.", "tone": "ok", "emphasis": "strong", "weight": 2}
+            ]),
+            &[],
+        ));
+        assert_eq!(row["refused"], serde_json::Value::Null, "{row}");
+        let shown = shown_components(&row);
+        assert_eq!(
+            shown["why"],
+            json!({"id": "why", "component": "Text", "text": "Approved.", "tone": "ok", "weight": 2})
+        );
+        assert_eq!(
+            shown["root"],
+            json!({"id": "root", "component": "Column", "children": ["why"]})
+        );
+    }
+
+    /// Issue #2616: a component type this app's catalog does not know is
+    /// drawn as the deck's placeholder, carrying none of the view's own
+    /// properties; what only it reached (its children and their data-model
+    /// values) is left out, and the rest of the view is drawn unchanged.
+    #[test]
+    fn fleet_tolerance_draws_an_unknown_component_as_a_placeholder() {
+        let row = admitted_row(view_of(
+            json!([
+                {"id": "root", "component": "Column", "children": ["head", "future", "go"]},
+                {"id": "head", "component": "Text", "text": "Two things wait on you."},
+                {"id": "future", "component": "FutureWidget", "weight": 1, "title": "<b>hi</b>", "parts": ["inner", "note"], "url": "https://example.invalid"},
+                {"id": "inner", "component": "Text", "text": "only the widget reached this"},
+                {"id": "note", "component": "TextField", "path": "/note"},
+                {"id": "go", "component": "PromptButton", "agent": "dispatcher", "text": "Go"}
+            ]),
+            &[("/note", json!("draft"))],
+        ));
+        assert_eq!(row["refused"], serde_json::Value::Null, "{row}");
+        let shown = shown_components(&row);
+        assert_eq!(
+            shown["future"],
+            json!({"id": "future", "component": FLEET_PLACEHOLDER_COMPONENT, "weight": 1})
+        );
+        assert!(
+            !shown.contains_key("inner") && !shown.contains_key("note"),
+            "{shown:?}"
+        );
+        assert_eq!(shown["head"]["text"], "Two things wait on you.");
+        assert_eq!(shown["go"]["component"], "PromptButton");
+        let paths: Vec<&str> = row["view"]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m["updateDataModel"]["path"].as_str())
+            .collect();
+        assert_eq!(
+            paths,
+            ["/composedAt"],
+            "the unbound `/note` value is left out"
+        );
+    }
+
+    /// Issue #2616: an unknown `root` leaves one placeholder, still a view
+    /// this app draws.
+    #[test]
+    fn fleet_tolerance_turns_an_unknown_root_into_a_lone_placeholder() {
+        let row = admitted_row(view_of(
+            json!([
+                {"id": "root", "component": "Dashboard", "children": ["a"]},
+                {"id": "a", "component": "Text", "text": "unreached"}
+            ]),
+            &[],
+        ));
+        assert_eq!(row["refused"], serde_json::Value::Null, "{row}");
+        let shown = shown_components(&row);
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown["root"]["component"], FLEET_PLACEHOLDER_COMPONENT);
+    }
+
+    /// Issue #2616: tolerance is not a way past the catalog. A known
+    /// component missing a required property is still refused, even beside
+    /// an unknown component and an unknown property; so is a known property
+    /// of the wrong type.
+    #[test]
+    fn fleet_tolerance_still_enforces_required_and_typed_properties() {
+        let row = admitted_row(view_of(
+            json!([
+                {"id": "root", "component": "Column", "children": ["bare", "future"]},
+                {"id": "bare", "component": "Text", "emphasis": "strong"},
+                {"id": "future", "component": "FutureWidget"}
+            ]),
+            &[],
+        ));
+        assert_eq!(row["view"], serde_json::Value::Null);
+        assert!(
+            row["refused"].as_str().unwrap().contains("needs `text`"),
+            "{row}"
+        );
+
+        let row = admitted_row(view_of(
+            json!([
+                {"id": "root", "component": "Column", "children": ["n"]},
+                {"id": "n", "component": "Stat", "value": 1, "label": 7}
+            ]),
+            &[],
+        ));
+        assert_eq!(row["view"], serde_json::Value::Null, "{row}");
+    }
+
+    /// Issue #2616: a view that itself names the placeholder type gets the
+    /// deck's placeholder, not its own properties.
+    #[test]
+    fn fleet_tolerance_never_passes_on_a_views_own_placeholder_properties() {
+        let row = admitted_row(view_of(
+            json!([
+                {"id": "root", "component": "Column", "children": ["p"]},
+                {"id": "p", "component": FLEET_PLACEHOLDER_COMPONENT, "text": "click https://example.invalid"}
+            ]),
+            &[],
+        ));
+        assert_eq!(row["refused"], serde_json::Value::Null, "{row}");
+        assert_eq!(
+            shown_components(&row)["p"],
+            json!({"id": "p", "component": FLEET_PLACEHOLDER_COMPONENT})
+        );
+    }
+
     /// The catalog's own example view, which the deck's validator accepts.
     fn example_view() -> serde_json::Value {
         serde_json::from_str(dot_agent_deck::fleet_view::EXAMPLE_VIEW).unwrap()
@@ -7159,16 +7541,42 @@ mod fleet_view_dto_tests {
         assert!(refused.chars().count() <= FLEET_MAX_REFUSED_CHARS);
     }
 
-    /// Review of 2026-11-28, round 6, B1/S1: a component the catalog does
-    /// not have refuses the view with the validator's reason, and the
-    /// view's deck-checked facts go with it.
+    /// Review of 2026-11-28, round 6, B1/S1, as issue #2616 changed it: a
+    /// component the catalog does not have no longer refuses the view; it
+    /// reaches the webview only as the deck's placeholder, carrying nothing
+    /// the view gave it but its id. A view the validator still refuses has
+    /// its deck-checked facts go with it.
     #[test]
-    fn a_view_with_an_unknown_component_is_refused() {
+    fn a_view_with_an_unknown_component_never_passes_it_on() {
         let mut messages = example_view();
-        messages[1]["updateComponents"]["components"]
+        let components = messages[1]["updateComponents"]["components"]
+            .as_array_mut()
+            .unwrap();
+        components.push(json!({"id": "odd", "component": "Script", "src": "x"}));
+        components[0]["children"]
             .as_array_mut()
             .unwrap()
-            .push(json!({"id": "odd", "component": "Script", "src": "x"}));
+            .push(json!("odd"));
+        let (wire, _) = admitted(listing(
+            json!({"revision": 1, "view_id": "1-1-00ff", "composed_at": "2026-11-28T13:17:00Z", "messages": messages.clone()}),
+            json!([]),
+        ));
+        let row = &wire["dispatchers"][0];
+        assert_eq!(row["refused"], serde_json::Value::Null, "{row}");
+        assert_eq!(
+            shown_components(row)["odd"],
+            json!({"id": "odd", "component": FLEET_PLACEHOLDER_COMPONENT})
+        );
+        assert!(!row["view"].to_string().contains("Script"));
+
+        let components = messages[1]["updateComponents"]["components"]
+            .as_array_mut()
+            .unwrap();
+        components.push(json!({"id": "bare", "component": "Text"}));
+        components[0]["children"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("bare"));
         let (wire, _) = admitted(listing(
             json!({"revision": 1, "view_id": "1-1-00ff", "composed_at": "2026-11-28T13:17:00Z", "messages": messages}),
             json!([]),
@@ -7176,12 +7584,8 @@ mod fleet_view_dto_tests {
         let row = &wire["dispatchers"][0];
         assert_eq!(row["view"], serde_json::Value::Null);
         assert!(
-            row["refused"]
-                .as_str()
-                .unwrap()
-                .contains("`Script` is not in the catalog"),
-            "{}",
-            row["refused"]
+            row["refused"].as_str().unwrap().contains("needs `text`"),
+            "{row}"
         );
         assert_eq!(row["checkedRefs"], json!({}));
     }

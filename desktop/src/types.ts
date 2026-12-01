@@ -754,11 +754,21 @@ export interface FleetDispatcher {
   askedAt: string | null;
   notAnswering: boolean;
   deliveries: FleetDelivery[];
+  /**
+   * Issue #2616 (audit round 2, N1) — the daemon process whose listing this
+   * row came from: {@link FleetViews.incarnation}, stamped on each row by the
+   * bridge. The row's message field is keyed by it and its message is sent
+   * bound to it, so a restarted daemon's dispatcher under the same pane and
+   * agent id starts with an empty field and is sent nothing.
+   */
+  incarnation?: string;
 }
 
 /** One deck's fleet views: its dispatchers, and the panes of the agents that belong to none. */
 export interface FleetViews {
   deckId?: string;
+  /** Issue #2616 (audit round 2, N1) — the daemon process that answered this listing. Absent from a daemon that names none. */
+  incarnation?: string;
   dispatchers: FleetDispatcher[];
   unownedAgents: string[];
   /** Set by the desktop, never by the deck: why the listing shown is not current — the last listing of this deck failed, so this is the one before it. Cleared by the next listing the deck answers. */
@@ -775,6 +785,23 @@ export interface FleetControlRequest {
   text: string;
   /** What the user chose or typed at each of the button's placeholder paths: a text, or a multiple picker's options. */
   values: Record<string, string | string[]>;
+  requestId: string;
+}
+
+/** Issue #2616 — what the user typed in a dispatcher's "Message the dispatcher" field, as it goes to the deck. */
+export interface FleetViewMessageRequest {
+  dispatcherPaneId: string;
+  /** The agent id of the dispatcher the field was drawn for: the deck refuses the message when another agent is the dispatcher in that pane now. */
+  expectedAgentId: string;
+  /**
+   * Issue #2616 (audit round 2, N1) — the daemon process whose listing drew
+   * the field: the deck sends the message only to that process, never to a
+   * successor that reuses the pane and agent id. Held from the listing, never
+   * learned again at send time.
+   */
+  incarnation?: string;
+  /** Exactly what the user typed. */
+  text: string;
   requestId: string;
 }
 
@@ -2257,11 +2284,14 @@ export interface DeckRuntimeState {
   requestFleetView?: (dispatcherPaneId: string, force: boolean, deckId?: string) => Promise<FleetViewRequestAnswer>;
   /** PRD #2557 — send a pressed control's exact text to its dispatcher; `deckId` as for `requestFleetView`. */
   sendFleetControl?: (request: FleetControlRequest, deckId?: string) => Promise<{ messageId: string }>;
+  /** Issue #2616 — send what the user typed in a dispatcher's "Message the dispatcher" field to that dispatcher; `deckId` as for `requestFleetView`. */
+  sendFleetViewMessage?: (request: FleetViewMessageRequest, deckId?: string) => Promise<{ messageId: string }>;
   /**
    * PRD #2557 — the Fleet presses the deck has not confirmed, held here
    * rather than by the overview so that leaving the dashboard and coming back
    * keeps an unconfirmed press and its disabled button (round 15 of the
-   * 2026-11-28 review). Reconciled with every listing.
+   * 2026-11-28 review). Reconciled with every listing. It also holds every
+   * dispatcher's message field (`messages`, PR #2622 review).
    */
   fleetPresses?: FleetPressStore;
   /**

@@ -293,3 +293,22 @@ agent = "opencode"
 name = "release"
 command = "devbox run oc-release"
 agent = "opencode"
+
+# Issue #2616: what a dispatcher in this repository puts in its fleet view.
+# `dot-agent-deck fleet catalog` prints this text at the end of the catalog;
+# it is never sent in the deck's request for a view. Kept LAST in the file on
+# purpose: every line below a `[fleet_view]` header belongs to it, so a
+# top-level key written under it would silently stop applying
+# (`dot-agent-deck validate` warns when that happens).
+[fleet_view]
+guidance = """
+For each issue or PRD the view shows, say:
+
+- the shape you would dispatch it in, one agent or a team, chosen as `/dispatch-shape` chooses it, with its one-line reason;
+- whether it is available to start, by `/issue-claim`'s rules: an `in-progress` label, an open pull request for it, or a unit already running it each mean it is not, so say which;
+- for a PRD, the `**Priority**` line of its body;
+- whether it needs a person before an agent can finish it, and why: a graduation decision, CLAUDE.md rule 12's cross-version manual test, or a platform no unit here has;
+- its dependencies, and whether each is done.
+
+Leave out issues a bot opened, such as Renovate's Dependency Dashboard.
+"""

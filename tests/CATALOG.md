@@ -18061,8 +18061,15 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 ##### fleet-view/cli/001 — The binary prints the fleet catalog without a daemon.
 - **Layer:** L2 CLI, lane 1 (`tests/e2e_fleet_view.rs`).
 - **Agent:** none.
-- **Asserts:** exit 0; PromptButton, DeckRef, ChoicePicker, TextField and Board appear; neither isolated socket is created.
+- **Asserts:** exit 0; PromptButton, DeckRef, ChoicePicker, TextField and Board appear in the default version-one catalog; Item and the repository-guidance heading are absent; neither isolated socket is created.
 - **Does not assert:** desktop rendering or a live dispatcher reading the catalog.
+- **Platform coverage:** mac+linux.
+
+##### fleet-view/cli/002 — Catalog versions and repository guidance are available without a daemon.
+- **Layer:** L2 CLI, lane 1 (`tests/e2e_fleet_view.rs`).
+- **Agent:** none.
+- **Asserts:** default and explicit version one and explicit version two print the repository's unique guidance last under its heading; version two offers Item and the default omits it; an unknown version is refused with a reason naming that version.
+- **Does not assert:** personal guidance, which is deferred, or desktop rendering.
 - **Platform coverage:** mac+linux.
 
 #### fleet-view/send
@@ -18093,6 +18100,13 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Agent:** recording dispatcher, single unit, hand-started pane and hand-started orchestration roles.
 - **Asserts:** ListFleetViews.unowned_agents contains the hand-started pane and roles but not the dispatcher or its unit.
 - **Does not assert:** desktop Table rows or nested dispatched teams.
+- **Platform coverage:** mac+linux.
+
+##### fleet-view/send/005 — Item is accepted only when the requested catalog supports it.
+- **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`).
+- **Agent:** recording stand-in dispatcher; failing stand-in gh prevents network access.
+- **Asserts:** after a version-one request, fleet send refuses Item with both catalog versions and stores nothing; after answering that request and asking for version two, the same composition is stored unchanged and ListFleetViews reports catalog_version two.
+- **Does not assert:** desktop Item rendering or the remaining Item property constraints.
 - **Platform coverage:** mac+linux.
 
 #### fleet-view/refs
@@ -18136,65 +18150,247 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** the production 300-second default in wall-clock time or desktop amber styling.
 - **Platform coverage:** mac+linux.
 
+##### fleet-view/request/004 — Requests name a catalog version and pending negotiation takes the lower version.
+- **Layer:** L2 headless daemon, CLI and attach, lane 1 (`tests/e2e_fleet_view.rs`).
+- **Agent:** two recording stand-in dispatchers.
+- **Asserts:** a version-two request names fleet catalog --catalog-version 2; an omitted version names version one; both requests stay below 1024 bytes and omit the repository-guidance sentinel; lowering a pending request sends no second message and makes fleet send refuse Item against version one without storing it.
+- **Does not assert:** how an already delivered request's text changes or desktop capability gating.
+- **Platform coverage:** mac+linux.
+
 #### fleet-view/control
 
-##### fleet-view/control/001 — A PromptButton sends its exact text once and tracks acknowledgement.
+##### fleet-view/control/001 — A PromptButton sends its exact text with an updated-view request once and tracks acknowledgement.
 - **Layer:** L2 headless daemon, CLI, attach and inbox receipt, lane 1 (`tests/e2e_fleet_view.rs`).
 - **Agent:** two recording dispatchers.
-- **Asserts:** FleetControl, naming the listing's `view_id`, preserves Unicode, punctuation and a newline; repeating request_id returns the same message id without another message; only the selected dispatcher receives it; deliveries records source, text, time and state, and becomes delivered after acknowledgement.
+- **Asserts:** FleetControl, naming the listing's `view_id`, preserves the shown Unicode, punctuation and newline, then appends one final line asking for `dot-agent-deck fleet send` after acting; repeating request_id returns the same message id without another message; only the selected dispatcher receives it; deliveries records only the shown text alongside source, time and state, and becomes delivered after acknowledgement.
 - **Does not assert:** desktop input interpolation, stale-view refusal (fleet-view/control/002) or a live dispatcher acting on the text.
 - **Platform coverage:** mac+linux.
 
 ##### fleet-view/control/002 — A press in a replaced dispatcher's view is refused.
 - **Layer:** L2 headless daemon, CLI, attach and inbox receipt, lane 1 (`tests/e2e_fleet_view.rs`).
 - **Agent:** two recording dispatchers in turn in one pane.
-- **Asserts:** a dispatcher stopped and replaced in the same pane publishes revision 1 again with a different `view_id`; a FleetControl naming the old view's id, with the same revision, component id and text, is refused ("no longer shown", nothing sent), and so is one naming no view; the new view's press is delivered with its exact text.
+- **Asserts:** a dispatcher stopped and replaced in the same pane publishes revision 1 again with a different `view_id`; a FleetControl naming the old view's id, with the same revision, component id and text, is refused ("no longer shown", nothing sent), and so is one naming no view; the new view's press delivers its exact shown text plus one newline and the final request to send an updated fleet view after acting.
 - **Does not assert:** a daemon restart (the store is in memory, so nothing survives it to press) or the desktop's handling of the refusal.
 - **Platform coverage:** mac+linux.
 
 ##### fleet-view/control/003 — A control's values are checked against the view's inputs.
 - **Layer:** L2 headless daemon, CLI, attach and inbox receipt, lane 1 (`tests/e2e_fleet_view.rs`).
 - **Agent:** one recording dispatcher.
-- **Asserts:** a PromptButton press whose ChoicePicker value is not one of the picker's options is refused; a press of twelve adjacent TextField placeholders whose final literal is missing is refused within seconds (the daemon fills the template from the values rather than searching the text); neither sends anything; the picker's button with an offered option is delivered as exactly its filled text.
+- **Asserts:** a PromptButton press whose ChoicePicker value is not one of the picker's options is refused; a press of twelve adjacent TextField placeholders whose final literal is missing is refused within seconds (the daemon fills the template from the values rather than searching the text); neither sends anything; the picker's button with an offered option delivers exactly its filled text plus one newline and the final request to send an updated fleet view after acting.
 - **Does not assert:** every value rule (unit tests in `src/fleet_view.rs` cover multiplicity, duplicates, text bounds and repeated paths) or desktop drawing.
+- **Platform coverage:** mac+linux.
+
+#### fleet-view/message
+
+##### fleet-view/message/001 — An exact marked user message reaches only its dispatcher once and tracks acknowledgement.
+- **Layer:** L2 headless daemon, CLI, attach and inbox receipt, lane 1 (`tests/e2e_fleet_view.rs`).
+- **Agent:** two recording stand-in dispatchers and one dispatched unit.
+- **Asserts:** SendFleetViewMessage prefixes the user's exact Unicode, punctuation and newline text with `Message from the user in Fleet: ` and appends one newline plus the same updated-view request line as a press; only the selected dispatcher receives it, deduplication returns the same message_id, and its unit and another dispatcher receive nothing; the ledger preserves the user's text and becomes delivered after acknowledgement; blank messages send nothing; sending preserves the remembered version-two catalog, proved by publishing an Item without a new request; Hello advertises fleet-view-message and fleet-view-catalog-versions.
+- **Does not assert:** desktop message entry, live agent response or standing-preference storage.
+- **Platform coverage:** mac+linux.
+
+##### fleet-view/message/002 — A stale message field cannot address a replacement dispatcher in the same pane.
+- **Layer:** L2 headless daemon, attach and inbox, lane 1 (`tests/e2e_fleet_view.rs`).
+- **Agent:** two successive recording stand-in dispatchers in one pane.
+- **Asserts:** the message request carries `expected_agent_id`; after pane reuse, the old displayed identity is refused with a reason and posts no trusted message to the replacement, even before any view exists; the old request id cannot be reused for a different agent identity; a fresh request bound to the replacement posts exactly one correctly marked message to that agent.
+- **Does not assert:** desktop identity capture (desktop/fleet-view/023 and /025 cover it), real agent response or cross-user socket access.
 - **Platform coverage:** mac+linux.
 
 #### fleet-view/live
 
-##### fleet-view/live/001 — A real dispatcher composes the fleet view it is asked for and acts on a pressed control.
-- **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_fleet_view_live.rs`, `#![cfg(all(feature = "e2e", feature = "e2e-live"))]`): a real interactive dispatcher opened through the new-pane form's dispatcher mode, so it runs with the deck's real seed and its fleet line; the test sends what the desktop sends (`request-fleet-view {force:false}`, `fleet-control`) over the sandbox daemon's attach socket.
+##### fleet-view/live/001 — A real dispatcher follows repository guidance, composes version-two Items and revises its view after a control.
+- **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_fleet_view_live.rs`, `#![cfg(all(feature = "e2e", feature = "e2e-live"))]`): a real interactive dispatcher opened through the new-pane form's dispatcher mode, so it runs with the deck's real seed and its fleet line; the test sends what the desktop sends (`request-fleet-view {force:false,catalog_version:2}`, `fleet-control`) over the sandbox daemon's attach socket.
 - **Agent:** Claude Code on Haiku, through a launcher with `--allowedTools Bash Read Write`; imported credentials and per-folder trust seeded for the fixture directory.
-- **Asserts:** five ListFleetViews reads of an idle dispatcher add nothing to its inbox and set no request; an ordinary open asks the dispatcher with no view, and the deck's compose request bound to its agent is acknowledged; the dispatcher's own `fleet send` stores a view (revision 1 or more, so validated) with a PromptButton; pressing the view's `Delete <sentinel>` button with its exact text reads delivered in the listing's deliveries; the dispatcher then deletes the uniquely named sentinel file, which it was told to leave alone until the user decides.
-- **Does not assert:** the view's layout beyond its buttons; desktop drawing (desktop tests); deck-checked reference facts; that the first send was accepted (a refused send fixed and resent is the designed loop, and the test reports whether a refusal appeared on the dispatcher's screen).
+- **Asserts:** five ListFleetViews reads of an idle dispatcher add nothing to its inbox and set no request; an ordinary open asks the dispatcher with no view, and the deck's compose request bound to its agent is acknowledged; the dispatcher's own `fleet send` stores a catalog-version-two Item with a unique marker from `.dot-agent-deck.toml` guidance in its summary, a recommendation and a Delete action belonging to that Item; its issue DeckRef acquires the deck-checked title and canonical GitHub target from a read-only `gh issue view` stand-in; pressing `Delete <sentinel>` with its exact text reads delivered and the real dispatcher deletes the uniquely named file, then advances the view revision within a bounded wait without another refresh or message.
+- **Does not assert:** desktop drawing or opening the issue browser (desktop/fleet-view/017 covers that opener; this PTY/attach surface checks its deck-checked target); GitHub's real network lookup; the view's layout beyond its Item and action; that the first send was accepted (a refused send fixed and resent is the designed loop, and the test reports whether a refusal appeared on the dispatcher's screen).
 - **Platform coverage:** mac+linux, on a developer's machine only (lane 2 runs nowhere in CI).
 
 ##### fleet-view/live/002 — A real Codex dispatcher composes the fleet view it is asked for and acts on a pressed control.
-- **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_fleet_view_agents_live.rs`, `#![cfg(all(feature = "e2e", feature = "e2e-live", unix))]`): a real interactive dispatcher started as the desktop starts one (`start-agent` with `authoring_kind: dispatcher`, so the deck posts its real dispatcher seed); the pending decision is posted to it as a deck message, and the test sends what the desktop sends (`request-fleet-view {force:false}`, `fleet-control`) over the sandbox daemon's attach socket.
+- **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_fleet_view_agents_live.rs`, `#![cfg(all(feature = "e2e", feature = "e2e-live", unix))]`): a real interactive dispatcher started as the desktop starts one (`start-agent` with `authoring_kind: dispatcher`, so the deck posts its real dispatcher seed); the pending decision is posted to it as a deck message, and the test sends what the desktop sends (`request-fleet-view {force:false,catalog_version:2}`, `fleet-control`) over the sandbox daemon's attach socket.
 - **Agent:** Codex on `codex_test_model()` (`gpt-5.6-luna` on a ChatGPT login), `--sandbox workspace-write --ask-for-approval never -c sandbox_workspace_write.network_access=true`, low reasoning effort; host `auth.json` imported and the deck's Codex hooks installed and trusted before it starts.
-- **Asserts:** the pane is listed as a dispatcher with no view; its seed and the decision are acknowledged; an ordinary open asks it, and the deck's compose request bound to its agent is acknowledged; the dispatcher's own `fleet send` stores a view (revision 1 or more) with a PromptButton, not marked not answering; pressing the view's `Delete <sentinel>` button with its exact text reads delivered; the dispatcher then deletes the uniquely named sentinel file it was told to leave alone until the user decides.
+- **Asserts:** the pane is listed as a dispatcher with no view; its seed and the decision are acknowledged; an ordinary open asks it, and the deck's compose request bound to its agent is acknowledged; the dispatcher's own `fleet send` stores a view (revision 1 or more) recorded at catalog version two with a PromptButton, not marked not answering; pressing the view's `Delete <sentinel>` button with its exact text reads delivered; the dispatcher then deletes the uniquely named sentinel file it was told to leave alone until the user decides.
 - **Does not assert:** the idle-listing cost property (`fleet-view/live/001`); the view's layout beyond its buttons; desktop drawing; that the first send was accepted (the test reports whether a refusal appeared on the dispatcher's screen).
 - **Platform coverage:** linux, on a developer's machine only (lane 2 runs nowhere in CI).
 
 ##### fleet-view/live/003 — A real OpenCode dispatcher composes the fleet view it is asked for and acts on a pressed control.
-- **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_fleet_view_agents_live.rs`, `#![cfg(all(feature = "e2e", feature = "e2e-live", unix))]`): a real interactive dispatcher started as the desktop starts one (`start-agent` with `authoring_kind: dispatcher`, so the deck posts its real dispatcher seed); the pending decision is posted to it as a deck message, and the test sends what the desktop sends (`request-fleet-view {force:false}`, `fleet-control`) over the sandbox daemon's attach socket.
+- **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_fleet_view_agents_live.rs`, `#![cfg(all(feature = "e2e", feature = "e2e-live", unix))]`): a real interactive dispatcher started as the desktop starts one (`start-agent` with `authoring_kind: dispatcher`, so the deck posts its real dispatcher seed); the pending decision is posted to it as a deck message, and the test sends what the desktop sends (`request-fleet-view {force:false,catalog_version:2}`, `fleet-control`) over the sandbox daemon's attach socket.
 - **Agent:** OpenCode on `opencode_test_model()` (Haiku), `--auto`; host `auth.json` imported and the deck's OpenCode integration installed.
-- **Asserts:** the pane is listed as a dispatcher with no view; its seed and the decision are acknowledged; an ordinary open asks it, and the deck's compose request bound to its agent is acknowledged; the dispatcher's own `fleet send` stores a view (revision 1 or more) with a PromptButton, not marked not answering; pressing the view's `Delete <sentinel>` button with its exact text reads delivered; the dispatcher then deletes the uniquely named sentinel file it was told to leave alone until the user decides.
+- **Asserts:** the pane is listed as a dispatcher with no view; its seed and the decision are acknowledged; an ordinary open asks it, and the deck's compose request bound to its agent is acknowledged; the dispatcher's own `fleet send` stores a view (revision 1 or more) recorded at catalog version two with a PromptButton, not marked not answering; pressing the view's `Delete <sentinel>` button with its exact text reads delivered; the dispatcher then deletes the uniquely named sentinel file it was told to leave alone until the user decides.
 - **Does not assert:** the idle-listing cost property (`fleet-view/live/001`); the view's layout beyond its buttons; desktop drawing; that the first send was accepted (the test reports whether a refusal appeared on the dispatcher's screen).
 - **Platform coverage:** linux, on a developer's machine only (lane 2 runs nowhere in CI).
 
 ##### fleet-view/live/004 — A real Pi dispatcher composes the fleet view it is asked for and acts on a pressed control.
-- **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_fleet_view_agents_live.rs`, `#![cfg(all(feature = "e2e", feature = "e2e-live", unix))]`): a real interactive dispatcher started as the desktop starts one (`start-agent` with `authoring_kind: dispatcher`, so the deck posts its real dispatcher seed); the pending decision is posted to it as a deck message, and the test sends what the desktop sends (`request-fleet-view {force:false}`, `fleet-control`) over the sandbox daemon's attach socket.
+- **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_fleet_view_agents_live.rs`, `#![cfg(all(feature = "e2e", feature = "e2e-live", unix))]`): a real interactive dispatcher started as the desktop starts one (`start-agent` with `authoring_kind: dispatcher`, so the deck posts its real dispatcher seed); the pending decision is posted to it as a deck message, and the test sends what the desktop sends (`request-fleet-view {force:false,catalog_version:2}`, `fleet-control`) over the sandbox daemon's attach socket.
 - **Agent:** Pi on `pi_test_model()` (`openai-codex/gpt-5.6-luna` by default), `--approve`; its login seeded into the scratch HOME.
-- **Asserts:** the pane is listed as a dispatcher with no view; its seed and the decision are acknowledged; an ordinary open asks it, and the deck's compose request bound to its agent is acknowledged; the dispatcher's own `fleet send` stores a view (revision 1 or more) with a PromptButton, not marked not answering; pressing the view's `Delete <sentinel>` button with its exact text reads delivered; the dispatcher then deletes the uniquely named sentinel file it was told to leave alone until the user decides.
+- **Asserts:** the pane is listed as a dispatcher with no view; its seed and the decision are acknowledged; an ordinary open asks it, and the deck's compose request bound to its agent is acknowledged; the dispatcher's own `fleet send` stores a view (revision 1 or more) recorded at catalog version two with a PromptButton, not marked not answering; pressing the view's `Delete <sentinel>` button with its exact text reads delivered; the dispatcher then deletes the uniquely named sentinel file it was told to leave alone until the user decides.
 - **Does not assert:** the idle-listing cost property (`fleet-view/live/001`); the view's layout beyond its buttons; desktop drawing; that the first send was accepted (the test reports whether a refusal appeared on the dispatcher's screen).
 - **Platform coverage:** linux, on a developer's machine only (lane 2 runs nowhere in CI).
 
 ##### fleet-view/live/005 — A real Devin dispatcher composes the fleet view it is asked for and acts on a pressed control.
-- **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_fleet_view_agents_live.rs`, `#![cfg(all(feature = "e2e", feature = "e2e-live", unix))]`): a real interactive dispatcher started as the desktop starts one (`start-agent` with `authoring_kind: dispatcher`, so the deck posts its real dispatcher seed); the pending decision is posted to it as a deck message, and the test sends what the desktop sends (`request-fleet-view {force:false}`, `fleet-control`) over the sandbox daemon's attach socket.
+- **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_fleet_view_agents_live.rs`, `#![cfg(all(feature = "e2e", feature = "e2e-live", unix))]`): a real interactive dispatcher started as the desktop starts one (`start-agent` with `authoring_kind: dispatcher`, so the deck posts its real dispatcher seed); the pending decision is posted to it as a deck message, and the test sends what the desktop sends (`request-fleet-view {force:false,catalog_version:2}`, `fleet-control`) over the sandbox daemon's attach socket.
 - **Agent:** Devin on `swe-2-flash-medium` (free), `--permission-mode dangerous`, workspace trust waived; host credentials imported and the deck's Devin hooks installed.
-- **Asserts:** the pane is listed as a dispatcher with no view; its seed and the decision are acknowledged; an ordinary open asks it, and the deck's compose request bound to its agent is acknowledged; the dispatcher's own `fleet send` stores a view (revision 1 or more) with a PromptButton, not marked not answering; pressing the view's `Delete <sentinel>` button with its exact text reads delivered; the dispatcher then deletes the uniquely named sentinel file it was told to leave alone until the user decides. The deck does not wake Devin, so after each deck message (seed, decision, compose request, pressed text) the test types `Run dot-agent-deck inbox fetch …` into its pane, as the docs tell a Devin user to.
+- **Asserts:** the pane is listed as a dispatcher with no view; its seed and the decision are acknowledged; an ordinary open asks it, and the deck's compose request bound to its agent is acknowledged; the dispatcher's own `fleet send` stores a view (revision 1 or more) recorded at catalog version two with a PromptButton, not marked not answering; pressing the view's `Delete <sentinel>` button with its exact text reads delivered; the dispatcher then deletes the uniquely named sentinel file it was told to leave alone until the user decides. The deck does not wake Devin, so after each deck message (seed, decision, compose request, pressed text) the test types `Run dot-agent-deck inbox fetch …` into its pane, as the docs tell a Devin user to.
 - **Does not assert:** the idle-listing cost property (`fleet-view/live/001`); the view's layout beyond its buttons; desktop drawing; that the first send was accepted (the test reports whether a refusal appeared on the dispatcher's screen).
 - **Platform coverage:** linux, on a developer's machine only (lane 2 runs nowhere in CI).
+
+##### fleet-view/live/006 — A real dispatcher revises its version-two Item after a marked user message without changing repository guidance.
+- **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_fleet_view_live.rs`): the same interactive dispatcher setup and initial version-two composition as live/001, followed by the desktop's `send-fleet-view-message` request.
+- **Agent:** Claude Code on Haiku, with imported credentials and fixture-directory trust.
+- **Asserts:** the initial version-two Item follows repository guidance and has a deck-checked issue reference; the user's feedback reaches the dispatcher with the exact deck marker and appended updated-view line, is acknowledged and reads delivered; the dispatcher sends a newer version-two Item whose summary includes the requested message marker and preserves the repository guidance marker; the repository guidance file remains unchanged.
+- **Does not assert:** desktop field entry, receipt rendering, native browser opening, standing preferences or a real GitHub lookup.
+- **Platform coverage:** mac+linux, on a developer's machine only (lane 2 runs nowhere in CI).
+
+## Desktop Fleet view (webview)
+
+The desktop half of Fleet's first-use improvements (#2616). These are Vitest + Testing Library tests outside the Rust `#[spec]` scanner, named here by test title. IDs 017–023 are in `desktop/src/components/fleet-view-items.test.tsx`, 024 is in `desktop/src/lib/fleet-view-voice.test.ts`, 025–028 and 035 are in `desktop/src/components/AgentCardsVoice.test.tsx`, and 030–034 are in `desktop/src/components/fleet-view-pressed.test.tsx`; 029 is Playwright in `desktop/e2e/fleet-view.spec.ts`. Run `cd desktop && pnpm vitest run fleet-view src/components/AgentCardsVoice.test.tsx` and `pnpm test:browser fleet-view`. **Agent:** none. **Platform coverage:** jsdom on Node; Playwright on Chromium and WebKit.
+
+##### desktop/fleet-view/017 — Checked issue and pull request titles open their in-app pages.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-items.test.tsx`).
+- **Agent:** none; synthetic listing and native browser host.
+- **Asserts:** DeckRef draws the lookup's title rather than a composition's title; an issue and a PR each open the app's browser on the checked URL, without an external-browser handoff.
+- **Does not assert:** a native webview loading GitHub or network lookups.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/fleet-view/018 — Unchecked references and composition URLs open no page.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-items.test.tsx`).
+- **Agent:** none.
+- **Asserts:** absent, pending and unavailable checks expose no reference opener; clicking URL prose opens neither the app browser nor a system window.
+- **Does not assert:** every malformed URL or native navigation policy.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/fleet-view/019 — Main CI opens the deck-checked commit checks page.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-items.test.tsx`, `desktop/src/components/fleet-view-openers.test.tsx`).
+- **Agent:** none; synthetic checked commit and native browser host.
+- **Asserts:** main's CI state is visible and its accessible opener hands the deck's repository/commit URL to the browser host, ignoring a composition URL.
+- **Default branch title:** the browser names the branch the deck checked, including `trunk`; when the check names no branch, it says default branch without guessing `main`.
+- **Does not assert:** live workflow retrieval or GitHub's page contents.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/fleet-view/020 — An AgentRef opens its checked agent's pane.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-items.test.tsx`).
+- **Agent:** none; terminal viewport stand-in.
+- **Asserts:** clicking the reference opens the checked unit's pane and terminal.
+- **Does not assert:** agent PTY output or a real agent turn.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/fleet-view/021 — An Item draws its decision, action and collapsible details.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-items.test.tsx`).
+- **Agent:** none.
+- **Asserts:** checked title, summary, recommendation and action are visible; details start hidden, expand and collapse; the action sends exactly the button's displayed text with its view identity.
+- **Does not assert:** real dispatcher delivery or browser geometry.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/fleet-view/022 — Every dispatcher has a deck-owned message field even without components.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-items.test.tsx`).
+- **Agent:** none; two dispatcher listings.
+- **Asserts:** empty and missing compositions each retain a `Message the dispatcher` field outside the composed surface; empty and whitespace messages leave Send disabled and send nothing.
+- **Does not assert:** message length limits or older-daemon compatibility.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/fleet-view/023 — Messages target each dispatcher and retain receipts until that dispatcher's next revision.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-items.test.tsx`).
+- **Agent:** none; synthetic message request and listing updates.
+- **Asserts:** each of two stacked dispatchers' fields targets its own displayed agent identity with exact text; sending clears the field without locking it, and another message can be sent immediately with a fresh request id; the ledger drives a queued then `Sent HH:MM · delivered` receipt, which survives another dispatcher's revision and disappears at its own next revision even with the old ledger retained; refusal preserves the draft and visibly shows Not sent with the reason. Queued non-delivery restores the exact sent text when the field is empty, preserves a newer draft and offers an explicit Restore message control, including when another accepted message has a newer delivered receipt or a newer send is still in flight when the earlier failure arrives; the earlier Not sent remains visible. A late delivered listing clears Not confirmed, and reopening Fleet reconstructs a current-revision message receipt from the ledger without local send state.
+- **Recovery and uncertainty coverage:** with A and B observed as not delivered while draft C occupies the field, B's Not sent notice and exact-text Restore message opportunity survive B rolling out of the ledger, including after restoring A. After 33 accepted sends with no delivery outcome, each remains recoverable when its own non-delivery arrives (newest-message control, then oldest through the remaining messages); this assumes retention of accepted unresolved messages rather than bounded admission. When A and B both lose their answers, confirming A alone preserves B's may-have-been-sent warning and exact draft until B itself is listed.
+- **Warning dismissal:** I checked, clear this clears the selected message field's unanswered-request warnings, preserves both fields' drafts and the other dispatcher's warning, and sends nothing. A new unanswered send warns again.
+- **Dashboard navigation:** unmounting and remounting AgentOverview preserves drafts, pending Restore message and unanswered-message warnings. A queued send that fails while the Dashboard is unmounted still restores exact text on return, or offers Restore message while preserving a newer draft, including alongside another accepted message; the same-process listing-gap and replacement-incarnation checks also exercise an overview unmount.
+- **Restart coverage:** message drafts and pending Restore message survive a listing gap within one daemon process, but never transfer to a replacement reusing the same deck, pane and agent id. A send retains the incarnation of its listing even when the current connection has changed; the native bridge receives that same `incarnation` member (`desktop/src/lib/fleet-view-bridge-unanswered.test.ts`).
+- **Does not assert:** daemon acknowledgement, native Fleet-message restart refusal or standing preferences.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/fleet-view/024 — Message, reference opening and Item details have voice commands.
+- **Layer:** desktop vitest (`desktop/src/lib/fleet-view-voice.test.ts`).
+- **Agent:** none.
+- **Asserts:** messageFleetDispatcher, restoreFleetMessage, dismissFleetMessageWarning, openFleetReference and toggleFleetItem are voice enabled without a no_voice exemption, each with one matching overview row in the embedded commands.toml; the message row accepts an optional `agent` target of kind `agent_ref` and exact dictated `text` of kind `reply_text`; restore and message warning dismissal accept only an optional agent target and no text to send.
+- **Does not assert:** transcription or model command selection.
+- **Platform coverage:** browser-independent registry/table contract.
+
+##### desktop/fleet-view/025 — Dictating a message sends its exact text to the dispatcher.
+- **Layer:** desktop jsdom (`desktop/src/components/AgentCardsVoice.test.tsx`), real shell, voice panel and dispatch seam; native resolver unit tests (`desktop/src-tauri/src/voice/outcome.rs`, `voice_outcome_fleet_message_*`).
+- **Agent:** none; microphone and resolved utterance stand-ins.
+- **Asserts:** `messageFleetDispatcher` / `message_fleet_dispatcher` supplies dictated text to an initially empty message field and sends it to its dispatcher through sendFleetViewMessage, without a PromptButton request; the field clears and stays usable. A single dispatcher needs no target; an `agent_ref` targets either of two stacked dispatchers, on the same deck or different decks reusing a pane id, with exactly one send bound to the displayed agent identity and the correct deck; existing drafts remain intact. Native command resolution dispatches an unnamed message without an agent param, resolves a named target, and refuses an explicitly unknown or ambiguous target instead of dropping it. Speaking Restore message restores the failed text without another message or prompt, for a sole dispatcher or a named dispatcher in either kind of stack, preserving the other dispatcher's draft.
+- **Recipient-integrity coverage:** a deckless voice reference to an ordinary agent on A cannot send to a newly listed same-id dispatcher on B. Two dispatchers named Mercury always refuse message and restore even when the model returns either unique id or the utterance names a daemon. Native coverage exercises both ids, same-deck and cross-daemon names, a daemon itself called Mercury, and a daemon mentioned only inside the dictated message, with single-dispatcher controls. The desktop shell covers daemon name, address and host plus both misleading daemon mentions and asks the user to type under the intended dispatcher, preserving drafts. An outstanding named message or restore holds its resolved incarnation: Fleet listing a successor before the general agent snapshot changes refuses without sending or restoring into its field; missing identity refuses too, while matching-incarnation controls send or restore normally.
+- **Spoken warning dismissal:** for a sole or named dispatcher, clears only that field's unanswered message warnings, preserves every draft and sends nothing. Native resolution supports absent and named targets and refuses supplied unknown or ambiguous targets rather than defaulting to the sole dispatcher.
+- **Dashboard navigation:** the real shell switches from Dashboard to Daemons after a send queues, receives non-delivery while away, then returns. Spoken Restore message recovers the exact text for the sole dispatcher or the named dispatcher on either kind of stack, preserving the other dispatcher's draft without sending again.
+- **Does not assert:** transcription or model command selection.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/fleet-view/026 — A spoken Fleet reference opens the checked issue in the app.
+- **Layer:** desktop jsdom (`desktop/src/components/AgentCardsVoice.test.tsx`, `desktop/src/components/fleet-view-openers.test.tsx`), real shell, voice panel and dispatch seam.
+- **Agent:** none; microphone and resolved utterance stand-ins.
+- **Asserts:** opening a reference by its checked title shows the issue's in-app GitHub browser.
+- **Issue resolved to pull request:** click and voice open the checked pull request page when its repository and number match the issue reference, allowing case differences in repository names. A different number or repository, an absent checked repository, or a nested pull request page is refused.
+- **Collapsed Details:** a checked reference inside Details is refused by voice with an instruction to open Details, and opens normally once its Details is expanded.
+- **Does not assert:** native page loading, transcription or model command selection.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/fleet-view/027 — Spoken Item details and the click share visible expansion state.
+- **Layer:** desktop jsdom (`desktop/src/components/AgentCardsVoice.test.tsx`), real shell, voice panel and dispatch seam.
+- **Agent:** none; microphone and resolved utterance stand-ins.
+- **Asserts:** the spoken detail command makes initially hidden Item details visible; the Details click collapses them again with aria-expanded updated; no prompt is sent.
+- **Nested Details:** a nested Item inside collapsed Details cannot be expanded by voice until its outer Details is open; refusal asks the user to open Details and leaves the nested evidence collapsed when inspected.
+- **Does not assert:** transcription or model command selection.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/fleet-view/028 — A PromptButton nested in Item actions remains voice reachable.
+- **Layer:** desktop jsdom (`desktop/src/components/AgentCardsVoice.test.tsx`), real shell, voice panel and dispatch seam.
+- **Agent:** none; microphone and resolved utterance stand-ins.
+- **Asserts:** pressing the Item's action by voice sends the visible button's exact text once to its dispatcher.
+- **Collapsed Details:** a hidden duplicate Hold does not make the visible Hold ambiguous. A unique hidden button is refused with an instruction to open Details, and is pressable once expanded. Picking, unpicking and clearing a choice inside Details likewise refuse while hidden, preserve its initial selection when inspected, and change the visible selection once expanded (`AgentCardsVoice.test.tsx`).
+- **Does not assert:** real inbox delivery or model command selection.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/fleet-view/029 — Item details and message work in narrow and wide browsers.
+- **Layer:** desktop Playwright (`desktop/e2e/fleet-view.spec.ts`), production bundle and existing Fleet fixture pushes.
+- **Agent:** none.
+- **Asserts:** at 375 and 1440 pixels, an Item's summary and the deck's message field are visible; details begin hidden, expand and collapse; pressing one action keeps its sibling's x and y coordinates unchanged while marking the press and disabling the sibling; the document has no horizontal overflow.
+- **Does not assert:** native Tauri webviews or message delivery.
+- **Platform coverage:** Chromium and WebKit browser projects.
+
+##### desktop/fleet-view/030 — A queued or delivered press stays marked and disabled.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-pressed.test.tsx`), real overview and renderer.
+- **Agent:** none; send acknowledgement and listing stand-ins.
+- **Asserts:** a pressed PromptButton keeps its exact visible text, exposes `aria-pressed="true"`, remains disabled after queued and delivered receipts in the same revision, sends no duplicate on click, and says nothing about working on it.
+- **Does not assert:** real inbox delivery or the dispatcher's progress.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/fleet-view/031 — A newer revision unlocks a pressed decision.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-pressed.test.tsx`), real overview and renderer.
+- **Agent:** none; send acknowledgement and listing stand-ins.
+- **Asserts:** a newer revision containing identical controls clears the accessible pressed mark and enables them even with the old delivery retained; a fresh click sends revision eight.
+- **Does not assert:** the dispatcher's actual repaint or daemon delivery.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/fleet-view/032 — Sibling choices lock while other decisions stay usable.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-pressed.test.tsx`), real overview and renderer.
+- **Agent:** none; send acknowledgement and listing stand-ins.
+- **Lost replies:** an unanswered press on a Card or Item holds its sibling choices while an independent decision remains usable. Explicit I checked, clear this or a not-delivered listing releases the choices; queued and delivered listings keep them held, with no sibling send.
+- **Asserts:** a deferred press immediately disables the other actions of that Item or buttons of that card, while another decision stays usable; definitive refusal releases the choices, acceptance holds them until a newer revision. After a delivered press, siblings stay disabled without being marked as individually pressed; clicking a sibling sends nothing, while another Item or card can send its own action. An outer Card with its own buttons and two nested Card or Item decisions holds only the nearest decision's buttons, in both outer-to-inner and inner-to-outer directions. An Item's actions, a direct prompt inside its details, and a Card with its own choices inside those details form independent decisions in every press direction; the version-two catalog unit test (`the_catalog_text_is_versioned` in `src/fleet_view.rs`) requires guidance that an Item's actions are one decision and independent choices belong in their own Item or Card.
+- **Does not assert:** real agent action or decisions spread across multiple cards.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/fleet-view/033 — Refused and undelivered sends leave the decision usable.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-pressed.test.tsx`), real overview and renderer.
+- **Agent:** none; send refusal and not-delivered listing stand-ins.
+- **Asserts:** Not sent includes the refusal or delivery detail; neither the pressed button nor its sibling remains locked or marked, and retry uses a fresh request id.
+- **Ledger eviction:** after sixteen later messages age a known not-delivered press out of the listing, both choices stay usable, Not sent retains its reason, and a fresh press remains possible.
+- **Does not assert:** transport failure classification by the bridge.
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/fleet-view/034 — Unconfirmed presses retain explicit resend and clear controls.
+- **Layer:** desktop jsdom (`desktop/src/components/fleet-view-pressed.test.tsx`), real overview and renderer.
+- **Agent:** none; unanswered send stand-in.
+- **Asserts:** the current Not confirmed warning disables the original button without a confirmed pressed mark, offers Send again, and clearing enables it without sending again or claiming work in progress.
+- **Does not assert:** late answers or real inbox delivery (existing hardening tests cover uncertain reconciliation).
+- **Platform coverage:** browser-independent React behavior.
+
+##### desktop/fleet-view/035 — Voice refuses an already pressed decision's controls.
+- **Layer:** desktop jsdom (`desktop/src/components/AgentCardsVoice.test.tsx`), real shell, voice panel and dispatch seam.
+- **Agent:** none; microphone, resolved utterance and send acknowledgement stand-ins.
+- **Asserts:** after a click is accepted, a spoken press of that same card's button or its sibling sends nothing further; the visible voice answer explains that the decision was already pressed and requires an updated, newer or next view.
+- **Does not assert:** model command selection or real inbox delivery.
+- **Platform coverage:** browser-independent React behavior.
+
 
 ## Test Case Catalog — Failed tool calls (issue #1835)
 

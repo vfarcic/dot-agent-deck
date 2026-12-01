@@ -195,6 +195,23 @@ pub const FILTER_DASHBOARD_ROW: &str = "filter_dashboard";
 /// A resolved agent is named in a note of its own ("Agent: tester."), the way
 /// an optional param's value is, so a wrong one is audible.
 pub const OPEN_PR_ROW: &str = "open_pr";
+/// Issue #2616 — the Fleet view's dispatcher rows: a message dictated to a
+/// dispatcher, the restoration of one that was not sent, and the dismissal of
+/// a message field's Not confirmed warning. Their `agent` is optional, because
+/// with one dispatcher on screen the user names none and the Fleet view
+/// addresses the only one it shows.
+///
+/// Named for what no column carries: a dispatcher the user DID name that
+/// matches nothing or several REFUSES the row instead of being dropped, since
+/// dropping it would send (or restore) to the sole dispatcher shown rather
+/// than the one the user asked for. One that resolves is named in a note of
+/// its own ("Agent: …."), the way [`OPEN_PR_ROW`]'s is, so a wrong one is
+/// audible.
+const FLEET_DISPATCHER_ROWS: [&str; 3] = [
+    "message_fleet_dispatcher",
+    "restore_fleet_message",
+    "dismiss_fleet_message_warning",
+];
 /// PR #1672 — the Host button's row: a daemon's Host figures, a read-only
 /// popover on the agent dashboard (PRD #1258).
 ///
@@ -2362,9 +2379,37 @@ fn decide(picked: &Picked<'_>, judged: &Judged<'_>) -> VoiceOutcome {
             // silent, which matters because a voice-only user cannot change
             // the deck once the dialog is open (#1263).
             Ok(param) => {
+                // Issue #2616 (audit round 2, N3): a Fleet message is sent at
+                // once, with no confirmation, so it never goes on a pick the
+                // model made between dispatchers the user's words cannot tell
+                // apart — such as one's unique id for a name both show. Audit
+                // round 3 (N5): nothing else the user says tells them apart
+                // either, a daemon included, so the field is the way.
+                if FLEET_DISPATCHER_ROWS.contains(&row.id.as_str())
+                    && param.kind == ParamKind::AgentRef
+                    && let Some(name) =
+                        fleet_dispatcher_shared_name(&param, transcript.text(), agents, decks)
+                {
+                    return VoiceOutcome::ParamUnresolved {
+                        sentence: heard(
+                            &transcript,
+                            &format!(
+                                "more than one dispatcher is called \u{201c}{}\u{201d}, so {}",
+                                safe_message(&name),
+                                shared_dispatcher_way(&row.id)
+                            ),
+                        ),
+                        action: row.id.clone(),
+                        param: spec.name.clone(),
+                        spoken: spoken.to_string(),
+                        transcript,
+                        nothing_matched: false,
+                    };
+                }
                 if row.id == FILTER_DASHBOARD_ROW
                     || row.id == OPEN_PR_ROW
                     || row.id == SHOW_HOST_METRICS_ROW
+                    || FLEET_DISPATCHER_ROWS.contains(&row.id.as_str())
                 {
                     notes.push(facet_note(&param));
                 } else if spec.optional {
@@ -2409,7 +2454,10 @@ fn decide(picked: &Picked<'_>, judged: &Judged<'_>) -> VoiceOutcome {
             // was asked for, so that deck is dispatched and named instead
             // ([`implied_param`]) — the report says what the dialog shows.
             Err(unmet)
-                if spec.optional && row.id != OPEN_PR_ROW && row.id != SHOW_HOST_METRICS_ROW =>
+                if spec.optional
+                    && row.id != OPEN_PR_ROW
+                    && row.id != SHOW_HOST_METRICS_ROW
+                    && !FLEET_DISPATCHER_ROWS.contains(&row.id.as_str()) =>
             {
                 let implied = implied_param(spec, decks);
                 notes.push(unmet.dropped_note(
@@ -2816,6 +2864,80 @@ fn mentioned(label: &str, transcript: &str, decks: &[VoiceDeck]) -> bool {
     content_words(label)
         .iter()
         .any(|word| !elsewhere.contains(word) && heard.word(word))
+}
+
+/// Issue #2616 (audit round 3, N5) — what a refusal of a shared dispatcher
+/// name tells the user to do instead, for the [`FLEET_DISPATCHER_ROWS`] row
+/// `row`: act in the field under the dispatcher they mean, which is drawn
+/// under exactly one.
+fn shared_dispatcher_way(row: &str) -> &'static str {
+    match row {
+        "restore_fleet_message" => {
+            "nothing was restored: press Restore message, or type the message, in the field under the dispatcher you mean"
+        }
+        "dismiss_fleet_message_warning" => {
+            "nothing was cleared: choose \u{201c}I checked, clear this\u{201d} in the field under the dispatcher you mean, or type there"
+        }
+        _ => "nothing was sent: type the message into the field under the dispatcher you mean",
+    }
+}
+
+/// Issue #2616 (audit round 2, N3) — for a [`FLEET_DISPATCHER_ROWS`] row's
+/// resolved agent, a name it shows that the user said and that another
+/// dispatcher in reach shows too, or `None`.
+///
+/// Every agent answers to its id ([`spoken_names`]), so a model that returns
+/// one dispatcher's unique id for "tell Mercury …" resolves that dispatcher
+/// even while two show Mercury, and nothing in the user's words chose it.
+/// A dispatcher on another daemon counts too, whatever daemon the user named
+/// (audit round 3, N5): the words that name a daemon cannot be told apart from
+/// the dispatcher's name or the message itself, so naming one chooses nothing.
+fn fleet_dispatcher_shared_name(
+    param: &ResolvedParam,
+    transcript: &str,
+    agents: &[DesktopAgent],
+    decks: &[VoiceDeck],
+) -> Option<String> {
+    use dot_agent_deck::authoring_seeds::AuthoringKind;
+    let holding = decks.iter().find(|deck| deck.holds_agents);
+    let mut sets: Vec<(Option<&VoiceDeck>, &[DesktopAgent])> = vec![(holding, agents)];
+    sets.extend(
+        decks
+            .iter()
+            .filter(|deck| !deck.holds_agents && !deck.agents.0.is_empty())
+            .map(|deck| (Some(deck), deck.agents.0.as_slice())),
+    );
+    let at = match &param.deck_id {
+        None => 0,
+        Some(id) => sets
+            .iter()
+            .position(|(deck, _)| deck.is_some_and(|deck| &deck.id == id))?,
+    };
+    let (_, target_set) = sets[at];
+    let target = target_set.iter().find(|agent| agent.id == param.value)?;
+    let shown = |agent: &DesktopAgent| -> Vec<String> {
+        spoken_names(agent)
+            .into_iter()
+            .filter(|name| name != &agent.id)
+            .map(|name| normalize(&name))
+            .filter(|name| !name.is_empty())
+            .collect()
+    };
+    let names = shown(target);
+    spoken_names(target)
+        .into_iter()
+        .filter(|name| name != &target.id && said(name, transcript))
+        .find(|name| {
+            let name = normalize(name);
+            names.contains(&name)
+                && sets.iter().enumerate().any(|(index, (_, set))| {
+                    set.iter().any(|agent| {
+                        !(index == at && agent.id == target.id)
+                            && matches!(agent.authoring_kind, Some(AuthoringKind::Dispatcher))
+                            && shown(agent).contains(&name)
+                    })
+                })
+        })
 }
 
 /// Whether the user SAID `spoken`: it has a content word ([`content_words`])
@@ -13491,6 +13613,216 @@ mod tests {
     }
 
     // -- dispatch ----------------------------------------------------------
+
+    /// Scenario: Fleet shows one dispatcher and the user dictates a message
+    /// or clears its message warning without naming an agent. Native resolution
+    /// dispatches with no target, preserving message text only for a send.
+    #[tokio::test]
+    async fn voice_outcome_fleet_message_unnamed_dispatcher_is_optional() {
+        for (action, invoke, said) in [
+            (
+                "message_fleet_dispatcher",
+                "messageFleetDispatcher",
+                "tell the dispatcher start the next issue",
+            ),
+            (
+                "dismiss_fleet_message_warning",
+                "dismissFleetMessageWarning",
+                "I checked, clear the dispatcher message warning",
+            ),
+        ] {
+            for target in [None, Some("")] {
+                let mut answer = IntentAnswer::new(action);
+                if action == "message_fleet_dispatcher" {
+                    answer = answer.with_param("text", "start the next issue");
+                }
+                if let Some(target) = target {
+                    answer = answer.with_param("agent", target);
+                }
+                let resolver = StubResolver::new().answering(said, answer);
+                let agents = vec![agent(
+                    "release-dispatcher",
+                    Some("Release dispatcher"),
+                    "claude_code",
+                )];
+                let outcome = run(&resolver, Screen::Overview, &agents, said).await;
+                assert!(
+                    matches!(&outcome, VoiceOutcome::Dispatch { action: actual, invoke: actual_invoke, params, .. }
+                    if actual == action && actual_invoke == invoke
+                    && !params.iter().any(|param| param.name == "agent")
+                    && (action != "message_fleet_dispatcher" || params.iter().any(|param| param.name == "text" && param.value == "start the next issue"))),
+                    "an unnamed single dispatcher must receive {action} with no agent: {outcome:?}"
+                );
+            }
+        }
+    }
+
+    /// Scenario: name the release dispatcher in a spoken message or warning
+    /// dismissal. Native resolution preserves that target rather than using
+    /// the sole-dispatcher fallback, and only a send carries message text.
+    #[tokio::test]
+    async fn voice_outcome_fleet_message_named_dispatcher_resolves() {
+        for (action, said) in [
+            (
+                "message_fleet_dispatcher",
+                "tell Release dispatcher start the next issue",
+            ),
+            (
+                "dismiss_fleet_message_warning",
+                "I checked, clear Release dispatcher message warning",
+            ),
+        ] {
+            let mut answer = IntentAnswer::new(action).with_param("agent", "Release dispatcher");
+            if action == "message_fleet_dispatcher" {
+                answer = answer.with_param("text", "start the next issue");
+            }
+            let resolver = StubResolver::new().answering(said, answer);
+            let agents = vec![agent(
+                "release-dispatcher",
+                Some("Release dispatcher"),
+                "claude_code",
+            )];
+            let outcome = run(&resolver, Screen::Overview, &agents, said).await;
+            assert!(
+                matches!(&outcome, VoiceOutcome::Dispatch { action: actual, params, .. }
+                if actual == action
+                && params.iter().any(|param| param.name == "agent" && param.value == "release-dispatcher")
+                && (action != "message_fleet_dispatcher" || params.iter().any(|param| param.name == "text" && param.value == "start the next issue"))),
+                "a named dispatcher must retain its resolved target for {action}: {outcome:?}"
+            );
+        }
+    }
+
+    /// Scenario: a message, restore or warning dismissal names an unknown or
+    /// ambiguous agent while one dispatcher is available. Resolution refuses
+    /// rather than dropping the target and falling back to that dispatcher.
+    #[tokio::test]
+    async fn voice_outcome_fleet_message_unknown_or_ambiguous_target_is_not_dropped() {
+        let agents = vec![
+            agent(
+                "release-dispatcher",
+                Some("Release dispatcher"),
+                "claude_code",
+            ),
+            agent("first-reviewer", Some("Reviewer"), "claude_code"),
+            agent("second-reviewer", Some("Reviewer"), "claude_code"),
+        ];
+        for action in [
+            "message_fleet_dispatcher",
+            "restore_fleet_message",
+            "dismiss_fleet_message_warning",
+        ] {
+            for target in ["Missing dispatcher", "Reviewer"] {
+                let said = format!("{action} {target}");
+                let mut answer = IntentAnswer::new(action).with_param("agent", target);
+                if action == "message_fleet_dispatcher" {
+                    answer = answer.with_param("text", "start the next issue");
+                }
+                let resolver = StubResolver::new().answering(&said, answer);
+                let outcome = run(&resolver, Screen::Overview, &agents, &said).await;
+                assert!(
+                    matches!(
+                        &outcome,
+                        VoiceOutcome::ParamUnresolved { .. } | VoiceOutcome::ParamAmbiguous { .. }
+                    ),
+                    "a supplied unresolved target must refuse for {action}, {target}: {outcome:?}"
+                );
+                assert!(
+                    outcome
+                        .sentence()
+                        .to_lowercase()
+                        .contains(&target.to_lowercase()),
+                    "the refusal must identify the target: {outcome:?}"
+                );
+            }
+        }
+    }
+
+    /// Scenario: two on-screen dispatchers share Mercury and a message or
+    /// restore names it, with a daemon qualification, a daemon also named
+    /// Mercury, or a daemon named only in the message body. Either model id
+    /// refuses and asks the user to type under their intended dispatcher;
+    /// a single Mercury still resolves.
+    #[tokio::test]
+    async fn voice_outcome_fleet_message_duplicate_name_cannot_be_chosen_by_model_id() {
+        let mut agents = vec![
+            agent("1", Some("Mercury"), "claude_code"),
+            agent("2", Some("Mercury"), "claude_code"),
+        ];
+        for dispatcher in &mut agents {
+            dispatcher.authoring_kind =
+                Some(dot_agent_deck::authoring_seeds::AuthoringKind::Dispatcher);
+        }
+        let mut violations = Vec::new();
+        for action in ["message_fleet_dispatcher", "restore_fleet_message"] {
+            for (index, target) in ["1", "2"].into_iter().enumerate() {
+                for scenario in [
+                    "same-deck",
+                    "unqualified",
+                    "qualified",
+                    "daemon-name-collision",
+                    "body-mention",
+                ] {
+                    let daemon = if target == "1" {
+                        "local deck"
+                    } else {
+                        "build box"
+                    };
+                    let destination = if scenario == "qualified" {
+                        format!("Mercury on {daemon}")
+                    } else {
+                        "Mercury".to_string()
+                    };
+                    let text = if scenario == "body-mention" {
+                        "inspect build box logs"
+                    } else {
+                        "start the next issue"
+                    };
+                    let said = if action == "message_fleet_dispatcher" {
+                        format!("tell {destination} {text}")
+                    } else {
+                        format!("restore {destination} message")
+                    };
+                    let mut answer = IntentAnswer::new(action).with_param("agent", target);
+                    if action == "message_fleet_dispatcher" {
+                        answer = answer.with_param("text", text);
+                    }
+                    let resolver = StubResolver::new().answering(&said, answer.clone());
+                    if scenario == "same-deck" {
+                        let control =
+                            run(&resolver, Screen::Overview, &agents[index..=index], &said).await;
+                        assert!(
+                            matches!(&control, VoiceOutcome::Dispatch { .. }),
+                            "control: a unique Mercury still resolves: {control:?}"
+                        );
+                    }
+                    let outcome = if scenario == "same-deck" {
+                        run(&resolver, Screen::Overview, &agents, &said).await
+                    } else {
+                        let mut decks = two_daemons(vec![agents[1].clone()]);
+                        if scenario == "daemon-name-collision" {
+                            decks[1].label = "Mercury".to_string();
+                        }
+                        run_on(&said, answer, &agents[..1], &decks).await
+                    };
+                    let sentence = outcome.sentence().to_lowercase();
+                    if !matches!(&outcome, VoiceOutcome::ParamUnresolved { .. })
+                        || !sentence.contains("more than one dispatcher is called")
+                        || !sentence.contains("type")
+                    {
+                        violations.push(format!(
+                            "{scenario}, {action}, model target {target}, {said:?}: {outcome:?}"
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(
+            violations.is_empty(),
+            "shared spoken names must refuse and ask the user to type under the intended dispatcher:\n{}",
+            violations.join("\n")
+        );
+    }
 
     #[tokio::test]
     async fn voice_outcome_dispatches_a_callable_action_with_a_resolved_param() {

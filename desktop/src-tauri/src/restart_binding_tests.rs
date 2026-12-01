@@ -171,6 +171,16 @@ fn serve(op: &str) -> AttachResponse {
             }),
             ..AttachResponse::ok()
         },
+        "list-fleet-views" => AttachResponse {
+            fleet_views: Some(dot_agent_deck::fleet_view_store::FleetViewList::default()),
+            ..AttachResponse::ok()
+        },
+        "send-fleet-view-message" => AttachResponse {
+            fleet_view_message: Some(dot_agent_deck::fleet_view_store::FleetControlResult {
+                message_id: "m-fleet-message".into(),
+            }),
+            ..AttachResponse::ok()
+        },
         "inbox-retry" | "inbox-cancel" => {
             let mut reply = AttachResponse::ok();
             reply.inbox_action = Some(InboxActionReply {
@@ -1021,6 +1031,64 @@ async fn handshake_013_an_inbox_retry_after_a_restart_reaches_nobody() {
     assert_eq!(
         deck.received_by("b"),
         vec!["list-agents".to_string(), "inbox-retry".to_string()]
+    );
+}
+
+/// Scenario: Fleet lists the deck's dispatchers and the user types a message
+/// to dispatcher `1` in `pane-1`; the deck restarts as the same build before
+/// Send. The restarted daemon is sent no message and the send fails as the
+/// restart; a message bound to the restarted deck's own listing reaches it
+/// (control). Issue #2616, audit round 2's N1.
+#[tokio::test]
+async fn handshake_013_a_fleet_message_after_a_restart_reaches_nobody() {
+    let _selection = crate::dto::SELECTION_LOCK.lock().await;
+    let deck = RestartingDeck::start("n1-fleet", "a");
+    let _local = select(&deck);
+    let state = DesktopState::default();
+    let wire = crate::dto::deck_wire_id(&deck.endpoint());
+    let listed = || async {
+        let daemon = state.daemon.trusted(&deck.endpoint()).await.expect("link");
+        match daemon
+            .client
+            .list_fleet_views_identified()
+            .await
+            .expect("the deck lists its fleet views")
+        {
+            dot_agent_deck::daemon_client::GatedQuery::Answered((_, incarnation)) => incarnation,
+            dot_agent_deck::daemon_client::GatedQuery::Unsupported => {
+                panic!("the deck advertises fleet views")
+            }
+        }
+    };
+    let request = dot_agent_deck::fleet_view_store::FleetMessageRequest {
+        dispatcher_pane_id: "pane-1".into(),
+        expected_agent_id: "1".into(),
+        text: "Only for the listed dispatcher.".into(),
+        request_id: "message-bound".into(),
+    };
+
+    let before = listed().await;
+    assert_eq!(before.as_deref(), Some("a"));
+    deck.restart_as("b");
+    let sent = crate::fleet_message_on(&state, &wire, &request, &before).await;
+    assert_eq!(sent.err().as_deref(), Some(AGENT_GONE_AFTER_RESTART));
+    assert!(
+        !deck
+            .received_by("b")
+            .contains(&"send-fleet-view-message".to_string()),
+        "the successor must be sent nothing: {:?}",
+        deck.received_by("b")
+    );
+
+    let after = listed().await;
+    assert_eq!(after.as_deref(), Some("b"));
+    let sent = crate::fleet_message_on(&state, &wire, &request, &after)
+        .await
+        .expect("control: a message bound to the successor's own listing");
+    assert_eq!(sent, "m-fleet-message");
+    assert!(
+        deck.received_by("b")
+            .contains(&"send-fleet-view-message".to_string())
     );
 }
 

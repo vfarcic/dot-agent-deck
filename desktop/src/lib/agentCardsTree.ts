@@ -306,6 +306,39 @@ export function isIssueUrl(value: string): boolean {
   return /^\/[^/]+\/[^/]+\/issues\/[1-9][0-9]*\/?$/.test(url.pathname);
 }
 
+/**
+ * Issue #2616 — whether `value` is the page of one commit on github.com, as the
+ * deck builds the address of a default branch's CI: exactly
+ * `https://github.com/<owner>/<repo>/commit/<7 to 64 lowercase hex digits>`,
+ * with no other segment, no query, no fragment, no login and no port other
+ * than the default. The owner and repository follow GitHub's own ASCII
+ * grammar (`github_names::is_github_owner` / `is_github_repo_name`), and the
+ * address must already be in the form URL parsing would leave it, apart from
+ * the host's case and an explicit `:443`: an encoded slash, a non-ASCII
+ * name, a dot segment or a backslash is refused rather than normalised into
+ * a different page (audit of issue #2616, finding S4). The same rule as
+ * `pr_browser::is_commit_url`; `commitUrlCases.json` is the matrix both are
+ * tested against.
+ */
+export function isCommitUrl(value: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "https:" || url.hostname.toLowerCase() !== "github.com" || url.port !== "" || url.username !== "" || url.password !== "") return false;
+  if (url.search !== "" || url.hash !== "" || value.includes("?") || value.includes("#")) return false;
+  // The address as written, not as parsing repaired it: only the scheme's and
+  // host's case and a default port may differ from what parsing kept.
+  const written = /^https:\/\/github\.com(?::443)?(\/[^\\]*)$/i.exec(value);
+  if (written === null || written[1] !== url.pathname) return false;
+  const path = /^\/([A-Za-z0-9-]{1,39})\/([A-Za-z0-9._-]{1,100})\/commit\/[0-9a-f]{7,64}$/.exec(url.pathname);
+  if (path === null) return false;
+  const [, owner, repo] = path;
+  return !owner.startsWith("-") && repo !== "." && repo !== "..";
+}
+
 /** The address a checked reference opens, when it is a github.com pull request or issue page. */
 export function referenceUrl(ref: Pick<AgentCardCheckedRef, "url">): string | undefined {
   return ref.url !== undefined && (isPullRequestUrl(ref.url) || isIssueUrl(ref.url)) ? ref.url : undefined;

@@ -1,5 +1,6 @@
-import type { FleetViews } from "../types";
+import type { FleetDelivery, FleetViews } from "../types";
 import { FLEET_LIMITS } from "./fleetLimits";
+import { createFleetMessageStore, type FleetMessageStore } from "./fleetMessages";
 
 /** What a control sends besides its text: the value at each placeholder's path. */
 type Values = Record<string, string | string[]>;
@@ -80,6 +81,29 @@ export interface FleetPressStore {
   reconcile: (fleetViews: Readonly<Record<string, FleetViews>> | undefined, decks?: ReadonlySet<string>) => void;
   /** The line a control's latest send left (why it was not sent), if any. */
   lineOf: (control: FleetControlIdentity) => string | undefined;
+  /**
+   * Issue #2616 — the request ids of the control's presses the deck took, in
+   * the view shown (its `viewId` and revision): answered as sent, or shown in
+   * a listing. Such a press marks the control pressed until the dispatcher's
+   * view moves past that revision, unless the listing shows it not delivered.
+   * Forgotten with its view or deck.
+   */
+  takenOf: (control: FleetControlIdentity) => readonly string[];
+  /**
+   * Issue #2616 (PR #2622 review) — the non-delivery a listing showed for a
+   * taken press of the control, kept after the ledger's rolling window drops
+   * it, as a message's outcome is: a press known not delivered holds nothing,
+   * so its control and its decision stay released when its ledger entry ages
+   * out. A later listing showing it delivered or queued replaces it. Forgotten
+   * with its view or deck.
+   */
+  failureOf: (control: FleetControlIdentity, requestId: string) => FleetDelivery | undefined;
+  /**
+   * Issue #2616 (PR #2622 review) — every dispatcher's message field, held
+   * beside the presses so it outlives the overview too. {@link reconcile}
+   * reconciles it with each listing.
+   */
+  messages: FleetMessageStore;
   /** A send of `text` on the control starts: its previous line goes. Answers the send's turn, for {@link lineAnswered}. */
   lineStarted: (control: FleetControlIdentity, text: string) => number;
   /** A send answered: its line is shown only while it is still the control's latest send. */
@@ -93,6 +117,18 @@ function fleetControlKey(control: FleetControlIdentity): string {
 
 export function createFleetPressStore(): FleetPressStore {
   const presses = new Map<string, FleetPress>();
+  /* Issue #2616 — the presses the deck took, by control: what marks a control
+     pressed, and the non-delivery a listing showed for any of them, kept when
+     the ledger drops it (PR #2622 review). */
+  const taken = new Map<string, { control: FleetControlIdentity; requestIds: string[]; failures: Map<string, FleetDelivery> }>();
+  /* `press` and the presses it stands for were taken by the deck. */
+  const markTaken = (press: FleetPress) => {
+    const key = fleetControlKey(press);
+    const entry = taken.get(key) ?? { control: { deckId: press.deckId, pane: press.pane, agentId: press.agentId, viewId: press.viewId, revision: press.revision, sourceComponentId: press.sourceComponentId }, requestIds: [], failures: new Map<string, FleetDelivery>() };
+    const ids = [...new Set([...entry.requestIds, ...(press.earlierRequestIds ?? []), press.requestId])].slice(-FLEET_LIMITS.deliveries);
+    taken.set(key, { control: entry.control, requestIds: ids, failures: new Map([...entry.failures].filter(([id]) => ids.includes(id))) });
+  };
+  const messages = createFleetMessageStore();
   const lines = new Map<string, { control: FleetControlIdentity; turn: number; text: string; line?: string }>();
   const listeners = new Set<() => void>();
   let changes = 0;
@@ -146,7 +182,10 @@ export function createFleetPressStore(): FleetPressStore {
       return press;
     },
     sent: (press) => {
-      if (held(press) && settleThrough(press)) changed();
+      if (!held(press)) return;
+      markTaken(press);
+      settleThrough(press);
+      changed();
     },
     refused: (press) => {
       if (held(press) && presses.delete(press.requestId)) changed();
@@ -198,7 +237,34 @@ export function createFleetPressStore(): FleetPressStore {
           continue;
         }
         const ids = new Set([press.requestId, ...(press.earlierRequestIds ?? [])]);
-        if (found.row?.deliveries.some((delivery) => ids.has(delivery.requestId)) === true && settleThrough(press)) dirty = true;
+        if (found.row?.deliveries.some((delivery) => ids.has(delivery.requestId)) === true) {
+          markTaken(press);
+          settleThrough(press);
+          dirty = true;
+        }
+      }
+      for (const [key, entry] of [...taken]) {
+        const found = rowOf(entry.control);
+        if (found === "removed" || (found && !found.shown)) {
+          taken.delete(key);
+          dirty = true;
+          continue;
+        }
+        /* What the listing shows of each taken press: a non-delivery is kept past the ledger's window, and a later listing showing it otherwise replaces it. */
+        for (const requestId of found?.row ? entry.requestIds : []) {
+          const delivery = found!.row!.deliveries.find((listed) => listed.requestId === requestId);
+          if (delivery === undefined) continue;
+          const kept = entry.failures.get(requestId);
+          if (delivery.state === "not_delivered") {
+            if (kept?.sentAt !== delivery.sentAt || kept.detail !== delivery.detail || kept.text !== delivery.text) {
+              entry.failures.set(requestId, { ...delivery });
+              dirty = true;
+            }
+          } else if (kept !== undefined) {
+            entry.failures.delete(requestId);
+            dirty = true;
+          }
+        }
       }
       for (const [key, entry] of [...lines]) {
         const found = rowOf(entry.control);
@@ -208,8 +274,12 @@ export function createFleetPressStore(): FleetPressStore {
         }
       }
       if (dirty) changed();
+      messages.reconcile(fleetViews, decks);
     },
     lineOf: (control) => lines.get(fleetControlKey(control))?.line,
+    takenOf: (control) => taken.get(fleetControlKey(control))?.requestIds ?? [],
+    failureOf: (control, requestId) => taken.get(fleetControlKey(control))?.failures.get(requestId),
+    messages,
     lineStarted: (control, text) => {
       turns += 1;
       const key = fleetControlKey(control);

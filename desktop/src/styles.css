@@ -2652,7 +2652,7 @@ button.pr-badge:hover, button.pr-badge:focus-visible { border-color: var(--teal-
 .fleet-field { display: flex; flex-direction: column; gap: 4px; min-width: min(260px, 100%); }
 .fleet-text { width: 100%; box-sizing: border-box; }
 .fleet-prompt { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; max-width: 100%; }
-.fleet-prompt-button { max-width: 100%; height: auto; min-height: 28px; text-align: left; white-space: pre-wrap; font-weight: 600; }
+.fleet-prompt-button { position: relative; max-width: 100%; height: auto; min-height: 28px; text-align: left; white-space: pre-wrap; font-weight: 600; }
 .fleet-prompt-button:disabled { opacity: .55; cursor: not-allowed; }
 .fleet-timeline-text { white-space: pre-wrap; tab-size: 4; overflow-wrap: anywhere; }
 .fleet-text.is-invalid { border-color: var(--red); }
@@ -2663,3 +2663,33 @@ button.pr-badge:hover, button.pr-badge:focus-visible { border-color: var(--teal-
 .fleet-delivery.is-delivered .fleet-delivery-state { color: var(--green); }
 .fleet-delivery.is-not_delivered, .fleet-delivery.is-uncertain { color: var(--red); }
 .fleet-sent { display: flex; flex-direction: column; gap: 4px; }
+/* Issue #2616 — a checked reference that opens what the deck checked, an Item, a pressed control, and the deck's message field. */
+.fleet-ref-title { color: var(--ink); font-weight: 650; overflow-wrap: anywhere; }
+.fleet-ref-title.is-compact { max-width: 24ch; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; overflow-wrap: normal; font-weight: 600; font-size: var(--text-sm); }
+.fleet-ref-open { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; max-width: 100%; padding: 1px 4px; margin: -1px -4px; border: 1px solid transparent; border-radius: 4px; background: transparent; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.fleet-ref-open:hover { border-color: var(--line-strong); background: var(--paper-sunken); }
+.fleet-ref-open:hover .fleet-ref-title { text-decoration: underline; }
+.fleet-ref-open:focus-visible { outline: 2px solid var(--teal); outline-offset: 1px; }
+.fleet-item { display: flex; flex-direction: column; gap: 6px; min-width: 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper-strong); }
+.fleet-item-summary { margin: 0; color: var(--ink); font-weight: 650; white-space: pre-wrap; overflow-wrap: anywhere; }
+.fleet-item-recommendation { margin: 0; color: var(--ink-soft); white-space: pre-wrap; overflow-wrap: anywhere; }
+.fleet-item-actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px; }
+.fleet-item-toggle { align-self: flex-start; }
+.fleet-item-details { display: flex; flex-direction: column; gap: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
+.fleet-item-details[hidden] { display: none; }
+/* A pressed control reads as pressed at a glance: a check, a "Pressed" tag and a heavy teal rim on a washed fill, unlike an unpressed primary (solid teal) or secondary (plain). The tag is CSS content, so the button's text and accessible name stay exactly the control's text. */
+/* Issue #2616 (review round 2, S2): the check and the Pressed tag are badges on the button's border, out of the layout flow, so pressing a button never changes its size or moves the buttons beside it. */
+.fleet-prompt-button.is-pressed:disabled, .fleet-prompt-button[aria-pressed="true"] { opacity: 1; cursor: default; border-color: var(--teal); background: var(--teal-wash); color: var(--ink); box-shadow: inset 0 0 0 1px var(--teal); }
+.fleet-prompt-pressed-mark { position: absolute; top: -8px; left: -8px; z-index: 1; box-sizing: content-box; padding: 2px; border-radius: 50%; background: var(--teal); color: var(--on-accent); pointer-events: none; }
+.fleet-prompt-button.is-pressed::after { content: "Pressed"; position: absolute; top: -9px; right: 6px; z-index: 1; padding: 0 6px; border-radius: 9px; background: var(--teal); color: var(--on-accent); font-size: var(--text-xs); font-weight: 700; line-height: 16px; letter-spacing: .02em; white-space: nowrap; pointer-events: none; }
+/* A held sibling is plainly unavailable: dashed, unfilled and faded. */
+.fleet-prompt-button.is-held:disabled { opacity: .45; border-style: dashed; border-color: var(--line-strong); background: transparent; color: var(--muted); box-shadow: none; }
+/* Receipts of buttons that sit side by side go under the row, so a receipt never widens a button's slot. */
+.fleet-row-block { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.fleet-row-receipts { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.fleet-delivery-why { flex-basis: 100%; color: var(--red); }
+.fleet-message { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 6px 8px; padding-top: 10px; border-top: 1px dashed var(--line); }
+.fleet-message-field { flex: 1 1 260px; }
+.fleet-message-text { resize: vertical; min-height: 44px; white-space: pre-wrap; }
+.fleet-message .fleet-delivery, .fleet-message-receipts { flex-basis: 100%; }
+.fleet-message-receipts { display: flex; flex-direction: column; gap: 4px; }
