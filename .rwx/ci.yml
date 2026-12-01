@@ -48,6 +48,8 @@ on:
   # ci.yml saving Rust caches only from `main`, #1743). Crons run on the
   # default branch, so this daily full run repopulates every cache well
   # inside its 48-hour lifetime, and is a daily RWX signal on `main` besides.
+  # It does nothing while `main`'s `.github/ci-backend` is not `rwx` (the
+  # `backend` task, PR #2633).
   cron:
     - key: main-tool-caches
       schedule: '0 4 * * *'
@@ -123,9 +125,25 @@ tasks:
     run: |
       set -euo pipefail
       active=true
-      if [ "$TRIGGER" = pull_request ] \
-          && [ "$(tr -d '[:space:]' < .github/ci-backend 2>/dev/null)" != rwx ]; then
+      head_backend=$(tr -d '[:space:]' < .github/ci-backend 2>/dev/null || true)
+      # The daily cron honours the switch too (PR #2633): with `main` on `gha`
+      # it does nothing, so a switched-off backend spends no credits.
+      if [ "$TRIGGER" = cron ] && [ "$head_backend" != rwx ]; then
         active=false
+      fi
+      # A pull request is RWX's only when BOTH its head and its base say
+      # `rwx`, the same rule ci.yml's `backend` step applies (PR #2633), so the
+      # two systems agree and a branch cut while `main` said `rwx` neither runs
+      # here nor skips GitHub Actions' Linux jobs. An unreadable base counts
+      # as `gha`.
+      if [ "$TRIGGER" = pull_request ]; then
+        base_backend=""
+        if [ -n "$BASE_SHA" ] && git fetch -q origin "$BASE_SHA" 2>/dev/null; then
+          base_backend=$(git show "$BASE_SHA:.github/ci-backend" 2>/dev/null | tr -d '[:space:]' || true)
+        fi
+        if [ "$head_backend" != rwx ] || [ "$base_backend" != rwx ]; then
+          active=false
+        fi
       fi
       files=""
       if [ "$TRIGGER" = pull_request ] && [ -n "$BASE_SHA" ]; then
