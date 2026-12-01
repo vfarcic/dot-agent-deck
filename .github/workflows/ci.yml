@@ -404,9 +404,10 @@ jobs:
     # browser download stayed at seconds; see the install step), exhausting that
     # budget. Since issue #1934 the .debs are fetched in their own step, bounded
     # at 15 minutes (three 3-minute attempts and the index fetches), and the
-    # install that follows at 8; with 15 for the suite (observed 8–12) and the
-    # rest for setup/reporting, separate step limits bound each part.
-    timeout-minutes: 45
+    # install that follows at 8; with 20 for the suite (observed 8.7–13.4 in
+    # 2026-12, see its step) and the rest for setup/reporting, separate step
+    # limits bound each part.
+    timeout-minutes: 50
     defaults:
       run:
         working-directory: desktop
@@ -631,8 +632,13 @@ jobs:
       # that makes it an error, and it is fast enough to run before the browsers
       # are launched.
       - run: pnpm test:browser:types
+      # 20, the bound RWX's `desktop-browser` task already has. It was 15 until
+      # 2026-12-01: the twelve latest green `main` runs (2026-11-30 and 12-01)
+      # took 8.7–13.4 min for this step, and run 46749391616's first attempt
+      # was still passing tests, at 729 of 761, when the 15 ran out: a slow
+      # runner, not a hang. Re-measure before lowering it.
       - run: pnpm test:browser
-        timeout-minutes: 15
+        timeout-minutes: 20
       # `retries` is 0 in `playwright.config.ts` — a retry turns a flake into a
       # green tick and deletes the evidence — so the trace and the HTML report
       # are the whole record of a failure. Both are written only on failure
