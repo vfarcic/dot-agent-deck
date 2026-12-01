@@ -98,8 +98,8 @@ desktopScenario("dashboard-filter", async (page) => {
 // Issue #2399 — desktop-only: the TUI has no cards view. The `agent-cards`
 // scene's cards from a daemon that does batches (`docsBatchAgentCards`, served
 // only with `cards=batch`), in the Cards view: every card has its checkbox.
-async function openBatchCards(page: Page): Promise<void> {
-  await page.goto("/?fixture=1&state=docs&cards=batch");
+async function openBatchCards(page: Page, query = ""): Promise<void> {
+  await page.goto(`/?fixture=1&state=docs&cards=batch${query}`);
   await expect(page.getByRole("complementary", { name: "Primary navigation" })).toBeVisible();
   await page.getByTestId("open-overview").click();
   await page.getByTestId("overview-mode-cards").click();
@@ -111,8 +111,8 @@ async function openBatchCards(page: Page): Promise<void> {
 // Every card has its checkbox (none ticked, so no selection bar), and each
 // card's actions are icons in their tinted group: Go ahead on the
 // orchestration's three cards and Merge it on the reviewer's.
-async function openCardsTree(page: Page): Promise<void> {
-  await openBatchCards(page);
+async function openCardsTree(page: Page, query = ""): Promise<void> {
+  await openBatchCards(page, query);
   await page.getByRole("button", { name: "Open Plan / architecture's tree" }).click();
   await expect(page.locator("article[data-card-key]")).toHaveCount(4);
 }
@@ -264,9 +264,9 @@ async function expectTerminalPainted(page: Page, line: string): Promise<void> {
 // tab carries the bell. The Card tab shows the deck-checked status and pull
 // request, the agent's summary, why it needs you and its question with its two
 // answers, and its actions as icons.
-async function openContractReviewPane(page: Page): Promise<Locator> {
+async function openContractReviewPane(page: Page, query = ""): Promise<Locator> {
   await useDomTerminal(page);
-  await openCardsTree(page);
+  await openCardsTree(page, query);
   await page.locator("article[data-card-key]").filter({ hasText: "Contract review" }).getByTestId("agent-card-details").click();
   const pane = page.getByTestId("agent-pane-overlay");
   await expect(pane).toBeVisible();
@@ -278,12 +278,12 @@ async function openContractReviewPane(page: Page): Promise<Locator> {
   return pane;
 }
 
-async function openContractReviewCardTab(page: Page): Promise<Locator> {
-  const pane = await openContractReviewPane(page);
+async function openContractReviewCardTab(page: Page, query = ""): Promise<Locator> {
+  const pane = await openContractReviewPane(page, query);
   await pane.getByRole("tab", { name: /^Card/ }).click();
   const panel = pane.getByTestId("agent-card-panel");
   await expect(panel).toBeVisible();
-  await expect(panel.getByText("Ship the change behind a version flag?")).toBeVisible();
+  await expect(panel.getByText("Ship the change behind a version flag?", { exact: true })).toBeVisible();
   await expect(panel.getByRole("button", { name: "Yes, behind a flag" })).toBeVisible();
   return panel;
 }
@@ -1213,4 +1213,70 @@ desktopScenario("fleet-view-message-sent", async (page) => {
   await expect(field).toHaveValue("");
   await expect(field).toBeEditable();
   await receipt.scrollIntoViewIfNeeded();
+});
+
+// Issue #2620 — desktop-only, as Fleet and the Card tab are. Merge #412
+// pressed while the dispatcher is working: the press waits, its line says it
+// is typed into the dispatcher's input box and waits because the dispatcher
+// is busy, with a Cancel.
+async function pressWhileBusy(page: Page): Promise<Locator> {
+  const dispatcher = await openFleetItems(page);
+  await page.evaluate(() => {
+    type Hook = { snapshot: () => { dispatchers: { status: string }[] }; push: (views: unknown) => void };
+    const hook = (window as Window & { __dadFixtureFleetView?: Hook }).__dadFixtureFleetView!;
+    const next = hook.snapshot();
+    next.dispatchers[0].status = "working";
+    hook.push(next);
+  });
+  await dispatcher.getByTestId("fleet-view-item-item-pr").getByRole("button", { name: "Merge #412" }).click();
+  const receipt = dispatcher.getByTestId("fleet-view-delivery-pr-merge");
+  await expect(receipt).toContainText("Waiting: the dispatcher is busy. It is sent when the dispatcher is idle.");
+  await expect(receipt).toContainText("typed into its input box");
+  await expect(receipt.getByRole("button", { name: "Cancel" })).toBeVisible();
+  return dispatcher;
+}
+
+desktopScenario("fleet-view-press-waiting", async (page) => {
+  await pressWhileBusy(page);
+});
+
+// The same press once the dispatcher is idle again and took it: it reads
+// Delivered, and Cancel is gone.
+desktopScenario("fleet-view-press-delivered", async (page) => {
+  const dispatcher = await pressWhileBusy(page);
+  await page.evaluate(() => {
+    type Delivery = { sourceComponentId: string; state: string; typedState?: string; waitReason?: string };
+    type Hook = { snapshot: () => { dispatchers: { status: string; deliveries: Delivery[] }[] }; push: (views: unknown) => void };
+    const hook = (window as Window & { __dadFixtureFleetView?: Hook }).__dadFixtureFleetView!;
+    const next = hook.snapshot();
+    next.dispatchers[0].status = "idle";
+    next.dispatchers[0].deliveries = next.dispatchers[0].deliveries.map((delivery) => {
+      return delivery.sourceComponentId === "pr-merge" ? { ...delivery, state: "delivered", typedState: "delivered" } : delivery;
+    });
+    hook.push(next);
+  });
+  const receipt = dispatcher.getByTestId("fleet-view-delivery-pr-merge");
+  await expect(receipt).toContainText("Delivered");
+  await expect(receipt.getByRole("button", { name: "Cancel" })).toHaveCount(0);
+});
+
+// Contract review's Card tab, scrolled to Sent from this card: the answer
+// pressed while the agent works waits, typed into its input box once it is
+// idle, with a Cancel.
+desktopScenario("agent-card-tab-press-waiting", async (page) => {
+  const panel = await openContractReviewCardTab(page, "&card-press=typed");
+  const sent = panel.getByTestId("agent-card-deliveries");
+  await sent.scrollIntoViewIfNeeded();
+  await expect(sent.getByTestId("agent-card-delivery-state")).toHaveText("Waiting: Contract review is busy. It is sent when Contract review is idle. (typed into its input box)");
+  await expect(sent.getByRole("button", { name: "Cancel" })).toBeInViewport({ ratio: 1 });
+});
+
+// The review an answer the agent worded opens: the whole text it types,
+// nothing cut, before Send.
+desktopScenario("agent-card-review-full-text", async (page) => {
+  const panel = await openContractReviewCardTab(page);
+  await panel.getByRole("button", { name: "Yes, behind a flag" }).click();
+  const prompt = page.getByTestId("agent-card-confirm-prompt");
+  await expect(prompt).toHaveText("Answer to your question \"Ship the change behind a version flag?\": Yes, behind a flag");
+  await expect(page.getByTestId("agent-card-confirm-send")).toBeVisible();
 });

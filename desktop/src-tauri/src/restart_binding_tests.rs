@@ -323,6 +323,13 @@ impl RestartingDeck {
                                 *script.lock().unwrap().hellos.entry(process).or_default() += 1;
                                 follow_on = request["follow_on"] == true;
                                 let mut hello = hello_from(process);
+                                // Issue #2620: this deck answers the inbox
+                                // verbs it scripts, not the typed ones, so it
+                                // does not advertise them: a press then falls
+                                // back to the inbox verb these tests bind.
+                                hello.capabilities.get_or_insert_default().retain(|cap| {
+                                    cap != dot_agent_deck::daemon_protocol::CAP_TYPED_PRESSES
+                                });
                                 if let Some(advertise) = script.lock().unwrap().generate_capability
                                 {
                                     let capabilities = hello.capabilities.get_or_insert_default();

@@ -1199,7 +1199,8 @@ function DeliveryLine({ delivery, controls }: { delivery: FleetDelivery; control
   const text = clampText(delivery.text, FLEET_LIMITS.sentText);
   return (
     <div className={`fleet-delivery is-${domIdentity(delivery.state)}`} role="status" data-testid={`fleet-view-delivery-${domIdentity(delivery.sourceComponentId)}`} data-typed-state={delivery.typedState} title={delivery.detail ? displayTitle(delivery.detail) : undefined}>
-      <span className="fleet-delivery-state">Sent {fleetClock(delivery.sentAt)}{words.route !== undefined ? ` · ${words.route}` : ""} · {words.state}:</span>
+      {/* A state that ends its own sentence takes no colon before the text. */}
+      <span className="fleet-delivery-state">Sent {fleetClock(delivery.sentAt)}{words.route !== undefined ? ` · ${words.route}` : ""} · {words.state}{/[.…]$/.test(words.state) ? "" : ":"}</span>
       <span className="fleet-delivery-text"><ExactText text={text} /></span>
       <ExactTextNote text={text} />
       {/* Issue #2616 — a press the dispatcher never got holds nothing: it says so, and why, and its control works again. */}
@@ -1759,7 +1760,7 @@ function MessageField({ dispatcher, controls }: { dispatcher: FleetDispatcher; c
         </div>
       )}
       {/* Issue #2620 — what the deck adds under every press and message it sends this dispatcher, shown so nothing it types is hidden. */}
-      <p className="fleet-updated-view-line" data-testid={`fleet-view-updated-line-${domIdentity(dispatcher.dispatcherPaneId)}`}>Every press and message also sends {name} this line: “{FLEET_UPDATED_VIEW_LINE}”</p>
+      <p className="fleet-updated-view-line" data-testid={`fleet-view-updated-line-${domIdentity(dispatcher.dispatcherPaneId)}`}>Every press and message to {name} ends with this line: “{FLEET_UPDATED_VIEW_LINE}”</p>
     </div>
   );
 }

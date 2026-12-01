@@ -1064,6 +1064,12 @@ enum CardAction {
     ///
     /// status is one of working, waiting, done, failed. `card catalog` lists
     /// the fields and actions the deck knows; others are shown as custom.
+    ///
+    /// When the user presses an action you wrote (a custom action's prompt,
+    /// or a question option's), its text reaches you as the user's own turn,
+    /// typed into your input box where the deck can, so it must not start
+    /// with `/`, `!` or `#` (after any spaces): those run a command there. A
+    /// card with such a prompt is refused.
     Publish {
         /// Read the whole report from this file (`-` for stdin).
         #[arg(

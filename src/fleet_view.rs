@@ -659,7 +659,8 @@ pub const CATALOG_GUIDANCE: &str = "## Composing a useful view\n\n\
 - Name pull requests, issues, CI and agents with the deck-checked components rather than describing them yourself.\n\
 - When something can only be shown by the app (a terminal, a diff, a live log), say so in a sentence rather than imitating it with `Text`.\n\
 - After acting on a press of one of your controls, or on a message from the user in Fleet, send an updated fleet view, so the user sees the outcome and the pressed control is released.\n\
-- A message that starts with `Message from the user in Fleet:` is the user's own message, typed under your view. Treat it as an instruction or as feedback about the view according to what it says.\n\
+- A message the user types under your view reaches you as their own turn, exactly as they typed it. Where the deck cannot type into you, it arrives instead as a deck message that starts with `Message from the user in Fleet:`. Either way it is the user's own message: treat it as an instruction or as feedback about the view according to what it says.\n\
+- A button's text reaches you as the user's own turn when they press it, so it must not start with `/`, `!` or `#` (after any spaces, with its placeholders filled, including an option a placeholder can pick and a text box's starting text): in your input box those run a command. The deck refuses a view with such a button.\n\
 - When it is feedback about the view, act on it by sending a new view; there is nothing to save. If what they ask for is something only the app can change, say so and offer to file an issue for it, rather than faking it with `Text`.\n\n";
 
 /// The catalog as `dot-agent-deck fleet catalog` prints it without
@@ -2428,7 +2429,9 @@ mod tests {
 
     /// Issue #2616: the catalog tells a dispatcher how to compose a view the
     /// user can act on, before the format, how to treat a message from the
-    /// user in Fleet, and to send an updated view after acting.
+    /// user in Fleet, and to send an updated view after acting. Issue #2620:
+    /// that a press and a message arrive as the user's own turn, and that a
+    /// button's text must not start with a command character.
     #[test]
     fn the_catalog_text_carries_the_composing_guidance() {
         let text = catalog_text();
@@ -2446,6 +2449,8 @@ mod tests {
             "feedback about the view",
             "file an issue",
             "Message from the user in Fleet:",
+            "as their own turn",
+            "must not start with `/`, `!` or `#`",
             "instruction",
             "send an updated fleet view",
         ] {
