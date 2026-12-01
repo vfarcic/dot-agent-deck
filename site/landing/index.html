@@ -39,7 +39,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Agent Deck — run your coding agents in parallel</title>
-<meta name="description" content="A dashboard for running, orchestrating and dispatching AI coding agents in parallel — in your terminal, or in a desktop app">
+<meta name="description" content="A dashboard to run, orchestrate and dispatch AI coding agents in parallel, in your terminal or a desktop app: a software factory with people in the loop.">
 <link rel="icon" href="/img/favicon.ico">
 <link rel="alternate" type="text/plain" href="/llms.txt" title="Documentation index for AI agents">
 <link rel="stylesheet" href="/landing.css">
@@ -240,6 +240,14 @@
           <span class="storyStep">04</span>
           <h3>Send work off on its own</h3>
           <p>Ask a dispatcher for something — “work on the search bug” — and it makes a separate copy of your repository and puts an agent, or a whole orchestration, to work inside it. It works in that copy rather than in your working tree, so start as many as you like and carry on with what you were doing. Each unit arrives on the deck, as a card or a tab in the terminal UI and as a row or a group in the desktop app, and reports back when it is done.</p>
+          <!--
+            The "software factory" framing (maintainer decision, 2026-12-01):
+            the deck is where you run one with people in the loop, not a
+            "dark factory" nobody watches. Mention the term, do not build the
+            page around it, and never claim the deck runs lights-out. The
+            Fleet view is experimental and desktop-only: say so if it stays.
+          -->
+          <p>Together these are the pieces of a software factory that keeps you in it: dispatchers send work off, orchestrations split it between roles, scheduled tasks start it on time, and in the desktop app the experimental Fleet view puts a dispatcher’s work, and what is waiting on you, on one page. The agents do the production; you see what each of them is doing and decide what ships.</p>
         </div>
         <!--
           The desktop frame is a capture by hand, not from a cargo
@@ -317,6 +325,7 @@
           <li><span class="check" aria-hidden="true">✓</span>You already run more than one coding agent at a time, and you are losing track of what each one is doing.</li>
           <li><span class="check" aria-hidden="true">✓</span>You would rather keep your own tools than move into someone else’s IDE to get a dashboard: the terminal you have spent years configuring, or a plain desktop window beside it.</li>
           <li><span class="check" aria-hidden="true">✓</span>You want one agent to plan the work and hand pieces of it to others, with somewhere to watch that happen.</li>
+          <li><span class="check" aria-hidden="true">✓</span>You are moving toward a software factory, with agents planning, building and reviewing work on their own, and you want to see what it is doing and decide what ships.</li>
         </ul>
         <p class="audienceNot">If you run one agent, in one window, and that is working fine — this is not for you yet. Come back when the second one starts drifting.</p>
       </div>

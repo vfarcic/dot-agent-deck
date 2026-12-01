@@ -184,7 +184,7 @@ dot-agent-deck interrupted start-over <id> --agent <attempt>      # start the ag
 | Agent | Restored with its conversation | What is missing |
 |---|---|---|
 | Claude Code | Yes | — |
-| Codex | Not yet | Codex does not tell the deck which conversation it reopened until it is sent a message, so the deck cannot confirm it came back. Start over is offered |
+| Codex | Yes | — |
 | OpenCode | Yes, OpenCode 2 in its full interface | Not `opencode mini` or `opencode run`. An OpenCode 2 on its shared background service is not restored either, since the deck does not hear which conversation it is in: start it with `--standalone`, or turn the service off with `opencode service set disabled true`. Start over is offered for those |
 | Pi | Yes | — |
 | Devin | Not yet | It is not yet confirmed that the conversation the deck hears about is the one Devin can resume. Start over is offered |
