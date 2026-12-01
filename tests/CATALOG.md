@@ -3660,6 +3660,13 @@ Measured while writing these, against Claude Code 2.1.289 through this path, and
 - **Does not assert:** the close confirmation's own burst (`prompt/close-confirm/004`), or a confirmation too small to show its choices (the L1 `lifecycle/handshake/013` pins).
 - **Platform coverage:** linux.
 
+##### prompt/quit/007 — The quit dialog's restart forecast reads in full at any terminal size, and its buttons stay inside the border (PRD #1790).
+- **Layer:** L1.
+- **Agent:** none.
+- **Asserts:** with three agents' forecasts, at 140×30 each forecast sentence sits whole on one row; at 80×30 and 44×30 a sentence wider than the dialog wraps over rows and still reads whole; at 80×18 the forecast ends in `…`; in all three the side borders are intact on every row, the `[Detach] [Stop] [Cancel]` row and the key hint are the dialog's last two rows inside the border, and the choices stay on screen.
+- **Does not assert:** the dialog without a forecast (`mouse/modal/002`, the `dashboard` modal snapshots), or the exact wording of the forecast (`journal/restore/057`).
+- **Platform coverage:** mac+linux.
+
 #### prompt/dir-picker
 
 ##### prompt/dir-picker/001 — `Ctrl+n` opens the new-pane flow; the directory picker is the first step and lists the start directory's entries.

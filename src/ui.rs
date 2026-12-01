@@ -22392,6 +22392,92 @@ const QUIT_CONFIRM: ConfirmLayout = ConfirmLayout {
     rows: 10,
     first_choice: 3,
 };
+
+/// The quit dialog's width when the terminal has room and no forecast line
+/// needs more.
+const QUIT_MIN_WIDTH: u16 = 64;
+
+/// PRD #1790: the quit dialog's width in `area`, and the rows of Stop's
+/// restart forecast under its choices: the heading, then one entry per agent,
+/// each indented two columns under it. The popup widens, up to the terminal,
+/// until every entry fits on one row; an entry wider than that wraps, its
+/// continuation rows indented two columns further, so no sentence loses its
+/// end. No forecast leaves the dialog at its usual width and adds no rows.
+fn quit_forecast_layout(
+    forecast: &[(String, crate::interrupted_work::ComesBack)],
+    area: Rect,
+) -> (u16, Vec<String>) {
+    use unicode_width::UnicodeWidthStr;
+    /// The borders, the dialog's two-space text indent, and a column of right
+    /// margin.
+    const CHROME: u16 = 2 + 2 + 1;
+    let max_width = area.width.saturating_sub(4);
+    if forecast.is_empty() {
+        return (QUIT_MIN_WIDTH.min(max_width), Vec::new());
+    }
+    let entries: Vec<String> = forecast
+        .iter()
+        .map(|(label, comes_back)| {
+            crate::interrupted_work::forecast_line(
+                &crate::untrusted_text::escape_control_and_bidi(label),
+                Some(comes_back),
+            )
+        })
+        .collect();
+    let widest = entries
+        .iter()
+        .map(|entry| entry.width() + 2)
+        .chain(std::iter::once(QUIT_FORECAST_HEADING.width()))
+        .max()
+        .unwrap_or(0);
+    let widest = u16::try_from(widest)
+        .unwrap_or(u16::MAX)
+        .saturating_add(CHROME);
+    let popup_width = QUIT_MIN_WIDTH.max(widest).min(max_width);
+    let text_width = usize::from(popup_width.saturating_sub(CHROME)).max(1);
+    let mut lines: Vec<String> = wrap_words(QUIT_FORECAST_HEADING, text_width);
+    for entry in &entries {
+        // The first row has the entry's two-column indent; the rest have four.
+        let mut rows: Vec<String> = Vec::new();
+        for word in entry.split_whitespace() {
+            match rows.last_mut() {
+                Some(row) if row.width() + 1 + word.width() <= text_width => {
+                    row.push(' ');
+                    row.push_str(word);
+                }
+                Some(_) => rows.push(format!("    {word}")),
+                None => rows.push(format!("  {word}")),
+            }
+        }
+        // A single word wider than the row is the one thing wrapping cannot
+        // place; it is cut rather than drawn over the border.
+        lines.extend(
+            rows.iter()
+                .map(|row| truncate_with_ellipsis(row, text_width)),
+        );
+    }
+    (popup_width, lines)
+}
+
+/// PRD #1790: `lines` of the quit dialog's forecast cut to the `room` rows a
+/// short terminal leaves it, one of them the blank row above it. When they
+/// do not all fit, the last row shown is `…`, saying more follow; with no room
+/// for the blank row, the heading and that `…`, the forecast is left out, so it never
+/// pushes the buttons or the key hint off the dialog.
+fn fit_quit_forecast(mut lines: Vec<String>, room: u16) -> Vec<String> {
+    let room = usize::from(room);
+    if lines.len() < room {
+        return lines;
+    }
+    if room < 3 {
+        return Vec::new();
+    }
+    lines.truncate(room - 1);
+    if let Some(last) = lines.last_mut() {
+        *last = "  …".to_string();
+    }
+    lines
+}
 const CLOSE_CONFIRM: ConfirmLayout = ConfirmLayout {
     rows: 9,
     first_choice: 3,
@@ -22682,34 +22768,24 @@ fn render_quit_confirm(
     selected: usize,
     forecast: &[(String, crate::interrupted_work::ComesBack)],
 ) -> ConfirmDrawing {
-    let popup_width = 64u16.min(area.width.saturating_sub(4));
-    // PRD #1790: under the choices, what Stop's restart does to each agent,
-    // each line cut to the popup.
-    let forecast_lines: Vec<String> = if forecast.is_empty() {
-        Vec::new()
-    } else {
-        let width = usize::from(popup_width.saturating_sub(2 + 4));
-        std::iter::once(QUIT_FORECAST_HEADING.to_string())
-            .chain(forecast.iter().map(|(label, comes_back)| {
-                truncate_with_ellipsis(
-                    &format!(
-                        "  {}",
-                        crate::interrupted_work::forecast_line(
-                            &crate::untrusted_text::escape_control_and_bidi(label),
-                            Some(comes_back),
-                        )
-                    ),
-                    width,
-                )
-            }))
-            .collect()
-    };
-    let extra = if forecast_lines.is_empty() {
+    // PRD #1790: under the choices, what Stop's restart does to each agent.
+    // The popup widens, up to the terminal, to show each agent's forecast on
+    // one line; a line the terminal is too narrow for wraps instead of losing
+    // its end, and the popup grows a row per wrapped line.
+    let (popup_width, forecast_lines) = quit_forecast_layout(forecast, area);
+    let wanted = if forecast_lines.is_empty() {
         0
     } else {
         u16::try_from(forecast_lines.len() + 1).unwrap_or(u16::MAX)
     };
-    let popup_height = QUIT_CONFIRM.popup_height(extra, area);
+    let popup_height = QUIT_CONFIRM.popup_height(wanted, area);
+    // A terminal too short for every forecast row keeps the buttons and the
+    // key hint in place: the forecast shows the rows that fit, its last one
+    // saying more follow.
+    let forecast_lines = fit_quit_forecast(
+        forecast_lines,
+        popup_height.saturating_sub(QUIT_CONFIRM.rows),
+    );
     let x = (area.width.saturating_sub(popup_width)) / 2;
     let y = (area.height.saturating_sub(popup_height)) / 2;
     let popup_area = Rect::new(x, y, popup_width, popup_height);
