@@ -187,7 +187,7 @@ export function deliveryStateWord(state: string): string {
  * it. A press made with the inbox verb keeps the inbox's words.
  */
 export function deliverySentence(delivery: Pick<NonNullable<AgentCardAction["last_delivery"]>, "state" | "detail"> & CardTypedFields, who = "the agent"): string {
-  const route = typedRouteWords(delivery.route);
+  const route = typedRouteWords(delivery.route, delivery.inbox_reason);
   const typed = typedStatus(cardTypedLedger(delivery), who);
   if (typed !== undefined) return route !== undefined ? `${typed.text} (${route})` : typed.text;
   const state = DELIVERY_STATE[delivery.state] ?? delivery.state;

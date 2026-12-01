@@ -3005,6 +3005,13 @@ pub struct FleetDeliveryDto {
     /// or `inbox`); absent for a press made with an inbox verb.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub route: Option<String>,
+    /// Issue #2620 (ruling 1): on the inbox route, why the press was not
+    /// typed or handed to the dispatcher's integration
+    /// (`integration_outdated`, `integration_not_connected`,
+    /// `no_input_signal`, `screen_not_recognised`), as the daemon spells it.
+    /// A word this build does not know reads `unknown`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inbox_reason: Option<String>,
     /// Issue #2620: the typed or native route's state (`waiting`, `typing`,
     /// `delivered`, `unconfirmed`, `failed`, `cancelled`), why it waits, and
     /// why it failed, as the daemon spells them. A word this build does not
@@ -3559,6 +3566,7 @@ impl FleetDispatcherDto {
                     },
                     revision: delivery.revision,
                     route: typed_word(&delivery.typed.route),
+                    inbox_reason: typed_word(&delivery.typed.inbox_reason),
                     typed_state: typed_word(&delivery.typed.typed_state),
                     wait_reason: typed_word(&delivery.typed.wait_reason),
                     fail_reason: typed_word(&delivery.typed.fail_reason),
@@ -7513,11 +7521,17 @@ mod fleet_view_dto_tests {
                  "sent_at": "2026-11-28T13:21:00Z", "state": "not_delivered", "message_id": "t-2", "revision": 1,
                  "route": "typed", "typed_state": "failed", "fail_reason": "a_reason_from_a_newer_deck"},
                 {"request_id": "r3", "source_component_id": "go", "text": "Old",
-                 "sent_at": "2026-11-28T13:22:00Z", "state": "queued", "message_id": "m-3", "revision": 1}
+                 "sent_at": "2026-11-28T13:22:00Z", "state": "queued", "message_id": "m-3", "revision": 1},
+                {"request_id": "r4", "source_component_id": "go", "text": "To the inbox",
+                 "sent_at": "2026-11-28T13:23:00Z", "state": "queued", "message_id": "m-4", "revision": 1,
+                 "route": "inbox", "inbox_reason": "integration_outdated"}
             ]),
         );
         let (wire, _) = admitted(list);
         let deliveries = wire["dispatchers"][0]["deliveries"].as_array().unwrap();
+        assert_eq!(deliveries[3]["route"], "inbox");
+        assert_eq!(deliveries[3]["inboxReason"], "integration_outdated");
+        assert!(deliveries[0].get("inboxReason").is_none());
         assert_eq!(deliveries[0]["route"], "typed");
         assert_eq!(deliveries[0]["typedState"], "waiting");
         assert_eq!(deliveries[0]["waitReason"], "agent_busy");

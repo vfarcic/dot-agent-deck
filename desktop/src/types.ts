@@ -733,6 +733,8 @@ export interface FleetDelivery {
    * made with an inbox verb (an older daemon).
    */
   route?: string;
+  /** Issue #2620 — on the `inbox` route, why the press went there (`integration_outdated`, `integration_not_connected`, `no_input_signal`, `screen_not_recognised`). */
+  inboxReason?: string;
   typedState?: string;
   waitReason?: string;
   failReason?: string;
@@ -891,6 +893,7 @@ interface AgentCardQuestion {
  */
 export interface CardTypedLedger {
   route?: string;
+  inbox_reason?: string;
   typed_state?: string;
   wait_reason?: string;
   fail_reason?: string;

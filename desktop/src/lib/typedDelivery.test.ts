@@ -60,6 +60,20 @@ describe("typed delivery words (issue #2620)", () => {
     expect(typedRouteWords(undefined)).toBeUndefined();
   });
 
+  /// Scenario: the daemon says why a press went to the agent's inbox; each reason reads as what happened and, for an OpenCode or Pi agent started with an earlier deck's integration, how to fix it, and a reason this build does not know reads the general sentence (issue #2620, ruling 1).
+  it("says why a press went to the inbox, and how to fix an older integration", () => {
+    const outdated = typedRouteWords("inbox", "integration_outdated");
+    expect(outdated).toMatch(/^sent to its inbox: this agent was started with the deck's OpenCode plugin or Pi extension from an earlier release\./);
+    expect(outdated).toMatch(/Restart it from the deck to update it/);
+    expect(outdated).toMatch(/dot-agent-deck hooks install --agent opencode/);
+    expect(typedRouteWords("inbox", "integration_not_connected")).toMatch(/is not connected to the deck/);
+    expect(typedRouteWords("inbox", "no_input_signal")).toMatch(/can't see whether this agent's input box is empty/);
+    expect(typedRouteWords("inbox", "screen_not_recognised")).toMatch(/doesn't recognise this agent's screen/);
+    expect(typedRouteWords("inbox", "a_reason_from_a_newer_deck")).toBe("sent to its inbox: the deck can't type into this agent");
+    expect(cardTypedLedger({ route: "inbox", inbox_reason: "integration_outdated" })).toEqual({ route: "inbox", inboxReason: "integration_outdated" });
+    expect(deliverySentence({ state: "queued", detail: null, route: "inbox", inbox_reason: "integration_outdated" })).toMatch(/\(sent to its inbox: this agent was started with the deck's OpenCode plugin/);
+  });
+
   /// Scenario: a card's delivery in snake_case reads in the same words as a Fleet press, with the card's name as the agent, and a card press made with the inbox verb keeps "Queued for the agent".
   it("reads a card's delivery in the same words", () => {
     const waiting = { state: "queued" as const, detail: null, route: "typed", typed_state: "waiting", wait_reason: "agent_busy" };

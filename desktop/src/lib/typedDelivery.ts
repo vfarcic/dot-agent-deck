@@ -11,6 +11,7 @@
 /** The typed-delivery fields of one press, as the Fleet listing (camelCase) and the cards (snake_case, through {@link cardTypedLedger}) carry them. */
 export interface TypedLedger {
   route?: string;
+  inboxReason?: string;
   typedState?: string;
   waitReason?: string;
   failReason?: string;
@@ -20,6 +21,7 @@ export interface TypedLedger {
 /** A card delivery's typed fields as the cards spell them. */
 export interface CardTypedFields {
   route?: string;
+  inbox_reason?: string;
   typed_state?: string;
   wait_reason?: string;
   fail_reason?: string;
@@ -30,6 +32,7 @@ export interface CardTypedFields {
 export function cardTypedLedger(delivery: CardTypedFields): TypedLedger {
   return {
     ...(delivery.route !== undefined ? { route: delivery.route } : {}),
+    ...(delivery.inbox_reason !== undefined ? { inboxReason: delivery.inbox_reason } : {}),
     ...(delivery.typed_state !== undefined ? { typedState: delivery.typed_state } : {}),
     ...(delivery.wait_reason !== undefined ? { waitReason: delivery.wait_reason } : {}),
     ...(delivery.fail_reason !== undefined ? { failReason: delivery.fail_reason } : {}),
@@ -44,13 +47,34 @@ export function cardTypedLedger(delivery: CardTypedFields): TypedLedger {
  */
 export const FLEET_UPDATED_VIEW_LINE = "After acting on this press, send an updated fleet view with dot-agent-deck fleet send.";
 
-/** How the press reached its agent, as a phrase; `undefined` for a press made with an inbox verb. */
-export function typedRouteWords(route: string | undefined): string | undefined {
+/**
+ * How the press reached its agent, as a phrase; `undefined` for a press made
+ * with an inbox verb. On the inbox route it says why (ruling 1), from the
+ * daemon's `inboxReason`; a daemon that gives none, or a reason this build
+ * does not know, reads the general sentence.
+ */
+export function typedRouteWords(route: string | undefined, inboxReason?: string): string | undefined {
   switch (route) {
     case "typed": return "typed into its input box";
     case "native": return "sent as your message";
-    case "inbox": return "sent to its inbox: the deck can't type into this agent";
+    case "inbox": return `sent to its inbox: ${inboxReasonWords(inboxReason)}`;
     default: return undefined;
+  }
+}
+
+/** Why a press went to the agent's inbox, and what the user can do about it. */
+export function inboxReasonWords(reason: string | undefined): string {
+  switch (reason) {
+    case "integration_outdated":
+      return "this agent was started with the deck's OpenCode plugin or Pi extension from an earlier release. Restart it from the deck to update it; for OpenCode, run dot-agent-deck hooks install --agent opencode first if its presses still go to its inbox after the restart";
+    case "integration_not_connected":
+      return "the deck's OpenCode plugin or Pi extension in this agent is not connected to the deck. Restart it from the deck if this keeps happening";
+    case "no_input_signal":
+      return "the deck can't see whether this agent's input box is empty, so it can't type into it";
+    case "screen_not_recognised":
+      return "the deck doesn't recognise this agent's screen, so it can't type into it";
+    default:
+      return "the deck can't type into this agent";
   }
 }
 

@@ -79,6 +79,15 @@ describe("desktop/fleet-view — typed delivery (issue #2620)", () => {
     expect(within(dispatcher()).getByTestId("fleet-view-delivery-send-control")).toHaveTextContent("sent to its inbox: the deck can't type into this agent");
   });
 
+  /// Scenario: the dispatcher runs the deck's OpenCode plugin or Pi extension from an earlier release, so its press went to its inbox; the receipt says that and how to update it (issue #2620, ruling 1).
+  it("a press sent to the inbox because the integration is older says so and how to fix it", () => {
+    draw(withDeliveries([pressed({ route: "inbox", inboxReason: "integration_outdated" })]));
+    const receipt = within(dispatcher()).getByTestId("fleet-view-delivery-send-control");
+    expect(receipt).toHaveTextContent("sent to its inbox: this agent was started with the deck's OpenCode plugin or Pi extension from an earlier release.");
+    expect(receipt).toHaveTextContent("Restart it from the deck to update it");
+    expect(receipt).toHaveTextContent("dot-agent-deck hooks install --agent opencode");
+  });
+
   /// Scenario: a message from "Message the dispatcher" waits while there is text in the dispatcher's input box: its receipt says so with a Cancel, and the line the deck adds under every press is shown under the field.
   it("a waiting message says why and can be cancelled, and the updated-view line is shown", async () => {
     const { runtime } = draw(withDeliveries([{ requestId: "fleet-m", sourceComponentId: FLEET_MESSAGE_SOURCE_ID, text: "Start the next issue", sentAt: SENT_AT, state: "queued", messageId: "t-m", revision: 7, route: "typed", typedState: "waiting", waitReason: "input_not_empty" }]));

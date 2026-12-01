@@ -1202,7 +1202,7 @@ function latestDelivery(deliveries: readonly FleetDelivery[], sourceComponentId:
  * a press made with an inbox verb keeps the inbox's words.
  */
 function deliveryWords(delivery: FleetDelivery): { route?: string; state: string; cancellable: boolean } {
-  const route = typedRouteWords(delivery.route);
+  const route = typedRouteWords(delivery.route, delivery.inboxReason);
   const typed = typedStatus(delivery, "the dispatcher");
   if (typed !== undefined) return { ...(route !== undefined ? { route } : {}), state: typed.text, cancellable: typed.cancellable };
   return { ...(route !== undefined ? { route } : {}), state: own(DELIVERY_WORDS, delivery.state) ?? delivery.state.replace(/_/g, " "), cancellable: false };
