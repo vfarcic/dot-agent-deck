@@ -115,7 +115,7 @@ tasks:
     if: ${{ tasks.backend.values.rust == 'true' }}
     use: rust
     env:
-      CARGO_NEXTEST_RELEASE: cargo-nextest-0.9.149
+      CARGO_NEXTEST_RELEASE: cargo-nextest-0.9.152
     run: |
       # The release asset, checked against its published SHA-256, rather than
       # get.nexte.st piped straight into tar (issue #2300). The pin is the
@@ -127,7 +127,7 @@ tasks:
       mkdir -p "$HOME/.cargo/bin"
       curl -fsSL --retry 5 --retry-all-errors --retry-max-time 120 -o /tmp/cargo-nextest.tar.gz \
         "https://github.com/nextest-rs/nextest/releases/download/${CARGO_NEXTEST_RELEASE}/${CARGO_NEXTEST_RELEASE}-x86_64-unknown-linux-gnu.tar.gz"
-      echo "32d1d8c0567b7a80bee2bad8bb09125c846da96bc009b2de11ec08557290c770  /tmp/cargo-nextest.tar.gz" | sha256sum -c -
+      echo "d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a  /tmp/cargo-nextest.tar.gz" | sha256sum -c -
       tar -xzf /tmp/cargo-nextest.tar.gz -C "$HOME/.cargo/bin" cargo-nextest
       cargo nextest --version
 
