@@ -2376,6 +2376,16 @@ struct UiState {
     /// PRD #92 F1 widened this from 2 to 3 options; Detach remains the
     /// default so the existing muscle memory does not become destructive.
     quit_confirm_selected: usize,
+    /// PRD #1790: what Stop's restart does to each agent, by this build's
+    /// forecast over the local state directory, shown in the quit dialog;
+    /// empty until it is read, and when nothing could be read.
+    quit_forecast: Vec<(String, crate::interrupted_work::ComesBack)>,
+    /// Where the forecast's background read puts it; `None` while the quit
+    /// dialog is closed.
+    quit_forecast_slot: Option<QuitForecastSlot>,
+    /// Whether the quit dialog reads the forecast at all: set by the running
+    /// TUI only, so a render test reads no state directory.
+    forecasts_live: bool,
     /// PRD #241 M3: selected option in the close-confirmation modal
     /// (0=Cancel, 1=Close). Only meaningful when `mode == CloseConfirm`; it is
     /// re-seeded to the Cancel default every time the dialog is armed.
@@ -2546,6 +2556,11 @@ struct RestartNotice {
     agents: Vec<(StoppedIdentity, crate::daemon_client::StoppedAgent)>,
     /// The first line of the list the overlay shows.
     scroll: usize,
+    /// PRD #1790 (§3.3): the notice built from the attached daemon's
+    /// automatic restore ([`crate::interrupted_work::auto_restore_notice`]),
+    /// which replaces "these agents were stopped" when the daemon brought
+    /// agents back on its own.
+    auto: Option<String>,
 }
 
 impl RestartNotice {
@@ -2555,9 +2570,13 @@ impl RestartNotice {
         crate::daemon_client::agents_stopped_by_restart_notice(&self.agent_names())
     }
 
-    /// What the footer shows: the first names, and how many more there are.
+    /// What the footer shows: the first names, and how many more there are;
+    /// or the automatic restore's notice (PRD #1790).
     fn summary(&self) -> String {
-        crate::daemon_client::agents_stopped_by_restart_summary(&self.agent_names())
+        match &self.auto {
+            Some(auto) => auto.clone(),
+            None => crate::daemon_client::agents_stopped_by_restart_summary(&self.agent_names()),
+        }
     }
 
     fn agent_names(&self) -> Vec<crate::daemon_client::StoppedAgent> {
@@ -2821,6 +2840,9 @@ impl UiState {
             config_gen_exists: None,
             config_gen_selected: 0,
             quit_confirm_selected: 0,
+            quit_forecast: Vec::new(),
+            quit_forecast_slot: None,
+            forecasts_live: false,
             close_confirm: CloseConfirmState::default(),
             close_confirm_target: None,
             stop_confirm_selected: 0,
@@ -6340,6 +6362,9 @@ pub enum Action {
     HideInterruptedWork,
     /// PRD #1790 stage 2: a key or click in the interrupted work list.
     InterruptedWork(interrupted_work_view::Press),
+    /// PRD #1790 decision D4: send the selected card's agent its held saved
+    /// task (default `T`).
+    SendSavedTask,
     /// Issue #1635: open the upgrade dialog. Shared by the `open_upgrade` key
     /// (default `u`) and a click on the footer's update badge.
     OpenUpgrade,
@@ -10257,6 +10282,11 @@ fn handle_normal_key(
     {
         return Action::HideInterruptedWork;
     }
+    // PRD #1790 decision D4: Send saved task (default `T`), while the daemon
+    // holds a saved task for an agent it started over.
+    if interrupted_work_view::holds_saved_task(ui) && kb.matches(KbAction::SendSavedTask, &key) {
+        return Action::SendSavedTask;
+    }
     // Issue #1635: open the upgrade dialog the footer badge names (default
     // `u`), shared with a click on the badge.
     if pressed(KbAction::OpenUpgrade) {
@@ -13774,6 +13804,12 @@ fn dispatch_action(
             interrupted_work_view::open(ui, &snapshot.stream_incarnation)
         }
         Action::HideInterruptedWork => interrupted_work_view::hide_footer(ui),
+        Action::SendSavedTask => {
+            let agent = selected_id
+                .and_then(|sid| snapshot.sessions.get(sid))
+                .and_then(|session| session.agent_id.clone());
+            interrupted_work_view::send_saved_task(ui, agent.as_deref());
+        }
         Action::InterruptedWork(press) => interrupted_work_view::press(ui, press),
         Action::RestartNoticeScroll(by) => {
             if let Some(notice) = ui.restart_notice.as_mut() {
@@ -14210,17 +14246,51 @@ pub fn should_defer_saved_agent_restore(
     interrupted: &crate::interrupted_work::InterruptedList,
     launches: &[crate::launch_records::LaunchRecord],
 ) -> bool {
+    let matches = |record: &crate::launch_records::LaunchRecord| {
+        record.cwd.as_deref() == Some(saved.dir.as_str())
+            && record.command.as_deref() == Some(saved.command.as_str())
+    };
+    // PRD #1790 §1.5: an agent the daemon's automatic restore claimed is
+    // brought back by the daemon, restored or not, so the saved pane is not
+    // started beside it.
+    if let Some(auto) = interrupted.auto_restore.as_ref()
+        && launches.iter().any(|record| {
+            matches(record)
+                && auto
+                    .claimed
+                    .iter()
+                    .any(|claimed| *claimed == record.attempt.to_string())
+        })
+    {
+        return true;
+    }
     interrupted.items.iter().any(|item| {
         item.agents.iter().any(|agent| {
             agent.restore == crate::interrupted_work::RestoreVerdict::Resume
                 && launches.iter().any(|record| {
-                    record.work == item.id
-                        && record.attempt == agent.attempt
-                        && record.cwd.as_deref() == Some(saved.dir.as_str())
-                        && record.command.as_deref() == Some(saved.command.as_str())
+                    record.work == item.id && record.attempt == agent.attempt && matches(record)
                 })
         })
     })
+}
+
+/// PRD #1790 §1.5: whether every agent the daemon runs now is one its
+/// automatic restore brought back, so the saved workspace is applied pane by
+/// pane (each claimed agent skipped) rather than not at all. False when the
+/// daemon runs no agent, any other agent, or did not restore on its own.
+fn hydration_is_automatic_restore(
+    list: &crate::interrupted_work::InterruptedList,
+    records: &[crate::agent_pty::AgentRecord],
+) -> bool {
+    let Some(auto) = list.auto_restore.as_ref() else {
+        return false;
+    };
+    !records.is_empty()
+        && records.iter().all(|record| {
+            auto.outcomes
+                .iter()
+                .any(|outcome| outcome.successor_agent.as_deref() == Some(record.id.as_str()))
+        })
 }
 
 /// The bound on the interrupted work list the saved-workspace restore asks
@@ -14266,10 +14336,26 @@ fn saved_restore_deferral(
             )
             .with_protocol_gate();
             handle.block_on(async {
-                tokio::time::timeout(
-                    SAVED_RESTORE_LIST_TIMEOUT,
-                    client.list_interrupted_work(false, None),
-                )
+                tokio::time::timeout(SAVED_RESTORE_LIST_TIMEOUT, async {
+                    // PRD #1790 §1.5: a daemon still planning its automatic
+                    // restore has not said what it claims yet; ask again
+                    // within the bound.
+                    loop {
+                        let answer = client.list_interrupted_work(false, None).await;
+                        let planning = matches!(
+                            &answer,
+                            Ok(crate::daemon_client::GatedQuery::Answered(list))
+                                if list.auto_restore.as_ref().is_some_and(|auto| {
+                                    auto.phase
+                                        == crate::interrupted_work::AutoRestorePhase::Planning
+                                })
+                        );
+                        if !planning {
+                            return answer;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                    }
+                })
                 .await
                 .ok()
             })
@@ -14328,7 +14414,13 @@ pub fn saved_restore_deferral_from(
             .iter()
             .any(|agent| agent.restore == crate::interrupted_work::RestoreVerdict::Resume)
     });
-    if !offers_resume {
+    // PRD #1790 §1.5: or the daemon's automatic restore claimed agents, whose
+    // items may already have left the list.
+    let claims = list
+        .auto_restore
+        .as_ref()
+        .is_some_and(|auto| !auto.claimed.is_empty());
+    if !offers_resume && !claims {
         return Ok(None);
     }
     let launches = read_launches()
@@ -15744,6 +15836,7 @@ pub fn run_tui(
 
     let mut tick: u64 = 0;
     let mut ui = UiState::new(config, keybindings);
+    ui.forecasts_live = true;
     // PRD #385: where a pane selection is copied to. Created here so the
     // native clipboard, once opened at the first copy, lives as long as the
     // deck does (X11/Wayland serve a copy from the process that made it).
@@ -16251,7 +16344,33 @@ pub fn run_tui(
     // panes (fresh daemon / crash recovery) do we load and apply the snapshot.
     // The precedence decision lives in the pure `should_apply_snapshot` seam so
     // it stays structural (any hydrated managed_pane_id) rather than flag-driven.
-    let apply_snapshot = should_apply_snapshot(&state.blocking_read());
+    let mut apply_snapshot = should_apply_snapshot(&state.blocking_read());
+    // PRD #1790 §1.5: a daemon whose every agent is one its automatic restore
+    // brought back has not taken over the saved workspace; it is applied pane
+    // by pane, each agent the restore claimed skipped, so saved shells and
+    // other panes come back too.
+    let mut preread: Option<(config::SavedSession, _)> = None;
+    if !apply_snapshot {
+        let saved = config::SavedSession::load();
+        if let Some(deferral) = saved_restore_deferral(&saved)
+            && let Ok(handle) = tokio::runtime::Handle::try_current()
+        {
+            let client = crate::daemon_client::DaemonClient::new(
+                crate::endpoint_resolve::client_attach_socket_path(),
+            );
+            let records = handle
+                .block_on(async {
+                    tokio::time::timeout(SAVED_RESTORE_LIST_TIMEOUT, client.list_agents()).await
+                })
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default();
+            if hydration_is_automatic_restore(&deferral.0, &records) {
+                apply_snapshot = true;
+                preread = Some((saved, Some(deferral)));
+            }
+        }
+    }
     if apply_snapshot {
         // Ensure the terminal has up-to-date dimensions before we resize
         // any PTYs — without this, get_frame().area() may return stale or
@@ -16263,11 +16382,17 @@ pub fn run_tui(
         // when the restore gate (`apply_snapshot`) is true, so it can't be folded
         // into the unconditional read without entangling the gate. Two loads by
         // design; see the note at the top-of-function read.
-        let saved = config::SavedSession::load();
         // PRD #1790 stage 3: a saved agent the daemon can resume is left for
         // the restore question rather than started blank, when the deck can
         // read the interrupted work list now; otherwise it starts fresh.
-        let restore_deferral = saved_restore_deferral(&saved);
+        let (saved, restore_deferral) = match preread.take() {
+            Some(read) => read,
+            None => {
+                let saved = config::SavedSession::load();
+                let deferral = saved_restore_deferral(&saved);
+                (saved, deferral)
+            }
+        };
         // PRD #89 M2b.3 — the first orchestration tab rebuilt from the snapshot,
         // so we can land on it (start cursor) after the loop rather than snapping
         // back to the dashboard — mirroring the hydration block's landing logic.
@@ -19932,7 +20057,53 @@ fn render_overlays(frame: &mut Frame, ui: &mut UiState) {
 
 /// Draw the open modal overlay in `area`, recording its click targets on `ui`.
 /// The restart notice's own list is drawn by [`render_overlays`].
+/// The quit dialog's forecast, read off the event loop.
+type QuitForecastSlot =
+    std::sync::Arc<std::sync::Mutex<Option<Vec<(String, crate::interrupted_work::ComesBack)>>>>;
+
+/// PRD #1790: start reading the quit dialog's forecast when it opens, take
+/// it once read, and forget it when the dialog closes.
+fn follow_quit_forecast(ui: &mut UiState) {
+    if ui.mode != UiMode::QuitConfirm {
+        ui.quit_forecast_slot = None;
+        ui.quit_forecast.clear();
+        return;
+    }
+    if !ui.forecasts_live {
+        return;
+    }
+    match &ui.quit_forecast_slot {
+        None => {
+            let slot: QuitForecastSlot = Default::default();
+            let filled = std::sync::Arc::clone(&slot);
+            let _ = std::thread::Builder::new()
+                .name("quit-forecast".into())
+                .spawn(move || {
+                    let lines = crate::auto_restore::local_forecast(&config::state_dir())
+                        .map(|forecast| {
+                            forecast
+                                .agents
+                                .into_iter()
+                                .map(|agent| (agent.label.unwrap_or(agent.id), agent.comes_back))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    if let Ok(mut slot) = filled.lock() {
+                        *slot = Some(lines);
+                    }
+                });
+            ui.quit_forecast_slot = Some(slot);
+        }
+        Some(slot) => {
+            if let Some(lines) = slot.lock().ok().and_then(|mut slot| slot.take()) {
+                ui.quit_forecast = lines;
+            }
+        }
+    }
+}
+
 fn draw_modal(frame: &mut Frame, area: Rect, ui: &mut UiState) {
+    follow_quit_forecast(ui);
     if ui.mode == UiMode::Help {
         ui.modal_button_rects = render_help_overlay(frame, area, &ui.keybindings);
     }
@@ -20009,7 +20180,12 @@ fn draw_modal(frame: &mut Frame, area: Rect, ui: &mut UiState) {
         ));
     }
     if ui.mode == UiMode::QuitConfirm {
-        confirmation = Some(render_quit_confirm(frame, area, ui.quit_confirm_selected));
+        confirmation = Some(render_quit_confirm(
+            frame,
+            area,
+            ui.quit_confirm_selected,
+            &ui.quit_forecast,
+        ));
     }
     if ui.mode == UiMode::CloseConfirm {
         confirmation = Some(render_close_confirm(frame, area, &ui.close_confirm));
@@ -22209,6 +22385,9 @@ impl ConfirmLayout {
     }
 }
 
+/// PRD #1790: the quit dialog's heading for Stop's restart forecast.
+const QUIT_FORECAST_HEADING: &str = "When the deck starts again after Stop:";
+
 const QUIT_CONFIRM: ConfirmLayout = ConfirmLayout {
     rows: 10,
     first_choice: 3,
@@ -22497,9 +22676,40 @@ fn refuse_undrawn_pick(key: &KeyEvent, ui: &UiState) -> Option<Action> {
     (!drawn || !shown.contains(choice)).then_some(Action::Continue)
 }
 
-fn render_quit_confirm(frame: &mut Frame, area: Rect, selected: usize) -> ConfirmDrawing {
+fn render_quit_confirm(
+    frame: &mut Frame,
+    area: Rect,
+    selected: usize,
+    forecast: &[(String, crate::interrupted_work::ComesBack)],
+) -> ConfirmDrawing {
     let popup_width = 64u16.min(area.width.saturating_sub(4));
-    let popup_height = QUIT_CONFIRM.popup_height(0, area);
+    // PRD #1790: under the choices, what Stop's restart does to each agent,
+    // each line cut to the popup.
+    let forecast_lines: Vec<String> = if forecast.is_empty() {
+        Vec::new()
+    } else {
+        let width = usize::from(popup_width.saturating_sub(2 + 4));
+        std::iter::once(QUIT_FORECAST_HEADING.to_string())
+            .chain(forecast.iter().map(|(label, comes_back)| {
+                truncate_with_ellipsis(
+                    &format!(
+                        "  {}",
+                        crate::interrupted_work::forecast_line(
+                            &crate::untrusted_text::escape_control_and_bidi(label),
+                            Some(comes_back),
+                        )
+                    ),
+                    width,
+                )
+            }))
+            .collect()
+    };
+    let extra = if forecast_lines.is_empty() {
+        0
+    } else {
+        u16::try_from(forecast_lines.len() + 1).unwrap_or(u16::MAX)
+    };
+    let popup_height = QUIT_CONFIRM.popup_height(extra, area);
     let x = (area.width.saturating_sub(popup_width)) / 2;
     let y = (area.height.saturating_sub(popup_height)) / 2;
     let popup_area = Rect::new(x, y, popup_width, popup_height);
@@ -22541,6 +22751,14 @@ fn render_quit_confirm(frame: &mut Frame, area: Rect, selected: usize) -> Confir
             format!("  {cursor} {label:<7} \u{2014} {desc}"),
             style,
         ));
+    }
+    if !forecast_lines.is_empty() {
+        text.push(Line::from(""));
+        text.extend(
+            forecast_lines
+                .into_iter()
+                .map(|line| Line::styled(format!("  {line}"), text_primary())),
+        );
     }
 
     text.push(Line::from(""));
@@ -24226,11 +24444,17 @@ fn render_restart_notice_overlay(
     keybindings: &KeybindingConfig,
     interrupted_hint: Option<String>,
 ) -> Vec<(Action, Rect)> {
-    let entries: Vec<String> = notice
-        .agents
-        .iter()
-        .map(|(_, agent)| agent.to_string())
-        .collect();
+    // PRD #1790 (§3.3): with the automatic restore's notice, its sentences
+    // are the overlay's opening words and no stopped agent is listed.
+    let entries: Vec<String> = if notice.auto.is_some() {
+        Vec::new()
+    } else {
+        notice
+            .agents
+            .iter()
+            .map(|(_, agent)| agent.to_string())
+            .collect()
+    };
     // As wide as the widest entry needs, from the list's usual width up to
     // `RESTART_NOTICE_LIST_MAX_WIDTH`, and never wider than the frame.
     let widest = entries
@@ -24246,8 +24470,12 @@ fn render_restart_notice_overlay(
     // Inside the border, an entry's first row is indented by two columns and
     // its continuation rows by four.
     let text_width = usize::from(popup_width.saturating_sub(2 + 4));
+    let opening_text = match &notice.auto {
+        Some(auto) => auto.clone(),
+        None => format!("{}:", crate::daemon_client::AGENTS_STOPPED_BY_RESTART),
+    };
     let opening = crate::upgrade_dialog::wrap(
-        &format!("{}:", crate::daemon_client::AGENTS_STOPPED_BY_RESTART),
+        &opening_text,
         usize::from(popup_width.saturating_sub(2 + 2)),
     );
     // Each visual row of the list, with the index of the agent it belongs to.
@@ -27410,9 +27638,22 @@ pub fn render_quit_confirm_to_buffer(
     width: u16,
     height: u16,
 ) -> ratatui::buffer::Buffer {
+    render_quit_confirm_forecast_to_buffer(selected, &[], width, height)
+}
+
+/// PRD #1790: [`render_quit_confirm_to_buffer`] with Stop's restart forecast:
+/// each `(label, comes_back)` is one running agent and what the restart does
+/// to it, as the running quit dialog shows it under its choices. An empty
+/// `forecast` draws the dialog as before.
+pub fn render_quit_confirm_forecast_to_buffer(
+    selected: usize,
+    forecast: &[(String, crate::interrupted_work::ComesBack)],
+    width: u16,
+    height: u16,
+) -> ratatui::buffer::Buffer {
     draw_to_buffer(width, height, |frame| {
         let frame_area = frame.area();
-        render_quit_confirm(frame, frame_area, selected);
+        render_quit_confirm(frame, frame_area, selected, forecast);
     })
 }
 
