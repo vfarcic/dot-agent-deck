@@ -7,6 +7,8 @@ This repository can use [RWX](https://www.rwx.com) in two places, each behind it
 | Linux CI backend for pull requests | the file `.github/ci-backend` | `rwx` | `gha`, or delete the file |
 | test commands of `cargo xtask affected-checks --run` in an RWX sandbox | the environment variable `DAD_REMOTE_EXEC` | `rwx` | unset |
 
+**Both switches are off since 2026-12-01**, because RWX's credits were running out: `.github/ci-backend` says `gha`, `DAD_REMOTE_EXEC` was removed from the maintainer's shell and systemd user environment, and `RWX: linux` was dropped from `scripts/apply-branch-protection.sh`'s default list (and the agent reviewer's fallback list). It leaves the live `main` ruleset only when an admin re-applies that script, a separate step after the change merges; read the ruleset back with `gh api repos/vfarcic/dot-agent-deck/rules/branches/main` to see whether it still lists `RWX: linux`. Until then it stays required, and RWX's GitHub trigger in `.rwx/ci.yml` keeps reporting it on each pull request as a pass within seconds (its `backend` task, like `ci.yml`'s, needs both the head and the base to say `rwx` before it does any work), so pull requests are not blocked. RWX's daily `main-tool-caches` cron run is removed from `.rwx/ci.yml` while RWX is off, since even a run with nothing to do starts and bills; `.rwx/release-lib.yml` applies the same head-and-base rule. To turn RWX back on, flip the file, restore that cron from git history (`git log -S main-tool-caches -- .rwx/ci.yml`), add `RWX: linux` back to `REQUIRED_CHECKS` in `scripts/apply-branch-protection.sh` **and** to `FALLBACK_REQUIRED_CONTEXTS` in `.github/scripts/pr_review_common.py` (a linkage-check test keeps the two equal), merge that, and re-apply the ruleset, as [What to know before turning it on](#what-to-know-before-turning-it-on) says.
+
 ## The CI backend switch
 
 **Where each job runs.** `.github/ci-backend` decides which system runs a **pull request's** Linux jobs. Pushes to `main` run everything on GitHub Actions whatever the file says, so `main`'s post-merge verification and the cache saves from #1743 never depend on RWX.
@@ -33,7 +35,7 @@ The exceptions, and why:
 - **RWX** (`.rwx/ci.yml`): the `backend` task reads the file. Unless it says `rwx`, every check task is skipped and the run passes in seconds, so RWX's check, `RWX: linux`, can be required whichever side is active.
 - **Both skip the same jobs for the same change**: `scripts/ci-changes.sh` holds the path classification (a Renovate PR touching only the devbox or flake files, whether the change feeds the binary, whether the manifests changed), and both call it. GitHub Actions takes the PR's files from the API (a renamed file by both its paths); RWX computes them against the merge-base with the PR's base with `git diff --no-renames`, which is the same list.
 
-Flipping the switch is a one-line pull request, and it takes effect on that pull request itself.
+Flipping the switch is a one-line pull request. `ci.yml` moves a pull request's Linux jobs to RWX only when both the pull request's head and its base say `rwx` (since PR #2633), so turning RWX off takes effect on the flipping pull request itself, while turning it on takes effect from the next pull request cut from or merged with the updated `main`. Reading the head alone let a branch that said `rwx` skip the GitHub Actions Linux jobs when nothing required `RWX: linux`.
 
 ### What to know before turning it on
 

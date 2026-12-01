@@ -216,6 +216,14 @@ jobs:
           # would make GHA skip its Linux jobs while RWX, reading `gha` at
           # the head, skipped its own, and nothing would run.
           SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          # The base branch's copy as well (2026-12-01, PR #2633): a pull
+          # request runs on RWX only when BOTH its head and its base say
+          # `rwx`. Read at the head alone, a branch cut while `main` said `rwx`
+          # (or one that sets the file itself) would skip the required Linux
+          # jobs here once `RWX: linux` is no longer required, and merge with
+          # no Linux test run at all. Turning RWX on therefore takes effect
+          # from the pull request after the one that flips `main`.
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           EVENT: ${{ github.event_name }}
           # Issue #2090: on a manual run, `linux_jobs=false` means the Linux
           # half ran on RWX already, which is what `rwx` means here, so every
@@ -229,7 +237,10 @@ jobs:
             file=$(gh api -H 'Accept: application/vnd.github.raw' \
               "repos/$REPO/contents/.github/ci-backend?ref=$SHA" 2>/dev/null \
               | tr -d '[:space:]' || true)
-            [ "$file" = rwx ] && backend=rwx
+            base=$(gh api -H 'Accept: application/vnd.github.raw' \
+              "repos/$REPO/contents/.github/ci-backend?ref=$BASE_SHA" 2>/dev/null \
+              | tr -d '[:space:]' || true)
+            [ "$file" = rwx ] && [ "$base" = rwx ] && backend=rwx
           fi
           if [ "$EVENT" = workflow_dispatch ] && [ "$LINUX_JOBS" = false ]; then
             backend=rwx

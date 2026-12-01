@@ -12891,7 +12891,7 @@ emit("form.created", {{ form: {{ id: "frm_2", sessionID: "rootA", title: "Later"
 await sleep(400);
 emit("form.replied", {{ id: "frm_2", sessionID: "rootA", answer: {{ x: "typed" }} }});
 await sleep(400);
-const sleepers = execSync("ps -eo args").toString().split(String.fromCharCode(10)).filter((l) => l.includes("sleep 37")).length;
+const sleepers = execSync("ps -eo args", {{ maxBuffer: 64 * 1024 * 1024 }}).toString().split(String.fromCharCode(10)).filter((l) => l.includes("sleep 37")).length;
 cleanup?.();
 console.log(JSON.stringify({{ replies, sleepers }}));
 process.exit(0);
@@ -13100,7 +13100,7 @@ const cleanup = await mod.setup(api);
 for (let n = 1; n <= 20; n++) {{
   handlers.get("form.created")?.({{ type: "form.created", data: {{ form: {{ id: "frm_" + n, sessionID: "s1", title: "Q" + n, fields: [{{ key: "ok", type: "boolean" }}] }} }} }});
 }}
-const count = () => execSync("ps -eo args").toString().split(String.fromCharCode(10)).filter((l) => l.includes("sleep 39")).length;
+const count = () => execSync("ps -eo args", {{ maxBuffer: 64 * 1024 * 1024 }}).toString().split(String.fromCharCode(10)).filter((l) => l.includes("sleep 39")).length;
 // Poll rather than sleep a fixed time: on a loaded box sixteen children can
 // take longer than any fixed wait to start, and unloading before they have
 // started makes them look never spawned (issue #2095's gate run). The extra

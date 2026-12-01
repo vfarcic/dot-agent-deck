@@ -63,9 +63,17 @@ tasks:
     run: |
       set -euo pipefail
       active=true
-      if [ "$TRIGGER" = pull_request ] \
-          && [ "$(tr -d '[:space:]' < .github/ci-backend 2>/dev/null)" != rwx ]; then
-        active=false
+      # Head AND base must say `rwx`, the rule ci.yml's and .rwx/ci.yml's
+      # `backend` steps apply (PR #2633); an unreadable base counts as `gha`.
+      if [ "$TRIGGER" = pull_request ]; then
+        head_backend=$(tr -d '[:space:]' < .github/ci-backend 2>/dev/null || true)
+        base_backend=""
+        if [ -n "$BASE_SHA" ] && git fetch -q origin "$BASE_SHA" 2>/dev/null; then
+          base_backend=$(git show "$BASE_SHA:.github/ci-backend" 2>/dev/null | tr -d '[:space:]' || true)
+        fi
+        if [ "$head_backend" != rwx ] || [ "$base_backend" != rwx ]; then
+          active=false
+        fi
       fi
       files=""
       if [ "$TRIGGER" = pull_request ] && [ -n "$BASE_SHA" ]; then
