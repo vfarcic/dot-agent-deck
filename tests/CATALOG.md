@@ -18222,8 +18222,8 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 
 ##### fleet-view/typed/010 — A Fleet press reaches a dispatcher launched through a wrapper.
 - **Layer:** L2 native composer, daemon, hooks, CLI and attach, lane 1 (`tests/e2e_typed_delivery.rs`).
-- **Agent:** synthetic Claude Code dispatcher, explicitly declared at spawn, launched directly as a control and through a shell wrapper.
-- **Asserts:** with production probe rollout and no editor-probe assumption, a human seed turn followed by an idle, empty composer allows the exact Fleet button text and updated-view line to arrive as one further submitted turn and read delivered within 40 seconds in both launch configurations.
+- **Agent:** synthetic Claude Code dispatcher, explicitly declared at spawn, launched directly as a control, through a shell wrapper, and through a non-shell launcher executable modelling devbox run.
+- **Asserts:** with production probe rollout and no editor-probe assumption, a human seed turn followed by an idle, empty composer allows the exact Fleet button text and updated-view line to arrive as one further submitted turn and read delivered within 40 seconds in the direct, shell-wrapper and non-shell-launcher configurations.
 - **Does not assert:** live Claude execution, screen-reader mode, undeclared wrappers, or desktop drawing.
 - **Platform coverage:** linux.
 

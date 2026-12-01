@@ -14,6 +14,7 @@ use live::{Fixture, WAIT};
 use serde_json::{Value, json};
 use spec::spec;
 use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::process::Output;
 use std::time::Duration;
 
@@ -419,45 +420,65 @@ fn typed_009_cancelled_waiting_press_is_never_typed() {
     assert!(turns(&f).is_empty());
 }
 
+fn wrapper_control(program: Option<&str>, launch: &str) {
+    let env = [ENV[0], ("DOT_AGENT_DECK_E2E_ASSUME_EDITOR_PROBE", "")];
+    // `agent = "claude"` on an orchestration role becomes StartAgent's
+    // agent_type. Both fixture constructors send that declaration;
+    // the wrapped commands hide the executable behind a launcher.
+    let f = if let Some(program) = program {
+        Fixture::dispatcher_through("claude", program, &env)
+    } else {
+        Fixture::dispatcher("claude", &env)
+    };
+    f.hook_event("session_start");
+    let mut human = f.connect();
+    human.write("Human seed turn\r");
+    assert_turns(&f, &["Human seed turn".to_owned()]);
+    f.hook_event("idle");
+
+    let shown = "Handle the wrapper press";
+    let entry = publish_view(&f, shown);
+    let result = accepted(&request(
+        &f,
+        control(&entry, shown, json!({})),
+        "typed-wrapper-control",
+    ));
+    let id = result["delivery_id"].as_str().unwrap();
+    let text = format!("{shown}\n{UPDATE}");
+    assert!(
+        common::wait_until(Duration::from_secs(40), || {
+            turns(&f) == ["Human seed turn".to_owned(), text.clone()]
+                && delivery(&f, id)["typed_state"] == "delivered"
+        }),
+        "a Fleet press must reach the idle, empty dispatcher as an exact typed turn and read delivered within 40s (launch={launch}); turns {:?}; delivery {}; screen {}",
+        turns(&f),
+        delivery(&f, id),
+        f.screen()
+    );
+    assert_turns(&f, &["Human seed turn".to_owned(), text]);
+}
+
 /// Scenario: Launch an explicitly declared Claude dispatcher directly and then through a shell wrapper, using production probe rollout. After a human submits a seed turn and the composer is idle and empty, a Fleet button must arrive as one exact typed turn and read delivered in both cases.
 #[test]
 #[spec("fleet-view/typed/010")]
 fn typed_010_wrapper_launched_dispatcher_receives_a_pressed_control() {
-    for wrapped in [false, true] {
-        let env = [ENV[0], ("DOT_AGENT_DECK_E2E_ASSUME_EDITOR_PROBE", "")];
-        // `agent = "claude"` on an orchestration role becomes StartAgent's
-        // agent_type. Both fixture constructors send that declaration;
-        // only the wrapped command hides the executable behind a shell.
-        let f = if wrapped {
-            Fixture::dispatcher_through("claude", "sh -c 'exec \"$@\"' dispatcher-wrapper", &env)
-        } else {
-            Fixture::dispatcher("claude", &env)
-        };
-        f.hook_event("session_start");
-        let mut human = f.connect();
-        human.write("Human seed turn\r");
-        assert_turns(&f, &["Human seed turn".to_owned()]);
-        f.hook_event("idle");
+    wrapper_control(None, "direct");
+    wrapper_control(
+        Some("sh -c 'exec \"$@\"' dispatcher-wrapper"),
+        "shell-wrapper",
+    );
+}
 
-        let shown = "Handle the wrapper press";
-        let entry = publish_view(&f, shown);
-        let result = accepted(&request(
-            &f,
-            control(&entry, shown, json!({})),
-            "typed-wrapper-control",
-        ));
-        let id = result["delivery_id"].as_str().unwrap();
-        let text = format!("{shown}\n{UPDATE}");
-        assert!(
-            common::wait_until(Duration::from_secs(40), || {
-                turns(&f) == ["Human seed turn".to_owned(), text.clone()]
-                    && delivery(&f, id)["typed_state"] == "delivered"
-            }),
-            "a Fleet press must reach the idle, empty dispatcher as an exact typed turn and read delivered within 40s (wrapped={wrapped}); turns {:?}; delivery {}; screen {}",
-            turns(&f),
-            delivery(&f, id),
-            f.screen()
-        );
-        assert_turns(&f, &["Human seed turn".to_owned(), text]);
-    }
+/// Scenario: Launch an explicitly declared Claude dispatcher directly and through a non-shell launcher executable that execs the same stand-in, modelling devbox run. After a human submits a seed turn and leaves the composer idle and empty, a Fleet press must arrive as one exact typed turn and read delivered with production probe rollout in both cases.
+#[test]
+#[spec("fleet-view/typed/010")]
+fn typed_010_launcher_run_dispatcher_receives_a_pressed_control() {
+    let dir = common::harness_tempdir().expect("launcher fixture directory");
+    let launcher = dir.path().join("dispatcher-launcher");
+    fs::write(&launcher, "#!/bin/sh\nexec \"$@\"\n").unwrap();
+    fs::set_permissions(&launcher, fs::Permissions::from_mode(0o700)).unwrap();
+    let program = format!("'{}'", launcher.to_str().unwrap().replace('\'', "'\\''"));
+
+    wrapper_control(None, "direct");
+    wrapper_control(Some(&program), "non-shell-launcher");
 }

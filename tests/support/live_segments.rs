@@ -109,7 +109,7 @@ pub struct Fixture {
     hosted: Option<Hosted>,
     /// A program the pane's command runs the native fixture through
     /// ([`Self::absent_through`]).
-    through: Option<&'static str>,
+    through: Option<String>,
     /// The pane's `CODEX_HOME`, under the daemon's HOME, which is also the
     /// pane's working directory ([`DEFAULT_CODEX_HOME`]).
     codex_home: &'static str,
@@ -275,11 +275,7 @@ impl Fixture {
 
     /// A declared dispatcher below a wrapper, with production probe rollout
     /// and no editor-probe assumption or process-discovery seam.
-    pub fn dispatcher_through(
-        kind: &'static str,
-        program: &'static str,
-        extra: &[(&str, &str)],
-    ) -> Self {
+    pub fn dispatcher_through(kind: &'static str, program: &str, extra: &[(&str, &str)]) -> Self {
         Self::seeded(
             kind,
             extra,
@@ -418,7 +414,7 @@ impl Fixture {
         assumed: bool,
         launcher: Option<Launcher>,
         hosted: Option<Hosted>,
-        through: Option<&'static str>,
+        through: Option<&str>,
         codex_home: &'static str,
         files: &[(&str, &str)],
         dispatcher: bool,
@@ -679,7 +675,7 @@ impl Fixture {
             codex_pane: codex_pane_env,
             launcher,
             hosted,
-            through,
+            through: through.map(str::to_owned),
             codex_home,
             dispatcher,
         };
@@ -752,7 +748,7 @@ impl Fixture {
                 "{} --discovery-fixture",
                 quote(&self.exe.parent().unwrap().join("launcher"))
             )
-        } else if let Some(program) = self.through {
+        } else if let Some(program) = &self.through {
             format!("{program} {} --live-segments-fixture", quote(&self.exe))
         } else {
             format!("{} --live-segments-fixture", quote(&self.exe))
