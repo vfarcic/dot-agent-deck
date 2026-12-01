@@ -1449,11 +1449,83 @@ pub(crate) fn lock_config_edit_by(
     }
 }
 
+/// What [`folder_mode_refusal`] judges a folder by: its mode, owner and group.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug)]
+struct FolderFacts {
+    mode: u32,
+    uid: u32,
+    gid: u32,
+}
+
+/// Why [`folder_mode_refusal`] refused a folder, and what the user can do.
+#[cfg(unix)]
+#[derive(Debug)]
+struct FolderRefusal {
+    why: String,
+    remedy: &'static str,
+}
+
+/// Whether a user other than `me` could change a folder on the strict
+/// writer's path, by its mode bits and owner. Refused:
+///
+/// - a folder **writable by every user** (`o+w`) without the sticky bit;
+/// - a folder **writable by its group** (`g+w`) without the sticky bit, unless
+///   that group is `me`'s **private group** — the user's primary group, named
+///   after the user, with no other account in it, which is the group a
+///   Debian/Ubuntu `umask 002` leaves writable on the folders the user creates
+///   with the default mode (`private_group`, from
+///   `platform::paths::effective_private_group`, the policy the hook-binary
+///   resolver and the dispatched-task save already use). OpenSSH's
+///   `StrictModes` refuses such a folder upstream; Debian's `user-group-modes`
+///   patch accepts it for the same reason this does: no other account the
+///   account database lists can write through that group;
+/// - a folder **owned by anyone but `me` and root**, sticky or not.
+///
+/// Where the group's membership cannot be read (no group entry, a lookup that
+/// fails) `private_group` answers `None` and a group-writable folder is
+/// refused. "No other account" is read from the group's member list and from
+/// the accounts the account database enumerates with it as their primary
+/// group; an account a directory service does not enumerate (SSSD's default)
+/// is not seen. Mode bits only: an ACL granting another user write is not
+/// seen here. `private_group` is called only for a group-writable folder that
+/// is not sticky.
+#[cfg(unix)]
+fn folder_mode_refusal(
+    folder: FolderFacts,
+    me: u32,
+    private_group: impl FnOnce() -> Option<u32>,
+) -> Option<FolderRefusal> {
+    let sticky = folder.mode & 0o1000 != 0;
+    if !sticky && folder.mode & 0o002 != 0 {
+        return Some(FolderRefusal {
+            why: "every user can write to it".into(),
+            remedy: "make it writable only by you",
+        });
+    }
+    if !sticky && folder.mode & 0o020 != 0 && private_group() != Some(folder.gid) {
+        return Some(FolderRefusal {
+            why: format!(
+                "it is writable by group {}, which is not a group only you are in",
+                crate::platform::paths::group_label(folder.gid)
+            ),
+            remedy: "make it writable only by you",
+        });
+    }
+    if folder.uid != me && folder.uid != 0 {
+        return Some(FolderRefusal {
+            why: "it belongs to another user".into(),
+            remedy: "keep the config in folders that are yours",
+        });
+    }
+    None
+}
+
 /// Issue #2399 re-audit 5: a folder on the config's path that a user other
-/// than this one could change — group- or world-writable without the sticky
-/// bit, or owned by someone other than this user and root — named with the
-/// reason. Such a folder lets another user swap the file between the save's
-/// checks and its rename, so a strict save refuses there.
+/// than this one could change, named with the reason
+/// ([`folder_mode_refusal`] has the rule). Such a folder lets another user
+/// swap the file between the save's checks and its rename, so a strict save
+/// refuses there.
 ///
 /// The path is resolved here, one component at a time from the root (a
 /// relative one from the current folder), following each link where it is
@@ -1488,6 +1560,9 @@ fn folder_others_can_change(configured: &Path) -> Result<(), String> {
         |dir: &Path| home.as_deref() == Some(dir) || home_as_named.as_deref() == Some(dir);
     // SAFETY: `geteuid` takes no arguments and cannot fail.
     let me = unsafe { libc::geteuid() };
+    // Looked up once, and only when a group-writable folder is met: the
+    // lookup enumerates the account database.
+    let mut private_group: Option<Option<u32>> = None;
     let mut judged: HashSet<PathBuf> = HashSet::new();
     let mut judge = |start: &Path| -> Result<(), String> {
         for dir in start.ancestors() {
@@ -1496,21 +1571,15 @@ fn folder_others_can_change(configured: &Path) -> Result<(), String> {
             }
             let meta = std::fs::metadata(dir)
                 .map_err(|e| format!("the folder {} cannot be inspected ({e})", dir.display()))?;
-            let mode = meta.mode();
-            let why = if mode & 0o022 != 0 && mode & 0o1000 == 0 {
-                Some((
-                    "it is group- or world-writable",
-                    "make it writable only by you",
-                ))
-            } else if meta.uid() != me && meta.uid() != 0 {
-                Some((
-                    "it belongs to another user",
-                    "keep the config in folders that are yours",
-                ))
-            } else {
-                None
+            let facts = FolderFacts {
+                mode: meta.mode(),
+                uid: meta.uid(),
+                gid: meta.gid(),
             };
-            if let Some((why, remedy)) = why {
+            let refusal = folder_mode_refusal(facts, me, || {
+                *private_group.get_or_insert_with(crate::platform::paths::effective_private_group)
+            });
+            if let Some(FolderRefusal { why, remedy }) = refusal {
                 return Err(format!(
                     "the folder {} can be changed by other users ({why}), so another user could \
                      replace the file while it is saved; {remedy}",
@@ -3446,6 +3515,37 @@ impl ConfigGenState {
     }
 }
 
+/// Test support for the strict writer's folder rule ([`folder_mode_refusal`]):
+/// give `folder` one of this user's groups that is NOT its private group
+/// (`platform::paths::effective_private_group`) — a group other accounts may
+/// be in — and answer that gid. `None` when this user has no such group that
+/// `chown` accepts, so a caller says so and covers the case with the pure
+/// rule's test instead.
+#[cfg(all(test, unix))]
+pub(crate) fn give_folder_a_shared_group(folder: &Path) -> Option<u32> {
+    let private = crate::platform::paths::effective_private_group();
+    // SAFETY: `getgroups(0, NULL)` only returns the count, and the second
+    // call writes at most `groups.len()` entries into the buffer.
+    let mut groups: Vec<libc::gid_t> =
+        vec![0; unsafe { libc::getgroups(0, std::ptr::null_mut()) }.max(0) as usize];
+    let n = unsafe { libc::getgroups(groups.len() as libc::c_int, groups.as_mut_ptr()) };
+    groups.truncate(n.max(0) as usize);
+    groups
+        .into_iter()
+        .filter(|&g| Some(g) != private)
+        .find(|&g| std::os::unix::fs::chown(folder, None, Some(g)).is_ok())
+}
+
+/// Test support: give `folder` this user's private group and answer it;
+/// `None` when this user has none (a shared primary group such as `users` or
+/// `staff`), so a caller says so.
+#[cfg(all(test, unix))]
+pub(crate) fn give_folder_the_private_group(folder: &Path) -> Option<u32> {
+    let gid = crate::platform::paths::effective_private_group()?;
+    std::os::unix::fs::chown(folder, None, Some(gid)).ok()?;
+    Some(gid)
+}
+
 /// Serializes tests that mutate `DOT_AGENT_DECK_STATE_DIR` /
 /// `XDG_STATE_HOME` / `HOME`. Rust runs unit tests in parallel and these are
 /// process-global, so any test that wants to observe a specific value of
@@ -4272,6 +4372,106 @@ mod tests {
                 found.is_some_and(|f| f.contains(why)),
                 "{facts:?}: {found:?}"
             );
+        }
+    }
+
+    /// The strict writer's folder rule on its inputs, independent of this
+    /// box's groups. Scenario: judge folders by mode, owner and group against
+    /// a user (uid 1000) whose private group is 1000, and against one whose
+    /// group membership could not be read. A folder writable by the private
+    /// group is accepted; one writable by any other group, by a group whose
+    /// membership is unknown, or by every user is refused; the sticky bit
+    /// excuses group and other write but not another owner.
+    #[cfg(unix)]
+    #[test]
+    fn a_group_writable_folder_is_refused_unless_its_group_is_private() {
+        const ME: u32 = 1000;
+        const PRIVATE: u32 = 1000;
+        const SHARED: u32 = 100;
+        let folder = |mode: u32, uid: u32, gid: u32| FolderFacts {
+            mode: 0o040000 | mode,
+            uid,
+            gid,
+        };
+        let judge = |facts: FolderFacts, private: Option<u32>| {
+            folder_mode_refusal(facts, ME, || private).map(|r| r.why)
+        };
+        for (facts, private, want, case) in [
+            (folder(0o700, ME, SHARED), Some(PRIVATE), None, "private"),
+            (folder(0o755, ME, SHARED), Some(PRIVATE), None, "umask 022"),
+            (
+                folder(0o775, ME, PRIVATE),
+                Some(PRIVATE),
+                None,
+                "umask 002, private group",
+            ),
+            (
+                folder(0o770, ME, PRIVATE),
+                Some(PRIVATE),
+                None,
+                "0770, private group",
+            ),
+            (
+                folder(0o775, 0, PRIVATE),
+                Some(PRIVATE),
+                None,
+                "root's, private group",
+            ),
+            (
+                folder(0o775, ME, SHARED),
+                Some(PRIVATE),
+                Some("writable by group"),
+                "a group other users may be in",
+            ),
+            (
+                folder(0o775, ME, PRIVATE),
+                None,
+                Some("writable by group"),
+                "a group whose membership cannot be read",
+            ),
+            (
+                folder(0o777, ME, PRIVATE),
+                Some(PRIVATE),
+                Some("every user can write to it"),
+                "world-writable, private group",
+            ),
+            (
+                folder(0o757, ME, SHARED),
+                Some(PRIVATE),
+                Some("every user can write to it"),
+                "world- but not group-writable",
+            ),
+            (folder(0o1777, ME, SHARED), None, None, "sticky, as /tmp"),
+            (folder(0o1777, 0, 0), None, None, "root's sticky /tmp"),
+            (
+                folder(0o1777, 1001, SHARED),
+                None,
+                Some("belongs to another user"),
+                "sticky but another user's",
+            ),
+            (
+                folder(0o700, 1001, PRIVATE),
+                Some(PRIVATE),
+                Some("belongs to another user"),
+                "another user's",
+            ),
+        ] {
+            let found = judge(facts, private);
+            match want {
+                None => assert!(found.is_none(), "{case}: refused: {found:?}"),
+                Some(want) => assert!(
+                    found.as_deref().is_some_and(|f| f.contains(want)),
+                    "{case}: want {want:?}, got {found:?}"
+                ),
+            }
+        }
+
+        // The group lookup enumerates the account database, so it runs only
+        // for a group-writable folder that is not sticky.
+        for mode in [0o700, 0o755, 0o777, 0o1775, 0o1777] {
+            folder_mode_refusal(folder(mode, ME, PRIVATE), ME, || {
+                panic!("the private group was looked up for mode {mode:o}")
+            });
         }
     }
 

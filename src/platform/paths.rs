@@ -1692,9 +1692,11 @@ fn untrusted_writer(_path: &Path, _writers: &TrustedWriters) -> Option<String> {
     None
 }
 
-/// `gid`'s name for a message, or the number when it has none.
+/// `gid`'s name for a message, or the number when it has none. Also used
+/// outside this module by the strict config writer's folder check
+/// (`config::folder_mode_refusal`) and its tests.
 #[cfg(unix)]
-fn group_label(gid: u32) -> String {
+pub(crate) fn group_label(gid: u32) -> String {
     group_record(gid)
         .map(|(name, _)| format!("`{}`", String::from_utf8_lossy(&name)))
         .unwrap_or_else(|| gid.to_string())

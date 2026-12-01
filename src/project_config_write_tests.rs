@@ -630,6 +630,47 @@ fn a_read_only_folder_reports_config_write_failed_and_the_file_stays_as_it_was()
     assert_eq!(names, vec![std::ffi::OsString::from(CONFIG_FILE_NAME)]);
 }
 
+/// The role-command editor saves into a project folder that the user's
+/// private group can write, which is how the folders a Debian/Ubuntu
+/// `umask 002` creates is left, and still refuses one every user can write.
+/// Scenario: approve a project whose folder is `0775` with the user's private
+/// group, change a role's command, and expect it written; then make the folder
+/// `0777` and expect the next change refused with the file left as it was.
+#[cfg(unix)]
+#[test]
+fn a_project_folder_writable_only_by_the_private_group_is_saved_to() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let project = approved_project(FIXTURE);
+    std::fs::set_permissions(&project.dir, std::fs::Permissions::from_mode(0o775)).unwrap();
+    match crate::config::give_folder_the_private_group(&project.dir) {
+        Some(_) => {
+            project
+                .write("mixed", &[edit("coder", "claude --model opus")])
+                .expect("a folder writable only by the user's private group is saved to");
+            assert_eq!(
+                project.resolved_role("mixed", "coder").0,
+                "claude --model opus"
+            );
+        }
+        None => eprintln!(
+            "NOTE: this user has no private group, so a folder writable by one cannot be made \
+             here; covered by config::tests::a_group_writable_folder_is_refused_unless_its_group_is_private"
+        ),
+    }
+
+    // A save changes the commands, so the review is owed again before the next.
+    project.approve_all();
+    let before = project.bytes();
+    std::fs::set_permissions(&project.dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let err = project
+        .write("mixed", &[edit("coder", "claude")])
+        .expect_err("a folder every user can write is refused");
+    std::fs::set_permissions(&project.dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(matches!(err, WriteError::WriteFailed(_)), "{err:?}");
+    assert!(err.refusal().contains("other users"), "{}", err.refusal());
+    assert_eq!(project.bytes(), before);
+}
+
 #[cfg(unix)]
 #[test]
 fn a_symlinked_config_is_refused_and_never_written_through() {
