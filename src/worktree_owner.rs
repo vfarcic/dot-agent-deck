@@ -23,7 +23,7 @@
 //!   so the marker never outlives what it describes.
 //! - **It is written only where the deck genuinely created the worktree.**
 //!   [`write_marker`] is called from exactly one place — the success arm of
-//!   `issue_dispatch_run::create_worktree`, the only `git worktree add` in
+//!   `worktree::create_worktree`, the only `git worktree add` in
 //!   `src/`. It is deliberately NOT written for
 //!   `WorktreeCreation::AlreadyClaimed` (the directory was already there, so
 //!   another process created it) and never retroactively for a worktree that
@@ -43,10 +43,9 @@
 //!   re-attached worktree cannot accumulate state.
 //!
 //! The content records WHO created the worktree ([`Creator`]) rather than a
-//! bare "the deck", so a later reader can tell which dispatch or which
-//! issue-dispatch fire is responsible, and, since PR #2431 round 2, which
-//! LAUNCH it was created for: the work journal id of the `dispatch` or issue
-//! dispatch (`creator.launch`), minted before the worktree exists so the one
+//! bare "the deck", so a later reader can tell which dispatch is responsible,
+//! and, since PR #2431 round 2, which LAUNCH it was created for: the work
+//! journal id of the `dispatch` (`creator.launch`), minted before the worktree exists so the one
 //! write can carry it. A worktree created again at the same path gets a new
 //! git metadata dir and so a marker naming the later launch. The gate
 //! ([`is_marked`]) never parses this document, and making it depend on
@@ -616,12 +615,10 @@ pub fn is_marked_in(git_dir: &Path) -> bool {
 pub struct Creator {
     /// Which creation path ran — a fixed, greppable set rather than free text.
     pub kind: &'static str,
-    /// What that path was creating the worktree FOR: the dispatch name, or the
-    /// issue-dispatch task and issue number.
+    /// What that path was creating the worktree FOR: the dispatch name.
     pub subject: String,
     /// PR #2431 round 2: the work journal's id for the launch that created
-    /// this worktree generation — the `dispatch`'s or the issue dispatch's
-    /// work, which is also the root of the interrupted work item that launch
+    /// this worktree generation — the `dispatch`'s work, which is also the root of the interrupted work item that launch
     /// becomes. Additive and optional: `None` when the launch has no work id
     /// (the journal is disabled) and for every marker an older build wrote,
     /// and then omitted from the document. Read by [`marked_launch_in`] only.
@@ -636,15 +633,6 @@ impl Creator {
         Self {
             kind: "dispatch",
             subject: name.to_string(),
-            launch: None,
-        }
-    }
-
-    /// The issue-dispatch fire flow: one worktree per issue.
-    pub fn issue_dispatch(task: &str, issue: u64) -> Self {
-        Self {
-            kind: "issue-dispatch",
-            subject: format!("{task}#{issue}"),
             launch: None,
         }
     }
@@ -871,94 +859,6 @@ pub fn write_marker(
         ));
     }
     Err(classify_write_failure(&path, message))
-}
-
-/// The file that marks a worktree the deck created for an agent it then never
-/// started — the issue-dispatch spawn was refused because the daemon is
-/// restarting — so that a FAILED removal of it stays recoverable (PRD #1487
-/// final audit F2).
-///
-/// Without it the leftover reads as "issue already claimed" to every later
-/// fire, with no agent in it to ever close and release it. It lives beside
-/// [`OWNER_MARKER_FILENAME`] in the worktree's own git metadata dir, for the
-/// same reasons: it leaves `git status` clean, and `git worktree remove`
-/// deletes it with the worktree, so it never outlives what it describes. On
-/// disk rather than in the daemon's memory because a restart that goes ahead
-/// leaves the leftover to the successor.
-pub const ABANDONED_SPAWN_FILENAME: &str = "dot-agent-deck-abandoned-spawn";
-
-/// The prefix of what [`mark_abandoned_spawn`] writes: which creator
-/// abandoned the worktree. The generation follows it.
-fn abandoned_spawn_prefix(creator: &Creator) -> String {
-    format!("{} {} ", creator.kind, creator.subject)
-}
-
-/// Hex characters in an abandoned-spawn generation: 16 bytes from the OS RNG.
-const GENERATION_HEX_LEN: usize = 32;
-
-/// A fresh, unique abandoned-spawn generation, or why none could be minted.
-fn mint_generation() -> Result<String, String> {
-    let mut bytes = [0u8; GENERATION_HEX_LEN / 2];
-    getrandom::fill(&mut bytes).map_err(|e| format!("OS randomness is unavailable: {e}"))?;
-    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
-}
-
-/// Record that `creator` created `worktree_path` and never started an agent in
-/// it, so a later attempt by the same creator may remove it. Call it only for
-/// a worktree that attempt itself created: this is a claim on a deletion path.
-///
-/// The mark carries a generation minted here, unique to this one abandonment,
-/// which [`abandoned_spawn_generation`] hands back. A reclaimer that validated
-/// one generation and then re-reads the mark under the per-repository lock
-/// removes the worktree only if the generation is still the one it validated,
-/// so a worktree removed and re-created in between — even one abandoned again
-/// by the same creator — can never match a stale validation (PRD #1487, the
-/// F2 reclaim race). Returns the generation written.
-pub fn mark_abandoned_spawn(worktree_path: &Path, creator: &Creator) -> Result<String, String> {
-    let path = git_dir_of(worktree_path)
-        .ok_or_else(|| {
-            format!(
-                "could not resolve the git metadata dir of {}",
-                worktree_path.display()
-            )
-        })?
-        .join(ABANDONED_SPAWN_FILENAME);
-    let generation = mint_generation()?;
-    std::fs::write(
-        &path,
-        format!("{}{generation}\n", abandoned_spawn_prefix(creator)),
-    )
-    .map_err(|e| format!("could not write {}: {e}", path.display()))?;
-    Ok(generation)
-}
-
-/// The generation of the abandonment `creator` recorded for `worktree_path`, if
-/// it is one `creator` created and abandoned before any agent ran in it: the
-/// deck's ownership marker is there ([`is_marked`]) AND the abandoned-spawn
-/// marker names exactly this creator, followed by a well-formed generation and
-/// the closing newline. Unlike the ownership gate this one compares the
-/// content, because "abandoned by THIS task for THIS issue" is the whole claim;
-/// a torn or foreign file fails the comparison and reads as not abandoned
-/// (`None`), which is the fail-safe direction.
-pub fn abandoned_spawn_generation(worktree_path: &Path, creator: &Creator) -> Option<String> {
-    let git_dir = git_dir_of(worktree_path)?;
-    if !reads_as_claim(&git_dir.join(OWNER_MARKER_FILENAME)) {
-        return None;
-    }
-    let body = std::fs::read_to_string(git_dir.join(ABANDONED_SPAWN_FILENAME)).ok()?;
-    let generation = body
-        .strip_prefix(&abandoned_spawn_prefix(creator))?
-        .strip_suffix('\n')?;
-    (generation.len() == GENERATION_HEX_LEN
-        && generation
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
-    .then(|| generation.to_string())
-}
-
-/// Whether [`abandoned_spawn_generation`] finds an abandonment by `creator`.
-pub fn is_abandoned_spawn_of(worktree_path: &Path, creator: &Creator) -> bool {
-    abandoned_spawn_generation(worktree_path, creator).is_some()
 }
 
 /// [`write_marker`], made best-effort and non-blocking for the async creation
@@ -1237,7 +1137,7 @@ mod tests {
     /// resolves and [`is_marked`] measures something. A plain `git init` is
     /// enough here: nothing in this module needs a LINKED worktree, only a
     /// resolvable metadata dir, and the placement rules that DO need one are
-    /// covered by the `create_worktree` tests in `src/issue_dispatch_run.rs`.
+    /// covered by the `create_worktree` tests in `src/worktree.rs`.
     fn git_dir_fixture() -> (tempfile::TempDir, PathBuf) {
         let scratch = crate::test_temp::tempdir().expect("scratch tempdir");
         let repo = scratch.path().join("repo");

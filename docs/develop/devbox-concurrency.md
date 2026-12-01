@@ -50,7 +50,7 @@ Reading both forms is also what keeps the lockstep between the right two things.
 
 The plugin change does **not** subsume this. The partially-written-state-file race survives it, and it is not Node-related.
 
-`issue_dispatch_run::create_worktree` — the only `git worktree add` in `src/` — runs one `devbox run -- true` in the new worktree on its `Created` arm, and **awaits it before reporting `Created`**. Every caller spawns only after awaiting that function, so by the time any role starts there is no first materialization left for it to lose. Both creation paths get it: `dispatch::handle_dispatch` (the orchestration case the issue is about) and the issue-dispatch fire flow.
+`worktree::create_worktree` (`src/worktree.rs`) — the only `git worktree add` in `src/` — runs one `devbox run -- true` in the new worktree on its `Created` arm, and **awaits it before reporting `Created`**. Its caller, `dispatch::handle_dispatch` (the orchestration case the issue is about), spawns only after awaiting that function, so by the time any role starts there is no first materialization left for it to lose.
 
 The ordering is the claim worth pinning, and `create_worktree_warms_the_environment_before_it_reports_created` pins it with a stand-in that writes a marker file, asserted the instant `create_worktree` returns. Moving the warm-up into a background task fails that test; deleting it fails that test. Both were checked by making the change and watching it go red.
 

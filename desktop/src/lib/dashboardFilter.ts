@@ -24,12 +24,11 @@ export interface DashboardFilter {
 }
 
 /**
- * What kind of agent a row is: an orchestration role, one of the three
- * authoring kinds (dispatcher, schedule, schedule-issues), or a single agent.
- * The authoring kinds share their ids with the daemon's
- * `AgentRecord.authoring_kind`; `schedule-issues` is not `schedule`.
+ * What kind of agent a row is: an orchestration role, one of the two
+ * authoring kinds (dispatcher, schedule), or a single agent. The authoring
+ * kinds share their ids with the daemon's `AgentRecord.authoring_kind`.
  */
-export type DashboardKind = "orchestration" | "single" | "dispatcher" | "schedule" | "schedule-issues";
+export type DashboardKind = "orchestration" | "single" | "dispatcher" | "schedule";
 
 /**
  * The daemon's own status words the filter offers. They are kept apart here
@@ -54,7 +53,6 @@ export const DASHBOARD_KINDS: readonly { id: DashboardKind; label: string; mode?
   { id: "single", label: "Single agents" },
   { id: "dispatcher", label: "Dispatchers", mode: "dispatcher" },
   { id: "schedule", label: "Schedule", mode: "schedule" },
-  { id: "schedule-issues", label: "Schedule: issues", mode: "schedule: issues" },
 ];
 
 export const DASHBOARD_STATUSES: readonly { id: DashboardStatus; label: string }[] = [

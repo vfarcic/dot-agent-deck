@@ -14,7 +14,7 @@ The pre-#1121 spellings, `/tmp/dot-agent-deck-{uid}.sock` and `/tmp/dot-agent-de
 
 `DashboardConfig::load` (TUI and `config get`/`set`) falls back to defaults on a parse error and prints `Invalid config at …` to stderr. `config set` then calls `save`, which serialises the struct with `toml::to_string_pretty` and writes the whole file. Two consequences the user page states: comments and unknown keys do not survive a `config set`, and a `config set` against an unparseable file replaces it with defaults plus the one key set. `default_dir` is skipped when empty so an unrelated `config set` does not write `default_dir = ""`.
 
-The daemon reads the same file with `DashboardConfig::load_bounded` (PRD #1223 audit A4) per `NewAgentOptions` request: `O_NONBLOCK` open, regular files only, at most 1 MiB (`MAX_DASHBOARD_CONFIG_BYTES`, the same cap as `MAX_PROJECT_CONFIG_BYTES`). Anything else yields defaults and a `warn!` that omits the TOML error's snippet. `issue_dispatch` scheduled tasks and the daemon's single-agent `dispatch` read `default_command` through `DashboardConfig::load` at fire time.
+The daemon reads the same file with `DashboardConfig::load_bounded` (PRD #1223 audit A4) per `NewAgentOptions` request: `O_NONBLOCK` open, regular files only, at most 1 MiB (`MAX_DASHBOARD_CONFIG_BYTES`, the same cap as `MAX_PROJECT_CONFIG_BYTES`). Anything else yields defaults and a `warn!` that omits the TOML error's snippet. The daemon's single-agent `dispatch` reads `default_command` through `DashboardConfig::load` at fire time.
 
 ## `auto_config_prompt` and `config-gen-state.json` are kept but not read
 

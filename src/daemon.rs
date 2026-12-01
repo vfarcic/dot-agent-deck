@@ -469,13 +469,11 @@ pub struct Daemon {
     /// handler so a reloaded task keeps reusing its tab. Wiped on restart
     /// (not persisted) — the first post-restart fire spawns fresh.
     pub reuse_registry: crate::spawn::ReuseRegistry,
-    /// PRD #120 M2.4: in-memory map of dispatched issue-agent id → its per-issue
-    /// worktree. The issue-dispatch fire flow records each spawned pane here;
-    /// the attach server's `StopAgent` handler consults it on close so the
-    /// worktree is `git worktree remove`d (the clone is preserved). Shared
-    /// between the scheduler callback factory and the attach server; wiped on
-    /// restart (the worktree-exists idempotency signal reclaims entries).
-    pub worktree_registry: crate::issue_dispatch_run::WorktreeRegistry,
+    /// In-memory map of each worktree `dispatch` created → the clone that owns
+    /// it. The attach server's `StopAgent` handler consults it on close so the
+    /// worktree is `git worktree remove`d (the clone is preserved) unless it
+    /// holds uncommitted work. Wiped on restart.
+    pub worktree_registry: crate::worktree::WorktreeRegistry,
     /// PRD #1487: this daemon's restart state — what it recorded about its own
     /// binary, the lock that serialises `restart-daemon` requests, and the
     /// accepted successor [`run_daemon_with`] spawns once the sockets are
@@ -506,7 +504,7 @@ impl Daemon {
             state_dir_override: None,
             scheduler: Arc::new(Scheduler::with_stderr_notifier()),
             reuse_registry: crate::spawn::new_reuse_registry(),
-            worktree_registry: crate::issue_dispatch_run::new_worktree_registry(),
+            worktree_registry: crate::worktree::new_worktree_registry(),
             restart_control: Arc::default(),
         }
     }
@@ -533,7 +531,7 @@ impl Daemon {
             state_dir_override: None,
             scheduler: Arc::new(Scheduler::with_stderr_notifier()),
             reuse_registry: crate::spawn::new_reuse_registry(),
-            worktree_registry: crate::issue_dispatch_run::new_worktree_registry(),
+            worktree_registry: crate::worktree::new_worktree_registry(),
             restart_control: Arc::default(),
         }
     }
@@ -941,7 +939,6 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
             schedule_callback_factory(
                 pty_registry.clone(),
                 reuse_registry.clone(),
-                worktree_registry.clone(),
                 event_tx.clone(),
                 state.clone(),
             ),
@@ -1359,7 +1356,6 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
 pub(crate) fn schedule_callback_factory(
     registry: Arc<AgentPtyRegistry>,
     reuse: crate::spawn::ReuseRegistry,
-    worktrees: crate::issue_dispatch_run::WorktreeRegistry,
     event_tx: broadcast::Sender<BroadcastMsg>,
     state: crate::state::SharedState,
 ) -> impl FnMut(&crate::config::ScheduledTask) -> crate::scheduler::Callback {
@@ -1368,7 +1364,6 @@ pub(crate) fn schedule_callback_factory(
             task,
             registry.clone(),
             reuse.clone(),
-            worktrees.clone(),
             event_tx.clone(),
             state.clone(),
         )
@@ -1405,78 +1400,11 @@ fn make_schedule_callback(
     task: &crate::config::ScheduledTask,
     registry: Arc<AgentPtyRegistry>,
     reuse: crate::spawn::ReuseRegistry,
-    worktrees: crate::issue_dispatch_run::WorktreeRegistry,
     event_tx: broadcast::Sender<BroadcastMsg>,
     // So a scheduled fire that opens an ORCHESTRATION registers its roles for
     // delegate routing, exactly as an interactive or dispatched one does.
     state: crate::state::SharedState,
 ) -> crate::scheduler::Callback {
-    // PRD #120: an `issue_dispatch` task runs the GitHub-dispatch FLOW instead of
-    // the single #127 spawn — enumerate the repo's open issues and dispatch one
-    // agent per issue into a per-issue worktree (composing the existing spawn
-    // primitive + the pure `crate::issue_dispatch` helpers). The presence of the
-    // `issue_dispatch` sub-table is the task-type discriminator.
-    if let Some(cfg) = task.issue_dispatch.clone() {
-        let task_name = task.name.clone();
-        let working_dir = task.working_dir.clone();
-        let prompt_template = task.prompt.clone();
-        // An explicit `command` on the task wins; otherwise a single-agent
-        // dispatch (a clone with no orchestration config) falls back to the
-        // global `default_command`. Orchestration clones ignore this entirely.
-        let task_command = task.command.clone();
-        return Arc::new(move || {
-            let registry = registry.clone();
-            let worktrees = worktrees.clone();
-            let event_tx = event_tx.clone();
-            let task_name = task_name.clone();
-            let working_dir = working_dir.clone();
-            let prompt_template = prompt_template.clone();
-            let cfg = cfg.clone();
-            let task_command = task_command.clone();
-            let state = state.clone();
-            Box::pin(async move {
-                let notifier = crate::scheduler::StderrNotifier;
-                // PRD #1885: the recorded outcome describes the LAST fire, so this
-                // one starts by forgetting the previous one's refusal.
-                clear_schedule_refusal(&task_name).await;
-                // PRD #120 (flag redesign 2026-06-24): a configured `issue_dispatch`
-                // task runs UNCONDITIONALLY — the `experimental` flag no longer gates
-                // the dispatch behavior, only the new-pane modal creation option
-                // (a render-seam presentation switch; see `features::show_*`). The
-                // task-type discriminator is purely the presence of the
-                // `issue_dispatch` sub-table. (#127's non-issue_dispatch spawn path
-                // below is untouched.)
-                let default_command = task_command.or_else(|| {
-                    let dc = crate::config::DashboardConfig::load().default_command;
-                    let dc = dc.trim().to_string();
-                    if dc.is_empty() { None } else { Some(dc) }
-                });
-                // PRD #1889: this fire's work; each issue it dispatches is a
-                // child of it.
-                let fire_work = open_fire_work(&registry, &task_name, &working_dir);
-                crate::issue_dispatch_run::run_issue_dispatch(
-                    &task_name,
-                    &working_dir,
-                    &prompt_template,
-                    &cfg,
-                    default_command,
-                    &registry,
-                    &worktrees,
-                    &notifier,
-                    Some(&event_tx),
-                    Some(&state),
-                    fire_work.as_ref(),
-                )
-                .await;
-                if let Some(work) = &fire_work {
-                    registry
-                        .work()
-                        .close(work, crate::work_journal::CloseHow::FireDone);
-                }
-            })
-        });
-    }
-
     let req = crate::spawn::SpawnRequest {
         work_id: None,
         task_name: task.name.clone(),
@@ -1487,11 +1415,13 @@ fn make_schedule_callback(
         // target is resolved per fire, inside the callback below, not once at
         // registration. See the resolution block there for why.
         resolved_target: None,
-        // Unchanged behaviour: the prompt is delivered verbatim. Giving this path
-        // the orchestrator context is #222's work, not this PR's — and when it is
-        // done, the value that belongs here is `Unattended`: a scheduled task
-        // fires with no one at the pane (issue #703).
-        compose_orchestrator_context: None,
+        // Issue #222: a fire that opens an orchestration hands its orchestrator
+        // the composed context (its role template, the team and the delegation
+        // protocol, with the task's prompt as the task), as `dispatch
+        // --orchestration` does; without it the orchestrator worked alone while
+        // every worker waited. `Unattended`: a scheduled task fires with no one
+        // at the pane (issue #703). A single-agent fire composes nothing.
+        compose_orchestrator_context: Some(crate::orchestrator_context::Attendance::Unattended),
         seed_reason: None,
     };
     let new_tab_per_fire = task.new_tab_per_fire;
@@ -7257,7 +7187,7 @@ async fn run_hook_loop(
     event_tx: broadcast::Sender<BroadcastMsg>,
     pty_registry: Arc<AgentPtyRegistry>,
     shutdown: Arc<Notify>,
-    worktree_registry: crate::issue_dispatch_run::WorktreeRegistry,
+    worktree_registry: crate::worktree::WorktreeRegistry,
 ) -> Result<(), DaemonError> {
     run_hook_loop_with_idle_timeout(
         listener,
@@ -7287,7 +7217,7 @@ async fn run_hook_loop_with_idle_timeout(
     event_tx: broadcast::Sender<BroadcastMsg>,
     pty_registry: Arc<AgentPtyRegistry>,
     shutdown: Arc<Notify>,
-    worktree_registry: crate::issue_dispatch_run::WorktreeRegistry,
+    worktree_registry: crate::worktree::WorktreeRegistry,
     idle_timeout: Duration,
 ) -> Result<(), DaemonError> {
     run_hook_loop_with_limits(
@@ -7362,7 +7292,7 @@ async fn run_hook_loop_with_limits(
     event_tx: broadcast::Sender<BroadcastMsg>,
     pty_registry: Arc<AgentPtyRegistry>,
     shutdown: Arc<Notify>,
-    worktree_registry: crate::issue_dispatch_run::WorktreeRegistry,
+    worktree_registry: crate::worktree::WorktreeRegistry,
     limits: HookLoopLimits,
 ) -> Result<(), DaemonError> {
     let idle_timeout = limits.idle_timeout;
@@ -8669,8 +8599,7 @@ async fn run_hook_loop_with_limits(
                                     // processing is never stalled.
                                     // The deck's configured default command, so a
                                     // single-agent dispatch starts an AGENT rather
-                                    // than `$SHELL`. Same resolution as the
-                                    // issue-dispatch arm above; empty → the Claude
+                                    // than `$SHELL`. Empty → the Claude
                                     // default inside `handle_dispatch`. Issue #1602:
                                     // a fallback only — `handle_dispatch` first
                                     // reuses the caller pane's own configured
@@ -11066,7 +10995,7 @@ mod hook_ingestion_tests {
         let handle = tokio::spawn({
             let (registry, state) = (registry.clone(), state.clone());
             let shutdown = Arc::new(Notify::new());
-            let wtr = crate::issue_dispatch_run::new_worktree_registry();
+            let wtr = crate::worktree::new_worktree_registry();
             async move { run_hook_loop(listener, state, event_tx, registry, shutdown, wtr).await }
         });
 
@@ -11904,7 +11833,7 @@ mod hook_ingestion_tests {
 
         let handle = tokio::spawn({
             let registry = registry.clone();
-            let wtr = crate::issue_dispatch_run::new_worktree_registry();
+            let wtr = crate::worktree::new_worktree_registry();
             async move { run_hook_loop(listener, state, event_tx, registry, shutdown, wtr).await }
         });
 
@@ -12043,7 +11972,7 @@ mod hook_ingestion_tests {
         let handle = tokio::spawn({
             let registry = registry.clone();
             let state = state.clone();
-            let wtr = crate::issue_dispatch_run::new_worktree_registry();
+            let wtr = crate::worktree::new_worktree_registry();
             async move {
                 run_hook_loop(
                     listener,
@@ -12135,7 +12064,7 @@ mod hook_ingestion_tests {
                 let state = state.clone();
                 let registry = Arc::new(AgentPtyRegistry::new());
                 let shutdown = Arc::new(Notify::new());
-                let wtr = crate::issue_dispatch_run::new_worktree_registry();
+                let wtr = crate::worktree::new_worktree_registry();
                 async move {
                     run_hook_loop_with_idle_timeout(
                         listener,
@@ -16528,7 +16457,7 @@ mod hook_ingestion_tests {
             let handle = tokio::spawn({
                 let registry = registry.clone();
                 let state = state.clone();
-                let wtr = crate::issue_dispatch_run::new_worktree_registry();
+                let wtr = crate::worktree::new_worktree_registry();
                 async move { run_hook_loop(listener, state, event_tx, registry, shutdown, wtr).await }
             });
 
@@ -18771,7 +18700,7 @@ mod hook_provenance_audit_tests {
                 let registry = registry.clone();
                 let state = state.clone();
                 let shutdown = Arc::new(Notify::new());
-                let wtr = crate::issue_dispatch_run::new_worktree_registry();
+                let wtr = crate::worktree::new_worktree_registry();
                 async move { run_hook_loop(listener, state, event_tx, registry, shutdown, wtr).await }
             });
             Self {
@@ -21925,7 +21854,7 @@ mod question_hold_tests {
             let registry = registry.clone();
             let state = state.clone();
             let event_tx = event_tx.clone();
-            let wtr = crate::issue_dispatch_run::new_worktree_registry();
+            let wtr = crate::worktree::new_worktree_registry();
             async move {
                 run_hook_loop(
                     listener,
@@ -22057,7 +21986,7 @@ mod question_hold_tests {
             let registry = registry.clone();
             let state = state.clone();
             let event_tx = event_tx.clone();
-            let wtr = crate::issue_dispatch_run::new_worktree_registry();
+            let wtr = crate::worktree::new_worktree_registry();
             async move {
                 run_hook_loop(
                     listener,
@@ -22169,7 +22098,7 @@ mod question_hold_tests {
             let registry = registry.clone();
             let state = state.clone();
             let event_tx = event_tx.clone();
-            let wtr = crate::issue_dispatch_run::new_worktree_registry();
+            let wtr = crate::worktree::new_worktree_registry();
             async move {
                 run_hook_loop(
                     listener,
@@ -22336,7 +22265,7 @@ mod question_hold_tests {
             let registry = registry.clone();
             let state = state.clone();
             let event_tx = event_tx.clone();
-            let wtr = crate::issue_dispatch_run::new_worktree_registry();
+            let wtr = crate::worktree::new_worktree_registry();
             async move {
                 run_hook_loop(
                     listener,
@@ -22454,7 +22383,7 @@ mod question_hold_tests {
                 let registry = registry.clone();
                 let state = state.clone();
                 let event_tx = event_tx.clone();
-                let wtr = crate::issue_dispatch_run::new_worktree_registry();
+                let wtr = crate::worktree::new_worktree_registry();
                 async move {
                     run_hook_loop_with_limits(
                         listener,
@@ -23898,7 +23827,7 @@ mod composer_invocation_tests {
             let handle = tokio::spawn({
                 let registry = registry.clone();
                 let shutdown = Arc::new(Notify::new());
-                let wtr = crate::issue_dispatch_run::new_worktree_registry();
+                let wtr = crate::worktree::new_worktree_registry();
                 async move { run_hook_loop(listener, state, event_tx, registry, shutdown, wtr).await }
             });
             Self {
@@ -24451,7 +24380,7 @@ mod status_signal_park_tests {
             let hook_loop = tokio::spawn({
                 let (registry, state, event_tx) =
                     (registry.clone(), state.clone(), event_tx.clone());
-                let wtr = crate::issue_dispatch_run::new_worktree_registry();
+                let wtr = crate::worktree::new_worktree_registry();
                 async move {
                     let _ = run_hook_loop(
                         listener,

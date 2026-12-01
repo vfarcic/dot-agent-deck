@@ -5443,7 +5443,7 @@ fn resolve_agent_ref_reading(
         return (agent_ref_match(&known, agents), false);
     }
     // Spelled the way every name below is, so punctuation splits a reference
-    // exactly where it splits a name ("deploy@build-box", "schedule: issues").
+    // exactly where it splits a name ("deploy@build-box", "Orch: billing-run").
     let mut said = words(&normalize(&spoken_text(spoken)));
     let sequence = word_sequence(spoken);
     if names_another_daemon(&sequence, agents, decks, false) {
@@ -6852,7 +6852,7 @@ pub enum ChoiceMatch {
 /// is a project, and a chip that is not offered must be refused.
 ///
 /// A chip answers to its label with the punctuation spoken as a space
-/// (`schedule: issues` is "schedule issues"); an `Orch: <name>` chip also to
+/// (`Orch: billing-run` is "orch billing run"); an `Orch: <name>` chip also to
 /// its bare name and to "<name> orchestration", because nobody says "orch
 /// colon"; and `No mode` also to "plain agent", which is what it starts.
 pub fn resolve_mode_ref(spoken: &str, modes: &[VoiceChoice]) -> ChoiceMatch {
@@ -6879,9 +6879,9 @@ pub(super) fn mode_names(choice: &VoiceChoice) -> Vec<String> {
 /// Two routes, because a model is one of them. The model's own answer may
 /// name the withheld chip — resolved over offered and withheld together, a
 /// withheld winner is refused. Or the model may have answered with the
-/// nearest OFFERED chip: measured on `gpt-5-mini`, "set the mode to schedule
-/// issues" on a deck that withheld that chip came back as `schedule` three runs in a
-/// row, whatever the row's description said. So the TRANSCRIPT is checked too:
+/// nearest OFFERED chip: measured on `gpt-5-mini`, a request for a withheld
+/// chip whose name held an offered chip's name came back as that offered chip
+/// three runs in a row, whatever the row's description said. So the TRANSCRIPT is checked too:
 /// when it contains a withheld chip's words, and the chip the answer resolved
 /// to is a strict part of that withheld one, the user asked for the withheld
 /// chip and is told so. Nothing here ever resolves TO a withheld chip.
@@ -7002,9 +7002,8 @@ const NEEDS_YOU_FILTER: [(&str, &str, &[&str]); 2] = [
 
 /// The agent dashboard filter's kinds (issue #1496): the id the frontend's
 /// `DashboardFilter.kinds` holds, the label its filter line shows, and the
-/// names a user calls each by. A mode is its mode tab's name, so
-/// `schedule-issues` is the `schedule: issues` tab and `schedule` is not it.
-const DASHBOARD_KINDS: [(&str, &str, &[&str]); 5] = [
+/// names a user calls each by. A mode is its mode tab's name.
+const DASHBOARD_KINDS: [(&str, &str, &[&str]); 4] = [
     (
         "orchestration",
         "Orchestration roles",
@@ -7025,11 +7024,6 @@ const DASHBOARD_KINDS: [(&str, &str, &[&str]); 5] = [
         "schedule",
         "Schedule",
         &["schedule", "schedules", "scheduled"],
-    ),
-    (
-        "schedule-issues",
-        "Schedule: issues",
-        &["schedule: issues", "schedule issues", "issues"],
     ),
 ];
 
@@ -7216,14 +7210,15 @@ const CHOICE_FILLER: [&str; 10] = [
 ///
 /// The general word-subset rule accepts a name whose words are all in the
 /// reference, so "the tester" reaches `tester`. Over a closed set that varies
-/// by deck that rule is wrong in exactly the case that matters: on a deck that
-/// cannot compose it there is no `schedule: issues` chip, and "schedule
-/// issues" is a word-superset of the `schedule` chip that IS there — so the
-/// user who asked for the one chip that is not offered would silently get the
-/// other one. So the reference may exceed a name only by [`CHOICE_FILLER`]
-/// words: "the schedule mode" is `schedule`, and "schedule issues" matches
-/// nothing and is refused as not offered. The other direction — a reference
-/// that is PART of a name, "issues" for `schedule: issues` — is unchanged.
+/// by deck that rule is wrong in exactly the case that matters: a reference
+/// naming a chip that is not offered, such as "billing run nightly" beside an
+/// `Orch: billing-run` chip, is a word-superset of the chip that IS there — so
+/// the user who asked for the one chip that is not offered would silently get
+/// the other one. So the reference may exceed a name only by
+/// [`CHOICE_FILLER`] words: "the billing run orchestration" is
+/// `Orch: billing-run`, and "billing run nightly" matches nothing and is
+/// refused as not offered. The other direction — a reference that is PART of
+/// a name, "billing" for `Orch: billing-run` — is unchanged.
 ///
 /// Punctuation other than `_` and `-` (which [`normalize`] already spaces) is
 /// spoken as a space.
@@ -7524,7 +7519,7 @@ pub(super) fn spoken_names(agent: &DesktopAgent) -> Vec<String> {
 }
 
 /// What the deck knows about an agent besides the names it shows for it
-/// (issue #1495): its **mode** (`dispatcher`, `schedule: issues`), its **agent
+/// (issue #1495): its **mode** (`dispatcher`, `schedule`), its **agent
 /// type** as people say it ("Claude Code", "Codex"), the name of its working
 /// **directory**, and for an orchestration role the orchestration's config
 /// **name**, its run **title** and the run's own directory's name. Each is a
@@ -7629,7 +7624,7 @@ pub(super) fn directory_name(path: &str) -> Option<&str> {
 }
 
 /// `value` with every character that is not a letter, a digit, a space, `-`
-/// or `_` spelled as a space — so `schedule: issues` is two words, and
+/// or `_` spelled as a space — so `Orch: review` is two words, and
 /// `deploy@build-box` three, the way they are said.
 fn spoken_text(value: &str) -> String {
     // A control or bidi character is DROPPED, as the model is shown it
@@ -12054,9 +12049,11 @@ mod tests {
         }
     }
 
-    /// A form on a project directory of a deck that cannot compose the
-    /// issue-dispatch seed: no `schedule: issues` chip, one orchestration, and
-    /// the deck's registry.
+    /// A form on a project directory: one orchestration, the deck's registry,
+    /// and one withheld chip, `schedule: weekly`. No real mode is named that:
+    /// it stands in for a withheld chip whose words contain an offered chip's
+    /// (`schedule`), the case [`withheld_mode_named`] and the filler rule in
+    /// [`resolve_choice`] exist for.
     fn new_agent_form() -> VoiceNewAgent {
         VoiceNewAgent {
             form: Some(crate::voice::VoiceNewAgentForm {
@@ -12073,7 +12070,7 @@ mod tests {
                     choice("opencode", "OpenCode"),
                     choice("pi", "Pi"),
                 ],
-                withheld_modes: vec![choice("schedule-issues", "schedule: issues")],
+                withheld_modes: vec![choice("schedule-weekly", "schedule: weekly")],
                 mode_paging: None,
             }),
         }
@@ -12102,15 +12099,15 @@ mod tests {
         // A mode this form does not offer is refused, never approximated.
         assert_eq!(resolve_mode_ref("workspace", modes), ChoiceMatch::None);
         assert_eq!(resolve_mode_ref("", modes), ChoiceMatch::None);
-        // The case the filler rule exists for: `schedule: issues` is not
-        // offered on this deck, and "schedule issues" must NOT quietly become
+        // The case the filler rule exists for: `schedule: weekly` is not
+        // offered on this deck, and "schedule weekly" must NOT quietly become
         // the `schedule` chip that is.
         assert_eq!(
-            resolve_mode_ref("schedule issues", modes),
+            resolve_mode_ref("schedule weekly", modes),
             ChoiceMatch::None
         );
         assert_eq!(
-            resolve_mode_ref("schedule: issues", modes),
+            resolve_mode_ref("schedule: weekly", modes),
             ChoiceMatch::None
         );
         assert_eq!(one("the schedule mode"), "schedule");
@@ -12166,16 +12163,16 @@ mod tests {
         let modes = vec![
             choice("none", "No mode"),
             choice("schedule", "schedule"),
-            choice("schedule_issues", "schedule: issues"),
+            choice("schedule_weekly", "schedule: weekly"),
         ];
         let one = |said: &str| match resolve_mode_ref(said, &modes) {
             ChoiceMatch::One { id, .. } => id,
             other => panic!("{said:?}: {other:?}"),
         };
-        assert_eq!(one("schedule issues"), "schedule_issues");
-        assert_eq!(one("the schedule issues mode"), "schedule_issues");
+        assert_eq!(one("schedule weekly"), "schedule_weekly");
+        assert_eq!(one("the schedule weekly mode"), "schedule_weekly");
         assert_eq!(one("schedule"), "schedule");
-        assert_eq!(one("issues"), "schedule_issues");
+        assert_eq!(one("weekly"), "schedule_weekly");
     }
 
     #[test]
@@ -12286,23 +12283,22 @@ mod tests {
 
     #[tokio::test]
     async fn voice_outcome_choose_mode_refuses_a_chip_the_form_does_not_offer() {
-        // `schedule: issues` is shown only when the deck can compose it; this
-        // form's deck cannot, so the chip is not there.
+        // This form withholds `schedule: weekly`, so the chip is not there.
         let resolver = StubResolver::new().answering(
-            "mode schedule issues",
-            IntentAnswer::new("choose_mode").with_param("mode", "schedule issues"),
+            "mode schedule weekly",
+            IntentAnswer::new("choose_mode").with_param("mode", "schedule weekly"),
         );
         let form = new_agent_form();
         let outcome = run_form(
             &resolver,
             Screen::Overview,
             Some(&form),
-            "mode schedule issues",
+            "mode schedule weekly",
         )
         .await;
         assert_eq!(
             outcome.sentence(),
-            "Heard: \u{201c}mode schedule issues\u{201d} — no mode the New agent form offers matches \u{201c}schedule: issues\u{201d}."
+            "Heard: \u{201c}mode schedule weekly\u{201d} — no mode the New agent form offers matches \u{201c}schedule: weekly\u{201d}."
         );
         assert!(matches!(outcome, VoiceOutcome::ParamUnresolved { .. }));
     }
@@ -12314,7 +12310,7 @@ mod tests {
     async fn voice_outcome_choose_mode_refuses_a_substituted_chip_the_transcript_contradicts() {
         let resolver = StubResolver::new()
             .answering(
-                "set the mode to schedule issues",
+                "set the mode to schedule weekly",
                 IntentAnswer::new("choose_mode").with_param("mode", "schedule"),
             )
             .answering(
@@ -12326,12 +12322,12 @@ mod tests {
             &resolver,
             Screen::Overview,
             Some(&form),
-            "set the mode to schedule issues",
+            "set the mode to schedule weekly",
         )
         .await;
         assert_eq!(
             refused.sentence(),
-            "Heard: \u{201c}set the mode to schedule issues\u{201d} — no mode the New agent form offers matches \u{201c}schedule: issues\u{201d}."
+            "Heard: \u{201c}set the mode to schedule weekly\u{201d} — no mode the New agent form offers matches \u{201c}schedule: weekly\u{201d}."
         );
         // The plain request is untouched: `schedule` is offered, and nothing
         // withheld is in what was said.
@@ -12354,29 +12350,29 @@ mod tests {
             choice("dispatcher", "dispatcher"),
             choice("schedule", "schedule"),
         ];
-        let withheld = vec![choice("schedule-issues", "schedule: issues")];
+        let withheld = vec![choice("schedule-weekly", "schedule: weekly")];
         // The transcript names the withheld chip, but the answer is an
         // unrelated offered one: the model's pick stands (it is not a
         // substitution of the withheld chip).
         assert_eq!(
             withheld_mode_named(
                 "dispatcher",
-                "make it a dispatcher, not schedule issues",
+                "make it a dispatcher, not schedule weekly",
                 &offered,
                 &withheld
             ),
             None
         );
         assert_eq!(
-            withheld_mode_named("schedule", "schedule issues please", &offered, &withheld),
-            Some("schedule: issues".to_string())
+            withheld_mode_named("schedule", "schedule weekly please", &offered, &withheld),
+            Some("schedule: weekly".to_string())
         );
         assert_eq!(
             withheld_mode_named("schedule", "schedule it", &offered, &withheld),
             None
         );
         assert_eq!(
-            withheld_mode_named("schedule", "schedule issues", &offered, &[]),
+            withheld_mode_named("schedule", "schedule weekly", &offered, &[]),
             None
         );
     }
@@ -19338,7 +19334,7 @@ mod tests {
     /// included — whose control has a voice row, with that row. `docs/develop/voice-first-design.md`
     /// section 5 has the rule; the labels left out on purpose are listed there
     /// with their reasons.
-    const CONTROL_LABELS: [ControlLabel; 38] = [
+    const CONTROL_LABELS: [ControlLabel; 37] = [
         // PRD #2174 — the star reminder's three buttons, each its own row.
         // Shown at startup over the dashboard, never over the New agent form.
         ControlLabel {
@@ -19484,13 +19480,6 @@ mod tests {
             source: "{ kind: \"schedule\", label: \"schedule\" }",
             file: NEW_AGENT_TS,
             said: "schedule",
-            row: "choose_mode",
-            over_the_form: true,
-        },
-        ControlLabel {
-            source: "{ kind: \"schedule-issues\", label: \"schedule: issues\" }",
-            file: NEW_AGENT_TS,
-            said: "schedule issues",
             row: "choose_mode",
             over_the_form: true,
         },

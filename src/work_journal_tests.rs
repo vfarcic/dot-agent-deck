@@ -214,8 +214,6 @@ fn codec_round_trips_every_kind() {
             launch: Launch::Dispatch,
             parent: Some(work(2)),
             refs: Box::new(Refs {
-                issue: Some(1889),
-                repo: Some("owner/name".into()),
                 branch: Some("agent/dispatch-x".into()),
                 pr: Some(7),
                 task_id: Some("m-abcdefgh-0123456789abcdef".into()),
@@ -517,7 +515,6 @@ fn redaction_refuses_a_path_outside_workspace() {
     // A branch and a repo hold slashes without being paths.
     let refs = Refs {
         branch: Some("agent/dispatch-x".into()),
-        repo: Some("owner/name".into()),
         ..Refs::default()
     };
     let l = line(
@@ -691,10 +688,10 @@ fn the_latest_session_follows_seq_not_the_wall_clock() {
 fn a_line_over_4096_bytes_is_refused() {
     let big = "b".repeat(MAX_STRING_BYTES);
     let refs = Refs {
-        repo: Some(big.clone()),
         branch: Some(big.clone()),
         task_id: Some(big.clone()),
         unit_id: Some(big.clone()),
+        orchestration_id: Some(big.clone()),
         ..Refs::default()
     };
     let l = line(

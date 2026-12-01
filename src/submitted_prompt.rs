@@ -197,7 +197,7 @@ pub enum ConfirmedSubmission {
     ///
     /// So the delivery is confirmed and whether the turn carries the prompt more
     /// than once is UNKNOWABLE from this evidence. This is the cell that makes
-    /// the issue matter: a `dispatch` or issue-dispatch prompt is routinely well
+    /// the issue matter: a `dispatch` or scheduled prompt is routinely well
     /// over 200 bytes, so it lands here whether it was submitted once or three
     /// times. **#526's full-prompt digest is what removes the cell**; this
     /// variant only stops it from being reported as a clean single copy.

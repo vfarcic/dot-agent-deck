@@ -1,6 +1,6 @@
 # Scheduled tasks: design notes
 
-Maintainer notes on schedules (PRD #127) and issue-dispatch schedules (PRD #120). The user-facing behaviour and the full reference are in [`docs/scheduled-tasks.md`](../scheduled-tasks.md); this page keeps the reasoning that was removed from it when the published docs were rewritten for the user's agent (PRD #1419).
+Maintainer notes on schedules (PRD #127). The user-facing behaviour and the full reference are in [`docs/scheduled-tasks.md`](../scheduled-tasks.md); this page keeps the reasoning that was removed from it when the published docs were rewritten for the user's agent (PRD #1419).
 
 ## Why tab reuse is the default
 
@@ -10,11 +10,11 @@ Reuse is gated on the delivery pane's live agent being one the task spawned (iss
 
 ## Why `command` is required on a plain schedule
 
-There is no `$SHELL` fallback for a scheduled task (a user decision in PRD #127's follow-up): a bare shell cannot act on the prompt. The loader rejects a missing or blank `command`, and `schedule add` refuses to write one. Issue-dispatch tasks are exempt because each clone's own config, or the global `default_command`, provides the command. When neither exists, the issue-dispatch spawn does fall back to the daemon's `$SHELL`; the user page states that as a failure mode.
+There is no `$SHELL` fallback for a scheduled task (a user decision in PRD #127's follow-up): a bare shell cannot act on the prompt. The loader rejects a missing or blank `command`, and `schedule add` refuses to write one.
 
 ## Why `shape` exists (issue #835)
 
-Before it, the shape was derivable only from `working_dir`'s config, so a schedule pointed at a repository defining `[[orchestrations]]` fired the whole team and silently ignored its own `command`, with no way to say "one agent, here". The value is resolved at fire time, not at registration, because the target directory's config can change between authoring and a run months later. An unresolvable shape abandons the run rather than falling back to the config-derived target, since a silent fallback would reproduce the defect the field removes. `shape` with `issue_dispatch` is rejected at load rather than ignored for the same reason.
+Before it, the shape was derivable only from `working_dir`'s config, so a schedule pointed at a repository defining `[[orchestrations]]` fired the whole team and silently ignored its own `command`, with no way to say "one agent, here". The value is resolved at fire time, not at registration, because the target directory's config can change between authoring and a run months later. An unresolvable shape abandons the run rather than falling back to the config-derived target, since a silent fallback would reproduce the defect the field removes.
 
 ## Local time, missed runs, catch-up
 
@@ -28,9 +28,10 @@ Every scheduler failure goes through the `scheduler::Notifier` seam, whose only 
 
 No schedule data reaches the desktop app: its types and snapshot carry no schedule field. The only schedule-derived value on the wire is `Scheduler::revision` (issue #887), one integer that lets a client notice that the daemon's project list may have changed (a schedule's `working_dir` seeds project enumeration) without leaking schedule contents. This is why the Schedules manager is TUI-only and the desktop app only offers the authoring chips.
 
-## Issue dispatch
+## Scheduled issue dispatch was removed (issue #222)
 
-- The clone directory is named after the schedule (sanitised), not the repository, so two schedules on one repository get two clones.
-- `gh issue list --limit max_per_run` is also capped in code, because the list may ignore `--limit`. Claimed issues count toward the cap.
-- Worktrees are removed with `--force` on tab close (`RemovalPolicy::Force`): the clone is daemon-owned, and a worktree left behind would skip its issue on every later run. The worktree registry is daemon memory, so after a restart closing a tab leaves the worktree in place.
-- The GitHub-only scope is deliberate for now; other forges are tracked by demand.
+PRD #120 shipped a scheduled issue dispatch: a `[scheduled_tasks.issue_dispatch]` table that, on each fire, cloned a GitHub repository, listed its open issues, created a worktree per issue and started an agent in each, claiming the issue on GitHub. The maintainer removed it on 2026-11-30, days after graduating its authoring option from the experimental flag (issue #193) (issue #222's decision comment): an agent told to check the issues and dispatch the work with `dot-agent-deck dispatch` gets the same result through the path every other unit takes, which is what this repository's `/issue-queue` skill does. The user page describes that recipe in the feature's place.
+
+What remains of it on purpose: the loader recognises an entry that still carries the table and refuses it with an error naming the entry and saying the feature was removed (`issue_dispatch_removed` in `src/config.rs`), rather than letting serde drop the unknown table: an entry that also set a `command` would then load as an ordinary task and fire its per-issue template, such as `Work on issue {{issue_number}}`, as a plain prompt. The refusal goes through the ordinary malformed-entry path, so the entry is skipped and reported, and its siblings still load.
+
+The same issue fixed scheduled fires that open an orchestration: they now compose the orchestrator's context the way `dispatch --orchestration` does, so the orchestrator is told its role, its team and the delegation protocol, with the task's prompt as its task. Before, the orchestrator received the bare prompt and worked alone.

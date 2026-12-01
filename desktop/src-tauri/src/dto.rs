@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -883,7 +882,7 @@ pub struct DesktopAgent {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt_keys: Option<DesktopPromptKeys>,
     /// Issue #1496: the authoring kind this agent was started as —
-    /// `dispatcher`, `schedule` or `schedule-issues` — **as the daemon recorded
+    /// `dispatcher` or `schedule` — **as the daemon recorded
     /// it** (`AgentRecord::authoring_kind`), whichever client started it. The
     /// dashboard's kind filter reads it: an authoring agent is otherwise an
     /// ordinary dashboard pane, with nothing in `tab` to tell it apart.
@@ -1462,9 +1461,9 @@ pub enum DesktopAction {
         display_name: Option<String>,
         rows: Option<u16>,
         cols: Option<u16>,
-        /// PRD #1223 M7: start an AUTHORING agent — the TUI's `schedule`,
-        /// `schedule: issues` or `dispatcher` option — whose seed the deck
-        /// composes and delivers once the agent is ready. Absent is a plain
+        /// PRD #1223 M7: start an AUTHORING agent — the TUI's `schedule` or
+        /// `dispatcher` option — whose seed the deck composes and delivers
+        /// once the agent is ready. Absent is a plain
         /// agent, byte for byte what this action sent before.
         ///
         /// The crate's own closed enum rather than a string, so a kind this
@@ -1479,10 +1478,9 @@ pub enum DesktopAction {
     /// form's Name as the run's title, and every role run with the command its
     /// project config gives it — on the deck, which reads the config there.
     ///
-    /// Not [`Self::ActivateOrchestration`], which is the Runs screen's launch and keeps
-    /// its own form rules (desktop profile commands, no Pi coordinator). The
-    /// two share the daemon verbs and the bridge's rollback
-    /// and coordinator-delivery machinery, and none of those form rules.
+    /// [`Self::ActivateOrchestration`] is the Runs screen's launch of the same
+    /// thing: since issue #824 it too runs the configured commands, and differs
+    /// only in taking the selected deck when it names none.
     StartOrchestration {
         /// The target deck's wire id, required for [`Self::StartAgent`]'s
         /// reason.
@@ -1528,7 +1526,6 @@ pub enum DesktopAction {
         /// basename and an empty orchestration name is derived from that
         /// basename (PRD #220).
         cwd: String,
-        roles: Vec<OrchestrationRoleInput>,
         rows: Option<u16>,
         cols: Option<u16>,
         /// The `configRevision` the webview last resolved against, echoed
@@ -1654,15 +1651,6 @@ pub struct WorktreeCloseReport {
     /// recorded worktree, whatever its state. `null` means offer no such
     /// choice, which is what an older deck always gets.
     pub keep_worktree: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OrchestrationRoleInput {
-    pub role: String,
-    pub command: String,
-    #[serde(default)]
-    pub start: bool,
 }
 
 /// What `desktop_run_action` rejects with (PRD #1223 audit F6).
@@ -1866,8 +1854,8 @@ pub enum TerminalState {
 // exists to establish — the daemon owns canonical identity — because the
 // desktop stores these values and later sends them back: `path` becomes
 // `PrepareOrchestration.cwd` and every `StartAgent.cwd`, an orchestration `name`
-// becomes `ActivateOrchestration.name`, a role `name` becomes the requested role and
-// the pane's `display_name`, and `config_revision` is echoed back so a config
+// becomes `ActivateOrchestration.name`, a role `name` becomes the pane's
+// `display_name`, and `config_revision` is echoed back so a config
 // edited under the picker is refused. Two concrete failures followed:
 //
 // * **Truncation, strictly inside the wire bounds.** `safe_message` cuts at
@@ -1979,9 +1967,8 @@ pub struct DesktopOrchestration {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopOrchestrationRole {
-    /// **Verbatim** — `order_orchestration_roles` matches the requested roles against
-    /// these by exact name, and the name becomes the pane's `display_name` and
-    /// its `TabMembership.role_name`.
+    /// **Verbatim** — the name the deck gives the role's pane as its
+    /// `display_name` and its `TabMembership.role_name`.
     pub name: String,
     /// [`Self::name`] made safe to render.
     pub display_name: String,
@@ -4207,68 +4194,6 @@ pub(crate) fn mint_desktop_pane_id() -> String {
     pane_id
 }
 
-pub(crate) fn validate_orchestration_shape(
-    name: &str,
-    cwd: &str,
-    roles: &[OrchestrationRoleInput],
-    rows: u16,
-    cols: u16,
-) -> Result<(u16, u16), String> {
-    const MAX_ORCHESTRATION_ROLES: usize = 16;
-    if !is_valid_display_name(name) {
-        return Err(
-            "orchestration name is invalid, oversized, empty, or contains control characters"
-                .into(),
-        );
-    }
-    if !is_valid_orchestration_cwd(cwd) {
-        return Err(
-            "orchestration cwd must be a valid absolute path without control characters".into(),
-        );
-    }
-    if roles.is_empty() || roles.len() > MAX_ORCHESTRATION_ROLES {
-        return Err(format!(
-            "orchestration roles must contain 1..={MAX_ORCHESTRATION_ROLES} entries"
-        ));
-    }
-    let mut names = HashSet::with_capacity(roles.len());
-    let mut start_count = 0usize;
-    for role in roles {
-        if !is_valid_display_name(&role.role) {
-            return Err(format!(
-                "invalid orchestration role name: {}",
-                safe_message(&role.role)
-            ));
-        }
-        if !names.insert(role.role.as_str()) {
-            return Err(format!(
-                "duplicate orchestration role: {}",
-                safe_message(&role.role)
-            ));
-        }
-        validate_command(Some(&role.command))?;
-        start_count += usize::from(role.start);
-    }
-    if start_count != 1 {
-        return Err(format!(
-            "orchestration must define exactly one start role (found {start_count})"
-        ));
-    }
-    validate_dimensions(rows, cols)
-}
-
-pub(crate) fn ensure_desktop_orchestration_platform_supported(
-    target_os: &str,
-) -> Result<(), String> {
-    if target_os == "windows" {
-        return Err(
-            "desktop orchestration activation is unavailable on Windows in this preview because profile commands are POSIX-shell quoted; use the TUI or run commands manually until native Windows command construction is implemented"
-                .into(),
-        );
-    }
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
 
@@ -5043,7 +4968,7 @@ mod tests {
              whichever one lands first"
         );
         assert_eq!(
-            fleet.iter().collect::<HashSet<_>>().len(),
+            fleet.iter().collect::<std::collections::HashSet<_>>().len(),
             3,
             "three observed decks, three distinct keys: {fleet:?}"
         );
@@ -6391,41 +6316,6 @@ mod tests {
         assert!(is_valid_pane_id_env(&second));
     }
 
-    #[test]
-    fn orchestration_shape_requires_unique_roles_and_one_start() {
-        let roles = vec![
-            OrchestrationRoleInput {
-                role: "planner".into(),
-                command: "codex --model gpt-5.6-sol".into(),
-                start: true,
-            },
-            OrchestrationRoleInput {
-                role: "builder".into(),
-                command: "codex --model gpt-5.6-sol".into(),
-                start: false,
-            },
-        ];
-        assert_eq!(
-            validate_orchestration_shape("loop", "/tmp/project", &roles, 50, 200).unwrap(),
-            (50, 200)
-        );
-        let mut duplicate = roles.clone();
-        duplicate[1].role = "planner".into();
-        assert!(validate_orchestration_shape("loop", "/tmp/project", &duplicate, 50, 200).is_err());
-        let mut no_start = roles;
-        no_start[0].start = false;
-        assert!(validate_orchestration_shape("loop", "/tmp/project", &no_start, 50, 200).is_err());
-    }
-
-    #[test]
-    fn desktop_orchestration_platform_guard_blocks_windows_only() {
-        assert!(ensure_desktop_orchestration_platform_supported("macos").is_ok());
-        assert!(ensure_desktop_orchestration_platform_supported("linux").is_ok());
-        let error = ensure_desktop_orchestration_platform_supported("windows").unwrap_err();
-        assert!(error.contains("unavailable on Windows"));
-        assert!(error.contains("POSIX-shell quoted"));
-    }
-
     // -----------------------------------------------------------------------
     // PRD #819 audit fix (P2, finding 1): daemon identities cross this seam
     // unmodified, and the escaping lives in a sibling field.
@@ -6698,21 +6588,17 @@ mod tests {
     /// own launch validation accepts. This is the consumer half of the limit
     /// reconciliation — the daemon's `MAX_PROJECTED_LAUNCH_NAME_BYTES` is now
     /// `agent_pty::DISPLAY_NAME_MAX_LEN`, so the offered set is the launchable
-    /// set and `validate_orchestration_shape` cannot refuse a name the picker
-    /// offered on length alone.
+    /// set and the launch's name check (`is_valid_display_name`, which both
+    /// orchestration launches run) cannot refuse a name the picker offered on
+    /// length alone.
     #[test]
     fn the_longest_projected_name_passes_desktop_launch_validation() {
         use dot_agent_deck::project_resolve::MAX_PROJECTED_LAUNCH_NAME_BYTES;
 
         let at_ceiling = "n".repeat(MAX_PROJECTED_LAUNCH_NAME_BYTES);
-        let roles = vec![OrchestrationRoleInput {
-            role: at_ceiling.clone(),
-            command: "claude".into(),
-            start: true,
-        }];
         assert!(
-            validate_orchestration_shape(&at_ceiling, "/tmp/project", &roles, 32, 120).is_ok(),
-            "an orchestration and role name at the daemon's projection ceiling must be launchable"
+            dot_agent_deck::agent_pty::is_valid_display_name(&at_ceiling),
+            "an orchestration name at the daemon's projection ceiling must be launchable"
         );
     }
 

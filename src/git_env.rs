@@ -5,7 +5,7 @@
 //! `current_dir` — so a `git` this crate spawns to act on a directory it chose
 //! acts instead on whatever repository the ambient variable names, and reports
 //! success. Issue #834 measured that for a test fixture; issue #1181 measured
-//! it for production, on the exact command shapes `issue_dispatch_run`,
+//! it for production, on the exact command shapes `worktree`,
 //! `worktree_reclaim` and `dispatch` use:
 //!
 //! - **create** — `GIT_DIR=<decoy> git -C <clone> worktree add <wt> -b <branch>`
@@ -163,7 +163,7 @@ pub(crate) fn git_at(dir: &Path) -> Command {
 /// No `current_dir`: these callers pass the directory as `-C <dir>` in their
 /// argv, which the same variables outrank in exactly the same way (issue
 /// #1181's reproduction uses `-C` precisely because that is the shape
-/// `issue_dispatch_run` and `dispatch` use).
+/// `worktree` and `dispatch` use).
 ///
 /// Separate from [`git_at`] because `tokio::process::Command` and
 /// `std::process::Command` are unrelated types — but it is converted from the

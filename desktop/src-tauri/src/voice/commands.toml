@@ -314,7 +314,7 @@ try_saying  = "show the dashboard"
 [[commands]]
 id          = "filter_dashboard"
 description = """Filter the agent dashboard so it shows only a SET of agents: those of one kind
-(orchestration roles, single agents, or the dispatcher, schedule or schedule: issues mode), with a
+(orchestration roles, single agents, or the dispatcher or schedule mode), with a
 status (working, thinking, needs input, waiting, idle, blocked, error — waiting is an agent whose
 turn ended while a command it started still runs; needs input is one waiting for the user; busy
 is working, thinking and waiting together), of an
@@ -742,8 +742,8 @@ asks_to     = "show the dashboard's counters"
 try_saying  = "show the counters"
 
 # PRD #1790 stage 2 — a daemon's interrupted work, by voice: what a restart of
-# its daemon left behind (dispatched units, orchestrations, issue dispatches,
-# and plain agents under "Other agents"). The banner's Show and the restart
+# its daemon left behind (dispatched units, orchestrations, and plain agents
+# under "Other agents"). The banner's Show and the restart
 # notice's Show dispatch the same registry entry (`showInterruptedWork`), so
 # this row exposes the click rather than a second route to the dialog.
 #
@@ -760,7 +760,7 @@ try_saying  = "show the counters"
 id          = "show_interrupted_work"
 description = """Open a daemon's Interrupted work: the dialog that the Show button on the "N interrupted
 items from before the restart" banner opens, listing what a restart of the deck daemon left behind —
-dispatched units, orchestrations, issue dispatches and other agents, with their branches, worktrees
+dispatched units, orchestrations and other agents, with their branches, worktrees
 and kept reports. Use for show interrupted work, interrupted items, what was interrupted, what did
 the restart leave behind, show the leftovers, open interrupted work. When the user names the daemon
 (which a user may also call a deck), set `deck` to the daemon they meant, exactly as listed in
@@ -1990,7 +1990,7 @@ try_saying  = "open it in the browser"
 # orchestration chips need `prepare-workflow`, and each authoring chip needs the
 # deck to list its kind) and whether the directory is a project; the agents are
 # the deck's own registry, or the desktop's fallback copy. So "mode
-# schedule issues" on a deck that does not list that kind is refused as a chip that is not
+# dispatcher" on a deck that does not list that kind is refused as a chip that is not
 # offered — the same `ParamUnresolved` a directory not on screen gets — rather
 # than resolved against a chip nobody can see.
 #
@@ -2034,10 +2034,10 @@ try_saying  = "open it in the browser"
 [[commands]]
 id          = "choose_mode"
 description = """In the New agent form, choose one of the Mode chips it offers, BY NAME: No mode (a
-plain agent), one NAMED orchestration (`Orch: <name>`), schedule, schedule: issues, or dispatcher.
+plain agent), one NAMED orchestration (`Orch: <name>`), schedule, or dispatcher.
 Use for mode schedule, make it a dispatcher, use the billing orchestration, orchestration build,
 orch release notes, plain agent, no mode — and for a chip's label read aloud as it is written: "No
-mode", "schedule", "schedule issues", "dispatcher", or an orchestration chip's "Orch" followed by
+mode", "schedule", "dispatcher", or an orchestration chip's "Orch" followed by
 that orchestration's whole name, however many words it has ("Orch release notes"). Set `mode` to
 the chip the user meant, exactly as listed in `new_agent_form.modes` or
 `new_agent_form.modes_not_offered` — when it is one

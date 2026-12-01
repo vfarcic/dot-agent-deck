@@ -4,6 +4,8 @@ This page is the evidence for PRD #628's discovery: the identities and records t
 
 **This page was gathered at `origin/main` `e754ea08` (v0.48.1, 2026-10-25) and re-checked at `4725b1bf` (2026-11-10), after PRD #1666 part 3 merged** as #1898 (`21c294b7`, the reporting and recovery half) and #2135 (`9fc73d43`, delivery into the agent's input box). The findings part 3 changed are marked *(part 3)* and say what it did; the scenarios, comparison, prototype and decision below are left as they were recorded. Part 3 left the behaviour of the scheduler, the Git and GitHub records and the TUI's `session.toml` as it was (its only edits there are a test fixture's fields and dashboard configuration keys). Telemetry moved separately (#1991, #2010), and the telemetry section says how.
 
+**Scheduled issue dispatch has been removed since** (issue #222, 2026-11-30). The rows and scenarios below that mention it — the `agent/issue-<n>` branch, the `<clone>/.worktrees/issue-<n>` worktree, the `issue-dispatch` creator in the owner marker, the abandoned-spawn marker, the GitHub claim, and run 9 — describe the snapshot, not the current tree; `src/issue_dispatch.rs` and `tests/e2e_issue_dispatch.rs` no longer exist, and the owner marker's only creator is `dispatch`.
+
 ## How the evidence was gathered
 
 - **Inventory**: the source at `e754ea08`, read by area (daemon state and restart, dispatch and messaging, scheduler and external records), with each claim checked against the line it cites. Nothing in the tree was changed to gather it.

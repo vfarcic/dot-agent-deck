@@ -651,11 +651,10 @@ export interface NewAgentOption {
 
 /**
  * The authoring agents a deck can start (PRD #1223 M7) — the TUI's
- * `schedule`, `schedule: issues` and `dispatcher` Mode options, spelled as the
- * wire spells them. A closed set: the crate refuses any other value rather
+ * `schedule` and `dispatcher` Mode options, spelled as the wire spells them. A closed set: the crate refuses any other value rather
  * than starting a plain agent with no seed.
  */
-export type AuthoringKind = "schedule" | "schedule-issues" | "dispatcher";
+export type AuthoringKind = "schedule" | "dispatcher";
 
 /**
  * What the New agent form needs to know about one deck (PRD #1223 M4).
@@ -1540,8 +1539,8 @@ export interface AgentSession {
   spawnedAtMs?: number;
   /**
    * HONEST. Issue #1496 — the authoring kind the daemon recorded for this
-   * agent (`AgentRecord.authoring_kind`): a dispatcher, a schedule or a
-   * schedule-issues agent, which is otherwise an ordinary dashboard pane.
+   * agent (`AgentRecord.authoring_kind`): a dispatcher or a schedule agent,
+   * which is otherwise an ordinary dashboard pane.
    * Absent for every other agent and from a daemon predating the field.
    */
   authoringKind?: AuthoringKind;
@@ -1806,7 +1805,6 @@ export interface DeckSnapshot {
   evidence: EvidenceItem[];
   /** Live delegation edges (handoff-visibility PRD D2), newest first. */
   handoffs: HandoffEdge[];
-  profiles: AgentProfile[];
 }
 
 /**
@@ -1898,7 +1896,7 @@ export type DeckAction =
    * `displayTitle` is the run's name — absent when the form's Name is empty, so
    * the run takes the orchestration's name, as `start_orchestration`'s does.
    */
-  | { type: "activate_orchestration"; deckId?: string; name: string; displayTitle?: string; cwd: string; roles: OrchestrationLaunchRole[]; rows: number; cols: number; configRevision?: string }
+  | { type: "activate_orchestration"; deckId?: string; name: string; displayTitle?: string; cwd: string; rows: number; cols: number; configRevision?: string }
   /**
    * Start one plain agent on the deck `deckId` names (PRD #1223 M3) — the
    * wire `connection.deckId` of the target, captured once when the user picks
@@ -1983,12 +1981,6 @@ export interface DeckActionResult {
   agentIncarnation?: string;
 }
 
-interface OrchestrationLaunchRole {
-  role: string;
-  command: string;
-  start: boolean;
-}
-
 export interface OrchestrationLaunchConfig {
   /** The daemon's own spelling of the orchestration name, submitted verbatim. */
   name: string;
@@ -2004,8 +1996,8 @@ export interface OrchestrationLaunchConfig {
    * The escaped twins of `name` and `cwd`, for the confirmation dialog and the
    * result notice (PRD #819 audit fix). Carried on the config so the screen
    * that renders them does no lookup of its own; both are destructured off
-   * before the action is dispatched, the way `customCommandCount` already is,
-   * so neither reaches the daemon.
+   * before the action is dispatched, the way `roleCount` is, so neither
+   * reaches the daemon.
    *
    * The builder falls back to the identity if it somehow has no orchestration
    * to take a label from, which cannot happen while the launch button is
@@ -2021,11 +2013,15 @@ export interface OrchestrationLaunchConfig {
    * daemon, and is kept off the text nodes the same way any title is.
    */
   displayTitle?: string;
-  roles: OrchestrationLaunchRole[];
+  /**
+   * How many roles the orchestration starts, for the confirmation and the
+   * result notice. Issue #824: the deck runs each with the command the
+   * project's `.dot-agent-deck.toml` gives it, so the launch carries no
+   * commands of its own; destructured off before the action is dispatched.
+   */
+  roleCount: number;
   rows: number;
   cols: number;
-  customCommandCount: number;
-  generatedFullAccessCount: number;
   /** The revision the selection resolved against, if the daemon reported one. */
   configRevision?: string;
 }
@@ -2383,6 +2379,15 @@ export interface DeckRuntimeState {
    */
   projectTrustState?: (target: import("./lib/projectTrust").ProjectTrustTarget) => Promise<import("./lib/projectTrust").ProjectTrust>;
   approveProjectTrust?: (target: import("./lib/projectTrust").ProjectTrustTarget, digest: string) => Promise<import("./lib/projectTrust").ProjectTrust>;
+  /**
+   * Issue #824 — whether the deck `deckId` names can write a project's role
+   * commands (`undefined`), or the sentence the role-commands editor shows,
+   * read-only, when it cannot; and the write itself, from the config revision
+   * the editor read. Optional for the reason the two above are; a runtime
+   * without them keeps the editor read-only.
+   */
+  projectRoleCommandsSupport?: (deckId: string) => Promise<string | undefined>;
+  setProjectRoleCommands?: (target: import("./lib/roleCommands").RoleCommandsTarget, expectedRevision: string, roles: import("./lib/roleCommands").RoleCommandEdit[]) => Promise<import("./lib/projectTrust").ProjectTrust>;
   /**
    * Issue #2330 — decline the in-deck approval request `id` of the deck
    * `deckId` names, about the text `digest` names (the deck declines only

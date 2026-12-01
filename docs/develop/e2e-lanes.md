@@ -345,11 +345,11 @@ So: register everything a credential path touches, keep the seam load-bearing, a
 
 CLAUDE.md rule 4 asks every major user-facing feature for a PTY-attached L2 test, a real-scenario test against a real agent, and at least one test that validates the feature as a user actually uses and sees it. This is the reasoning and the worked cases behind those three asks, moved out of the rule by issue #905.
 
-**Why a PTY-attached test.** Only a PTY-attached test drives the real binary through the terminal a user sees, so only it can show the feature the way the user meets it. PRD #120's `issue_dispatch` is the cautionary case: `scheduler/dispatch/001-010` are all headless, so seeing the feature in an attached TUI required adding the PTY-attached `scheduler/dispatch/011`.
+**Why a PTY-attached test.** Only a PTY-attached test drives the real binary through the terminal a user sees, so only it can show the feature the way the user meets it. PRD #120's scheduled issue dispatch (removed in issue #222) was the cautionary case: its first ten tests were all headless, so seeing the feature in an attached TUI took a PTY-attached test added afterwards.
 
 **Why a real agent and not a stand-in.** We have historically over-relied on stand-ins; a stand-in proves the plumbing but never that an agent genuinely runs against the cloned/worktree/target state. A cheap, deterministic-enough operation is something like "list the files and report a known sentinel filename". Real-agent tests stay flaky-tolerant; make them robust with a directive prompt plus a uniquely-named fixture **sentinel file** so the assertion survives LLM phrasing/tool variance.
 
-**Why "as a user actually uses and sees it".** Print mode and stand-ins prove the wiring; they do not prove the user-facing reality. Interactive headless agents are achievable — seed claude's onboarding + per-folder trust into the test HOME (see `prepare_claude_home` / the `TuiDeck` claude-trust seeding hook) and pass `--allowedTools` so no permission prompt blocks; `scheduler/dispatch/013` is the reference (an interactive Haiku agent listing the freshly-cloned repo live in the pane).
+**Why "as a user actually uses and sees it".** Print mode and stand-ins prove the wiring; they do not prove the user-facing reality. Interactive headless agents are achievable — seed claude's onboarding + per-folder trust into the test HOME (see `prepare_claude_home` / the `TuiDeck` claude-trust seeding hook) and pass `--allowedTools` so no permission prompt blocks; `chain-smoke/claude/001` (`tests/e2e_inbox_seeds_live.rs`) is a reference: three dispatched units running interactive Haiku in attached deck panes, each acting on its task.
 
 ## Why the full-tier mandate went
 
