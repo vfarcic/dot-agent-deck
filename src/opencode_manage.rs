@@ -6811,6 +6811,30 @@ exit 0
         serde_json::from_str(stdout.lines().last().unwrap_or("null")).unwrap()
     }
 
+    /// A `sleep` duration of about `seconds` that no other test process
+    /// on the machine uses: `<seconds>.<this process's id, seven digits>`.
+    /// A driver that counts its held children by `sleep`'s command line
+    /// counts only its own with it, though another run of the same test,
+    /// in this tier or another worktree's, holds children at the same time.
+    #[cfg(unix)]
+    fn hold_duration(seconds: u32) -> String {
+        format!("{seconds}.{:07}", std::process::id() % 10_000_000)
+    }
+
+    /// A JavaScript expression counting the running `sleep <duration>`
+    /// processes. `pgrep -fx` prints only their ids, so the count does not
+    /// read the whole process table, which on a busy machine outgrew
+    /// `execSync`'s 1 MiB buffer (`ENOBUFS`); `execFileSync` runs no shell,
+    /// so the count does not see its own command line; pgrep's exit 1 is
+    /// "none".
+    #[cfg(unix)]
+    fn count_holds_js(duration: &str) -> String {
+        let pattern = format!("sleep {}", duration.replace('.', "\\\\."));
+        format!(
+            r#"(() => {{ try {{ return execFileSync("pgrep", ["-fx", "{pattern}"]).toString().split(String.fromCharCode(10)).filter((l) => l.trim()).length; }} catch (e) {{ if (e.status === 1) return 0; throw e; }} }})()"#
+        )
+    }
+
     fn node_available() -> bool {
         std::process::Command::new("node")
             .arg("--version")
@@ -12641,6 +12665,7 @@ process.exit(0);
             return;
         }
         let dir = tempfile::tempdir().unwrap();
+        let hold = hold_duration(37);
         let awaits = dir.path().join("awaits.log");
         let acks = dir.path().join("acks.log");
         let recorder = dir.path().join("recorder.sh");
@@ -12657,7 +12682,7 @@ if [ "$1" = "await-answer" ]; then
       printf '%s\n' '{{"kind":"form","request_id":"frm_1","body":{{"sessionID":"child","answer":{{"ok":true}}}}}}'
       IFS= read -r ack
       printf '%s\n' "$ack" >> '{acks}';;
-    *) exec sleep 37;;
+    *) exec sleep {hold};;
   esac
   exit 0
 fi
@@ -12667,6 +12692,7 @@ exit 0
                 awaits = awaits.display(),
                 acks = acks.display(),
                 calls = dir.path().join("calls.log").display(),
+                hold = hold,
             ),
         )
         .unwrap();
@@ -12680,7 +12706,7 @@ exit 0
         std::fs::write(
             &driver,
             format!(
-                r#"import {{ execSync }} from "child_process";
+                r#"import {{ execFileSync }} from "child_process";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const replies = [];
 const handlers = new Map();
@@ -12706,12 +12732,13 @@ emit("form.created", {{ form: {{ id: "frm_2", sessionID: "rootA", title: "Later"
 await sleep(400);
 emit("form.replied", {{ id: "frm_2", sessionID: "rootA", answer: {{ x: "typed" }} }});
 await sleep(400);
-const sleepers = execSync("ps -eo args").toString().split(String.fromCharCode(10)).filter((l) => l.includes("sleep 37")).length;
+const sleepers = {count};
 cleanup?.();
 console.log(JSON.stringify({{ replies, sleepers }}));
 process.exit(0);
 "#,
-                plugin = plugin.display()
+                plugin = plugin.display(),
+                count = count_holds_js(&hold),
             ),
         )
         .unwrap();
@@ -12878,13 +12905,15 @@ process.exit(0);
             return;
         }
         let dir = tempfile::tempdir().unwrap();
+        let hold = hold_duration(39);
         let calls = dir.path().join("calls.log");
         let recorder = dir.path().join("recorder.sh");
         crate::test_isolation::write_script(
             &recorder,
             format!(
-                "#!/bin/sh\necho \"$1\" >> '{calls}'\nif [ \"$1\" = \"await-answer\" ]; then\n  IFS= read -r input\n  exec sleep 39\nfi\ncat > /dev/null\nexit 0\n",
+                "#!/bin/sh\necho \"$1\" >> '{calls}'\nif [ \"$1\" = \"await-answer\" ]; then\n  IFS= read -r input\n  exec sleep {hold}\nfi\ncat > /dev/null\nexit 0\n",
                 calls = calls.display(),
+                hold = hold,
             ),
         )
         .unwrap();
@@ -12898,7 +12927,7 @@ process.exit(0);
         std::fs::write(
             &driver,
             format!(
-                r#"import {{ execSync }} from "child_process";
+                r#"import {{ execFileSync }} from "child_process";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const handlers = new Map();
 const api = {{
@@ -12915,7 +12944,7 @@ const cleanup = await mod.setup(api);
 for (let n = 1; n <= 20; n++) {{
   handlers.get("form.created")?.({{ type: "form.created", data: {{ form: {{ id: "frm_" + n, sessionID: "s1", title: "Q" + n, fields: [{{ key: "ok", type: "boolean" }}] }} }} }});
 }}
-const count = () => execSync("ps -eo args").toString().split(String.fromCharCode(10)).filter((l) => l.includes("sleep 39")).length;
+const count = () => {count};
 // Poll rather than sleep a fixed time: on a loaded box sixteen children can
 // take longer than any fixed wait to start, and unloading before they have
 // started makes them look never spawned (issue #2095's gate run). The extra
@@ -12932,7 +12961,8 @@ await until(() => count() === 0, 30000);
 console.log(JSON.stringify({{ held, after: count() }}));
 process.exit(0);
 "#,
-                plugin = plugin.display()
+                plugin = plugin.display(),
+                count = count_holds_js(&hold),
             ),
         )
         .unwrap();
