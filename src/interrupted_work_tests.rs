@@ -229,11 +229,7 @@ fn journal_restore_070_pi_and_opencode_resume_by_their_own_session_id() {
 #[test]
 fn journal_restore_002_gaps_start_over_and_teams_wait_for_orchestration_restore() {
     use crate::event::AgentType;
-    for agent_type in [
-        AgentType::Devin,
-        AgentType::Antigravity,
-        AgentType::None,
-    ] {
+    for agent_type in [AgentType::Devin, AgentType::Antigravity, AgentType::None] {
         let mut j = Journal::default();
         let (w, a) = pane(&mut j, 1);
         restore_session(&mut j, &w, &a, agent_type.clone(), RESTORE_SESSION);
