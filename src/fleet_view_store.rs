@@ -83,7 +83,7 @@ pub const UPDATED_VIEW_LINE: &str =
     "After acting on this press, send an updated fleet view with dot-agent-deck fleet send.";
 
 /// The body a press or a message delivers: `shown` and [`UPDATED_VIEW_LINE`].
-fn with_updated_view_line(shown: &str) -> String {
+pub(crate) fn with_updated_view_line(shown: &str) -> String {
     format!("{shown}\n{UPDATED_VIEW_LINE}")
 }
 

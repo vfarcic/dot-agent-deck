@@ -138,9 +138,15 @@ pub struct TypedPressRequest {
 pub enum Route {
     /// Typed into the agent's input box and submitted.
     Typed,
+    /// Handed to the deck's integration inside the agent (OpenCode's plugin,
+    /// Pi's extension), which submits exactly the text as a user message
+    /// through the agent's own API: the agent receives an ordinary user turn,
+    /// with no inbox framing, and its input box is left as it is, so nothing
+    /// has to prove the box empty.
+    Native,
     /// Posted to the agent's inbox, as the inbox verbs do: the agent is one
-    /// the deck has no way to type into (an agent with no measured input-box
-    /// facts: OpenCode, Pi, Devin, or one the deck cannot identify).
+    /// the deck has neither a way to type into nor an integration that
+    /// submits a user message (Devin, or an agent the deck cannot identify).
     Inbox,
     /// A route a newer deck names.
     #[serde(other)]
@@ -323,18 +329,63 @@ pub enum Admission {
     Wait(WaitReason),
 }
 
-/// Which route a press to an agent of `agent` takes; `None` is an agent the
-/// deck cannot identify. Typed for the agents the doorbell may type into
-/// ([`crate::doorbell_activation::AGENT_FACTS`]), inbox for every other.
+/// Which route a press to an agent of `agent` takes; `None` (or
+/// [`crate::event::AgentType::None`]) is an agent the deck cannot identify.
+///
+/// - [`Route::Typed`] for every agent the doorbell has measured input-box
+///   facts for ([`crate::doorbell_activation::AGENT_FACTS`]: Claude Code,
+///   Codex, Antigravity), read from that table so an agent whose facts are
+///   added later is typed into without a change here;
+/// - [`Route::Native`] for OpenCode and Pi, whose integration submits a
+///   user message through the agent's own API (OpenCode's
+///   `session.prompt`/`promptAsync`, Pi's `sendUserMessage`);
+/// - [`Route::Inbox`] for every other agent (Devin, unidentified).
 pub fn route_for(agent: Option<crate::event::AgentType>) -> Route {
-    let _ = agent;
-    unimplemented!("issue #2620: typed delivery's route policy")
+    use crate::event::AgentType;
+    let Some(agent) = agent else {
+        return Route::Inbox;
+    };
+    if crate::doorbell_activation::AGENT_FACTS
+        .iter()
+        .any(|facts| facts.agent == agent)
+    {
+        return Route::Typed;
+    }
+    match agent {
+        AgentType::OpenCode | AgentType::Pi => Route::Native,
+        _ => Route::Inbox,
+    }
 }
 
 /// Whether the oldest waiting press may be typed now, or why it waits.
+///
+/// The first reason that holds decides, in this order: an earlier press is
+/// ahead ([`WaitReason::BehindEarlier`]), the agent is working
+/// ([`WaitReason::AgentBusy`]), it waits at a dialog or has not shown its
+/// ready box ([`WaitReason::AgentNotReady`]), the deck may not type into it
+/// ([`WaitReason::CannotType`]), a paste is open ([`WaitReason::PasteOpen`]),
+/// the box holds text ([`WaitReason::InputNotEmpty`]), the box cannot be
+/// checked ([`WaitReason::CannotCheckInput`]). Only an idle agent whose box
+/// is proved empty is typed into.
 pub fn admit(facts: &AdmissionFacts) -> Admission {
-    let _ = facts;
-    unimplemented!("issue #2620: typed delivery's admission policy")
+    let reason = if facts.behind_earlier {
+        WaitReason::BehindEarlier
+    } else if facts.status == StatusClass::Busy {
+        WaitReason::AgentBusy
+    } else if facts.status == StatusClass::NotReady {
+        WaitReason::AgentNotReady
+    } else if !facts.may_type {
+        WaitReason::CannotType
+    } else if facts.paste_open {
+        WaitReason::PasteOpen
+    } else {
+        match facts.composer {
+            ComposerReading::ProvenEmpty => return Admission::Type,
+            ComposerReading::NotEmpty => WaitReason::InputNotEmpty,
+            ComposerReading::CannotCheck => WaitReason::CannotCheckInput,
+        }
+    };
+    Admission::Wait(reason)
 }
 
 /// The exact text a press types, from what its source shows: a Fleet
@@ -342,6 +393,281 @@ pub fn admit(facts: &AdmissionFacts) -> Admission {
 /// [`crate::fleet_view_store::UPDATED_VIEW_LINE`]; a card action's text as
 /// it is. No marker, no token, nothing the user was not shown.
 pub fn typed_text(press: &PressSource, shown: &str) -> String {
-    let _ = (press, shown);
-    unimplemented!("issue #2620: typed delivery's text")
+    match press {
+        PressSource::FleetControl { .. } | PressSource::FleetMessage { .. } => {
+            crate::fleet_view_store::with_updated_view_line(shown)
+        }
+        PressSource::CardAction { .. } => shown.to_string(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Who wrote the text, and what agent-written text may start with
+// ---------------------------------------------------------------------------
+
+/// Who wrote the text a press delivers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextAuthor {
+    /// The user typed it (the "Message the dispatcher" field, a card's
+    /// reply): delivered verbatim, whatever it starts with.
+    User,
+    /// An agent wrote it (a Fleet PromptButton, a card action's or a card
+    /// suggestion's prompt), and the user pressed the control that shows it.
+    Agent,
+}
+
+/// The characters agent-written text may not start with, after leading
+/// whitespace: in an agent's input box they turn the text into something
+/// other than a message — `/` a slash command, `!` a shell command run
+/// without the agent's permission check (Claude Code's shell mode), `#` a
+/// memory note.
+pub const COMMAND_LEADERS: [char; 3] = ['/', '!', '#'];
+
+/// Who wrote what `press` delivers. A card action that carries `text` is a
+/// reply the user typed; one without is the action's own prompt, which an
+/// agent or the user's catalog wrote and the press-time check reads from the
+/// card entry ([`agent_text_refusal`]).
+pub fn author_of(press: &PressSource) -> TextAuthor {
+    match press {
+        PressSource::FleetMessage { .. } => TextAuthor::User,
+        PressSource::CardAction { text: Some(_), .. } => TextAuthor::User,
+        PressSource::FleetControl { .. } | PressSource::CardAction { text: None, .. } => {
+            TextAuthor::Agent
+        }
+    }
+}
+
+/// The command leader agent-written `text` starts with after leading
+/// whitespace, if it starts with one ([`COMMAND_LEADERS`]).
+pub fn leading_command(text: &str) -> Option<char> {
+    text.trim_start()
+        .chars()
+        .next()
+        .filter(|c| COMMAND_LEADERS.contains(c))
+}
+
+/// Why agent-written text may not be delivered, naming `what` (for example
+/// "action \"merge\"'s prompt"), or `None` when it may. The same check runs
+/// where the text is composed (the Fleet validator, the card publish
+/// validator) and again when the press is taken (a [`CODE_TEXT_INVALID`]
+/// refusal), so text stored before the check existed is refused too.
+pub fn agent_text_refusal(what: &str, text: &str) -> Option<String> {
+    leading_command(text).map(|leader| {
+        format!(
+            "{what} starts with `{leader}`; text an agent writes for the user to press is typed into an agent's input box, where a leading `/`, `!` or `#` runs a command instead of sending a message, so start it with a word"
+        )
+    })
+}
+
+/// The press-time check on the text a press would deliver: `None` when it
+/// may be delivered, or the [`CODE_TEXT_INVALID`] reason. User-written text
+/// is never refused here; agent-written text is refused when
+/// [`agent_text_refusal`] refuses it.
+pub fn press_text_refusal(author: TextAuthor, text: &str) -> Option<String> {
+    match author {
+        TextAuthor::User => None,
+        TextAuthor::Agent => agent_text_refusal("the text this control sends", text),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::event::AgentType;
+    use crate::fleet_view_store::{MESSAGE_MARKER, UPDATED_VIEW_LINE};
+
+    fn idle_empty() -> AdmissionFacts {
+        AdmissionFacts {
+            status: StatusClass::Idle,
+            composer: ComposerReading::ProvenEmpty,
+            may_type: true,
+            paste_open: false,
+            behind_earlier: false,
+        }
+    }
+
+    fn control(text: &str) -> PressSource {
+        PressSource::FleetControl {
+            dispatcher_pane_id: "p".into(),
+            revision: 1,
+            view_id: "v".into(),
+            source_component_id: "go".into(),
+            text: text.into(),
+            values: BTreeMap::new(),
+        }
+    }
+
+    fn message(text: &str) -> PressSource {
+        PressSource::FleetMessage {
+            dispatcher_pane_id: "p".into(),
+            expected_agent_id: "a".into(),
+            text: text.into(),
+        }
+    }
+
+    fn card(text: Option<&str>) -> PressSource {
+        PressSource::CardAction {
+            pane_id: "p".into(),
+            agent_id: "a".into(),
+            action_id: "merge".into(),
+            action_token: "t".into(),
+            instance_id: "i".into(),
+            confirm: false,
+            text: text.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn route_types_into_measured_agents_hands_to_integrations_and_posts_the_rest() {
+        for agent in [
+            AgentType::ClaudeCode,
+            AgentType::Codex,
+            AgentType::Antigravity,
+        ] {
+            assert_eq!(route_for(Some(agent.clone())), Route::Typed, "{agent:?}");
+        }
+        for agent in [AgentType::OpenCode, AgentType::Pi] {
+            assert_eq!(route_for(Some(agent.clone())), Route::Native, "{agent:?}");
+        }
+        assert_eq!(route_for(Some(AgentType::Devin)), Route::Inbox);
+        assert_eq!(route_for(Some(AgentType::None)), Route::Inbox);
+        assert_eq!(route_for(None), Route::Inbox);
+    }
+
+    #[test]
+    fn every_agent_with_doorbell_facts_is_typed_into() {
+        for facts in &crate::doorbell_activation::AGENT_FACTS {
+            assert_eq!(route_for(Some(facts.agent.clone())), Route::Typed);
+        }
+    }
+
+    #[test]
+    fn route_serialises_snake_case_and_an_unknown_route_decodes() {
+        assert_eq!(serde_json::to_string(&Route::Native).unwrap(), "\"native\"");
+        assert_eq!(
+            serde_json::from_str::<Route>("\"carrier_pigeon\"").unwrap(),
+            Route::Unknown
+        );
+    }
+
+    #[test]
+    fn admit_types_only_an_idle_agent_with_a_proved_empty_box() {
+        assert_eq!(admit(&idle_empty()), Admission::Type);
+        let wait = |f: AdmissionFacts| match admit(&f) {
+            Admission::Wait(reason) => reason,
+            Admission::Type => panic!("typed into {f:?}"),
+        };
+        let mut f = idle_empty();
+        f.composer = ComposerReading::NotEmpty;
+        assert_eq!(wait(f), WaitReason::InputNotEmpty);
+        f.composer = ComposerReading::CannotCheck;
+        assert_eq!(wait(f), WaitReason::CannotCheckInput);
+        let mut f = idle_empty();
+        f.paste_open = true;
+        assert_eq!(wait(f), WaitReason::PasteOpen);
+        let mut f = idle_empty();
+        f.may_type = false;
+        assert_eq!(wait(f), WaitReason::CannotType);
+        let mut f = idle_empty();
+        f.status = StatusClass::NotReady;
+        assert_eq!(wait(f), WaitReason::AgentNotReady);
+        f.status = StatusClass::Busy;
+        assert_eq!(wait(f), WaitReason::AgentBusy);
+        let mut f = idle_empty();
+        f.behind_earlier = true;
+        assert_eq!(wait(f), WaitReason::BehindEarlier);
+    }
+
+    /// Every combination of facts: `Type` exactly when every fact allows it,
+    /// and otherwise the first reason in the documented order.
+    #[test]
+    fn admit_reports_the_first_reason_in_order_over_every_combination() {
+        let statuses = [StatusClass::Idle, StatusClass::Busy, StatusClass::NotReady];
+        let composers = [
+            ComposerReading::ProvenEmpty,
+            ComposerReading::NotEmpty,
+            ComposerReading::CannotCheck,
+        ];
+        for status in statuses {
+            for composer in composers {
+                for bits in 0..8u8 {
+                    let f = AdmissionFacts {
+                        status,
+                        composer,
+                        may_type: bits & 1 != 0,
+                        paste_open: bits & 2 != 0,
+                        behind_earlier: bits & 4 != 0,
+                    };
+                    let expected = if f.behind_earlier {
+                        Admission::Wait(WaitReason::BehindEarlier)
+                    } else if status == StatusClass::Busy {
+                        Admission::Wait(WaitReason::AgentBusy)
+                    } else if status == StatusClass::NotReady {
+                        Admission::Wait(WaitReason::AgentNotReady)
+                    } else if !f.may_type {
+                        Admission::Wait(WaitReason::CannotType)
+                    } else if f.paste_open {
+                        Admission::Wait(WaitReason::PasteOpen)
+                    } else if composer == ComposerReading::NotEmpty {
+                        Admission::Wait(WaitReason::InputNotEmpty)
+                    } else if composer == ComposerReading::CannotCheck {
+                        Admission::Wait(WaitReason::CannotCheckInput)
+                    } else {
+                        Admission::Type
+                    };
+                    assert_eq!(admit(&f), expected, "{f:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fleet_text_gets_the_updated_view_line_and_no_marker() {
+        for press in [control("Merge #41"), message("Merge #41")] {
+            let typed = typed_text(&press, "Merge #41\nthen tag");
+            assert_eq!(typed, format!("Merge #41\nthen tag\n{UPDATED_VIEW_LINE}"));
+            assert!(!typed.contains(MESSAGE_MARKER), "{typed}");
+        }
+    }
+
+    #[test]
+    fn card_text_is_typed_as_shown() {
+        assert_eq!(typed_text(&card(None), "Merge it"), "Merge it");
+        assert_eq!(typed_text(&card(Some("yes")), "yes"), "yes");
+    }
+
+    #[test]
+    fn who_wrote_a_press() {
+        assert_eq!(author_of(&message("x")), TextAuthor::User);
+        assert_eq!(author_of(&card(Some("x"))), TextAuthor::User);
+        assert_eq!(author_of(&control("x")), TextAuthor::Agent);
+        assert_eq!(author_of(&card(None)), TextAuthor::Agent);
+    }
+
+    #[test]
+    fn agent_text_may_not_start_with_a_command_leader_after_whitespace() {
+        for text in ["/prd-next", "!gh pr merge 41", "# note", "  \n\t/x", "!"] {
+            assert!(leading_command(text).is_some(), "{text:?}");
+            let reason = agent_text_refusal("action \"go\"'s prompt", text).unwrap();
+            assert!(
+                reason.starts_with("action \"go\"'s prompt starts with `"),
+                "{reason}"
+            );
+            assert!(
+                press_text_refusal(TextAuthor::Agent, text).is_some(),
+                "{text:?}"
+            );
+        }
+        for text in ["Merge #41", "Run /prd-next", "a!b", "", "   ", "-/x"] {
+            assert_eq!(leading_command(text), None, "{text:?}");
+            assert_eq!(agent_text_refusal("x", text), None, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn user_text_is_never_refused_whatever_it_starts_with() {
+        for text in ["/prd-next", "!ls", "# keep this", "plain"] {
+            assert_eq!(press_text_refusal(TextAuthor::User, text), None, "{text:?}");
+        }
+    }
 }

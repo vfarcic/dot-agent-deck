@@ -350,6 +350,18 @@ fn check_string(
     Ok(())
 }
 
+/// Issue #2620: a prompt an agent writes into its card (a custom action's,
+/// a question option's suggestion) is typed into an agent's input box when
+/// the user presses it, so it may not start with a command leader
+/// ([`crate::typed_delivery::agent_text_refusal`]). A catalog action's
+/// prompt is the user's own configuration and is not checked here.
+fn check_agent_prompt(prompt: &str, what: &str) -> Result<(), ReportError> {
+    match crate::typed_delivery::agent_text_refusal(what, prompt) {
+        Some(reason) => Err(ReportError::invalid(reason)),
+        None => Ok(()),
+    }
+}
+
 fn quoted(name: &str) -> String {
     format!("{:?}", name.chars().take(48).collect::<String>())
 }
@@ -609,6 +621,7 @@ impl AgentReport {
                         true,
                         false,
                     )?;
+                    check_agent_prompt(prompt, &format!("{what}'s prompt"))?;
                 }
             }
         }
@@ -637,6 +650,11 @@ impl AgentReport {
                     return Err(ReportError::invalid(format!(
                         "{what} cannot ask for confirmation; only the catalog decides that"
                     )));
+                }
+                // A prompt the report carries is the agent's own: a catalog
+                // action refuses one outright once the daemon resolves it.
+                if let Some(prompt) = &action.prompt {
+                    check_agent_prompt(prompt, &format!("{what}'s prompt"))?;
                 }
                 continue;
             };
@@ -668,13 +686,16 @@ impl AgentReport {
                         "{what} is not in the catalog, so it needs a prompt"
                     )));
                 }
-                Some(prompt) => check_string(
-                    prompt,
-                    &format!("{what}'s prompt"),
-                    MAX_PROMPT_CHARS,
-                    true,
-                    false,
-                )?,
+                Some(prompt) => {
+                    check_string(
+                        prompt,
+                        &format!("{what}'s prompt"),
+                        MAX_PROMPT_CHARS,
+                        true,
+                        false,
+                    )?;
+                    check_agent_prompt(prompt, &format!("{what}'s prompt"))?;
+                }
             }
             if action.confirm == Some(true) {
                 return Err(ReportError::invalid(format!(

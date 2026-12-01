@@ -2118,6 +2118,9 @@ fn check_messages(
     // The starting text of each TextField path, in characters: what its
     // placeholders are first drawn with.
     let mut starting_chars: HashMap<&str, usize> = HashMap::new();
+    // The starting text itself, for the check of what a PromptButton's text
+    // can start with.
+    let mut starting_text: HashMap<&str, &str> = HashMap::new();
     for (at, path, value) in data {
         if path == COMPOSED_AT_PATH {
             match value.as_str().and_then(|s| DateTime::parse_from_rfc3339(s).ok()) {
@@ -2153,6 +2156,7 @@ fn check_messages(
             && let Value::String(s) = value
         {
             starting_chars.insert(path, s.chars().count());
+            starting_text.insert(path, s.as_str());
         }
         let result = match value {
             Value::String(s) => check(s),
@@ -2233,6 +2237,33 @@ fn check_messages(
                     "`text` could be {filled} characters once its placeholders are filled with the longest option or starting text bound to them; a control sends at most {MAX_SENT_TEXT_CHARS}, so name a placeholder fewer times or offer shorter values"
                 ),
             );
+        }
+        // Issue #2620: what the button's text can start with once filled.
+        // The press is typed into the agent's input box, where a leading
+        // `/`, `!` or `#` runs a command, so the template's first text, or
+        // every value its first placeholder can be filled with, must not.
+        let segments = template_segments(&button.text);
+        let starts: Vec<&str> = match segments.iter().find(|segment| match segment {
+            Segment::Literal(literal) => !literal.trim().is_empty(),
+            Segment::Placeholder(_) => true,
+        }) {
+            Some(Segment::Literal(literal)) => vec![literal.as_str()],
+            Some(Segment::Placeholder(path)) => match input_paths.get(path.as_str()) {
+                Some((_, Some(options), _)) => options.clone(),
+                Some((_, None, _)) => starting_text
+                    .get(path.as_str())
+                    .copied()
+                    .into_iter()
+                    .collect(),
+                None => Vec::new(),
+            },
+            None => Vec::new(),
+        };
+        if let Some(reason) = starts
+            .iter()
+            .find_map(|start| crate::typed_delivery::agent_text_refusal("`text`", start))
+        {
+            problems.component(&button.component_id, reason);
         }
     }
 
