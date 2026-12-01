@@ -508,22 +508,17 @@ export function agentSessionId(value: unknown): string | undefined {
 
 /**
  * The id of the session `ctx` belongs to (`ctx.sessionManager.getSessionId()`,
- * Pi 1.3), as {@link agentSessionId} accepts it, once Pi has saved the
- * session (`exists` says its `getSessionFile()` is on disk), since only a
- * saved session can be resumed: a fresh Pi writes its file with its first
- * message, and `--no-session` writes none. `undefined` before that, and when
- * the context cannot say: a Pi without those calls, or one that throws after
- * its session was replaced.
+ * Pi 1.3), as {@link agentSessionId} accepts it, or `undefined` when the
+ * context cannot say: a Pi without that call, or one that throws after its
+ * session was replaced. Sent whether or not Pi has saved the session yet, so
+ * a `/new` moves the deck off the conversation before it: restoring one Pi
+ * never saved fails (`pi --session` exits) and offers Start over, where an
+ * older id would reopen an older conversation.
  */
-export function sessionIdOf(ctx: unknown, exists: (file: string) => boolean): string | undefined {
+export function sessionIdOf(ctx: unknown): string | undefined {
 	try {
-		const manager = (
-			ctx as { sessionManager?: { getSessionId?: () => unknown; getSessionFile?: () => unknown } } | undefined
-		)?.sessionManager;
-		const file = manager?.getSessionFile?.();
-		if (typeof file !== "string" || !exists(file)) {
-			return undefined;
-		}
+		const manager = (ctx as { sessionManager?: { getSessionId?: () => unknown } } | undefined)
+			?.sessionManager;
 		return agentSessionId(manager?.getSessionId?.());
 	} catch {
 		return undefined;
@@ -724,7 +719,13 @@ export function createReporter(
 				}
 				const fallback = legacyAgentEventArgv(report);
 				if (fallback && tried !== "lifecycle") {
-					await run(fallback, signal).catch(() => {});
+					// Issue #2495: a failure that is not a refused flag keeps the
+					// session id on the retry while the CLI takes it, so a resumed
+					// Pi's first report still names its conversation.
+					const id = withSession ? agentSessionId(report.session) : undefined;
+					await run(id === undefined ? fallback : [...fallback, `${AGENT_SESSION_FLAG}=${id}`], signal).catch(
+						() => {},
+					);
 				}
 				return;
 			}

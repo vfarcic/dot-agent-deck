@@ -698,30 +698,42 @@ describe("issue #2495: Pi's own session id reaches the deck", () => {
 		]);
 	});
 
-	test("the id is read from the session manager once the session is saved, and a context that cannot say gives none", () => {
-		const FILE = "/sessions/x.jsonl";
-		const saved = (file: string) => file === FILE;
-		const manager = (file: unknown) => ({ sessionManager: { getSessionId: () => ID, getSessionFile: () => file } });
-		assert.equal(sessionIdOf(manager(FILE), saved), ID);
-		assert.equal(sessionIdOf(manager("/sessions/not-yet.jsonl"), saved), undefined, "a fresh Pi before its first message");
-		assert.equal(sessionIdOf(manager(undefined), saved), undefined, "--no-session saves nothing");
-		assert.equal(sessionIdOf({ sessionManager: { getSessionId: () => ID } }, saved), undefined);
-		assert.equal(sessionIdOf({ sessionManager: {} }, saved), undefined);
-		assert.equal(sessionIdOf(undefined, saved), undefined);
+	test("the id is read from the session manager, saved or not, and a context that cannot say gives none", () => {
+		assert.equal(sessionIdOf({ sessionManager: { getSessionId: () => ID } }), ID);
 		assert.equal(
-			sessionIdOf(
-				{
-					sessionManager: {
-						getSessionFile: () => FILE,
-						getSessionId: () => {
-							throw new Error("stale context");
-						},
+			sessionIdOf({ sessionManager: { getSessionId: () => ID, getSessionFile: () => undefined } }),
+			ID,
+			"an unsaved session still moves the deck off the one before it",
+		);
+		assert.equal(sessionIdOf({ sessionManager: {} }), undefined);
+		assert.equal(sessionIdOf(undefined), undefined);
+		assert.equal(
+			sessionIdOf({
+				sessionManager: {
+					getSessionId: () => {
+						throw new Error("stale context");
 					},
 				},
-				saved,
-			),
+			}),
 			undefined,
 		);
+	});
+
+	test("a failure that is not a refused flag keeps the session id on the bare retry", async () => {
+		const calls: string[][] = [];
+		const reporter = createReporter(async (argv) => {
+			calls.push(argv);
+			if (calls.length === 1) {
+				throw new DeckExecError("down", { code: 1, stderr: "Failed to send agent-event to daemon socket." });
+			}
+			return { code: 0, stdout: "", stderr: "" };
+		});
+		await reporter.send(started);
+		assert.deepEqual(calls, [
+			["agent-event", "--type", "finished", "--cwd=/w", `--agent-session=${ID}`],
+			["agent-event", "--type", "finished", `--agent-session=${ID}`],
+		]);
+		assert.equal(reporter.sessions(), true);
 	});
 });
 

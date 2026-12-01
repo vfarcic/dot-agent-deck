@@ -1228,7 +1228,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Layer:** L2 PTY-attached `TuiDeck` and vt100 grid, lane 2 (`tests/e2e_agent_restore_live.rs`); developer machine only, never CI or RWX.
 - **Agent:** real interactive Pi on `common::pi_test_model()` with `--approve`, its login imported into the fixture HOME's `.pi/agent` and the deck's extension written there by the daemon. `check_pi_available` and `skip_unless!` skip a missing CLI or login, or fail under `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`. Prompts are typed through the attach socket.
 - **Asserts:** the same conversation-memory, work-folder, visible-lookup (Pi's `.pi` storage and `.jsonl` files), unchanged-acknowledgement, first acknowledged restart-note, new-attempt/same-session, exactly-one-agent and live-card checks as `journal/restore/016`, restored with `I`, `s`, `c`; the session both attempts record is Pi's own id, which the resume passes as `pi --session <id>`.
-- **Does not assert:** a Pi started with `--no-session` or never sent a message (no saved session: nothing is recorded, and Start over is offered).
+- **Does not assert:** a Pi started with `--no-session` (a resume conflicts with it) or never sent a message (its id names no saved session, so `pi --session` exits and Start over is offered).
 - **Platform coverage:** mac+linux intended; lane 2 is run locally.
 
 ##### journal/restore/073 — Real OpenCode 2 recalls its conversation after the human CLI restores and continues it.

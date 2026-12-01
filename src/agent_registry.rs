@@ -1154,13 +1154,38 @@ const OPENCODE_MANAGING_SUBCOMMANDS: [&str; 18] = [
     "completion",
 ];
 
+/// Whether OpenCode's own `args` start no conversation: a help or version
+/// query, or a first positional argument naming one of
+/// [`OPENCODE_MANAGING_SUBCOMMANDS`], before a `--`. The value of an option
+/// in [`crate::opencode_version::VALUE_FLAGS`] is skipped, so a prompt such
+/// as `--prompt session` is not read as a subcommand (PR #2635 review).
 fn opencode_inspects(args: &[std::ffi::OsString]) -> bool {
-    inspects_with(
-        args,
-        &["help", "version", "completions"],
-        &["-h", "-v"],
-        &OPENCODE_MANAGING_SUBCOMMANDS,
-    )
+    let args: Vec<String> = args
+        .iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    let mut at = 0;
+    while let Some(arg) = args.get(at).map(String::as_str) {
+        if arg == "--" {
+            return false;
+        }
+        if matches!(arg, "--help" | "--version" | "-h" | "-v")
+            || arg == "--completions"
+            || arg.starts_with("--completions=")
+        {
+            return true;
+        }
+        if arg.starts_with('-') && arg.len() > 1 {
+            at += if !arg.contains('=') && crate::opencode_version::VALUE_FLAGS.contains(&arg) {
+                2
+            } else {
+                1
+            };
+            continue;
+        }
+        return OPENCODE_MANAGING_SUBCOMMANDS.contains(&arg);
+    }
+    false
 }
 
 /// Pi's options that select an existing conversation (`pi --help`):
@@ -2852,8 +2877,22 @@ mod tests {
         for args in [vec!["--version"], vec!["-h"], vec!["install", "x"]] {
             assert!(pi.inspects(&os(&args)), "{args:?}");
         }
-        for args in [vec!["--version"], vec!["session", "list"], vec!["models"]] {
+        for args in [
+            vec!["--version"],
+            vec!["session", "list"],
+            vec!["models"],
+            vec!["--standalone", "auth", "list"],
+            vec!["--completions", "bash"],
+        ] {
             assert!(opencode.inspects(&os(&args)), "{args:?}");
+        }
+        for args in [
+            vec!["--prompt", "session", "--standalone"],
+            vec!["--model", "models"],
+            vec!["--", "session"],
+            vec!["--standalone"],
+        ] {
+            assert!(!opencode.inspects(&os(&args)), "{args:?}");
         }
         assert!(needs_own_session(&AgentType::OpenCode));
         for agent in [AgentType::Pi, AgentType::ClaudeCode, AgentType::Codex] {
