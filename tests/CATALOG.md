@@ -18241,11 +18241,25 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** an older watcher binary or an older daemon.
 - **Platform coverage:** mac+linux.
 
-##### fleet-view/typed/013 — Consecutive native presses require separate agent turns.
-- **Layer:** L2 generated plugin under Node, real daemon, hooks, CLI and attach, lane 1 (`tests/e2e_inbox_opencode.rs`).
-- **Agent:** offline OpenCode full TUI API stand-in.
-- **Asserts:** the second native press waits behind_earlier until the first is acknowledged, then stays waiting with agent_busy until a new busy-to-idle cycle advances the pane epoch. The integration receives two exact user turns, with one per cycle.
+##### fleet-view/typed/013 — Consecutive presses require separate agent turns.
+- **Layer:** L2 generated plugin under Node or native composer, real daemon, hooks, CLI and attach, lane 1 (`tests/e2e_inbox_opencode.rs`, `tests/e2e_typed_delivery.rs`).
+- **Agent:** offline OpenCode full TUI API stand-in and synthetic Claude dispatcher.
+- **Asserts:** the second native press waits behind_earlier until the first is acknowledged, then stays waiting with agent_busy until a new busy-to-idle cycle advances the pane epoch. A native commit report withheld until after final idle still releases the next press. A typed press whose composer cleared before its busy hook cannot release a second press in the preceding idle turn.
 - **Does not assert:** Pi FIFO scheduling, real models or desktop queue controls.
+- **Platform coverage:** mac+linux.
+
+##### fleet-view/typed/014 — A press rechecks admission before its first byte.
+- **Layer:** L2 native composer, writer barrier, real daemon, hooks, CLI and attach, lane 1 (`tests/e2e_typed_delivery.rs`).
+- **Agent:** synthetic Claude dispatcher.
+- **Asserts:** a press admitted before writer contention sends no paste if the agent becomes busy or its Fleet view is replaced while the first write is parked. Busy waits until idle; a replaced view fails with view_replaced.
+- **Does not assert:** a change after the paste or real agent timing.
+- **Platform coverage:** linux.
+
+##### fleet-view/typed/015 — Human text cannot acknowledge a pending native press.
+- **Layer:** fast Rust wrapper (`tests/typed_delivery_policy.rs`) running the Node receiver test (`pi-extension/test/inbox-receiver.test.ts`).
+- **Agent:** shared receiver with no model or watcher process.
+- **Asserts:** a verbatim press not called or handed over is not matched to an independent equal-text human turn, including ASCII and Unicode whitespace variants; unrelated text remains unmatched.
+- **Does not assert:** correlation after hand-over, cross-session matching, or desktop rendering.
 - **Platform coverage:** mac+linux.
 
 #### fleet-view/control

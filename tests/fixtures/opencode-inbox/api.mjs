@@ -21,6 +21,7 @@ const emit = (type, properties) => {
   for (const fn of handlers.get(type) ?? []) fn({type, properties});
 };
 const spawned = [];
+const heldCommits = [];
 if(process.stdin.isTTY) process.stdin.setRawMode(true);
 process.stdin.on('data',chunk=>fs.appendFileSync(base+'.bytes',chunk));
 const realSpawn = cp.spawn;
@@ -43,6 +44,13 @@ cp.spawn = (...args) => {
   const write = child.stdin?.write.bind(child.stdin);
   child.rawWrite = write;
   if (write) child.stdin.write = (bytes, ...rest) => {
+    // Keep subsequent snapshots behind the held report, preserving the
+    // watcher's FIFO: a snapshot must not announce its removal first.
+    if (config.holdCommits && (heldCommits.length || JSON.parse(bytes.toString()).committed?.length)) {
+      heldCommits.push(() => write(bytes, ...rest));
+      log(JSON.parse(bytes.toString()).committed?.length ? 'commit-held' : 'control-held', {text: bytes.toString()});
+      return true;
+    }
     const snapshot = JSON.parse(bytes.toString()).possess;
     if (!stalledSnapshot && config.snapshotStallMs && prompted && snapshot?.held.length) {
       stalledSnapshot = true;
@@ -158,6 +166,11 @@ const timer=setInterval(async ()=>{
   const lines=text.slice(offset).split('\n');lines.pop();
   for(const line of lines) {
     offset+=line.length+1;const control=JSON.parse(line);
+    if(control.releaseCommits) {
+      config.holdCommits = false;
+      for(const publish of heldCommits.splice(0)) publish();
+      log('commits-released');
+    }
     if('dialogOpen' in control){state.dialogOpen=control.dialogOpen;log('dialog',{open:state.dialogOpen});}
     if(control.route) api.route.navigate(control.route.name,control.route.params);
     if(control.event)await event(control.event,control.properties);

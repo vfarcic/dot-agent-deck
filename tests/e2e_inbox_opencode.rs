@@ -192,6 +192,67 @@ fn typed_013_native_presses_arrive_in_separate_agent_turns() {
     }
 }
 
+/// Scenario: OpenCode finishes the first of two native presses while its commit report is withheld from the watcher. Release that report after the final idle hook; the next press must still reach the already idle agent as its own user turn.
+#[test]
+#[spec("fleet-view/typed/013")]
+fn typed_013_delayed_native_receipt_after_final_idle_releases_the_next_press() {
+    let op = OpenCode::new(
+        "session",
+        json!({"dispatcher":true,"integration":3,"ackWaitMs":"10000","holdCommits":true}),
+    );
+    armed(&op.daemon, &op.pane, 1);
+    status(&op.daemon, &op.pane, "session_start", "open_code");
+    status(&op.daemon, &op.pane, "thinking", "open_code");
+    let shown = "One completed native turn";
+    let entry = native::publish(&op.daemon, &op.pane, shown);
+    let first = native::press(
+        &op.daemon,
+        &op.pane,
+        &entry,
+        shown,
+        "native-delayed-first",
+        "native",
+    );
+    let second_text = "The next distinct native turn";
+    let second_reply = attach(
+        &op.daemon,
+        json!({"op":"typed-press","request_id":"native-delayed-second","press":{
+            "kind":"fleet_message","dispatcher_pane_id":op.pane.id,
+            "expected_agent_id":op.pane.agent,"text":second_text
+        }}),
+    );
+    assert_eq!(second_reply["ok"], true, "{second_reply}");
+    let second = &second_reply["typed_press"];
+    assert_eq!(second["outcome"], "accepted", "{second_reply}");
+    assert_eq!(second["route"], "native", "{second_reply}");
+    let a = first["delivery_id"].as_str().unwrap();
+    let b = second["delivery_id"].as_str().unwrap();
+    native::wait(&op.daemon, &op.pane, b, "waiting", Some("behind_earlier"));
+    status(&op.daemon, &op.pane, "idle", "open_code");
+    op.wait_kind("user-message");
+    native::wait(&op.daemon, &op.pane, a, "typing", None);
+    status(&op.daemon, &op.pane, "thinking", "open_code");
+    op.assistant("deck-user-1");
+    op.wait_kind("commit-held");
+    status(&op.daemon, &op.pane, "idle", "open_code");
+    op.control(json!({"releaseCommits":true}));
+    op.wait_kind("commits-released");
+    native::wait(&op.daemon, &op.pane, a, "delivered", None);
+    let expected_second = format!("{second_text}\n{}", native::UPDATE);
+    assert!(
+        common::wait_until(WAIT, || {
+            op.prompts()
+                .iter()
+                .any(|prompt| prompt["parts"][0]["text"] == expected_second)
+        }),
+        "the completed native turn must release the next press after its delayed receipt; delivery {}; prompts {:?}",
+        native::delivery(&op.daemon, &op.pane, b),
+        op.prompts()
+    );
+    native_ack(&op);
+    native::wait(&op.daemon, &op.pane, b, "delivered", None);
+}
+
 fn install_cli(daemon: &common::DaemonProc) -> std::process::Output {
     let installed = daemon.home.join(".local/bin/dot-agent-deck");
     std::fs::create_dir_all(installed.parent().unwrap()).unwrap();

@@ -27,6 +27,29 @@ fn message(text: &str) -> PressSource {
     }
 }
 
+/// Scenario: Hold a native press before hand-over, then independently submit equal human text with and without surrounding whitespace. The receiver must leave the pending press unmatched instead of treating the human turn as delivery evidence.
+#[test]
+#[spec("fleet-view/typed/015")]
+fn typed_015_human_text_cannot_acknowledge_a_pending_native_press() {
+    let output = std::process::Command::new("node")
+        .args([
+            "--experimental-strip-types",
+            "--test",
+            "--test-name-pattern",
+            "typed_015",
+            "pi-extension/test/inbox-receiver.test.ts",
+        ])
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .output()
+        .expect("run native press correlation regression with Node");
+    assert!(
+        output.status.success(),
+        "pending native press correlation:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 /// Scenario: An otherwise idle and typeable agent has a temporary failure checking its input box. A press waits with an explicit cannot-check-input reason instead of typing or falling back to inbox delivery; a subsequent proven-empty reading admits it.
 #[test]
 #[spec("fleet-view/typed/006")]
@@ -170,7 +193,7 @@ fn typed_008_clients_withhold_new_verbs_from_old_daemons() {
                 for method in 0..3 {
                     let (dir, path, listener) = {
                         let _lock = BIND.lock().unwrap();
-                        let dir = tempfile::tempdir().unwrap();
+                        let dir = common::harness_tempdir().unwrap();
                         let path = dir.path().join("typed.sock");
                         let listener = bind_attach_listener(&path).unwrap();
                         (dir, path, listener)

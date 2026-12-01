@@ -250,6 +250,105 @@ fn typed_003_busy_dispatcher_waits_until_idle() {
     wait_state(&f, id, "delivered", None);
 }
 
+/// Scenario: Queue two presses while the dispatcher is busy, then let its composer take the first without reporting the next busy hook yet. The second stays waiting until a new busy-to-idle turn, even though the first submission has already cleared the composer.
+#[test]
+#[spec("fleet-view/typed/013")]
+fn typed_013_typed_presses_wait_for_separate_agent_turns() {
+    let f = fixture();
+    f.hook_event("thinking");
+    let first = accepted(&request(&f, message(&f, "First turn"), "typed-turn-first"));
+    let second = accepted(&request(
+        &f,
+        message(&f, "Second turn"),
+        "typed-turn-second",
+    ));
+    let a = first["delivery_id"].as_str().unwrap();
+    let b = second["delivery_id"].as_str().unwrap();
+    wait_state(&f, b, "waiting", Some("behind_earlier"));
+    f.hook_event("idle");
+    wait_state(&f, a, "delivered", None);
+    wait_state(&f, b, "waiting", Some("agent_busy"));
+    assert_eq!(turns(&f), [format!("First turn\n{UPDATE}")]);
+    f.hook_event("thinking");
+    f.hook_event("idle");
+    assert_turns(
+        &f,
+        &[
+            format!("First turn\n{UPDATE}"),
+            format!("Second turn\n{UPDATE}"),
+        ],
+    );
+    wait_state(&f, b, "delivered", None);
+}
+
+struct WriterHold<'a>(&'a Fixture);
+
+impl Drop for WriterHold<'_> {
+    fn drop(&mut self) {
+        self.0.control("writer-go");
+    }
+}
+
+fn park_press<'a>(f: &'a Fixture, press: Value, id: &str) -> (WriterHold<'a>, String) {
+    f.control("writer-hold");
+    let hold = WriterHold(f);
+    let result = accepted(&request(f, press, id));
+    let delivery_id = result["delivery_id"].as_str().unwrap().to_owned();
+    wait_state(f, &delivery_id, "typing", None);
+    assert!(
+        common::wait_until(
+            WAIT,
+            || f.control("writer-status")["composer_writer"]["parked"] == true
+        ),
+        "the admitted press must reach the writer barrier before any byte"
+    );
+    assert!(
+        f.input().is_empty(),
+        "the barrier must precede the first byte"
+    );
+    (hold, delivery_id)
+}
+
+/// Scenario: Admit a Fleet message into an idle composer, park its first write, then report that the agent is busy before releasing the writer. Nothing is submitted until the agent returns to idle.
+#[test]
+#[spec("fleet-view/typed/014")]
+fn typed_014_busy_after_admission_blocks_the_first_byte() {
+    let f = fixture();
+    let (hold, id) = park_press(
+        &f,
+        message(&f, "Wait for the actual idle turn"),
+        "typed-writer-busy",
+    );
+    f.hook_event("thinking");
+    drop(hold);
+    wait_state(&f, &id, "waiting", Some("agent_busy"));
+    assert!(f.input().is_empty(), "busy agent must receive no paste");
+    assert!(turns(&f).is_empty());
+    f.hook_event("idle");
+    assert_turns(&f, &[format!("Wait for the actual idle turn\n{UPDATE}")]);
+    wait_state(&f, &id, "delivered", None);
+}
+
+/// Scenario: Admit a Fleet button, park its first write, then replace the dispatcher's Fleet view before releasing the writer. The obsolete press fails as view_replaced without reaching the composer.
+#[test]
+#[spec("fleet-view/typed/014")]
+fn typed_014_view_replaced_after_admission_blocks_the_first_byte() {
+    let f = fixture();
+    let entry = publish_view(&f, "Obsolete decision");
+    let (hold, id) = park_press(
+        &f,
+        control(&entry, "Obsolete decision", json!({})),
+        "typed-writer-view",
+    );
+    let replacement = publish_view(&f, "Current decision");
+    assert_ne!(replacement["view"]["view_id"], entry["view"]["view_id"]);
+    drop(hold);
+    wait_state(&f, &id, "failed", None);
+    assert_eq!(delivery(&f, &id)["fail_reason"], "view_replaced");
+    assert!(f.input().is_empty(), "obsolete view must receive no paste");
+    assert!(turns(&f).is_empty());
+}
+
 /// Scenario: Type an unsent draft, then press a Fleet button. It waits without changing the draft; clearing the draft lets the exact button text arrive as its own submitted turn.
 #[test]
 #[spec("fleet-view/typed/004")]
