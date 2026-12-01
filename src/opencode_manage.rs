@@ -6835,6 +6835,16 @@ exit 0
         )
     }
 
+    /// Whether `pgrep` can be run, which [`count_holds_js`] needs.
+    #[cfg(unix)]
+    fn pgrep_available() -> bool {
+        std::process::Command::new("pgrep")
+            .arg("-x")
+            .arg("dot-agent-deck-no-such-process")
+            .output()
+            .is_ok()
+    }
+
     fn node_available() -> bool {
         std::process::Command::new("node")
             .arg("--version")
@@ -12660,8 +12670,8 @@ process.exit(0);
     #[cfg(unix)]
     #[test]
     fn opencode_v2_tui_holds_a_form_and_replies_with_the_decks_answer() {
-        if !node_available() {
-            eprintln!("SKIP: node is not available");
+        if !node_available() || !pgrep_available() {
+            eprintln!("SKIP: node or pgrep is not available");
             return;
         }
         let dir = tempfile::tempdir().unwrap();
@@ -12900,8 +12910,8 @@ process.exit(0);
     #[cfg(unix)]
     #[test]
     fn opencode_v2_tui_caps_the_forms_it_holds_at_once() {
-        if !node_available() {
-            eprintln!("SKIP: node is not available");
+        if !node_available() || !pgrep_available() {
+            eprintln!("SKIP: node or pgrep is not available");
             return;
         }
         let dir = tempfile::tempdir().unwrap();
