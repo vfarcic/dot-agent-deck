@@ -71,6 +71,10 @@ pub const STABLE_SECS_ENV: &str = "DOT_AGENT_DECK_TEST_AUTO_RESTORE_STABLE_SECS"
 /// e2e only: the boot id this process reports, so a test can model a
 /// computer restart.
 pub const BOOT_ID_ENV: &str = "DOT_AGENT_DECK_TEST_BOOT_ID";
+/// e2e only: milliseconds the planning step waits before it reads anything,
+/// with the phase still planning, so a test can send a client's start while
+/// the plan is unresolved (review R7).
+pub const PLAN_DELAY_MS_ENV: &str = "DOT_AGENT_DECK_TEST_AUTO_RESTORE_PLAN_DELAY_MS";
 
 /// How long after settling a run that brought agents back must live before a
 /// crash of it no longer holds the next start's restore (decision D12).
@@ -1041,6 +1045,13 @@ async fn run(
         let journal = journal.clone();
         let state_dir = state_dir.clone();
         tokio::task::spawn_blocking(move || {
+            #[cfg(feature = "e2e")]
+            if let Some(ms) = std::env::var(PLAN_DELAY_MS_ENV)
+                .ok()
+                .and_then(|v| v.trim().parse::<u64>().ok())
+            {
+                std::thread::sleep(Duration::from_millis(ms));
+            }
             journal.wait_recovery_attempted(RECOVERY_WAIT);
             let plan = plan(
                 &journal,
