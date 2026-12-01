@@ -1356,6 +1356,7 @@ fn a_list_is_fitted_to_the_reply_budget() {
         items: (0..40).map(|n| heavy_item(n, 40)).collect(),
         incomplete: false,
         omitted: 0,
+        auto_restore: None,
     };
     let whole: usize = unfitted.items.iter().map(json_len).sum();
     assert!(whole > crate::daemon_protocol::MAX_FRAME_LEN, "{whole}");
@@ -1752,6 +1753,7 @@ fn a_failed_resume_offers_start_over_and_a_restore_or_start_over_leaves_the_list
                 to: attempt(LIVE, 1),
                 how: restored,
                 session: None,
+                auto: false,
             },
         );
         let list = derive_in(&j, vec![restore_record(&w, &a, AgentType::ClaudeCode)], &[]);
@@ -1798,6 +1800,7 @@ fn an_attempt_brought_back_reads_restored_and_the_item_closes_once_all_are_back(
                 to: attempt(LIVE, n),
                 how: RestoredHow::Resumed,
                 session: None,
+                auto: false,
             },
         );
     };

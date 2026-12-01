@@ -4370,6 +4370,43 @@ impl DaemonClient {
         }
     }
 
+    /// PRD #1790 decision D4: send agent `agent` the saved task the automatic
+    /// restore held when it started it over
+    /// ([`AttachRequest::SendSavedTask`]). Withheld, answering
+    /// [`GatedQuery::Unsupported`], from a daemon that does not advertise
+    /// [`crate::daemon_protocol::CAP_SEND_SAVED_TASK`]. `Ok(Answered(Ok(())))`
+    /// when it was sent; `Answered(Err(sentence))` when the daemon refused.
+    pub async fn send_saved_task(
+        &self,
+        agent: &str,
+        caller: Option<crate::daemon_protocol::CallerClaim>,
+    ) -> Result<GatedQuery<Result<(), String>>, ClientError> {
+        let request = AttachRequest::SendSavedTask {
+            agent: agent.to_string(),
+            caller,
+        };
+        let response = match self
+            .interrupted_work_needing(
+                &request,
+                None,
+                Some(crate::daemon_protocol::CAP_SEND_SAVED_TASK),
+            )
+            .await?
+        {
+            InterruptedAnswer::Answered { response, .. } => response,
+            InterruptedAnswer::Unsupported | InterruptedAnswer::OtherInstance => {
+                return Ok(GatedQuery::Unsupported);
+            }
+        };
+        Ok(GatedQuery::Answered(if response.ok {
+            Ok(())
+        } else {
+            Err(response
+                .error
+                .unwrap_or_else(|| crate::interrupted_work::SAVED_TASK_FAILED.to_string()))
+        }))
+    }
+
     /// PRD #1589 — send [`AttachRequest::CloseAgents`] and return the daemon's
     /// report. Refusals are in the report, not an error.
     ///

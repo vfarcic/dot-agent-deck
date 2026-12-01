@@ -34,6 +34,10 @@ pub const CONFIG_KEYS: &[(&str, &str)] = &[
         "Notify once when an agent's question has waited this many minutes; 0 turns it off (default: 10)",
     ),
     (
+        "daemon.restore_after_restart",
+        "Bring agents back with their conversations after the daemon restarts (default: true)",
+    ),
+    (
         "doorbell.claude",
         "Type the doorbell into Claude Code and check its input box (default: true)",
     ),
@@ -217,6 +221,41 @@ impl DoorbellConfig {
     }
 }
 
+/// PRD #1790 (decision D6): the `[daemon]` table. `restore_after_restart`:
+/// after the daemon starts again, it brings back on its own the agents the
+/// restart interrupted ([`crate::auto_restore`]); `false` leaves them in
+/// Interrupted work for a person. `DOT_AGENT_DECK_AUTO_RESTORE=off` wins over
+/// it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DaemonConfig {
+    pub restore_after_restart: bool,
+}
+
+impl Default for DaemonConfig {
+    fn default() -> Self {
+        Self {
+            restore_after_restart: true,
+        }
+    }
+}
+
+impl DaemonConfig {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// PRD #1790: `[daemon] restore_after_restart` from the config file, read
+/// bounded the way the daemon reads its doorbell switch; on when the file
+/// is absent or unreadable.
+pub fn restore_after_restart() -> bool {
+    DashboardConfig::load_bounded_status()
+        .config
+        .daemon
+        .restore_after_restart
+}
+
 /// Issue #519: the removed `[idle_art]` section is deliberately NOT declared
 /// here as an accepted-and-ignored field. `DashboardConfig` sets no
 /// `#[serde(deny_unknown_fields)]`, so serde drops unknown tables silently and
@@ -250,6 +289,10 @@ pub struct DashboardConfig {
     /// a `config set` of another key writes no `[notifications]` table.
     #[serde(skip_serializing_if = "NotificationsConfig::is_default")]
     pub notifications: NotificationsConfig,
+    /// PRD #1790 ([`DaemonConfig`]). Not serialised at its default, so a
+    /// `config set` of another key writes no `[daemon]` table.
+    #[serde(skip_serializing_if = "DaemonConfig::is_default")]
+    pub daemon: DaemonConfig,
     /// PRD #2119: inert. Nothing opens the config-generation dialog on its
     /// own, so nothing reads this; the key stays accepted so existing configs
     /// and `config set auto_config_prompt …` keep working.
@@ -282,6 +325,7 @@ const DASHBOARD_KEYS: &[&str] = &[
     "bell",
     "doorbell",
     "notifications",
+    "daemon",
     "auto_config_prompt",
     "host_metrics",
 ];
@@ -407,6 +451,7 @@ impl Default for DashboardConfig {
             bell: BellConfig::default(),
             doorbell: DoorbellConfig::default(),
             notifications: NotificationsConfig::default(),
+            daemon: DaemonConfig::default(),
             auto_config_prompt: true,
             host_metrics: toml::Table::new(),
         }
@@ -625,6 +670,7 @@ impl DashboardConfig {
             "bell.on_waiting_for_input" => Ok(self.bell.on_waiting_for_input.to_string()),
             "bell.on_idle" => Ok(self.bell.on_idle.to_string()),
             "bell.on_error" => Ok(self.bell.on_error.to_string()),
+            "daemon.restore_after_restart" => Ok(self.daemon.restore_after_restart.to_string()),
             "doorbell.claude" => Ok(self.doorbell.claude.to_string()),
             "doorbell.codex" => Ok(self.doorbell.codex.to_string()),
             "doorbell.antigravity" => Ok(self.doorbell.antigravity.to_string()),
@@ -682,6 +728,10 @@ impl DashboardConfig {
             }
             "bell.on_error" => {
                 self.bell.on_error = parse_bool(value)?;
+                Ok(())
+            }
+            "daemon.restore_after_restart" => {
+                self.daemon.restore_after_restart = parse_bool(value)?;
                 Ok(())
             }
             "doorbell.claude" => {
@@ -5070,6 +5120,7 @@ answer = 42
             bell,
             doorbell,
             notifications,
+            daemon,
             auto_config_prompt,
             host_metrics,
         } = &mut config;
@@ -5078,6 +5129,7 @@ answer = 42
         bell.enabled = !bell.enabled;
         doorbell.claude = !doorbell.claude;
         notifications.question_after_minutes += 1;
+        daemon.restore_after_restart = !daemon.restore_after_restart;
         *auto_config_prompt = !*auto_config_prompt;
         host_metrics.insert("disk_warn_percent".into(), toml::Value::Integer(80));
         let written: toml::Table = toml::from_str(&toml::to_string(&config).unwrap()).unwrap();

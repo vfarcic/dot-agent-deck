@@ -875,6 +875,11 @@ struct Sessions<'a> {
     /// `sessions`), and whether the one it is in is not known
     /// (`unknown_session`, round-4 B2).
     fences: Vec<(&'a AttemptId, &'a [String], bool)>,
+    /// PRD #1790 (§1.4): each restored agent (`attempt_restored`'s `to`) and
+    /// the attempt it took the place of (`from`), so an agent brought back
+    /// beside its sibling of the same run does not count as newer work in
+    /// that folder ([`Sessions::folder_in_use`]).
+    restored_from: HashMap<&'a AttemptId, &'a AttemptId>,
 }
 
 impl<'a> Sessions<'a> {
@@ -883,6 +888,7 @@ impl<'a> Sessions<'a> {
         let mut successors: HashMap<&AttemptId, Vec<&AttemptId>> = HashMap::new();
         let mut edges = Vec::new();
         let mut fences = Vec::new();
+        let mut restored_from = HashMap::new();
         for line in &read.lines {
             match &line.event {
                 Event::AttemptEnded { attempt, .. } => {
@@ -901,10 +907,13 @@ impl<'a> Sessions<'a> {
                     }
                 }
                 Event::AttemptRestored {
-                    to,
-                    session: Some(session),
-                    ..
-                } => edges.push((to, session.as_str())),
+                    from, to, session, ..
+                } => {
+                    restored_from.insert(to, from);
+                    if let Some(session) = session {
+                        edges.push((to, session.as_str()));
+                    }
+                }
                 _ => {}
             }
         }
@@ -914,6 +923,7 @@ impl<'a> Sessions<'a> {
             successors,
             edges,
             fences,
+            restored_from,
         }
     }
 
@@ -996,6 +1006,13 @@ impl<'a> Sessions<'a> {
     /// folder; a live launch whose folder cannot be read, or that has none
     /// recorded (its prepared folder moved, say), counts as in it (round-4
     /// S1). Blocking.
+    ///
+    /// PRD #1790 (§1.4): a live launch that took the place of an attempt of
+    /// the same run as `attempt` (an `attempt_restored` whose `from` ran
+    /// beside it) does not count: the two agents worked side by side in
+    /// that folder before the restart, so bringing back the second is not
+    /// running beside newer work. Anything else live in the folder still
+    /// does.
     fn folder_in_use(
         &self,
         attempt: &AttemptId,
@@ -1004,10 +1021,16 @@ impl<'a> Sessions<'a> {
         live: &dyn Fn(&str) -> bool,
     ) -> bool {
         let target = DirKey::of(Path::new(cwd));
+        let sibling = |other: &AttemptId| {
+            self.restored_from
+                .get(other)
+                .is_some_and(|from| from.run() == attempt.run() && *from != attempt)
+        };
         launches.iter().any(|other| {
             if other.attempt == *attempt
                 || self.ended.contains(&other.attempt)
                 || !live(other.attempt.run())
+                || sibling(&other.attempt)
             {
                 return false;
             }
@@ -1601,6 +1624,41 @@ pub async fn restore(
     dry_run: bool,
     caller: Option<&CallerClaim>,
 ) -> RestoreOutcome {
+    // Any claim, well formed or not: see the module docs' item 9.
+    if caller.is_some() {
+        let mut outcome = RestoreOutcome {
+            dry_run,
+            ..RestoreOutcome::default()
+        };
+        outcome
+            .refused
+            .push(RestoreRefused::new(None, RestoreRefusal::AgentCaller));
+        return outcome;
+    }
+    restore_as(daemon, id, attempts, mode, dry_run, false).await
+}
+
+/// PRD #1790: [`restore`] for the daemon's own automatic restore after its
+/// start ([`crate::auto_restore`]), never reachable from the wire: Restore
+/// only, acting, and recorded as automatic (`attempt_restored.auto`). Every
+/// check after the caller check runs unchanged.
+pub(crate) async fn restore_automatically(
+    daemon: Daemon<'_>,
+    id: String,
+    attempts: Vec<String>,
+) -> RestoreOutcome {
+    restore_as(daemon, id, attempts, RestoreMode::Only, false, true).await
+}
+
+/// [`restore`] past its caller check; `auto` for the daemon's own restore.
+async fn restore_as(
+    daemon: Daemon<'_>,
+    id: String,
+    attempts: Vec<String>,
+    mode: RestoreMode,
+    dry_run: bool,
+    auto: bool,
+) -> RestoreOutcome {
     let mut outcome = RestoreOutcome {
         dry_run,
         ..RestoreOutcome::default()
@@ -1609,10 +1667,6 @@ pub async fn restore(
         outcome.refused.push(RestoreRefused::new(None, reason));
         outcome
     };
-    // Any claim, well formed or not: see the module docs' item 9.
-    if caller.is_some() {
-        return whole(outcome, RestoreRefusal::AgentCaller);
-    }
     if !cfg!(unix) {
         return whole(outcome, RestoreRefusal::Unsupported);
     }
@@ -1676,7 +1730,17 @@ pub async fn restore(
                 .push(RestoreRefused::new(Some(target.attempt), reason));
             continue;
         }
-        match start(&daemon, &journal, &item.id, target, Some(mode), dry_run).await {
+        match start(
+            &daemon,
+            &journal,
+            &item.id,
+            target,
+            Some(mode),
+            dry_run,
+            auto,
+        )
+        .await
+        {
             Started::Would(attempt) => outcome.would_restore.push(attempt),
             Started::Done(agent, done) => {
                 outcome.restored.push(agent);
@@ -1718,6 +1782,36 @@ pub async fn start_over(
     dry_run: bool,
     caller: Option<&CallerClaim>,
 ) -> StartOverOutcome {
+    if caller.is_some() {
+        return StartOverOutcome {
+            dry_run,
+            refused: Some(RestoreRefused::new(None, RestoreRefusal::AgentCaller)),
+            ..StartOverOutcome::default()
+        };
+    }
+    start_over_as(daemon, id, attempt, dry_run, false).await
+}
+
+/// PRD #1790: [`start_over`] for the daemon's own automatic restore, never
+/// reachable from the wire: acting, recorded as automatic, and posting
+/// nothing, a dispatched unit's saved task included (decision 8). The task
+/// stays on disk until a person sends it ([`send_saved_task`]).
+pub(crate) async fn start_over_automatically(
+    daemon: Daemon<'_>,
+    id: String,
+    attempt: String,
+) -> StartOverOutcome {
+    start_over_as(daemon, id, attempt, false, true).await
+}
+
+/// [`start_over`] past its caller check; `auto` for the daemon's own start.
+async fn start_over_as(
+    daemon: Daemon<'_>,
+    id: String,
+    attempt: String,
+    dry_run: bool,
+    auto: bool,
+) -> StartOverOutcome {
     let refused = |refused: RestoreRefused, item: Option<String>| StartOverOutcome {
         dry_run,
         refused: Some(refused),
@@ -1725,9 +1819,6 @@ pub async fn start_over(
         ..StartOverOutcome::default()
     };
     let whole = |reason| refused(RestoreRefused::new(None, reason), None);
-    if caller.is_some() {
-        return whole(RestoreRefusal::AgentCaller);
-    }
     if !cfg!(unix) {
         return whole(RestoreRefusal::Unsupported);
     }
@@ -1786,7 +1877,7 @@ pub async fn start_over(
             Err(reason) => return refused(RestoreRefused::new(None, reason), item_id),
         }
     };
-    match start(&daemon, &journal, &item.id, target, None, dry_run).await {
+    match start(&daemon, &journal, &item.id, target, None, dry_run, auto).await {
         Started::Would(_) => StartOverOutcome {
             dry_run,
             would_start: true,
@@ -1805,6 +1896,58 @@ pub async fn start_over(
         }
         Started::Refused(refusal) => refused(refusal, item_id),
     }
+}
+
+/// PRD #1790 decision D4: send a started-over unit its saved task, once, at
+/// a person's request ([`crate::daemon_protocol::AttachRequest::SendSavedTask`]).
+/// The automatic restore held it ([`crate::auto_restore::AutoRestore`]); it
+/// is read again through the verified folder, as a start over reads it, and
+/// posted as the agent's first message (reason `saved task`). Answers the
+/// sentence to show, or the refusal's. A task already sent, or an agent the
+/// automatic restore did not start over, is refused.
+#[cfg(unix)]
+pub(crate) async fn send_saved_task(
+    registry: &Arc<AgentPtyRegistry>,
+    agent_id: &str,
+) -> Result<&'static str, &'static str> {
+    use std::os::fd::AsFd as _;
+    let Some(held) = registry.auto_restore().take_saved_task(agent_id) else {
+        return Err(crate::interrupted_work::SAVED_TASK_NONE);
+    };
+    if registry.agent_record_any(agent_id).is_none() {
+        return Err(crate::interrupted_work::SAVED_TASK_NONE);
+    }
+    let cwd = held.cwd.clone();
+    let work = held.work.clone();
+    let task = tokio::task::spawn_blocking(move || {
+        let dir = verified_folder(&cwd).ok()?;
+        crate::dispatch_task::read_saved_in(dir.as_fd(), &work).ok()
+    })
+    .await
+    .ok()
+    .flatten();
+    let posted = task.is_some_and(|task| {
+        crate::spawn::admit_seed(registry, SAVED_TASK_REASON, &task).is_ok()
+            && crate::spawn::post_seed(registry, &held.pane_id, agent_id, SAVED_TASK_REASON, &task)
+                .is_ok()
+    });
+    if posted {
+        registry.auto_restore().saved_task_sent(agent_id);
+        Ok(crate::interrupted_work::SAVED_TASK_SENT)
+    } else {
+        // Not sent: the person may try again.
+        registry.auto_restore().hold_saved_task(agent_id, held);
+        Err(crate::interrupted_work::SAVED_TASK_FAILED)
+    }
+}
+
+/// Off Unix nothing is started over automatically, so nothing is held.
+#[cfg(not(unix))]
+pub(crate) async fn send_saved_task(
+    _registry: &Arc<AgentPtyRegistry>,
+    _agent_id: &str,
+) -> Result<&'static str, &'static str> {
+    Err(crate::interrupted_work::SAVED_TASK_NONE)
 }
 
 /// Round 5 (R1, R2): the state directory's restore lock for a request that
@@ -1864,6 +2007,7 @@ async fn start(
     target: Target,
     _mode: Option<RestoreMode>,
     _dry_run: bool,
+    _auto: bool,
 ) -> Started {
     Started::Refused(RestoreRefused::new(
         Some(target.attempt),
@@ -1879,6 +2023,7 @@ async fn start(
 /// last before the spawn, and a dispatched unit's saved task is read through
 /// the held folder.
 #[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
 async fn start(
     daemon: &Daemon<'_>,
     journal: &WorkJournal,
@@ -1886,6 +2031,7 @@ async fn start(
     target: Target,
     mode: Option<RestoreMode>,
     dry_run: bool,
+    auto: bool,
 ) -> Started {
     use std::os::fd::AsFd as _;
     let want = if mode.is_some() {
@@ -1921,7 +2067,9 @@ async fn start(
     }
     let cwd = target.record.cwd.clone().unwrap_or_default();
     let work = target.record.work.clone();
-    let wants_task = target.wants_task;
+    // PRD #1790 decision 8: an automatic start over sends nothing, the saved
+    // task included; a person sends it ([`send_saved_task`]).
+    let wants_task = target.wants_task && !auto;
     let folder = tokio::task::spawn_blocking(move || {
         let dir = verified_folder(&cwd)?;
         let task = if wants_task {
@@ -2399,6 +2547,7 @@ async fn start(
                     to: to.clone(),
                     how,
                     session: confirmed_session.clone(),
+                    auto,
                 }],
             )
             .await
@@ -3905,6 +4054,7 @@ mod tests {
             to: successor.clone(),
             how: RestoredHow::Resumed,
             session: Some(SESSION.into()),
+            auto: false,
         };
         let live = |run: &str| run == "r-live";
         let mut read = JournalRead {
@@ -4671,6 +4821,7 @@ mod tests {
                 to: attempt(2),
                 how: RestoredHow::Resumed,
                 session: Some(SESSION.into()),
+                auto: false,
             },
             Event::Closed {
                 work: work(1),

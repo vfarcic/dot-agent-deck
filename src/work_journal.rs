@@ -702,6 +702,12 @@ pub enum Event {
         /// before it was recorded. Additive under `v:1`.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         session: Option<String>,
+        /// PRD #1790: the daemon brought the agent back on its own after its
+        /// start ([`crate::auto_restore`]), not a person. Additive under
+        /// `v:1`; absent (false) from a person's restore and from every line
+        /// written before it existed.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        auto: bool,
     },
     /// PRD #1790 stage 3: a resume of `attempt` was tried and did not take,
     /// so the agent it started was stopped before anything was sent to it.
@@ -1630,6 +1636,29 @@ fn read_dir_all(dir: &TrustedDir, budget: Budget) -> io::Result<JournalRead> {
 /// compaction holds the directory.
 pub fn read_journal(state_dir: &Path) -> io::Result<JournalRead> {
     read_journal_with(state_dir, Budgets::default().read)
+}
+
+/// PRD #1790: [`WorkJournal::run_is_live`] for a reader that holds no
+/// journal of its own (the CLI's restart forecast): whether run `run`'s
+/// lock in the journal under `state_dir` is held. A lock that cannot be
+/// judged counts as live; a run with no lock file, or no journal, is not.
+pub fn run_is_live_in(state_dir: &Path, run: &str) -> bool {
+    if !valid_component(run) {
+        return true;
+    }
+    let Ok(anchor) = TrustedDir::anchor(state_dir) else {
+        return true;
+    };
+    let dir = match anchor.child(DIR_NAME, false) {
+        Ok(dir) => dir,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return false,
+        Err(_) => return true,
+    };
+    match dir.open_regular(lock_name(run)) {
+        Ok(file) => !matches!(crate::platform::lock::try_lock_file(&file), Ok(true)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => false,
+        Err(_) => true,
+    }
 }
 
 /// [`read_journal`] within `budget`.

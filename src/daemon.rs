@@ -1164,6 +1164,12 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
         ))
     };
 
+    // PRD #1790: bring back on its own what the restart interrupted, once the
+    // journal, the inbox and both endpoints are up (a restore's confirmation
+    // needs hook ingest). `None` for a daemon with no work journal.
+    let auto_restore_handle =
+        crate::auto_restore::spawn(pty_registry.clone(), state.clone(), event_tx.clone());
+
     // PRD #2050: unconditional — how an OpenCode agent runs is read from its
     // pane's process tree, and its card says when the deck cannot fully
     // support that. Idle unless an OpenCode agent runs.
@@ -1237,6 +1243,9 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
     status_osc_handle.abort();
     input_held_handle.abort();
     opencode_mode_handle.abort();
+    if let Some(h) = auto_restore_handle {
+        h.abort();
+    }
     pull_request_handle.abort();
     reference_check_handle.abort();
     scheduler_handle.abort();

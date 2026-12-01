@@ -754,6 +754,7 @@ fn wire_restart_009_restart_installed_reads_a_confirmation_too_large_for_the_com
                 label: format!("claude: refactor the module at index {i}"),
                 pane_id: Some(format!("pane-{i}")),
                 cwd: Some(format!("/home/someone/work/repository-{i}/worktree")),
+                comes_back: None,
             })
             .collect(),
         roles: Vec::new(),

@@ -1945,6 +1945,7 @@ fn show_pages_reach_every_kept_report_beyond_the_metadata_cap() {
         items: vec![item.clone()],
         incomplete: false,
         omitted: 0,
+        auto_restore: None,
     };
     fit_list(&mut list, MAX_REPLY_BYTES, 0);
     let listed = &list.items[0];

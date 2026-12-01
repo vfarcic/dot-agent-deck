@@ -1405,6 +1405,21 @@ pub const CAP_INTERRUPTED_WORK: &str = "interrupted-work";
 /// client (issue #2494), and nothing in the daemon reads it.
 pub const CAP_RESTORE_AGENTS: &str = "restore-agents";
 
+/// Capability string for PRD #1790's automatic restore: after its start the
+/// daemon brings back on its own the agents a restart interrupted
+/// ([`crate::auto_restore`]), and its [`crate::interrupted_work::InterruptedList`]
+/// carries `auto_restore`. A TUI that sees it applies its saved workspace per
+/// pane rather than all or nothing, and builds its after-restart notice from
+/// the daemon's outcomes. Additive: no [`PROTOCOL_VERSION`] bump. Advertised
+/// on Unix only, like [`CAP_RESTORE_AGENTS`].
+pub const CAP_AUTO_RESTORE: &str = "auto-restore";
+
+/// Capability string for [`AttachRequest::SendSavedTask`] (PRD #1790
+/// decision D4): send an automatically started-over unit its saved task,
+/// once. Withheld by [`crate::daemon_client::DaemonClient::send_saved_task`]
+/// unless the daemon names it, so no [`PROTOCOL_VERSION`] bump. Unix only.
+pub const CAP_SEND_SAVED_TASK: &str = "send-saved-task";
+
 /// Capability string for [`AttachRequest::AddressedMessage`] (issue #1947):
 /// message an orchestration's orchestrator, or a folder's one standalone
 /// agent, by folder and/or orchestration name. Held by
@@ -1619,6 +1634,8 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_AGENT_CARDS_CATALOG_EDIT,
     CAP_INTERRUPTED_WORK,
     CAP_RESTORE_AGENTS,
+    CAP_AUTO_RESTORE,
+    CAP_SEND_SAVED_TASK,
     CAP_REARM_ORCHESTRATOR,
     CAP_AGENT_OPENED,
     CAP_FLEET_VIEW,
@@ -2786,6 +2803,22 @@ pub enum AttachRequest {
         agent: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         dry_run: bool,
+        /// The calling agent's pane claim. Absent: a person.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caller: Option<CallerClaim>,
+    },
+    /// PRD #1790 decision D4: send agent `agent` (an agent id) the saved
+    /// task its dispatched unit had, once. Only an agent the daemon's
+    /// automatic restore started over without its conversation holds one;
+    /// the restore sent it nothing. Refused for an agent caller, for an agent
+    /// holding no saved task, and a second time. Answered `ok` when the task
+    /// was posted as the agent's first message, else an error carrying the
+    /// sentence to show.
+    ///
+    /// **Withheld unless the daemon advertises [`CAP_SEND_SAVED_TASK`]** on
+    /// the connection that carries it, so no [`PROTOCOL_VERSION`] bump.
+    SendSavedTask {
+        agent: String,
         /// The calling agent's pane claim. Absent: a person.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         caller: Option<CallerClaim>,
@@ -3991,6 +4024,13 @@ pub struct RestartAgent {
     pub pane_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// PRD #1790: what the restart does to this agent: back with its
+    /// conversation, started over, or not back
+    /// ([`crate::auto_restore::forecast`]). Display only, like `label`;
+    /// absent from a daemon that does not restore agents on its own.
+    /// Additive and optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comes_back: Option<crate::interrupted_work::ComesBack>,
 }
 
 impl RestartStopSet {
@@ -4135,6 +4175,12 @@ pub struct RunningAgentsSummary {
     /// carried only a count decode the names as an empty `Vec`.
     #[serde(default)]
     pub names: Vec<String>,
+    /// PRD #1790: each agent's restart forecast, in the order of `names`
+    /// (`None` where the daemon could not tell). Empty from a daemon that
+    /// does not restore agents on its own, so a client falls back to its
+    /// older wording. Additive and optional.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forecast: Vec<Option<crate::interrupted_work::ComesBack>>,
 }
 
 impl RunningAgentsSummary {
@@ -4149,6 +4195,7 @@ impl RunningAgentsSummary {
         Self {
             count: records.len(),
             names,
+            forecast: Vec::new(),
         }
     }
 }
@@ -6732,11 +6779,27 @@ async fn handle_restart_daemon(
         let resp = restart_refusal_for_stop();
         return answer_without_accepting(stream, restart, guard, Some(admission), &resp).await;
     }
-    let at_stake = {
+    let mut at_stake = {
         let role_maps = state.read().await;
         let roles = role_maps.live_orchestration_roles(registry);
         stop_set(&roles, &registry.agent_records())
     };
+    // PRD #1790: what the restart does to each agent, display only (the
+    // confirmation compares ids). Read on the blocking pool: it reads the
+    // journal.
+    {
+        let forecaster = Arc::clone(registry);
+        let ids: Vec<String> = at_stake.agents.iter().map(|a| a.id.clone()).collect();
+        if let Ok(forecasts) = tokio::task::spawn_blocking(move || {
+            crate::auto_restore::forecast_registry(&forecaster, &ids)
+        })
+        .await
+        {
+            for agent in &mut at_stake.agents {
+                agent.comes_back = forecasts.get(&agent.id).copied();
+            }
+        }
+    }
 
     // 4.
     if let Some(reply) = restart_decision(&at_stake, confirm.as_ref()) {
@@ -7628,6 +7691,20 @@ async fn handle_connection(
             let agent_ids: Vec<String> =
                 registry.agent_records().into_iter().map(|r| r.id).collect();
             let roles = state.read().await.live_orchestration_roles(&registry);
+            // PRD #1790 decision D5: an agent that comes back with its
+            // conversation after the restart does not hold the stop up; the
+            // others still do, named.
+            let agent_ids = if force || agent_ids.is_empty() {
+                agent_ids
+            } else {
+                let forecaster = Arc::clone(&registry);
+                let ids = agent_ids.clone();
+                tokio::task::spawn_blocking(move || {
+                    crate::auto_restore::not_coming_back(&forecaster, &ids)
+                })
+                .await
+                .unwrap_or(agent_ids)
+            };
             if let Some(refusal) = crate::daemon_stop::wire_stop_refusal(&roles, &agent_ids, force)
             {
                 warn!(
@@ -7774,6 +7851,28 @@ async fn handle_connection(
                     &AttachResponse::err(format!(
                         "start-agent: {}",
                         crate::agent_pty::ADMISSION_FROZEN_REASON
+                    )),
+                )
+                .await?;
+                return Ok(());
+            }
+            // PRD #1790 §1.5: while the daemon's automatic restore is bringing
+            // back an agent with this command in this folder, a client's start
+            // of the same agent (an older TUI replaying its saved workspace,
+            // say) would duplicate it and then make the restore refuse
+            // `directory-in-use`. Refused with a sentence instead; any other
+            // start goes through.
+            if registry
+                .auto_restore()
+                .pending_refusal(command.as_deref(), cwd.as_deref())
+                .await
+            {
+                info!("start-agent refused: the automatic restore is bringing this agent back");
+                write_resp(
+                    &mut stream,
+                    &AttachResponse::err(format!(
+                        "start-agent: {}",
+                        crate::interrupted_work::AUTO_RESTORE_PENDING
                     )),
                 )
                 .await?;
@@ -8649,6 +8748,23 @@ async fn handle_connection(
             };
             write_resp(&mut stream, &resp).await?
         }
+        AttachRequest::SendSavedTask { agent, caller } => {
+            // PRD #1790 decision D4: a person's request only, like a restore.
+            let resp = if caller.is_some() {
+                AttachResponse::err(
+                    crate::interrupted_work::restore_refusal_sentence(
+                        crate::interrupted_work::RestoreRefusal::AgentCaller,
+                    )
+                    .to_string(),
+                )
+            } else {
+                match crate::agent_restore::send_saved_task(&registry, &agent).await {
+                    Ok(_) => AttachResponse::ok(),
+                    Err(sentence) => AttachResponse::err(sentence.to_string()),
+                }
+            };
+            write_resp(&mut stream, &resp).await?
+        }
         AttachRequest::CloseAgents {
             selector,
             caller,
@@ -9192,7 +9308,29 @@ async fn handle_connection(
             resp.supervised =
                 restart.install().supervisor != crate::daemon_restart::Supervisor::None;
             if !omit_running_agents {
-                let summary = RunningAgentsSummary::from_records(&registry.agent_records());
+                let records = registry.agent_records();
+                let mut summary = RunningAgentsSummary::from_records(&records);
+                // PRD #1790: a client of another build is about to ask
+                // whether to restart this daemon, so say what the restart
+                // does to each agent. Only then: the forecast reads the
+                // journal, and every gated request opens with a `Hello`.
+                let other_build = client_build_version
+                    .as_deref()
+                    .is_some_and(|theirs| theirs != crate::build_id::local_build_id());
+                if other_build && !records.is_empty() {
+                    let ids: Vec<String> = records.iter().map(|r| r.id.clone()).collect();
+                    let forecaster = Arc::clone(&registry);
+                    if let Ok(forecasts) = tokio::task::spawn_blocking(move || {
+                        crate::auto_restore::forecast_registry(&forecaster, &ids)
+                    })
+                    .await
+                    {
+                        summary.forecast = records
+                            .iter()
+                            .map(|r| forecasts.get(&r.id).copied())
+                            .collect();
+                    }
+                }
                 resp = resp.with_running_agents(summary);
             }
             resp.hook_binary_notices = Some(state.read().await.hook_binaries.notices());

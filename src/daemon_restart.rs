@@ -533,6 +533,7 @@ pub fn stop_set(roles: &[OrchestrationRoleRecord], agents: &[AgentRecord]) -> Re
                 label: r.display_name.clone().unwrap_or_else(|| r.id.clone()),
                 pane_id: r.pane_id_env.clone(),
                 cwd: r.cwd.clone(),
+                comes_back: None,
             })
             .collect(),
         roles: roles.to_vec(),
@@ -1137,6 +1138,7 @@ pub(crate) fn stop_set_over_the_argument_limit() -> RestartStopSet {
             label: format!("claude: refactor the module at index {i}"),
             pane_id: Some(format!("pane-{i}")),
             cwd: Some(format!("/home/someone/work/repository-{i}/worktree")),
+            comes_back: None,
         })
         .collect();
     let set = RestartStopSet {
@@ -1160,6 +1162,7 @@ mod tests {
             label: format!("label-{id}"),
             pane_id: Some(format!("p-{id}")),
             cwd: Some("/w".into()),
+            comes_back: None,
         }
     }
 

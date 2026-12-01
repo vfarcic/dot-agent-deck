@@ -2516,6 +2516,7 @@ mod tests {
                     label: "worker".into(),
                     pane_id: Some("p1".into()),
                     cwd: None,
+                    comes_back: None,
                 }],
                 roles: vec![],
             };

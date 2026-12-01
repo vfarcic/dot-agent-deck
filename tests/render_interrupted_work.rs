@@ -137,6 +137,7 @@ fn three() -> InterruptedList {
         items: vec![agent(), unit(), team()],
         incomplete: false,
         omitted: 0,
+        auto_restore: None,
     }
 }
 
@@ -145,6 +146,7 @@ fn only(item: InterruptedItem) -> InterruptedList {
         items: vec![item],
         incomplete: false,
         omitted: 0,
+        auto_restore: None,
     }
 }
 
@@ -498,6 +500,7 @@ fn interrupted_012_dismiss_and_dismiss_all_confirm() {
         items: vec![agent(), team()],
         incomplete: false,
         omitted: 0,
+        auto_restore: None,
     };
     let shown = frames(
         &three(),
@@ -778,6 +781,7 @@ fn list_of(items: Vec<InterruptedItem>) -> InterruptedList {
         items,
         incomplete: false,
         omitted: 0,
+        auto_restore: None,
     }
 }
 
@@ -2044,6 +2048,7 @@ fn interrupted_033_an_incomplete_empty_list_still_offers_the_footer_row() {
         items: Vec::new(),
         incomplete: true,
         omitted: 0,
+        auto_restore: None,
     };
     let hidden = frames(&unread, &[ch('X')]);
     assert!(hidden[0].contains(INTERRUPTED_UNREAD), "{}", hidden[0]);
@@ -2138,6 +2143,7 @@ fn interrupted_035_the_restart_notice_leads_to_an_incomplete_empty_list() {
         items: Vec::new(),
         incomplete: true,
         omitted: 0,
+        auto_restore: None,
     };
     let shown: Vec<String> = render_interrupted_work_to_buffers(
         &unread,
@@ -2438,6 +2444,7 @@ fn journal_restore_008_confirmations_target_one_attempt_once_and_honour_capabili
         ],
         incomplete: false,
         omitted: 0,
+        auto_restore: None,
     };
 
     for (confirm, resume, expected) in [

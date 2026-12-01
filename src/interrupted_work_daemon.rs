@@ -277,6 +277,9 @@ async fn list_with(
     })
     .await?
     .map_err(|e| format!("the deck could not read its work journal: {e}"))?;
+    // PRD #1790: what this daemon's automatic restore did, for the
+    // after-restart notice and the TUI's saved workspace.
+    list.auto_restore = registry.auto_restore().status();
     let reserve = if git { GIT_FACTS_RESERVE } else { 0 };
     fit_list(&mut list, MAX_REPLY_BYTES, reserve);
     if git {

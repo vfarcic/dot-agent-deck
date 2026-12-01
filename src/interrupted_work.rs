@@ -247,6 +247,14 @@ pub enum RestoreReason {
     /// restore or a start over recorded its successor), while another agent
     /// of the same item is still interrupted, so the item stays listed.
     Restored,
+    /// PRD #1790 (automatic restore): the deck stopped unexpectedly soon after
+    /// it last brought agents back on its own, so this start did not bring
+    /// them back ([`AutoRestoreStatus::held`]).
+    AutoHeld,
+    /// PRD #1790 (automatic restore): bringing agents back after a restart is
+    /// switched off (`[daemon] restore_after_restart = false`, or
+    /// `DOT_AGENT_DECK_AUTO_RESTORE=off`).
+    AutoOff,
     /// A reason of a newer daemon's.
     #[serde(other)]
     Unknown,
@@ -1306,6 +1314,8 @@ pub fn restore_reason_sentence(reason: RestoreReason) -> &'static str {
             "An older version of the deck started this agent, so the deck cannot tell whether its old process is gone."
         }
         RestoreReason::Restored => "The deck already brought this agent back.",
+        RestoreReason::AutoHeld => AUTO_RESTORE_HELD,
+        RestoreReason::AutoOff => AUTO_RESTORE_OFF,
         RestoreReason::Unknown => "The agent cannot be restored.",
     }
 }
@@ -1710,6 +1720,320 @@ pub struct StartOverOutcome {
     pub item: Option<String>,
 }
 
+// ---------------------------------------------------------------------------
+// PRD #1790: the automatic restore after a restart, as clients see it.
+// ---------------------------------------------------------------------------
+
+/// Where this daemon's automatic restore is ([`AutoRestoreStatus::phase`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoRestorePhase {
+    /// Reading what the restart interrupted and choosing what comes back.
+    Planning,
+    /// Bringing the chosen agents back, one after another.
+    Running,
+    /// Every chosen agent came back or was left listed.
+    Settled,
+    /// The deck stopped unexpectedly soon after it last brought agents back,
+    /// so this start brought nothing back ([`AutoRestoreStatus::held`]).
+    Held,
+    /// Bringing agents back after a restart is switched off.
+    Off,
+    /// A phase of a newer daemon's.
+    #[serde(other)]
+    Unknown,
+}
+
+/// What came of one agent the automatic restore chose, or left because the
+/// computer restarted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AutoRestoreOutcomeKind {
+    /// Back in its conversation, waiting for the person.
+    Restored,
+    /// Started again in its folder without its conversation, nothing sent.
+    StartedOver,
+    /// Not brought back; it stays in Interrupted work.
+    NotRestored,
+    /// An outcome of a newer daemon's.
+    #[serde(other)]
+    Unknown,
+}
+
+/// One agent the automatic restore handled.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutoRestoreOutcome {
+    /// The interrupted attempt.
+    pub attempt: String,
+    /// The agent's name, when it had one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub outcome: AutoRestoreOutcomeKind,
+    /// Why it was started over or not brought back, as a wire code: a
+    /// [`RestoreReason`] or a [`RestoreRefusal`] code, or
+    /// [`AUTO_RESTORE_REASON_COMPUTER_RESTARTED`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// The sentence for `reason`, for a client that does not know the code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// The agent id of the agent that took its place.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub successor_agent: Option<String>,
+    /// A started-over dispatched unit whose saved task has not been sent yet:
+    /// Send saved task ([`crate::daemon_protocol::AttachRequest::SendSavedTask`])
+    /// sends it once.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub saved_task_held: bool,
+}
+
+/// Why a start held its automatic restore.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutoRestoreHeld {
+    /// [`AUTO_RESTORE_HELD_CRASH`].
+    pub reason: String,
+    /// The daemon run that stopped unexpectedly after its own restore.
+    pub of_run: String,
+}
+
+/// The wire code of [`AutoRestoreHeld::reason`].
+pub const AUTO_RESTORE_HELD_CRASH: &str = "crash-after-restore";
+/// The outcome reason of an agent from before the computer restarted.
+pub const AUTO_RESTORE_REASON_COMPUTER_RESTARTED: &str = "computer-restarted";
+
+/// PRD #1790: what the daemon's automatic restore after its start did, on
+/// [`InterruptedList::auto_restore`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AutoRestoreStatus {
+    /// The daemon process this is of
+    /// ([`crate::daemon_protocol::daemon_instance_id`]): a client shows the
+    /// notice only for the daemon it is connected to.
+    pub process: String,
+    pub phase: AutoRestorePhase,
+    /// The attempts this start chose to bring back.
+    #[serde(default)]
+    pub claimed: Vec<String>,
+    /// What came of each, in the order they were handled, and the agents
+    /// left because the computer restarted.
+    #[serde(default)]
+    pub outcomes: Vec<AutoRestoreOutcome>,
+    /// Set when the phase is [`AutoRestorePhase::Held`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<AutoRestoreHeld>,
+    /// [`RestoreReason::AutoHeld`] or [`RestoreReason::AutoOff`]: why
+    /// nothing was brought back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<RestoreReason>,
+}
+
+impl AutoRestoreStatus {
+    /// The outcome whose successor is agent `agent_id`, when it is a
+    /// started-over unit whose saved task is still held.
+    pub fn saved_task_held(&self, agent_id: &str) -> bool {
+        self.outcomes.iter().any(|outcome| {
+            outcome.saved_task_held && outcome.successor_agent.as_deref() == Some(agent_id)
+        })
+    }
+
+    /// Whether this status says anything a person should be told after a
+    /// restart: it is still bringing agents back, it held, or it handled at
+    /// least one agent.
+    pub fn has_notice(&self) -> bool {
+        match self.phase {
+            AutoRestorePhase::Running | AutoRestorePhase::Held => true,
+            AutoRestorePhase::Settled => !self.outcomes.is_empty(),
+            _ => false,
+        }
+    }
+}
+
+/// While the automatic restore is bringing agents back.
+pub const AUTO_RESTORE_RUNNING: &str = "Bringing agents back after the restart…";
+/// The automatic restore held: the deck crashed soon after it last restored.
+pub const AUTO_RESTORE_HELD: &str = "The deck stopped unexpectedly soon after it last restored agents, so this time it did not bring them back. They are listed in Interrupted work.";
+/// Bringing agents back after a restart is switched off.
+pub const AUTO_RESTORE_OFF: &str =
+    "Bringing agents back after a restart is switched off, so this agent was not brought back.";
+/// The notice's list of agents back in their conversations.
+pub const AUTO_RESTORE_CONVERSATIONS: &str = "Back with their conversations, waiting for you";
+/// The notice's list of agents started over.
+pub const AUTO_RESTORE_STARTED_OVER: &str = "Started over without their conversations";
+/// The notice's list of agents not brought back.
+pub const AUTO_RESTORE_NOT_RESTORED: &str = "Not brought back";
+/// What the notice opens with.
+pub const AUTO_RESTORE_DECK_RESTARTED: &str = "The deck restarted.";
+/// What the notice's not-brought-back list ends with.
+pub const AUTO_RESTORE_SEE_LIST: &str = "see Interrupted work";
+/// An agent from before the computer restarted.
+pub const AUTO_RESTORE_COMPUTER_RESTARTED: &str =
+    "The computer restarted since this agent ran, so the deck did not bring it back.";
+/// A client's start of an agent the automatic restore is bringing back.
+pub const AUTO_RESTORE_PENDING: &str = "The deck is bringing this agent back after its restart.";
+/// A restart's forecast for an agent that comes back with its conversation.
+pub const FORECAST_CONVERSATION: &str = "back with its conversation, waiting for you";
+/// A restart's forecast for an agent that starts over.
+pub const FORECAST_START_OVER: &str =
+    "starts over without its conversation; its saved task is not sent";
+/// A restart's forecast for an agent that does not come back.
+pub const FORECAST_NONE: &str = "will not come back";
+/// The card line of a started-over unit whose saved task is held.
+pub const SAVED_TASK_HELD: &str =
+    "Started over after the restart without its conversation. Its saved task was not sent.";
+/// The action that sends a held saved task.
+pub const SEND_SAVED_TASK: &str = "Send saved task";
+/// What Send saved task says once the task was sent.
+pub const SAVED_TASK_SENT: &str = "Saved task sent.";
+/// Send saved task for an agent with no held task.
+pub const SAVED_TASK_NONE: &str = "Refused: this agent has no saved task waiting to be sent.";
+/// The TUI's notice line for a started-over agent whose task is held.
+pub const SAVED_TASK_NOT_SENT_HINT: &str = "Its saved task was not sent.";
+/// The TUI's key hint for Send saved task.
+pub fn send_saved_task_key_hint(key: &str) -> String {
+    format!("Select its card and press {key} to send it.")
+}
+/// Send saved task with no card selected that holds one.
+pub const SAVED_TASK_SELECT: &str =
+    "Select the card of an agent the deck started over whose saved task was not sent.";
+/// Send saved task against a daemon that cannot send saved tasks.
+pub const SAVED_TASK_UNSUPPORTED: &str =
+    "This deck's daemon cannot send saved tasks; upgrade it to use Send saved task.";
+/// Send saved task that could not read or post the task.
+pub const SAVED_TASK_FAILED: &str =
+    "The deck could not send the saved task. Give it to the agent yourself.";
+
+/// What a restart does to one running agent (PRD #1790, the forecast).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComesBackKind {
+    /// It comes back with its conversation and waits.
+    Conversation,
+    /// It is started again without its conversation.
+    StartOver,
+    /// It does not come back.
+    None,
+    /// A forecast of a newer daemon's.
+    #[serde(other)]
+    Unknown,
+}
+
+/// A restart's forecast for one running agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComesBack {
+    pub kind: ComesBackKind,
+    /// Why it starts over or does not come back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<RestoreReason>,
+}
+
+impl ComesBack {
+    pub fn conversation() -> Self {
+        Self {
+            kind: ComesBackKind::Conversation,
+            reason: None,
+        }
+    }
+    pub fn start_over(reason: RestoreReason) -> Self {
+        Self {
+            kind: ComesBackKind::StartOver,
+            reason: Some(reason),
+        }
+    }
+    pub fn none(reason: RestoreReason) -> Self {
+        Self {
+            kind: ComesBackKind::None,
+            reason: Some(reason),
+        }
+    }
+}
+
+/// The forecast line for one agent, in the words every client shows.
+pub fn forecast_sentence(kind: ComesBackKind) -> &'static str {
+    match kind {
+        ComesBackKind::Conversation => FORECAST_CONVERSATION,
+        ComesBackKind::StartOver => FORECAST_START_OVER,
+        ComesBackKind::None | ComesBackKind::Unknown => FORECAST_NONE,
+    }
+}
+
+/// `label — <forecast>`, the line a restart question shows per agent.
+pub fn forecast_line(label: &str, comes_back: Option<&ComesBack>) -> String {
+    match comes_back {
+        Some(comes_back) => format!("{label} — {}", forecast_sentence(comes_back.kind)),
+        None => label.to_string(),
+    }
+}
+
+/// The sentence of an automatic outcome's reason code.
+pub fn auto_outcome_sentence(code: &str) -> String {
+    if code == AUTO_RESTORE_REASON_COMPUTER_RESTARTED {
+        return AUTO_RESTORE_COMPUTER_RESTARTED.to_string();
+    }
+    let quoted = serde_json::Value::String(code.to_string());
+    if let Ok(reason) = serde_json::from_value::<RestoreReason>(quoted.clone())
+        && reason != RestoreReason::Unknown
+    {
+        return restore_reason_sentence(reason).to_string();
+    }
+    match serde_json::from_value::<RestoreRefusal>(quoted) {
+        Ok(refusal) => restore_refusal_sentence(refusal).to_string(),
+        Err(_) => restore_reason_sentence(RestoreReason::Unknown).to_string(),
+    }
+}
+
+/// The after-restart notice built from the daemon's automatic restore, or
+/// `None` when it has nothing to say. One sentence per kind of outcome.
+pub fn auto_restore_notice(status: &AutoRestoreStatus) -> Option<String> {
+    if !status.has_notice() {
+        return None;
+    }
+    match status.phase {
+        AutoRestorePhase::Held => return Some(AUTO_RESTORE_HELD.to_string()),
+        AutoRestorePhase::Running if status.outcomes.is_empty() => {
+            return Some(AUTO_RESTORE_RUNNING.to_string());
+        }
+        _ => {}
+    }
+    let names = |kind: AutoRestoreOutcomeKind| -> Vec<String> {
+        status
+            .outcomes
+            .iter()
+            .filter(|outcome| outcome.outcome == kind)
+            .map(|outcome| {
+                outcome
+                    .name
+                    .clone()
+                    .unwrap_or_else(|| outcome.attempt.clone())
+            })
+            .collect()
+    };
+    let mut parts = vec![AUTO_RESTORE_DECK_RESTARTED.to_string()];
+    let restored = names(AutoRestoreOutcomeKind::Restored);
+    if !restored.is_empty() {
+        parts.push(format!(
+            "{AUTO_RESTORE_CONVERSATIONS}: {}.",
+            restored.join(", ")
+        ));
+    }
+    let started = names(AutoRestoreOutcomeKind::StartedOver);
+    if !started.is_empty() {
+        parts.push(format!(
+            "{AUTO_RESTORE_STARTED_OVER}: {}.",
+            started.join(", ")
+        ));
+    }
+    let left = names(AutoRestoreOutcomeKind::NotRestored);
+    if !left.is_empty() {
+        parts.push(format!(
+            "{AUTO_RESTORE_NOT_RESTORED}: {} — {AUTO_RESTORE_SEE_LIST}.",
+            left.join(", ")
+        ));
+    }
+    if status.phase == AutoRestorePhase::Running {
+        parts.push(AUTO_RESTORE_RUNNING.to_string());
+    }
+    Some(parts.join(" "))
+}
+
 /// The list.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InterruptedList {
@@ -1726,6 +2050,12 @@ pub struct InterruptedList {
     /// Items left out past [`MAX_LISTED_ITEMS`], the oldest ones.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub omitted: usize,
+    /// PRD #1790: what this daemon's automatic restore after its start did
+    /// ([`crate::auto_restore`]). Absent from a daemon that does not
+    /// advertise [`crate::daemon_protocol::CAP_AUTO_RESTORE`], and from a
+    /// daemon with no work journal. Additive and optional.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_restore: Option<AutoRestoreStatus>,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -1832,6 +2162,7 @@ pub fn derive_with_home(
         items,
         incomplete,
         omitted: 0,
+        auto_restore: None,
     }
 }
 
@@ -1956,6 +2287,7 @@ pub fn fit_list(list: &mut InterruptedList, budget: usize, reserve_per_item: usi
         items: Vec::new(),
         incomplete: list.incomplete,
         omitted: total,
+        auto_restore: list.auto_restore.clone(),
     });
     let mut kept = 0;
     for item in list.items.iter_mut() {

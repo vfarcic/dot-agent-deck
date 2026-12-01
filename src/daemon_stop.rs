@@ -311,6 +311,21 @@ pub async fn run_daemon_stop(
         "daemon_stop: probed daemon, deciding policy"
     );
 
+    // PRD #1790 decision D5: an agent that comes back with its conversation
+    // after the restart is not lost by the stop, so only the others hold it
+    // up. Judged by this build, which is what starts next, over the local
+    // state directory.
+    let agent_ids = if force || agent_ids.is_empty() {
+        agent_ids
+    } else {
+        let state_dir = crate::config::state_dir();
+        let ids = agent_ids.clone();
+        tokio::task::spawn_blocking(move || {
+            crate::auto_restore::not_coming_back_local(&state_dir, &ids)
+        })
+        .await
+        .unwrap_or(agent_ids)
+    };
     if let Some(refusal) = stop_refusal(&orchestration_roles, &agent_ids, force) {
         return Err(refusal);
     }

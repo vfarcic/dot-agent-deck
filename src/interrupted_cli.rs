@@ -916,6 +916,23 @@ pub fn render_start_over(outcome: &words::StartOverOutcome) -> CliOutput {
     }
 }
 
+/// PRD #1790 decision D4: `dot-agent-deck send-saved-task <agent-id>`: send
+/// an automatically started-over unit's saved task, once.
+pub async fn run_send_saved_task(
+    client: &DaemonClient,
+    agent: &str,
+    identity: &AmbientIdentity,
+) -> CliOutput {
+    match client.send_saved_task(agent, identity.claim()).await {
+        Ok(GatedQuery::Answered(Ok(()))) => {
+            ok(format!("{}\n", crate::interrupted_work::SAVED_TASK_SENT))
+        }
+        Ok(GatedQuery::Answered(Err(sentence))) => failed(shown(&sentence), EXIT_REFUSED),
+        Ok(GatedQuery::Unsupported) => failed(words::SAVED_TASK_UNSUPPORTED, EXIT_DAEMON_TOO_OLD),
+        Err(e) => client_error(e),
+    }
+}
+
 /// The output for an identity [`crate::close_cli::ambient_identity`] refused.
 pub fn identity_error_output(message: String) -> CliOutput {
     failed(shown(&message), EXIT_REFUSED)

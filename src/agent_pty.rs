@@ -9446,6 +9446,8 @@ pub struct AgentPtyRegistry {
     inbox: std::sync::OnceLock<Arc<crate::inbox_hub::InboxHub>>,
     /// PRD #1889: see [`AgentPtyRegistry::work`].
     work: crate::work_tracking::WorkTracker,
+    /// PRD #1790: see [`AgentPtyRegistry::auto_restore`].
+    auto_restore: crate::auto_restore::AutoRestore,
     /// PRD #1487 audit A2 test seam: when set, the next spawn reports that its
     /// child is forked and waits, before it takes the publishing lock — see
     /// [`Self::pause_next_publish_for_test`].
@@ -12015,6 +12017,7 @@ impl AgentPtyRegistry {
             turn_replies: crate::turn_reply::TurnReplyHub::default(),
             inbox: std::sync::OnceLock::new(),
             work: crate::work_tracking::WorkTracker::default(),
+            auto_restore: crate::auto_restore::AutoRestore::default(),
             #[cfg(test)]
             publish_pause: Mutex::new(None),
             #[cfg(test)]
@@ -12301,6 +12304,13 @@ impl AgentPtyRegistry {
     /// installs its run's journal ([`crate::work_tracking::WorkTracker::install`]).
     pub fn work(&self) -> &crate::work_tracking::WorkTracker {
         &self.work
+    }
+
+    /// PRD #1790: the automatic restore after this daemon's start
+    /// ([`crate::auto_restore`]): its status, the targets it guards against
+    /// a client's duplicate start, and the saved tasks it holds.
+    pub fn auto_restore(&self) -> &crate::auto_restore::AutoRestore {
+        &self.auto_restore
     }
 
     /// PRD #1790: generation `agent_id`'s hooks report agent session
@@ -23077,6 +23087,10 @@ impl AgentPtyRegistry {
             // Already shutting down — second-signal idempotency.
             return;
         }
+        // PRD #1790: this run stopped on purpose, written before any agent
+        // is stopped, so the next start does not take it for a crash after
+        // an automatic restore.
+        self.auto_restore.record_stopped();
         let mut agents = self.drain_children_for_shutdown();
 
         // Phase 1: SIGTERM each child's process group. Some shells

@@ -794,6 +794,7 @@ fn attach_response_round_trips_running_agents_and_daemon_version() {
     resp.running_agents = Some(RunningAgentsSummary {
         count: 2,
         names: vec!["alpha".into(), "beta".into()],
+        forecast: Vec::new(),
     });
     resp.daemon_version = Some("0.31.1".into());
 

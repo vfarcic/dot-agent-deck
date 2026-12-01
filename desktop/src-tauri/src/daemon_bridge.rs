@@ -3186,6 +3186,7 @@ mod tests {
         response.running_agents = Some(RunningAgentsSummary {
             count: 2,
             names: vec!["coder".into(), "tester".into()],
+            forecast: Vec::new(),
         });
         let info = classify_handshake(
             &response,
@@ -3234,6 +3235,7 @@ mod tests {
         response.running_agents = Some(RunningAgentsSummary {
             count: 9,
             names: vec!["coder".into()],
+            forecast: Vec::new(),
         });
         let info = classify_handshake(
             &response,
@@ -4591,6 +4593,7 @@ mod tests {
         stale_hello.running_agents = Some(RunningAgentsSummary {
             count: 7,
             names: vec!["ghost".into(); 7],
+            forecast: Vec::new(),
         });
         let listing = AttachResponse::agent_records(vec![
             listed_agent("agent-a", "pane-a"),
@@ -5072,6 +5075,7 @@ mod tests {
         busy.running_agents = Some(RunningAgentsSummary {
             count: 2,
             names: vec!["a".into(), "b".into()],
+            forecast: Vec::new(),
         });
         let mut drained = busy.clone();
         drained.running_agents = Some(RunningAgentsSummary::default());
