@@ -273,6 +273,26 @@ impl Fixture {
         )
     }
 
+    /// A declared dispatcher below a wrapper, with production probe rollout
+    /// and no editor-probe assumption or process-discovery seam.
+    pub fn dispatcher_through(
+        kind: &'static str,
+        program: &'static str,
+        extra: &[(&str, &str)],
+    ) -> Self {
+        Self::seeded(
+            kind,
+            extra,
+            false,
+            None,
+            None,
+            Some(program),
+            DEFAULT_CODEX_HOME,
+            &[],
+            true,
+        )
+    }
+
     /// [`Self::with_env`] with the pane's `CODEX_HOME` at `codex_home` under
     /// the daemon's HOME, the pane's working directory.
     pub fn with_codex_home(

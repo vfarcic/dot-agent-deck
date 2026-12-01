@@ -418,3 +418,46 @@ fn typed_009_cancelled_waiting_press_is_never_typed() {
     f.stable(b"");
     assert!(turns(&f).is_empty());
 }
+
+/// Scenario: Launch an explicitly declared Claude dispatcher directly and then through a shell wrapper, using production probe rollout. After a human submits a seed turn and the composer is idle and empty, a Fleet button must arrive as one exact typed turn and read delivered in both cases.
+#[test]
+#[spec("fleet-view/typed/010")]
+fn typed_010_wrapper_launched_dispatcher_receives_a_pressed_control() {
+    for wrapped in [false, true] {
+        let env = [ENV[0], ("DOT_AGENT_DECK_E2E_ASSUME_EDITOR_PROBE", "")];
+        // `agent = "claude"` on an orchestration role becomes StartAgent's
+        // agent_type. Both fixture constructors send that declaration;
+        // only the wrapped command hides the executable behind a shell.
+        let f = if wrapped {
+            Fixture::dispatcher_through("claude", "sh -c 'exec \"$@\"' dispatcher-wrapper", &env)
+        } else {
+            Fixture::dispatcher("claude", &env)
+        };
+        f.hook_event("session_start");
+        let mut human = f.connect();
+        human.write("Human seed turn\r");
+        assert_turns(&f, &["Human seed turn".to_owned()]);
+        f.hook_event("idle");
+
+        let shown = "Handle the wrapper press";
+        let entry = publish_view(&f, shown);
+        let result = accepted(&request(
+            &f,
+            control(&entry, shown, json!({})),
+            "typed-wrapper-control",
+        ));
+        let id = result["delivery_id"].as_str().unwrap();
+        let text = format!("{shown}\n{UPDATE}");
+        assert!(
+            common::wait_until(Duration::from_secs(40), || {
+                turns(&f) == ["Human seed turn".to_owned(), text.clone()]
+                    && delivery(&f, id)["typed_state"] == "delivered"
+            }),
+            "a Fleet press must reach the idle, empty dispatcher as an exact typed turn and read delivered within 40s (wrapped={wrapped}); turns {:?}; delivery {}; screen {}",
+            turns(&f),
+            delivery(&f, id),
+            f.screen()
+        );
+        assert_turns(&f, &["Human seed turn".to_owned(), text]);
+    }
+}
