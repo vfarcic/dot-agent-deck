@@ -1376,6 +1376,19 @@ pub const CAP_FLEET_VIEW_CATALOG_VERSIONS: &str = "fleet-view-catalog-versions";
 /// every platform: the arm is not `#[cfg]`-gated.
 pub const CAP_FLEET_VIEW_MESSAGE: &str = "fleet-view-message";
 
+/// Capability string for issue #2620's typed delivery:
+/// [`AttachRequest::TypedPress`], [`AttachRequest::TypedCardActionBatch`] and
+/// [`AttachRequest::CancelTypedPress`], which deliver what the user pressed
+/// or wrote (a Fleet control, a message from Fleet, an agent card's action)
+/// by typing it into the agent's input box rather than posting it to the
+/// agent's inbox. Withheld by
+/// [`crate::daemon_client::DaemonClient::typed_press`] and its siblings
+/// unless the `Hello` on the same connection named this, so no
+/// [`PROTOCOL_VERSION`] bump: an older daemon is sent nothing, and a client
+/// falls back to the inbox verbs, whose meaning is unchanged. Advertised on
+/// every platform: none of the three arms is `#[cfg]`-gated.
+pub const CAP_TYPED_PRESSES: &str = "typed-presses";
+
 /// Capability string for [`AttachRequest::ListOutcomes`] (PRD #1666 part 3,
 /// round 5, plan D10): the deck's recovery rows — reports and dispatch results
 /// set aside because their recipient was gone. Sent only by
@@ -1578,6 +1591,8 @@ fn invalid_client_id_message() -> String {
 /// not `#[cfg]`-gated either, and neither is issue #824's
 /// [`CAP_PROJECT_ROLE_COMMANDS`]. PRD #1258's [`CAP_HOST_METRICS`] is on the Unix
 /// list only: its dispatch arm refuses the verb elsewhere.
+/// Issue #2620's [`CAP_TYPED_PRESSES`] is on both lists: none of its three
+/// arms is `#[cfg]`-gated.
 #[cfg(unix)]
 pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_LIST_PROJECTS,
@@ -1624,6 +1639,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_FLEET_VIEW,
     CAP_FLEET_VIEW_CATALOG_VERSIONS,
     CAP_FLEET_VIEW_MESSAGE,
+    CAP_TYPED_PRESSES,
 ];
 #[cfg(not(unix))]
 pub const DAEMON_CAPABILITIES: &[&str] = &[
@@ -1664,6 +1680,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_FLEET_VIEW,
     CAP_FLEET_VIEW_CATALOG_VERSIONS,
     CAP_FLEET_VIEW_MESSAGE,
+    CAP_TYPED_PRESSES,
 ];
 
 // ---------------------------------------------------------------------------
@@ -3901,6 +3918,40 @@ pub enum AttachRequest {
         text: String,
         request_id: String,
     },
+    /// Issue #2620: the user pressed or wrote `press`: type exactly its text
+    /// into the receiving agent's input box and submit it, once the agent is
+    /// idle and its input box is proved empty, rather than posting it to the
+    /// agent's inbox. Each source is checked as the inbox verb it replaces
+    /// checks it ([`Self::FleetControl`], [`Self::SendFleetViewMessage`],
+    /// [`Self::InvokeCardAction`]). An agent the deck cannot type into gets
+    /// the press through its inbox, and the answer says so
+    /// ([`crate::typed_delivery::Route::Inbox`]). `request_id` names the
+    /// press, so a repeat answers the first press's result and queues
+    /// nothing again. The reply rides back on
+    /// [`AttachResponse::typed_press`]. **Withheld unless the daemon
+    /// advertises [`CAP_TYPED_PRESSES`]**, so no [`PROTOCOL_VERSION`] bump.
+    TypedPress {
+        request_id: String,
+        press: crate::typed_delivery::PressSource,
+    },
+    /// Issue #2620: [`Self::InvokeCardActionBatch`], with each executed
+    /// entry delivered as a [`Self::TypedPress`] of a card action would
+    /// deliver it. The reply rides back on [`AttachResponse::card_action_batch`].
+    /// Withheld like [`Self::TypedPress`].
+    TypedCardActionBatch {
+        mode: crate::agent_cards::CardBatchMode,
+        action_id: String,
+        request_id: String,
+        #[serde(default)]
+        entries: Vec<crate::agent_cards::CardBatchEntry>,
+    },
+    /// Issue #2620: cancel the typed delivery `delivery_id` while it still
+    /// waits; nothing of it has been typed. Refused once the deck has started
+    /// typing it. The reply rides back on [`AttachResponse::typed_press`].
+    /// Withheld like [`Self::TypedPress`].
+    CancelTypedPress {
+        delivery_id: String,
+    },
     /// PRD #2557: the user pressed control `source_component_id` in revision
     /// `revision` of a dispatcher's view: send exactly `text` to that
     /// dispatcher's inbox. `request_id` names the press, so a repeat answers
@@ -4920,6 +4971,12 @@ pub struct AttachResponse {
     /// the reason. Additive and optional; the request is capability-gated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fleet_view_message: Option<crate::fleet_view_store::FleetControlResult>,
+    /// Issue #2620: the answer to [`AttachRequest::TypedPress`] and
+    /// [`AttachRequest::CancelTypedPress`]; a refusal is `outcome`
+    /// `refused` with its code. Additive and optional; the requests are
+    /// capability-gated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typed_press: Option<crate::typed_delivery::TypedPressResult>,
     /// PRD #1666 part 3 (Q35-15): the `e2e` build's answer to
     /// [`AttachRequest::E2eComposerControl`]'s `fence-status`. Compiled into
     /// that build alone, which is the only one that can ask for it.
@@ -8956,6 +9013,15 @@ async fn handle_connection(
                 Err(reason) => AttachResponse::err(format!("send-fleet-view-message: {reason}")),
             };
             write_resp(&mut stream, &resp).await?
+        }
+        AttachRequest::TypedPress { .. }
+        | AttachRequest::TypedCardActionBatch { .. }
+        | AttachRequest::CancelTypedPress { .. } => {
+            write_resp(
+                &mut stream,
+                &AttachResponse::err(crate::typed_delivery::NOT_IMPLEMENTED),
+            )
+            .await?
         }
         AttachRequest::AgentCardCatalog => {
             let catalog = registry.agent_cards().catalog();
