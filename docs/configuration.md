@@ -104,7 +104,7 @@ A change applies to agents started after it, in the TUI and the desktop app alik
 | `bell.on_idle` | boolean | `false` | Bell on idle |
 | `bell.on_error` | boolean | `true` | Bell on error or blocked |
 | `notifications.question_after_minutes` | integer | `10` | Minutes an agent's question waits before the TUI's one [notification](session-management.md#when-a-question-waits) for it; `0` turns it off |
-| `daemon.restore_after_restart` | boolean | `true` | After the daemon restarts, bring back on its own the agents the restart stopped ([Interrupted Work → What comes back on its own](interrupted-work.md#what-comes-back-on-its-own)); `false` leaves them listed in Interrupted work for you to restore. Read by the daemon each time it starts; `DOT_AGENT_DECK_AUTO_RESTORE` wins over it |
+| `daemon.restore_after_restart` | boolean | `true` | After the daemon restarts, bring back on its own the agents the restart stopped ([Interrupted Work → What comes back on its own](interrupted-work.md#what-comes-back-on-its-own)); `false` leaves them listed in Interrupted work for you to restore. Read by the daemon each time it starts; `DOT_AGENT_DECK_AUTO_RESTORE` wins over it. When `config.toml` exists but cannot be read, nothing comes back on its own until it is fixed |
 | `doorbell.claude` | boolean | `true` | [Doorbell and input-box check](#turn-the-doorbell-off-for-claude-code-codex-or-antigravity) for Claude Code |
 | `doorbell.codex` | boolean | `true` | [Doorbell](#turn-the-doorbell-off-for-claude-code-codex-or-antigravity) for Codex |
 | `doorbell.antigravity` | boolean | `true` | [Doorbell](#turn-the-doorbell-off-for-claude-code-codex-or-antigravity) for Antigravity |
@@ -338,7 +338,7 @@ Set these in the daemon's environment (see the start of this section). Milliseco
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `DOT_AGENT_DECK_AUTO_RESTORE` | unset | `off`, `0`, `false` or `no` (any case) stops the daemon bringing back on its own the agents a restart stopped, whatever `daemon.restore_after_restart` says; any other value turns it on. Unset, `daemon.restore_after_restart` decides. See [Interrupted Work](interrupted-work.md#turn-off-bringing-agents-back). |
+| `DOT_AGENT_DECK_AUTO_RESTORE` | unset | `off`, `0`, `false` or `no` (any case) stops the daemon bringing back on its own the agents a restart stopped, and `on`, `1`, `true` or `yes` turns it on, whatever `daemon.restore_after_restart` says. Unset, or any other value, `daemon.restore_after_restart` decides. See [Interrupted Work](interrupted-work.md#turn-off-bringing-agents-back). |
 | `DOT_AGENT_DECK_IDLE_SHUTDOWN_SECS` | `30` | The daemon exits this many seconds after it has no attached client, no agents and no pending schedules. `0` keeps it running. A value that is not a whole number uses the default. |
 | `DOT_AGENT_DECK_HOOK_PROVENANCE` | enforce | `warn` (any case) makes the daemon accept, with a warning, a `work-done`/`delegate`/`dispatch` or a status update from an agent pane that carries no hook capability token, which happens when the `dot-agent-deck` on the agent's `PATH` is older than the daemon. Any other value keeps refusing. See [Troubleshooting](troubleshooting.md). |
 | `DOT_AGENT_DECK_WAITING_NOTICE_DEBOUNCE_MS` | `30000` | How long a delegated worker must stay waiting for input, or stopped on an error, before its orchestrator is told. `0` turns both reports off; maximum `600000`. See [Idle Workers & Notifications](idle-workers-and-notifications.md#tune-or-turn-off-the-other-reports). |
