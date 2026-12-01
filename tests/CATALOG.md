@@ -3515,7 +3515,7 @@ Measured while writing these, against Claude Code 2.1.289 through this path, and
 
 ##### prompt/voice-keys/006 — A real Antigravity pane honours the daemon's delete, clear and interrupt keys.
 - **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_prompt_keys_live.rs`).
-- **Agent:** Real interactive `agy` on the cheap Flash model, isolated credentials and seeded onboarding, with tools pre-approved for the bounded fixture task.
+- **Agent:** Real interactive `agy` on the cheap default test model (`antigravity_test_model`), isolated credentials and seeded onboarding, with tools pre-approved for the bounded fixture task.
 - **Asserts:** The keys arrive through `ListAgents`; raw attach input follows the served delete cap and pause to remove exactly a dictated tail, clears a draft, interrupts a visibly streaming numbered list before completion and leaves the agent running to answer a follow-up with the fixture sentinel name. The first-run announcement is dismissed even if it arrives after the composer.
 - **Does not assert:** The permission menu, covered separately by `question/live/009`.
 - **Platform coverage:** mac+linux.
@@ -8714,7 +8714,7 @@ These entries cover PRD #89 Phase 4: with auto-restore now the default, a user w
 
 ##### antigravity/live/001 — A real attached Antigravity writes a sentinel with visible Working and Idle status.
 - **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_antigravity_live.rs`), mac+linux; developer credentials required.
-- **Agent:** real interactive `agy`, default `gemini-3.8-flash-low`, overridable with `DOT_AGENT_DECK_ANTIGRAVITY_TEST_MODEL`; availability probes that same model.
+- **Agent:** real interactive `agy`, default `gemini-4-hydrogen-low`, overridable with `DOT_AGENT_DECK_ANTIGRAVITY_TEST_MODEL`; availability probes that same model.
 - **Asserts:** isolated token copy (mode 600) or `GEMINI_API_KEY`, seeded onboarding and workspace trust reach the real composer; a prompt typed through the attached TUI creates a unique sentinel with the requested content and the Antigravity card shows its submitted prompt and goes Working then Idle.
 - **Does not assert:** the installer (hooks/install/031–034), permissions, quota exhaustion or real subagents.
 
@@ -15300,7 +15300,7 @@ The desktop half of answering by voice. These tests live in the desktop crate (`
 
 ##### question/live/009 — A real Antigravity permission is answered once and the command completes.
 - **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_antigravity_live.rs`).
-- **Agent:** Real interactive `agy` on the cheap Flash model in an isolated HOME, using the shipped hook installer and retaining permission prompts.
+- **Agent:** Real interactive `agy` on the cheap default test model (`antigravity_test_model`) in an isolated HOME, using the shipped hook installer and retaining permission prompts.
 - **Asserts:** A directive to remove a unique scratch sentinel draws the real permission menu before removal; the daemon offers its measured Allow Once option on the keys channel, the client answers it, the sentinel is removed and the turn finishes Idle.
 - **Does not assert:** Account or folder-trust setup menus, or remembered permission scopes.
 - **Platform coverage:** mac+linux.
