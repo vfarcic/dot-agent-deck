@@ -349,6 +349,47 @@ fn typed_014_view_replaced_after_admission_blocks_the_first_byte() {
     assert!(turns(&f).is_empty());
 }
 
+/// Scenario: Press Merge PR 1 in an idle dispatcher, observe its complete paste before Enter, then type No, wait and Enter through the human attach connection. The human's keys stay queued until the pressed turn is submitted, so the recipient sees the pressed turn and the human's own turn separately.
+#[test]
+#[spec("fleet-view/typed/016")]
+fn typed_016_human_keys_during_submit_delay_stay_in_their_own_turn() {
+    let f = fixture();
+    let entry = publish_view(&f, "Merge PR 1");
+    let mut human = f.connect();
+    let result = accepted(&request(
+        &f,
+        control(&entry, "Merge PR 1", json!({})),
+        "typed-human-during-submit",
+    ));
+    let text = format!("Merge PR 1\n{UPDATE}");
+    let paste = format!("\x1b[200~{text}\x1b[201~");
+    // The stand-in's raw-byte log is the ordering witness: no guessed
+    // sleep between acceptance and injecting the user's text plus Enter.
+    f.expect(paste.as_bytes());
+    assert!(turns(&f).is_empty(), "the paste has not been submitted");
+    human.write("No, wait\r");
+    assert!(
+        common::wait_until(WAIT, || turns(&f).iter().any(|t| t.contains("No, wait"))),
+        "the human's submitted turn must reach the recipient; turns {:?}; input {:?}",
+        turns(&f),
+        f.input()
+    );
+    let received = turns(&f);
+    assert!(
+        received
+            .iter()
+            .all(|turn| !(turn.contains("Merge PR 1") && turn.contains("No, wait"))),
+        "human keys during the submit delay must not submit a combined turn: {received:?}"
+    );
+    assert_turns(&f, &[text, "No, wait".to_owned()]);
+    wait_state(
+        &f,
+        result["delivery_id"].as_str().unwrap(),
+        "delivered",
+        None,
+    );
+}
+
 /// Scenario: Type an unsent draft, then press a Fleet button. It waits without changing the draft; clearing the draft lets the exact button text arrive as its own submitted turn.
 #[test]
 #[spec("fleet-view/typed/004")]

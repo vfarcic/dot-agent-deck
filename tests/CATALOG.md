@@ -18262,6 +18262,13 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** correlation after hand-over, cross-session matching, or desktop rendering.
 - **Platform coverage:** mac+linux.
 
+##### fleet-view/typed/016 — Human keys during a press's submit delay remain a separate turn.
+- **Layer:** L2 native composer, real daemon, hooks, CLI and human attach, lane 1 (`tests/e2e_typed_delivery.rs`).
+- **Agent:** synthetic Claude dispatcher.
+- **Asserts:** after the recipient observes the press's complete paste before Enter, human text plus Enter yields the exact pressed turn followed by the human's standalone turn; the submitted-turn log contains no turn combining both texts.
+- **Does not assert:** interference before the complete paste, an agent dialog opening during submission, or real agent timing.
+- **Platform coverage:** linux.
+
 #### fleet-view/control
 
 ##### fleet-view/control/001 — A PromptButton sends its exact text with an updated-view request once and tracks acknowledgement.
