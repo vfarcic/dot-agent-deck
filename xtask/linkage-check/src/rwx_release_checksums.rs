@@ -120,16 +120,16 @@ impl Manager {
     }
 }
 
-/// The top-level `.rwx/` files, as repo-relative paths, sorted. A directory
-/// there is not one: the `rwx` CLI keeps its local sandbox state in
-/// `.rwx/sandboxes/`, which it ignores itself, and Renovate's file pattern
-/// matches top-level files only.
+/// The top-level `.rwx/` entries, as repo-relative paths, sorted.
 fn rwx_files() -> Vec<String> {
     let mut rels: Vec<String> = fs::read_dir(repo_root().join(".rwx"))
         .expect("read .rwx/")
-        .map(|e| e.expect("an entry"))
-        .filter(|e| e.file_type().expect("an entry's type").is_file())
-        .map(|e| format!(".rwx/{}", e.file_name().to_string_lossy()))
+        .map(|e| {
+            format!(
+                ".rwx/{}",
+                e.expect("an entry").file_name().to_string_lossy()
+            )
+        })
         .collect();
     rels.sort();
     rels
