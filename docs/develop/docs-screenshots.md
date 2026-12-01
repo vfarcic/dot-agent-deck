@@ -85,7 +85,7 @@ The command passes the selection to the rasterizer as `DAD_DOCS_SCREENSHOTS_THEM
 | `fleet-view-reference-hover` | desktop | The same view with #412's reference opener hovered and keyboard-focused. Its `title` is a native tooltip, which a screenshot does not draw, so the image shows the opener's focus ring around the checked title and badge. |
 | `fleet-view-reference-browser` | desktop | The in-app browser on #412, opened by clicking its reference. The fixture has no web view, so the page reads as a placeholder under the browser's toolbar. |
 | `fleet-view-pressed` | desktop | The same view after **Merge #412** was pressed: it is marked pressed, **Hold #412** is held, the other Items' buttons stay enabled, and the press's receipt is under it. |
-| `fleet-view-message-sent` | desktop | The Message the dispatcher field after a send: empty and editable, with the `Sent HH:MM · queued in the dispatcher's inbox` receipt under it. |
+| `fleet-view-message-sent` | desktop | The Message the dispatcher field after a send: empty and editable, with the receipt under it saying when it was sent, how it reached the dispatcher and where it is now, followed by the message's own text (issue #2620). |
 | `schedules` | TUI | Schedules manager with one disabled task, keeping the next-fire field stable. |
 | `help` | TUI | The `?` keyboard shortcut overlay. |
 | `host-metrics` | TUI, desktop | The TUI's **Host of this deck** overlay (`m`) and the desktop Dashboard's **Host** button opened to its popover, both for one fixed sample with the temp root at a warning level: the daemon reports `HOST_SAMPLE` from `tests/e2e_docs_screenshots.rs` through the `e2e`-only `DOT_AGENT_DECK_E2E_HOST_SAMPLE` seam, and the desktop's `docs` fixture carries the same figures. |

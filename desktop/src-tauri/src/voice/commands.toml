@@ -3449,6 +3449,28 @@ try_saying  = "press {action} on {agent}'s card"
   name = "action"
   kind = "card_action"
 
+# Issue #2620 — Cancel on a card's press the deck has not typed yet: a press
+# that waits while its agent is busy or has text in its input box is taken off
+# the queue, and nothing of it is sent. Named by the agent the press went to.
+[[commands]]
+id          = "cancel_card_press"
+description = """Cancel a press of an agent card's action that is still waiting to be typed into that agent (shown in
+its Card tab's "Sent from this card" list with "Waiting" and a Cancel button): nothing of it is sent. Use when
+the user says "cancel my press to <agent>", "cancel the press to the coder" or "cancel what I sent the
+tester". Set `agent` to the user's words for the agent the press went to; leave it empty when they name
+none, and the agent whose pane is open is meant. Stopping an agent is `stop_agent`."""
+invoke      = "cancelCardPress"
+screens     = ["overview", "agent"]
+unavailable_hint = "a card's waiting press is cancelled on the agent dashboard or in the agent's pane"
+report      = "Cancelled the waiting press. Nothing was sent."
+asks_to     = "cancel a card press that is waiting to be typed"
+try_saying  = "cancel my press"
+
+  [[commands.params]]
+  name = "agent"
+  kind = "agent_ref"
+  optional = true
+
 # Issue #2399 — a batch: one card action sent to an agent and every agent
 # under it (a dispatcher's units, an orchestrator's roles). Like every batch it
 # only OPENS the confirmation, which lists who gets what and who is skipped and

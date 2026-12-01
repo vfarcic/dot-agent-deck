@@ -1941,6 +1941,60 @@ async fn cancel_typed_press(
     typed_cancel_answer(answer)
 }
 
+/// Issue #2620 (review D1): Check again on a Fleet press or message whose
+/// answer was lost: ask deck `deck_id` what it answered request
+/// `request_id`, bound to the daemon process the press went to
+/// (`incarnation`, when the webview knew it). A lookup only: no verb that
+/// sends anything is called, whatever the deck answers, so Check again can
+/// never send a press twice. Answers [`TypedPressStatusDto`]; an error means
+/// the deck could not be asked (unreachable, or it did not answer in time),
+/// which says nothing about the press.
+#[tauri::command]
+async fn typed_press_status(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+    request_id: String,
+    incarnation: Option<String>,
+) -> Result<crate::dto::TypedPressStatusDto, String> {
+    ensure_main_webview(&webview)?;
+    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    let client = match incarnation {
+        Some(incarnation) => daemon.client.bound_to(Incarnation::from(Some(incarnation))),
+        None => (*daemon.client).clone(),
+    };
+    let reply = tokio::time::timeout(
+        crate::daemon_bridge::DECK_REPLY_TIMEOUT,
+        client.typed_press_status(&request_id),
+    )
+    .await
+    .map_err(|_| {
+        format!(
+            "the deck did not answer within {}s",
+            crate::daemon_bridge::DECK_REPLY_TIMEOUT.as_secs()
+        )
+    })?;
+    typed_status_answer(reply)
+}
+
+/// Issue #2620 (review D1): [`typed_press_status`]'s answer from the
+/// client library's.
+fn typed_status_answer(
+    reply: Result<GatedQuery<dot_agent_deck::typed_delivery::TypedPressResult>, ClientError>,
+) -> Result<crate::dto::TypedPressStatusDto, String> {
+    use crate::dto::TypedPressStatusDto as Dto;
+    match reply {
+        Ok(GatedQuery::Answered(result)) => Ok(Dto::from_result(&result)),
+        Ok(GatedQuery::Unsupported) => Ok(Dto::outcome(crate::dto::TYPED_STATUS_UNSUPPORTED)),
+        Err(ClientError::DaemonRestarted | ClientError::DaemonUnnamed) => {
+            Ok(Dto::outcome(crate::dto::TYPED_STATUS_RESTARTED))
+        }
+        Err(error) => Err(crate::dto::safe_message(error.to_string())),
+    }
+}
+
 /// Issue #2620: [`cancel_typed_press`]'s answer from the daemon's.
 fn typed_cancel_answer(
     answer: GatedQuery<dot_agent_deck::typed_delivery::TypedPressResult>,
@@ -8718,6 +8772,7 @@ pub fn run() {
             fleet_view_control,
             send_fleet_view_message,
             cancel_typed_press,
+            typed_press_status,
             interrupted_work_list,
             interrupted_work_show,
             interrupted_work_reclaim,
@@ -13640,5 +13695,58 @@ command = "configured-planner"
                 .unwrap_err()
                 .contains("nothing to cancel")
         );
+    }
+
+    /// Issue #2620 (review D1): Check again's lookup reads the deck's answer
+    /// as accepted (with the press's state now), refused (with its reason),
+    /// unknown, a restarted deck, or a deck that cannot be asked; a failure
+    /// to ask is an error, which says nothing about the press.
+    #[test]
+    fn typed_press_status_reads_the_decks_answer() {
+        use crate::dto::{
+            TYPED_STATUS_ACCEPTED, TYPED_STATUS_REFUSED, TYPED_STATUS_RESTARTED,
+            TYPED_STATUS_UNKNOWN, TYPED_STATUS_UNSUPPORTED,
+        };
+        use dot_agent_deck::typed_delivery::{
+            OUTCOME_ACCEPTED, OUTCOME_REFUSED, OUTCOME_UNKNOWN, TypedPressResult, TypedState,
+        };
+        let accepted = typed_status_answer(Ok(GatedQuery::Answered(TypedPressResult {
+            outcome: OUTCOME_ACCEPTED.into(),
+            state: Some(TypedState::Waiting),
+            ..TypedPressResult::default()
+        })))
+        .unwrap();
+        assert_eq!(accepted.outcome, TYPED_STATUS_ACCEPTED);
+        assert_eq!(accepted.typed_state.as_deref(), Some("waiting"));
+        let refused = typed_status_answer(Ok(GatedQuery::Answered(TypedPressResult {
+            outcome: OUTCOME_REFUSED.into(),
+            message: Some("the view is stale".into()),
+            ..TypedPressResult::default()
+        })))
+        .unwrap();
+        assert_eq!(refused.outcome, TYPED_STATUS_REFUSED);
+        assert_eq!(refused.message.as_deref(), Some("the view is stale"));
+        assert_eq!(
+            typed_status_answer(Ok(GatedQuery::Answered(TypedPressResult {
+                outcome: OUTCOME_UNKNOWN.into(),
+                ..TypedPressResult::default()
+            })))
+            .unwrap()
+            .outcome,
+            TYPED_STATUS_UNKNOWN
+        );
+        assert_eq!(
+            typed_status_answer(Ok(GatedQuery::Unsupported))
+                .unwrap()
+                .outcome,
+            TYPED_STATUS_UNSUPPORTED
+        );
+        assert_eq!(
+            typed_status_answer(Err(ClientError::DaemonRestarted))
+                .unwrap()
+                .outcome,
+            TYPED_STATUS_RESTARTED
+        );
+        assert!(typed_status_answer(Err(ClientError::Unanswered("cut off".into()))).is_err());
     }
 }

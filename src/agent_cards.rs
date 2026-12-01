@@ -1681,23 +1681,28 @@ fn project_entry(
                          confirm: bool,
                          custom: bool,
                          source: &str,
-                         text_input: bool| CardAction {
-        last_delivery: None,
-        id,
-        label,
-        kind: "prompt".into(),
-        prompt_source: prompt.is_some().then(|| source.to_string()),
-        prompt,
-        text_input,
-        confirm,
-        confirm_detail: None,
-        icon,
-        placement: placement.into(),
-        custom,
-        source: source.into(),
-        enabled: prompt_enabled,
-        disabled_reason: (!prompt_enabled).then(|| REASON_AGENT_STOPPED.to_string()),
-        token: String::new(),
+                         text_input: bool| {
+        // Issue #2620 (audit S2C-2): the text a press types, settled here so
+        // what the card shows is what is typed.
+        let prompt = prompt.map(|p| crate::typed_delivery::settled_card_text(&p));
+        CardAction {
+            last_delivery: None,
+            id,
+            label,
+            kind: "prompt".into(),
+            prompt_source: prompt.is_some().then(|| source.to_string()),
+            prompt,
+            text_input,
+            confirm,
+            confirm_detail: None,
+            icon,
+            placement: placement.into(),
+            custom,
+            source: source.into(),
+            enabled: prompt_enabled,
+            disabled_reason: (!prompt_enabled).then(|| REASON_AGENT_STOPPED.to_string()),
+            token: String::new(),
+        }
     };
 
     let mut actions: Vec<CardAction> = Vec::new();
@@ -6108,6 +6113,51 @@ mod tests {
             e.fields
         );
         assert!(e.fields.iter().any(|f| f.name == "progress"));
+    }
+
+    /// Scenario: An agent publishes a card whose action prompt and question-option prompt end with a tab, spaces and a line break, and a question option with no prompt whose label ends with a space (audit S2C-2). The text the card shows for each, which the review, hover, batch quotation and delivery history read, is exactly what a press types between the paste markers; a prompt holding a line separator is refused at publish (issue #2620).
+    #[test]
+    fn typed_delivery_a_card_prompt_shows_exactly_the_text_a_press_types() {
+        let catalog = resolve(None);
+        let store = CardStore::default();
+        let published = report(
+            r#"{"questions": [{"id": "q", "text": "Which branch?", "options": [
+                    {"id": "main", "label": "Main", "prompt": "Merge into main.  \n"},
+                    {"id": "dev", "label": "Dev "}]}],
+                "actions": [{"name": "review", "label": "Review", "prompt": "Review A.\nThen do B.\t\n"}]}"#,
+        );
+        assert_eq!(published.validate(&catalog), Ok(()));
+        store.publish("p1", "1", published);
+        let entry = {
+            let inner = store.lock();
+            one(
+                &project_all(&[facts("1", "p1")], &inner.slots, &catalog, &[], "i"),
+                "p1/1",
+            )
+        };
+        for (id, shown) in [
+            ("review", "Review A.\nThen do B."),
+            ("question/q/main", "Merge into main."),
+            (
+                "question/q/dev",
+                "Answer to your question \"Which branch?\": Dev",
+            ),
+        ] {
+            let previewed = entry.action(id).unwrap().prompt.clone().unwrap();
+            assert_eq!(previewed, shown, "{id}");
+            let typed = crate::agent_pty::press_paste(&previewed).unwrap();
+            assert_eq!(
+                typed,
+                [b"\x1b[200~".as_slice(), previewed.as_bytes(), b"\x1b[201~"].concat(),
+                "{id}: the press types exactly the previewed text"
+            );
+        }
+        for json in [
+            r#"{"actions": [{"name": "review", "label": "Review", "prompt": "Review A.\u2028Then do B."}]}"#,
+            r#"{"questions": [{"id": "q", "text": "Which?", "options": [{"id": "a", "label": "A", "prompt": "Pick A.\u2029Then go."}]}]}"#,
+        ] {
+            assert!(report(json).validate(&catalog).is_err(), "{json}");
+        }
     }
 
     /// Product decision (a) and review S1: what was sent stays on the card

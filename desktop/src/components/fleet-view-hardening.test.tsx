@@ -467,10 +467,11 @@ describe("desktop/fleet-view — no timed retries: an unconfirmed press waits fo
     return views;
   };
 
-  /// Scenario: lose the answers to a press and its explicit Check again, which asks the deck about the same press under its own request id (issue #2620), so the dispatcher never gets it twice. A delivered listing removes the uncertain line but keeps the control pressed and disabled until a newer view arrives.
+  /// Scenario: lose the answer to a press, then press Check again while the deck cannot be asked. Check again asks the deck about the same press by its request id and sends nothing (issue #2620, review D1), so the press stays unconfirmed. A delivered listing removes the uncertain line but keeps the control pressed and disabled until a newer view arrives.
   it("Check again asks about the same press, and its delivered receipt holds the button until a newer view", async () => {
     const runtime = fleetRuntime();
-    runtime.sendFleetControl.mockRejectedValueOnce(unanswered()).mockRejectedValueOnce(unanswered());
+    runtime.sendFleetControl.mockRejectedValueOnce(unanswered());
+    runtime.typedPressStatus.mockRejectedValueOnce(new Error("the deck did not answer within 5s"));
     const drawn = draw(runtime);
     openFleet();
 
@@ -484,14 +485,14 @@ describe("desktop/fleet-view — no timed retries: an unconfirmed press waits fo
     const again = within(line).getByRole<HTMLButtonElement>("button", { name: /Check again/ });
     expect(again.textContent).not.toMatch(/twice/);
     await act(async () => { fireEvent.click(again); });
-    await waitFor(() => expect(runtime.sendFleetControl).toHaveBeenCalledTimes(2));
-    const [[first], [resent]] = runtime.sendFleetControl.mock.calls;
-    expect(resent.requestId, "Check again asks about the same press").toBe(first.requestId);
-    expect(resent).toEqual(first);
-    expect(button().disabled, "neither press is confirmed").toBe(true);
+    await waitFor(() => expect(runtime.typedPressStatus).toHaveBeenCalledTimes(1));
+    const [first] = runtime.sendFleetControl.mock.calls[0];
+    expect(runtime.typedPressStatus.mock.calls[0][0], "Check again asks about the same press").toBe(first.requestId);
+    expect(runtime.sendFleetControl, "Check again sends nothing").toHaveBeenCalledTimes(1);
+    expect(button().disabled, "the press is still not confirmed").toBe(true);
     expect(uncertainLine()).not.toBeNull();
 
-    const delivered = deliveredViews(resent.requestId);
+    const delivered = deliveredViews(first.requestId);
     rerenderWith(drawn, runtime, delivered);
     await waitFor(() => expect(uncertainLine()).toBeNull());
     expect(button()).toBeDisabled();
@@ -547,10 +548,10 @@ describe("desktop/fleet-view — no timed retries: an unconfirmed press waits fo
     expect(button().disabled).toBe(false);
   });
 
-  /// Scenario: a press's answer is lost. Saying the button's text by voice sends nothing and reads back that the last press may have been sent and how to send it anyway. Saying "send … again" then sends it as a new press with a new request id.
+  /// Scenario: a press's answer is lost. Saying the button's text by voice sends nothing and reads back that the last press may have been sent and how to ask about it. Saying "check … again" then asks the deck about that same press by its request id and sends nothing (issue #2620, review D1).
   it("a voice press of an unconfirmed button refuses with the may-have-been-sent read-back", async () => {
     const runtime = fleetRuntime();
-    runtime.sendFleetControl.mockRejectedValueOnce(unanswered()).mockResolvedValueOnce({ messageId: "m-again" });
+    runtime.sendFleetControl.mockRejectedValueOnce(unanswered());
     const rendered = renderHook(() => useFleetView({ runtime: runtime as never, shown: true, open: true }));
     await act(async () => { await rendered.result.current.controlsFor(DECK).press(runtime.fleetViews[DECK].dispatchers[0] as never, "send-control", CONTROL_TEXT, {}); });
 
@@ -562,8 +563,9 @@ describe("desktop/fleet-view — no timed retries: an unconfirmed press waits fo
 
     await act(async () => { said = await rendered.result.current.voice.sendFleetControlAgain!(CONTROL_TEXT); });
     expect(said).toBeUndefined();
-    const [[first], [resent]] = runtime.sendFleetControl.mock.calls;
-    expect(resent.requestId, "Check again by voice asks about the same press").toBe(first.requestId);
+    const [[first]] = runtime.sendFleetControl.mock.calls;
+    expect(runtime.typedPressStatus.mock.calls[0][0], "Check again by voice asks about the same press").toBe(first.requestId);
+    expect(runtime.sendFleetControl, "and sends nothing").toHaveBeenCalledTimes(1);
   });
 });
 
@@ -577,10 +579,10 @@ describe("desktop/fleet-view — Send again resends the original press; confirme
     { id: "send-control", component: "PromptButton", agent: "dispatcher", text: "Do it: {/how}" },
   ], { "/how": "hold" }));
 
-  /// Scenario: a button sends "Do it: hold" and its answer is lost. The user then picks `merge`, so the button shows "Do it: merge". The Check again on the unconfirmed press still shows and sends "Do it: hold" with the value `hold`, under the first press's request id.
-  it("Check again after changing a pick sends the original text and values", async () => {
+  /// Scenario: a button sends "Do it: hold" and its answer is lost. The user then picks `merge`, so the button shows "Do it: merge". The Check again on the unconfirmed press still shows "Do it: hold", and asks the deck about the first press by its request id, sending nothing (issue #2620, review D1).
+  it("Check again after changing a pick asks about the original press", async () => {
     const runtime = fleetRuntime(pickViews());
-    runtime.sendFleetControl.mockRejectedValueOnce(unanswered()).mockResolvedValueOnce({ messageId: "m-again" });
+    runtime.sendFleetControl.mockRejectedValueOnce(unanswered());
     draw(runtime);
     openFleet();
     await act(async () => { fireEvent.click(within(dispatcher()).getByRole("button", { name: "Do it: hold" })); });
@@ -593,17 +595,17 @@ describe("desktop/fleet-view — Send again resends the original press; confirme
     expect(again.textContent).not.toContain("merge");
 
     await act(async () => { fireEvent.click(again); });
-    await waitFor(() => expect(runtime.sendFleetControl).toHaveBeenCalledTimes(2));
-    const [[first], [resent]] = runtime.sendFleetControl.mock.calls;
+    await waitFor(() => expect(runtime.typedPressStatus).toHaveBeenCalledTimes(1));
+    const [[first]] = runtime.sendFleetControl.mock.calls;
     expect(first).toEqual(expect.objectContaining({ text: "Do it: hold", values: { "/how": "hold" } }));
-    expect(resent).toEqual(expect.objectContaining({ text: "Do it: hold", values: { "/how": "hold" } }));
-    expect(resent.requestId).toBe(first.requestId);
+    expect(runtime.typedPressStatus.mock.calls[0][0]).toBe(first.requestId);
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
   });
 
-  /// Scenario: a button sends "Do it: hold" and its answer is lost; then `merge` is picked, so the button shows "Do it: merge". By voice, "send do it merge again" sends nothing and says no press of it is waiting, while "send do it hold again" sends "Do it: hold" with `hold`.
-  it("voice Send again matches the unconfirmed press's own text, not the button's current text", async () => {
+  /// Scenario: a button sends "Do it: hold" and its answer is lost; then `merge` is picked, so the button shows "Do it: merge". By voice, "check do it merge again" asks nothing and says no press of it is waiting, while "check do it hold again" asks the deck about the "Do it: hold" press, sending nothing (issue #2620, review D1).
+  it("voice Check again matches the unconfirmed press's own text, not the button's current text", async () => {
     const runtime = fleetRuntime(pickViews());
-    runtime.sendFleetControl.mockRejectedValueOnce(unanswered()).mockResolvedValueOnce({ messageId: "m-again" });
+    runtime.sendFleetControl.mockRejectedValueOnce(unanswered());
     const rendered = renderHook(() => useFleetView({ runtime: runtime as never, shown: true, open: true }));
     const row = runtime.fleetViews[DECK].dispatchers[0] as never;
     await act(async () => { await rendered.result.current.controlsFor(DECK).press(row, "send-control", "Do it: hold", { "/how": "hold" }); });
@@ -612,17 +614,18 @@ describe("desktop/fleet-view — Send again resends the original press; confirme
     let said: string | undefined;
     await act(async () => { said = await rendered.result.current.voice.sendFleetControlAgain!("do it merge"); });
     expect(said).toMatch(/no press of .*Do it: merge.* is waiting to be confirmed/);
-    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
+    expect(runtime.typedPressStatus).not.toHaveBeenCalled();
 
     await act(async () => { said = await rendered.result.current.voice.sendFleetControlAgain!("do it hold"); });
     expect(said).toBeUndefined();
-    expect(runtime.sendFleetControl).toHaveBeenLastCalledWith(expect.objectContaining({ text: "Do it: hold", values: { "/how": "hold" } }));
+    expect(runtime.typedPressStatus).toHaveBeenCalledWith(runtime.sendFleetControl.mock.calls[0][0].requestId, DECK, undefined);
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
   });
 
-  /// Scenario: lose a press's answer and never show its first request id in a listing. A successful Check again clears uncertainty but marks and holds the ordinary button until the next view revision.
+  /// Scenario: lose a press's answer and never show its first request id in a listing. A Check again the deck answers as taken clears uncertainty but marks and holds the ordinary button until the next view revision; nothing is sent again.
   it("a successful Check again holds the ordinary button until a newer view even without a delivery listing", async () => {
     const runtime = fleetRuntime();
-    runtime.sendFleetControl.mockRejectedValueOnce(unanswered()).mockResolvedValueOnce({ messageId: "m-again" });
+    runtime.sendFleetControl.mockRejectedValueOnce(unanswered());
     const drawn = draw(runtime);
     openFleet();
     await act(async () => { fireEvent.click(button()); });
@@ -633,7 +636,7 @@ describe("desktop/fleet-view — Send again resends the original press; confirme
     await waitFor(() => expect(uncertainLine()).toBeNull());
     expect(button()).toBeDisabled();
     expect(button()).toHaveAttribute("aria-pressed", "true");
-    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(2);
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
     const updated = fleetViews();
     updated.dispatchers[0].view!.revision += 1;
     drawn.rerender(<AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: updated } } as never} onNavigate={() => undefined} />);
@@ -764,23 +767,25 @@ describe("desktop/fleet-view — a control's line shows only a send's answer; on
     expect(button().disabled).toBe(false);
   });
 
-  /// Scenario: lose a press's answer and refuse its Check again as busy, leaving Not sent beside the unconfirmed line. A listing showing the original press delivered removes both warnings but keeps the control pressed and disabled until the dispatcher's next view.
-  it("a delivered press clears Not sent and uncertainty but holds the control until a newer view", async () => {
+  /// Scenario: lose a press's answer and have its Check again fail because the deck is busy, leaving Not checked beside the unconfirmed line. A listing showing the original press delivered removes both warnings but keeps the control pressed and disabled until the dispatcher's next view.
+  it("a delivered press clears Not checked and uncertainty but holds the control until a newer view", async () => {
     const runtime = fleetRuntime();
-    runtime.sendFleetControl.mockRejectedValueOnce(unanswered()).mockRejectedValueOnce(new Error("deck_busy: the deck was too busy"));
+    runtime.sendFleetControl.mockRejectedValueOnce(unanswered());
+    runtime.typedPressStatus.mockRejectedValueOnce(new Error("deck_busy: the deck was too busy"));
     const drawn = draw(runtime);
     openFleet();
     await act(async () => { fireEvent.click(button()); });
     const line = await within(dispatcher()).findByTestId("fleet-view-uncertain-send-control");
     await act(async () => { fireEvent.click(within(line).getByRole("button", { name: /Check again/ })); });
-    await waitFor(() => expect(notSentLine()?.textContent).toBe("Not sent: deck_busy: the deck was too busy"));
+    await waitFor(() => expect(notSentLine()?.textContent).toMatch(/^Not checked: deck_busy: the deck was too busy\. Nothing was sent now/));
+    expect(uncertainLine(), "a failed check leaves the press unconfirmed").not.toBeNull();
     const [first] = runtime.sendFleetControl.mock.calls[0];
 
     const delivered = fleetViews() as FleetViews;
     delivered.dispatchers[0].deliveries = [{ requestId: first.requestId, sourceComponentId: "send-control", text: CONTROL_TEXT, sentAt: SENT_AT, state: "delivered" }];
     drawn.rerender(<AgentOverview runtime={{ ...runtime, fleetViews: { [DECK]: structuredClone(delivered) } } as never} onNavigate={() => undefined} />);
     await waitFor(() => expect(uncertainLine()).toBeNull());
-    expect(notSentLine(), "the text reached the deck, so the failed resend's line goes").toBeNull();
+    expect(notSentLine(), "the text reached the deck, so the failed check's line goes").toBeNull();
     expect(button()).toBeDisabled();
     expect(button()).toHaveAttribute("aria-pressed", "true");
     delivered.dispatchers[0].view!.revision += 1;
@@ -788,20 +793,22 @@ describe("desktop/fleet-view — a control's line shows only a send's answer; on
     expect(button()).toBeEnabled();
   });
 
-  /// Scenario: a press's answer is lost, and three Send agains of the same text lose their answers too. The store keeps one unconfirmed press for that button and text, and a listing showing the very first press delivered still settles it.
-  it("repeated unanswered Send again of the same text keeps one entry", async () => {
+  /// Scenario: a press's answer is lost, and three Check agains cannot reach the deck. Each asks about that same press and sends nothing; the store keeps one unconfirmed press for that button and text, and a listing showing it delivered still settles it.
+  it("repeated failed Check again of the same press keeps one entry", async () => {
     const runtime = fleetRuntime();
     runtime.sendFleetControl.mockRejectedValue(unanswered());
+    runtime.typedPressStatus.mockRejectedValue(new Error("the deck did not answer within 5s"));
     const rendered = renderHook(({ views }) => useFleetView({ runtime: { ...runtime, fleetViews: { [DECK]: views } } as never, shown: true, open: true }), { initialProps: { views: runtime.fleetViews[DECK] as FleetViews } });
     const row = runtime.fleetViews[DECK].dispatchers[0] as never;
     await act(async () => { await rendered.result.current.controlsFor(DECK).press(row, "send-control", CONTROL_TEXT, {}); });
     for (let at = 0; at < 3; at += 1) {
       await act(async () => { await rendered.result.current.controlsFor(DECK).sendAgain!(row, "send-control"); });
     }
-    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(4);
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
+    expect(runtime.typedPressStatus.mock.calls.map(([id]) => id)).toEqual(Array(3).fill(runtime.sendFleetControl.mock.calls[0][0].requestId));
     const held = runtime.fleetPresses!.all();
     expect(held, "one unconfirmed press per control and text").toHaveLength(1);
-    expect(held[0]).toEqual(expect.objectContaining({ text: CONTROL_TEXT, state: "uncertain", requestId: runtime.sendFleetControl.mock.calls[3][0].requestId }));
+    expect(held[0]).toEqual(expect.objectContaining({ text: CONTROL_TEXT, state: "uncertain", requestId: runtime.sendFleetControl.mock.calls[0][0].requestId }));
 
     const delivered = fleetViews() as FleetViews;
     delivered.dispatchers[0].deliveries = [{ requestId: runtime.sendFleetControl.mock.calls[0][0].requestId, sourceComponentId: "send-control", text: CONTROL_TEXT, sentAt: SENT_AT, state: "delivered" }];

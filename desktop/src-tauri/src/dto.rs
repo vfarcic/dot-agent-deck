@@ -3033,6 +3033,64 @@ fn typed_word<T: Serialize>(value: &Option<T>) -> Option<String> {
     })
 }
 
+/// Issue #2620 (review D1): [`TypedPressStatusDto::outcome`] when the deck
+/// took the press: Check again settles it as sent.
+pub const TYPED_STATUS_ACCEPTED: &str = "accepted";
+/// The deck refused the press: nothing was sent.
+pub const TYPED_STATUS_REFUSED: &str = "refused";
+/// The deck holds no answer for the press: it never took it, or it no
+/// longer remembers it, so whether it was sent cannot be told.
+pub const TYPED_STATUS_UNKNOWN: &str = "unknown";
+/// The deck restarted since the press: what it knew of it is gone.
+pub const TYPED_STATUS_RESTARTED: &str = "restarted";
+/// The deck's daemon cannot be asked about a press (it predates typed
+/// presses).
+pub const TYPED_STATUS_UNSUPPORTED: &str = "unsupported";
+
+/// Issue #2620 (review D1): what Check again learned about one press, by
+/// its request id, from a lookup that sends nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TypedPressStatusDto {
+    /// One of the `TYPED_STATUS_*` words.
+    pub outcome: String,
+    /// The deck's reason for a refusal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// The press's typed state now, as the daemon spells it, when the deck
+    /// still holds its delivery.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub typed_state: Option<String>,
+}
+
+impl TypedPressStatusDto {
+    /// An answer that is only its outcome.
+    pub fn outcome(outcome: &str) -> Self {
+        TypedPressStatusDto {
+            outcome: outcome.to_string(),
+            message: None,
+            typed_state: None,
+        }
+    }
+
+    /// The daemon's answer to `typed-press-status`.
+    pub fn from_result(result: &dot_agent_deck::typed_delivery::TypedPressResult) -> Self {
+        use dot_agent_deck::typed_delivery::{OUTCOME_ACCEPTED, OUTCOME_REFUSED};
+        let outcome = match result.outcome.as_str() {
+            OUTCOME_ACCEPTED => TYPED_STATUS_ACCEPTED,
+            OUTCOME_REFUSED => TYPED_STATUS_REFUSED,
+            _ => TYPED_STATUS_UNKNOWN,
+        };
+        TypedPressStatusDto {
+            outcome: outcome.to_string(),
+            message: (outcome == TYPED_STATUS_REFUSED)
+                .then(|| result.message.clone().map(safe_message))
+                .flatten(),
+            typed_state: typed_word(&result.state),
+        }
+    }
+}
+
 /// PRD #2557: the daemon's answer to `request_fleet_view`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]

@@ -2315,6 +2315,14 @@ export interface DeckRuntimeState {
   /** Issue #2620 — cancel a press the deck has not typed yet, by the delivery id its listing shows, on deck `deckId`. Rejects with the deck's reason. */
   cancelTypedPress?: (deliveryId: string, deckId: string) => Promise<void>;
   /**
+   * Issue #2620 (review D1) — Check again: ask deck `deckId` what it
+   * answered the press or message `requestId`, bound to the daemon process
+   * it went to (`incarnation`, when known). A lookup only: nothing is sent,
+   * whatever it answers. Rejects when the deck could not be asked, which
+   * says nothing about the press.
+   */
+  typedPressStatus?: (requestId: string, deckId: string, incarnation?: string) => Promise<TypedPressStatus>;
+  /**
    * PRD #2557 — the Fleet presses the deck has not confirmed, held here
    * rather than by the overview so that leaving the dashboard and coming back
    * keeps an unconfirmed press and its disabled button (round 15 of the
@@ -2647,4 +2655,19 @@ export interface DeckRuntimeState {
  */
 export function desktopFeaturesOf(runtime: Pick<DeckRuntimeState, "desktopFeatures">): DesktopFeatures {
   return runtime.desktopFeatures ?? DEFAULT_DESKTOP_FEATURES;
+}
+
+/**
+ * Issue #2620 (review D1) — what Check again learned about one press from a
+ * lookup that sends nothing: the deck took it (`accepted`), refused it
+ * (`refused`, `message` says why), holds no answer for it (`unknown`: it
+ * never took it, or no longer remembers it), restarted since it
+ * (`restarted`), or cannot be asked (`unsupported`: its daemon predates
+ * typed presses). `typedState` is the press's state now when the deck still
+ * holds it.
+ */
+export interface TypedPressStatus {
+  outcome: "accepted" | "refused" | "unknown" | "restarted" | "unsupported";
+  message?: string;
+  typedState?: string;
 }

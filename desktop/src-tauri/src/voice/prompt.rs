@@ -841,6 +841,7 @@ pub(crate) mod tests {
                 "open_card_pull_request".to_string(),
                 "open_card_issue".to_string(),
                 "run_card_action".to_string(),
+                "cancel_card_press".to_string(),
                 "run_card_action_batch".to_string(),
                 "select_agent_card".to_string(),
                 "unselect_agent_card".to_string(),

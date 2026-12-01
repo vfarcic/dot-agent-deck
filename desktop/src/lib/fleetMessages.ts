@@ -107,7 +107,7 @@ export function reconcileFleetMessages(current: ReadonlyMap<string, FleetMessage
       if (delivery !== undefined) {
         /* Listed: the deck took it, so this request's own warning goes (round 3, R3-B2); another request's stays. */
         if (now.unconfirmed === true) {
-          const { unconfirmed: _, typed: _typed, ...rest } = now;
+          const { unconfirmed: _, typed: _typed, forgotten: _forgotten, ...rest } = now;
           now = rest;
         }
         /* The latest definitive outcome is kept with the request, so the ledger's rolling window dropping it later undoes nothing (round 3, R3-B1), while a later listing still corrects it (round 4, R4-B1). */

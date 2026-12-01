@@ -65,11 +65,18 @@ pub const CODE_DECK_BUSY: &str = "deck_busy";
 pub const CODE_NOT_WAITING: &str = "not_waiting";
 /// A cancel named a delivery the deck does not know.
 pub const CODE_UNKNOWN_DELIVERY: &str = "unknown_delivery";
+/// Issue #2620 (review D1): a status lookup named a request id the deck
+/// holds no answer for: it never took that press, or it has forgotten it.
+pub const CODE_UNKNOWN_REQUEST: &str = "unknown_request";
 
 /// `TypedPressResult::outcome` when the deck took the press.
 pub const OUTCOME_ACCEPTED: &str = "accepted";
 /// `TypedPressResult::outcome` when the deck refused it; nothing was typed.
 pub const OUTCOME_REFUSED: &str = "refused";
+/// Issue #2620 (review D1): `TypedPressResult::outcome` of a status lookup
+/// whose request id the deck holds no answer for
+/// ([`CODE_UNKNOWN_REQUEST`]). The lookup itself typed and queued nothing.
+pub const OUTCOME_UNKNOWN: &str = "unknown";
 
 // ---------------------------------------------------------------------------
 // The wire
@@ -484,6 +491,18 @@ pub fn invisible_text_refusal(what: &str, text: &str) -> Option<String> {
             crate::fleet_view::forbidden_char_named(c)
         )
     })
+}
+
+/// Issue #2620 (audit S2C-2): a card's prompt as a press types it, settled
+/// where the card is drawn so the review, the hover, the batch quotation,
+/// the delivery history and the typed payload are one string: line breaks
+/// other than LF become LF ([`crate::pane_input::normalize_line_breaks`])
+/// and trailing line breaks, spaces and tabs go, as
+/// [`crate::agent_pty::press_paste`] would otherwise drop them only after the
+/// user reviewed the text.
+pub fn settled_card_text(text: &str) -> String {
+    crate::submitted_prompt::normalize_for_match(&crate::pane_input::normalize_line_breaks(text))
+        .to_string()
 }
 
 /// The press-time check on the text a press would deliver, on every route:
@@ -902,6 +921,37 @@ impl TypedDeliveryStore {
     ) -> Claim<'_, TypedPressResult> {
         self.claim(|inner| &mut inner.requests, request_id, fingerprint)
             .await
+    }
+
+    /// Issue #2620 (review D1): the answer the deck gave `request_id`'s
+    /// `typed-press`, while it remembers it; a press another caller is
+    /// running now is waited for. `None` when the deck holds no answer: it
+    /// never took that press (a refused press is not remembered), its memory
+    /// of it ran out ([`crate::fleet_view_store::REQUEST_ID_MEMORY`],
+    /// [`MAX_REMEMBERED_REQUESTS`]), or the daemon restarted. A lookup only:
+    /// it reserves nothing, so it never queues, types or posts anything.
+    pub async fn recall_press(&self, request_id: &str) -> Option<TypedPressResult> {
+        loop {
+            let mut done = {
+                let mut inner = self.lock();
+                let table = &mut inner.requests;
+                table.tidy(std::time::Instant::now());
+                match table.entries.get(request_id) {
+                    None => return None,
+                    Some(RequestEntry::Done { result, .. }) => return Some(result.clone()),
+                    Some(RequestEntry::InFlight { done, .. }) => done.clone(),
+                }
+            };
+            let answered = done
+                .wait_for(Option::is_some)
+                .await
+                .ok()
+                .and_then(|v| v.clone());
+            if let Some(result) = answered {
+                return Some(result);
+            }
+            // The caller running it went away without answering: look again.
+        }
     }
 
     /// [`Self::claim_press`] for an executed `typed-card-action-batch`.
@@ -1808,6 +1858,39 @@ mod tests {
             now(store.claim_press("r", "press-b")),
             Claim::Conflict
         ));
+    }
+
+    /// Scenario: Look up a typed-press request id the deck never took, one another caller is still running, one it answered, and one pushed out of its memory by newer presses (review D1). An unknown or forgotten id reads unknown and reserves nothing, so a later press under it still runs; an id in flight is waited for and then reads the first answer; an answered id reads that answer (issue #2620).
+    #[tokio::test]
+    async fn typed_delivery_a_status_lookup_reads_an_answer_and_reserves_nothing() {
+        use futures_util::FutureExt;
+        let store = TypedDeliveryStore::default();
+        assert_eq!(now(store.recall_press("r")), None, "never taken");
+        let first = run(now(store.claim_press("r", "press-a")));
+        let mut looking = Box::pin(store.recall_press("r"));
+        assert!(
+            (&mut looking).now_or_never().is_none(),
+            "a lookup of a press in flight waits for its answer"
+        );
+        first.complete(answer("t-1"), true);
+        assert_eq!(now(looking), Some(answer("t-1")));
+        assert_eq!(now(store.recall_press("r")), Some(answer("t-1")));
+        assert_eq!(now(store.recall_press("other")), None);
+        let later = run(now(store.claim_press("other", "press-b")));
+        later.complete(answer("t-2"), true);
+        for n in 0..MAX_REMEMBERED_REQUESTS {
+            let id = format!("filler-{n}");
+            run(now(store.claim_press(&id, "press"))).complete(answer("t-x"), true);
+        }
+        assert_eq!(
+            now(store.recall_press("r")),
+            None,
+            "an answer pushed out of the memory reads unknown"
+        );
+        assert!(
+            matches!(now(store.claim_press("r", "press-a")), Claim::Run(_)),
+            "the lookup reserved nothing"
+        );
     }
 
     /// Scenario: A reserved request id whose press was refused, or whose caller went away before answering, is free again (review R1): a caller waiting on it gets the refusal, and a later repeat runs afresh; a waiting caller whose first caller vanished reserves the id itself (issue #2620).

@@ -9633,7 +9633,7 @@ mod segment_driver;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "agent_pty_release_oracle_tests.rs"]
 mod release_oracle_tests;
-pub use doorbell_ring::{RingOutcome, RingReport, TypeOutcome, TypedScreen};
+pub use doorbell_ring::{RingOutcome, RingReport, TypeOutcome, TypedScreen, press_paste};
 pub use segment_driver::watch_input_held;
 #[cfg(feature = "e2e")]
 pub(crate) use segment_driver::{ProbeAsk, ProbeOutcome};

@@ -38,10 +38,11 @@ use crate::agent_cards::{CardActionRequest, CardBatchEntry, CardBatchMode, CardB
 use crate::agent_pty::{AgentPtyRegistry, TypeOutcome};
 use crate::fleet_view_store::{FleetControlRequest, FleetMessageRequest};
 use crate::typed_delivery::{
-    Admission, AdmissionFacts, CODE_CARD_REFUSED, CODE_REQUEST_INVALID, CODE_TEXT_INVALID, Claim,
-    ComposerReading, Delivery, FailReason, NativePost, OUTCOME_ACCEPTED, PressSource, Route,
-    StatusClass, TextAuthor, TypedLedger, TypedPressRequest, TypedPressResult, TypedState,
-    WaitReason, accepted_typed, press_text_refusal, refused, route_for,
+    Admission, AdmissionFacts, CODE_CARD_REFUSED, CODE_REQUEST_INVALID, CODE_TEXT_INVALID,
+    CODE_UNKNOWN_REQUEST, Claim, ComposerReading, Delivery, FailReason, NativePost,
+    OUTCOME_ACCEPTED, OUTCOME_UNKNOWN, PressSource, Route, StatusClass, TextAuthor, TypedLedger,
+    TypedPressRequest, TypedPressResult, TypedState, WaitReason, accepted_typed,
+    press_text_refusal, refused, route_for,
 };
 
 /// How often the driver looks at the generations with a press waiting.
@@ -627,6 +628,39 @@ pub fn cancel(registry: &Arc<AgentPtyRegistry>, delivery_id: &str) -> TypedPress
             }
         }
     }
+}
+
+/// Issue #2620 (review D1): the answer the deck gave the `typed-press`
+/// named `request_id`, with its delivery's state now when the deck still
+/// holds the delivery. A lookup only: nothing is queued, typed or posted,
+/// whatever it answers. An id the deck holds no answer for reads
+/// [`OUTCOME_UNKNOWN`] with [`CODE_UNKNOWN_REQUEST`].
+pub async fn status(registry: &Arc<AgentPtyRegistry>, request_id: &str) -> TypedPressResult {
+    let store = registry.typed_deliveries();
+    let Some(mut result) = store.recall_press(request_id).await else {
+        return TypedPressResult {
+            request_id: request_id.to_string(),
+            outcome: OUTCOME_UNKNOWN.to_string(),
+            code: Some(CODE_UNKNOWN_REQUEST.to_string()),
+            message: Some(
+                "the deck has no record of this press: it never took it, or it no longer remembers it"
+                    .to_string(),
+            ),
+            ..TypedPressResult::default()
+        };
+    };
+    let now = result
+        .delivery_id
+        .as_deref()
+        .filter(|_| matches!(result.route, Some(Route::Typed | Route::Native)))
+        .and_then(|id| store.get(id));
+    if let Some(delivery) = now {
+        let ledger = delivery.ledger();
+        result.state = ledger.typed_state;
+        result.wait_reason = ledger.wait_reason;
+        result.fail_reason = ledger.fail_reason;
+    }
+    result
 }
 
 /// Ring the doorbells of the ledgers a typed press in `pane_id` shows in:

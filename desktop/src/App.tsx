@@ -338,6 +338,7 @@ const DASHBOARD_CARD_ROW_REFUSALS: Partial<Record<keyof typeof VOICE_ACTIONS, st
   nextNeedsYouCard: STEP_NOT_ON_DECK_PANE,
   showAgentCard: "An agent's card opens over a pane opened from the agent dashboard, not from the Daemons screen.",
   runCardAction: "A card's actions are pressed over a pane opened from the agent dashboard, not from the Daemons screen.",
+  cancelCardPress: "A card's waiting press is cancelled over a pane opened from the agent dashboard, not from the Daemons screen.",
 };
 /** The same rows said where the dashboard is on screen but no daemon on it shows cards. */
 const DASHBOARD_CARDS_NOT_SHOWN = "No daemon on the agent dashboard shows cards.";

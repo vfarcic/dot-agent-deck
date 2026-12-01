@@ -1695,6 +1695,11 @@ mod tests {
                     vec!["overview", "agent"]
                 ),
                 (
+                    "cancel_card_press",
+                    "cancelCardPress",
+                    vec!["overview", "agent"]
+                ),
+                (
                     "run_card_action_batch",
                     "runCardActionBatch",
                     vec!["overview"]
@@ -2789,6 +2794,7 @@ mod tests {
                 "open_card_pull_request",
                 "open_card_issue",
                 "run_card_action",
+                "cancel_card_press",
                 "run_card_action_batch",
                 "select_agent_card",
                 "unselect_agent_card",
@@ -2856,6 +2862,7 @@ mod tests {
                 "show_card_tab",
                 "show_terminal_tab",
                 "run_card_action",
+                "cancel_card_press",
                 // PR #2491 review T1: the Card actions editor, which the Card
                 // panel's Edit opens over the pane, and its form's rows.
                 "open_card_actions_editor",

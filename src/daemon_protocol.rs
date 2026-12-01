@@ -3959,6 +3959,17 @@ pub enum AttachRequest {
     CancelTypedPress {
         delivery_id: String,
     },
+    /// Issue #2620 (review D1): what the deck answered the
+    /// [`Self::TypedPress`] named `request_id`, with its delivery's state
+    /// now, while the deck remembers that id. A lookup only: it queues,
+    /// types and posts nothing, so a client whose press lost its answer can
+    /// ask about it without any risk of sending it twice. An id the deck
+    /// holds no answer for reads `outcome`
+    /// [`crate::typed_delivery::OUTCOME_UNKNOWN`]. The reply rides back on
+    /// [`AttachResponse::typed_press`]. Withheld like [`Self::TypedPress`].
+    TypedPressStatus {
+        request_id: String,
+    },
     /// PRD #2557: the user pressed control `source_component_id` in revision
     /// `revision` of a dispatcher's view: send exactly `text` to that
     /// dispatcher's inbox. `request_id` names the press, so a repeat answers
@@ -9056,6 +9067,14 @@ async fn handle_connection(
         }
         AttachRequest::CancelTypedPress { delivery_id } => {
             let result = crate::typed_delivery_daemon::cancel(&registry, &delivery_id);
+            let resp = AttachResponse {
+                typed_press: Some(result),
+                ..AttachResponse::ok()
+            };
+            write_resp(&mut stream, &resp).await?
+        }
+        AttachRequest::TypedPressStatus { request_id } => {
+            let result = crate::typed_delivery_daemon::status(&registry, &request_id).await;
             let resp = AttachResponse {
                 typed_press: Some(result),
                 ..AttachResponse::ok()

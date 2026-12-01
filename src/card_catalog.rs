@@ -421,6 +421,20 @@ fn check_text(
             if multiline { "" } else { " or a line break" }
         ));
     }
+    // Issue #2620 (audit S2C-2): a prompt is typed into an agent's input box,
+    // where a line or paragraph separator goes in as a plain line break, so
+    // the text would differ from what the card shows; Fleet refuses them too.
+    if let Some(c) = value.chars().find(|c| matches!(c, '\u{2028}' | '\u{2029}')) {
+        return Err(format!(
+            "{label}: \"{key}\" contains a {} (U+{:04X}); use a line break",
+            if c == '\u{2028}' {
+                "line separator"
+            } else {
+                "paragraph separator"
+            },
+            c as u32
+        ));
+    }
     Ok(())
 }
 
@@ -2064,6 +2078,30 @@ prompt = '''Hold.
         assert_eq!(c.errors.len(), 1, "{:?}", c.errors);
         assert!(c.errors[0].starts_with("catalog: the user config could not be read as TOML"));
         assert_eq!(names_a(&c), ["go-ahead", "merge"]);
+    }
+
+    /// Issue #2620 (audit S2C-2): a catalog action's prompt holding a line or
+    /// paragraph separator is refused, since a press would type it as a plain
+    /// line break; one with trailing blanks is accepted, and the card shows
+    /// it settled (`agent_cards`' preview-to-payload test).
+    #[test]
+    fn a_catalog_prompt_with_a_line_separator_is_refused() {
+        for separator in ['\u{2028}', '\u{2029}'] {
+            let config = format!(
+                "[[catalog.actions]]\nname = \"ship\"\ndescription = \"d\"\nprompt = \"Ship it.{separator}Then report.\"\n"
+            );
+            let c = resolve(Some(&config));
+            assert!(c.action("ship").is_none(), "{separator:?}");
+            assert!(
+                c.errors.iter().any(|e| e.contains("separator")),
+                "{:?}",
+                c.errors
+            );
+        }
+        let c = resolve(Some(
+            "[[catalog.actions]]\nname = \"ship\"\ndescription = \"d\"\nprompt = \"Ship it.  \\n\"\n",
+        ));
+        assert!(c.action("ship").is_some(), "{:?}", c.errors);
     }
 
     /// PRD #2374 (review finding, round 5): a multi-line string may close with

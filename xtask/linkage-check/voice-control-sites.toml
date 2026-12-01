@@ -860,6 +860,12 @@ handler = "onClick"
 code = "() => controls.dismissNotice?.(dispatcher.dispatcherPaneId)"
 reason = "Dismisses one dispatcher's notice on the Fleet view that its Refresh did not ask it; a notification dismissal, not a capability. The Refresh itself dispatches through `refreshFleetView`."
 
+[[site]]
+file = "desktop/src/components/FleetView.tsx"
+handler = "onClick"
+code = "() => controls.dismissRestartLost?.(entry.requestId)"
+reason = "Issue #2620: dismisses one Fleet line saying a press or message was not sent because the deck's daemon restarted while it waited; a notification dismissal that sends nothing, not a capability. Pressing again is the button's own press, which dispatches through `pressFleetControl`, and a message is sent through `messageFleetDispatcher`."
+
 # --- desktop/src/components/GitHubPanel.tsx ---
 
 [[site]]

@@ -18276,6 +18276,13 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** real slash-command parsing, recovery while an agent reports busy, Pi-specific integration events, or real models.
 - **Platform coverage:** linux for the composer; mac+linux for OpenCode.
 
+##### fleet-view/typed/020 — Check again's status lookup reads a press and never sends it.
+- **Layer:** L2 native composer, real daemon, hooks, CLI and attach, lane 1 (`tests/e2e_typed_press_status.rs`).
+- **Agent:** synthetic Claude Code dispatcher.
+- **Asserts:** `typed-press-status` for a press waiting behind a busy dispatcher answers accepted with the same delivery id and `waiting`/`agent_busy`, repeatedly, and an id the deck never took answers `unknown`/`unknown_request`; the lookups queue nothing and the composer receives nothing while busy; once idle the press is typed exactly once, the lookup reads it delivered, and a lookup after delivery types nothing.
+- **Does not assert:** an id forgotten by time or capacity (the store's unit test covers both), a restarted daemon, or the desktop's Check again controls (vitest).
+- **Platform coverage:** linux.
+
 #### fleet-view/control
 
 ##### fleet-view/control/001 — A PromptButton sends its exact text with an updated-view request once and tracks acknowledgement.

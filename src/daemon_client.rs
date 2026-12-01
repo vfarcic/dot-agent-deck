@@ -5000,6 +5000,46 @@ impl DaemonClient {
             .ok_or_else(|| ClientError::Unanswered("cancel-typed-press answered no result".into()))
     }
 
+    /// Issue #2620 (review D1): what the deck answered the typed press
+    /// named `request_id`, with its state now
+    /// ([`AttachRequest::TypedPressStatus`]). A lookup only: the daemon
+    /// queues, types and posts nothing for it, so it is the safe way to ask
+    /// about a press whose answer was lost. An id the deck holds no answer
+    /// for is `Answered` with `outcome`
+    /// [`crate::typed_delivery::OUTCOME_UNKNOWN`]. Bind it with
+    /// [`Self::bound_to`] to the process the press went to, so a restarted
+    /// deck is [`ClientError::DaemonRestarted`] rather than a deck that never
+    /// heard of it. Withheld like [`Self::typed_press`].
+    pub async fn typed_press_status(
+        &self,
+        request_id: &str,
+    ) -> Result<GatedQuery<crate::typed_delivery::TypedPressResult>, ClientError> {
+        let request = AttachRequest::TypedPressStatus {
+            request_id: request_id.to_string(),
+        };
+        if let Some(error) = Self::unsendable(&request) {
+            return Err(error);
+        }
+        let Some((mut rd, mut wr, _)) = self
+            .follow_on_connection(crate::daemon_protocol::CAP_TYPED_PRESSES)
+            .await?
+        else {
+            return Ok(GatedQuery::Unsupported);
+        };
+        let resp = issue_command(&mut rd, &mut wr, &request)
+            .await
+            .map_err(|error| ClientError::Unanswered(error.to_string()))?;
+        if !resp.ok {
+            return Err(ClientError::Server(
+                resp.error
+                    .unwrap_or_else(|| "typed-press-status failed".into()),
+            ));
+        }
+        resp.typed_press
+            .map(GatedQuery::Answered)
+            .ok_or_else(|| ClientError::Unanswered("typed-press-status answered no result".into()))
+    }
+
     /// PRD #2374: the resolved agent-card catalog. Withheld like
     /// [`Self::list_agent_cards`].
     pub async fn agent_card_catalog(
@@ -8009,6 +8049,40 @@ mod tests {
         });
     }
 
+    /// Issue #2620 (review D1): the typed-press status lookup is sent only on
+    /// a connection whose `Hello` advertised `typed-presses` and
+    /// `hello-follow-on`; otherwise it answers `Unsupported` and nothing
+    /// follows the `Hello`.
+    #[cfg(unix)]
+    #[test]
+    fn typed_press_status_is_withheld_unless_advertised() {
+        use crate::daemon_protocol::{CAP_FLEET_VIEW, CAP_HELLO_FOLLOW_ON, CAP_TYPED_PRESSES};
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("build runtime");
+        runtime.block_on(async {
+            for advertised in [
+                None,
+                Some(&[CAP_TYPED_PRESSES][..]),
+                Some(&[CAP_FLEET_VIEW, CAP_HELLO_FOLLOW_ON][..]),
+            ] {
+                assert_eq!(
+                    agent_card_request_inner(advertised, 25).await,
+                    (false, 0),
+                    "{advertised:?}: the lookup is Unsupported, nothing after the Hello"
+                );
+            }
+            assert_eq!(
+                agent_card_request_inner(Some(&[CAP_TYPED_PRESSES, CAP_HELLO_FOLLOW_ON][..]), 25)
+                    .await,
+                (true, 1),
+                "the lookup rides the Hello's connection"
+            );
+        });
+    }
+
     /// Issue #2616: a message from Fleet is withheld unless the `Hello` advertised
     /// `fleet-view-message` (and `hello-follow-on`), and a request's
     /// `catalog_version` is sent only to a daemon advertising
@@ -8581,6 +8655,19 @@ mod tests {
                                 }),
                                 ..AttachResponse::ok()
                             },
+                            // Issue #2620 (review D1).
+                            "typed-press-status" => AttachResponse {
+                                typed_press: Some(crate::typed_delivery::TypedPressResult {
+                                    request_id: request
+                                        .get("request_id")
+                                        .and_then(|id| id.as_str())
+                                        .unwrap_or_default()
+                                        .to_string(),
+                                    outcome: crate::typed_delivery::OUTCOME_UNKNOWN.into(),
+                                    ..Default::default()
+                                }),
+                                ..AttachResponse::ok()
+                            },
                             _ => AttachResponse::err("malformed request"),
                         }
                     };
@@ -8643,6 +8730,11 @@ mod tests {
                     })
                     .await,
                 Ok(GatedQuery::Answered(r)) if r.message_id == "m-2"
+            ),
+            // Issue #2620 (review D1): the lookup, answered for its own id.
+            25 => matches!(
+                client.typed_press_status("fleet-r").await,
+                Ok(GatedQuery::Answered(r)) if r.request_id == "fleet-r"
             ),
             // Issue #2616: answered AND the request carried its version.
             24 => matches!(

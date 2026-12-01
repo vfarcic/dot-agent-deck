@@ -795,10 +795,12 @@ export type VoiceActionContext = {
    */
   checkFleetMessageAgain: (dispatcher?: FleetDispatcherTarget) => string | undefined | Promise<string | undefined>;
   /**
-   * Issue #2620 — Cancel on one waiting press in a card's "Sent from this
-   * card" list, bound by its click to that press: nothing of it is sent.
+   * Issue #2620 — Cancel on a card's press that still waits to be typed:
+   * nothing of it is sent. By voice, the one waiting press of the card of
+   * the agent the user named (`target`), refused when that card has none or
+   * more than one; a click passes a context bound to its own press.
    */
-  cancelCardPress: () => string | undefined | Promise<string | undefined>;
+  cancelCardPress: (target?: AgentCardRef) => string | undefined | Promise<string | undefined>;
   /**
    * Issue #2616 — open what a checked reference of a Fleet view names, by its
    * words: an issue or pull request in the app's browser at the address the
@@ -1777,8 +1779,8 @@ export const VOICE_ACTIONS = {
     },
   },
   /* A press that was not confirmed may have been sent, so its button waits;
-     Check again sends it under the same request id (issue #2620), which the
-     deck answers with that press's result and never sends twice. */
+     Check again asks the deck about it by its request id and sends nothing
+     (issue #2620, review D1). */
   sendFleetControlAgain: {
     label: "Check again on a Fleet view button's unconfirmed press",
     voice: true,
@@ -1885,13 +1887,13 @@ export const VOICE_ACTIONS = {
       if (typeof refused === "string") context.reportRefused?.(refused);
     },
   },
-  /* Issue #2620 — a card's press the deck has not typed yet is taken off its agent's queue: nothing of it is sent. */
+  /* Issue #2620 — a card's press the deck has not typed yet is taken off its agent's queue: nothing of it is sent. By voice, "cancel my press to <agent>" names it by the agent it went to. */
   cancelCardPress: {
     label: "Cancel a card's press the deck has not typed yet",
-    no_voice: "the Cancel beside one waiting press in the Card tab's \"Sent from this card\" list, bound to that press by its click. Voice names a card press by the action's label, and that label is the same on every press of the action, so no words say which waiting press to cancel; and a card press waits only while its agent is busy or has text in its input box, which the user sees in that agent's own pane. A Fleet view press, whose words are its own text, is cancelled by voice through `cancelFleetPress`",
+    voice: true,
     needs: ["cancelCardPress"],
-    run: async (context: Pick<VoiceActionContext, "cancelCardPress"> & Partial<Pick<VoiceActionContext, "reportRefused">>) => {
-      const refused = await context.cancelCardPress();
+    run: async (context: Pick<VoiceActionContext, "cancelCardPress"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Partial<AgentCardRef>) => {
+      const refused = await context.cancelCardPress(target?.deckId !== undefined && target.agentId !== undefined && target.agentId !== "" ? cardRefOf(target as AgentCardRef) : undefined);
       if (typeof refused === "string") context.reportRefused?.(refused);
     },
   },

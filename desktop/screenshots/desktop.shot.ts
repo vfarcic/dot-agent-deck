@@ -1200,7 +1200,7 @@ desktopScenario("fleet-view-pressed", async (page) => {
 });
 
 // A message typed under the view and sent: the field is empty and ready for
-// another, and the receipt says when it went and that it waits in the inbox.
+// another, and the receipt says when it went, where it is and what it said.
 desktopScenario("fleet-view-message-sent", async (page) => {
   const dispatcher = await openFleetItems(page);
   const field = dispatcher.getByRole("textbox", { name: "Message the dispatcher" });
@@ -1210,6 +1210,8 @@ desktopScenario("fleet-view-message-sent", async (page) => {
   const receipt = dispatcher.locator("[data-testid^='fleet-view-message-receipt-']");
   await expect(receipt).toBeVisible();
   await expect(receipt).toContainText("Sent");
+  // Issue #2620 (review D3) — the receipt shows the message it is about.
+  await expect(receipt).toContainText("Show each unit's progress on its own item");
   await expect(field).toHaveValue("");
   await expect(field).toBeEditable();
   await receipt.scrollIntoViewIfNeeded();

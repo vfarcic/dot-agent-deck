@@ -83,6 +83,7 @@ import type { HandoffEdge,
   HoldDetail,
   InputHeldCause,
   TerminalChunk,
+  TypedPressStatus,
   WakeHold,
   WorkflowStage,
 } from "../types";
@@ -2681,6 +2682,13 @@ export interface DeckBridge {
    */
   cancelTypedPress?(deliveryId: string, deckId?: string): Promise<void>;
   /**
+   * Issue #2620 (review D1) — Check again's lookup (`typed_press_status`):
+   * what the deck answered press `requestId`, bound to the daemon process
+   * `incarnation` when given. Sends nothing. Rejects when the deck could not
+   * be asked.
+   */
+  typedPressStatus?(requestId: string, deckId?: string, incarnation?: string): Promise<TypedPressStatus>;
+  /**
    * PRD #2374 — invoke one action of one card (`agent_card_invoke`). The
    * daemon resolves, refuses and performs it; `actionToken` is the version of
    * the action the user was shown, and the daemon refuses a changed one
@@ -2800,7 +2808,18 @@ function fixtureTyped(status: string, text: string): Pick<FleetDelivery, "state"
     : { state: "delivered", route: "typed", typedState: "delivered", typedText: `${text}\n${FLEET_UPDATED_VIEW_LINE}` };
 }
 
-/** Issue #2620 — whether an unanswered press went the typed way, so Check again cannot type it twice. */
+/** Issue #2620 (review D1) — the backend's `TypedPressStatusDto`, checked: an outcome this build does not know reads `unknown`. */
+export function typedPressStatusOf(answer: unknown): TypedPressStatus {
+  const record = typeof answer === "object" && answer !== null ? answer as Record<string, unknown> : {};
+  const outcome = record.outcome === "accepted" || record.outcome === "refused" || record.outcome === "restarted" || record.outcome === "unsupported" ? record.outcome : "unknown";
+  return {
+    outcome,
+    ...(typeof record.message === "string" ? { message: record.message } : {}),
+    ...(typeof record.typedState === "string" ? { typedState: record.typedState } : {}),
+  };
+}
+
+/** Issue #2620 — whether an unanswered press went the typed way. */
 export function isTypedUnanswered(error: unknown): boolean {
   return error instanceof FleetControlUnanswered && error.typed;
 }
@@ -3779,6 +3798,11 @@ class FixtureDeckBridge implements DeckBridge {
     target.deliveries = [...target.deliveries, { requestId: request.requestId, sourceComponentId: request.sourceComponentId, text: request.text, sentAt: new Date().toISOString(), messageId, revision: request.revision, ...fixtureTyped(target.status, request.text) }];
     this.pushFleetViews(next);
     return { messageId };
+  }
+  /* Issue #2620 (review D1) — as the deck does: a lookup by request id that sends nothing; a press the scene's ledger does not list is unknown. */
+  async typedPressStatus(requestId: string): Promise<TypedPressStatus> {
+    const delivery = this.fleetViews()?.dispatchers.flatMap((row) => row.deliveries).find((candidate) => candidate.requestId === requestId);
+    return delivery === undefined ? { outcome: "unknown" } : { outcome: "accepted", ...(delivery.typedState !== undefined ? { typedState: delivery.typedState } : {}) };
   }
   /* Issue #2620 — as the deck does: only a press that still waits is cancelled, and nothing of it is sent. */
   async cancelTypedPress(deliveryId: string): Promise<void> {
@@ -6991,6 +7015,14 @@ export class TauriDeckBridge implements DeckBridge {
     const target = deckId ?? this.selectedFleetDeck();
     if (target === undefined) throw new Error("no daemon is selected to cancel the press on");
     await invoke<null>("cancel_typed_press", { deckId: target, deliveryId });
+  }
+
+  async typedPressStatus(requestId: string, deckId?: string, incarnation?: string): Promise<TypedPressStatus> {
+    const invoke = await this.getInvoke();
+    const target = deckId ?? this.selectedFleetDeck();
+    if (target === undefined) throw new Error("no daemon is selected to ask about the press");
+    const answer = await invoke<unknown>("typed_press_status", { deckId: target, requestId, ...(incarnation !== undefined ? { incarnation } : {}) });
+    return typedPressStatusOf(answer);
   }
 
   async subscribeAgentCards(listener: (snapshot: AgentCardsSnapshot) => void): Promise<Unsubscribe> {

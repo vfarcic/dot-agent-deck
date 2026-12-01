@@ -431,6 +431,7 @@ mod tests {
                 "open_card_pull_request",
                 "open_card_issue",
                 "run_card_action",
+                "cancel_card_press",
                 "run_card_action_batch",
                 "select_agent_card",
                 "unselect_agent_card",
