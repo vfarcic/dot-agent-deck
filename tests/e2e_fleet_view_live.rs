@@ -62,20 +62,14 @@ fn real_claude_path() -> PathBuf {
         .expect("`claude` on PATH — `check_claude_available` already passed")
 }
 
-/// A launcher that execs an interactive Haiku Claude Code allowed to run
-/// Bash (the two fleet commands and `rm`) and to read and write the view file.
-fn write_launcher(dir: &Path) -> String {
-    let script = dir.join("dispatcher-launcher.sh");
-    std::fs::write(
-        &script,
-        format!(
-            "#!/bin/sh\nexec {claude} --ax-screen-reader --model {HAIKU_MODEL} \
-             --allowedTools Bash Read Write\n",
-            claude = shell_quote(&real_claude_path().to_string_lossy()),
-        ),
+/// Start the ordinary interactive Haiku UI directly, so the deck installs
+/// Claude's composer probe and can read its startup header. Allow Bash (the
+/// two fleet commands and `rm`) and reading and writing the view file.
+fn claude_command() -> String {
+    format!(
+        "{claude} --model {HAIKU_MODEL} --allowedTools Bash Read Write",
+        claude = shell_quote(&real_claude_path().to_string_lossy()),
     )
-    .expect("write the launcher");
-    format!("sh {}", script.display())
 }
 
 /// The issue monitor gets a deterministic read-only answer without borrowing
@@ -270,7 +264,7 @@ fn settle_dispatcher(deck: &TuiDeck, agent: &str, what: &str) {
 /// Open the real dispatcher and request its initial guided version-two Item.
 fn compose_live_fleet() -> LiveFleet {
     let scratch = common::race_safe_tempdir();
-    let launcher = write_launcher(scratch.path());
+    let launcher = claude_command();
     let lookup_bin = write_issue_lookup(scratch.path());
     let config = scratch.path().join("config.toml");
     std::fs::write(
@@ -568,7 +562,7 @@ fn compose_live_fleet() -> LiveFleet {
     }
 }
 
-/// Scenario: Open a real interactive Haiku dispatcher in a repository whose guidance asks for an Item with a unique summary marker; idle fleet listings must send it nothing.
+/// Scenario: Open a real Haiku dispatcher in its ordinary interactive UI in a repository whose guidance asks for an Item with a unique summary marker; idle fleet listings must send it nothing.
 /// Request catalog version two and check the Item, its recommendation and deck-checked issue reference, then press Delete through typed delivery.
 /// Claude's transcript must record the exact press and updated-view line as a user turn without inbox framing; the receipt reads delivered, the sentinel is deleted and a newer view arrives without another refresh or message.
 #[spec("fleet-view/live/001")]
@@ -684,7 +678,7 @@ fn fleet_view_live_001_real_dispatcher_composes_the_view_and_acts_on_a_pressed_c
     );
 }
 
-/// Scenario: Open a real interactive Haiku dispatcher and request a version-two Item following repository guidance, then send view feedback through typed delivery.
+/// Scenario: Open a real Haiku dispatcher in its ordinary interactive UI and request a version-two Item following repository guidance, then send view feedback through typed delivery.
 /// Claude's transcript must contain the user's exact feedback plus the updated-view line as a user turn without a Fleet message prefix or inbox notification; the receipt reads delivered and a newer Item has the requested summary while repository guidance stays unchanged.
 #[spec("fleet-view/live/006")]
 #[test]
