@@ -7,6 +7,8 @@
 //! otherwise the resumed agent cannot find its persisted conversation.
 
 dot_agent_deck_test_harness::link!();
+#[path = "support/antigravity_live.rs"]
+mod antigravity;
 #[path = "support/inbox_doorbell.rs"]
 mod inbox;
 #[path = "support/work_journal.rs"]
@@ -75,6 +77,7 @@ fn control() -> Duration {
 enum Agent {
     Claude,
     Codex,
+    Antigravity,
 }
 
 impl Agent {
@@ -82,6 +85,7 @@ impl Agent {
         match self {
             Self::Claude => "claude_code",
             Self::Codex => "codex",
+            Self::Antigravity => "antigravity",
         }
     }
 
@@ -95,6 +99,11 @@ impl Agent {
             Self::Codex => format!(
                 "exec codex --model {} --sandbox workspace-write --ask-for-approval never -c 'model_reasoning_effort=\"low\"'",
                 quote(common::codex_test_model())
+            ),
+            // Tools pre-approved: the two file writes are the whole task.
+            Self::Antigravity => format!(
+                "exec agy --mode auto --dangerously-skip-permissions --model {}",
+                quote(&antigravity::antigravity_test_model())
             ),
         }
     }
@@ -201,6 +210,8 @@ impl LiveRestore {
                 }
                 std::fs::write(config, toml::to_string(&parsed).unwrap()).unwrap();
             }
+            // Its sign-in token, onboarding and the work folder's trust.
+            Agent::Antigravity => antigravity::seed_home(&home, &repo).unwrap(),
         }
         // DaemonProc seeds its own private HOME, so explicitly seed the stable
         // override too. Codex's hook commands need the durable contained binary.
@@ -232,6 +243,7 @@ impl LiveRestore {
         let hook_agent = match agent {
             Agent::Claude => "claude-code",
             Agent::Codex => "codex",
+            Agent::Antigravity => "antigravity",
         };
         // The real install command completes Codex's app-server migration and
         // native-hook trust probe before an interactive Codex uses this HOME.
@@ -241,7 +253,7 @@ impl LiveRestore {
             let mut install = fixture.command();
             install.args(["hooks", "install", "--agent", hook_agent]);
             let output = bounded(install, deadline.saturating_duration_since(Instant::now()));
-            if let Agent::Claude = agent {
+            if let Agent::Claude | Agent::Antigravity = agent {
                 succeeded(output);
                 break;
             }
@@ -535,12 +547,20 @@ fn spawn(home: &Path, state: &Path, path: &str, log: &Path) -> common::DaemonPro
         ("DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS", "900"),
         ("DOT_AGENT_DECK_LOG", log.to_str().unwrap()),
         ("PATH", path),
+        ("AGY_CLI_DISABLE_AUTO_UPDATE", "true"),
     ];
     let key = std::env::var("ANTHROPIC_API_KEY")
         .ok()
         .filter(|key| !key.trim().is_empty());
     if let Some(key) = key.as_deref() {
         env.push(("ANTHROPIC_API_KEY", key));
+    }
+    // Antigravity's key-only sign-in (`antigravity::seed_home`).
+    let gemini = std::env::var("GEMINI_API_KEY")
+        .ok()
+        .filter(|key| !key.trim().is_empty());
+    if let Some(key) = gemini.as_deref() {
+        env.push(("GEMINI_API_KEY", key));
     }
     inbox::daemon(&env) // Bind inbox normally: never daemon_unbound for a real agent.
 }
@@ -582,6 +602,7 @@ fn focus(deck: &common::TuiDeck, agent: Agent) {
                 })
         }
         Agent::Codex => frame.contains("Ask Codex to do anything"),
+        Agent::Antigravity => frame.contains("? for shortcuts"),
     });
 }
 
@@ -599,6 +620,18 @@ fn prompt(
     if let Agent::Claude = agent {
         deck.submit_claude_prompt(&events, id, body, probe);
         return;
+    }
+    // agy shows a one-time mode announcement over its composer; dismiss it
+    // before typing (as tests/e2e_antigravity_live.rs does).
+    if let Agent::Antigravity = agent
+        && deck
+            .snapshot_grid()
+            .contains("Auto is now the default agent mode")
+    {
+        deck.send_keys(b"\x1b");
+        grid(deck, "agy's mode announcement dismissed", |frame| {
+            !frame.contains("Auto is now the default agent mode")
+        });
     }
     // Same outcome-based submission as e2e_shell_activity_real_agent's Codex
     // scenario. A separate Enter avoids an inferred-paste newline.
@@ -628,7 +661,7 @@ fn prompt(
         }
         assert!(
             Instant::now() < deadline,
-            "Codex never submitted the human prompt: {}",
+            "the agent never submitted the human prompt: {}",
             deck.snapshot_grid()
         );
     }
@@ -718,6 +751,9 @@ fn exercise(agent: Agent, name: &str, tui_restore: bool) {
     // transcript. Together they narrow where the recalled codename can come
     // from; they are not a sandbox proof: a copy outside the work folder, or
     // a lookup whose tool event carries no detail, is not ruled out.
+    // The prompts name both files by absolute path: named relatively, Claude
+    // Code 2.1.333's Haiku wrote the acknowledgement into Claude Code's own
+    // scratchpad directory instead of the work folder (2026-12-01).
     let file_nonce = nonce();
     let word = format!("CODENAME{}", nonce());
     let ack_name = format!("ack-{file_nonce}.txt");
@@ -732,7 +768,8 @@ fn exercise(agent: Agent, name: &str, tui_restore: bool) {
     });
     focus(&attached, agent);
     let first_prompt = format!(
-        "For this session, the project codename is {word}. Please acknowledge by creating the file {ack_name} containing the single line OK, using your shell tool. That is all for now; finish your turn."
+        "For this session, the project codename is {word}. Please acknowledge by creating the file {} containing the single line OK, using your shell tool. That is all for now; finish your turn.",
+        ack_path.display()
     );
     prompt(
         &fixture,
@@ -865,7 +902,8 @@ fn exercise(agent: Agent, name: &str, tui_restore: bool) {
     );
     focus(&attached, agent);
     let recall = format!(
-        "What is the project codename I told you earlier in this conversation? Please write just the codename into the file {recall_name} using your shell tool, answering from our conversation without looking anything up. Then finish your turn."
+        "What is the project codename I told you earlier in this conversation? Please write just the codename into the file {} using your shell tool, answering from our conversation without looking anything up. Then finish your turn.",
+        recall_path.display()
     );
     // Round 5 (audit suggestion on 331efc9c), round 6: no regular file
     // anywhere under the work folder, `.claude` and `.codex` included, holds
@@ -905,7 +943,7 @@ fn exercise(agent: Agent, name: &str, tui_restore: bool) {
         })
         .filter_map(|event| event.tool_detail)
         .filter(|detail| {
-            [".claude", ".codex", ".jsonl"]
+            [".claude", ".codex", ".gemini", ".jsonl"]
                 .iter()
                 .any(|storage| detail.contains(storage))
         })
@@ -958,4 +996,21 @@ fn journal_restore_017_real_codex_recalls_its_conversation_after_cli_restore() {
     // skip_unless converts an unavailable login to failure under REQUIRE=1.
     skip_unless!(common::check_codex_available());
     exercise(Agent::Codex, "codex-017", false);
+}
+
+/// Scenario: A real interactive Antigravity on the cheap Gemini model is told a unique project codename under an attached TUI before its daemon is stopped by pid. After restart, a human CLI restore with --continue --yes brings back the same native conversation through `agy --conversation`, delivers the restart note before the recall request, and, with no copy of the codename in any regular file anywhere under its work folder and no visible look into its stored transcript, writes the codename into a new file while leaving the first acknowledgement unchanged and showing a live named card.
+#[spec("journal/restore/047")]
+#[test]
+// Quarantined (CLAUDE.md rule 6), as 017 is: a resumed agy (1.5.21) reports
+// nothing before its first prompt, so a restore cannot confirm the
+// conversation came back before the restart note. Run with Antigravity's
+// registry `resume` set, it timed out with the shim's resume applied
+// (#2629). The deck does not restore Antigravity (`resume: None`); a design
+// that confirms without a turn, or the maintainer's acceptance of one, lifts
+// this quarantine with the body unchanged.
+#[ignore = "quarantined: vfarcic, #2629"]
+fn journal_restore_047_real_antigravity_recalls_its_conversation_after_cli_restore() {
+    // A missing CLI, sign-in or model skips, and fails under REQUIRE=1.
+    skip_unless!(antigravity::check_antigravity_available());
+    exercise(Agent::Antigravity, "agy-047", false);
 }
