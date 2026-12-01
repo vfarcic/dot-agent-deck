@@ -525,28 +525,137 @@ pub async fn run_act(
         action_id: args.action.clone(),
         action_token: args.token.clone(),
     };
+    // Issue #2620: a press goes the typed way when the daemon offers it; an
+    // older daemon, and an action that sends no text (close, open), take
+    // the inbox verb as before.
+    let typed = crate::typed_delivery::TypedPressRequest {
+        request_id: request_id.clone(),
+        press: crate::typed_delivery::PressSource::CardAction {
+            pane_id: target.pane_id.clone(),
+            agent_id: target.agent_id.clone(),
+            action_id: target.action_id.clone(),
+            action_token: target.action_token.clone(),
+            instance_id: target.instance_id.clone(),
+            confirm: args.confirm,
+            text: text.clone(),
+        },
+    };
+    match client.typed_press(&typed).await {
+        Ok(GatedQuery::Answered(result)) if !sends_no_text(&result) => {
+            return typed_act_output(&result, args.json);
+        }
+        Ok(_) => {}
+        Err(e) => return act_error(client, e),
+    }
     match client
         .invoke_card_action(&target, &request_id, args.confirm, text.as_deref())
         .await
     {
         Ok(GatedQuery::Answered(result)) => act_output(&result, args.json),
         Ok(GatedQuery::Unsupported) => unsupported("act on cards"),
-        Err(ClientError::DaemonRestarted | ClientError::DaemonUnnamed) => error(
+        Err(e) => act_error(client, e),
+    }
+}
+
+/// Issue #2620: the typed verb refused the press because its action sends
+/// no text, so it keeps the inbox verb (a close, an open).
+fn sends_no_text(result: &crate::typed_delivery::TypedPressResult) -> bool {
+    result.outcome == crate::typed_delivery::OUTCOME_REFUSED
+        && result.code.as_deref() == Some(crate::typed_delivery::CODE_CARD_REFUSED)
+        && result.message.as_deref().is_some_and(|m| {
+            m.starts_with(&format!("{}:", crate::agent_cards::CODE_CLIENT_SIDE_ACTION))
+        })
+}
+
+/// What `card act` prints for an error reaching the daemon.
+fn act_error(_client: &DaemonClient, e: ClientError) -> CliOutput {
+    match e {
+        ClientError::DaemonRestarted | ClientError::DaemonUnnamed => error(
             "the deck's daemon was restarted after this card was read; list the cards again",
             crate::agent_cards::CODE_DAEMON_REPLACED,
             EXIT_REFUSED,
         ),
         // Issue #2490 review (Qodo 2): the request was sent and its answer
         // was lost, so whether the action ran is not known.
-        Err(ClientError::Unanswered(why)) => error(
+        ClientError::Unanswered(why) => error(
             format!(
                 "the deck daemon did not confirm this action ({why}); it may have been carried out, so check the agent before acting again"
             ),
             CODE_UNCONFIRMED,
             EXIT_REFUSED,
         ),
-        Err(e) => client_error(e),
+        e => client_error(e),
     }
+}
+
+/// Issue #2620: what `card act` prints for the typed verb's answer. A press
+/// the deck posted to the agent's inbox (an agent it types into by no
+/// route) prints as the inbox verb's answer did; a typed one says it will
+/// be typed into the agent's input box, and its state; a refusal carries the
+/// card path's own code where it has one.
+pub fn typed_act_output(result: &crate::typed_delivery::TypedPressResult, json: bool) -> CliOutput {
+    use crate::typed_delivery::{CODE_CARD_REFUSED, OUTCOME_REFUSED, Route};
+    if result.outcome == OUTCOME_REFUSED {
+        let message = result.message.as_deref().unwrap_or("refused");
+        let (code, message) = match result.code.as_deref() {
+            Some(CODE_CARD_REFUSED) => message
+                .split_once(": ")
+                .unwrap_or((CODE_CARD_REFUSED, message)),
+            Some(code) => (code, message),
+            None => ("refused", message),
+        };
+        if json {
+            let body = serde_json::to_string(result).unwrap_or_default();
+            return CliOutput {
+                stdout: format!("{body}\n"),
+                stderr: format!("Error: {message} [{code}]\n"),
+                code: EXIT_REFUSED,
+            };
+        }
+        return error(message, code, EXIT_REFUSED);
+    }
+    if result.route != Some(Route::Typed) {
+        // Posted as the inbox verb posts it: the same answer it gave.
+        let card = crate::agent_cards::CardActionResult {
+            request_id: result.request_id.clone(),
+            outcome: "sent".into(),
+            message_id: result.delivery_id.clone(),
+            kept_worktree: None,
+            code: None,
+            message: result.message.clone(),
+            entry_revision: result.entry_revision,
+        };
+        return act_output(&card, json);
+    }
+    if json {
+        return ok(format!(
+            "{}\n",
+            serde_json::to_string(result).unwrap_or_default()
+        ));
+    }
+    let name = result.message.as_deref().unwrap_or("the agent");
+    let state = match (result.state, result.wait_reason) {
+        (Some(state), Some(reason)) => format!(
+            "{}: {}",
+            serde_json::to_value(state)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_default(),
+            serde_json::to_value(reason)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_string))
+                .unwrap_or_default()
+        ),
+        (Some(state), None) => serde_json::to_value(state)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_default(),
+        _ => "waiting".into(),
+    };
+    ok(format!(
+        "Typing into {name}'s input box once it is idle and empty: delivery {} ({state}).\n",
+        result.delivery_id.as_deref().unwrap_or("?")
+    ))
 }
 
 #[cfg(test)]
@@ -555,8 +664,9 @@ mod tests {
     use crate::card_catalog::resolve;
 
     /// A deck that answers every `Hello` as process `a` with this build's
-    /// capabilities, and reads an `invoke-card-action` and closes the
-    /// connection without answering it. Answers how many it read.
+    /// capabilities, and reads an `invoke-card-action` or a `typed-press`
+    /// and closes the connection without answering it. Answers how many it
+    /// read.
     #[cfg(unix)]
     async fn deck_that_drops_card_actions(
         socket: std::path::PathBuf,
@@ -580,7 +690,9 @@ mod tests {
                                 hello.build_version = Some(crate::build_id::local_build_id());
                                 hello
                             }
-                            "invoke-card-action" => {
+                            // Issue #2620: `card act` sends the typed verb
+                            // first; its answer is lost the same way.
+                            "invoke-card-action" | "typed-press" => {
                                 counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                                 return;
                             }

@@ -809,6 +809,11 @@ pub struct CardDelivery {
     #[serde(default)]
     pub detail: Option<String>,
     pub at: DateTime<Utc>,
+    /// Issue #2620: the route the press took and, on the typed or native
+    /// route, its typed state; all absent for a press made with the inbox
+    /// verb.
+    #[serde(flatten)]
+    pub typed: crate::typed_delivery::TypedLedger,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -882,6 +887,11 @@ pub struct CardDeliveryRecord {
     #[serde(default)]
     pub detail: Option<String>,
     pub at: DateTime<Utc>,
+    /// Issue #2620: the route the press took and, on the typed or native
+    /// route, its typed state; all absent for a press made with the inbox
+    /// verb.
+    #[serde(flatten)]
+    pub typed: crate::typed_delivery::TypedLedger,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1838,6 +1848,7 @@ fn project_entry(
                 state: d.state.clone(),
                 detail: d.detail.clone(),
                 at: d.at,
+                typed: d.typed.clone(),
             });
     }
 
@@ -2556,6 +2567,15 @@ impl StoreInner {
                 if let Some((state, detail)) = states.get(&delivery.message_id) {
                     delivery.state = state.clone();
                     delivery.detail = detail.clone();
+                    // Issue #2620: a typed press's state rides in the same
+                    // map, its fields under the typed key.
+                    if let Some(typed) = typed_ledger_of(states, &delivery.message_id) {
+                        delivery.typed = typed;
+                    } else if delivery.typed.route == Some(crate::typed_delivery::Route::Native) {
+                        let text = delivery.typed.typed_text.clone().unwrap_or_default();
+                        delivery.typed =
+                            crate::typed_delivery::TypedLedger::native_from_inbox(state, &text);
+                    }
                 }
             }
         }
@@ -3306,7 +3326,53 @@ fn delivery_states(registry: &Arc<AgentPtyRegistry>) -> HashMap<String, (String,
             .filter_map(|(k, _)| split_key(k).map(|(p, a)| (p.to_string(), a.to_string())))
             .collect()
     };
-    inbox_delivery_states(registry, &wanted)
+    let mut states = inbox_delivery_states(registry, &wanted);
+    // Issue #2620: a typed press's state, under its delivery id, and its
+    // typed fields under the same id behind [`TYPED_LEDGER_KEY`].
+    let typed_ids: Vec<String> = {
+        let inner = registry.agent_cards().lock();
+        inner
+            .slots
+            .values()
+            .flat_map(|s| s.deliveries.iter())
+            .filter(|d| d.typed.route == Some(crate::typed_delivery::Route::Typed))
+            .map(|d| d.message_id.clone())
+            .collect()
+    };
+    for id in typed_ids {
+        if let Some(delivery) = registry.typed_deliveries().get(&id) {
+            let fail = delivery.fail_reason.and_then(|r| {
+                serde_json::to_value(r)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_string))
+            });
+            states.insert(
+                id.clone(),
+                (
+                    crate::typed_delivery::legacy_state(delivery.state).to_string(),
+                    fail,
+                ),
+            );
+            if let Ok(json) = serde_json::to_string(&delivery.ledger()) {
+                states.insert(format!("{TYPED_LEDGER_KEY}{id}"), (json, None));
+            }
+        }
+    }
+    states
+}
+
+/// Issue #2620: the prefix under which [`delivery_states`] keeps a typed
+/// press's fields beside its state; no inbox message id starts with it.
+const TYPED_LEDGER_KEY: &str = "typed-ledger:";
+
+/// The typed fields [`delivery_states`] kept for `message_id`, if any.
+fn typed_ledger_of(
+    states: &HashMap<String, (String, Option<String>)>,
+    message_id: &str,
+) -> Option<crate::typed_delivery::TypedLedger> {
+    states
+        .get(&format!("{TYPED_LEDGER_KEY}{message_id}"))
+        .and_then(|(json, _)| serde_json::from_str(json).ok())
 }
 
 /// The inbox state of every message in the inboxes of the `(pane, agent)`
@@ -3577,7 +3643,7 @@ fn is_request_id(id: &str) -> bool {
 
 /// Refuse a request whose identifiers are malformed or oversized before
 /// anything about it is remembered (audit F4).
-fn check_request(request: &CardActionRequest) -> Result<(), Box<CardActionResult>> {
+pub(crate) fn check_request(request: &CardActionRequest) -> Result<(), Box<CardActionResult>> {
     if !is_request_id(&request.request_id) {
         return Err(Box::new(CardActionResult::refused(
             "",
@@ -4558,6 +4624,7 @@ where
                             state: DELIVERY_QUEUED.into(),
                             detail: None,
                             at: Utc::now(),
+                            typed: crate::typed_delivery::TypedLedger::default(),
                         },
                     );
                     let list = refresh_in_turn(registry, state).await;
@@ -4577,6 +4644,211 @@ where
                 }
                 Err(message) => CardActionResult::refused(rid, CODE_DELIVERY_REFUSED, message),
             }
+        }
+    }
+}
+
+/// Issue #2620: what a card press the deck may type sends, after every check
+/// a single press makes ([`invoke_once`]): the card, the action's text, and
+/// who wrote it.
+#[derive(Debug, Clone)]
+pub(crate) struct TypedCardPress {
+    pub key: String,
+    pub entry_name: String,
+    pub action_id: String,
+    pub label: String,
+    pub token: String,
+    /// Exactly what the press sends: the action's prompt, or the user's reply.
+    pub body: String,
+    /// The user typed it (a reply) or configured it (a catalog prompt):
+    /// delivered whatever it starts with.
+    pub user_text: bool,
+}
+
+/// Issue #2620: the checks [`invoke_once`] makes before it sends, for a press
+/// the deck types rather than posts: the request's identifiers, the daemon
+/// instance, the card and its generation, the action and the definition the
+/// user was shown, its confirmation, and its text. An action that sends no
+/// text (close, open) is refused: it keeps its own verb. The press to
+/// queue, or the card path's refusal.
+pub(crate) async fn typed_card_check(
+    registry: &Arc<AgentPtyRegistry>,
+    state: &crate::state::SharedState,
+    request: &CardActionRequest,
+) -> Result<TypedCardPress, Box<CardActionResult>> {
+    let rid = request.request_id.as_str();
+    if request.instance_id != own_instance_id() {
+        return Err(Box::new(daemon_replaced(rid)));
+    }
+    let key = entry_key(&request.pane_id, &request.agent_id);
+    let store = registry.agent_cards();
+    let _turn = store.serial.lock().await;
+    let list = refresh_in_turn(registry, state).await;
+    let Some(entry) = list.entries.iter().find(|e| e.key == key) else {
+        let pane_held = list.entries.iter().any(|e| e.pane_id == request.pane_id);
+        return Err(Box::new(no_such_card(
+            rid,
+            &key,
+            &request.pane_id,
+            pane_held,
+        )));
+    };
+    let Some(action) = entry.action(&request.action_id) else {
+        return Err(Box::new(unknown_action(rid, &key, &request.action_id)));
+    };
+    if request.action_token != action.token {
+        return Err(Box::new(stale_action(
+            rid,
+            &request.action_id,
+            &request.action_token,
+        )));
+    }
+    if matches!(
+        action.kind.as_str(),
+        "open" | "close" | "close_keep_worktree"
+    ) {
+        return Err(Box::new(CardActionResult::refused(
+            rid,
+            CODE_CLIENT_SIDE_ACTION,
+            format!(
+                "{} sends no text to the agent, so it is not typed; use invoke-card-action",
+                action.label
+            ),
+        )));
+    }
+    if !action.enabled {
+        let reason = match action.disabled_reason.as_deref() {
+            Some(REASON_AGENT_STOPPED) => "the agent is not running",
+            _ => "it is not available now",
+        };
+        return Err(Box::new(CardActionResult::refused(
+            rid,
+            CODE_ACTION_DISABLED,
+            format!("{} is disabled: {reason}", action.label),
+        )));
+    }
+    if action.confirm && !request.confirm {
+        return Err(Box::new(CardActionResult::refused(
+            rid,
+            CODE_CONFIRM_REQUIRED,
+            format!(
+                "{} asks for confirmation; repeat with --confirm",
+                action.label
+            ),
+        )));
+    }
+    let body = if action.text_input {
+        match request.text.as_deref() {
+            Some(text) if !text.trim().is_empty() => {
+                if text.len() > MAX_REPLY_TEXT_BYTES || has_disallowed_control(text, true) {
+                    return Err(Box::new(CardActionResult::refused(
+                        rid,
+                        CODE_TEXT_REQUIRED,
+                        format!(
+                            "reply text must be at most {MAX_REPLY_TEXT_BYTES} bytes without control characters"
+                        ),
+                    )));
+                }
+                text.to_string()
+            }
+            _ => {
+                return Err(Box::new(CardActionResult::refused(
+                    rid,
+                    CODE_TEXT_REQUIRED,
+                    "reply needs --text",
+                )));
+            }
+        }
+    } else {
+        match action.prompt.clone() {
+            Some(prompt) if !prompt.trim().is_empty() => prompt,
+            _ => {
+                return Err(Box::new(CardActionResult::refused(
+                    rid,
+                    CODE_ACTION_DISABLED,
+                    format!("{} is disabled: it has no prompt to send", action.label),
+                )));
+            }
+        }
+    };
+    let catalog = action.prompt_source.as_deref() == Some("catalog");
+    Ok(TypedCardPress {
+        key,
+        entry_name: entry.name.clone(),
+        action_id: action.id.clone(),
+        label: action.label.clone(),
+        token: action.token.clone(),
+        body,
+        user_text: action.text_input || catalog,
+    })
+}
+
+/// Issue #2620: record a typed (or native) press on its card, as a single
+/// press records what it sent, and answer the entry's revision after it.
+pub(crate) async fn record_typed_press(
+    registry: &Arc<AgentPtyRegistry>,
+    state: &crate::state::SharedState,
+    press: &TypedCardPress,
+    message_id: &str,
+    typed: crate::typed_delivery::TypedLedger,
+) -> Option<u64> {
+    let store = registry.agent_cards();
+    let _turn = store.serial.lock().await;
+    let legacy = typed
+        .typed_state
+        .map_or(DELIVERY_QUEUED, crate::typed_delivery::legacy_state);
+    store.record_delivery(
+        &press.key,
+        CardDeliveryRecord {
+            action_id: press.action_id.clone(),
+            label: press.label.clone(),
+            text: press.body.clone(),
+            token: press.token.clone(),
+            outcome: "sent".into(),
+            message_id: message_id.to_string(),
+            state: legacy.into(),
+            detail: None,
+            at: Utc::now(),
+            typed,
+        },
+    );
+    let list = refresh_in_turn(registry, state).await;
+    list.entries
+        .iter()
+        .find(|e| e.key == press.key)
+        .map(|e| e.revision)
+}
+
+/// Issue #2620: the batch's distinct entries, each with the request id a
+/// single press of it runs under ([`batch_entry_request_id`]) and the press
+/// itself, confirmed by the batch's own confirmation.
+pub(crate) fn typed_batch_requests(
+    request_id: &str,
+    action_id: &str,
+    entries: &[CardBatchEntry],
+) -> Vec<(CardBatchEntry, CardActionRequest)> {
+    let distinct = distinct_batch_entries(entries);
+    let requests = batch_requests(request_id, action_id, &distinct);
+    distinct.into_iter().cloned().zip(requests).collect()
+}
+
+/// Issue #2620: one executed batch entry's outcome: [`BATCH_DELIVERED`] with
+/// the delivery's id when the press was taken, [`BATCH_FAILED`] with the
+/// code otherwise.
+pub(crate) fn typed_batch_outcome(
+    target: &CardBatchEntry,
+    name: Option<String>,
+    delivery_id: Result<(String, &'static str), (String, String)>,
+) -> CardBatchOutcome {
+    match delivery_id {
+        Ok((id, state)) => CardBatchOutcome {
+            name,
+            message_id: Some(id),
+            state: Some(state.to_string()),
+            ..CardBatchOutcome::of(target, BATCH_DELIVERED)
+        },
+        Err((code, message)) => {
+            CardBatchOutcome::of(target, BATCH_FAILED).with_reason(&code, message)
         }
     }
 }
@@ -5790,6 +6062,7 @@ mod tests {
                 state: "queued".into(),
                 detail: None,
                 at: Utc::now(),
+                typed: crate::typed_delivery::TypedLedger::default(),
             },
         );
         assert_eq!(
@@ -6107,6 +6380,7 @@ mod tests {
             state: "queued".into(),
             detail: None,
             at: Utc::now(),
+            typed: crate::typed_delivery::TypedLedger::default(),
         };
         for n in 0..100 {
             slot.push_delivery(record(n, "short".into()));

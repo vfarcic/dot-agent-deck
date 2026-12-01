@@ -4,13 +4,14 @@
 //! are, so the agent receives an ordinary user turn rather than an inbox
 //! message its harness labels as automated.
 //!
-//! **Skeleton.** This module holds the wire of
+//! This module holds the wire of
 //! [`crate::daemon_protocol::AttachRequest::TypedPress`],
 //! [`crate::daemon_protocol::AttachRequest::TypedCardActionBatch`] and
-//! [`crate::daemon_protocol::AttachRequest::CancelTypedPress`], and the
-//! signatures of the pure policy the daemon will run. The daemon answers all
-//! three with [`NOT_IMPLEMENTED`] until the delivery itself lands; nothing here
-//! writes to a pane yet.
+//! [`crate::daemon_protocol::AttachRequest::CancelTypedPress`], the pure
+//! policy ([`route_for`], [`admit`], [`typed_text`], the agent-text checks)
+//! and the in-memory queue ([`TypedDeliveryStore`]). The verbs and the driver
+//! that types are [`crate::typed_delivery_daemon`]; the typing transaction is
+//! [`crate::agent_pty::AgentPtyRegistry::type_press`].
 //!
 //! **What does not change.** The inbox verbs keep their meaning:
 //! [`crate::daemon_protocol::AttachRequest::FleetControl`],
@@ -27,11 +28,6 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 use crate::fleet_view::ControlValue;
-
-/// What the daemon answers each typed verb with until typed delivery is
-/// implemented.
-pub const NOT_IMPLEMENTED: &str =
-    "typed delivery is not implemented yet (issue #2620); nothing was sent";
 
 /// The most presses one agent generation's typed queue holds at once,
 /// waiting or typing; one more is refused with [`CODE_QUEUE_FULL`].
@@ -470,6 +466,581 @@ pub fn press_text_refusal(author: TextAuthor, text: &str) -> Option<String> {
     }
 }
 
+// ---------------------------------------------------------------------------
+// The ledger fields clients read
+// ---------------------------------------------------------------------------
+
+/// What a Fleet delivery and a card delivery record carry beside their
+/// inbox-worded `state` once a press went the typed way: flattened into
+/// [`crate::fleet_view_store::FleetDelivery`] and
+/// [`crate::agent_cards::CardDeliveryRecord`], every field optional, so an
+/// older client reads the same object it always did.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TypedLedger {
+    /// How the press reached its agent; absent for a press made with an
+    /// inbox verb.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub route: Option<Route>,
+    /// The typed or native route's state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typed_state: Option<TypedState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wait_reason: Option<WaitReason>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fail_reason: Option<FailReason>,
+    /// Exactly what is typed, or handed to the agent's integration.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typed_text: Option<String>,
+}
+
+impl TypedLedger {
+    /// The fields of a press on the inbox route: the route alone.
+    pub fn inbox() -> Self {
+        TypedLedger {
+            route: Some(Route::Inbox),
+            ..TypedLedger::default()
+        }
+    }
+
+    /// The inbox ledger's `state` word read as a native-route state: the
+    /// integration has the text queued (`waiting`, the agent busy), the
+    /// agent took it (`delivered`), the deck cannot tell (`unconfirmed`), or
+    /// it never reached the agent (`failed`, the agent gone).
+    pub fn native_from_inbox(state: &str, text: &str) -> Self {
+        let (typed_state, wait_reason, fail_reason) = match state {
+            "delivered" => (TypedState::Delivered, None, None),
+            "uncertain" => (TypedState::Unconfirmed, None, None),
+            "not_delivered" => (TypedState::Failed, None, Some(FailReason::AgentGone)),
+            _ => (TypedState::Waiting, Some(WaitReason::AgentBusy), None),
+        };
+        TypedLedger {
+            route: Some(Route::Native),
+            typed_state: Some(typed_state),
+            wait_reason,
+            fail_reason,
+            typed_text: Some(text.to_string()),
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The store: one FIFO per agent generation, in memory only
+// ---------------------------------------------------------------------------
+
+/// How many ended deliveries the store keeps for the ledgers to read, after
+/// which the oldest ended one is forgotten (the ledgers keep their last
+/// reading of it).
+pub const MAX_ENDED: usize = 1024;
+
+/// How many typed request ids the store remembers at once.
+pub const MAX_REMEMBERED_REQUESTS: usize = 1024;
+
+/// One press on the typed route, from its queueing to its end.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Delivery {
+    pub id: String,
+    pub pane_id: String,
+    /// The agent generation the press is bound to: never typed into another.
+    pub agent_id: String,
+    pub state: TypedState,
+    pub wait_reason: Option<WaitReason>,
+    pub fail_reason: Option<FailReason>,
+    /// Exactly what is typed.
+    pub text: String,
+    /// A Fleet control's view: a newer view stored before the press is
+    /// typed fails it ([`FailReason::ViewReplaced`]).
+    pub view_id: Option<String>,
+    /// When the deck pressed Enter after the text, for the submit evidence.
+    pub submitted_at: Option<std::time::Instant>,
+}
+
+impl Delivery {
+    /// The ledger fields this delivery shows.
+    pub fn ledger(&self) -> TypedLedger {
+        TypedLedger {
+            route: Some(Route::Typed),
+            typed_state: Some(self.state),
+            wait_reason: (self.state == TypedState::Waiting)
+                .then_some(self.wait_reason)
+                .flatten(),
+            fail_reason: (self.state == TypedState::Failed)
+                .then_some(self.fail_reason)
+                .flatten(),
+            typed_text: Some(self.text.clone()),
+        }
+    }
+
+    fn ended(&self) -> bool {
+        !matches!(self.state, TypedState::Waiting | TypedState::Typing)
+    }
+}
+
+struct Remembered {
+    fingerprint: String,
+    result: TypedPressResult,
+    at: std::time::Instant,
+}
+
+#[derive(Default)]
+struct StoreInner {
+    deliveries: std::collections::HashMap<String, Delivery>,
+    /// Every delivery id, oldest first: the FIFO order of each generation's
+    /// queue, and the eviction order of ended ones.
+    order: std::collections::VecDeque<String>,
+    requests: std::collections::HashMap<String, Remembered>,
+    /// Executed `typed-card-action-batch` requests, by batch id.
+    batches: std::collections::HashMap<
+        String,
+        (
+            String,
+            crate::agent_cards::CardBatchResult,
+            std::time::Instant,
+        ),
+    >,
+}
+
+/// The daemon's typed presses, held on
+/// [`crate::agent_pty::AgentPtyRegistry`]. In memory only: a daemon restart
+/// forgets every press, and nothing is typed later.
+#[derive(Default)]
+pub struct TypedDeliveryStore {
+    inner: std::sync::Mutex<StoreInner>,
+    /// Woken when a press is queued or cancelled, so the driver looks at
+    /// once rather than at its next tick.
+    wake: tokio::sync::Notify,
+}
+
+impl std::fmt::Debug for TypedDeliveryStore {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TypedDeliveryStore").finish_non_exhaustive()
+    }
+}
+
+/// A new delivery id: `t-` and sixteen hex digits from the OS, so no other
+/// daemon run mints the same one.
+fn new_delivery_id() -> String {
+    let mut nonce = [0u8; 8];
+    if getrandom::fill(&mut nonce).is_err() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos() as u64);
+        nonce = now.to_le_bytes();
+    }
+    let hex: String = nonce.iter().map(|b| format!("{b:02x}")).collect();
+    format!("t-{hex}")
+}
+
+impl TypedDeliveryStore {
+    fn lock(&self) -> std::sync::MutexGuard<'_, StoreInner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Wait until a press is queued or cancelled, or `at_most` passes.
+    pub async fn changed(&self, at_most: std::time::Duration) {
+        let _ = tokio::time::timeout(at_most, self.wake.notified()).await;
+    }
+
+    /// The answer remembered for `request_id`: `Ok` with the first press's
+    /// result when `fingerprint` is the same press, `Err` when the id was
+    /// used for another, `None` when it is new (or forgotten).
+    pub fn recall(
+        &self,
+        request_id: &str,
+        fingerprint: &str,
+    ) -> Option<Result<TypedPressResult, ()>> {
+        let mut inner = self.lock();
+        let now = std::time::Instant::now();
+        inner.requests.retain(|_, r| {
+            now.saturating_duration_since(r.at) < crate::fleet_view_store::REQUEST_ID_MEMORY
+        });
+        inner.requests.get(request_id).map(|r| {
+            if r.fingerprint == fingerprint {
+                Ok(r.result.clone())
+            } else {
+                Err(())
+            }
+        })
+    }
+
+    /// Remember what `request_id` answered.
+    pub fn remember(&self, request_id: &str, fingerprint: String, result: TypedPressResult) {
+        let mut inner = self.lock();
+        if !inner.requests.contains_key(request_id) {
+            while inner.requests.len() >= MAX_REMEMBERED_REQUESTS {
+                let Some(oldest) = inner
+                    .requests
+                    .iter()
+                    .min_by_key(|(_, r)| r.at)
+                    .map(|(id, _)| id.clone())
+                else {
+                    break;
+                };
+                inner.requests.remove(&oldest);
+            }
+        }
+        inner.requests.insert(
+            request_id.to_string(),
+            Remembered {
+                fingerprint,
+                result,
+                at: std::time::Instant::now(),
+            },
+        );
+    }
+
+    /// [`Self::recall`] for an executed batch's id.
+    pub fn recall_batch(
+        &self,
+        request_id: &str,
+        fingerprint: &str,
+    ) -> Option<Result<crate::agent_cards::CardBatchResult, ()>> {
+        let mut inner = self.lock();
+        let now = std::time::Instant::now();
+        inner.batches.retain(|_, (_, _, at)| {
+            now.saturating_duration_since(*at) < crate::fleet_view_store::REQUEST_ID_MEMORY
+        });
+        inner.batches.get(request_id).map(|(seen, result, _)| {
+            if seen == fingerprint {
+                Ok(result.clone())
+            } else {
+                Err(())
+            }
+        })
+    }
+
+    /// Remember an executed batch's answer.
+    pub fn remember_batch(
+        &self,
+        request_id: &str,
+        fingerprint: String,
+        result: crate::agent_cards::CardBatchResult,
+    ) {
+        let mut inner = self.lock();
+        while inner.batches.len() >= MAX_REMEMBERED_REQUESTS {
+            let Some(oldest) = inner
+                .batches
+                .iter()
+                .min_by_key(|(_, (_, _, at))| *at)
+                .map(|(id, _)| id.clone())
+            else {
+                break;
+            };
+            inner.batches.remove(&oldest);
+        }
+        inner.batches.insert(
+            request_id.to_string(),
+            (fingerprint, result, std::time::Instant::now()),
+        );
+    }
+
+    /// Queue `text` for `agent_id`'s generation in `pane_id`, behind its
+    /// earlier presses: the new delivery, or [`CODE_QUEUE_FULL`] when that
+    /// generation already holds [`MAX_WAITING_PER_AGENT`] that have not
+    /// ended.
+    pub fn enqueue(
+        &self,
+        pane_id: &str,
+        agent_id: &str,
+        text: String,
+        view_id: Option<String>,
+    ) -> Result<Delivery, &'static str> {
+        let mut inner = self.lock();
+        let open = inner
+            .deliveries
+            .values()
+            .filter(|d| d.pane_id == pane_id && d.agent_id == agent_id && !d.ended())
+            .count();
+        if open >= MAX_WAITING_PER_AGENT {
+            return Err(CODE_QUEUE_FULL);
+        }
+        let ahead = open > 0;
+        let delivery = Delivery {
+            id: new_delivery_id(),
+            pane_id: pane_id.to_string(),
+            agent_id: agent_id.to_string(),
+            state: TypedState::Waiting,
+            wait_reason: Some(if ahead {
+                WaitReason::BehindEarlier
+            } else {
+                WaitReason::AgentBusy
+            }),
+            fail_reason: None,
+            text,
+            view_id,
+            submitted_at: None,
+        };
+        inner
+            .deliveries
+            .insert(delivery.id.clone(), delivery.clone());
+        inner.order.push_back(delivery.id.clone());
+        Self::evict(&mut inner);
+        drop(inner);
+        self.wake.notify_one();
+        Ok(delivery)
+    }
+
+    fn evict(inner: &mut StoreInner) {
+        let ended = inner
+            .order
+            .iter()
+            .filter(|id| inner.deliveries.get(*id).is_none_or(Delivery::ended))
+            .count();
+        let mut excess = ended.saturating_sub(MAX_ENDED);
+        if excess == 0 {
+            return;
+        }
+        let deliveries = &mut inner.deliveries;
+        inner.order.retain(|id| {
+            if excess > 0 && deliveries.get(id).is_none_or(Delivery::ended) {
+                deliveries.remove(id);
+                excess -= 1;
+                false
+            } else {
+                true
+            }
+        });
+    }
+
+    /// A copy of delivery `id`, while the store keeps it.
+    pub fn get(&self, id: &str) -> Option<Delivery> {
+        self.lock().deliveries.get(id).cloned()
+    }
+
+    /// The generations with a press that has not ended, oldest press first.
+    pub fn open_generations(&self) -> Vec<(String, String)> {
+        let inner = self.lock();
+        let mut out: Vec<(String, String)> = Vec::new();
+        for id in &inner.order {
+            if let Some(d) = inner.deliveries.get(id).filter(|d| !d.ended()) {
+                let key = (d.pane_id.clone(), d.agent_id.clone());
+                if !out.contains(&key) {
+                    out.push(key);
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether `agent_id`'s generation in `pane_id` has a press that has not
+    /// ended: the doorbell does not ring it meanwhile (typed presses go
+    /// first).
+    pub fn has_open(&self, pane_id: &str, agent_id: &str) -> bool {
+        self.lock()
+            .deliveries
+            .values()
+            .any(|d| d.pane_id == pane_id && d.agent_id == agent_id && !d.ended())
+    }
+
+    /// The generation's presses that have not ended, oldest first.
+    pub fn open_of(&self, pane_id: &str, agent_id: &str) -> Vec<Delivery> {
+        let inner = self.lock();
+        inner
+            .order
+            .iter()
+            .filter_map(|id| inner.deliveries.get(id))
+            .filter(|d| d.pane_id == pane_id && d.agent_id == agent_id && !d.ended())
+            .cloned()
+            .collect()
+    }
+
+    /// Every press that has not ended in `pane_id`, for whatever generation.
+    pub fn open_in_pane(&self, pane_id: &str) -> Vec<Delivery> {
+        let inner = self.lock();
+        inner
+            .order
+            .iter()
+            .filter_map(|id| inner.deliveries.get(id))
+            .filter(|d| d.pane_id == pane_id && !d.ended())
+            .cloned()
+            .collect()
+    }
+
+    /// Mark the generation's oldest waiting press waiting for `reason`, and
+    /// every later one behind it. Whether anything changed.
+    pub fn set_waiting(&self, pane_id: &str, agent_id: &str, reason: WaitReason) -> bool {
+        let mut inner = self.lock();
+        let ids: Vec<String> = inner
+            .order
+            .iter()
+            .filter(|id| {
+                inner
+                    .deliveries
+                    .get(*id)
+                    .is_some_and(|d| d.pane_id == pane_id && d.agent_id == agent_id && !d.ended())
+            })
+            .cloned()
+            .collect();
+        let mut changed = false;
+        for (n, id) in ids.iter().enumerate() {
+            let Some(d) = inner.deliveries.get_mut(id) else {
+                continue;
+            };
+            if d.state != TypedState::Waiting {
+                continue;
+            }
+            let want = if n == 0 {
+                reason
+            } else {
+                WaitReason::BehindEarlier
+            };
+            if d.wait_reason != Some(want) {
+                d.wait_reason = Some(want);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Move `id` from waiting to typing; `false` when it is no longer
+    /// waiting (cancelled, failed).
+    pub fn start_typing(&self, id: &str) -> bool {
+        let mut inner = self.lock();
+        match inner.deliveries.get_mut(id) {
+            Some(d) if d.state == TypedState::Waiting => {
+                d.state = TypedState::Typing;
+                d.wait_reason = None;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Put a press the deck took up but typed nothing of back to waiting.
+    pub fn back_to_waiting(&self, id: &str, reason: WaitReason) {
+        let mut inner = self.lock();
+        if let Some(d) = inner
+            .deliveries
+            .get_mut(id)
+            .filter(|d| d.state == TypedState::Typing)
+        {
+            d.state = TypedState::Waiting;
+            d.wait_reason = Some(reason);
+        }
+    }
+
+    /// End `id` in `state` (with `fail` for [`TypedState::Failed`]).
+    pub fn finish(&self, id: &str, state: TypedState, fail: Option<FailReason>) {
+        let mut inner = self.lock();
+        if let Some(d) = inner.deliveries.get_mut(id) {
+            d.state = state;
+            d.wait_reason = None;
+            d.fail_reason = fail;
+            if matches!(state, TypedState::Unconfirmed | TypedState::Delivered) {
+                d.submitted_at.get_or_insert_with(std::time::Instant::now);
+            }
+        }
+        Self::evict(&mut inner);
+    }
+
+    /// Cancel `id` while it waits: the cancelled delivery, or the refusal
+    /// code ([`CODE_UNKNOWN_DELIVERY`], [`CODE_NOT_WAITING`]) with its
+    /// current state and failure reason.
+    #[allow(clippy::type_complexity)]
+    pub fn cancel(
+        &self,
+        id: &str,
+    ) -> Result<Delivery, (&'static str, Option<(TypedState, Option<FailReason>)>)> {
+        let mut inner = self.lock();
+        let Some(d) = inner.deliveries.get_mut(id) else {
+            return Err((CODE_UNKNOWN_DELIVERY, None));
+        };
+        if d.state != TypedState::Waiting {
+            return Err((CODE_NOT_WAITING, Some((d.state, d.fail_reason))));
+        }
+        d.state = TypedState::Cancelled;
+        d.wait_reason = None;
+        let copy = d.clone();
+        Self::evict(&mut inner);
+        drop(inner);
+        self.wake.notify_one();
+        Ok(copy)
+    }
+
+    /// Fail every waiting press of `agent_id` in `pane_id` with `reason`;
+    /// with `only_view_not`, only the Fleet controls pressed in another view
+    /// than that one. The ids failed.
+    pub fn fail_waiting(
+        &self,
+        pane_id: &str,
+        agent_id: &str,
+        reason: FailReason,
+        only_view_not: Option<&str>,
+    ) -> Vec<String> {
+        let mut inner = self.lock();
+        let mut failed = Vec::new();
+        for d in inner.deliveries.values_mut() {
+            if d.pane_id != pane_id || d.agent_id != agent_id || d.state != TypedState::Waiting {
+                continue;
+            }
+            if let Some(current) = only_view_not {
+                match d.view_id.as_deref() {
+                    Some(view) if view != current => {}
+                    _ => continue,
+                }
+            }
+            d.state = TypedState::Failed;
+            d.wait_reason = None;
+            d.fail_reason = Some(reason);
+            failed.push(d.id.clone());
+        }
+        Self::evict(&mut inner);
+        failed
+    }
+
+    /// The agent's prompt hook reported `prompt` as submitted by
+    /// `agent_id`: a typed delivery to it whose text that is, typing or
+    /// unconfirmed, is delivered. Whether one was.
+    pub fn note_prompt(&self, agent_id: &str, prompt: &str) -> bool {
+        let mut inner = self.lock();
+        let mut hit = false;
+        for d in inner.deliveries.values_mut() {
+            if d.agent_id == agent_id
+                && matches!(d.state, TypedState::Typing | TypedState::Unconfirmed)
+                && crate::submitted_prompt::prompt_submission_matches(&d.text, prompt)
+            {
+                d.state = TypedState::Delivered;
+                d.fail_reason = None;
+                hit = true;
+                break;
+            }
+        }
+        hit
+    }
+}
+
+/// The fingerprint a typed request id is remembered under: the press as it
+/// arrived, so a repeat of the same press answers the first result and any
+/// other press under the same id is refused.
+pub fn fingerprint(press: &PressSource) -> String {
+    serde_json::to_string(press).unwrap_or_default()
+}
+
+/// A refusal answer: nothing was queued or typed.
+pub fn refused(request_id: &str, code: &str, message: impl Into<String>) -> TypedPressResult {
+    TypedPressResult {
+        request_id: request_id.to_string(),
+        outcome: OUTCOME_REFUSED.to_string(),
+        code: Some(code.to_string()),
+        message: Some(message.into()),
+        ..TypedPressResult::default()
+    }
+}
+
+/// The answer for a press the deck took on the typed route.
+pub fn accepted_typed(request_id: &str, delivery: &Delivery) -> TypedPressResult {
+    TypedPressResult {
+        request_id: request_id.to_string(),
+        outcome: OUTCOME_ACCEPTED.to_string(),
+        delivery_id: Some(delivery.id.clone()),
+        route: Some(Route::Typed),
+        state: Some(delivery.state),
+        wait_reason: delivery.wait_reason,
+        fail_reason: delivery.fail_reason,
+        typed_text: Some(delivery.text.clone()),
+        ..TypedPressResult::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -669,5 +1240,134 @@ mod tests {
         for text in ["/prd-next", "!ls", "# keep this", "plain"] {
             assert_eq!(press_text_refusal(TextAuthor::User, text), None, "{text:?}");
         }
+    }
+    #[test]
+    fn the_store_queues_per_generation_in_order_and_refuses_past_the_cap() {
+        let store = TypedDeliveryStore::default();
+        let first = store.enqueue("p", "1", "one".into(), None).unwrap();
+        assert_eq!(first.state, TypedState::Waiting);
+        assert!(first.id.starts_with("t-"), "{}", first.id);
+        let second = store.enqueue("p", "1", "two".into(), None).unwrap();
+        assert_eq!(second.wait_reason, Some(WaitReason::BehindEarlier));
+        // Another generation in the same pane has its own queue.
+        assert!(store.enqueue("p", "2", "other".into(), None).is_ok());
+        assert!(store.set_waiting("p", "1", WaitReason::InputNotEmpty));
+        let open = store.open_of("p", "1");
+        assert_eq!(open.len(), 2);
+        assert_eq!(open[0].id, first.id);
+        assert_eq!(open[0].wait_reason, Some(WaitReason::InputNotEmpty));
+        assert_eq!(open[1].wait_reason, Some(WaitReason::BehindEarlier));
+        assert!(
+            !store.set_waiting("p", "1", WaitReason::InputNotEmpty),
+            "unchanged"
+        );
+        for n in 2..MAX_WAITING_PER_AGENT {
+            store.enqueue("p", "1", format!("n{n}"), None).unwrap();
+        }
+        assert_eq!(
+            store.enqueue("p", "1", "too many".into(), None),
+            Err(CODE_QUEUE_FULL)
+        );
+        assert_eq!(
+            store.open_generations(),
+            vec![
+                ("p".to_string(), "1".to_string()),
+                ("p".to_string(), "2".to_string())
+            ]
+        );
+    }
+
+    #[test]
+    fn a_press_is_cancelled_only_while_it_waits() {
+        let store = TypedDeliveryStore::default();
+        let d = store.enqueue("p", "1", "x".into(), None).unwrap();
+        assert_eq!(store.cancel(&d.id).unwrap().state, TypedState::Cancelled);
+        assert_eq!(store.cancel(&d.id).unwrap_err().0, CODE_NOT_WAITING);
+        assert_eq!(store.cancel("t-none").unwrap_err().0, CODE_UNKNOWN_DELIVERY);
+        let typing = store.enqueue("p", "1", "y".into(), None).unwrap();
+        assert!(store.start_typing(&typing.id));
+        assert!(!store.start_typing(&typing.id), "typed once");
+        assert_eq!(store.cancel(&typing.id).unwrap_err().0, CODE_NOT_WAITING);
+        assert!(!store.has_open("p", "2"));
+        assert!(store.has_open("p", "1"));
+        store.finish(&typing.id, TypedState::Unconfirmed, None);
+        assert!(!store.has_open("p", "1"));
+    }
+
+    #[test]
+    fn a_generation_gone_or_a_newer_view_fails_only_the_waiting_presses_it_names() {
+        let store = TypedDeliveryStore::default();
+        let old_view = store
+            .enqueue("p", "1", "a".into(), Some("v1".into()))
+            .unwrap();
+        let this_view = store
+            .enqueue("p", "1", "b".into(), Some("v2".into()))
+            .unwrap();
+        let message = store.enqueue("p", "1", "c".into(), None).unwrap();
+        assert_eq!(
+            store.fail_waiting("p", "1", FailReason::ViewReplaced, Some("v2")),
+            vec![old_view.id.clone()]
+        );
+        let failed = store.get(&old_view.id).unwrap();
+        assert_eq!(failed.state, TypedState::Failed);
+        assert_eq!(failed.ledger().fail_reason, Some(FailReason::ViewReplaced));
+        assert_eq!(legacy_state(failed.state), "not_delivered");
+        let mut gone = store.fail_waiting("p", "1", FailReason::AgentGone, None);
+        gone.sort();
+        let mut expected = vec![this_view.id, message.id];
+        expected.sort();
+        assert_eq!(gone, expected);
+        assert!(store.open_generations().is_empty());
+    }
+
+    #[test]
+    fn the_prompt_hook_delivers_the_typed_press_whose_text_it_reports() {
+        let store = TypedDeliveryStore::default();
+        let d = store
+            .enqueue("p", "1", "Merge it\nthen report".into(), None)
+            .unwrap();
+        assert!(
+            !store.note_prompt("1", "Merge it\nthen report"),
+            "not typed yet"
+        );
+        assert!(store.start_typing(&d.id));
+        store.finish(&d.id, TypedState::Unconfirmed, None);
+        assert!(
+            !store.note_prompt("2", "Merge it\nthen report"),
+            "another agent"
+        );
+        assert!(!store.note_prompt("1", "something else"));
+        assert!(store.note_prompt("1", "Merge it\nthen report"));
+        assert_eq!(store.get(&d.id).unwrap().state, TypedState::Delivered);
+    }
+
+    #[test]
+    fn a_request_id_answers_its_first_press_and_refuses_another() {
+        let store = TypedDeliveryStore::default();
+        assert!(store.recall("r", "press-a").is_none());
+        let result = TypedPressResult {
+            request_id: "r".into(),
+            outcome: OUTCOME_ACCEPTED.into(),
+            delivery_id: Some("t-1".into()),
+            ..TypedPressResult::default()
+        };
+        store.remember("r", "press-a".into(), result.clone());
+        assert_eq!(store.recall("r", "press-a"), Some(Ok(result)));
+        assert_eq!(store.recall("r", "press-b"), Some(Err(())));
+    }
+
+    #[test]
+    fn the_ledger_fields_are_absent_for_an_inbox_press_and_read_back() {
+        let none = serde_json::to_value(TypedLedger::default()).unwrap();
+        assert_eq!(none, serde_json::json!({}));
+        let inbox = serde_json::to_value(TypedLedger::inbox()).unwrap();
+        assert_eq!(inbox, serde_json::json!({"route": "inbox"}));
+        let native = TypedLedger::native_from_inbox("queued", "hi");
+        assert_eq!(native.typed_state, Some(TypedState::Waiting));
+        assert_eq!(native.wait_reason, Some(WaitReason::AgentBusy));
+        assert_eq!(
+            TypedLedger::native_from_inbox("delivered", "hi").typed_state,
+            Some(TypedState::Delivered)
+        );
     }
 }

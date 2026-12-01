@@ -897,6 +897,10 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
         .install(event_tx.clone(), daemon.worktree_registry.clone());
     let agent_cards_watcher =
         crate::agent_cards::spawn_watcher(Arc::clone(&pty_registry), state.clone());
+    // Issue #2620: types each press the user made into its agent's input box
+    // once the agent is idle and the box is proved empty.
+    let typed_driver =
+        crate::typed_delivery_daemon::spawn_driver(Arc::clone(&pty_registry), state.clone());
     // PRD #1666 part 2 §2.7: what a card tells the user to run when an
     // agent's hooks run a dot-agent-deck too old for its messages, composed
     // from this deck's own install path.
@@ -1242,6 +1246,7 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
     scheduler_handle.abort();
     inbox_ticker.abort();
     agent_cards_watcher.abort();
+    typed_driver.abort();
     offer_assigner.abort();
     doorbell.abort();
     if let Some(publisher) = doorbell_publisher {
@@ -2017,6 +2022,15 @@ async fn ingest_hook_line(
         && let Some(owner) = attested_agent.as_deref()
     {
         registry.close_release_window(owner);
+    }
+    // Issue #2620: the generation's own prompt hook reporting a typed
+    // press's text as its submitted prompt delivers that press.
+    if let (Some(prompt), Some(owner)) = (event.user_prompt.as_deref(), attested_agent.as_deref())
+        && !unproven
+        && registry.typed_deliveries().note_prompt(owner, prompt)
+        && let Some(pane) = event.pane_id.as_deref()
+    {
+        crate::fleet_view_store::ring_state(registry, pane, owner);
     }
     // PRD #211 (PR #2370 review, Greptile P1; review P1; audit S2):
     // Antigravity has no editor probe to read its box empty again after a

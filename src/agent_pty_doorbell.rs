@@ -1485,3 +1485,451 @@ impl AgentPtyRegistry {
 /// One re-projection request: the pane, the generation, and who waits for
 /// it to have run.
 pub(crate) type Reprojection = (String, String, Option<oneshot::Sender<()>>);
+
+// ---------------------------------------------------------------------------
+// Issue #2620: typing a press the user made into the agent's input box
+// ---------------------------------------------------------------------------
+
+/// The longest a typed press holds the pane's writer: the paste, its echo,
+/// the Enter and the look for the box emptying after it. Human keys that
+/// arrive meanwhile wait behind it and are written after it, in order.
+pub(crate) const TYPE_MAX: Duration = Duration::from_secs(5);
+
+/// How long after the paste the deck waits for the input box to show it.
+const TYPE_ECHO_WAIT: Duration = Duration::from_millis(1500);
+
+/// How long after its Enter the deck looks for the box to read empty again.
+const TYPE_SUBMIT_WAIT: Duration = Duration::from_secs(2);
+
+/// What one typed press did ([`AgentPtyRegistry::type_press`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TypeOutcome {
+    /// Nothing was written; the press waits again, for this reason.
+    NotTyped(crate::typed_delivery::WaitReason),
+    /// The generation no longer holds the pane, or exited: nothing written.
+    Gone,
+    /// The text and one Enter were written, and the box read empty again
+    /// after the Enter with no dialog: the agent took the turn.
+    Submitted,
+    /// The text and one Enter were written, and the box did not read empty
+    /// again within the wait.
+    Unconfirmed,
+    /// The text was written and no Enter followed (a dialog opened, the box
+    /// never showed it, a person typed meanwhile): it may still be in the
+    /// input box.
+    LeftInInput,
+}
+
+/// `text` as the one bracketed paste a press types: line breaks as LF
+/// ([`crate::pane_input::normalize_line_breaks`]), trailing blanks trimmed as
+/// the pane input's encoder trims them, and always wrapped, so a single line
+/// that starts with a command character goes in as pasted text and not as
+/// keys. `None` when the text holds a paste marker or an escape byte.
+pub fn press_paste(text: &str) -> Option<Vec<u8>> {
+    let text = crate::pane_input::normalize_line_breaks(text);
+    let trimmed = crate::submitted_prompt::normalize_for_match(&text);
+    if trimmed.is_empty() || trimmed.contains('\x1b') {
+        return None;
+    }
+    let mut out = Vec::with_capacity(trimmed.len() + 12);
+    out.extend_from_slice(b"\x1b[200~");
+    out.extend_from_slice(trimmed.as_bytes());
+    out.extend_from_slice(b"\x1b[201~");
+    Some(out)
+}
+
+/// What the screen of a generation shows of its input box, through the
+/// profile the doorbell reads it with ([`AgentPtyRegistry::typed_screen`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TypedScreen {
+    /// A Clean frame of the empty ready input box with no dialog.
+    pub ready_empty: bool,
+    /// The input box shows text (a draft), or holds something it does not
+    /// show.
+    pub shows_text: bool,
+    /// A dialog is on screen.
+    pub dialog: bool,
+}
+
+impl AgentPtyRegistry {
+    /// Issue #2620: what `agent_id`'s screen in `pane_id` shows of its input
+    /// box now, read as the doorbell reads it; `None` when the deck cannot
+    /// read it (no profile for the agent, or the generation is gone). Whether
+    /// the box was touched since it was last proved empty is the input
+    /// hold's ([`AgentPtyRegistry::pane_input_hold`]), not this.
+    pub fn typed_screen(
+        &self,
+        pane_id: &str,
+        agent_id: &str,
+        hook_route: bool,
+    ) -> Option<TypedScreen> {
+        let generation = self.doorbell_generation(pane_id, agent_id)?;
+        let typing = self.doorbell_typing(&generation, hook_route).ok()?;
+        let frame = frame_of(&generation.bus.state.lock().unwrap(), typing.profile, None);
+        if !frame.clean {
+            return None;
+        }
+        let shows_text = frame
+            .composer
+            .as_ref()
+            .is_some_and(|c| !c.placeholder && (c.hidden || !c.text.is_empty()));
+        Some(TypedScreen {
+            ready_empty: frame.empty_and_ready(),
+            shows_text,
+            dialog: frame.dialog.is_some(),
+        })
+    }
+
+    /// Issue #2620: type `text` into `agent_id`'s input box in `pane_id` as
+    /// one bracketed paste and press Enter once, the way a person would, so
+    /// the agent receives an ordinary user turn.
+    ///
+    /// It is the doorbell's ring on the real writer with a different
+    /// payload: the same wait for the pane's input to be at a line start, the
+    /// same hold of the writer for the whole transaction, the same admission
+    /// reads (activation, input mode, the ingress ledger, a Clean frame of the
+    /// empty ready composer that nothing touched since it was last proved
+    /// empty), the same ring jobs on the writer thread (counted as the deck's
+    /// own in the input epoch, with an attempt number from the generation's
+    /// doorbell counter), and the same reconcile that makes the box untouched
+    /// again once the agent took the turn. What differs is what proves the
+    /// text arrived: the box no longer shows the empty placeholder (an agent
+    /// may draw a long paste as a summary), and what proves the Enter took
+    /// it: the box reads empty again with no dialog.
+    pub async fn type_press(
+        self: &Arc<Self>,
+        pane_id: &str,
+        agent_id: &str,
+        text: &str,
+        hook_route: bool,
+    ) -> TypeOutcome {
+        use crate::typed_delivery::WaitReason;
+        match self.writer_target_for_pane(pane_id) {
+            Some(target)
+                if target.agent_id == agent_id && !target.exited.load(Ordering::SeqCst) => {}
+            _ => return TypeOutcome::Gone,
+        }
+        let Some(generation) = self.doorbell_generation(pane_id, agent_id) else {
+            return TypeOutcome::Gone;
+        };
+        if generation.doorbell.suspended() {
+            return TypeOutcome::NotTyped(WaitReason::CannotType);
+        }
+        let Some(payload) = press_paste(text) else {
+            return TypeOutcome::NotTyped(WaitReason::CannotType);
+        };
+        let stall = self.pty_write_stall_bound();
+        if within_real_time(stall, generation.physical.until_line())
+            .await
+            .is_none()
+        {
+            return TypeOutcome::NotTyped(WaitReason::PasteOpen);
+        }
+        let Some(guard) =
+            within_real_time(stall, Arc::clone(&generation.writer).lock_owned()).await
+        else {
+            return TypeOutcome::NotTyped(WaitReason::AgentBusy);
+        };
+        if !guard.physical_boundary().line_may_start() {
+            return TypeOutcome::NotTyped(WaitReason::PasteOpen);
+        }
+        let registry = Arc::clone(self);
+        let text = text.to_string();
+        // Supervised as a ring is: the task owns the writer, so a dropped
+        // caller does not release it mid-transaction.
+        let task = tokio::spawn(async move {
+            registry
+                .run_typed(generation, guard, payload, text, hook_route)
+                .await
+        });
+        task.await
+            .unwrap_or(TypeOutcome::NotTyped(WaitReason::CannotType))
+    }
+
+    async fn run_typed(
+        self: Arc<Self>,
+        generation: Generation,
+        guard: tokio::sync::OwnedMutexGuard<PaneWriter>,
+        payload: Vec<u8>,
+        text: String,
+        hook_route: bool,
+    ) -> TypeOutcome {
+        use crate::typed_delivery::WaitReason;
+        let pane = generation.pane_id.clone();
+        let agent = generation.agent_id.clone();
+        let deadline = Instant::now() + TYPE_MAX;
+        let left = || deadline.saturating_duration_since(Instant::now());
+        if generation.doorbell.suspended() {
+            return TypeOutcome::NotTyped(WaitReason::CannotType);
+        }
+        let drained = within_real_time(Duration::from_millis(100).min(left()), guard.until_idle())
+            .await
+            .is_some();
+        let reads = loop {
+            if let Some(reads) = self.admission_reads(&generation, hook_route) {
+                break reads;
+            }
+            if left().is_zero() {
+                return TypeOutcome::NotTyped(WaitReason::AgentBusy);
+            }
+            real_sleep(txn::SEAM_RETRY.min(left())).await;
+        };
+        let AdmissionReads {
+            typing,
+            marks,
+            frame,
+            mode,
+            anchor,
+            epoch: admitted_epoch,
+            ..
+        } = reads;
+        let typing = match typing {
+            Ok(typing) => typing,
+            Err(_) => return TypeOutcome::NotTyped(WaitReason::CannotType),
+        };
+        if mode.is_err() {
+            return TypeOutcome::NotTyped(WaitReason::CannotType);
+        }
+        if !(drained && marks.outstanding == 0) {
+            return TypeOutcome::NotTyped(WaitReason::InputNotEmpty);
+        }
+        if !frame.clean || frame.dialog.is_some() {
+            return TypeOutcome::NotTyped(WaitReason::AgentNotReady);
+        }
+        if !frame.empty_and_ready() {
+            let shows_text = frame
+                .composer
+                .as_ref()
+                .is_some_and(|c| !c.placeholder && (c.hidden || !c.text.is_empty()));
+            return TypeOutcome::NotTyped(if frame.touched || shows_text {
+                WaitReason::InputNotEmpty
+            } else {
+                WaitReason::AgentNotReady
+            });
+        }
+        let now_ns = crate::input_mode::monotonic_ns().unwrap_or(0);
+        if !generation.doorbell.wrapped() {
+            generation.doorbell.note_ready_frame(now_ns);
+        }
+        if generation.doorbell.settling(anchor, typing.settle, now_ns) {
+            return TypeOutcome::NotTyped(WaitReason::AgentNotReady);
+        }
+        // The paste is only a paste to an agent that turned bracketed paste
+        // on: otherwise each line break would be an Enter.
+        let paste_on = generation
+            .bus
+            .state
+            .try_lock()
+            .ok()
+            .map(|state| state.output_hook.paste_mode().on());
+        if paste_on != Some(true) {
+            return TypeOutcome::NotTyped(if paste_on.is_none() {
+                WaitReason::AgentBusy
+            } else {
+                WaitReason::CannotType
+            });
+        }
+        let Some(attempt) = generation.doorbell.counter().allocate() else {
+            return TypeOutcome::NotTyped(WaitReason::CannotType);
+        };
+        let ring = crate::composer_probe::epoch::DeckJobId::ring(attempt);
+        tracing::info!(
+            target: "doorbell",
+            pane_id = %pane,
+            agent_id = %agent,
+            attempt,
+            bytes = payload.len(),
+            profile = typing.profile.id,
+            "typed press: admitted"
+        );
+        self.doorbell_txn_begin(&agent);
+        let outcome = self
+            .typed_writes(
+                &generation,
+                &guard,
+                typing.profile,
+                payload,
+                ring,
+                marks.watermark,
+                deadline,
+            )
+            .await;
+        if outcome == TypeOutcome::Submitted
+            && let Some(ledger) = generation.ledger.try_hold()
+            && ledger.marks().job_mark == marks.job_mark
+        {
+            let reconciled = generation
+                .bus
+                .input()
+                .reconcile_ring(ring, admitted_epoch.epoch());
+            drop(ledger);
+            tracing::debug!(
+                target: "doorbell",
+                pane_id = %pane,
+                agent_id = %agent,
+                attempt,
+                reconciled,
+                "typed press resolved: input epoch"
+            );
+        }
+        tracing::info!(
+            target: "doorbell",
+            pane_id = %pane,
+            agent_id = %agent,
+            attempt,
+            ?outcome,
+            chars = text.chars().count(),
+            "typed press ended"
+        );
+        drop(guard);
+        self.doorbell_txn_end(&agent);
+        outcome
+    }
+
+    /// Write one ring job and wait for the writer's answer, until
+    /// `deadline`: `Some(true)` all of it written, `Some(false)` none of it
+    /// (refused at the writer, or taken back before it started), `None` a
+    /// failed or unfinished write that may have put some of it in.
+    async fn typed_job(
+        &self,
+        guard: &tokio::sync::OwnedMutexGuard<PaneWriter>,
+        bytes: Vec<u8>,
+        ring: crate::composer_probe::epoch::DeckJobId,
+        deadline: Instant,
+    ) -> Option<bool> {
+        let claim = Arc::new(txn::JobClaim::default());
+        let Some(mut job) = guard.queue_ring_job(bytes, Arc::clone(&claim), ring) else {
+            return Some(false);
+        };
+        loop {
+            if job.refused().is_some() {
+                return Some(false);
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                if claim.withdraw() {
+                    job.reconcile_take_back();
+                    return Some(false);
+                }
+                return match job.try_done() {
+                    Some((_, true)) => Some(true),
+                    _ => None,
+                };
+            }
+            tokio::select! {
+                biased;
+                done = job.done() => {
+                    return match done {
+                        Some((_, true)) => Some(true),
+                        Some(_) => None,
+                        // No answer: the writer refused the job at its start
+                        // check (a closed fence, input off a line start) or it
+                        // was taken back, and none of it was written.
+                        None if matches!(
+                            claim.state(),
+                            txn::ClaimState::Refused | txn::ClaimState::Withdrawn
+                        ) => {
+                            job.reconcile_take_back();
+                            Some(false)
+                        }
+                        None => None,
+                    };
+                }
+                _ = real_sleep(STEP.min(deadline.saturating_duration_since(now))) => {}
+            }
+        }
+    }
+
+    /// The writes of one typed press, under the writer the caller holds:
+    /// the paste, its echo, one Enter after the submit delay and a re-check,
+    /// then the look for the box emptying.
+    #[allow(clippy::too_many_arguments)]
+    async fn typed_writes(
+        &self,
+        generation: &Generation,
+        guard: &tokio::sync::OwnedMutexGuard<PaneWriter>,
+        profile: &'static crate::doorbell_screen::ScreenProfile,
+        payload: Vec<u8>,
+        ring: crate::composer_probe::epoch::DeckJobId,
+        watermark: u64,
+        deadline: Instant,
+    ) -> TypeOutcome {
+        use crate::typed_delivery::WaitReason;
+        let frame_now = || {
+            generation
+                .bus
+                .state
+                .try_lock()
+                .ok()
+                .map(|state| frame_of(&state, profile, None))
+        };
+        let human_since = || generation.ledger.marks().watermark != watermark;
+        match self.typed_job(guard, payload, ring, deadline).await {
+            Some(true) => {}
+            Some(false) => return TypeOutcome::NotTyped(WaitReason::AgentBusy),
+            None => return TypeOutcome::LeftInInput,
+        }
+        // The echo: the box no longer shows its empty placeholder, and no
+        // dialog opened over it.
+        let echo_until = (Instant::now() + TYPE_ECHO_WAIT).min(deadline);
+        loop {
+            if !generation.open() {
+                return TypeOutcome::LeftInInput;
+            }
+            if let Some(frame) = frame_now()
+                && frame.clean
+            {
+                if frame.dialog.is_some() {
+                    return TypeOutcome::LeftInInput;
+                }
+                if frame
+                    .composer
+                    .as_ref()
+                    .is_some_and(|c| !c.placeholder && (c.hidden || !c.text.is_empty()))
+                {
+                    break;
+                }
+            }
+            if Instant::now() >= echo_until {
+                return TypeOutcome::LeftInInput;
+            }
+            real_sleep(STEP).await;
+        }
+        real_sleep(txn::SUBMIT_DELAY.min(deadline.saturating_duration_since(Instant::now()))).await;
+        // The synchronous re-check before the Enter: still open, no dialog,
+        // and nobody else's keys went in after the text.
+        let fit = generation.open()
+            && !human_since()
+            && frame_now().is_some_and(|frame| {
+                frame.clean
+                    && frame.dialog.is_none()
+                    && frame
+                        .composer
+                        .as_ref()
+                        .is_some_and(|c| !c.placeholder && (c.hidden || !c.text.is_empty()))
+            });
+        if !fit {
+            return TypeOutcome::LeftInInput;
+        }
+        match self.typed_job(guard, b"\r".to_vec(), ring, deadline).await {
+            Some(true) => {}
+            _ => return TypeOutcome::LeftInInput,
+        }
+        let submit_until = (Instant::now() + TYPE_SUBMIT_WAIT).min(deadline);
+        loop {
+            if let Some(frame) = frame_now()
+                && frame.clean
+                && frame.dialog.is_none()
+                && frame.composer.as_ref().is_some_and(|c| {
+                    c.placeholder || (!c.hidden && c.text.is_empty() && c.cursor_at_end)
+                })
+            {
+                return TypeOutcome::Submitted;
+            }
+            if Instant::now() >= submit_until || !generation.open() {
+                return TypeOutcome::Unconfirmed;
+            }
+            real_sleep(STEP).await;
+        }
+    }
+}

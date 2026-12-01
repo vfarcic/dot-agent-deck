@@ -9370,6 +9370,8 @@ pub struct AgentPtyRegistry {
     agent_cards: crate::agent_cards::CardStore,
     /// PRD #2557: the fleet views dispatchers composed.
     fleet_views: crate::fleet_view_store::FleetViewStore,
+    /// Issue #2620: the presses queued to be typed into agents' input boxes.
+    typed_deliveries: crate::typed_delivery::TypedDeliveryStore,
     /// Issue #424 (reviewer blocker 3 / auditor MEDIUM): where a daemon-side
     /// delivery failure is REPORTED, so the report is durable state on the
     /// pane's card rather than bytes typed into the agent's input buffer.
@@ -9595,7 +9597,7 @@ mod segment_driver;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "agent_pty_release_oracle_tests.rs"]
 mod release_oracle_tests;
-pub use doorbell_ring::{RingOutcome, RingReport};
+pub use doorbell_ring::{RingOutcome, RingReport, TypeOutcome, TypedScreen};
 pub use segment_driver::watch_input_held;
 #[cfg(feature = "e2e")]
 pub(crate) use segment_driver::{ProbeAsk, ProbeOutcome};
@@ -12001,6 +12003,7 @@ impl AgentPtyRegistry {
             ),
             agent_cards: crate::agent_cards::CardStore::default(),
             fleet_views: crate::fleet_view_store::FleetViewStore::default(),
+            typed_deliveries: crate::typed_delivery::TypedDeliveryStore::default(),
             delivery_notice_sink: Mutex::new(None),
             status_signal_sink: Mutex::new(None),
             delegations: crate::lock_rank::RankedMutex::new(DelegationTracker::default()),
@@ -22384,6 +22387,11 @@ impl AgentPtyRegistry {
     /// PRD #2557: the fleet views' store.
     pub fn fleet_views(&self) -> &crate::fleet_view_store::FleetViewStore {
         &self.fleet_views
+    }
+
+    /// Issue #2620: the presses queued to be typed into agents' input boxes.
+    pub fn typed_deliveries(&self) -> &crate::typed_delivery::TypedDeliveryStore {
+        &self.typed_deliveries
     }
 
     pub fn dispatched_units(

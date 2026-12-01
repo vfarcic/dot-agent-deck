@@ -9014,14 +9014,46 @@ async fn handle_connection(
             };
             write_resp(&mut stream, &resp).await?
         }
-        AttachRequest::TypedPress { .. }
-        | AttachRequest::TypedCardActionBatch { .. }
-        | AttachRequest::CancelTypedPress { .. } => {
-            write_resp(
-                &mut stream,
-                &AttachResponse::err(crate::typed_delivery::NOT_IMPLEMENTED),
+        AttachRequest::TypedPress { request_id, press } => {
+            let request = crate::typed_delivery::TypedPressRequest { request_id, press };
+            let result = crate::typed_delivery_daemon::press(&registry, &state, request).await;
+            let resp = AttachResponse {
+                typed_press: Some(result),
+                ..AttachResponse::ok()
+            };
+            write_resp(&mut stream, &resp).await?
+        }
+        AttachRequest::TypedCardActionBatch {
+            mode,
+            action_id,
+            request_id,
+            entries,
+        } => {
+            let resp = match crate::typed_delivery_daemon::card_batch(
+                &registry,
+                &state,
+                mode,
+                &request_id,
+                &action_id,
+                &entries,
             )
-            .await?
+            .await
+            {
+                Ok(result) => AttachResponse {
+                    card_action_batch: Some(result),
+                    ..AttachResponse::ok()
+                },
+                Err(reason) => AttachResponse::err(format!("typed-card-action-batch: {reason}")),
+            };
+            write_resp(&mut stream, &resp).await?
+        }
+        AttachRequest::CancelTypedPress { delivery_id } => {
+            let result = crate::typed_delivery_daemon::cancel(&registry, &delivery_id);
+            let resp = AttachResponse {
+                typed_press: Some(result),
+                ..AttachResponse::ok()
+            };
+            write_resp(&mut stream, &resp).await?
         }
         AttachRequest::AgentCardCatalog => {
             let catalog = registry.agent_cards().catalog();

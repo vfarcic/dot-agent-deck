@@ -250,6 +250,12 @@ pub struct FleetDelivery {
     /// ([`MESSAGE_SOURCE_ID`]), the revision shown when it was sent (0
     /// before the first view).
     pub revision: u64,
+    /// Issue #2620: the route the press took and, on the typed or native
+    /// route, its typed state (`state` keeps the inbox's word for it,
+    /// [`crate::typed_delivery::legacy_state`]). All absent for a press made
+    /// with an inbox verb.
+    #[serde(flatten)]
+    pub typed: crate::typed_delivery::TypedLedger,
 }
 
 /// The deck's fact about one deck-checked component of a view.
@@ -376,6 +382,9 @@ struct Delivery {
     /// The last state read from the inbox, kept for a message the inbox no
     /// longer lists.
     last: (String, Option<String>),
+    /// Issue #2620: how the press reached the agent, and its typed state as
+    /// last read, kept for a delivery the typed store no longer holds.
+    typed: crate::typed_delivery::TypedLedger,
 }
 
 /// What the deck holds about one dispatcher generation.
@@ -981,8 +990,32 @@ fn compute(
             row.asked_at = slot.asked.map(|a| a.at);
             row.not_answering = slot.not_answering(now, timeout);
             for d in slot.deliveries.iter_mut() {
-                if let Some(state) = states.get(&d.message_id) {
-                    d.last = state.clone();
+                match d.typed.route {
+                    Some(crate::typed_delivery::Route::Typed) => {
+                        if let Some(typed) = registry.typed_deliveries().get(&d.message_id) {
+                            d.typed = typed.ledger();
+                            let failed = typed.fail_reason.and_then(|r| {
+                                serde_json::to_value(r)
+                                    .ok()
+                                    .and_then(|v| v.as_str().map(str::to_string))
+                            });
+                            d.last = (
+                                crate::typed_delivery::legacy_state(typed.state).to_string(),
+                                failed,
+                            );
+                        }
+                    }
+                    route => {
+                        if let Some(state) = states.get(&d.message_id) {
+                            d.last = state.clone();
+                            if route == Some(crate::typed_delivery::Route::Native) {
+                                let text = d.typed.typed_text.clone().unwrap_or_default();
+                                d.typed = crate::typed_delivery::TypedLedger::native_from_inbox(
+                                    &state.0, &text,
+                                );
+                            }
+                        }
+                    }
                 }
             }
             row.deliveries = slot
@@ -997,6 +1030,7 @@ fn compute(
                     detail: d.last.1.clone(),
                     message_id: d.message_id.clone(),
                     revision: d.revision,
+                    typed: d.typed.clone(),
                 })
                 .collect();
         }
@@ -1349,56 +1383,10 @@ pub async fn control(
             };
         }
     }
-    if !sendable(&request.text) {
-        let why = crate::fleet_view::first_forbidden_char(&request.text)
-            .map(|c| format!(" (it has U+{:04X})", c as u32))
-            .unwrap_or_default();
-        return Err(format!(
-            "a control's text must be 1 to {} characters with no control characters but newlines and tabs, and no text-direction or invisible characters{why}; nothing was sent",
-            crate::fleet_view::MAX_SENT_TEXT_CHARS
-        ));
-    }
-    let Some(view_id) = request.view_id.as_deref().filter(|v| !v.is_empty()) else {
-        return Err(
-            "a control must name the view it was pressed in (view_id, from list-fleet-views); nothing was sent"
-                .to_string(),
-        );
-    };
-    let deck = bounded_gather(deadline, gather(registry, state))
+    let agent_id = validate_control(registry, state, deadline, &request)
         .await
-        .map_err(DeckReadStalled::refusal)?;
+        .map_err(|(_, why)| why)?;
     let pane_id = request.dispatcher_pane_id.as_str();
-    let Some(dispatcher) = deck.dispatcher(pane_id) else {
-        return Err(not_a_dispatcher(pane_id));
-    };
-    let agent_id = dispatcher.agent_id.clone();
-    // Read what the check needs, then check outside the store's lock.
-    let (stored_view_id, stored_revision, view) = {
-        let inner = store.lock();
-        let Some(stored) = inner
-            .slots
-            .get(pane_id)
-            .filter(|s| s.agent_id == agent_id)
-            .and_then(|s| s.view.as_ref())
-        else {
-            return Err(format!(
-                "the dispatcher in pane {pane_id} has no fleet view; nothing was sent"
-            ));
-        };
-        (
-            stored.view_id.clone(),
-            stored.revision,
-            Arc::clone(&stored.view),
-        )
-    };
-    if stored_view_id != view_id || stored_revision != request.revision {
-        return Err(format!(
-            "the view this control was pressed in (revision {}) is no longer shown: the dispatcher in pane {pane_id} composed another view or was restarted (it is at revision {stored_revision}); nothing was sent",
-            request.revision
-        ));
-    }
-    view.check_control(&request.source_component_id, &request.text, &request.values)
-        .map_err(|why| format!("{why}; nothing was sent"))?;
     let message_id = crate::agent_cards::post_card_message(
         registry,
         pane_id,
@@ -1418,6 +1406,7 @@ pub async fn control(
             message_id: message_id.clone(),
             revision: request.revision,
             last: ("queued".to_string(), None),
+            typed: crate::typed_delivery::TypedLedger::default(),
         });
         while slot.deliveries.len() > MAX_DELIVERIES {
             slot.deliveries.pop_front();
@@ -1433,6 +1422,200 @@ pub async fn control(
     }
     ring(registry, pane_id, Some(&agent_id), CHANGE_STATE);
     Ok(FleetControlResult { message_id })
+}
+
+/// Issue #2620: the checks a control press passes before anything is sent,
+/// shared by `fleet-control` and the typed press: its text, the view it
+/// names, the pane's live dispatcher, and the control and values against
+/// that view. The dispatcher's agent id, or the typed refusal code and the
+/// sentence `fleet-control` answers. The caller holds the store's turn.
+pub(crate) async fn validate_control(
+    registry: &Arc<AgentPtyRegistry>,
+    state: &crate::state::SharedState,
+    deadline: tokio::time::Instant,
+    request: &FleetControlRequest,
+) -> Result<String, (&'static str, String)> {
+    use crate::typed_delivery::{
+        CODE_CONTROL_INVALID, CODE_NOT_DISPATCHER, CODE_REQUEST_INVALID, CODE_STALE_VIEW,
+        CODE_TEXT_INVALID,
+    };
+    let store = registry.fleet_views();
+    if !sendable(&request.text) {
+        let why = crate::fleet_view::first_forbidden_char(&request.text)
+            .map(|c| format!(" (it has U+{:04X})", c as u32))
+            .unwrap_or_default();
+        return Err((
+            CODE_TEXT_INVALID,
+            format!(
+                "a control's text must be 1 to {} characters with no control characters but newlines and tabs, and no text-direction or invisible characters{why}; nothing was sent",
+                crate::fleet_view::MAX_SENT_TEXT_CHARS
+            ),
+        ));
+    }
+    let Some(view_id) = request.view_id.as_deref().filter(|v| !v.is_empty()) else {
+        return Err((
+            CODE_REQUEST_INVALID,
+            "a control must name the view it was pressed in (view_id, from list-fleet-views); nothing was sent"
+                .to_string(),
+        ));
+    };
+    let deck = bounded_gather(deadline, gather(registry, state))
+        .await
+        .map_err(|stalled| (CODE_DECK_BUSY, stalled.refusal()))?;
+    let pane_id = request.dispatcher_pane_id.as_str();
+    let Some(dispatcher) = deck.dispatcher(pane_id) else {
+        return Err((CODE_NOT_DISPATCHER, not_a_dispatcher(pane_id)));
+    };
+    let agent_id = dispatcher.agent_id.clone();
+    // Read what the check needs, then check outside the store's lock.
+    let (stored_view_id, stored_revision, view) = {
+        let inner = store.lock();
+        let Some(stored) = inner
+            .slots
+            .get(pane_id)
+            .filter(|s| s.agent_id == agent_id)
+            .and_then(|s| s.view.as_ref())
+        else {
+            return Err((
+                CODE_STALE_VIEW,
+                format!("the dispatcher in pane {pane_id} has no fleet view; nothing was sent"),
+            ));
+        };
+        (
+            stored.view_id.clone(),
+            stored.revision,
+            Arc::clone(&stored.view),
+        )
+    };
+    if stored_view_id != view_id || stored_revision != request.revision {
+        return Err((
+            CODE_STALE_VIEW,
+            format!(
+                "the view this control was pressed in (revision {}) is no longer shown: the dispatcher in pane {pane_id} composed another view or was restarted (it is at revision {stored_revision}); nothing was sent",
+                request.revision
+            ),
+        ));
+    }
+    view.check_control(&request.source_component_id, &request.text, &request.values)
+        .map_err(|why| (CODE_CONTROL_INVALID, format!("{why}; nothing was sent")))?;
+    Ok(agent_id)
+}
+
+/// Issue #2620: the checks a message passes before anything is sent, shared
+/// by `send-fleet-view-message` and the typed press: its text, the pane's
+/// live dispatcher, and that it is still the one the message was written
+/// for. The dispatcher's agent id, or the typed refusal code and the
+/// sentence the inbox verb answers. The caller holds the store's turn.
+pub(crate) async fn validate_message(
+    registry: &Arc<AgentPtyRegistry>,
+    state: &crate::state::SharedState,
+    deadline: tokio::time::Instant,
+    request: &FleetMessageRequest,
+) -> Result<String, (&'static str, String)> {
+    use crate::typed_delivery::{CODE_NOT_DISPATCHER, CODE_REPLACED, CODE_TEXT_INVALID};
+    if let Some(refusal) = message_refusal(&request.text) {
+        return Err((CODE_TEXT_INVALID, refusal));
+    }
+    let deck = bounded_gather(deadline, gather(registry, state))
+        .await
+        .map_err(|stalled| (CODE_DECK_BUSY, stalled.refusal()))?;
+    let pane_id = request.dispatcher_pane_id.as_str();
+    let Some(dispatcher) = deck.dispatcher(pane_id) else {
+        return Err((CODE_NOT_DISPATCHER, not_a_dispatcher(pane_id)));
+    };
+    if dispatcher.agent_id != request.expected_agent_id {
+        return Err((CODE_REPLACED, replaced_dispatcher(pane_id)));
+    }
+    Ok(dispatcher.agent_id.clone())
+}
+
+/// Issue #2620: the store's turn, for a typed press that checks and records
+/// as `fleet-control` does; [`CODE_DECK_BUSY`] and why when it did not come
+/// within [`TURN_DEADLINE`].
+pub(crate) async fn typed_turn(
+    store: &FleetViewStore,
+) -> Result<(tokio::sync::MutexGuard<'_, ()>, tokio::time::Instant), (&'static str, String)> {
+    let deadline = turn_deadline();
+    let turn = store
+        .take_turn(deadline)
+        .await
+        .map_err(|stalled| (CODE_DECK_BUSY, stalled.refusal()))?;
+    Ok((turn, deadline))
+}
+
+/// Issue #2620: record a press in the dispatcher's delivery ledger, as
+/// `fleet-control` and `send-fleet-view-message` record theirs, with the
+/// route it took; `message_id` is the typed delivery's id on the typed
+/// route and the inbox message's otherwise. `revision` `None` is a message's
+/// (the revision shown now).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn record_typed(
+    registry: &Arc<AgentPtyRegistry>,
+    pane_id: &str,
+    agent_id: &str,
+    request_id: &str,
+    source_component_id: &str,
+    text: &str,
+    revision: Option<u64>,
+    message_id: &str,
+    typed: crate::typed_delivery::TypedLedger,
+) {
+    {
+        let store = registry.fleet_views();
+        let mut inner = store.lock();
+        let slot = inner.slot(pane_id, agent_id);
+        let revision = revision.unwrap_or(slot.revision);
+        let last_state = typed
+            .typed_state
+            .map_or("queued", crate::typed_delivery::legacy_state);
+        // An inbox-route press is already in the ledger, recorded by the
+        // inbox verb: only its route is added.
+        if let Some(existing) = slot
+            .deliveries
+            .iter_mut()
+            .find(|d| d.message_id == message_id)
+        {
+            existing.typed = typed;
+        } else {
+            slot.deliveries.push_back(Delivery {
+                request_id: request_id.to_string(),
+                source_component_id: source_component_id.to_string(),
+                text: text.to_string(),
+                sent_at: Utc::now(),
+                message_id: message_id.to_string(),
+                revision,
+                last: (last_state.to_string(), None),
+                typed,
+            });
+            while slot.deliveries.len() > MAX_DELIVERIES {
+                slot.deliveries.pop_front();
+            }
+        }
+    }
+    ring(registry, pane_id, Some(agent_id), CHANGE_STATE);
+}
+
+/// Issue #2620: the id of the view `agent_id` last stored in `pane_id`, the
+/// one a control press must still have been made in when it is typed.
+pub(crate) fn current_view_id(
+    registry: &Arc<AgentPtyRegistry>,
+    pane_id: &str,
+    agent_id: &str,
+) -> Option<String> {
+    registry
+        .fleet_views()
+        .lock()
+        .slots
+        .get(pane_id)
+        .filter(|s| s.agent_id == agent_id)
+        .and_then(|s| s.view.as_ref())
+        .map(|v| v.view_id.clone())
+}
+
+/// Issue #2620: ring a dispatcher row's doorbell because a typed press
+/// changed state.
+pub(crate) fn ring_state(registry: &Arc<AgentPtyRegistry>, pane_id: &str, agent_id: &str) {
+    ring(registry, pane_id, Some(agent_id), CHANGE_STATE);
 }
 
 /// Whether `request_id` is one a control or a message may name: 1 to
@@ -1526,20 +1709,10 @@ pub async fn message(
             };
         }
     }
-    if let Some(refusal) = message_refusal(&request.text) {
-        return Err(refusal);
-    }
-    let deck = bounded_gather(deadline, gather(registry, state))
+    let agent_id = validate_message(registry, state, deadline, &request)
         .await
-        .map_err(DeckReadStalled::refusal)?;
+        .map_err(|(_, why)| why)?;
     let pane_id = request.dispatcher_pane_id.as_str();
-    let Some(dispatcher) = deck.dispatcher(pane_id) else {
-        return Err(not_a_dispatcher(pane_id));
-    };
-    if dispatcher.agent_id != request.expected_agent_id {
-        return Err(replaced_dispatcher(pane_id));
-    }
-    let agent_id = dispatcher.agent_id.clone();
     let message_id = crate::agent_cards::post_card_message(
         registry,
         pane_id,
@@ -1560,6 +1733,7 @@ pub async fn message(
             message_id: message_id.clone(),
             revision,
             last: ("queued".to_string(), None),
+            typed: crate::typed_delivery::TypedLedger::default(),
         });
         while slot.deliveries.len() > MAX_DELIVERIES {
             slot.deliveries.pop_front();
