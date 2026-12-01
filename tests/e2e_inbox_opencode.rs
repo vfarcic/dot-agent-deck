@@ -192,6 +192,65 @@ fn typed_013_native_presses_arrive_in_separate_agent_turns() {
     }
 }
 
+/// Scenario: An idle OpenCode stand-in takes and acknowledges a native press without reporting a busy hook, then receives another press. The second must reach its API as a separate user message within 30 seconds, with neither message repeated or combined.
+#[test]
+#[spec("fleet-view/typed/017")]
+fn typed_017_native_submission_without_a_busy_hook_releases_the_next_press() {
+    let op = native_opencode(false, false);
+    status(&op.daemon, &op.pane, "idle", "open_code");
+    let shown = "First native submission without a busy hook";
+    let entry = native::publish(&op.daemon, &op.pane, shown);
+    let first = native::press(
+        &op.daemon,
+        &op.pane,
+        &entry,
+        shown,
+        "native-no-turn-first",
+        "native",
+    );
+    op.wait_kind("user-message");
+    native_ack(&op);
+    native::wait(
+        &op.daemon,
+        &op.pane,
+        first["delivery_id"].as_str().unwrap(),
+        "delivered",
+        None,
+    );
+    let second_text = "Next distinct native submission";
+    let reply = attach(
+        &op.daemon,
+        json!({"op":"typed-press","request_id":"native-no-turn-second","press":{
+            "kind":"fleet_message","dispatcher_pane_id":op.pane.id,
+            "expected_agent_id":op.pane.agent,"text":second_text
+        }}),
+    );
+    assert_eq!(reply["ok"], true, "{reply}");
+    let second = &reply["typed_press"];
+    assert_eq!(second["outcome"], "accepted", "{reply}");
+    assert_eq!(second["route"], "native", "{reply}");
+    let b = second["delivery_id"].as_str().unwrap();
+    let bound = Duration::from_secs(30);
+    assert!(
+        common::wait_until(bound, || op.prompts().len() == 2),
+        "second native press must be submitted separately within {bound:?} without a busy hook; delivery {}; prompts {:?}",
+        native::delivery(&op.daemon, &op.pane, b),
+        op.prompts()
+    );
+    let prompts = op.prompts();
+    assert_eq!(
+        prompts[0]["parts"][0]["text"],
+        format!("{shown}\n{}", native::UPDATE)
+    );
+    assert_eq!(
+        prompts[1]["parts"][0]["text"],
+        format!("{second_text}\n{}", native::UPDATE)
+    );
+    native_ack(&op);
+    native::wait(&op.daemon, &op.pane, b, "delivered", None);
+    assert_no_native_prompt(&op, 2);
+}
+
 /// Scenario: OpenCode finishes the first of two native presses while its commit report is withheld from the watcher. Release that report after the final idle hook; the next press must still reach the already idle agent as its own user turn.
 #[test]
 #[spec("fleet-view/typed/013")]

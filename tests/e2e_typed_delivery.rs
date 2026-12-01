@@ -281,6 +281,46 @@ fn typed_013_typed_presses_wait_for_separate_agent_turns() {
     wait_state(&f, b, "delivered", None);
 }
 
+/// Scenario: Submit /cost to an idle synthetic dispatcher, whose composer clears without reporting a busy turn, then send another message. The second message must arrive as its own submission within 30 seconds, without resubmitting the local command.
+#[test]
+#[spec("fleet-view/typed/017")]
+fn typed_017_idle_submission_without_a_busy_hook_releases_the_next_press() {
+    let f = fixture();
+    let first = accepted(&request(&f, message(&f, "/cost"), "typed-no-turn-first"));
+    let a = first["delivery_id"].as_str().unwrap();
+    let first_text = format!("/cost\n{UPDATE}");
+    assert_turns(&f, std::slice::from_ref(&first_text));
+    wait_state(&f, a, "delivered", None);
+
+    // The stand-in clears the submitted composer and emits no busy hook.
+    // Unlike typed_013, there is no unfinished turn to wait for here.
+    let second = accepted(&request(
+        &f,
+        message(&f, "Message after the local command"),
+        "typed-no-turn-second",
+    ));
+    let b = second["delivery_id"].as_str().unwrap();
+    let expected = [
+        first_text,
+        format!("Message after the local command\n{UPDATE}"),
+    ];
+    let bound = Duration::from_secs(30);
+    assert!(
+        common::wait_until(bound, || turns(&f) == expected),
+        "second press must be submitted separately within {bound:?} when the first starts no busy turn; delivery {}; turns {:?}; screen {}",
+        delivery(&f, b),
+        turns(&f),
+        f.screen()
+    );
+    wait_state(&f, b, "delivered", None);
+    assert_turns(&f, &expected);
+    assert_eq!(
+        f.input().iter().filter(|byte| **byte == b'\r').count(),
+        2,
+        "one Enter for each distinct submission"
+    );
+}
+
 struct WriterHold<'a>(&'a Fixture);
 
 impl Drop for WriterHold<'_> {

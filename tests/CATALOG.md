@@ -18269,6 +18269,13 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** interference before the complete paste, an agent dialog opening during submission, or real agent timing.
 - **Platform coverage:** linux.
 
+##### fleet-view/typed/017 — A submission without a busy hook releases the next press.
+- **Layer:** L2 native composer or generated OpenCode plugin under Node, real daemon, hooks, CLI and attach, lane 1 (`tests/e2e_typed_delivery.rs`, `tests/e2e_inbox_opencode.rs`).
+- **Agent:** synthetic Claude dispatcher and offline OpenCode full TUI API stand-in.
+- **Asserts:** after the first press is submitted and confirmed while the agent stays idle without a busy hook, the next press reaches the recipient within 30 seconds as a distinct submission; the recipient sees the exact two texts without a duplicate. The ordinary unfinished-turn control remains fleet-view/typed/013.
+- **Does not assert:** real slash-command parsing, recovery while an agent reports busy, Pi-specific integration events, or real models.
+- **Platform coverage:** linux for the composer; mac+linux for OpenCode.
+
 #### fleet-view/control
 
 ##### fleet-view/control/001 — A PromptButton sends its exact text with an updated-view request once and tracks acknowledgement.
