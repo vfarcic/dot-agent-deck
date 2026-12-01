@@ -21,6 +21,9 @@ import {
 	tagHandOver,
 	untagHandOver,
 	AGENT_EVENT_TYPES,
+	AGENT_SESSION_FLAG,
+	agentSessionId,
+	sessionIdOf,
 	AGENT_STATES,
 	buildAgentEventArgv,
 	DETAIL_EVENTS,
@@ -633,6 +636,92 @@ describe("report levels for decks of every age", () => {
 		await reporter.send(lifecycle);
 		assert.equal(reporter.level(), "detail");
 		assert.equal(calls.length, 2);
+	});
+});
+
+describe("issue #2495: Pi's own session id reaches the deck", () => {
+	const ID = "01a232be-71af-7657-adc2-22b8a848f425";
+	const DETAIL = ["--cwd", "--prompt", "--tool-name", "--tool-detail"];
+	function cliKnowing(known: string[]) {
+		const calls: string[][] = [];
+		const run = async (argv: string[]) => {
+			calls.push(argv);
+			const unknown = argv.slice(3).find((arg) => !known.includes(arg.split("=")[0]));
+			if (unknown !== undefined) {
+				throw new DeckExecError("refused", {
+					code: 2,
+					stderr: `error: unexpected argument '${unknown.split("=")[0]}' found\n`,
+				});
+			}
+			return { code: 0, stdout: "", stderr: "" };
+		};
+		return { calls, run };
+	}
+	const started = { type: "finished" as const, detail: { cwd: "/w" }, session: ID };
+
+	test("a current deck gets the session id on every report that carries one", async () => {
+		const cli = cliKnowing([...DETAIL, AGENT_SESSION_FLAG]);
+		const reporter = createReporter(cli.run);
+		await reporter.send(started);
+		assert.deepEqual(cli.calls, [["agent-event", "--type", "finished", "--cwd=/w", `--agent-session=${ID}`]]);
+		assert.equal(reporter.sessions(), true);
+		await reporter.send({ type: "running", detail: { cwd: "/w" } });
+		assert.deepEqual(cli.calls.at(-1), ["agent-event", "--type", "running", "--cwd=/w"], "none to send, none sent");
+	});
+
+	test("a deck that predates the flag drops the session id once and keeps the detail and the reply", async () => {
+		const cli = cliKnowing([...DETAIL, TURN_REPLY_STDIN_FLAG, TURN_REPLY_FAILED_FLAG]);
+		const reporter = createReporter(cli.run);
+		await reporter.send({ ...started, reply: { text: "done", failed: false } });
+		assert.deepEqual(cli.calls, [
+			["agent-event", "--type", "finished", "--cwd=/w", `--agent-session=${ID}`, "--turn-reply-stdin"],
+			["agent-event", "--type", "finished", "--cwd=/w", "--turn-reply-stdin"],
+		]);
+		assert.equal(reporter.sessions(), false);
+		assert.equal(reporter.replies(), true);
+		assert.equal(reporter.level(), "detail");
+		await reporter.send(started);
+		assert.equal(cli.calls.length, 3, "no later report is spent on the session id");
+		assert.deepEqual(cli.calls.at(-1), ["agent-event", "--type", "finished", "--cwd=/w"]);
+	});
+
+	test("an id the deck would not accept is not sent", () => {
+		assert.equal(agentSessionId(ID), ID);
+		for (const bad of ["", "a b", "x;rm", "-".repeat(129), 7, undefined, null]) {
+			assert.equal(agentSessionId(bad), undefined, String(bad));
+		}
+		assert.deepEqual(buildAgentEventArgv("running", { cwd: "/w" }, undefined, "a b"), [
+			"agent-event",
+			"--type",
+			"running",
+			"--cwd=/w",
+		]);
+	});
+
+	test("the id is read from the session manager once the session is saved, and a context that cannot say gives none", () => {
+		const FILE = "/sessions/x.jsonl";
+		const saved = (file: string) => file === FILE;
+		const manager = (file: unknown) => ({ sessionManager: { getSessionId: () => ID, getSessionFile: () => file } });
+		assert.equal(sessionIdOf(manager(FILE), saved), ID);
+		assert.equal(sessionIdOf(manager("/sessions/not-yet.jsonl"), saved), undefined, "a fresh Pi before its first message");
+		assert.equal(sessionIdOf(manager(undefined), saved), undefined, "--no-session saves nothing");
+		assert.equal(sessionIdOf({ sessionManager: { getSessionId: () => ID } }, saved), undefined);
+		assert.equal(sessionIdOf({ sessionManager: {} }, saved), undefined);
+		assert.equal(sessionIdOf(undefined, saved), undefined);
+		assert.equal(
+			sessionIdOf(
+				{
+					sessionManager: {
+						getSessionFile: () => FILE,
+						getSessionId: () => {
+							throw new Error("stale context");
+						},
+					},
+				},
+				saved,
+			),
+			undefined,
+		);
 	});
 });
 

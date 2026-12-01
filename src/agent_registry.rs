@@ -369,8 +369,8 @@ pub struct AgentSpec {
     pub status_osc7501: Option<StatusOsc7501>,
     /// PRD #1790 stage 3: how this agent is resumed into a conversation it
     /// was in, by the id the deck holds for it. `None` for an agent the deck
-    /// cannot resume today (a documented gap: OpenCode, Pi, Devin,
-    /// Antigravity) and the placeholder; such an agent's restore offers a
+    /// cannot resume today (a documented gap: Devin, Antigravity) and the
+    /// placeholder; such an agent's restore offers a
     /// fresh start instead. Codex is a gap too for now (#2492): it reports
     /// the conversation it reopened only with its first prompt, so a restore
     /// cannot confirm it came back before the restart note is due.
@@ -557,7 +557,7 @@ impl ResumeSpec {
 }
 
 /// A canonical UUID in lowercase hex, `8-4-4-4-12`, and nothing else: the
-/// session ids Claude Code and Codex report and resume by.
+/// session ids Claude Code, Codex and Pi report and resume by.
 pub fn is_canonical_uuid(id: &str) -> bool {
     let bytes = id.as_bytes();
     bytes.len() == 36
@@ -1294,6 +1294,83 @@ pub static CODEX_RESUME: ResumeSpec = ResumeSpec {
     inspecting: codex_inspects,
 };
 
+/// Issue #2495: OpenCode: `opencode --session <id> <its own arguments>`.
+/// Measured on OpenCode 2.4.2: the session opens before any prompt, with the
+/// deck's TUI plugin seeing it as the shown route at setup, and an id that
+/// names no session opens the home screen instead.
+pub static OPENCODE_RESUME: ResumeSpec = ResumeSpec {
+    program: "opencode",
+    placement: ResumePlacement::Flag(&["--session"]),
+    valid_id: is_opencode_session_id,
+    conflicting: opencode_resume_conflicts,
+    inspecting: opencode_inspects,
+};
+
+/// Issue #2495: Pi: `pi --session <id> <its own arguments>`. Measured on Pi
+/// 1.3.0: a resumed Pi reports the same id in its `session_start` before any
+/// prompt, and an id that names no session exits 1.
+pub static PI_RESUME: ResumeSpec = ResumeSpec {
+    program: "pi",
+    placement: ResumePlacement::Flag(&["--session"]),
+    valid_id: is_canonical_uuid,
+    conflicting: pi_resume_conflicts,
+    inspecting: pi_inspects,
+};
+
+/// An OpenCode session id: `ses_` and 20 to 60 ASCII letters and digits
+/// (OpenCode 2.4.2 reports `ses_` and 26, such as
+/// `ses_dcd3fa97affeKRgAjkAjbDbTwm`).
+pub fn is_opencode_session_id(id: &str) -> bool {
+    id.strip_prefix("ses_").is_some_and(|rest| {
+        (20..=60).contains(&rest.len()) && rest.bytes().all(|b| b.is_ascii_alphanumeric())
+    })
+}
+
+/// OpenCode's subcommands that run it some other way than the interactive
+/// session a resume reopens (`opencode --help`, 2.4.2, and 1.x's `tui`,
+/// `attach`, `web`, `github`, `pr`, `export`, `import`, `agent`).
+const OPENCODE_OTHER_MODES: [&str; 11] = [
+    "run", "mini", "tui", "attach", "web", "github", "pr", "export", "import", "agent", "machine",
+];
+
+/// OpenCode's own arguments that choose a conversation
+/// ([`opencode_selects`]), or a first positional argument
+/// ([`crate::opencode_version::first_positional`], which skips the values of
+/// OpenCode's value-taking options) naming one of [`OPENCODE_OTHER_MODES`],
+/// before which `--session` would not apply. Any other positional argument
+/// is the directory to start in.
+fn opencode_resume_conflicts(args: &[std::ffi::OsString]) -> bool {
+    if opencode_selects(args) {
+        return true;
+    }
+    let args: Vec<String> = args
+        .iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+    let first = crate::opencode_version::first_positional(&args);
+    first.is_some_and(|at| {
+        args[..at].iter().all(|arg| arg != "--")
+            && OPENCODE_OTHER_MODES.contains(&args[at].as_str())
+    })
+}
+
+/// Pi's own arguments that choose a conversation ([`pi_selects`]), or a run
+/// that saves none or ends after one prompt: `--no-session`, `--print`/`-p`
+/// (`pi --help`, 1.3.0).
+fn pi_resume_conflicts(args: &[std::ffi::OsString]) -> bool {
+    pi_selects(args) || any_option(args, &["no-session", "print"], &['p'])
+}
+
+/// Issue #2495: whether a session the journal holds for `agent` counts for a
+/// resume only when the line says it is the agent's own id
+/// ([`crate::work_journal::Event::AttemptSession`]'s `own`). OpenCode's does:
+/// a daemon before issue #2495 recorded the id the deck's plugin files a
+/// folder's sessions under, which can name an older conversation than the one
+/// the agent was in.
+pub fn needs_own_session(agent: &AgentType) -> bool {
+    matches!(agent, AgentType::OpenCode)
+}
+
 /// PRD #211 ([`AgentSpec::status_osc7501`]): how one agent reports its status
 /// through OSC 7501.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1972,8 +2049,8 @@ pub static OPEN_CODE: AgentSpec = AgentSpec {
     first_hook: FirstHook::BeforePrompt,
     questions: Some(&OPEN_CODE_QUESTIONS),
     status_osc7501: None,
-    resume: None,
-    session_args: None,
+    resume: Some(&OPENCODE_RESUME),
+    session_args: Some(&OPENCODE_RESUME),
     fresh_start: Some(&OPENCODE_FRESH),
 };
 
@@ -2018,8 +2095,8 @@ pub static PI: AgentSpec = AgentSpec {
     first_hook: FirstHook::BeforePrompt,
     questions: None,
     status_osc7501: None,
-    resume: None,
-    session_args: None,
+    resume: Some(&PI_RESUME),
+    session_args: Some(&PI_RESUME),
     fresh_start: Some(&PI_FRESH),
 };
 
@@ -2674,13 +2751,7 @@ mod tests {
         ] {
             assert!(!codex.conflicts(&os(&args)), "Codex refused {args:?}");
         }
-        for agent in [
-            AgentType::OpenCode,
-            AgentType::Pi,
-            AgentType::Devin,
-            AgentType::Antigravity,
-            AgentType::None,
-        ] {
+        for agent in [AgentType::Devin, AgentType::Antigravity, AgentType::None] {
             assert!(
                 spec(&agent).resume.is_none(),
                 "{agent:?} is a documented gap"
@@ -2695,6 +2766,98 @@ mod tests {
                     "an agent the deck resumes reads its arguments with the same table"
                 );
             }
+        }
+    }
+
+    /// Issue #2495: OpenCode and Pi resume by `--session <id>` in front of
+    /// their own arguments, each with its own id syntax, and refuse a resume
+    /// beside arguments that choose another conversation or another way to
+    /// run. Only OpenCode needs a journal line that says its id is its own.
+    #[test]
+    fn opencode_and_pi_resume_by_their_own_session_option() {
+        use std::ffi::OsString;
+        let os = |args: &[&str]| args.iter().map(OsString::from).collect::<Vec<_>>();
+        let opencode: &ResumeSpec = spec(&AgentType::OpenCode).resume.unwrap();
+        let pi: &ResumeSpec = spec(&AgentType::Pi).resume.unwrap();
+        assert_eq!(opencode.program, "opencode");
+        assert_eq!(pi.program, "pi");
+        const OC: &str = "ses_dcd3fa97affeKRgAjkAjbDbTwm";
+        const PI: &str = "01a232be-71af-7657-adc2-22b8a848f425";
+        assert_eq!(
+            opencode.args(OC),
+            os(&["--session", OC]),
+            "the option and the id as separate arguments"
+        );
+        assert_eq!(pi.args(PI), os(&["--session", PI]));
+        assert!(opencode.valid_session_id(OC));
+        assert!(pi.valid_session_id(PI));
+        for invalid in [
+            "",
+            "ses_",
+            "ses_short",
+            PI,
+            "ses_dcd3fa97affeKRgAjkAjbDbTwm;x",
+            "ses_dcd3fa97affe KRgAjkAjbDbTwm",
+            "-ses_dcd3fa97affeKRgAjkAjbDbTwm",
+            "SES_dcd3fa97affeKRgAjkAjbDbTwm",
+        ] {
+            assert!(!opencode.valid_session_id(invalid), "{invalid:?}");
+        }
+        assert!(!pi.valid_session_id(OC));
+        assert!(!pi.valid_session_id("01A232BE-71AF-7657-ADC2-22B8A848F425"));
+        for args in [
+            vec![],
+            vec!["--standalone"],
+            vec!["--auto", "--standalone"],
+            vec!["/some/folder"],
+            vec!["--log-level", "warn"],
+            vec!["--model", "mini"],
+            vec!["--prompt", "run", "/some/folder"],
+            vec!["--", "mini"],
+        ] {
+            assert!(!opencode.conflicts(&os(&args)), "OpenCode refused {args:?}");
+        }
+        for args in [
+            vec!["-c"],
+            vec!["--continue"],
+            vec!["-s", OC],
+            vec!["--session", OC],
+            vec!["--session=another"],
+            vec!["--fork"],
+            vec!["mini"],
+            vec!["--standalone", "run", "hello"],
+            vec!["attach", "http://localhost:4096"],
+        ] {
+            assert!(opencode.conflicts(&os(&args)), "OpenCode accepted {args:?}");
+        }
+        for args in [
+            vec![],
+            vec!["--provider", "openai-codex", "--model", "gpt-5.6-luna"],
+            vec!["--thinking", "low"],
+        ] {
+            assert!(!pi.conflicts(&os(&args)), "Pi refused {args:?}");
+        }
+        for args in [
+            vec!["-c"],
+            vec!["--resume"],
+            vec!["--session", PI],
+            vec!["--session-id", PI],
+            vec!["--fork", PI],
+            vec!["--no-session"],
+            vec!["-p", "hello"],
+            vec!["--print"],
+        ] {
+            assert!(pi.conflicts(&os(&args)), "Pi accepted {args:?}");
+        }
+        for args in [vec!["--version"], vec!["-h"], vec!["install", "x"]] {
+            assert!(pi.inspects(&os(&args)), "{args:?}");
+        }
+        for args in [vec!["--version"], vec!["session", "list"], vec!["models"]] {
+            assert!(opencode.inspects(&os(&args)), "{args:?}");
+        }
+        assert!(needs_own_session(&AgentType::OpenCode));
+        for agent in [AgentType::Pi, AgentType::ClaudeCode, AgentType::Codex] {
+            assert!(!needs_own_session(&agent), "{agent:?}");
         }
     }
 

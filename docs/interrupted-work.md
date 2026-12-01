@@ -185,13 +185,15 @@ dot-agent-deck interrupted start-over <id> --agent <attempt>      # start the ag
 |---|---|---|
 | Claude Code | Yes | — |
 | Codex | Not yet | Codex does not tell the deck which conversation it reopened until it is sent a message, so the deck cannot confirm it came back. Start over is offered |
-| OpenCode | Not yet | The deck does not yet learn reliably which conversation the agent was in, so it could bring back an older conversation or a blank one. Start over is offered |
-| Pi | Not yet | The deck does not yet learn which conversation the agent was in. Start over is offered |
+| OpenCode | Yes, OpenCode 2 in its full interface | Not `opencode mini` or `opencode run`. An OpenCode 2 on its shared background service is not restored either, since the deck does not hear which conversation it is in: start it with `--standalone`, or turn the service off with `opencode service set disabled true`. Start over is offered for those |
+| Pi | Yes | — |
 | Devin | Not yet | It is not yet confirmed that the conversation the deck hears about is the one Devin can resume. Start over is offered |
 | Antigravity | Not yet | The deck knows no way to resume an Antigravity conversation by its id. Start over is offered |
 | A pane started without an agent, such as a plain shell | No | There is no conversation to restore. Start over is offered |
 
-Some ways of starting an agent cannot be restored, even for Claude Code. The deck then stops the agent it started before sending it anything, and the item stays listed with Start over offered:
+An agent started through a script of yours or a command such as `devbox run`, which then starts the agent by its name, is restored the same way: the deck runs that same command again.
+
+Some ways of starting an agent cannot be restored, whichever agent it is. The deck then stops the agent it started before sending it anything, and the item stays listed with Start over offered:
 
 - a command that calls the agent by its full path, such as `/usr/local/bin/claude`, rather than by its name;
 - a script that sets its own `PATH` before it starts the agent, or a wrapper that drops the arguments it is given;
@@ -202,7 +204,7 @@ Some ways of starting an agent cannot be restored, even for Claude Code. The dec
 
 - **A restored unit no longer reports to its dispatcher.** A dispatched unit comes back as an agent of its own: the dispatcher that started it is not told when it finishes. Read what it did in its pane, and tell the dispatcher yourself if it needs to know.
 - **Claude Code may ask for permissions it did not ask for before.** An agent started to skip permission prompts can ask for them again after it is restored. Answer them in its pane.
-- **A prompt in the agent's command is sent again.** If the agent was started with a prompt on its command line, such as `claude "fix the login tests"`, Claude Code receives that prompt again as a new message when it is restored. Agents the deck starts normally take their task as a message instead, so this applies only to a command you wrote that way.
+- **A prompt in the agent's command is sent again.** If the agent was started with a prompt on its command line, such as `claude "fix the login tests"`, the agent can receive that prompt again as a new message when it is restored. Agents the deck starts normally take their task as a message instead, so this applies only to a command you wrote that way.
 - **Starting the TUI again does not start a restorable agent blank, when the deck can read the list as it starts.** When the TUI starts with a daemon that runs no agents, it normally starts the panes of your last session again. A saved pane whose agent can be restored with its conversation, in the same folder with the same command, is not started again: restore it from **Interrupted work** instead, so you do not get a blank copy beside the restored one. The TUI holds such a pane back only when the daemon answers with its Interrupted work list within a few seconds of the TUI starting. When it does not, every saved pane starts fresh, as it would without restore; with the [deck log](troubleshooting.md#enabling-debug-logs) on, it says why. Close that fresh pane, then restore the agent from **Interrupted work**: while the fresh pane runs in the agent's folder, Restore is refused because newer work is running there. A saved pane whose agent can only start over starts as before.
 - **The old agent must be gone.** The deck restores an agent only when it can confirm the agent it stopped is no longer running, so that two copies of it do not write to one conversation. An agent an older version of the deck started cannot be checked that way, so it is offered Start over instead.
 - **The deck checks again when you choose.** Restore and Start over each check the item again at the moment they act, not only when the list was read: the worktree must still be there, and no newer agent may be working in the same folder, however that folder is spelled (a link to it, or a path through `..`). Start over is also refused while the item's branch has an open pull request, since the new agent would repeat its task beside it; Restore only mentions the pull request, since the restored agent may be the one working on it.
@@ -218,7 +220,7 @@ The deck checks again when you confirm. When a check fails it starts nothing, an
 | What it says | What it means | What to do |
 |---|---|---|
 | The agent cannot be restored with its conversation yet | The agent is one the table above marks "Not yet", or a plain shell. | Use **Start over in this worktree**. |
-| The deck does not know which conversation the agent was in | The agent stopped before it reported its conversation. | Use Start over. |
+| The deck does not know which conversation the agent was in | The agent stopped before it reported its conversation, or it is an OpenCode agent that an earlier version of the deck started. | Use Start over. |
 | The deck has no record of how the agent was started | The agent was started by an earlier version of the deck, which did not record its command. | Dismiss the item, and start the agent yourself in the folder it was working in. |
 | An older version of the deck started this agent | That version did not record what the deck needs to check that the old agent has stopped, so it is not brought back with its conversation. | Use Start over, or dismiss the item. |
 | The deck already brought this agent back | An earlier restore or Start over brought this agent back, and another agent of the same item is still stopped, so the item stays listed. | Restore or start over the other agent, or dismiss the item. |

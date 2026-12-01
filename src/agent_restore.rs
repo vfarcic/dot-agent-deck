@@ -1334,6 +1334,15 @@ fn check_agent(
             else {
                 return Err(RestoreRefusal::NotRestorable);
             };
+            // Issue #2495: an id an older daemon recorded for an agent whose
+            // own id it did not record.
+            if !report.own
+                && agent_type
+                    .as_ref()
+                    .is_some_and(crate::agent_registry::needs_own_session)
+            {
+                return Err(RestoreRefusal::NoSessionId);
+            }
             if !resume.valid_session_id(session) {
                 return Err(RestoreRefusal::SessionIdInvalid);
             }
@@ -3265,6 +3274,7 @@ mod tests {
             attempt: attempt.clone(),
             session: SESSION.to_string(),
             agent: crate::event::AgentType::ClaudeCode,
+            own: true,
         };
         let mut read = JournalRead {
             lines: vec![
@@ -3973,6 +3983,7 @@ mod tests {
                 attempt: successor.clone(),
                 session: OTHER.into(),
                 agent: crate::event::AgentType::ClaudeCode,
+                own: true,
             },
         ));
         assert!(!Sessions::of(&read).in_use(&b, SESSION, &live, &[]));
@@ -4186,7 +4197,7 @@ mod tests {
         assert!(lost.clone().of(Some(&AgentType::ClaudeCode)).unknown);
         assert!(lost.clone().of(None).unknown, "a kind not known");
         assert!(
-            !lost.of(Some(&AgentType::OpenCode)).unknown,
+            !lost.of(Some(&AgentType::Devin)).unknown,
             "no restore of its kind exists to fence"
         );
     }

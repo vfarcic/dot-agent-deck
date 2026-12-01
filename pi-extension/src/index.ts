@@ -27,6 +27,7 @@
  */
 
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import {
@@ -62,6 +63,7 @@ import {
 	parseInboxFetch,
 	piEventReport,
 	resolveDeckBin,
+	sessionIdOf,
 	spawnFailureMessage,
 	tagHandOver,
 	untagHandOver,
@@ -1426,6 +1428,10 @@ export default function orchestratorExtension(pi: ExtensionAPI): void {
 			if (!decided) {
 				return;
 			}
+			// Issue #2495: Pi's own session id, so the deck can resume this
+			// conversation after a restart, once Pi has saved it. Best-effort:
+			// a Pi whose context cannot say sends the report without it.
+			decided.session = sessionIdOf(ctx, existsSync);
 			reportCwd = ctx.cwd;
 			await reporter.send(decided, ctx.signal);
 		});
