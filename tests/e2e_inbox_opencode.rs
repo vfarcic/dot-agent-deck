@@ -3,6 +3,8 @@
 dot_agent_deck_test_harness::link!();
 #[path = "support/inbox_doorbell.rs"]
 mod inbox;
+#[path = "support/native_typed.rs"]
+mod native;
 #[path = "support/inbox_route.rs"]
 mod route;
 use inbox::*;
@@ -12,6 +14,183 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
+
+fn native_opencode(old: bool, mini: bool) -> OpenCode {
+    let op = OpenCode::new(
+        "session",
+        json!({"dispatcher":true,"integration":if old {2} else {3},
+        "server":mini,"argv":if mini {vec!["--mini"]} else {vec![]},"ackWaitMs":"10000"}),
+    );
+    armed(&op.daemon, &op.pane, 1);
+    status(&op.daemon, &op.pane, "session_start", "open_code");
+    status(&op.daemon, &op.pane, "thinking", "open_code");
+    op
+}
+
+fn native_ack(op: &OpenCode) {
+    let messages = listing(&op.daemon, &op.pane)["messages"].clone();
+    let id = messages
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|message| message["state"] != "acknowledged")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap();
+    op.acknowledge(id);
+}
+
+fn assert_no_native_prompt(op: &OpenCode, count: usize) {
+    assert!(
+        !common::wait_until(Duration::from_millis(400), || op.prompts().len() != count),
+        "expected {count} user turns, got {:?}",
+        op.prompts()
+    );
+}
+
+/// Scenario: Press a Fleet button while an OpenCode dispatcher is busy, in both full TUI and mini mode. Once idle, its generated plugin receives exactly the shown text with the updated-view line, and Fleet advances waiting to typing to delivered after the matching response.
+#[test]
+#[spec("fleet-view/typed/011")]
+fn typed_011_opencode_native_press_waits_and_arrives_unframed() {
+    for mini in [false, true] {
+        let op = native_opencode(false, mini);
+        let shown = "Review native press ✓\nThen report";
+        let entry = native::publish(&op.daemon, &op.pane, shown);
+        let result = native::press(
+            &op.daemon,
+            &op.pane,
+            &entry,
+            shown,
+            "native-opencode",
+            "native",
+        );
+        let id = result["delivery_id"].as_str().unwrap();
+        native::wait(&op.daemon, &op.pane, id, "waiting", Some("agent_busy"));
+        assert_no_native_prompt(&op, 0);
+        status(&op.daemon, &op.pane, "idle", "open_code");
+        op.wait_kind("user-message");
+        assert_eq!(
+            op.prompts()[0]["parts"][0]["text"],
+            format!("{shown}\n{}", native::UPDATE)
+        );
+        native::wait(&op.daemon, &op.pane, id, "typing", None);
+        assert_eq!(native::cancel(&op.daemon, id)["code"], "not_waiting");
+        native_ack(&op);
+        native::wait(&op.daemon, &op.pane, id, "delivered", None);
+        assert_no_native_prompt(&op, 1);
+        assert!(!op.events().iter().any(|e| e["kind"] == "COMPOSER-TOUCHED"));
+    }
+}
+
+/// Scenario: Press a Fleet button with an older level-two OpenCode plugin. The daemon answers inbox delivery and the plugin submits the existing framed inbox message containing the shown text.
+#[test]
+#[spec("fleet-view/typed/012")]
+fn typed_012_opencode_older_plugin_keeps_inbox_delivery() {
+    let op = native_opencode(true, false);
+    let shown = "Use the compatible inbox route";
+    let entry = native::publish(&op.daemon, &op.pane, shown);
+    let result = native::press(
+        &op.daemon,
+        &op.pane,
+        &entry,
+        shown,
+        "native-old-plugin",
+        "inbox",
+    );
+    op.wait_kind("prompt");
+    let prompts = op.prompts();
+    let text = prompts[0]["parts"][0]["text"].as_str().unwrap();
+    assert!(
+        text.contains("[dot-agent-deck message m-"),
+        "legacy framing: {text}"
+    );
+    assert!(
+        text.contains(&format!("{shown}\n{}", native::UPDATE)),
+        "{text}"
+    );
+    op.acknowledge(result["delivery_id"].as_str().unwrap());
+}
+
+/// Scenario: Cancel a native Fleet press while OpenCode is busy, then let it become idle. Fleet reads cancelled and the plugin receives no user turn.
+#[test]
+#[spec("fleet-view/typed/009")]
+fn typed_009_cancelled_native_press_never_reaches_opencode() {
+    let op = native_opencode(false, false);
+    let shown = "Never hand over this cancelled native press";
+    let entry = native::publish(&op.daemon, &op.pane, shown);
+    let result = native::press(
+        &op.daemon,
+        &op.pane,
+        &entry,
+        shown,
+        "native-cancel",
+        "native",
+    );
+    let id = result["delivery_id"].as_str().unwrap();
+    native::wait(&op.daemon, &op.pane, id, "waiting", Some("agent_busy"));
+    assert_eq!(native::cancel(&op.daemon, id)["state"], "cancelled");
+    native::wait(&op.daemon, &op.pane, id, "cancelled", None);
+    status(&op.daemon, &op.pane, "idle", "open_code");
+    assert_no_native_prompt(&op, 0);
+    assert!(
+        listing(&op.daemon, &op.pane)["messages"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// Scenario: Queue two native Fleet presses for a busy OpenCode dispatcher. The plugin receives the first alone when idle, then the second only after the first is delivered and a new busy-to-idle turn advances the pane epoch.
+#[test]
+#[spec("fleet-view/typed/013")]
+fn typed_013_native_presses_arrive_in_separate_agent_turns() {
+    let op = native_opencode(false, false);
+    let shown = "One native press per turn";
+    let entry = native::publish(&op.daemon, &op.pane, shown);
+    let first = native::press(
+        &op.daemon,
+        &op.pane,
+        &entry,
+        shown,
+        "native-first",
+        "native",
+    );
+    let second = native::press(
+        &op.daemon,
+        &op.pane,
+        &entry,
+        shown,
+        "native-second",
+        "native",
+    );
+    let a = first["delivery_id"].as_str().unwrap();
+    let b = second["delivery_id"].as_str().unwrap();
+    native::wait(&op.daemon, &op.pane, b, "waiting", Some("behind_earlier"));
+    status(&op.daemon, &op.pane, "idle", "open_code");
+    op.wait_kind("user-message");
+    native::wait(&op.daemon, &op.pane, a, "typing", None);
+    assert_no_native_prompt(&op, 1);
+    native_ack(&op);
+    native::wait(&op.daemon, &op.pane, a, "delivered", None);
+    native::wait(&op.daemon, &op.pane, b, "waiting", Some("agent_busy"));
+    assert_no_native_prompt(&op, 1);
+    status(&op.daemon, &op.pane, "thinking", "open_code");
+    status(&op.daemon, &op.pane, "idle", "open_code");
+    assert!(
+        common::wait_until(WAIT, || op.prompts().len() == 2),
+        "second turn: {:?}",
+        op.events()
+    );
+    native_ack(&op);
+    native::wait(&op.daemon, &op.pane, b, "delivered", None);
+    assert_no_native_prompt(&op, 2);
+    for prompt in op.prompts() {
+        assert_eq!(
+            prompt["parts"][0]["text"],
+            format!("{shown}\n{}", native::UPDATE)
+        );
+    }
+}
 
 fn install_cli(daemon: &common::DaemonProc) -> std::process::Output {
     let installed = daemon.home.join(".local/bin/dot-agent-deck");
@@ -102,6 +281,18 @@ impl OpenCode {
         );
         let module = root.join("fixture-plugin.mjs");
         std::fs::copy(plugin, &module).unwrap();
+        if config["integration"] == 2 {
+            let text = std::fs::read_to_string(&module).unwrap();
+            let old = text.replace(
+                "const INBOX_ADAPTER_INTEGRATION = 3;",
+                "const INBOX_ADAPTER_INTEGRATION = 2;",
+            );
+            assert_ne!(
+                old, text,
+                "fixture must rewrite the integration declaration"
+            );
+            std::fs::write(&module, old).unwrap();
+        }
         // PRD #1666 Q57: the receiver as installed before it reported its
         // possession with each final check, the one line that differs.
         if config["oldReceiver"] == true {
@@ -144,6 +335,9 @@ impl OpenCode {
         let mut start = json!({"op":"start-agent","command":command,"cwd":daemon.home,
             "agent_type":"open_code","rows":40,"cols":140,
             "env":[["DOT_AGENT_DECK_PANE_ID","opencode-fixture"],["PATH",path]],"display_name":"opencode fixture"});
+        if config["dispatcher"] == true {
+            start["client_seeded_kind"] = json!("dispatcher");
+        }
         if let Some(ms) = delay {
             start["env"]
                 .as_array_mut()

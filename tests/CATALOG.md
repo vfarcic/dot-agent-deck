@@ -18214,10 +18214,10 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** cross-version real binaries or desktop fallback rendering.
 
 ##### fleet-view/typed/009 — A cancelled waiting press is never typed.
-- **Layer:** L2 native composer, hooks, daemon and attach, lane 1 (`tests/e2e_typed_delivery.rs`).
-- **Agent:** synthetic Claude Code dispatcher.
-- **Asserts:** cancel-typed-press changes a waiting busy press to cancelled in the response and Fleet listing; making the agent idle submits nothing and writes no input.
-- **Does not assert:** cancelling an already typing or terminal delivery, or desktop controls.
+- **Layer:** L2 native composer or generated OpenCode plugin, hooks, daemon and attach, lane 1 (`tests/e2e_typed_delivery.rs`, `tests/e2e_inbox_opencode.rs`).
+- **Agent:** synthetic Claude Code and OpenCode dispatchers.
+- **Asserts:** cancel-typed-press changes a waiting busy press to cancelled in the response and Fleet listing; making the agent idle submits nothing to the composer or native integration. A cancelled native press posts no inbox message.
+- **Does not assert:** cancelling a terminal delivery, or desktop controls; refusal after native hand-over is covered by fleet-view/typed/011.
 - **Platform coverage:** linux.
 
 ##### fleet-view/typed/010 — A Fleet press reaches a dispatcher launched through a wrapper.
@@ -18226,6 +18226,27 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Asserts:** with production probe rollout and no editor-probe assumption, a human seed turn followed by an idle, empty composer allows the exact Fleet button text and updated-view line to arrive as one further submitted turn and read delivered within 40 seconds in the direct, shell-wrapper and non-shell-launcher configurations.
 - **Does not assert:** live Claude execution, screen-reader mode, undeclared wrappers, or desktop drawing.
 - **Platform coverage:** linux.
+
+##### fleet-view/typed/011 — Native presses reach OpenCode and Pi as exact user turns.
+- **Layer:** L2 generated OpenCode plugin or Pi extension under Node, real daemon, CLI, hooks and attach, lane 1 (`tests/e2e_inbox_opencode.rs`, `tests/e2e_inbox_pi.rs`).
+- **Agent:** offline OpenCode full TUI and mini API stand-ins, and offline Pi runtime loading the real extension.
+- **Asserts:** a Fleet button answers route native, waits with agent_busy without a submitted turn, then reaches the integration as exactly typed_text once idle. Fleet transitions waiting to typing to delivered after the integration acknowledges the user turn; cancelling after hand-over is refused as not_waiting. OpenCode receives no composer calls, and Pi's input gate strips the hand-over tag.
+- **Does not assert:** real model execution, credentials, or desktop receipt rendering.
+- **Platform coverage:** mac+linux; Pi requires Node 23.6 or newer.
+
+##### fleet-view/typed/012 — Older OpenCode plugins retain framed inbox delivery.
+- **Layer:** L2 generated plugin under Node, real daemon, CLI and attach, lane 1 (`tests/e2e_inbox_opencode.rs`).
+- **Agent:** offline OpenCode API stand-in with its plugin integration declaration rewritten to level two.
+- **Asserts:** the Fleet press answers route inbox, its text and updated-view line arrive inside the existing inbox message block, and the matching assistant response acknowledges it.
+- **Does not assert:** an older watcher binary or an older daemon.
+- **Platform coverage:** mac+linux.
+
+##### fleet-view/typed/013 — Consecutive native presses require separate agent turns.
+- **Layer:** L2 generated plugin under Node, real daemon, hooks, CLI and attach, lane 1 (`tests/e2e_inbox_opencode.rs`).
+- **Agent:** offline OpenCode full TUI API stand-in.
+- **Asserts:** the second native press waits behind_earlier until the first is acknowledged, then stays waiting with agent_busy until a new busy-to-idle cycle advances the pane epoch. The integration receives two exact user turns, with one per cycle.
+- **Does not assert:** Pi FIFO scheduling, real models or desktop queue controls.
+- **Platform coverage:** mac+linux.
 
 #### fleet-view/control
 
