@@ -23,6 +23,7 @@
 //! the PRD success criteria.
 
 use std::borrow::Cow;
+use std::collections::HashMap;
 
 use ratatui::style::Color;
 use serde::{Deserialize, Serialize};
@@ -371,15 +372,14 @@ pub struct AgentSpec {
     /// was in, by the id the deck holds for it. `None` for an agent the deck
     /// cannot resume today (a documented gap: OpenCode, Pi, Devin,
     /// Antigravity) and the placeholder; such an agent's restore offers a
-    /// fresh start instead. Codex is a gap too for now (#2492): it reports
-    /// the conversation it reopened only with its first prompt, so a restore
-    /// cannot confirm it came back before the restart note is due.
+    /// fresh start instead. An agent that reports the conversation it
+    /// reopened only with its first prompt (Codex) is confirmed through its
+    /// [`ResumeSpec::witness`] instead (#2492).
     pub resume: Option<&'static ResumeSpec>,
     /// PRD #1790 stage 3: how this agent's own arguments choose a
     /// conversation for a resume, read even where [`Self::resume`] is
     /// `None`, by the launch shim, which resumes by id only when the daemon
-    /// asked it to (it asks only for an agent with [`Self::resume`]). Codex
-    /// keeps its table here for #2492.
+    /// asked it to (it asks only for an agent with [`Self::resume`]).
     pub session_args: Option<&'static ResumeSpec>,
     /// Audit B3/F3: how a Start over is held to a fresh start for this
     /// agent, separately from whether the deck can resume it: the program
@@ -522,7 +522,196 @@ pub struct ResumeSpec {
     valid_id: fn(&str) -> bool,
     conflicting: fn(&[std::ffi::OsString]) -> bool,
     inspecting: fn(&[std::ffi::OsString]) -> bool,
+    /// #2492: how a restore of this agent is confirmed without a model turn,
+    /// for an agent whose own hooks report nothing before its first prompt
+    /// ([`FirstHook::WithFirstPrompt`]). `None`: the first attested hook is
+    /// the confirmation (Claude Code).
+    pub witness: Option<&'static StoreWitness>,
 }
+
+/// #2492: a restore's confirmation read from the agent's own conversation
+/// store, for an agent that reports nothing before its first prompt. The
+/// launch shim, in the agent's real environment and before it starts the
+/// agent, finds the file the agent keeps the conversation in
+/// ([`Self::locate`]) and records its path and length in its
+/// acknowledgement; the daemon then reads only the records appended past
+/// that length, and the restore is confirmed by the first one that says the
+/// agent opened the requested conversation ([`Self::names`]).
+///
+/// An agent can use this when, reopening a conversation by id with no
+/// prompt, it writes a line naming that id into a newline-delimited
+/// file of its own, and when an id it cannot find never leaves it running
+/// in a blank conversation that writes to that same file. A blank agent
+/// (its arguments dropped by a wrapper, or the shim not reached) writes
+/// nothing there, so it is never confirmed.
+#[derive(Debug)]
+pub struct StoreWitness {
+    /// The file the agent keeps conversation `id` in, as its environment
+    /// `env` names it; `None` when it cannot be found exactly once.
+    locate: fn(&HashMap<String, String>, &str) -> Option<std::path::PathBuf>,
+    /// Whether `path`, as the acknowledgement names it, is a file this agent
+    /// keeps conversation `id` in (by its name only).
+    file_names: fn(&std::path::Path, &str) -> bool,
+    /// Whether one line of that file, its newline removed, says the agent
+    /// opened conversation `id`.
+    names: fn(&str, &str) -> bool,
+}
+
+impl StoreWitness {
+    /// The file the agent keeps conversation `id` in, in the environment
+    /// `env`.
+    pub fn locate(&self, env: &HashMap<String, String>, id: &str) -> Option<std::path::PathBuf> {
+        (self.locate)(env, id)
+    }
+
+    /// Whether `path` is named as this agent's file for conversation `id`.
+    pub fn file_names(&self, path: &std::path::Path, id: &str) -> bool {
+        (self.file_names)(path, id)
+    }
+
+    /// Whether `line`, one line of the file, says the agent opened
+    /// conversation `id`.
+    pub fn names(&self, line: &str, id: &str) -> bool {
+        (self.names)(line, id)
+    }
+}
+
+/// The most directory entries [`codex_rollout_for`] looks at, so a huge
+/// sessions tree costs a bounded walk.
+const MAX_CODEX_SESSION_ENTRIES: usize = 200_000;
+
+/// The Codex home Codex reads in `env`: its `CODEX_HOME`, else `.codex` in
+/// its home directory; `None` when that is not an absolute path.
+fn codex_home_in(env: &HashMap<String, String>) -> Option<std::path::PathBuf> {
+    let absolute = |key: &str| {
+        env.get(key)
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_absolute())
+    };
+    match env.get("CODEX_HOME").filter(|v| !v.is_empty()) {
+        Some(_) => absolute("CODEX_HOME"),
+        None => Some(absolute("HOME")?.join(".codex")),
+    }
+}
+
+/// #2492: the rollout file Codex keeps conversation `id` in, in the Codex
+/// home `env` names: `sessions/<year>/<month>/<day>/rollout-<time>-<id>.jsonl`
+/// (measured on Codex 0.164.0). `None` when there is none, or more than one.
+///
+/// Codex's ids are UUIDv7, whose first 48 bits are the conversation's
+/// creation time, so the day folders around that time (a day either side,
+/// for the local time zone Codex names them in) are looked in first; only
+/// when none of them holds it, or the id is not a v7 one, is the whole tree
+/// walked, looking at most [`MAX_CODEX_SESSION_ENTRIES`] entries. A year,
+/// month or day folder may be a link to a folder elsewhere.
+fn codex_rollout_for(env: &HashMap<String, String>, id: &str) -> Option<std::path::PathBuf> {
+    if !is_canonical_uuid(id) {
+        return None;
+    }
+    let sessions = codex_home_in(env)?.join("sessions");
+    let mut found = Vec::new();
+    for day in uuid_v7_days(id) {
+        let Ok(entries) = std::fs::read_dir(sessions.join(&day)) else {
+            continue;
+        };
+        found.extend(
+            entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| codex_rollout_names(path, id))
+                .take(2),
+        );
+    }
+    match found.len() {
+        1 => return found.pop(),
+        0 => {}
+        _ => return None,
+    }
+    let mut seen = 0usize;
+    let mut found = None;
+    let mut dirs = vec![(sessions, 0u8)];
+    while let Some((dir, depth)) = dirs.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            seen += 1;
+            if seen > MAX_CODEX_SESSION_ENTRIES {
+                return None;
+            }
+            let path = entry.path();
+            if depth < 3 {
+                // A link to a folder is followed; the depth bounds a loop.
+                if std::fs::metadata(&path).is_ok_and(|meta| meta.is_dir()) {
+                    dirs.push((path, depth + 1));
+                }
+            } else if codex_rollout_names(&path, id) {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some(path);
+            }
+        }
+    }
+    found
+}
+
+/// The `YYYY/MM/DD` folders, the day before, of and after the creation time
+/// a UUIDv7 `id` carries; none for an id of another version.
+fn uuid_v7_days(id: &str) -> Vec<String> {
+    if id.as_bytes().get(14) != Some(&b'7') {
+        return Vec::new();
+    }
+    let hex: String = id.chars().filter(|c| *c != '-').take(12).collect();
+    let Some(created) = i64::from_str_radix(&hex, 16)
+        .ok()
+        .and_then(chrono::DateTime::from_timestamp_millis)
+    else {
+        return Vec::new();
+    };
+    [-1, 0, 1]
+        .into_iter()
+        .filter_map(|days| created.checked_add_signed(chrono::TimeDelta::days(days)))
+        .map(|at| at.format("%Y/%m/%d").to_string())
+        .collect()
+}
+
+/// Whether `path`'s file name is a Codex rollout of conversation `id`:
+/// `rollout-<anything>-<id>.jsonl`.
+fn codex_rollout_names(path: &std::path::Path, id: &str) -> bool {
+    is_canonical_uuid(id)
+        && path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .and_then(|name| name.strip_prefix("rollout-"))
+            .and_then(|name| name.strip_suffix(".jsonl"))
+            .and_then(|name| name.strip_suffix(id))
+            .is_some_and(|stem| stem.ends_with('-'))
+}
+
+/// Whether a Codex rollout line is a record about conversation `id`: its
+/// `payload.thread_id`. A resumed Codex 0.164.0 appends a
+/// `thread_settings_applied` event carrying it about a second after it
+/// starts, with no prompt typed (measured on #2492); any later record of a
+/// turn in that conversation carries it too.
+fn codex_record_names(line: &str, id: &str) -> bool {
+    let Ok(record) = serde_json::from_str::<serde_json::Value>(line) else {
+        return false;
+    };
+    record
+        .get("payload")
+        .and_then(|payload| payload.get("thread_id"))
+        .and_then(|thread| thread.as_str())
+        == Some(id)
+}
+
+/// #2492: Codex's restore witness, its rollout file.
+pub static CODEX_ROLLOUT_WITNESS: StoreWitness = StoreWitness {
+    locate: codex_rollout_for,
+    file_names: codex_rollout_names,
+    names: codex_record_names,
+};
 
 impl ResumeSpec {
     /// Whether `id` is a session id of this agent's own syntax.
@@ -1283,15 +1472,18 @@ pub static CLAUDE_RESUME: ResumeSpec = ResumeSpec {
     valid_id: is_canonical_uuid,
     conflicting: claude_resume_conflicts,
     inspecting: claude_inspects,
+    witness: None,
 };
 
-/// Codex: `codex resume <id> <its own options>`.
+/// Codex: `codex resume <id> <its own options>`, confirmed from its rollout
+/// file (#2492).
 pub static CODEX_RESUME: ResumeSpec = ResumeSpec {
     program: "codex",
     placement: ResumePlacement::Subcommand("resume"),
     valid_id: is_canonical_uuid,
     conflicting: codex_resume_conflicts,
     inspecting: codex_inspects,
+    witness: Some(&CODEX_ROLLOUT_WITNESS),
 };
 
 /// PRD #211 ([`AgentSpec::status_osc7501`]): how one agent reports its status
@@ -2081,10 +2273,11 @@ pub static CODEX: AgentSpec = AgentSpec {
     first_hook: FirstHook::WithFirstPrompt,
     questions: Some(&CODEX_QUESTIONS),
     status_osc7501: None,
-    // PRD #1790 stage 3: a documented gap (#2492). Codex sends its first
-    // hook only with its first prompt, resumed or not, so a restore can never
-    // confirm the conversation came back before the restart note.
-    resume: None,
+    // #2492: Codex sends its first hook only with its first prompt, resumed
+    // or not, so its restore is confirmed by the record a resumed Codex
+    // appends to the conversation's rollout file when it loads it
+    // ([`CODEX_RESUME`]'s [`StoreWitness`]), with no model turn.
+    resume: Some(&CODEX_RESUME),
     session_args: Some(&CODEX_RESUME),
     fresh_start: Some(&CODEX_FRESH),
 };
@@ -2613,10 +2806,15 @@ mod tests {
         use std::ffi::OsString;
         const ID: &str = "01234567-89ab-4cde-8fab-0123456789ab";
         let claude: &ResumeSpec = spec(&AgentType::ClaudeCode).resume.as_ref().unwrap();
-        // PRD #1790 stage 3 (#2492): the deck does not resume Codex yet, but
-        // keeps its table for the shim and for Start over.
-        assert!(spec(&AgentType::Codex).resume.is_none(), "Codex is a gap");
-        let codex: &ResumeSpec = spec(&AgentType::Codex).session_args.unwrap();
+        // #2492: Codex is resumed, confirmed from its rollout file.
+        let codex: &ResumeSpec = spec(&AgentType::Codex).resume.unwrap();
+        assert!(claude.witness.is_none(), "Claude Code confirms by its hook");
+        assert!(
+            codex
+                .witness
+                .is_some_and(|w| std::ptr::eq(w, &CODEX_ROLLOUT_WITNESS)),
+            "Codex confirms from its rollout file"
+        );
         assert_eq!(claude.program, "claude");
         assert_eq!(claude.placement, ResumePlacement::Flag(&["--resume"]));
         assert_eq!(codex.program, "codex");
@@ -2688,6 +2886,19 @@ mod tests {
         }
         for agent in ALL {
             if let Some(resume) = agent.resume {
+                // #2492: an agent whose hooks report nothing before its
+                // first prompt could never be confirmed by one. `first_hook`
+                // is the doorbell's reading, and Antigravity's says
+                // `BeforePrompt` because its OSC 7501 status reports idle
+                // first, although its hooks too come only with the first
+                // prompt (measured on #2629), so it is named here.
+                let silent_until_prompt = agent.first_hook == FirstHook::WithFirstPrompt
+                    || agent.agent_type == AgentType::Antigravity;
+                assert!(
+                    !silent_until_prompt || resume.witness.is_some(),
+                    "{:?} reports no hook before its prompt and has no witness",
+                    agent.agent_type
+                );
                 assert!(
                     agent
                         .session_args
@@ -2696,6 +2907,115 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// #2492: Codex's restore witness finds the conversation's rollout file
+    /// in the Codex home the environment names (`CODEX_HOME`, else
+    /// `~/.codex`), only once, and accepts only a record naming that thread.
+    #[test]
+    fn codex_witness_finds_the_rollout_and_reads_the_thread_it_names() {
+        const ID: &str = "01a22c97-0fe7-70e1-b272-e6a3747b84e1";
+        const OTHER: &str = "01a22c97-0fe7-70e1-b272-e6a3747b84e2";
+        const OTHER_V4: &str = "01234567-89ab-4cde-8fab-0123456789ab";
+        let witness = &CODEX_ROLLOUT_WITNESS;
+        let home = tempfile::tempdir().unwrap();
+        let day = home.path().join(".codex/sessions/2026/11/30");
+        std::fs::create_dir_all(&day).unwrap();
+        let rollout = day.join(format!("rollout-2026-11-30T13-13-47-{ID}.jsonl"));
+        std::fs::write(&rollout, "{}\n").unwrap();
+        std::fs::write(
+            day.join(format!("rollout-2026-11-30T13-13-48-{OTHER}.jsonl")),
+            "",
+        )
+        .unwrap();
+        let env = |pairs: &[(&str, &std::path::Path)]| {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.display().to_string()))
+                .collect::<HashMap<_, _>>()
+        };
+        let by_home = env(&[("HOME", home.path())]);
+        assert_eq!(witness.locate(&by_home, ID), Some(rollout.clone()));
+        let codex_home = home.path().join(".codex");
+        let by_codex_home = env(&[
+            ("HOME", std::path::Path::new("/nowhere")),
+            ("CODEX_HOME", &codex_home),
+        ]);
+        assert_eq!(witness.locate(&by_codex_home, ID), Some(rollout.clone()));
+        assert_eq!(
+            witness.locate(&env(&[("HOME", std::path::Path::new("/nowhere"))]), ID),
+            None
+        );
+        assert_eq!(
+            witness.locate(&env(&[("CODEX_HOME", std::path::Path::new("rel"))]), ID),
+            None,
+            "a relative CODEX_HOME names no file"
+        );
+        assert_eq!(witness.locate(&by_home, "not-a-uuid"), None);
+        // Two files for one conversation: neither is chosen.
+        std::fs::create_dir_all(day.with_file_name("29")).unwrap();
+        std::fs::write(
+            day.with_file_name("29")
+                .join(format!("rollout-x-{ID}.jsonl")),
+            "",
+        )
+        .unwrap();
+        assert_eq!(witness.locate(&by_home, ID), None);
+
+        // A day folder that is a link to one elsewhere is followed.
+        std::fs::remove_dir_all(day.with_file_name("29")).unwrap();
+        #[cfg(unix)]
+        {
+            let elsewhere = home.path().join("elsewhere");
+            std::fs::create_dir_all(&elsewhere).unwrap();
+            let linked = elsewhere.join(format!("rollout-y-{OTHER_V4}.jsonl"));
+            std::fs::write(&linked, "").unwrap();
+            std::os::unix::fs::symlink(&elsewhere, day.with_file_name("28")).unwrap();
+            assert_eq!(
+                witness.locate(&by_home, OTHER_V4),
+                Some(
+                    day.with_file_name("28")
+                        .join(format!("rollout-y-{OTHER_V4}.jsonl"))
+                )
+            );
+        }
+        // A v7 id is looked for in the day folders of its creation time
+        // first: 0x01a22c970fe7 ms is 2026-11-30.
+        assert_eq!(
+            uuid_v7_days(ID),
+            ["2026/11/29", "2026/11/30", "2026/12/01"].map(String::from)
+        );
+        assert!(uuid_v7_days(OTHER_V4).is_empty(), "not a v7 id");
+
+        assert!(witness.file_names(&rollout, ID));
+        assert!(!witness.file_names(&rollout, OTHER));
+        for name in [
+            format!("{ID}.jsonl"),
+            format!("rollout-{ID}.json"),
+            format!("rollout-x{ID}.jsonl"),
+            format!("other-x-{ID}.jsonl"),
+        ] {
+            assert!(
+                !witness.file_names(std::path::Path::new(&name), ID),
+                "{name}"
+            );
+        }
+
+        let settings = serde_json::json!({
+            "type": "event_msg",
+            "payload": {"type": "thread_settings_applied", "thread_id": ID}
+        });
+        assert!(witness.names(&settings.to_string(), ID));
+        assert!(!witness.names(&settings.to_string(), OTHER));
+        for record in [
+            serde_json::json!({"payload": {"thread_id": 7}}),
+            serde_json::json!({"thread_id": ID}),
+            serde_json::json!({"type": "session_meta", "payload": {"id": ID}}),
+            serde_json::json!([ID]),
+        ] {
+            assert!(!witness.names(&record.to_string(), ID), "{record}");
+        }
+        assert!(!witness.names(&format!("thread_id {ID}"), ID), "not JSON");
     }
 
     /// PRD #1790 stage 3 (audit F3, B3): each agent's arguments that select
