@@ -18276,6 +18276,20 @@ These Node `node:test` scenarios live in `desktop/driver/`, outside the Rust `#[
 - **Does not assert:** real slash-command parsing, recovery while an agent reports busy, Pi-specific integration events, or real models.
 - **Platform coverage:** linux for the composer; mac+linux for OpenCode.
 
+##### fleet-view/typed/021 — The composer probe, not the screen, decides whether text in the box holds a press.
+- **Layer:** L2 native composer, composer probe, real daemon, hooks, CLI and attach, lane 1 (`tests/e2e_typed_delivery.rs`), plus a fast unit case of the input epoch (`src/composer_probe/epoch.rs`).
+- **Agent:** synthetic Claude Code dispatcher drawing a dim next-prompt suggestion, or putting text into its own box with no keys typed; the same stand-in started through a launcher that swaps its executable, so no probe binds.
+- **Asserts:** with a probe, a dim suggestion in an empty box is checked (Ctrl+G reaches the composer), read empty, and the press arrives as one exact pasted turn and reads delivered; text the agent put into its own box is checked, read non-empty, and the press waits input_not_empty with nothing pasted until the box is cleared. Without a probe, text on screen holds the press as input_not_empty with no byte typed, until it is gone. The driver's INFO admission-decision line names the composer source (probe or screen) and carries no box text. In the unit case, only a probe's own empty read, still the last op, marks the box read empty; an untouched box no probe read, a reconcile and a non-empty read do not.
+- **Does not assert:** Claude Code's real suggestion rendering (its style and cursor were not measured), a real agent's Ctrl+G, or desktop drawing.
+- **Platform coverage:** linux.
+
+##### fleet-view/typed/022 — A typed press whose task fails after a write never waits again.
+- **Layer:** fast unit (`src/agent_pty_doorbell.rs`).
+- **Agent:** none; a supervised task that records the press's write stages and then panics.
+- **Asserts:** a task that panics after recording its paste ends left_in_input, and after recording its Enter ends unconfirmed; one that panics before any write, or after a paste the writer refused, goes back to waiting; a task that answers is answered as it said.
+- **Does not assert:** that every write path records its stage (the e2e typed tests exercise those paths without a fault), or a fault on the PTY writer thread itself.
+- **Platform coverage:** mac+linux.
+
 ##### fleet-view/typed/020 — Check again's status lookup reads a press and never sends it.
 - **Layer:** L2 native composer, real daemon, hooks, CLI and attach, lane 1 (`tests/e2e_typed_press_status.rs`).
 - **Agent:** synthetic Claude Code dispatcher.

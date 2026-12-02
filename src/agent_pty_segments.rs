@@ -1496,6 +1496,36 @@ pub(crate) fn tick_probe(
     status: crate::composer_probe::gate::Status,
     now: Instant,
 ) -> TickProbe {
+    probe_decision(input, status, now, false)
+}
+
+/// Issue #2620: [`tick_probe`] for a typed press whose box the screen shows
+/// text in: an untouched box is checked too, since what the screen draws
+/// there may not be input (Claude Code's dim next-prompt suggestion), and
+/// only a read of the box itself can say. A box a probe already read empty
+/// with nothing entered since ([`GenerationInput::read_empty`]) needs no
+/// further check.
+///
+/// [`GenerationInput::read_empty`]: crate::composer_probe::epoch::GenerationInput::read_empty
+#[cfg(target_os = "linux")]
+pub(crate) fn typed_check_probe(
+    input: &crate::composer_probe::epoch::GenerationInput,
+    status: crate::composer_probe::gate::Status,
+    now: Instant,
+) -> TickProbe {
+    if input.read_empty() {
+        return TickProbe::NotDue;
+    }
+    probe_decision(input, status, now, true)
+}
+
+#[cfg(target_os = "linux")]
+fn probe_decision(
+    input: &crate::composer_probe::epoch::GenerationInput,
+    status: crate::composer_probe::gate::Status,
+    now: Instant,
+    untouched_too: bool,
+) -> TickProbe {
     let stranded = input.segments_stranded();
     // An empty read waiting for its keymap re-read (A-20d-1a) is a check
     // still outstanding.
@@ -1515,7 +1545,7 @@ pub(crate) fn tick_probe(
     }
     // Q35-21: an untouched box needs no check; with none outstanding the
     // tick rings as today.
-    if stranded || !input.touched() || !input.probe_due(now) {
+    if stranded || !(untouched_too || input.touched()) || !input.probe_due(now) {
         return TickProbe::NotDue;
     }
     // A due attempt after a failure is the schedule's retry.
@@ -1542,6 +1572,21 @@ impl AgentPtyRegistry {
                 .map(|agent| Arc::clone(agent.bus.input()))
         };
         input.is_some_and(|input| input.has_segments() && input.probe_failing())
+    }
+
+    /// Issue #2620: whether a probe read generation `agent_id`'s box empty
+    /// and nothing has entered it since
+    /// ([`crate::composer_probe::epoch::InputEpoch::read_empty`]); `false`
+    /// with no such agent.
+    pub(crate) fn composer_read_empty(&self, agent_id: &str) -> bool {
+        let input = {
+            let inner = self.inner.lock();
+            inner
+                .agents
+                .get(agent_id)
+                .map(|agent| Arc::clone(agent.bus.input()))
+        };
+        input.is_some_and(|input| input.read_empty())
     }
 
     /// The revcxact review's MEDIUM-2: generation `agent_id`'s pane width
@@ -1586,6 +1631,44 @@ impl AgentPtyRegistry {
     /// untouched box included). A refused retry of
     /// a lapsed probe counts as a failure, as a refused due attempt does.
     pub(crate) fn composer_probe_tick(self: &Arc<Self>, pane_id: &str, agent_id: &str) -> bool {
+        self.composer_probe_ask(pane_id, agent_id, false)
+    }
+
+    /// Issue #2620: the typed driver's check of `agent_id`'s box when its
+    /// screen shows text there, touched or not ([`typed_check_probe`]): as
+    /// [`Self::composer_probe_tick`] otherwise, on the same schedule.
+    pub(crate) fn composer_probe_typed_check(
+        self: &Arc<Self>,
+        pane_id: &str,
+        agent_id: &str,
+    ) -> bool {
+        self.composer_probe_ask(pane_id, agent_id, true)
+    }
+
+    /// Issue #2620: whether the deck can check `agent_id`'s box in `pane_id`
+    /// with the composer probe: the generation has segments and its observer
+    /// is `Armable`. A check may still be refused or fail when asked.
+    pub(crate) fn composer_probe_armable(&self, pane_id: &str, agent_id: &str) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.probe_handles(pane_id, agent_id).is_some_and(|h| {
+                h.bus.input().has_segments()
+                    && h.observer.permission() == crate::composer_probe::Permission::Armable
+            })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (pane_id, agent_id);
+            false
+        }
+    }
+
+    fn composer_probe_ask(
+        self: &Arc<Self>,
+        pane_id: &str,
+        agent_id: &str,
+        typed_check: bool,
+    ) -> bool {
         #[cfg(target_os = "linux")]
         {
             let Some(h) = self.probe_handles(pane_id, agent_id) else {
@@ -1597,7 +1680,13 @@ impl AgentPtyRegistry {
             {
                 return false;
             }
-            let ask = match tick_probe(input, h.gate.gate.status(), Instant::now()) {
+            let status = h.gate.gate.status();
+            let decision = if typed_check {
+                typed_check_probe(input, status, Instant::now())
+            } else {
+                tick_probe(input, status, Instant::now())
+            };
+            let ask = match decision {
                 TickProbe::Outstanding => return true,
                 TickProbe::NotDue => return false,
                 TickProbe::Ask(ask) => ask,
@@ -1622,6 +1711,7 @@ impl AgentPtyRegistry {
                     pane_id = %pane,
                     agent_id = %agent,
                     ?outcome,
+                    typed_check,
                     "doorbell tick probe"
                 );
             });
@@ -1629,7 +1719,7 @@ impl AgentPtyRegistry {
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = (pane_id, agent_id);
+            let _ = (pane_id, agent_id, typed_check);
             false
         }
     }

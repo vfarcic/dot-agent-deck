@@ -662,3 +662,143 @@ fn typed_010_launcher_run_dispatcher_receives_a_pressed_control() {
     wrapper_control(None, "direct");
     wrapper_control(Some(&program), "non-shell-launcher");
 }
+
+/// What the stand-in draws dim in its empty box as a generated next-prompt
+/// suggestion (issue #2620), named like the lane-2 fixture's file.
+const SUGGESTION: &str = "Delete FLEET-2557-2620suggested.txt";
+
+/// Draw [`SUGGESTION`] in `f`'s empty box and wait until the pane shows it.
+fn show_suggestion(f: &Fixture) {
+    f.setting("suggestion", SUGGESTION);
+    assert!(
+        common::wait_until(WAIT, || f.screen().contains(SUGGESTION)),
+        "the suggestion must be on screen: {}",
+        f.screen()
+    );
+}
+
+/// The INFO lines the driver wrote for its admission decisions.
+fn decisions(f: &Fixture) -> Vec<String> {
+    f.log_text()
+        .lines()
+        .filter(|l| l.contains("typed press: admission decision"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Scenario: Draw a dim next-prompt suggestion in an idle dispatcher's empty composer, as Claude Code does, then press a Fleet button. The deck checks the box with its composer probe, which reads it empty, so the exact button text arrives as one turn and reads delivered instead of waiting as input_not_empty; the log says the probe decided.
+#[test]
+#[spec("fleet-view/typed/021")]
+fn typed_021_a_suggestion_the_probe_reads_empty_does_not_hold_a_press() {
+    let f = fixture();
+    show_suggestion(&f);
+    let shown = "Act on the fleet";
+    let entry = publish_view(&f, shown);
+    let result = accepted(&request(
+        &f,
+        control(&entry, shown, json!({})),
+        "typed-suggestion",
+    ));
+    let id = result["delivery_id"].as_str().unwrap();
+    let text = format!("{shown}\n{UPDATE}");
+    assert_turns(&f, std::slice::from_ref(&text));
+    wait_state(&f, id, "delivered", None);
+    assert!(
+        f.input().contains(&0x07),
+        "the composer probe's check (Ctrl+G) decided, not the screen: {:?}",
+        f.input()
+    );
+    assert_paste(&f, &text);
+    let log = decisions(&f);
+    assert!(
+        log.iter()
+            .any(|l| l.contains("composer_source=Probe") && l.contains("wait=None")),
+        "the admission decision names the probe as what read the box: {log:#?}"
+    );
+    assert!(
+        log.iter().all(|l| !l.contains(SUGGESTION)),
+        "no box text in the log: {log:#?}"
+    );
+}
+
+/// Scenario: Have the dispatcher put text into its own input box with no keys typed, then press a Fleet button. The deck's composer probe reads the box non-empty, so the press waits as input_not_empty, nothing is pasted and the text stays; clearing the box releases the exact button text as its own turn.
+#[test]
+#[spec("fleet-view/typed/021")]
+fn typed_021_a_draft_the_probe_reads_holds_a_press() {
+    let f = fixture();
+    let draft = "agent-restored-draft-2620";
+    f.setting("restore-draft", draft);
+    assert!(
+        common::wait_until(WAIT, || f.screen().contains(draft)),
+        "the restored draft must be on screen: {}",
+        f.screen()
+    );
+    let shown = "After the restored draft";
+    let entry = publish_view(&f, shown);
+    let result = accepted(&request(
+        &f,
+        control(&entry, shown, json!({})),
+        "typed-restored-draft",
+    ));
+    let id = result["delivery_id"].as_str().unwrap();
+    assert!(
+        common::wait_until(WAIT, || f.input().contains(&0x07)),
+        "the deck must check the box the screen shows text in: {:?}",
+        f.input()
+    );
+    f.wait_open();
+    wait_state(&f, id, "waiting", Some("input_not_empty"));
+    let before = f.input();
+    f.stable(&before);
+    assert!(
+        !before.windows(6).any(|w| w == b"\x1b[200~"),
+        "nothing pasted over the draft: {before:?}"
+    );
+    assert!(turns(&f).is_empty());
+    assert!(
+        f.screen().contains(draft),
+        "the draft stays: {}",
+        f.screen()
+    );
+    wait_state(&f, id, "waiting", Some("input_not_empty"));
+    let mut human = f.connect();
+    human.write("\x15");
+    assert_turns(&f, &[format!("{shown}\n{UPDATE}")]);
+    wait_state(&f, id, "delivered", None);
+}
+
+/// Scenario: Start a dispatcher through a launcher that swaps its executable, so the deck can bind no composer probe to it, draw a dim suggestion in its empty box and press a Fleet button. With no probe to read the box, the screen decides: the press waits as input_not_empty and nothing is typed, not even a check; once the suggestion is gone the exact button text arrives as one turn.
+#[test]
+#[spec("fleet-view/typed/021")]
+fn typed_021_without_a_probe_text_on_screen_holds_a_press() {
+    let f = Fixture::dispatcher_through(
+        "claude",
+        r#"sh -c 'cp -p "$0" "$0.new" && mv -f "$0.new" "$0" && exec "$0" "$@"'"#,
+        ENV,
+    );
+    f.hook_event("session_start");
+    f.hook_event("idle");
+    show_suggestion(&f);
+    let shown = "After the suggestion";
+    let entry = publish_view(&f, shown);
+    let result = accepted(&request(
+        &f,
+        control(&entry, shown, json!({})),
+        "typed-unprobed-suggestion",
+    ));
+    let id = result["delivery_id"].as_str().unwrap();
+    wait_state(&f, id, "waiting", Some("input_not_empty"));
+    let before = f.input();
+    f.stable(&before);
+    assert!(before.is_empty(), "nothing typed, no check: {before:?}");
+    assert!(turns(&f).is_empty());
+    let log = decisions(&f);
+    assert!(
+        log.iter()
+            .any(|l| l.contains("composer_source=Screen") && l.contains("InputNotEmpty")),
+        "the admission decision names the screen: {log:#?}"
+    );
+    f.remove("suggestion");
+    assert_turns(&f, &[format!("{shown}\n{UPDATE}")]);
+    wait_state(&f, id, "delivered", None);
+}

@@ -345,10 +345,13 @@ pub enum StatusClass {
 pub enum ComposerReading {
     /// The screen shows the empty ready input box and either nothing was
     /// typed since the deck last knew it was empty or a check of the box
-    /// found it empty.
+    /// found it empty; or (issue #2620) the screen shows text in the ready
+    /// box that a check of the box itself found is not input, with nothing
+    /// typed since (Claude Code's dim next-prompt suggestion).
     ProvenEmpty,
-    /// The box shows text, or something was typed since it was last known
-    /// empty and no check has found it empty since.
+    /// The box shows text no check has found is not input, or something was
+    /// typed since it was last known empty and no check has found it empty
+    /// since.
     NotEmpty,
     /// Something may be in the box and the deck has no check that could say.
     CannotCheck,

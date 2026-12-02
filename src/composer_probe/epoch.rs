@@ -157,6 +157,11 @@ pub struct InputEpoch {
     owner: Option<DeckJobId>,
     /// `epoch` couldn't advance. Sticky: touched, and nothing applies.
     exhausted: bool,
+    /// Issue #2620: the epoch at which a probe's own read last proved the box
+    /// empty ([`Self::apply`]). Only a probe's read sets it: the reconciles
+    /// that also make a box untouched infer emptiness from what the agent
+    /// reported, they do not read the box.
+    read_empty_at: Option<u64>,
 }
 
 /// What a probe saw, for [`InputEpoch::apply`] (R3 §3.4).
@@ -219,8 +224,20 @@ impl InputEpoch {
             && !obs.retired;
         if applies {
             self.observed = self.epoch;
+            self.read_empty_at = Some(self.epoch);
         }
         applies
+    }
+
+    /// Issue #2620: whether a probe read the box empty and nothing has entered
+    /// it since: the probe's own byte is still the last op, applied
+    /// ([`Self::apply`]). This is the probe's answer about the input buffer
+    /// itself, which outranks what the screen draws in the box: an agent can
+    /// draw text there that is not input (Claude Code's dim next-prompt
+    /// suggestion), and the screen cannot tell that apart from a draft
+    /// without a measured style.
+    pub fn read_empty(&self) -> bool {
+        !self.exhausted && self.observed == self.epoch && self.read_empty_at == Some(self.epoch)
     }
 
     /// PRD #211 (PR #2370 review, Greptile P1): the agent's own report says
@@ -1762,6 +1779,11 @@ impl GenerationInput {
         self.state.lock_recovering().epoch.touched()
     }
 
+    /// Issue #2620: [`InputEpoch::read_empty`] now.
+    pub fn read_empty(&self) -> bool {
+        self.state.lock_recovering().epoch.read_empty()
+    }
+
     /// PRD #1666 part 3 (Q35-20): attach the generation's segments, which
     /// wait for `agent`'s return path, beside its records. Once, after the
     /// records, and never after retirement.
@@ -3284,6 +3306,7 @@ mod tests {
             last_foreign: 0,
             owner: None,
             exhausted: false,
+            read_empty_at: None,
         };
         assert_eq!(e.record(Some(probe)), u64::MAX);
         assert!(!e.exhausted);
@@ -3295,6 +3318,44 @@ mod tests {
             read_empty: true,
             retired: false,
         }));
+    }
+
+    /// Scenario: Settle a probe that read a new box empty, then let a person's key and an agent's submit report move and reconcile the box, then settle a probe that read it non-empty. Only the probe's own empty read, still the last op, says the box itself is empty; an untouched box no probe read, a reconcile, and a non-empty read do not.
+    #[spec("fleet-view/typed/021")]
+    #[test]
+    fn typed_021_only_a_probe_read_says_the_box_itself_is_empty() {
+        let mut e = InputEpoch::default();
+        assert!(!e.touched() && !e.read_empty(), "no probe read a new box");
+        let probe = DeckJobId(1);
+        let at = e.epoch();
+        e.record(Some(probe));
+        assert!(e.apply(&Observation {
+            probe,
+            admitted_at: at,
+            read_empty: true,
+            retired: false,
+        }));
+        assert!(!e.touched() && e.read_empty(), "the probe read it empty");
+        let key = e.record(None);
+        assert!(e.touched() && !e.read_empty(), "a key entered since");
+        assert!(e.reconcile_last_foreign(key));
+        assert!(
+            !e.touched() && !e.read_empty(),
+            "a reconcile infers the box is empty, it does not read it"
+        );
+        let probe = DeckJobId(2);
+        let at = e.epoch();
+        e.record(Some(probe));
+        assert!(!e.apply(&Observation {
+            probe,
+            admitted_at: at,
+            read_empty: false,
+            retired: false,
+        }));
+        assert!(
+            e.touched() && !e.read_empty(),
+            "the probe read it non-empty"
+        );
     }
 
     /// Scenario: Hand the output classifier the exact `?2026h` token read outside and inside a bracketed paste, which the output grammar never reports but the marker grammar excludes. Only the token outside a paste is a frame.

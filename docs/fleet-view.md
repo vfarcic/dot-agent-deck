@@ -94,7 +94,7 @@ Under the button, a press then reads:
 - **Waiting** and why, with a **Cancel** button. A press made while the dispatcher is working is not lost: it waits its turn and goes in as soon as the reason is gone, one press per turn of the dispatcher, in the order you made them. When what went in starts no turn, such as Claude Code's `/cost`, the next press goes in about ten seconds later. The deck tells that apart from a running turn by the dispatcher's own report that it is busy, so if that report comes more than about ten seconds late, or is lost, while the dispatcher is working, the next press can go into that running turn. The reasons:
   - *the dispatcher is busy*: it is sent when the dispatcher is idle.
   - *the dispatcher is at a prompt or a dialog in its pane*: answer it there.
-  - *you have text in its input box*: submit or clear what you typed in the dispatcher's pane, and the press goes in. The deck never types a press into something you are writing.
+  - *you have text in its input box*: submit or clear what you typed in the dispatcher's pane, and the press goes in. The deck never types a press into something you are writing. A next prompt that Claude Code suggests in grey in an empty input box is not your text: the deck checks the box, and when the check finds it empty, the deck types the press in place of the suggestion. When the deck can't check that dispatcher's box, the press waits for as long as the suggestion shows.
   - *the deck can't check that its input box is empty*: something was typed into the box and the deck has no way to see whether it is empty again. Submit what is there in the dispatcher's pane.
   - *a paste into its pane has not finished*.
   - *the deck can't type into the dispatcher right now*: check its pane.

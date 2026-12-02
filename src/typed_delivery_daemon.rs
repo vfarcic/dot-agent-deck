@@ -694,13 +694,30 @@ fn ring_ledgers(registry: &Arc<AgentPtyRegistry>, pane_id: &str, agent_id: &str)
     crate::fleet_view_store::ring_state(registry, pane_id, agent_id);
 }
 
+/// Issue #2620: what decided a press's composer reading, for the log line a
+/// change of admission decision writes ([`Decision`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ComposerSource {
+    /// The screen alone: the empty ready box, or text in a box no probe can
+    /// check.
+    Screen,
+    /// The composer probe: its read of the box itself, or a check it is
+    /// asked for (or cannot make) because the box shows text or was touched.
+    Probe,
+    /// Something entered the box and the deck has no check that could read
+    /// it.
+    InputHold,
+}
+
 /// The facts one admission reads for `agent_id` in `pane_id`, and whether a
-/// check of a touched box could prove it empty (the composer probe), which
-/// the driver asks for only when nothing else holds the press.
+/// check of the box could prove it empty (the composer probe), which the
+/// driver asks for only when nothing else holds the press.
 struct Read {
     facts: AdmissionFacts,
     hooked: bool,
     probe_could_check: bool,
+    /// What decided `facts.composer`.
+    source: ComposerSource,
     /// The doorbell's clause for why the deck may not type into the
     /// generation, when it may not.
     refused: Option<&'static str>,
@@ -760,24 +777,49 @@ async fn read_facts(
     let input = registry.pane_input_hold(pane_id, agent_id);
     let screen = registry.typed_screen(pane_id, agent_id, hooked);
     let mut probe_could_check = false;
-    let composer = match screen {
-        Some(screen) if screen.shows_text => ComposerReading::NotEmpty,
-        _ if input.draft => {
-            if registry.composer_probe_failing(agent_id) {
-                ComposerReading::CannotCheck
-            } else {
+    let (composer, source) = match screen {
+        // Text in the box on screen is not always input: Claude Code draws
+        // its generated next-prompt suggestion there, dim, in an empty box.
+        // Where the composer probe can read the box itself, its answer
+        // decides: empty once a probe read it so with nothing entered since,
+        // and until then the press waits for the check the driver asks for.
+        // Only where no probe can check the box does the screen decide, and
+        // text there holds the press.
+        Some(screen) if screen.shows_text => {
+            if registry.composer_read_empty(agent_id) {
+                if screen.ready {
+                    (ComposerReading::ProvenEmpty, ComposerSource::Probe)
+                } else {
+                    if status == StatusClass::Idle {
+                        status = StatusClass::NotReady;
+                    }
+                    (ComposerReading::CannotCheck, ComposerSource::Probe)
+                }
+            } else if registry.composer_probe_armable(pane_id, agent_id) {
                 probe_could_check = true;
-                ComposerReading::NotEmpty
+                (ComposerReading::NotEmpty, ComposerSource::Probe)
+            } else {
+                (ComposerReading::NotEmpty, ComposerSource::Screen)
             }
         }
-        _ if input.unchecked.is_some() => ComposerReading::CannotCheck,
-        Some(screen) if screen.ready_empty => ComposerReading::ProvenEmpty,
+        _ if input.draft => {
+            if registry.composer_probe_failing(agent_id) {
+                (ComposerReading::CannotCheck, ComposerSource::Probe)
+            } else {
+                probe_could_check = true;
+                (ComposerReading::NotEmpty, ComposerSource::Probe)
+            }
+        }
+        _ if input.unchecked.is_some() => (ComposerReading::CannotCheck, ComposerSource::InputHold),
+        Some(screen) if screen.ready_empty => {
+            (ComposerReading::ProvenEmpty, ComposerSource::Screen)
+        }
         _ => {
             // No ready input box on screen (a dialog, a start-up screen).
             if status == StatusClass::Idle {
                 status = StatusClass::NotReady;
             }
-            ComposerReading::CannotCheck
+            (ComposerReading::CannotCheck, ComposerSource::Screen)
         }
     };
     if screen.is_some_and(|s| s.dialog) && status == StatusClass::Idle {
@@ -793,6 +835,7 @@ async fn read_facts(
         },
         hooked,
         probe_could_check,
+        source,
         refused,
         admission,
         epoch,
@@ -888,6 +931,58 @@ fn admission_snapshot(
     }
 }
 
+/// Issue #2620: one admission decision for a generation's oldest waiting
+/// typed press: what read its composer, what it read, the agent's status,
+/// and the wait reason (`None`: typed).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Decision {
+    source: ComposerSource,
+    composer: ComposerReading,
+    status: StatusClass,
+    wait: Option<WaitReason>,
+}
+
+/// Issue #2620: the last admission decision the driver logged for each
+/// generation's oldest waiting press, so a decision is logged at INFO once
+/// when it changes, not on every tick: a press that waits says why in the
+/// log the deck keeps by default. No text of the box is logged.
+#[derive(Default)]
+struct Decisions(Mutex<std::collections::HashMap<(String, String), (String, Decision)>>);
+
+impl Decisions {
+    fn note(&self, delivery_id: &str, pane: &str, agent: &str, decision: Decision) {
+        let mut last = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let key = (pane.to_string(), agent.to_string());
+        if last
+            .get(&key)
+            .is_some_and(|(id, seen)| id == delivery_id && *seen == decision)
+        {
+            return;
+        }
+        last.insert(key, (delivery_id.to_string(), decision));
+        drop(last);
+        tracing::info!(
+            target: "doorbell",
+            pane_id = %pane,
+            agent_id = %agent,
+            delivery_id = %delivery_id,
+            composer_source = ?decision.source,
+            composer = ?decision.composer,
+            status = ?decision.status,
+            wait = ?decision.wait,
+            "typed press: admission decision"
+        );
+    }
+
+    /// The generation has no press waiting any more.
+    fn forget(&self, pane: &str, agent: &str) {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&(pane.to_string(), agent.to_string()));
+    }
+}
+
 /// Run the typed-delivery driver for as long as the returned task lives.
 ///
 /// Each turn, for every agent generation with a press that has not ended:
@@ -902,6 +997,7 @@ pub fn spawn_driver(
     state: crate::state::SharedState,
 ) -> tokio::task::JoinHandle<()> {
     let typing: Arc<Mutex<HashSet<(String, String)>>> = Arc::default();
+    let decisions = Decisions::default();
     tokio::spawn(async move {
         loop {
             let open = registry.typed_deliveries().open_generations();
@@ -912,7 +1008,7 @@ pub fn spawn_driver(
             };
             registry.typed_deliveries().changed(wait).await;
             for (pane, agent) in registry.typed_deliveries().open_generations() {
-                drive_one(&registry, &state, &typing, pane, agent).await;
+                drive_one(&registry, &state, &typing, &decisions, pane, agent).await;
             }
         }
     })
@@ -922,6 +1018,7 @@ async fn drive_one(
     registry: &Arc<AgentPtyRegistry>,
     state: &crate::state::SharedState,
     typing: &Arc<Mutex<HashSet<(String, String)>>>,
+    decisions: &Decisions,
     pane: String,
     agent: String,
 ) {
@@ -955,6 +1052,7 @@ async fn drive_one(
     }
     let open = store.open_of(&pane, &agent);
     let Some(first) = open.first() else {
+        decisions.forget(&pane, &agent);
         return;
     };
     if first.state != TypedState::Waiting {
@@ -1001,11 +1099,22 @@ async fn drive_one(
         }
         Admission::Wait(reason) => Some(reason),
     };
+    decisions.note(
+        &first.id,
+        &pane,
+        &agent,
+        Decision {
+            source: read.source,
+            composer: read.facts.composer,
+            status: read.facts.status,
+            wait: reason,
+        },
+    );
     if let Some(reason) = reason {
         if reason == WaitReason::InputNotEmpty && read.probe_could_check {
-            // A touched box a check can read: ask the composer probe, as the
-            // doorbell's tick does before a ring.
-            registry.composer_probe_tick(&pane, &agent);
+            // A box a check can read, touched or showing text: ask the
+            // composer probe, on the schedule the doorbell's tick uses.
+            registry.composer_probe_typed_check(&pane, &agent);
         }
         if store.set_waiting(&pane, &agent, reason) {
             ring_ledgers(registry, &pane, &agent);

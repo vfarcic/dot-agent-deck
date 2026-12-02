@@ -232,6 +232,9 @@ struct AdmissionReads {
     /// The ledger's counters and outstanding set, in one hold.
     marks: crate::ingress_ledger::LedgerMarks,
     frame: txn::Frame,
+    /// Issue #2620: the frame's grid is its profile's ready screen with no
+    /// dialog ([`frame_and_ready`]), whatever its composer shows.
+    ready: bool,
     mode: Result<(), &'static str>,
     anchor: Option<u64>,
     nudge_in_flight: bool,
@@ -490,16 +493,23 @@ impl AgentPtyRegistry {
         let state = generation.bus.state.try_lock().ok()?;
         let store = generation.mode.try_lock().ok()?;
         let epoch = generation.bus.input().epoch();
-        let frame = match &typing {
-            Ok(typing) => txn::Frame {
-                touched: epoch.touched(),
-                ..frame_of(&state, typing.profile, None)
-            },
-            Err(_) => txn::Frame::default(),
+        let (frame, ready) = match &typing {
+            Ok(typing) => {
+                let (frame, ready) = frame_and_ready(&state, typing.profile);
+                (
+                    txn::Frame {
+                        touched: epoch.touched(),
+                        ..frame
+                    },
+                    ready,
+                )
+            }
+            Err(_) => (txn::Frame::default(), false),
         };
         let reads = AdmissionReads {
             marks: ledger.marks(),
             frame,
+            ready,
             mode: generation.mode_now(&store),
             anchor: store.anchor(),
             nudge_in_flight: false,
@@ -824,6 +834,7 @@ impl AgentPtyRegistry {
             anchor,
             nudge_in_flight,
             epoch: admitted_epoch,
+            ready: _,
         } = reads;
         // Idle is one snapshot with `W0` and `J0`: a human ticket outstanding
         // in it refuses the ring, and one admitted after it moves the
@@ -1589,6 +1600,114 @@ pub(super) enum TypedJob {
     Partial,
 }
 
+impl TypedJob {
+    /// Whether none of the job was written.
+    fn wrote_nothing(self) -> bool {
+        !matches!(self, Self::Written | Self::Partial)
+    }
+}
+
+/// Issue #2620: how far one typed press's writes may have gone, kept outside
+/// the supervised task that makes them, so a task that ends without an
+/// answer (a panic) is still answered by what it may have written
+/// ([`TypedProgress::unanswered`]): never back to waiting, and so never
+/// typed again, once any byte of it may be in the box.
+#[derive(Debug, Default)]
+pub(crate) struct TypedProgress(std::sync::atomic::AtomicU8);
+
+/// The furthest write of a typed press that may have started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum TypedStage {
+    /// No job of the press is queued, or every one queued wrote nothing.
+    Nothing = 0,
+    /// The paste is queued or written: some of the text may be in the box.
+    Paste = 1,
+    /// The Enter is queued or written: the text may have been submitted.
+    Enter = 2,
+}
+
+impl TypedProgress {
+    /// Record `stage` as the furthest write that may have started: set before
+    /// a job is queued, and set back once that job is known to have written
+    /// nothing.
+    pub(crate) fn may_have_written(&self, stage: TypedStage) {
+        self.0.store(stage as u8, Ordering::SeqCst);
+    }
+
+    /// The furthest write that may have started.
+    pub(crate) fn stage(&self) -> TypedStage {
+        match self.0.load(Ordering::SeqCst) {
+            0 => TypedStage::Nothing,
+            1 => TypedStage::Paste,
+            _ => TypedStage::Enter,
+        }
+    }
+
+    /// The outcome of a press whose task ended without one: unconfirmed once
+    /// its Enter may have been written, left in the input once only its
+    /// paste may have been, and not typed (waiting again) only while nothing
+    /// may have been written.
+    pub(crate) fn unanswered(&self) -> TypeOutcome {
+        match self.stage() {
+            TypedStage::Enter => TypeOutcome::Unconfirmed,
+            TypedStage::Paste => TypeOutcome::LeftInInput,
+            TypedStage::Nothing => {
+                TypeOutcome::NotTyped(crate::typed_delivery::WaitReason::CannotType)
+            }
+        }
+    }
+}
+
+/// Issue #2620: what [`AgentPtyRegistry::typed_writes`] reads besides its
+/// writer and admission.
+struct TypedWritesFacts<'a> {
+    /// The text the composer showed at admission that a probe proved is not
+    /// input ([`crate::composer_probe::epoch::InputEpoch::read_empty`]), if
+    /// it showed any: the paste's echo has to differ from it.
+    shown_at_admission: Option<String>,
+    /// Where the writes record how far they may have gone.
+    progress: &'a TypedProgress,
+}
+
+/// Ends a typed press's doorbell transaction ([`AgentPtyRegistry::doorbell_txn_end`])
+/// when dropped, so one whose writes panicked still releases a nudge the
+/// transaction deferred.
+struct TypedTxnEnd {
+    registry: Arc<AgentPtyRegistry>,
+    agent: String,
+}
+
+impl Drop for TypedTxnEnd {
+    fn drop(&mut self) {
+        self.registry.doorbell_txn_end(&self.agent);
+    }
+}
+
+/// Issue #2620: run a typed press's transaction `run` as its own task, as a
+/// ring is supervised (the task owns the writer, so a dropped caller does not
+/// release it mid-transaction), and answer for a task that ends without an
+/// outcome by `progress` ([`TypedProgress::unanswered`]).
+pub(crate) async fn supervise_typed<F>(progress: Arc<TypedProgress>, run: F) -> TypeOutcome
+where
+    F: std::future::Future<Output = TypeOutcome> + Send + 'static,
+{
+    match tokio::spawn(run).await {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            let outcome = progress.unanswered();
+            tracing::warn!(
+                target: "doorbell",
+                stage = ?progress.stage(),
+                panicked = error.is_panic(),
+                ?outcome,
+                "typed press task ended without an outcome"
+            );
+            outcome
+        }
+    }
+}
+
 /// Issue #2620 (audit A2, review R11): the pre-first-byte rule a press's
 /// paste is queued under: no person's operation admitted since the
 /// admission's reads (`watermark`), and none outstanding. Not applied to the
@@ -1617,6 +1736,44 @@ pub fn press_paste(text: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Whether `frame`'s composer shows text that is not the agent's measured
+/// empty placeholder, or holds something it does not show.
+fn shows_text(frame: &txn::Frame) -> bool {
+    frame
+        .composer
+        .as_ref()
+        .is_some_and(|c| !c.placeholder && (c.hidden || !c.text.is_empty()))
+}
+
+/// [`frame_of`], and whether its clean grid is `profile`'s ready screen at a
+/// width the profile reads, with no dialog: the structural reading the empty
+/// composer's readiness takes, here for a composer that shows text.
+fn frame_and_ready(
+    state: &AgentBusState,
+    profile: &crate::doorbell_screen::ScreenProfile,
+) -> (txn::Frame, bool) {
+    let epoch = state.evidence.layout_epoch();
+    match state.evidence.clean_frame() {
+        Some(grid) => {
+            let ready = grid.cols >= profile.min_cols
+                && (profile.dialog)(&grid).is_none()
+                && (profile.ready)(&grid);
+            (
+                crate::doorbell_screen::frame(profile, &grid, epoch, true, None),
+                ready,
+            )
+        }
+        None => (
+            txn::Frame {
+                epoch,
+                clean: false,
+                ..txn::Frame::default()
+            },
+            false,
+        ),
+    }
+}
+
 /// What the screen of a generation shows of its input box, through the
 /// profile the doorbell reads it with ([`AgentPtyRegistry::typed_screen`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1628,6 +1785,11 @@ pub struct TypedScreen {
     pub shows_text: bool,
     /// A dialog is on screen.
     pub dialog: bool,
+    /// Issue #2620: the agent's ready screen with its composer, whatever the
+    /// composer shows, and no dialog: what a box a probe read empty
+    /// ([`crate::composer_probe::epoch::InputEpoch::read_empty`]) also needs
+    /// before a press is typed into it while the screen shows text there.
+    pub ready: bool,
 }
 
 impl AgentPtyRegistry {
@@ -1644,18 +1806,15 @@ impl AgentPtyRegistry {
     ) -> Option<TypedScreen> {
         let generation = self.doorbell_generation(pane_id, agent_id)?;
         let typing = self.doorbell_typing(&generation, hook_route).ok()?;
-        let frame = frame_of(&generation.bus.state.lock().unwrap(), typing.profile, None);
+        let (frame, ready) = frame_and_ready(&generation.bus.state.lock().unwrap(), typing.profile);
         if !frame.clean {
             return None;
         }
-        let shows_text = frame
-            .composer
-            .as_ref()
-            .is_some_and(|c| !c.placeholder && (c.hidden || !c.text.is_empty()));
         Some(TypedScreen {
             ready_empty: frame.empty_and_ready(),
-            shows_text,
+            shows_text: shows_text(&frame),
             dialog: frame.dialog.is_some(),
+            ready: ready && frame.composer.is_some() && frame.dialog.is_none(),
         })
     }
 
@@ -1724,17 +1883,21 @@ impl AgentPtyRegistry {
         }
         let registry = Arc::clone(self);
         let text = text.to_string();
-        // Supervised as a ring is: the task owns the writer, so a dropped
-        // caller does not release it mid-transaction.
-        let task = tokio::spawn(async move {
-            registry
-                .run_typed(generation, guard, payload, text, hook_route, admitted)
-                .await
-        });
-        task.await
-            .unwrap_or(TypeOutcome::NotTyped(WaitReason::CannotType))
+        let progress = Arc::new(TypedProgress::default());
+        let run = {
+            let progress = Arc::clone(&progress);
+            async move {
+                registry
+                    .run_typed(
+                        generation, guard, payload, text, hook_route, admitted, progress,
+                    )
+                    .await
+            }
+        };
+        supervise_typed(progress, run).await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn run_typed(
         self: Arc<Self>,
         generation: Generation,
@@ -1743,6 +1906,7 @@ impl AgentPtyRegistry {
         text: String,
         hook_route: bool,
         admitted: TypedAdmissionCheck,
+        progress: Arc<TypedProgress>,
     ) -> TypeOutcome {
         use crate::typed_delivery::WaitReason;
         let pane = generation.pane_id.clone();
@@ -1768,6 +1932,7 @@ impl AgentPtyRegistry {
             typing,
             marks,
             frame,
+            ready,
             mode,
             anchor,
             epoch: admitted_epoch,
@@ -1786,16 +1951,21 @@ impl AgentPtyRegistry {
         if !frame.clean || frame.dialog.is_some() {
             return TypeOutcome::NotTyped(WaitReason::AgentNotReady);
         }
+        // What the composer showed when the press was admitted, when that was
+        // text a probe proved is not input (Claude Code's dim next-prompt
+        // suggestion): the paste's echo is the box showing something else.
+        let mut shown_at_admission = None;
         if !frame.empty_and_ready() {
-            let shows_text = frame
-                .composer
-                .as_ref()
-                .is_some_and(|c| !c.placeholder && (c.hidden || !c.text.is_empty()));
-            return TypeOutcome::NotTyped(if frame.touched || shows_text {
-                WaitReason::InputNotEmpty
+            let text = shows_text(&frame);
+            if text && ready && admitted_epoch.read_empty() {
+                shown_at_admission = frame.composer.as_ref().map(|c| c.text.clone());
             } else {
-                WaitReason::AgentNotReady
-            });
+                return TypeOutcome::NotTyped(if frame.touched || text {
+                    WaitReason::InputNotEmpty
+                } else {
+                    WaitReason::AgentNotReady
+                });
+            }
         }
         let now_ns = crate::input_mode::monotonic_ns().unwrap_or(0);
         if !generation.doorbell.wrapped() {
@@ -1846,6 +2016,12 @@ impl AgentPtyRegistry {
             "typed press: admitted"
         );
         self.doorbell_txn_begin(&agent);
+        // Ends the transaction however `typed_writes` ends, a panic included,
+        // before the writer is released.
+        let txn_end = TypedTxnEnd {
+            registry: Arc::clone(&self),
+            agent: agent.clone(),
+        };
         let outcome = self
             .typed_writes(
                 &generation,
@@ -1856,6 +2032,10 @@ impl AgentPtyRegistry {
                 (marks.watermark, marks.job_mark),
                 &admitted,
                 deadline,
+                TypedWritesFacts {
+                    shown_at_admission,
+                    progress: &progress,
+                },
             )
             .await;
         // The deck's own verified submit leaves the box untouched again, as
@@ -1899,8 +2079,8 @@ impl AgentPtyRegistry {
             chars = text.chars().count(),
             "typed press ended"
         );
+        drop(txn_end);
         drop(guard);
-        self.doorbell_txn_end(&agent);
         outcome
     }
 
@@ -2037,6 +2217,10 @@ impl AgentPtyRegistry {
         (watermark, job_mark): (u64, u64),
         admitted: &TypedAdmissionCheck,
         deadline: Instant,
+        TypedWritesFacts {
+            shown_at_admission,
+            progress,
+        }: TypedWritesFacts<'_>,
     ) -> TypeOutcome {
         use crate::typed_delivery::WaitReason;
         let frame_now = || {
@@ -2062,18 +2246,23 @@ impl AgentPtyRegistry {
             ledger: &generation.ledger,
             watermark,
         };
-        match self
+        progress.may_have_written(TypedStage::Paste);
+        let paste = self
             .typed_job(guard, payload, ring, admitted, Some(first_byte), deadline)
-            .await
-        {
+            .await;
+        if paste.wrote_nothing() {
+            progress.may_have_written(TypedStage::Nothing);
+        }
+        match paste {
             TypedJob::Written => {}
             TypedJob::HumanInput => return TypeOutcome::NotTyped(WaitReason::InputNotEmpty),
             TypedJob::NotWritten => return TypeOutcome::NotTyped(WaitReason::AgentBusy),
             TypedJob::AdmissionLost | TypedJob::Contended => return TypeOutcome::AdmissionLost,
             TypedJob::Partial => return TypeOutcome::LeftInInput,
         }
-        // The echo: the box no longer shows its empty placeholder, and no
-        // dialog opened over it.
+        // The echo: the box no longer shows its empty placeholder, nor the
+        // text a probe proved was not input when the press was admitted, and
+        // no dialog opened over it.
         let echo_until = (Instant::now() + TYPE_ECHO_WAIT).min(deadline);
         loop {
             if !generation.open() {
@@ -2085,10 +2274,13 @@ impl AgentPtyRegistry {
                 if frame.dialog.is_some() {
                     return TypeOutcome::LeftInInput;
                 }
-                if frame
-                    .composer
-                    .as_ref()
-                    .is_some_and(|c| !c.placeholder && (c.hidden || !c.text.is_empty()))
+                if shows_text(&frame)
+                    && shown_at_admission.as_deref().is_none_or(|shown| {
+                        frame
+                            .composer
+                            .as_ref()
+                            .is_some_and(|c| c.hidden || c.text != shown)
+                    })
                 {
                     break;
                 }
@@ -2118,11 +2310,18 @@ impl AgentPtyRegistry {
         if !fit {
             return TypeOutcome::LeftInInput;
         }
-        match self
+        progress.may_have_written(TypedStage::Enter);
+        let enter = self
             .typed_job(guard, b"\r".to_vec(), ring, admitted, None, deadline)
-            .await
-        {
+            .await;
+        if enter.wrote_nothing() {
+            progress.may_have_written(TypedStage::Paste);
+        }
+        match enter {
             TypedJob::Written => {}
+            // The Enter may have reached the agent: the text may have been
+            // submitted, so the press is not reported as left in the box.
+            TypedJob::Partial => return TypeOutcome::Unconfirmed,
             _ => return TypeOutcome::LeftInInput,
         }
         let submit_until = (Instant::now() + TYPE_SUBMIT_WAIT).min(deadline);
@@ -2141,5 +2340,70 @@ impl AgentPtyRegistry {
             }
             real_sleep(STEP).await;
         }
+    }
+}
+
+#[cfg(test)]
+mod typed_supervision_tests {
+    use super::*;
+    use crate::typed_delivery::WaitReason;
+    use spec::spec;
+
+    /// A fault injected into a typed press's task.
+    fn injected() -> TypeOutcome {
+        panic!("injected fault in a typed press's task")
+    }
+
+    /// Run a task that records `stages` as its writes would, in order, and
+    /// then panics; what the supervisor answers for it.
+    async fn panics_after(stages: &[TypedStage]) -> TypeOutcome {
+        let progress = Arc::new(TypedProgress::default());
+        let stages = stages.to_vec();
+        let task = Arc::clone(&progress);
+        supervise_typed(progress, async move {
+            for stage in stages {
+                task.may_have_written(stage);
+            }
+            injected()
+        })
+        .await
+    }
+
+    /// Scenario: Run a typed press's supervised task that records its paste as written and then panics, and one that records its Enter as written and then panics. The first ends left in the input and the second unconfirmed: neither goes back to waiting, so neither can be typed again.
+    #[spec("fleet-view/typed/022")]
+    #[tokio::test]
+    async fn typed_022_a_task_that_fails_after_a_write_never_waits_again() {
+        assert_eq!(
+            panics_after(&[TypedStage::Paste]).await,
+            TypeOutcome::LeftInInput
+        );
+        assert_eq!(
+            panics_after(&[TypedStage::Paste, TypedStage::Enter]).await,
+            TypeOutcome::Unconfirmed
+        );
+        // An Enter the writer refused (nothing of it written) after a
+        // written paste: the text may still be in the box.
+        assert_eq!(
+            panics_after(&[TypedStage::Paste, TypedStage::Enter, TypedStage::Paste]).await,
+            TypeOutcome::LeftInInput
+        );
+    }
+
+    /// Scenario: Run a typed press's supervised task that panics before queueing anything, and one whose paste the writer refused (nothing written) before it panics. Both go back to waiting, since nothing of the press reached the box; a task that answers is answered as it said.
+    #[spec("fleet-view/typed/022")]
+    #[tokio::test]
+    async fn typed_022_a_task_that_fails_before_any_write_waits_again() {
+        let waits = TypeOutcome::NotTyped(WaitReason::CannotType);
+        assert_eq!(panics_after(&[]).await, waits);
+        assert_eq!(
+            panics_after(&[TypedStage::Paste, TypedStage::Nothing]).await,
+            waits
+        );
+        let progress = Arc::new(TypedProgress::default());
+        progress.may_have_written(TypedStage::Enter);
+        assert_eq!(
+            supervise_typed(progress, async { TypeOutcome::Submitted }).await,
+            TypeOutcome::Submitted
+        );
     }
 }
