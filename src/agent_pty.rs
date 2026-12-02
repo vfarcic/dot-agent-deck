@@ -17168,6 +17168,10 @@ impl AgentPtyRegistry {
             );
             return;
         };
+        // Issue #2620: an empty read applied at the keymap re-read is bound
+        // against the screen as it stands then.
+        let weak = Arc::downgrade(&bus);
+        observer.read_screen_with(Box::new(move || weak.upgrade()?.clean_frame()));
         let mut inner = self.inner.lock();
         match inner.agents.get_mut(id) {
             Some(agent) => agent.composer = Some(observer),

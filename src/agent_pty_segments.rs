@@ -1343,14 +1343,16 @@ impl AgentPtyRegistry {
         };
         // Issue #2620: the probe's empty read is bound to what the composer
         // shows on this frame, which the writer arms it on only while it
-        // still stands (`screen_fresh`): the read proves the box empty only
-        // while the screen still shows that.
+        // still stands (`screen_fresh`), and only if the frame its read
+        // applies on shows the same (`epoch::bound_view`): the read proves
+        // the box empty only while the screen still shows that.
         input.segment_shown(
             number,
             frame
                 .as_ref()
                 .filter(|_| surface)
                 .and_then(|grid| crate::doorbell_screen::ComposerShown::of(h.agent.as_ref(), grid)),
+            h.agent.clone(),
         );
         let claim = Arc::new(crate::doorbell_txn::JobClaim::default());
         let section = {

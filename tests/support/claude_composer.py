@@ -21,6 +21,11 @@ Optional fixture knobs (unset by default):
   base.restore-draft (a file; issue #2620): its text becomes the input, as
     when the agent itself puts text into its box with no keys typed, and
     the file is removed.
+  base.clear-on-check (a file; issue #2620): the next Ctrl+G first clears
+    the input and draws the empty box, then hands the editor that empty
+    input, and the file is removed: the agent emptied its box itself just
+    before it read the check, which the deck cannot tell from a box emptied
+    just before the check's byte.
 
   DOT_AGENT_DECK_TEST_COMPOSER_REPORT=1 writes .spawn.json beside base:
     argv and the inherited VISUAL/EDITOR/CLAUDE_ENV_FILE (null means unset).
@@ -237,6 +242,13 @@ while True:
     capture.write(chunk)
     for value in external_edit.tokens(chunk) if external_edit else chunk:
         if value is None:
+            try:
+                os.remove(base + '.clear-on-check')
+            except FileNotFoundError:
+                pass
+            else:
+                composer.clear()
+                redraw()
             drop_suffix = external_edit.invoke(composer)
             redraw()
             if drop_suffix:

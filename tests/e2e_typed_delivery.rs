@@ -832,6 +832,87 @@ fn typed_021_an_earlier_empty_read_does_not_admit_a_press_into_a_restored_draft(
     wait_state(&f, id, "delivered", None);
 }
 
+/// Scenario: Have an idle dispatcher show a draft it put into its own box, check that box with the composer probe while the draft is on screen, and have the dispatcher empty the box itself as it reads the check, so the probe reads it empty; then the dispatcher puts the same draft back with no keys typed, and a Fleet button is pressed. The empty read was admitted on a screen showing the draft but applied on one showing an empty box, so it proves nothing about the restored draft: the deck checks the box again, nothing is pasted, no Enter is written, the draft stays and the press waits as input_not_empty; clearing the box releases the exact button text as its own turn.
+#[test]
+#[spec("fleet-view/typed/021")]
+fn typed_021_an_empty_read_across_a_cleared_and_restored_draft_does_not_admit_a_press() {
+    let f = fixture();
+    let draft = "USER-DRAFT-CLEARED-AND-RESTORED-2620";
+    f.setting("restore-draft", draft);
+    assert!(
+        common::wait_until(WAIT, || f.screen().contains(draft)),
+        "the draft must be on screen when the probe is admitted: {}",
+        f.screen()
+    );
+    f.flag("clear-on-check");
+    let reply = f.probe();
+    assert_eq!(reply["composer_probe"]["outcome"], "written", "{reply}");
+    assert!(
+        common::wait_until(WAIT, || {
+            let (epoch, observed, _) = f.epoch();
+            epoch > 0 && observed == epoch
+        }),
+        "the probe's empty read must settle"
+    );
+    assert!(
+        !f.path("clear-on-check").exists(),
+        "the dispatcher emptied its box as it read the check"
+    );
+    f.wait_open();
+    assert!(
+        !f.screen().contains(draft),
+        "the box was empty when the read applied: {}",
+        f.screen()
+    );
+    let settled = f.epoch();
+    f.setting("restore-draft", draft);
+    assert!(
+        common::wait_until(WAIT, || f.screen().contains(draft)),
+        "the same draft must be back on screen: {}",
+        f.screen()
+    );
+    assert_eq!(
+        f.epoch(),
+        settled,
+        "putting the draft back typed nothing, so the input epoch alone still says the empty read stands"
+    );
+    let checks = |input: &[u8]| input.iter().filter(|b| **b == 0x07).count();
+    let checked = checks(&f.input());
+    let shown = "After the same draft came back";
+    let entry = publish_view(&f, shown);
+    let result = accepted(&request(
+        &f,
+        control(&entry, shown, json!({})),
+        "typed-draft-cleared-and-restored",
+    ));
+    let id = result["delivery_id"].as_str().unwrap();
+    assert!(
+        common::wait_until(WAIT, || checks(&f.input()) > checked),
+        "the deck must check the box again rather than trust the earlier read: {:?}",
+        f.input()
+    );
+    f.wait_open();
+    wait_state(&f, id, "waiting", Some("input_not_empty"));
+    let before = f.input();
+    f.stable(&before);
+    assert!(
+        !before.windows(6).any(|w| w == b"\x1b[200~"),
+        "nothing pasted after the draft: {before:?}"
+    );
+    assert!(!before.contains(&b'\r'), "no Enter written: {before:?}");
+    assert!(turns(&f).is_empty(), "nothing submitted: {:?}", turns(&f));
+    assert!(
+        f.screen().contains(draft),
+        "the draft stays: {}",
+        f.screen()
+    );
+    wait_state(&f, id, "waiting", Some("input_not_empty"));
+    let mut human = f.connect();
+    human.write("\x15");
+    assert_turns(&f, &[format!("{shown}\n{UPDATE}")]);
+    wait_state(&f, id, "delivered", None);
+}
+
 /// Scenario: Start a dispatcher through a launcher that swaps its executable, so the deck can bind no composer probe to it, draw a dim suggestion in its empty box and press a Fleet button. With no probe to read the box, the screen decides: the press waits as input_not_empty and nothing is typed, not even a check; once the suggestion is gone the exact button text arrives as one turn.
 #[test]
 #[spec("fleet-view/typed/021")]
