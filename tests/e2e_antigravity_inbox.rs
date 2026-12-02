@@ -775,7 +775,7 @@ fn reading_reply_007_antigravity_transcript_publishes_only_finished_turns() {
     });
 }
 
-/// Scenario: Delegate from an orchestration to its Antigravity role before its first prompt, holding launch auth and then a permission dialog. Neither accepts input; once OSC reports idle, the role displays its task in the pane scrollback through the doorbell and its real work-done CLI sends the report back to the orchestrator. The same holds for a role a launcher starts, as `devbox run` does: a line printed before `agy`, whose 1.5.21 header is then drawn below it rather than on the first row.
+/// Scenario: Delegate from an orchestration to its Antigravity role before its first prompt, holding launch auth and then a permission dialog. Neither accepts input; once OSC reports idle, the role displays its task in the pane scrollback through the doorbell and its real work-done CLI sends the report back to the orchestrator. The same holds with a client attached whose terminal answers what `agy` asks as it starts, and for a role a launcher starts, as `devbox run` does: a line printed before `agy`, whose 1.5.21 header is then drawn below it rather than on the first row.
 #[spec("orchestration/route/003")]
 #[test]
 fn route_003_antigravity_role_waits_for_idle_and_reports_work_done() {
