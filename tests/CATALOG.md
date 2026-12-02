@@ -1298,9 +1298,9 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 ##### journal/restore/104 — Automatic start over holds a unit's saved task until a person sends it.
 
 - **Layer:** L2 headless daemon and human CLI, lane 1 (`tests/e2e_agent_restore.rs`); desktop action registry (`desktop/src/lib/autoRestore.test.ts`) and Playwright fixture (`desktop/e2e/interrupted-work.spec.ts`).
-- **Agent:** synthetic OpenCode-typed unit, with no ResumeSpec at the test's base.
+- **Agent:** synthetic Devin-typed unit; the fixture asserts a fresh start and no ResumeSpec.
 - **Asserts:** a fresh agent starts in its saved worktree, gets no task or note, leaves the saved task file untouched and closes the item; Send saved task posts once and refuses replay; the desktop control and spoken action share the registry.
-- **Does not assert:** real OpenCode; a failed resume's fallback (`105`).
+- **Does not assert:** real Devin; a failed resume's fallback (`105`).
 - **Platform coverage:** mac+linux.
 
 ##### journal/restore/105 — A failed automatic resume stays interrupted without a fresh fallback.
@@ -1402,7 +1402,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 ##### journal/restore/117 — TUI snapshots respect the crash-loop hold.
 
 - **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`).
-- **Agent:** synthetic non-resumable OpenCode and shell.
+- **Agent:** synthetic non-resumable Devin with bare `exec devin`, and shell; the fixture asserts a fresh start and no ResumeSpec.
 - **Asserts:** a saved agent pane cannot bypass Held after an automatic start over; its saved shell still appears; after removing that agent's launch evidence, a directly sent from_snapshot StartAgent modeling a failed client deferral read is refused by the held daemon, names Interrupted work and starts nothing.
 - **Does not assert:** real agent crashes.
 - **Platform coverage:** mac+linux.
@@ -1418,7 +1418,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 ##### journal/restore/119 — TUI snapshots leave non-resumable interrupted items for a person.
 
 - **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`).
-- **Agent:** synthetic Claude, non-resumable OpenCode and shell.
+- **Agent:** synthetic Claude, non-resumable Devin with bare `exec devin`, and shell; the fixture asserts a fresh start and no ResumeSpec.
 - **Asserts:** an excluded older AgentCannotResume item is never launched by the snapshot; the latest conversation and saved shell run; a latest-run agent missing its launch record gets a planning-time not_restored outcome with the no-launch-record reason and sentence, stays listed, and is not launched when its own pane appears in the saved snapshot.
 - **Does not assert:** manual Start over UI.
 - **Platform coverage:** mac+linux.
@@ -1474,7 +1474,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 ##### journal/restore/126 — Automatic start over needs the old process identity.
 
 - **Layer:** L2 headless daemon and manual start over, lane 1 (`tests/e2e_agent_restore.rs`).
-- **Agent:** synthetic non-resumable OpenCode.
+- **Agent:** synthetic non-resumable Devin; the fixture asserts a fresh start and no ResumeSpec.
 - **Asserts:** a legacy record without pid and start time stays listed with old-process-unknown; manual Start over remains possible.
 - **Does not assert:** real legacy executable compatibility.
 - **Platform coverage:** mac+linux.
@@ -1482,7 +1482,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 ##### journal/restore/127 — Automatic start over refuses an unknown process probe.
 
 - **Layer:** L2 headless daemon and manual start over, lane 1 (`tests/e2e_agent_restore.rs`).
-- **Agent:** synthetic non-resumable OpenCode.
+- **Agent:** synthetic non-resumable Devin; the fixture asserts a fresh start and no ResumeSpec.
 - **Asserts:** pid zero and start zero produce an unknown probe; automatic start over starts nothing and reports old-process-unknown, while manual action remains possible.
 - **Does not assert:** permission-dependent process visibility.
 - **Platform coverage:** mac+linux.
@@ -1506,15 +1506,15 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 ##### journal/restore/130 — Automatic start over refuses a command carrying a task.
 
 - **Layer:** L2 headless daemon, lane 1 (`tests/e2e_agent_restore.rs`).
-- **Agent:** synthetic non-resumable OpenCode.
-- **Asserts:** a bare command starts over waiting without any inbox message; a command of the same type carrying a positional task does not execute again, remains listed and gets command-prompt.
+- **Agent:** synthetic non-resumable Devin; the fixture asserts a fresh start and no ResumeSpec.
+- **Asserts:** bare `exec devin` starts over waiting without any inbox message; `exec devin '<task>'` carries a positional task and does not execute again, remains listed and gets command-prompt. Devin's conservative default grammar treats every argument as a possible task.
 - **Does not assert:** real-agent task execution or manual Start over.
 - **Platform coverage:** mac+linux.
 
 ##### journal/restore/131 — Automatic start over rechecks the old process identity after its barrier.
 
 - **Layer:** L2 headless daemon with the existing restore barrier, lane 1 (`tests/e2e_agent_restore.rs`).
-- **Agent:** synthetic non-resumable OpenCode.
+- **Agent:** synthetic non-resumable Devin; the fixture asserts a fresh start and no ResumeSpec.
 - **Asserts:** loss of the launch record's pid identity after the first eligibility check causes the fresh automatic check to refuse old-process-unknown; no successor starts and the item stays listed.
 - **Does not assert:** an operating-system process probe changing independently of the launch record.
 - **Platform coverage:** mac+linux.
