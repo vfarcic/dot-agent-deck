@@ -1201,6 +1201,69 @@ mod tests {
         }
     }
 
+    /// Issue #2495: Pi and OpenCode are resumed with `--session <id>` in
+    /// front of the user's own arguments, each by its own id syntax;
+    /// arguments a resume cannot be combined with refuse it and leave the
+    /// program's arguments alone, and a version query leaves the request for
+    /// the launch's later call.
+    #[test]
+    fn pi_and_opencode_are_resumed_by_session_before_user_args() {
+        for (program, id, conflicting) in [
+            ("pi", RESUME_ID, "--no-session"),
+            ("opencode", "ses_dcd3fa97affeKRgAjkAjbDbTwm", "mini"),
+        ] {
+            let f = fixture();
+            crate::test_isolation::write_script(f.real.join(program), b"#!/bin/sh\nexit 0\n")
+                .unwrap();
+            let input = ["--model", "mini"];
+            let version = f
+                .plan(
+                    program,
+                    &["--version"],
+                    &resume_env(program, id, "early-token"),
+                )
+                .unwrap();
+            assert_eq!(version.args, os(&["--version"]), "{program}");
+            let acks = f.telemetry.join("resume-acks");
+            assert!(!acks.join("early-token").exists(), "{program}");
+            assert!(!acks.join("early-token.claim").exists(), "{program}");
+
+            let planned = f
+                .plan(program, &input, &resume_env(program, id, "restore-token"))
+                .unwrap();
+            let mut expected = os(&["--session", id]);
+            expected.extend(os(&input));
+            assert_eq!(planned.args, expected, "{program}");
+            assert_resume_env_removed(&planned);
+            assert!(acks.join("restore-token").is_file(), "{program}");
+
+            let refused = f
+                .plan(
+                    program,
+                    &[conflicting],
+                    &resume_env(program, id, "conflict-token"),
+                )
+                .unwrap();
+            assert_eq!(refused.args, os(&[conflicting]), "{program}");
+            assert!(acks.join("conflict-token.refused").is_file(), "{program}");
+
+            let other = if program == "pi" {
+                "ses_dcd3fa97affeKRgAjkAjbDbTwm"
+            } else {
+                RESUME_ID
+            };
+            let invalid = f
+                .plan(
+                    program,
+                    &input,
+                    &resume_env(program, other, "invalid-token"),
+                )
+                .unwrap();
+            assert_eq!(invalid.args, os(&input), "{program}");
+            assert!(acks.join("invalid-token.refused").is_file(), "{program}");
+        }
+    }
+
     /// Scenario: Launch Claude or Codex through the shim with a one-shot resume request, including a shell-script launcher and Codex's embedded arguments. The child receives separate resume arguments, loses the request environment and gets a private exclusive acknowledgement; unrelated launches pass through.
     #[spec("journal/restore/004")]
     #[test]

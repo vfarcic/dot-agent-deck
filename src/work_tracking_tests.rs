@@ -1651,16 +1651,50 @@ fn session_churn_cannot_fill_the_writer_queue() {
 }
 
 /// PRD #1790: Pi's synthetic `<pane>-session` id is not a session Pi could be
-/// resumed into, so it is never written; an OpenCode id is written as
-/// reported.
+/// resumed into, so it is never written. Issue #2495: what is recorded for Pi
+/// and OpenCode is the agent's own id a report carries beside its
+/// `session_id` ([`crate::work_tracking::conversation_of`]), and a report of
+/// theirs without one records nothing.
 #[test]
 fn a_synthetic_pi_session_is_not_written() {
+    use crate::work_tracking::conversation_of;
     assert!(!is_resumable_session(
         &AgentType::Pi,
         Some("p"),
         "p-session"
     ));
-    assert!(!is_resumable_session(&AgentType::Pi, Some("p"), "real-id"));
+    assert!(is_resumable_session(&AgentType::Pi, Some("p"), "real-id"));
+    assert_eq!(
+        conversation_of(&AgentType::Pi, Some("p"), "p-session", Some("real-id")),
+        Some("real-id")
+    );
+    assert_eq!(
+        conversation_of(&AgentType::Pi, Some("p"), "p-session", None),
+        None
+    );
+    assert_eq!(
+        conversation_of(
+            &AgentType::OpenCode,
+            Some("p"),
+            "ses_first",
+            Some("ses_raw")
+        ),
+        Some("ses_raw"),
+        "OpenCode's raw root id, not the folder's first id"
+    );
+    assert_eq!(
+        conversation_of(&AgentType::OpenCode, Some("p"), "ses_first", None),
+        None
+    );
+    assert_eq!(
+        conversation_of(&AgentType::ClaudeCode, Some("p"), "s-1", Some("other")),
+        Some("s-1"),
+        "Claude Code's own session id is the event's"
+    );
+    assert_eq!(
+        conversation_of(&AgentType::Pi, Some("p"), "p-session", Some("p-session")),
+        None
+    );
     assert!(!is_resumable_session(
         &AgentType::ClaudeCode,
         Some("p"),

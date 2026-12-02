@@ -117,6 +117,11 @@ pub(crate) struct OpenCodeHookInput {
     // usual kind.
     #[serde(default, deserialize_with = "lenient_string")]
     turn_origin: Option<String>,
+    // Issue #2495: the raw id of the root session the event is about, which
+    // `opencode --session` resumes by. `session_id` is not it: the plugin
+    // files every later session in a folder under the folder's first one.
+    #[serde(default, deserialize_with = "lenient_string")]
+    agent_session: Option<String>,
     #[serde(flatten)]
     _extra: HashMap<String, Value>,
 }
@@ -3109,6 +3114,18 @@ pub(crate) fn build_opencode_event_with_question(
         }
     }
 
+    // Issue #2495: the conversation OpenCode resumes by, for the journal.
+    if let Some(id) = input
+        .agent_session
+        .as_deref()
+        .and_then(crate::event::plausible_agent_session)
+    {
+        metadata.insert(
+            crate::event::AGENT_SESSION_METADATA_KEY.to_string(),
+            id.to_string(),
+        );
+    }
+
     let mut event = AgentEvent {
         session_id: input.session_id,
         agent_type: AgentType::OpenCode,
@@ -3155,6 +3172,10 @@ pub struct AgentEventDetail {
     pub prompt: Option<String>,
     pub tool_name: Option<String>,
     pub tool_detail: Option<String>,
+    /// Issue #2495: Pi's own session id, recorded as the conversation a
+    /// restore resumes ([`crate::event::AGENT_SESSION_METADATA_KEY`]). An
+    /// implausible id is dropped, never sent.
+    pub agent_session: Option<String>,
 }
 
 /// Build the raw [`AgentEvent`] `dot-agent-deck agent-event` sends for a pane
@@ -3201,6 +3222,16 @@ pub fn build_agent_event_cli(
         background: None,
         background_revision: None,
     };
+    if let Some(id) = detail
+        .agent_session
+        .as_deref()
+        .and_then(crate::event::plausible_agent_session)
+    {
+        event.metadata.insert(
+            crate::event::AGENT_SESSION_METADATA_KEY.to_string(),
+            id.to_string(),
+        );
+    }
     // PRD #1666 (pi_001): the Pi extension hands a deck message over as a
     // prompt of its own — the framing, then the blocks. It is the deck's, not
     // the user's: the daemon labels the card `✉ <subject>` from the ids named
@@ -5137,6 +5168,7 @@ mod tests {
                 prompt: None,
                 tool_name: Some("bash".into()),
                 tool_detail: Some("touch a.txt\necho second line".into()),
+                agent_session: None,
             },
         );
         assert_eq!(event.session_id, "pane-7-session");
@@ -5174,6 +5206,7 @@ mod tests {
                     prompt: Some(prompt.clone()),
                     tool_name: None,
                     tool_detail: None,
+                    agent_session: None,
                 },
             );
             assert_eq!(event.user_prompt, None, "{event:?}");
@@ -5191,6 +5224,7 @@ mod tests {
                 prompt: Some("please fix the build".into()),
                 tool_name: None,
                 tool_detail: None,
+                agent_session: None,
             },
         );
         assert_eq!(
@@ -5223,6 +5257,68 @@ mod tests {
         assert!(event.user_prompt.unwrap().chars().count() < long.chars().count());
     }
 
+    /// Issue #2495: Pi's own session id, sent with `--agent-session`, rides
+    /// the event as its `agent_session`, beside the pane-keyed `session_id`;
+    /// an implausible id is dropped. OpenCode's plugin sends the root
+    /// session's raw id as `agent_session` in its payload.
+    #[test]
+    fn the_agents_own_session_id_rides_the_event() {
+        let id = "01a232be-71af-7657-adc2-22b8a848f425";
+        let event = build_agent_event_cli(
+            "pane-7".into(),
+            None,
+            EventType::Idle,
+            AgentEventDetail {
+                agent_session: Some(id.into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(event.session_id, "pane-7-session");
+        assert_eq!(crate::event::agent_session(&event), Some(id));
+        for bad in ["", "a b", "$(touch x)", &"x".repeat(129)] {
+            let event = build_agent_event_cli(
+                "pane-7".into(),
+                None,
+                EventType::Idle,
+                AgentEventDetail {
+                    agent_session: Some(bad.to_string()),
+                    ..Default::default()
+                },
+            );
+            assert!(
+                !event
+                    .metadata
+                    .contains_key(crate::event::AGENT_SESSION_METADATA_KEY),
+                "{bad:?}"
+            );
+        }
+        let input: OpenCodeHookInput = serde_json::from_str(
+            r#"{"session_id":"ses_first","agent_session":"ses_dcd3fa97affeKRgAjkAjbDbTwm","event":"session.created"}"#,
+        )
+        .unwrap();
+        let event = build_opencode_event(input).unwrap();
+        assert_eq!(event.session_id, "ses_first");
+        assert_eq!(
+            crate::event::agent_session(&event),
+            Some("ses_dcd3fa97affeKRgAjkAjbDbTwm")
+        );
+        let older: OpenCodeHookInput =
+            serde_json::from_str(r#"{"session_id":"ses_first","event":"session.created"}"#)
+                .unwrap();
+        assert_eq!(
+            crate::event::agent_session(&build_opencode_event(older).unwrap()),
+            None
+        );
+        let odd: OpenCodeHookInput = serde_json::from_str(
+            r#"{"session_id":"ses_first","agent_session":7,"event":"session.created"}"#,
+        )
+        .unwrap();
+        assert!(
+            build_opencode_event(odd).is_some(),
+            "a strange shape costs the field, never the event"
+        );
+    }
+
     #[test]
     fn agent_event_cli_drops_blank_detail_and_bounds_tool_text() {
         let event = build_agent_event_cli(
@@ -5234,6 +5330,7 @@ mod tests {
                 prompt: Some("".into()),
                 tool_name: Some("\t".into()),
                 tool_detail: Some("\nsecond".into()),
+                agent_session: None,
             },
         );
         assert!(event.cwd.is_none());
