@@ -2,8 +2,8 @@
 
 //! Real-agent coverage for the fleet view on every agent besides Claude Code
 //! (PRD #2557, CLAUDE.md rule 20): a live interactive dispatcher on Codex,
-//! OpenCode, Pi or Devin, each on a cheap model, started as the desktop's New
-//! agent dialog starts a dispatcher (`start-agent` with
+//! OpenCode, Pi, Devin or Antigravity, each on a cheap model, started as the
+//! desktop's New agent dialog starts a dispatcher (`start-agent` with
 //! `authoring_kind: dispatcher`), so the deck posts its real dispatcher seed.
 //! The test then plays the desktop, as `fleet-view/live/001` does for Claude
 //! Code: it opens Fleet with `RequestFleetView {force: false}` at the catalog
@@ -25,6 +25,8 @@
 //! one.
 
 dot_agent_deck_test_harness::link!();
+#[path = "support/antigravity_live.rs"]
+mod antigravity;
 #[path = "support/codex_inbox_live.rs"]
 mod codex_live;
 #[path = "support/inbox_doorbell.rs"]
@@ -470,6 +472,9 @@ fn compose_and_press(deck: &TuiDeck, dispatcher: Dispatcher) {
     );
     settle("its view");
 
+    // Settling can include a corrected/resubmitted view. Choose the button and
+    // all its binding fields from the view the user sees now, not the first send.
+    let view = typed::current_view(deck, PANE);
     // Press the Delete button as the user, with its exact text.
     let (button_id, text) = prompt_buttons(&view.messages)
         .into_iter()
@@ -551,7 +556,7 @@ fn workdir_ready(deck: &TuiDeck) {
 
 /// Scenario: Start a real interactive Codex on its cheap model as a dispatcher, in Codex's workspace-write sandbox with network access allowed as the docs say, and post it one pending decision, a uniquely named file to keep or delete.
 /// Open Fleet with an ordinary request: the request must reach Codex, which must compose and send a view the deck stores with a PromptButton for the decision.
-/// Press that view's Delete button through typed-press: the exact text plus the updated-view line must have route typed and confirmed delivery, and Codex must delete the file.
+/// After settling, press the current view's Delete button through typed-press: the exact text plus the updated-view line must have route typed and confirmed delivery, and Codex must delete the file.
 #[spec("fleet-view/live/002")]
 #[test]
 fn fleet_view_live_002_codex_dispatcher_composes_the_view_and_acts_on_a_pressed_control() {
@@ -582,7 +587,7 @@ fn fleet_view_live_002_codex_dispatcher_composes_the_view_and_acts_on_a_pressed_
 
 /// Scenario: Start a real interactive OpenCode on its cheap model as a dispatcher, with the deck's OpenCode integration installed, and post it one pending decision, a uniquely named file to keep or delete.
 /// Open Fleet with an ordinary request: the request must reach OpenCode, which must compose and send a view the deck stores with a PromptButton for the decision.
-/// Press that view's Delete button through typed-press: the exact text plus the updated-view line must have route native and confirmed user-turn delivery, and OpenCode must delete the file.
+/// After settling, press the current view's Delete button through typed-press: the exact text plus the updated-view line must have route native and confirmed user-turn delivery, and OpenCode must delete the file.
 #[spec("fleet-view/live/003")]
 #[test]
 fn fleet_view_live_003_opencode_dispatcher_composes_the_view_and_acts_on_a_pressed_control() {
@@ -615,7 +620,7 @@ fn fleet_view_live_003_opencode_dispatcher_composes_the_view_and_acts_on_a_press
 
 /// Scenario: Start a real interactive Pi on its cheap model as a dispatcher, with tool calls approved, and post it one pending decision, a uniquely named file to keep or delete.
 /// Open Fleet with an ordinary request: the request must reach Pi, which must compose and send a view the deck stores with a PromptButton for the decision.
-/// Press that view's Delete button through typed-press: the exact text plus the updated-view line must have route native and confirmed user-turn delivery, and Pi must delete the file.
+/// After settling, press the current view's Delete button through typed-press: the exact text plus the updated-view line must have route native and confirmed user-turn delivery, and Pi must delete the file.
 #[spec("fleet-view/live/004")]
 #[test]
 fn fleet_view_live_004_pi_dispatcher_composes_the_view_and_acts_on_a_pressed_control() {
@@ -640,7 +645,7 @@ fn fleet_view_live_004_pi_dispatcher_composes_the_view_and_acts_on_a_pressed_con
 
 /// Scenario: Start a real interactive Devin on its free model as a dispatcher, with the deck's Devin hooks installed, and post it one pending decision, a uniquely named file to keep or delete; after each deck message type into its pane a request to run dot-agent-deck inbox fetch, as a Devin user does.
 /// Open Fleet with an ordinary request: the request must reach Devin, which must compose and send a view the deck stores with a PromptButton for the decision.
-/// Press that view's Delete button through typed-press: the receipt must name the inbox fallback route, the fetched message must read delivered, and Devin must delete the file.
+/// After settling, press the current view's Delete button through typed-press: the receipt must name the inbox fallback route, the fetched message must read delivered, and Devin must delete the file.
 #[spec("fleet-view/live/005")]
 #[test]
 fn fleet_view_live_005_devin_dispatcher_composes_the_view_and_acts_on_a_pressed_control() {
@@ -663,6 +668,46 @@ fn fleet_view_live_005_devin_dispatcher_composes_the_view_and_acts_on_a_pressed_
             ready_screen: "Ask Devin".into(),
             nudge: Some(DEVIN_FETCH),
             route: Route::Inbox,
+        },
+    );
+}
+
+/// Scenario: Start a real interactive Antigravity dispatcher on cheap Flash with its hooks, credentials and onboarding installed in an isolated HOME, then post a pending keep-or-delete decision.
+/// Open Fleet and wait for Antigravity to compose a version-two view, then choose Delete from the view current after the pane settles.
+/// The press must read typed and delivered as the user's turn, and Antigravity must delete the uniquely named sentinel it left alone before the press.
+#[spec("fleet-view/live/007")]
+#[test]
+fn fleet_view_live_007_antigravity_dispatcher_composes_the_view_and_acts_on_a_pressed_control() {
+    skip_unless!(antigravity::check_antigravity_available());
+    let deck = deck_builder()
+        .with_env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
+        .launch_with_fixture("minimal");
+    workdir_ready(&deck);
+    antigravity::seed_home(deck.home_dir(), deck.workdir())
+        .expect("seed isolated Antigravity HOME");
+    // The shipped Antigravity hooks invoke this installed path, as in its
+    // permissions/delegation scenarios; it must be the branch build under test.
+    let binary = common::contained_deck_binary();
+    let installed = deck.home_dir().join(".local/bin/dot-agent-deck");
+    std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
+    if !installed.exists() && std::fs::hard_link(binary, &installed).is_err() {
+        std::fs::copy(binary, &installed).unwrap();
+    }
+    install_hooks(&deck, "antigravity");
+    let model = antigravity::antigravity_test_model();
+    compose_and_press(
+        &deck,
+        Dispatcher {
+            label: "antigravity",
+            agent_type: "antigravity",
+            command: format!(
+                "exec agy --mode auto --dangerously-skip-permissions --model '{}'",
+                model.replace('\'', "'\\''")
+            ),
+            env: vec![],
+            ready_screen: "? for shortcuts".into(),
+            nudge: None,
+            route: Route::Typed,
         },
     );
 }

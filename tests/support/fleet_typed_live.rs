@@ -2,8 +2,28 @@
 
 use crate::common::TuiDeck;
 use dot_agent_deck::daemon_client::{DaemonClient, GatedQuery};
-use dot_agent_deck::fleet_view_store::{FleetDelivery, UPDATED_VIEW_LINE};
+use dot_agent_deck::daemon_protocol::AttachRequest;
+use dot_agent_deck::fleet_view_store::{FleetDelivery, FleetViewSnapshot, UPDATED_VIEW_LINE};
 use dot_agent_deck::typed_delivery::{Route, TypedPressRequest, TypedPressResult};
+
+/// Read what the user sees immediately before choosing a control. A dispatcher
+/// can resend its view while its pane settles, so the first composed snapshot
+/// is not necessarily the view the user presses in. Keep its revision, identity,
+/// component and text together; never update only a saved request's revision.
+pub fn current_view(deck: &TuiDeck, pane: &str) -> FleetViewSnapshot {
+    let response =
+        crate::common::attach_request_on(deck.attach_socket_path(), &AttachRequest::ListFleetViews)
+            .expect("read the Fleet view shown at press time");
+    assert!(response.ok, "ListFleetViews refused: {:?}", response.error);
+    response
+        .fleet_views
+        .expect("ListFleetViews answers fleet_views")
+        .dispatchers
+        .into_iter()
+        .find(|entry| entry.dispatcher_pane_id == pane)
+        .and_then(|entry| entry.view)
+        .expect("the composed view remains visible at press time")
+}
 
 pub fn press(
     deck: &TuiDeck,

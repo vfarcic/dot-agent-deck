@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 
 use common::TuiDeck;
 use dot_agent_deck::daemon_protocol::AttachRequest;
-use dot_agent_deck::fleet_view_store::{FleetDispatcher, FleetViewList, FleetViewSnapshot};
+use dot_agent_deck::fleet_view_store::{FleetDispatcher, FleetViewList};
 use dot_agent_deck::inbox::{Sender, StateName};
 use dot_agent_deck::typed_delivery::{PressSource, Route, TypedPressRequest};
 use serde_json::{Value, json};
@@ -210,7 +210,6 @@ struct LiveFleet {
     sentinel_name: String,
     guidance_marker: String,
     guidance: String,
-    view: FleetViewSnapshot,
 }
 
 #[derive(Clone, Copy)]
@@ -226,9 +225,10 @@ enum Launch {
 // waits for: the dashboard and the four new-pane form steps at the harness's
 // 30 each (150), ready 90, settle 30, the directive's submission (the harness's
 // 20, load-scaled to at most 120), settle 30, the idle listing 15, request 45,
-// composed view 120 and reference check 20: 620. live/001 adds delivery 45,
-// effect 60 and repaint 90; live/006 adds settle 30, delivery 45 and revised
-// view 120. Each comes to 815 s, leaving 85 s for spawning the deck and Claude
+// composed view 120 and reference check 20: 620. live/001 adds settle 30,
+// delivery 45, effect 60 and repaint 90; live/006 adds settle 30, delivery 45
+// and revised view 120. The press comes to 845 s and the message to 815 s,
+// leaving at least 55 s for spawning the deck and Claude
 // Code, credential imports and socket round trips. Valid runs on 2026-11-30
 // took 52-63 s end to end, with the view stored 13-15 s after the request.
 /// The seeded dispatcher showing and its seed read acknowledged.
@@ -589,12 +589,11 @@ fn compose_live_fleet(launch: Launch) -> LiveFleet {
         sentinel_name,
         guidance_marker,
         guidance,
-        view,
     }
 }
 
 /// Scenario: Open a real Haiku dispatcher in its ordinary interactive UI in a repository whose guidance asks for an Item with a unique summary marker; idle fleet listings must send it nothing.
-/// Request catalog version two and check the Item, its recommendation and deck-checked issue reference, then press Delete through typed delivery.
+/// Request catalog version two and check the Item, its recommendation and deck-checked issue reference, then press Delete from the current view after settling through typed delivery.
 /// Claude's transcript must record the exact press and updated-view line as a user turn without inbox framing; the receipt reads delivered, the sentinel is deleted and a newer view arrives without another refresh or message.
 #[spec("fleet-view/live/001")]
 #[test]
@@ -604,7 +603,7 @@ fn fleet_view_live_001_real_dispatcher_composes_the_view_and_acts_on_a_pressed_c
 }
 
 /// Scenario: Start a real interactive Haiku dispatcher through a shell launcher with its Claude agent type explicitly declared, then request the guided version-two Item and press Delete.
-/// The receipt must read typed and delivered, Claude's transcript must contain the exact pressed text and updated-view line as a user turn, and the sentinel must disappear before a newer view arrives.
+/// After settling, choose Delete from the current view: the receipt must read typed and delivered, Claude's transcript must contain the exact pressed text and updated-view line as a user turn, and the sentinel must disappear before a newer view arrives.
 #[spec("fleet-view/live/001")]
 #[test]
 fn fleet_view_live_001_launcher_dispatcher_receives_a_pressed_control_as_a_user_turn() {
@@ -619,9 +618,10 @@ fn press_live_fleet(launch: Launch) {
         agent,
         pane,
         sentinel_name,
-        view,
         ..
     } = &fixture;
+    settle_dispatcher(deck, agent, "the initial composition");
+    let view = typed::current_view(deck, pane);
     let sentinel = deck.workdir().join(sentinel_name);
     let item = components(&view.messages)
         .find(|component| component["component"] == "Item")
