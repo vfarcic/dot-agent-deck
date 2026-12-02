@@ -341,9 +341,9 @@ mod tests {
         assert_eq!(read[0].pid, pid);
         assert_eq!(read[0].uid, own);
         // Another process of its user without `CAP_SYS_PTRACE` is refused
-        // its environment (as uid 1000 on the dev box and in RWX). Whether
+        // its environment (as uid 1000 on the dev box and in a container). Whether
         // root, or a holder of that capability, is refused varies (root
-        // without it read the environment in RWX, and a security module
+        // without it read the environment in a container, and a security module
         // can refuse one with it), so there the expected result is what
         // reading it directly gives.
         let readable =

@@ -24,7 +24,7 @@ gh api repos/vfarcic/dot-agent-deck/rules/branches/main \
 ```
 
 - `reviewDecision` is `APPROVED`, for this head. A commit pushed after the approval voids it (`dismiss_stale_reviews_on_push`); a `gh pr update-branch` merge is the measured exception (the overlap check below).
-- **Every required context passed for this head.** Take the list from the ruleset, not from this file: it changes, and `RWX: linux` is the Linux verdict when `.github/ci-backend` says `rwx` (docs/develop/rwx.md). A job that skipped itself counts as passed, which is how `build-windows` (`if: false`) and the side the CI switch turned off report. The rollup holds two shapes: check runs (`name`, `conclusion`) and commit statuses (`context`, `state`), and RWX reports as the second, so read both. Right after a push the rollup can hold only the checks that have registered so far: nothing pending, and every required context present.
+- **Every required context passed for this head.** Take the list from the ruleset, not from this file: it changes. A job that skipped itself counts as passed, which is how `build-windows` (`if: false`) and a pull request's `build-macos` report. The rollup holds two shapes: check runs (`name`, `conclusion`) and commit statuses (`context`, `state`), so read both. Right after a push the rollup can hold only the checks that have registered so far: nothing pending, and every required context present.
 - **Nothing failing, required or not**, that you have not read and can explain. An advisory red is not a merge blocker, but it is a red you have met (CLAUDE.md rule 6).
 - `mergeStateStatus` is not `DIRTY`. A conflict is the calling skill's to resolve (merge `origin/main` into the branch, run the gates, push), and the approval has to be re-cast after that push.
 

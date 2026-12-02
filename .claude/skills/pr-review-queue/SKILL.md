@@ -123,7 +123,7 @@ Print every included PR with **number, title, author, whether it is the runner's
 
 Then **ask how many to dispatch**, recommending **2–3**. Do not assume "all of them", and do not offer "all" as the recommended option.
 
-Each unit that verifies runs `/verify-pr`, which since issue #502 **reads** the PR's `e2e-deterministic` CI run (or its `RWX: linux` status, when `.github/ci-backend` says `rwx`) rather than reproducing lane 1 locally — so a verification is now dominated by the release build, `test-fast` and the windows cross-check rather than by tens of minutes of PTY time. It still builds its own multi-GB `target/`, and a unit may opt into a local lane-1 run with `--e2e` where CI's is missing. How much of that to spend at once is the user's call, not yours. Some of that need not land here at all: `ci.yml` is `workflow_dispatch`-able, so a unit working on **its own** branch can run the full matrix on GitHub's runners ([`docs/develop/ci-on-demand.md`](../../../docs/develop/ci-on-demand.md)). It relieves no gate — CLAUDE.md rule 2's run before a commit exists — and it buys nothing at all on someone else's PR, where the run already exists and is the unit's to read rather than to restart.
+Each unit that verifies runs `/verify-pr`, which since issue #502 **reads** the PR's `e2e-deterministic` CI run rather than reproducing lane 1 locally — so a verification is now dominated by the release build, `test-fast` and the windows cross-check rather than by tens of minutes of PTY time. It still builds its own multi-GB `target/`, and a unit may opt into a local lane-1 run with `--e2e` where CI's is missing. How much of that to spend at once is the user's call, not yours. Some of that need not land here at all: `ci.yml` is `workflow_dispatch`-able, so a unit working on **its own** branch can run the full matrix on GitHub's runners ([`docs/develop/ci-on-demand.md`](../../../docs/develop/ci-on-demand.md)). It relieves no gate — CLAUDE.md rule 2's run before a commit exists — and it buys nothing at all on someone else's PR, where the run already exists and is the unit's to read rather than to restart.
 
 **The count is a security decision, not only a cost one.** N units means N concurrent agents, N independent chances for the untrusted-content problem in step 5 to land, and N simultaneous `cargo build` / `nextest` / `xtask` runs over code nobody has read yet. That is what a "just do all of them" answer is really buying.
 
@@ -406,11 +406,11 @@ EXACTLY AS PUSHING IS — a rerun and a dispatch are the same act by two names.
     re-runs only what broke, with no commit. And the full matrix can run on
     GitHub's runners instead of this box: reach for it when the box is
     loaded, when a change needs build-macos, or as a sweep after your fixes,
-    never as a per-edit gate. Sweep only the half you are missing: with a
-    working `rwx` login, `rwx run .rwx/ci.yml` for the Linux half and
+    never as a per-edit gate. Sweep only the half you are missing:
     `gh workflow run ci.yml --ref <headRefName> -f linux_jobs=false` for
-    build-macos alone; without one, `gh workflow run ci.yml --ref <headRefName>`,
-    with `-f build_macos=false` when your gates ran `cargo test-fast` on macOS
+    build-macos alone, since the PR runs the Linux jobs itself, or
+    `gh workflow run ci.yml --ref <headRefName>` for the whole matrix, with
+    `-f build_macos=false` when your gates ran `cargo test-fast` on macOS
     and the change leaves `build-macos`'s own job alone. Take the run id from
     the URL it prints, not from a listing. It relieves no gate:
     `cargo xtask affected-checks --run` stays the gate before every commit.

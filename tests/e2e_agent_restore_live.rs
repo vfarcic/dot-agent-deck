@@ -1,7 +1,7 @@
 #![cfg(all(feature = "e2e", feature = "e2e-live"))]
 #![cfg(unix)]
 
-//! Real-agent conversation restore coverage. Lane 2 only, never CI/RWX.
+//! Real-agent conversation restore coverage. Lane 2 only, never CI.
 //! Real interactive agents, no print/exec mode and no prompt in saved argv.
 //! Both daemon lifetimes share a scratch HOME as well as a journal state dir:
 //! otherwise the resumed agent cannot find its persisted conversation.

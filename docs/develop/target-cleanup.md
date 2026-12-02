@@ -47,7 +47,7 @@ cargo xtask clean-targets --apply                          # delete every idle t
 cargo xtask clean-targets --apply --min-idle 120 --min-size 60   # delete only big trees idle for two hours
 ```
 
-It runs on macOS and Linux and needs `lsof` (`scripts/box/bootstrap.sh` installs it on a box). Run it locally even when `DAD_REMOTE_EXEC=rwx` is set: it acts on this machine's disk, so running it in an RWX sandbox would look at the sandbox's.
+It runs on macOS and Linux and needs `lsof` (`scripts/box/bootstrap.sh` installs it on a box). It acts on this machine's disk.
 
 ## Where it runs
 

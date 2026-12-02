@@ -381,8 +381,6 @@ Two things `/prd-full` cannot supply on its own, both of which the task must:
 - **The isolation is already done.** `/prd-full` aborts unless given both `prdNumber` and `mode`, and `mode: worktree` would invoke `/worktree-prd`, whose `create.sh` cuts a *second* worktree at `../<repo>-prd-<n>-<title-slug>` off a freshly fetched `origin/main` — outside the pane's cwd and outside anything the deck tracks. `mode: branch` is the answer, plus an explicit instruction to skip the branch-creation steps, since the unit is already on `agent/dispatch-prd-<n>`.
 - **Nobody may be watching when it finishes.** Its completion report reaches the pane that dispatched it, which may be unattended, so the notification block below is how the user hears that it stopped, and is the reason this shape needs a task at all beyond one sentence.
 
-<!-- The RWX bullet in the task below is a deliberate copy of docs/develop/rwx.md's "For agents": a dispatched unit cannot follow a link back to this skill. Keep it, issue-queue's gates bullet and rwx.md naming the same commands. -->
-
 ```
 Run PRD #<n> end to end in this worktree.
 
@@ -437,33 +435,13 @@ GATES — CLAUDE.md is the authority, this is the summary:
   rather than reproducing it. Say this explicitly in the unit, because an agent
   reading an older PRD will otherwise run the full tier for tens of minutes on
   its own initiative.
-- When `DAD_REMOTE_EXEC=rwx` is set in your environment
-  (docs/develop/rwx.md): the helper already runs its cargo commands in an RWX
-  sandbox, and every OTHER cargo command that compiles (a build, a
-  `cargo check` or `cargo clippy` run outside the helper, a
-  `cargo test-e2e` run, and a `cargo test-fast` or `cargo nextest` run
-  filtered to a single test, since a filter narrows what runs, not what compiles) goes
-  through `rwx sandbox exec -- <command>`, `cargo mutants` included (do not
-  raise its `--jobs`), so the compile leaves this shared machine. An e2e
-  test run there goes through `scripts/rwx-export-root.sh`
-  (`rwx sandbox exec -- scripts/rwx-export-root.sh cargo test-e2e <filter>`):
-  without it the sandbox fails e2e tests that pass in CI
-  (docs/develop/rwx.md, "The export chain"). Split a
-  command that could run past 30 minutes into several execs
-  (`cargo mutants --shard k/n`, test filters): RWX kills one exec at 30
-  minutes and stops the sandbox with it. Do not run
-  `rwx sandbox stop`: the agents in this worktree share the sandbox, a stop
-  kills a command one of them is running in it, and it stops itself after
-  five idle minutes. If `rwx whoami` fails, run it locally and say so in your
-  report. Anything that reaches a real agent (`cargo test-e2e-live`, or any
-  command with the `e2e-live` feature) stays local.
 - The full matrix can also run on GitHub's runners, and it RELIEVES NO GATE
   above: the helper stays the per-task gate. Use it after a push, for what no
   local gate covers (build-macos above all) or when the box is busy, never as
-  the per-edit gate. Sweep only the half you are missing: with a working `rwx`
-  login, `rwx run .rwx/ci.yml` for the Linux half and
+  the per-edit gate. Sweep only the half you are missing:
   `gh workflow run ci.yml --ref <branch> -f linux_jobs=false` for build-macos
-  alone; without one, `gh workflow run ci.yml --ref <branch>`, with
+  alone, since the pull request runs the Linux jobs itself, or
+  `gh workflow run ci.yml --ref <branch>` for the whole matrix, with
   `-f build_macos=false` when your gates ran `cargo test-fast` on macOS and
   the change leaves build-macos's own job alone. Take the run id from the URL
   it prints. It covers neither lane 2 nor anything you
@@ -633,8 +611,8 @@ lifecycle, and it covers what /prd-full does not.
   chat_id and has no inbound path, so those two rules hold by construction.
 - The full matrix can run on GitHub's runners, and it is yours to pass on.
   After a push, `gh workflow run ci.yml --ref agent/dispatch-prd-<n>` runs it
-  there; sweep only the half that is missing (`rwx run .rwx/ci.yml` for Linux,
-  `-f linux_jobs=false` or `-f build_macos=false` on the dispatch, per
+  there; sweep only the half that is missing (`-f linux_jobs=false`
+  or `-f build_macos=false` on the dispatch, per
   docs/develop/ci-on-demand.md's table). Use it for what no local gate covers
   (build-macos above all), never as a worker's per-edit gate. It relieves NO
   gate a worker owes: `cargo xtask affected-checks --run` is still the gate
