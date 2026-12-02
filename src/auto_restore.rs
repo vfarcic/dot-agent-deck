@@ -2581,6 +2581,9 @@ mod tests {
                     "opencode run 'fix the tests'",
                     "opencode --prompt 'fix the tests'",
                     "opencode --model a/b --prompt=x",
+                    // B4-N1: an inspection answer excuses no task.
+                    "opencode --cors debug 'Run ./deploy.sh'",
+                    "opencode --agent session --prompt 'Run ./deploy.sh'",
                 ],
             ),
             (
@@ -2598,6 +2601,7 @@ mod tests {
                     "pi @task.md",
                     "pi --model=gpt-6.1-sol",
                     "pi --plan",
+                    "pi --name list --approve 'Run ./deploy.sh'",
                 ],
             ),
         ] {

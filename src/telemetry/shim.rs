@@ -594,8 +594,10 @@ fn unable(
 /// anything else happens to it, whatever the outcome: an id that is not of
 /// the agent's syntax, or the agent's own `args` choosing another
 /// conversation or command, publishes the refused acknowledgement and gives
-/// none. For an automatic request, anything that keeps it from being checked
-/// or applied is a refusal too ([`unable`]).
+/// none. For an automatic request the prompt check comes first: a call it
+/// counts as a task is refused, an inspection or not (B4-N1), and anything
+/// that keeps the request from being checked or applied is a refusal too
+/// ([`unable`]).
 #[cfg(unix)]
 fn resume_args(
     name: &str,
@@ -608,10 +610,12 @@ fn resume_args(
         .iter()
         .filter_map(|spec| spec.session_args)
         .find(|resume| resume.program == name);
-    if spec.is_some_and(|spec| spec.inspects(args)) {
+    let prompts = spec.is_some_and(|spec| spec.prompts(args));
+    // B4-N1: an inspection answer never exempts an automatic request from the
+    // prompt check.
+    if !(request.automatic && prompts) && spec.is_some_and(|spec| spec.inspects(args)) {
         return Ok(Vec::new());
     }
-    let prompts = spec.is_some_and(|spec| spec.prompts(args));
     let Some(token) = request.token.as_deref().filter(|t| is_resume_token(t)) else {
         return unable(request, prompts, false);
     };
@@ -658,9 +662,9 @@ struct RequestRefused;
 /// accepts, applied (`<token>`) otherwise. K1: an automatic request is first
 /// refused ([`REFUSED_COMMAND_PROMPT`]) for `args` that give the agent a task
 /// or run it without a person ([`crate::agent_registry::FreshSpec::prompts`]),
-/// and each refusal of it, and anything that keeps it from being checked or
-/// applied ([`unable`]), runs nothing. Any other program the shim stands
-/// in front of that is started meanwhile with arguments that select a
+/// before they are read as an inspection, and each refusal of it, and
+/// anything that keeps it from being checked or applied ([`unable`]), runs
+/// nothing. Any other program the shim stands in front of that is started meanwhile with arguments that select a
 /// conversation claims the token too, and refuses it: the launch reached an
 /// agent's old conversation, whichever agent it is. A program started after
 /// the token was claimed finds it spent and is not checked. `name` is the
@@ -692,10 +696,13 @@ fn fresh_args(
         spec.inspects(args)
     };
     let selects = spec.selects(args);
-    if request.agent.is_none() || inspects || !(named || selects) {
+    let prompts = named && spec.prompts(args);
+    // B4-N1: as for a resume, an inspection answer never exempts an automatic
+    // request from the prompt check.
+    let passed_over = inspects && !(request.automatic && prompts);
+    if request.agent.is_none() || passed_over || !(named || selects) {
         return Ok(Vec::new());
     }
-    let prompts = named && spec.prompts(args);
     let Some(token) = request.token.as_deref().filter(|t| is_resume_token(t)) else {
         return unable(request, prompts, false);
     };
@@ -1812,6 +1819,92 @@ mod tests {
         );
     }
 
+    /// B4-N1: an automatic request is held to the prompt check before anything
+    /// reads its arguments as an inspection, so an option's value that names a
+    /// managing subcommand (`pi --name list ... '<task>'`) does not run the
+    /// task, for a resume or a start over. A person's request keeps the order
+    /// it had: an inspection runs unchanged and leaves the request.
+    #[test]
+    fn an_automatic_request_is_checked_for_a_task_before_an_inspection() {
+        const TASK: &str = "Run ./deploy.sh";
+        for (program, id, args) in [
+            ("pi", RESUME_ID, vec!["--name", "list", "--approve", TASK]),
+            ("pi", RESUME_ID, vec!["--myflag", "list", TASK]),
+            ("pi", RESUME_ID, vec!["list"]),
+            (
+                "opencode",
+                "ses_dcd3fa97affeKRgAjkAjbDbTwm",
+                vec!["--cors", "debug", TASK],
+            ),
+            (
+                "opencode",
+                "ses_dcd3fa97affeKRgAjkAjbDbTwm",
+                vec!["--agent", "session", "--prompt", TASK],
+            ),
+            (
+                "opencode",
+                "ses_dcd3fa97affeKRgAjkAjbDbTwm",
+                vec!["session", "list"],
+            ),
+        ] {
+            for fresh in [false, true] {
+                let f = fixture();
+                let mut request = resume_env(program, id, "auto-token");
+                if fresh {
+                    request = env(&[
+                        (FRESH_AGENT_ENV, program),
+                        (FRESH_SESSION_ENV, RESUME_ID),
+                        (FRESH_TOKEN_ENV, "auto-token"),
+                    ]);
+                }
+                crate::test_isolation::write_script(f.real.join(program), b"#!/bin/sh\nexit 0\n")
+                    .unwrap();
+                request.insert(RESUME_AUTOMATIC_ENV.into(), "1".into());
+                assert_eq!(
+                    f.plan(program, &args, &request),
+                    Err(Refused::Withheld),
+                    "{program} {args:?} fresh={fresh}"
+                );
+                let acks = open_acks(&f.shim, true).unwrap();
+                assert_eq!(
+                    ack_outcome(&acks, "auto-token"),
+                    crate::work_journal::ShimOutcome::CommandPrompt,
+                    "{program} {args:?} fresh={fresh}"
+                );
+            }
+        }
+        // A person's: a genuine inspection runs unchanged, claiming nothing;
+        // the same value of an option is not one, and resumes.
+        for (program, id, inspection) in [
+            ("pi", RESUME_ID, vec!["list"]),
+            ("pi", RESUME_ID, vec!["--version"]),
+            (
+                "opencode",
+                "ses_dcd3fa97affeKRgAjkAjbDbTwm",
+                vec!["session", "list"],
+            ),
+        ] {
+            let f = fixture();
+            crate::test_isolation::write_script(f.real.join(program), b"#!/bin/sh\nexit 0\n")
+                .unwrap();
+            let plan = f
+                .plan(program, &inspection, &resume_env(program, id, "person"))
+                .unwrap();
+            assert_eq!(plan.args, os(&inspection), "{program}");
+            let acks = open_acks(&f.shim, true).unwrap();
+            assert_eq!(ack_state(&acks, "person"), AckState::Unclaimed, "{program}");
+        }
+        let f = fixture();
+        crate::test_isolation::write_script(f.real.join("pi"), b"#!/bin/sh\nexit 0\n").unwrap();
+        let named = ["--name", "list", "--approve", TASK];
+        let plan = f
+            .plan("pi", &named, &resume_env("pi", RESUME_ID, "person"))
+            .unwrap();
+        let mut expected = os(&["--session", RESUME_ID]);
+        expected.extend(os(&named));
+        assert_eq!(plan.args, expected);
+    }
+
     /// Review N1: an automatic resume the shim cannot check or apply runs
     /// nothing, whatever kept it from doing so; a person's runs the program
     /// unchanged. A later call without a task in the pane whose request was
@@ -1952,8 +2045,13 @@ mod tests {
                     .contains(&OsString::from(RESUME_AUTOMATIC_ENV))
             );
         }
+        // B4-N1: OpenCode's grammar counts a version query; Claude's does not.
+        assert_eq!(
+            f.plan("opencode", &["--version"], &request("opencode", "", true)),
+            Err(Refused::Withheld)
+        );
         assert!(
-            f.plan("opencode", &["--version"], &request("opencode", "", true))
+            f.plan("claude", &["--version"], &request("claude", "", true))
                 .is_ok(),
             "a version query starts nothing"
         );

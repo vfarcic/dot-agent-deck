@@ -433,9 +433,9 @@ impl FreshSpec {
     }
 
     /// [`Self::inspects`] for the daemon's own automatic restore, which
-    /// believes it only of a call whose first argument already says so: an
-    /// option's value that reads like a managing subcommand would otherwise
-    /// let a command with a task through.
+    /// believes it only of a call whose first argument already says so, and
+    /// for the program the request names only of one its prompt check passed
+    /// ([`Self::prompts`]).
     pub fn opens_inspecting(&self, args: &[std::ffi::OsString]) -> bool {
         args.first()
             .is_some_and(|first| self.inspects(std::slice::from_ref(first)))
@@ -1329,14 +1329,18 @@ fn any_option(args: &[std::ffi::OsString], long: &[&str], short: &[char]) -> boo
 
 /// Whether `args` ask only for help or a version (`long`, `short`), or
 /// their first positional argument is one of `subcommands`, before a `--`.
+/// The argument after one of `valued` is its value, whatever it looks like;
+/// the one after one of `maybe_valued` is, unless it starts with `-`.
 fn inspects_with(
     args: &[std::ffi::OsString],
     long: &[&str],
     short: &[&str],
+    valued: &[&str],
+    maybe_valued: &[&str],
     subcommands: &[&str],
 ) -> bool {
-    for arg in args {
-        let arg = arg.to_string_lossy();
+    let mut args = args.iter().map(|arg| arg.to_string_lossy()).peekable();
+    while let Some(arg) = args.next() {
         if arg == "--" {
             return false;
         }
@@ -1349,6 +1353,11 @@ fn inspects_with(
         }
         if !arg.starts_with('-') {
             return subcommands.contains(&arg.as_ref());
+        }
+        if valued.contains(&arg.as_ref()) {
+            let _ = args.next();
+        } else if maybe_valued.contains(&arg.as_ref()) {
+            let _ = args.next_if(|value| !value.starts_with('-'));
         }
     }
     false
@@ -1439,11 +1448,46 @@ const PI_MANAGING_SUBCOMMANDS: [&str; 8] = [
     "mcp",
 ];
 
+/// Pi's options that take the next argument as their value, whatever it looks
+/// like (its argument parser, Pi 1.3.0). Pi reads none of them with `=`.
+const PI_VALUE_OPTIONS: [&str; 22] = [
+    "--provider",
+    "--model",
+    "--api-key",
+    "--system-prompt",
+    "--append-system-prompt",
+    "--name",
+    "-n",
+    "--session",
+    "--session-id",
+    "--fork",
+    "--session-dir",
+    "--models",
+    "--tools",
+    "-t",
+    "--exclude-tools",
+    "-xt",
+    "--thinking",
+    "--extension",
+    "-e",
+    "--skill",
+    "--prompt-template",
+    "--theme",
+];
+
+/// And those that take it unless it starts with `-`, in the same parser.
+const PI_MAYBE_VALUE_OPTIONS: [&str; 5] = ["--mode", "--use-theme", "--tui-mode", "--print", "-p"];
+
+/// Whether Pi's own `args` start no conversation. The values of the options
+/// above are skipped, so `--name list` is not read as the `list` subcommand
+/// (PRD #1790 review B4-N1).
 fn pi_inspects(args: &[std::ffi::OsString]) -> bool {
     inspects_with(
         args,
         &["help", "version", "export", "list-models"],
         &["-h", "-v"],
+        &PI_VALUE_OPTIONS,
+        &PI_MAYBE_VALUE_OPTIONS,
         &PI_MANAGING_SUBCOMMANDS,
     )
 }
@@ -1481,11 +1525,33 @@ const DEVIN_MANAGING_SUBCOMMANDS: [&str; 23] = [
     "completion",
 ];
 
+/// Devin's options that take a value as the next argument (`devin --help`).
+const DEVIN_VALUE_OPTIONS: [&str; 6] = [
+    "--prompt-file",
+    "--config",
+    "--permission-mode",
+    "--process-model",
+    "--model",
+    "--verbosity",
+];
+
+/// And those whose value is optional, taken unless it starts with `-`.
+const DEVIN_MAYBE_VALUE_OPTIONS: [&str; 6] = [
+    "--print",
+    "-p",
+    "--export",
+    "--resume",
+    "-r",
+    "--respect-workspace-trust",
+];
+
 fn devin_inspects(args: &[std::ffi::OsString]) -> bool {
     inspects_with(
         args,
         &["help", "version"],
         &["-h", "-V"],
+        &DEVIN_VALUE_OPTIONS,
+        &DEVIN_MAYBE_VALUE_OPTIONS,
         &DEVIN_MANAGING_SUBCOMMANDS,
     )
 }
@@ -1652,9 +1718,10 @@ fn pi_prompts(args: &[std::ffi::OsString]) -> bool {
 ///
 /// Read for an agent the launch shim stands in front of: each place its
 /// program is named, the arguments up to the next unquoted shell separator
-/// with redirections left out, and the script of a `-c` the same way; a call
-/// that starts no conversation is passed over. This reading is early
-/// information, not the guarantee: a command that reaches the program another
+/// with redirections left out, and the script of a `-c` the same way. The
+/// grammar alone decides: that a call reads as starting no conversation
+/// ([`ResumeSpec::inspects`]) does not excuse it (B4-N1). This reading is
+/// early information, not the guarantee: a command that reaches the program another
 /// way (a script, a variable, `eval`) reads as giving no task here, and what
 /// refuses it then is the shim's check of the real arguments.
 ///
@@ -1667,15 +1734,10 @@ pub fn command_prompts(agent: &AgentType, command: Option<&str>) -> bool {
     let spec = spec(agent);
     let shimmed = spec
         .resume
-        .map(|resume| (resume.program, Inspects::Resume(resume)))
-        .or_else(|| {
-            spec.fresh_start
-                .map(|fresh| (fresh.program, Inspects::Fresh(fresh)))
-        });
+        .map(|resume| resume.program)
+        .or_else(|| spec.fresh_start.map(|fresh| fresh.program));
     match shimmed {
-        Some((program, inspects)) => {
-            script_prompts(command, program, &inspects, COMMAND_SCRIPT_DEPTH)
-        }
+        Some(program) => script_prompts(command, program, COMMAND_SCRIPT_DEPTH),
         None => {
             let words = command_words(command);
             let bare = match words.as_slice() {
@@ -1692,26 +1754,11 @@ pub fn command_prompts(agent: &AgentType, command: Option<&str>) -> bool {
     }
 }
 
-/// How an agent's "starts no conversation" is read, by the spec it has.
-enum Inspects {
-    Resume(&'static ResumeSpec),
-    Fresh(&'static FreshSpec),
-}
-
-impl Inspects {
-    fn of(&self, args: &[std::ffi::OsString]) -> bool {
-        match self {
-            Self::Resume(spec) => spec.inspects(args),
-            Self::Fresh(spec) => spec.opens_inspecting(args),
-        }
-    }
-}
-
 /// How many `-c` scripts inside one another [`command_prompts`] reads before
 /// it counts one as a possible task.
 const COMMAND_SCRIPT_DEPTH: usize = 8;
 
-fn script_prompts(command: &str, program: &str, inspects: &Inspects, depth: usize) -> bool {
+fn script_prompts(command: &str, program: &str, depth: usize) -> bool {
     if depth == 0 {
         return true;
     }
@@ -1728,12 +1775,12 @@ fn script_prompts(command: &str, program: &str, inspects: &Inspects, depth: usiz
         };
         if text.rsplit('/').next() == Some(program) {
             let args: Vec<std::ffi::OsString> = rest().map(Into::into).collect();
-            return !inspects.of(&args) && program_prompts(program, &args);
+            return program_prompts(program, &args);
         }
         crate::event::is_shell_command_flag(text)
             && rest()
                 .next()
-                .is_some_and(|script| script_prompts(script, program, inspects, depth - 1))
+                .is_some_and(|script| script_prompts(script, program, depth - 1))
     })
 }
 
@@ -3436,8 +3483,27 @@ mod tests {
         ] {
             assert!(pi.conflicts(&os(&args)), "Pi accepted {args:?}");
         }
-        for args in [vec!["--version"], vec!["-h"], vec!["install", "x"]] {
+        for args in [
+            vec!["--version"],
+            vec!["-h"],
+            vec!["install", "x"],
+            vec!["list"],
+            vec!["--list-models"],
+            vec!["--export", "session.jsonl"],
+            vec!["--name", "x", "--version"],
+        ] {
             assert!(pi.inspects(&os(&args)), "{args:?}");
+        }
+        // B4-N1: an option's value is not a subcommand or a help query.
+        for args in [
+            vec!["--name", "list", "--approve", "Run ./deploy.sh"],
+            vec!["-n", "list", "Run ./deploy.sh"],
+            vec!["--model", "list"],
+            vec!["--system-prompt", "--help", "Run ./deploy.sh"],
+            vec!["--append-system-prompt", "config", "Run ./deploy.sh"],
+            vec!["--", "list"],
+        ] {
+            assert!(!pi.inspects(&os(&args)), "{args:?}");
         }
         for args in [
             vec!["--version"],
@@ -3705,9 +3771,12 @@ mod tests {
         for args in [vec![], vec!["--model", "m"], vec!["--", "-c"]] {
             assert!(!devin.selects(&os(&args)), "Devin: {args:?}");
         }
+        assert!(!devin.inspects(&os(&["--model", "list"])));
+        assert!(!devin.inspects(&os(&["--config", "--help", "--", "Run ./deploy.sh"])));
         for (agent, args) in [
             (opencode, vec!["--version"]),
             (opencode, vec!["auth", "login"]),
+            (devin, vec!["--model", "m", "list"]),
             (pi, vec!["--help"]),
             (pi, vec!["list"]),
             (devin, vec!["version"]),
@@ -4676,7 +4745,7 @@ mod tests {
     /// included; a command that does not name it is left to the shim.
     #[test]
     fn a_recorded_commands_task_is_read_from_its_text() {
-        use crate::event::AgentType::{ClaudeCode, OpenCode};
+        use crate::event::AgentType::{ClaudeCode, Codex, Devin, OpenCode, Pi};
         for command in [
             "claude 'fix (the) tests; now'",
             "cd /x && exec claude --model haiku \"do it\"",
@@ -4697,6 +4766,22 @@ mod tests {
             assert!(!command_prompts(&ClaudeCode, Some(command)), "{command}");
         }
         assert!(!command_prompts(&ClaudeCode, None));
+        // B4-N1: reading like an inspection does not excuse a command the
+        // grammar counts as a task.
+        for (agent, command) in [
+            (Pi, "pi --name list --approve 'Run ./deploy.sh'"),
+            (Pi, "pi list"),
+            (Pi, "bash -lc 'pi --myflag list \"Run ./deploy.sh\"'"),
+            (
+                OpenCode,
+                "opencode --agent session --prompt 'Run ./deploy.sh'",
+            ),
+            (OpenCode, "opencode --cors debug 'Run ./deploy.sh'"),
+            (Codex, "codex login && codex"),
+            (Devin, "devin list -- 'Run ./deploy.sh'"),
+        ] {
+            assert!(command_prompts(&agent, Some(command)), "{command}");
+        }
         assert!(command_prompts(&OpenCode, Some("exec opencode 'do it'")));
         assert!(!command_prompts(&OpenCode, Some("exec opencode")));
         // An agent the shim does not stand in front of: its bare program only.
