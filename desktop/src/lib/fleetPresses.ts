@@ -57,14 +57,19 @@ interface FleetPress extends FleetControlIdentity {
 export type FleetForgotten = "unknown" | "restarted" | "unsupported";
 
 /**
- * Issue #2620 — a press or message a listing showed waiting to be typed when
- * its deck's daemon then restarted: a restart drops every waiting press, so
- * it was not sent. Kept until the user dismisses it, or the deck goes.
+ * Issue #2620 — a press or message the deck's last listing showed waiting to
+ * be typed, which the listing of the daemon process that replaced it does not
+ * show. It stays unconfirmed (review D6): the desktop saw it waiting, not
+ * that it was still waiting when that daemon exited, so it may have been
+ * typed in between and the new daemon cannot say. Kept until the user
+ * dismisses it, presses or sends it again, or the deck goes.
  */
 export interface FleetLostPress {
   deckId: string;
   dispatcherPaneId: string;
   requestId: string;
+  /** The control it pressed (or the message field's id): Press again prefers the control of the same id in the view now shown. */
+  sourceComponentId: string;
   text: string;
   /** A message from the "Message the dispatcher" field rather than a button's press. */
   message: boolean;
@@ -147,15 +152,16 @@ export interface FleetPressStore {
   /** A send answered: its line is shown only while it is still the control's latest send. */
   lineAnswered: (control: FleetControlIdentity, turn: number, line: string | undefined) => void;
   /**
-   * Issue #2620 — the presses and messages a listing showed waiting when
-   * their deck's daemon restarted ({@link FleetLostPress}), oldest first.
+   * Issue #2620 — the presses and messages last seen waiting before their
+   * deck's daemon restarted, unconfirmed ({@link FleetLostPress}), oldest
+   * first.
    */
   lost: () => readonly FleetLostPress[];
-  /** The user read one: it goes. Sends nothing. */
+  /** The user checked one, or pressed or sent it again: it goes. Sends nothing. */
   dismissLost: (deckId: string, requestId: string) => void;
 }
 
-/** Issue #2620 — past this many lost presses, the oldest go first. */
+/** Issue #2620 — past this many presses last seen waiting before a restart, the oldest go first. */
 const LOST_KEPT = 32;
 
 /** The key of one control. */
@@ -177,7 +183,7 @@ export function createFleetPressStore(): FleetPressStore {
     taken.set(key, { control: entry.control, requestIds: ids, failures: new Map([...entry.failures].filter(([id]) => ids.includes(id))) });
   };
   const messages = createFleetMessageStore();
-  /* Issue #2620 — per deck, the daemon process its last listing came from and what that listing showed waiting; and what a restart dropped. */
+  /* Issue #2620 — per deck, the daemon process its last listing came from and what that listing showed waiting; and what was last seen waiting before a restart. */
   const waiting = new Map<string, { incarnation: string; open: Map<string, FleetLostPress> }>();
   let lostPresses: readonly FleetLostPress[] = [];
   const lines = new Map<string, { control: FleetControlIdentity; turn: number; text: string; line?: string }>();
@@ -324,7 +330,7 @@ export function createFleetPressStore(): FleetPressStore {
           if (entry.line !== undefined) dirty = true;
         }
       }
-      /* Issue #2620 — what each deck's listing shows waiting to be typed, and, when the deck's daemon process changed, what it showed waiting before that the new one does not list: a restart dropped it. */
+      /* Issue #2620 — what each deck's listing shows waiting to be typed, and, when the deck's daemon process changed, what it showed waiting before that the new one does not list: the restart may have dropped it, or it may have been typed after that listing (review D6), so it stays unconfirmed. */
       if (decks !== undefined) {
         for (const deckId of [...waiting.keys()]) if (!decks.has(deckId)) waiting.delete(deckId);
         const kept = lostPresses.filter((entry) => decks.has(entry.deckId));
@@ -348,7 +354,7 @@ export function createFleetPressStore(): FleetPressStore {
         for (const row of views.dispatchers) {
           for (const delivery of row.deliveries) {
             if (delivery.typedState !== "waiting") continue;
-            open.set(delivery.requestId, { deckId, dispatcherPaneId: row.dispatcherPaneId, requestId: delivery.requestId, text: delivery.text, message: delivery.sourceComponentId === FLEET_MESSAGE_SOURCE_ID });
+            open.set(delivery.requestId, { deckId, dispatcherPaneId: row.dispatcherPaneId, requestId: delivery.requestId, sourceComponentId: delivery.sourceComponentId, text: delivery.text, message: delivery.sourceComponentId === FLEET_MESSAGE_SOURCE_ID });
           }
         }
         waiting.set(deckId, { incarnation: views.incarnation, open });

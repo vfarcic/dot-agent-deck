@@ -1068,6 +1068,38 @@ impl TypedDeliveryStore {
         }
     }
 
+    /// Issue #2620 (reviews D1, D8): `result`, an answer [`Self::recall_press`]
+    /// read, with the state its typed or native delivery is in now. The
+    /// remembered answer carries the state at admission, normally waiting;
+    /// once the delivery itself has rolled out of the history (past
+    /// [`MAX_ENDED`] ended deliveries) the deck no longer knows its state, so
+    /// the state, wait reason and failure reason are left out rather than
+    /// answering that admission snapshot as current. The outcome and the
+    /// delivery id stay: the deck did take the press.
+    pub fn current_status(&self, mut result: TypedPressResult) -> TypedPressResult {
+        let Some(id) = result
+            .delivery_id
+            .as_deref()
+            .filter(|_| matches!(result.route, Some(Route::Typed | Route::Native)))
+        else {
+            return result;
+        };
+        match self.get(id) {
+            Some(delivery) => {
+                let ledger = delivery.ledger();
+                result.state = ledger.typed_state;
+                result.wait_reason = ledger.wait_reason;
+                result.fail_reason = ledger.fail_reason;
+            }
+            None => {
+                result.state = None;
+                result.wait_reason = None;
+                result.fail_reason = None;
+            }
+        }
+        result
+    }
+
     /// [`Self::claim_press`] for an executed `typed-card-action-batch`.
     pub async fn claim_batch(
         &self,
@@ -2027,6 +2059,44 @@ mod tests {
         assert!(
             matches!(now(store.claim_press("r", "press-a")), Claim::Run(_)),
             "the lookup reserved nothing"
+        );
+    }
+
+    /// Scenario: A typed press is taken while its agent is busy, so the deck's remembered answer says waiting; it is then delivered, and more than the deck's history of ended deliveries follow it (review D8). A status lookup reads waiting while it waits and delivered once it is, and after its delivery has rolled out of the history it still reads accepted with its delivery id but no state, wait reason or failure reason, rather than the waiting it was admitted with (issue #2620).
+    #[test]
+    fn typed_delivery_a_status_lookup_after_its_delivery_rolled_out_claims_no_state() {
+        let store = TypedDeliveryStore::default();
+        let d = store.enqueue("p", "1", "one".into(), None).unwrap();
+        store.set_waiting("p", "1", WaitReason::AgentBusy);
+        let d = store.get(&d.id).unwrap();
+        let remembered = accepted_typed("r", &d);
+        assert_eq!(remembered.state, Some(TypedState::Waiting));
+        assert_eq!(remembered.wait_reason, Some(WaitReason::AgentBusy));
+        let waiting = store.current_status(remembered.clone());
+        assert_eq!(waiting.state, Some(TypedState::Waiting));
+        assert_eq!(waiting.wait_reason, Some(WaitReason::AgentBusy));
+        store.finish(&d.id, TypedState::Delivered, None);
+        let delivered = store.current_status(remembered.clone());
+        assert_eq!(delivered.state, Some(TypedState::Delivered));
+        assert_eq!(delivered.wait_reason, None);
+        for n in 0..MAX_ENDED {
+            let later = store
+                .enqueue("q", &format!("a{n}"), format!("n{n}"), None)
+                .unwrap();
+            store.finish(&later.id, TypedState::Delivered, None);
+        }
+        assert!(
+            store.get(&d.id).is_none(),
+            "the delivery rolled out of the history"
+        );
+        let gone = store.current_status(remembered);
+        assert_eq!(gone.outcome, OUTCOME_ACCEPTED);
+        assert_eq!(gone.delivery_id.as_deref(), Some(d.id.as_str()));
+        assert_eq!(gone.route, Some(Route::Typed));
+        assert_eq!(
+            (gone.state, gone.wait_reason, gone.fail_reason),
+            (None, None, None),
+            "no admission-time state read as current"
         );
     }
 

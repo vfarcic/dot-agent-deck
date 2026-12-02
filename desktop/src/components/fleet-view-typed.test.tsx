@@ -239,6 +239,51 @@ describe("desktop/fleet-view — messages after review (issue #2620, D1–D3)", 
     await waitFor(() => expect(warning()).toBeNull());
   });
 
+  /// Scenario: two typed messages lose their answers (review D7). Check again asks about the newer one and the deck has no record of it; the field still offers Check again for the older one, and pressing it asks the deck about the older message, not the newer one again. Nothing is sent.
+  it("Check again moves on to the older unanswered message once the newer one is unaccounted for", async () => {
+    const { runtime } = draw(fleetViews());
+    runtime.sendFleetViewMessage.mockRejectedValueOnce(new FleetControlUnanswered("lost", true)).mockRejectedValueOnce(new FleetControlUnanswered("lost", true));
+    runtime.typedPressStatus.mockResolvedValueOnce({ outcome: "unknown" }).mockResolvedValueOnce({ outcome: "accepted" });
+    await sendMessage("Earlier message");
+    await sendMessage("Later message");
+    const [[earlier], [later]] = runtime.sendFleetViewMessage.mock.calls;
+    await act(async () => { fireEvent.click(within(await waitFor(() => warning()!)).getByRole("button", { name: "Check again" })); });
+    expect(runtime.typedPressStatus).toHaveBeenLastCalledWith(later.requestId, DECK, undefined);
+    await waitFor(() => expect(warning()).toHaveTextContent("Later message"));
+    await act(async () => { fireEvent.click(within(warning()!).getByRole("button", { name: "Check again" })); });
+    expect(runtime.typedPressStatus).toHaveBeenCalledTimes(2);
+    expect(runtime.typedPressStatus, "the next check asks about the older message").toHaveBeenLastCalledWith(earlier.requestId, DECK, undefined);
+    await waitFor(() => expect(within(warning()!).queryByRole("button", { name: "Check again" })).toBeNull());
+    const [entry] = [...runtime.fleetPresses!.messages.snapshot().values()];
+    expect(entry.sent?.find((sent) => sent.requestId === earlier.requestId)).not.toHaveProperty("unconfirmed");
+    expect(entry.sent?.find((sent) => sent.requestId === later.requestId)).toEqual(expect.objectContaining({ unconfirmed: true, forgotten: "unknown" }));
+    expect(runtime.sendFleetViewMessage).toHaveBeenCalledTimes(2);
+  });
+
+  /// Scenario: by voice, "check my message again" with two unanswered typed messages (review D7): the first check asks about the newer one, which the deck has no record of; the second asks about the older one; a third finds nothing left to check. Nothing is sent.
+  it("voice: check my message again moves on to the older unanswered message", async () => {
+    const views = fleetViews();
+    const runtime = Object.assign(fleetRuntime(views), { sendFleetViewMessage: vi.fn(async (_request: { requestId: string; text: string }) => ({ messageId: "t-message" })) });
+    runtime.sendFleetViewMessage.mockRejectedValueOnce(new FleetControlUnanswered("lost", true)).mockRejectedValueOnce(new FleetControlUnanswered("lost", true));
+    runtime.typedPressStatus.mockResolvedValueOnce({ outcome: "unknown" }).mockResolvedValueOnce({ outcome: "accepted" });
+    const rendered = renderHook(() => useFleetView({ runtime: runtime as never, shown: true, open: true }));
+    const row = views.dispatchers[0] as never;
+    await act(async () => { await rendered.result.current.controlsFor(DECK).message!.send(row, "Earlier message"); });
+    await act(async () => { await rendered.result.current.controlsFor(DECK).message!.send(row, "Later message"); });
+    const [[earlier], [later]] = runtime.sendFleetViewMessage.mock.calls;
+    let said: string | undefined;
+    await act(async () => { said = await rendered.result.current.voice.checkFleetMessageAgain!(); });
+    expect(said).toBe(fleetForgottenWords("unknown", "message"));
+    expect(runtime.typedPressStatus).toHaveBeenLastCalledWith(later.requestId, DECK, undefined);
+    await act(async () => { said = await rendered.result.current.voice.checkFleetMessageAgain!(); });
+    expect(said).toBeUndefined();
+    expect(runtime.typedPressStatus).toHaveBeenLastCalledWith(earlier.requestId, DECK, undefined);
+    await act(async () => { said = await rendered.result.current.voice.checkFleetMessageAgain!(); });
+    expect(said).toMatch(/nothing/i);
+    expect(runtime.typedPressStatus).toHaveBeenCalledTimes(2);
+    expect(runtime.sendFleetViewMessage).toHaveBeenCalledTimes(2);
+  });
+
   /// Scenario: two messages wait while the dispatcher is busy, and a third waits from a view the dispatcher has since replaced (review D3). Each keeps its own receipt, showing its own text, with its own Cancel; Cancel on the older one cancels that one.
   it("every waiting message keeps its receipt, text and Cancel across later sends and newer views", async () => {
     const views = withDeliveries([
@@ -256,30 +301,83 @@ describe("desktop/fleet-view — messages after review (issue #2620, D1–D3)", 
   });
 });
 
-describe("desktop/fleet-view — a restart drops waiting presses (issue #2620)", () => {
-  /// Scenario: the listing shows a button's press and a message waiting to be typed; the deck's daemon restarts and its next listing shows neither. Each shows under the dispatcher as Not sent because the deck restarted, with its text, instead of vanishing; Dismiss removes one, and nothing is sent.
-  it("a press waiting when the deck restarted reads Not sent: the deck restarted", async () => {
+describe("desktop/fleet-view — a restart after a press was last seen waiting (issue #2620, review D6)", () => {
+  const waitingBefore = () => {
     const before = withDeliveries([
       pressed({ route: "typed", typedState: "waiting", waitReason: "agent_busy" }),
-      { requestId: "fleet-m", sourceComponentId: FLEET_MESSAGE_SOURCE_ID, text: "Message lost to the restart", sentAt: SENT_AT, state: "queued", messageId: "t-m", revision: 7, route: "typed", typedState: "waiting", waitReason: "behind_earlier" },
+      { requestId: "fleet-m", sourceComponentId: FLEET_MESSAGE_SOURCE_ID, text: "Message waiting at the restart", sentAt: SENT_AT, state: "queued", messageId: "t-m", revision: 7, route: "typed", typedState: "waiting", waitReason: "behind_earlier" },
     ]);
     Object.assign(before, { incarnation: "daemon-1" });
-    const { runtime, update } = draw(before);
+    return before;
+  };
+  const restarted = () => {
     const after = fleetViews();
     Object.assign(after, { incarnation: "daemon-2" });
+    return after;
+  };
+  const entries = async () => within(await within(dispatcher()).findByTestId(`fleet-view-restart-lost-${PANE}`)).getAllByTestId("fleet-view-restart-lost-entry");
+
+  /// Scenario: the listing shows a button's press and a message waiting to be typed, and the deck's next listing comes from a restarted daemon that lists neither. Whether the restart dropped them or the old daemon typed them after that listing, unseen, the app gets the same two listings, so each reads Not confirmed: the deck restarted after it was last seen waiting, it may or may not have reached the dispatcher, check its pane; never Not sent. Dismiss removes one, and nothing is sent.
+  it.each([
+    ["the restart dropped them"],
+    ["the old daemon typed them after the last listing the app saw, before it restarted"],
+  ])("a press last seen waiting before a restart stays unconfirmed (%s)", async () => {
+    const { runtime, update } = draw(waitingBefore());
+    const after = restarted();
     update(after);
-    const lost = await within(dispatcher()).findByTestId(`fleet-view-restart-lost-${PANE}`);
-    const entries = within(lost).getAllByTestId("fleet-view-restart-lost-entry");
-    expect(entries).toHaveLength(2);
-    expect(entries[0]).toHaveTextContent(fleetRestartLostWords(false));
-    expect(entries[0]).toHaveTextContent(CONTROL_TEXT);
-    expect(entries[1]).toHaveTextContent(fleetRestartLostWords(true));
-    expect(entries[1]).toHaveTextContent("Message lost to the restart");
-    fireEvent.click(within(entries[0]).getByRole("button", { name: "Dismiss" }));
+    const [press, message] = await entries();
+    expect(press).toHaveTextContent(fleetRestartLostWords(false));
+    expect(press).toHaveTextContent(CONTROL_TEXT);
+    expect(message).toHaveTextContent(fleetRestartLostWords(true));
+    expect(message).toHaveTextContent("Message waiting at the restart");
+    for (const entry of [press, message]) {
+      expect(entry).toHaveTextContent("may or may not have reached the dispatcher");
+      expect(entry).toHaveTextContent("Check the dispatcher's pane");
+      expect(entry).not.toHaveTextContent(/Not sent/);
+      expect(entry).toHaveClass("is-uncertain");
+    }
+    fireEvent.click(within(press).getByRole("button", { name: "Dismiss" }));
     expect(within(dispatcher()).getAllByTestId("fleet-view-restart-lost-entry")).toHaveLength(1);
     expect(runtime.sendFleetControl).not.toHaveBeenCalled();
     expect(runtime.sendFleetViewMessage).not.toHaveBeenCalled();
     update(structuredClone(after));
     expect(within(dispatcher()).getAllByTestId("fleet-view-restart-lost-entry"), "a later listing of the same process keeps it").toHaveLength(1);
+  });
+
+  /// Scenario: after the restart, the press's warning offers Press again, which presses the button of the view now shown that has exactly its text, as a new press with a new request id; the message's offers Send again, which sends its text as a new message with a new request id. Each warning goes once its send leaves; nothing is sent before the user presses either.
+  it("Press again and Send again resend a press or message last seen waiting, as new ones", async () => {
+    const { runtime, update } = draw(waitingBefore());
+    update(restarted());
+    const [press] = await entries();
+    expect(runtime.sendFleetControl).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(within(press).getByRole("button", { name: `Press again: ${CONTROL_TEXT}` })); });
+    await waitFor(() => expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1));
+    const [[sent]] = runtime.sendFleetControl.mock.calls;
+    expect(sent.text).toBe(CONTROL_TEXT);
+    expect(sent.sourceComponentId).toBe("send-control");
+    expect(sent.requestId, "Press again is a new press").not.toBe("fleet-1");
+    await waitFor(() => expect(within(dispatcher()).getAllByTestId("fleet-view-restart-lost-entry")).toHaveLength(1));
+    const [message] = await entries();
+    expect(runtime.sendFleetViewMessage).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(within(message).getByRole("button", { name: "Send again" })); });
+    await waitFor(() => expect(runtime.sendFleetViewMessage).toHaveBeenCalledTimes(1));
+    const [[again]] = runtime.sendFleetViewMessage.mock.calls;
+    expect(again.text).toBe("Message waiting at the restart");
+    expect(again.requestId, "Send again is a new message").not.toBe("fleet-m");
+    await waitFor(() => expect(within(dispatcher()).queryByTestId(`fleet-view-restart-lost-${PANE}`)).toBeNull());
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
+  });
+
+  /// Scenario: after the restart, the view now shown has no button with the press's text; the warning offers no Press again, only Dismiss, and nothing is sent.
+  it("no Press again when the view now shown has no button with that text", async () => {
+    const before = withDeliveries([pressed({ route: "typed", typedState: "waiting", waitReason: "agent_busy", text: "A button the new view does not have" })]);
+    Object.assign(before, { incarnation: "daemon-1" });
+    const { runtime, update } = draw(before);
+    update(restarted());
+    const [press] = await entries();
+    expect(press).toHaveTextContent("A button the new view does not have");
+    expect(within(press).queryByRole("button", { name: /Press again/ })).toBeNull();
+    expect(within(press).getByRole("button", { name: "Dismiss" })).toBeTruthy();
+    expect(runtime.sendFleetControl).not.toHaveBeenCalled();
   });
 });

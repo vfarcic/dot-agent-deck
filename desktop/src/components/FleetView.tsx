@@ -71,10 +71,20 @@ export interface FleetDeckControls {
    * `undefined`.
    */
   pressAgain?: (dispatcher: FleetDispatcher, sourceComponentId: string) => Promise<string | undefined>;
-  /** Issue #2620 — the presses and messages a listing showed waiting when this deck's daemon restarted: a restart dropped them. */
+  /** Issue #2620 — the presses and messages last seen waiting before this deck's daemon restarted, which the new daemon does not list: unconfirmed, since each may or may not have been typed (review D6). */
   restartLost?: () => readonly FleetLostPress[];
-  /** Issue #2620 — the user read one of {@link restartLost}: it goes. Sends nothing. */
+  /** Issue #2620 — the user checked one of {@link restartLost}: it goes. Sends nothing. */
   dismissRestartLost?: (requestId: string) => void;
+  /**
+   * Issue #2620 (review D6) — Press again on a press of {@link restartLost}:
+   * the control of the view now shown that has exactly its text, pressed with
+   * `values` as a new press with a new request id, which the dispatcher may
+   * get twice. The user's deliberate choice. Its warning goes once the press
+   * leaves. Answers why not, or `undefined`.
+   */
+  pressRestartLost?: (dispatcher: FleetDispatcher, requestId: string, sourceComponentId: string, text: string, values: FleetControlValues) => Promise<string | undefined>;
+  /** Issue #2620 (review D6) — Send again on a message of {@link restartLost}: its text, as a new message to the dispatcher now shown in its pane, which may get it twice. Its warning goes once the message leaves. Answers why not, or `undefined`. */
+  sendRestartLost?: (dispatcher: FleetDispatcher, requestId: string) => Promise<string | undefined>;
   /**
    * The user checked and clears the control's unconfirmed presses ("I checked,
    * clear this"): nothing is sent and the warning goes. The button can be
@@ -164,6 +174,11 @@ export interface FleetSentMessage {
   /** Issue #2620 (review D1) — Check again asked the deck, and it could not say whether this message was sent. */
   forgotten?: FleetForgotten;
   outcome?: FleetSentOutcome;
+}
+
+/** Issue #2620 (review D7) — a message Check again can ask the deck about: its answer was lost, it went the typed way, and the deck has not yet said it cannot account for it. The field's Check again, its handler and voice all read this one predicate. */
+export function fleetMessageCheckable(sent: FleetSentMessage): boolean {
+  return sent.unconfirmed === true && sent.typed === true && sent.forgotten === undefined;
 }
 
 /** Issue #2616 — what the message field says while a message it sent lost its answer and no listing has shown it since. */
@@ -1744,7 +1759,7 @@ function MessageField({ dispatcher, controls }: { dispatcher: FleetDispatcher; c
   /* Each unanswered message's warning is its own (review round 3, R3-B2): it stays until a listing shows that same request. */
   const unconfirmed = followed.some((sent) => sent.unconfirmed === true);
   /* Issue #2620 — a typed message whose answer was lost is settled by Check again; only an inbox one needs "I checked, clear this". */
-  const unconfirmedTyped = followed.some((sent) => sent.unconfirmed === true && sent.typed === true && sent.forgotten === undefined);
+  const unconfirmedTyped = followed.some(fleetMessageCheckable);
   const unconfirmedInbox = followed.some((sent) => sent.unconfirmed === true && sent.typed !== true && sent.forgotten === undefined);
   /* Issue #2620 (review D1) — the latest message Check again asked the deck about and the deck could not account for. */
   const forgotten = followed.filter((sent) => sent.unconfirmed === true && sent.forgotten !== undefined).at(-1);
@@ -1832,28 +1847,71 @@ function MessageField({ dispatcher, controls }: { dispatcher: FleetDispatcher; c
   );
 }
 
-/** Issue #2620 — what a press or message a restart of the deck's daemon dropped before it was typed says. */
+/**
+ * Issue #2620 (review D6) — what a press or message last seen waiting before
+ * the deck's daemon restarted says. The app saw it waiting, not that it was
+ * still waiting when the daemon exited, so it may have been typed in between:
+ * it stays unconfirmed, whether the restart dropped it or not.
+ */
 export function fleetRestartLostWords(message: boolean): string {
   return message
-    ? "Not sent: the deck restarted while this message was still waiting, and a restart drops waiting messages. Send it again if you still want it:"
-    : "Not sent: the deck restarted while this press was still waiting, and a restart drops waiting presses. Press again in the view now shown if you still want it:";
+    ? "Not confirmed: the deck restarted after this message was last seen waiting, so it may or may not have reached the dispatcher. Check the dispatcher's pane before you send it again; Send again sends it as a new message, which the dispatcher may then get twice:"
+    : "Not confirmed: the deck restarted after this press was last seen waiting, so it may or may not have reached the dispatcher. Check the dispatcher's pane before you press it again; Press again sends it as a new press, which the dispatcher may then get twice:";
 }
 
-/** Issue #2620 — the presses and messages a restart of the deck's daemon dropped, each with its text and a Dismiss; nothing is sent. */
-function RestartLostLines({ entries, controls, testId }: { entries: readonly FleetLostPress[]; controls: FleetDeckControls; testId: string }) {
+/**
+ * Issue #2620 (review D6) — the button of the view now shown that Press again
+ * on a press last seen waiting before a restart presses: one showing exactly
+ * its text, the same control if the view still has it, else the only one.
+ * `undefined` when none, or more than one, shows that text.
+ */
+export function fleetRestartPressTarget(entry: FleetLostPress, dispatcher: FleetDispatcher, values: ReadonlyMap<string, unknown> | undefined): FleetControlOnScreen | undefined {
+  if (entry.message) return undefined;
+  const same = fleetControlsOnScreen([dispatcher], () => values).filter((control) => !control.cut && control.text === entry.text);
+  return same.find((control) => control.sourceComponentId === entry.sourceComponentId) ?? (same.length === 1 ? same[0] : undefined);
+}
+
+/** Issue #2620 — one press or message last seen waiting before a restart: its text, Press again or Send again where its dispatcher is shown, and a Dismiss that sends nothing. */
+function RestartLostLine({ entry, dispatcher, values, controls }: { entry: FleetLostPress; dispatcher?: FleetDispatcher; values?: ReadonlyMap<string, unknown>; controls: FleetDeckControls }) {
+  const [why, setWhy] = useState<string | undefined>(undefined);
+  const target = dispatcher !== undefined && controls.pressRestartLost !== undefined ? fleetRestartPressTarget(entry, dispatcher, values) : undefined;
+  const shown = clampText(entry.text, FLEET_LIMITS.sentText);
+  return (
+    <div className="fleet-delivery is-uncertain" data-testid="fleet-view-restart-lost-entry">
+      <span>{fleetRestartLostWords(entry.message)}</span>
+      <span className="fleet-delivery-text"><ExactText text={shown} /></span>
+      <ExactTextNote text={shown} />
+      {dispatcher !== undefined && target?.text !== undefined && (
+        <button
+          type="button"
+          className="button secondary compact fleet-press-again"
+          aria-label={`${FLEET_PRESS_AGAIN}: ${exactTextString(shown).replace(/\s+/g, " ").trim()}`}
+          title="Sends this text to the dispatcher as a new press, with the button of the view now shown. The deck restarted after it was last seen waiting, so the dispatcher may get it twice."
+          onClick={() => VOICE_ACTIONS.pressFleetControl.run({ pressFleetControl: () => controls.pressRestartLost!(dispatcher, entry.requestId, target.sourceComponentId, target.text!, target.values), reportRefused: setWhy }, { text: entry.text })}
+        >{FLEET_PRESS_AGAIN}</button>
+      )}
+      {dispatcher !== undefined && entry.message && controls.sendRestartLost !== undefined && (
+        <button
+          type="button"
+          className="button secondary compact fleet-press-again"
+          title="Sends this message to the dispatcher as a new message. The deck restarted after it was last seen waiting, so the dispatcher may get it twice."
+          onClick={() => VOICE_ACTIONS.messageFleetDispatcher.run({ messageFleetDispatcher: () => controls.sendRestartLost!(dispatcher, entry.requestId), reportRefused: setWhy }, { text: entry.text })}
+        >{FLEET_MESSAGE_AGAIN}</button>
+      )}
+      {controls.dismissRestartLost !== undefined && (
+        <button type="button" className="fleet-restart-lost-dismiss" aria-label="Dismiss" title="Sends nothing. Use it once you have checked the dispatcher's pane." onClick={() => controls.dismissRestartLost?.(entry.requestId)}><X size={13} aria-hidden="true" /></button>
+      )}
+      {why !== undefined && <span className="fleet-delivery-why" role="alert">{displayText(why, DISPLAY_LIMITS.message)}</span>}
+    </div>
+  );
+}
+
+/** Issue #2620 — the presses and messages last seen waiting before the deck's daemon restarted, each unconfirmed, with its text. */
+function RestartLostLines({ entries, dispatcher, values, controls, testId }: { entries: readonly FleetLostPress[]; dispatcher?: FleetDispatcher; values?: ReadonlyMap<string, unknown>; controls: FleetDeckControls; testId: string }) {
   if (entries.length === 0) return null;
   return (
     <div className="fleet-restart-lost" role="status" data-testid={testId}>
-      {entries.map((entry) => (
-        <div key={entry.requestId} className="fleet-delivery is-not_delivered" data-testid="fleet-view-restart-lost-entry">
-          <span>{fleetRestartLostWords(entry.message)}</span>
-          <span className="fleet-delivery-text"><ExactText text={clampText(entry.text, FLEET_LIMITS.sentText)} /></span>
-          <ExactTextNote text={clampText(entry.text, FLEET_LIMITS.sentText)} />
-          {controls.dismissRestartLost !== undefined && (
-            <button type="button" className="fleet-restart-lost-dismiss" aria-label="Dismiss" onClick={() => controls.dismissRestartLost?.(entry.requestId)}><X size={13} aria-hidden="true" /></button>
-          )}
-        </div>
-      ))}
+      {entries.map((entry) => <RestartLostLine key={entry.requestId} entry={entry} dispatcher={dispatcher} values={values} controls={controls} />)}
     </div>
   );
 }
@@ -1886,7 +1944,7 @@ function DispatcherView({ dispatcher, controls, values, setValue }: { dispatcher
   return (
     <article className="fleet-dispatcher" data-testid={`fleet-view-dispatcher-${dispatcher.dispatcherPaneId}`} aria-label={`Fleet view of ${displayText(dispatcher.name, DISPLAY_LIMITS.name) || "the dispatcher"}`}>
       <DeckLine dispatcher={dispatcher} controls={controls} />
-      <RestartLostLines entries={(controls.restartLost?.() ?? []).filter((entry) => entry.dispatcherPaneId === dispatcher.dispatcherPaneId)} controls={controls} testId={`fleet-view-restart-lost-${domIdentity(dispatcher.dispatcherPaneId)}`} />
+      <RestartLostLines entries={(controls.restartLost?.() ?? []).filter((entry) => entry.dispatcherPaneId === dispatcher.dispatcherPaneId)} dispatcher={dispatcher} values={values} controls={controls} testId={`fleet-view-restart-lost-${domIdentity(dispatcher.dispatcherPaneId)}`} />
       {typeof dispatcher.refused === "string" && dispatcher.view === null
         ? <p className="fleet-empty" role="note" data-testid="fleet-view-refused">The deck could not draw this dispatcher's view: {displayText(dispatcher.refused, DISPLAY_LIMITS.message)}. Press Refresh to ask it for a new one.</p>
         : dispatcher.view
@@ -1917,7 +1975,7 @@ export function FleetDeckBody({ views, unowned, controls, values, setValue }: {
       {views.stale !== undefined && (
         <p className="overview-banner fleet-notice" role="status" data-testid="fleet-view-stale">This may be out of date: the deck did not answer the last update ({displayText(views.stale, DISPLAY_LIMITS.message)}). It updates when the deck next answers.</p>
       )}
-      {/* Issue #2620 — what a restart dropped for a dispatcher the deck no longer lists. */}
+      {/* Issue #2620 — what was last seen waiting before a restart, for a dispatcher the deck no longer lists. */}
       <RestartLostLines entries={(controls.restartLost?.() ?? []).filter((entry) => !views.dispatchers.some((row) => row.dispatcherPaneId === entry.dispatcherPaneId))} controls={controls} testId="fleet-view-restart-lost" />
       {views.dispatchers.length === 0 && (
         <p className="fleet-empty" data-testid="fleet-view-no-dispatcher">Nothing composes a view on this daemon: no dispatcher runs here. Start a dispatcher pane to get one.</p>

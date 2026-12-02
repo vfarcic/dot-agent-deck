@@ -665,12 +665,14 @@ pub fn cancel(registry: &Arc<AgentPtyRegistry>, delivery_id: &str) -> TypedPress
 
 /// Issue #2620 (review D1): the answer the deck gave the `typed-press`
 /// named `request_id`, with its delivery's state now when the deck still
-/// holds the delivery. A lookup only: nothing is queued, typed or posted,
+/// holds the delivery, and no state at all once it does not (review D8,
+/// [`crate::typed_delivery::TypedDeliveryStore::current_status`]). A lookup
+/// only: nothing is queued, typed or posted,
 /// whatever it answers. An id the deck holds no answer for reads
 /// [`OUTCOME_UNKNOWN`] with [`CODE_UNKNOWN_REQUEST`].
 pub async fn status(registry: &Arc<AgentPtyRegistry>, request_id: &str) -> TypedPressResult {
     let store = registry.typed_deliveries();
-    let Some(mut result) = store.recall_press(request_id).await else {
+    let Some(result) = store.recall_press(request_id).await else {
         return TypedPressResult {
             request_id: request_id.to_string(),
             outcome: OUTCOME_UNKNOWN.to_string(),
@@ -682,18 +684,7 @@ pub async fn status(registry: &Arc<AgentPtyRegistry>, request_id: &str) -> Typed
             ..TypedPressResult::default()
         };
     };
-    let now = result
-        .delivery_id
-        .as_deref()
-        .filter(|_| matches!(result.route, Some(Route::Typed | Route::Native)))
-        .and_then(|id| store.get(id));
-    if let Some(delivery) = now {
-        let ledger = delivery.ledger();
-        result.state = ledger.typed_state;
-        result.wait_reason = ledger.wait_reason;
-        result.fail_reason = ledger.fail_reason;
-    }
-    result
+    store.current_status(result)
 }
 
 /// Ring the doorbells of the ledgers a typed press in `pane_id` shows in:
