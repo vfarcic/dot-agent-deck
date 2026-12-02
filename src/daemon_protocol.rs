@@ -2667,6 +2667,19 @@ pub enum AttachRequest {
         /// `false`.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         remember_command: bool,
+        /// PRD #1790 review R7: this start replays a saved workspace (the
+        /// TUI's daemon-empty restore). While the daemon runs an agent its
+        /// automatic restore brought back with the same command in the same
+        /// folder, such a start is refused for that agent's life
+        /// ([`crate::interrupted_work::AUTO_RESTORE_ALREADY_BACK`]); a start
+        /// without it is refused only until the restore is stable, so a
+        /// person's deliberate new pane is never refused for long.
+        ///
+        /// Not gated: an older daemon drops the key, and its own guard is the
+        /// one it had. No `PROTOCOL_VERSION` bump: an additive optional
+        /// field, omitted when `false`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        from_snapshot: bool,
     },
     StopAgent {
         id: String,
@@ -7624,6 +7637,7 @@ async fn handle_connection(
                     // Issue #1540: a role start is not a form start, so it
                     // never records the deck's last command.
                     remember_command: false,
+                    from_snapshot: false,
                 },
                 Some(prep_token),
                 use_configured_command,
@@ -7851,6 +7865,7 @@ async fn handle_connection(
             authoring_kind,
             client_seeded_kind,
             remember_command,
+            from_snapshot,
         } => {
             #[cfg(feature = "e2e")]
             crate::doorbell::record_for_test("start-agent");
@@ -7883,24 +7898,27 @@ async fn handle_connection(
                 .await?;
                 return Ok(());
             }
-            // PRD #1790 §1.5: while the daemon's automatic restore is bringing
-            // back an agent with this command in this folder, a client's start
-            // of the same agent (an older TUI replaying its saved workspace,
-            // say) would duplicate it and then make the restore refuse
-            // `directory-in-use`. Refused with a sentence instead; any other
-            // start goes through.
-            if registry
+            // PRD #1790 §1.5, review R7: while the daemon's automatic restore
+            // is bringing back an agent with this command in this folder, or
+            // runs one it brought back, a client's start of the same agent (a
+            // TUI replaying its saved workspace, say) would duplicate it, and
+            // during the restore make it refuse `directory-in-use`. Refused
+            // with a sentence instead; any other start goes through.
+            if let Some(sentence) = registry
                 .auto_restore()
-                .pending_refusal(command.as_deref(), cwd.as_deref())
+                .refusal(command.as_deref(), cwd.as_deref(), from_snapshot, |agent| {
+                    // Live only: an exited successor no longer blocks a start.
+                    registry
+                        .agent_records()
+                        .iter()
+                        .any(|record| record.id == agent)
+                })
                 .await
             {
-                info!("start-agent refused: the automatic restore is bringing this agent back");
+                info!(from_snapshot, "start-agent refused: {sentence}");
                 write_resp(
                     &mut stream,
-                    &AttachResponse::err(format!(
-                        "start-agent: {}",
-                        crate::interrupted_work::AUTO_RESTORE_PENDING
-                    )),
+                    &AttachResponse::err(format!("start-agent: {sentence}")),
                 )
                 .await?;
                 return Ok(());
@@ -14382,6 +14400,7 @@ mod tests {
             authoring_kind: None,
             client_seeded_kind: None,
             remember_command: false,
+            from_snapshot: false,
         };
         let json = serde_json::to_string(&req).unwrap();
         let back: AttachRequest = serde_json::from_str(&json).unwrap();
@@ -14420,6 +14439,7 @@ mod tests {
             authoring_kind: None,
             client_seeded_kind: None,
             remember_command: false,
+            from_snapshot: false,
         };
         let v: serde_json::Value =
             serde_json::from_str(&serde_json::to_string(&req).unwrap()).unwrap();
@@ -14463,6 +14483,7 @@ mod tests {
             authoring_kind: None,
             client_seeded_kind: None,
             remember_command: false,
+            from_snapshot: false,
         };
         let json = serde_json::to_string(&req).unwrap();
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
@@ -14506,6 +14527,7 @@ mod tests {
             authoring_kind: None,
             client_seeded_kind: None,
             remember_command: false,
+            from_snapshot: false,
         };
         let json = serde_json::to_string(&req).unwrap();
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
@@ -16751,6 +16773,7 @@ mod tests {
             authoring_kind,
             client_seeded_kind: None,
             remember_command: false,
+            from_snapshot: false,
         };
         let plain = serde_json::to_value(start(None)).unwrap();
         assert!(

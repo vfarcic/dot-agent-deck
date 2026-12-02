@@ -259,6 +259,7 @@ impl InstalledDaemon {
             authoring_kind: None,
             client_seeded_kind: None,
             remember_command: false,
+            from_snapshot: false,
         });
         assert!(response.ok, "stand-in spawn failed: {:?}", response.error);
         assert!(

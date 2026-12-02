@@ -301,6 +301,11 @@ pub struct AgentSpawnOptions<'a> {
     /// with `remember_command`, the form start it belongs to; `None` for every
     /// other start.
     pub authoring_kind: Option<crate::authoring_seeds::AuthoringKind>,
+    /// PRD #1790 review R7: the TUI's daemon-empty restore replays this pane
+    /// from the saved workspace, so the daemon refuses it when its automatic
+    /// restore already brought the same agent back. `false` for every other
+    /// start.
+    pub from_snapshot: bool,
 }
 
 impl Default for AgentSpawnOptions<'_> {
@@ -317,6 +322,7 @@ impl Default for AgentSpawnOptions<'_> {
             seed: None,
             remember_command: false,
             authoring_kind: None,
+            from_snapshot: false,
         }
     }
 }

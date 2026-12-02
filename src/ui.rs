@@ -2386,6 +2386,9 @@ struct UiState {
     /// Whether the quit dialog reads the forecast at all: set by the running
     /// TUI only, so a render test reads no state directory.
     forecasts_live: bool,
+    /// PRD #1790 review R10: the daemon refused Stop, and the Stop dialog
+    /// shows why in place of its question until it is dismissed.
+    stop_refusal: Option<StopRefusalView>,
     /// PRD #241 M3: selected option in the close-confirmation modal
     /// (0=Cancel, 1=Close). Only meaningful when `mode == CloseConfirm`; it is
     /// re-seeded to the Cancel default every time the dialog is armed.
@@ -2843,6 +2846,7 @@ impl UiState {
             quit_forecast: Vec::new(),
             quit_forecast_slot: None,
             forecasts_live: false,
+            stop_refusal: None,
             close_confirm: CloseConfirmState::default(),
             close_confirm_target: None,
             stop_confirm_selected: 0,
@@ -8347,6 +8351,22 @@ fn cancel_quit_confirm(ui: &mut UiState) {
 /// index 1 = Yes.
 fn handle_stop_confirm_key(key: KeyEvent, ui: &mut UiState) -> Action {
     const STOP_OPTION_COUNT: usize = 2;
+    // PRD #1790 review R10: the daemon refused the stop; the dialog shows why
+    // until Enter or Esc dismisses it, back to the deck, which kept running.
+    if ui.stop_refusal.is_some() {
+        return match key.code {
+            KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => Action::Quit,
+            KeyCode::Enter | KeyCode::Esc | KeyCode::Char('q') => {
+                ui.stop_refusal = None;
+                ui.stop_confirm_selected = 0;
+                ui.quit_confirm_selected = 0;
+                ui.quit_confirm_over_antigravity_notice = false;
+                ui.mode = UiMode::Normal;
+                Action::Continue
+            }
+            _ => Action::Continue,
+        };
+    }
     match key.code {
         // Ctrl+C inside the secondary dialog: same hard-quit semantic as
         // the primary dialog. Daemon sees the implicit detach.
@@ -12195,9 +12215,24 @@ fn perform_stop_and_quit(ui: &mut UiState, pane: &dyn PaneController) -> Flow {
     let shutdown_result = pane
         .as_any()
         .downcast_ref::<EmbeddedPaneController>()
-        .map(|embedded| embedded.shutdown_daemon());
+        .map(|embedded| embedded.stop_daemon_guarded());
     match shutdown_result {
-        Some(Ok(())) | None => Flow::Break,
+        Some(Ok(crate::embedded_pane::GuardedStop::Stopped)) | None => Flow::Break,
+        // PRD #1790 review R10: the daemon refused, as `daemon stop` and the
+        // desktop's Stop are refused, because an agent it runs would not come
+        // back after the restart. Nothing stopped; the Stop dialog says why
+        // and how to stop anyway.
+        Some(Ok(crate::embedded_pane::GuardedStop::Refused { refusal, names })) => {
+            let forecast = crate::auto_restore::local_forecast(&config::state_dir()).ok();
+            ui.stop_refusal = Some(StopRefusalView::from_parts(
+                &refusal,
+                forecast.as_ref(),
+                &names,
+            ));
+            ui.mode = UiMode::StopConfirm;
+            ui.stop_confirm_selected = 0;
+            Flow::Continue
+        }
         Some(Err(e)) => {
             tracing::warn!(
                 error = %e,
@@ -12793,6 +12828,7 @@ fn dispatch_action(
             // `handle_stop_confirm_key`.
             ui.stop_confirm_agent_count = agent_count;
             ui.stop_confirm_selected = 0;
+            ui.stop_refusal = None;
             ui.mode = UiMode::StopConfirm;
         }
         Action::StopAndQuit => {
@@ -13372,6 +13408,7 @@ fn dispatch_action(
                             // Issue #1496: a built-in option's card is an
                             // authoring agent; the daemon records which.
                             authoring_kind: req.authoring_kind,
+                            from_snapshot: false,
                         },
                     ) {
                         Ok((new_id, resolved_name)) => {
@@ -13491,6 +13528,7 @@ fn dispatch_action(
             }
             ui.stop_confirm_agent_count = count;
             ui.stop_confirm_selected = 0;
+            ui.stop_refusal = None;
             ui.mode = UiMode::StopConfirm;
         }
         // A modal's [Cancel]: back to the dashboard, except the quit
@@ -14235,11 +14273,14 @@ pub fn should_apply_snapshot(state: &AppState) -> bool {
 /// PRD #1790 stage 3 (brief §11-Q1, option b; catalog `journal/restore/018`):
 /// whether the daemon-empty saved-workspace restore leaves `saved` for the
 /// restore question instead of starting its command again as a blank agent.
-/// True only for a saved pane whose folder and exact command are those of a
+/// True for a saved pane whose folder and exact command are those of a
 /// launch record that `interrupted` lists as an agent offered a resume,
-/// joined by both the item's work id and the agent's attempt. A Start-over or any other
-/// verdict, a different folder or command, or a record of another attempt
-/// or work starts the pane as before. It starts nothing and checks no
+/// joined by both the item's work id and the agent's attempt. When the
+/// daemon restores on its own (`interrupted.auto_restore` is set, PRD #1790
+/// review R2), any listed agent of a known type matches, whatever its
+/// verdict, as does one its automatic restore claimed. Otherwise a Start-over
+/// or any other verdict, a different folder or command, or a record of
+/// another attempt or work starts the pane as before. It starts nothing and checks no
 /// process: the daemon's own checks run when the restore is asked for.
 pub fn should_defer_saved_agent_restore(
     saved: &config::SavedPane,
@@ -14264,9 +14305,20 @@ pub fn should_defer_saved_agent_restore(
     {
         return true;
     }
+    // Review R2: a daemon that restores on its own has decided every agent it
+    // still lists — held, failed, started over or left for a person — so a
+    // saved agent pane matching one is never started beside that decision,
+    // whatever its verdict. A plain shell still comes back from the saved
+    // workspace.
+    let automatic = interrupted.auto_restore.is_some();
     interrupted.items.iter().any(|item| {
         item.agents.iter().any(|agent| {
-            agent.restore == crate::interrupted_work::RestoreVerdict::Resume
+            let is_agent = agent
+                .agent_type
+                .as_ref()
+                .is_some_and(|kind| *kind != AgentType::None);
+            (agent.restore == crate::interrupted_work::RestoreVerdict::Resume
+                || (automatic && is_agent))
                 && launches.iter().any(|record| {
                     record.work == item.id && record.attempt == agent.attempt && matches(record)
                 })
@@ -14285,11 +14337,15 @@ fn hydration_is_automatic_restore(
     let Some(auto) = list.auto_restore.as_ref() else {
         return false;
     };
+    // Review R4: an agent it spawned and is still confirming counts too, so
+    // attaching meanwhile does not lose the saved shells.
     !records.is_empty()
         && records.iter().all(|record| {
-            auto.outcomes
-                .iter()
-                .any(|outcome| outcome.successor_agent.as_deref() == Some(record.id.as_str()))
+            auto.starting.contains(&record.id)
+                || auto
+                    .outcomes
+                    .iter()
+                    .any(|outcome| outcome.successor_agent.as_deref() == Some(record.id.as_str()))
         })
 }
 
@@ -14416,10 +14472,13 @@ pub fn saved_restore_deferral_from(
     });
     // PRD #1790 §1.5: or the daemon's automatic restore claimed agents, whose
     // items may already have left the list.
+    // Review R2: or the daemon restores on its own and still lists work,
+    // which the saved workspace must not start beside its decision.
     let claims = list
         .auto_restore
         .as_ref()
-        .is_some_and(|auto| !auto.claimed.is_empty());
+        .is_some_and(|auto| !auto.claimed.is_empty() || !auto.starting.is_empty())
+        || (list.auto_restore.is_some() && !list.items.is_empty());
     if !offers_resume && !claims {
         return Ok(None);
     }
@@ -16547,6 +16606,10 @@ pub fn run_tui(
                     // Issue #1540: a restore is not a form submit.
                     remember_command: false,
                     authoring_kind: None,
+                    // PRD #1790 review R7: a replay of the saved workspace,
+                    // which the daemon refuses for an agent it already
+                    // brought back on its own.
+                    from_snapshot: true,
                 },
             ) {
                 Ok((new_id, _resolved)) => {
@@ -20256,12 +20319,15 @@ fn draw_modal(frame: &mut Frame, area: Rect, ui: &mut UiState) {
         // contract); its keystrokes (y/n/Enter/Esc) remain the only path.
         confirmation = Some(ConfirmDrawing {
             buttons: Vec::new(),
-            choices: render_stop_confirm(
-                frame,
-                area,
-                ui.stop_confirm_selected,
-                ui.stop_confirm_agent_count,
-            ),
+            choices: match ui.stop_refusal.as_ref() {
+                Some(refusal) => render_stop_refusal(frame, area, refusal),
+                None => render_stop_confirm(
+                    frame,
+                    area,
+                    ui.stop_confirm_selected,
+                    ui.stop_confirm_agent_count,
+                ),
+            },
         });
     }
     ui.confirm_drawing = confirmation.map(|drawing| (ui.mode, drawing));
@@ -23088,6 +23154,144 @@ fn render_stop_confirm(
     let paragraph = Paragraph::new(text).block(block);
     frame.render_widget(paragraph, popup_area);
     STOP_CONFIRM.choices(popup_area, 0, options.map(|(label, _)| label), selected)
+}
+
+/// PRD #1790 review R10: the daemon's refusal of Stop, as the Stop dialog
+/// shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StopRefusalView {
+    /// The daemon's one-line refusal, word for word what `dot-agent-deck
+    /// daemon stop` and the desktop's Stop are told.
+    pub summary: String,
+    /// One forecast line per agent that holds the stop up, by its name where
+    /// this deck knows it.
+    pub agents: Vec<String>,
+}
+
+/// PRD #1790 review R10: how the TUI says to stop anyway.
+pub const STOP_ANYWAY_HINT: &str = "To stop anyway, run: dot-agent-deck daemon stop --force";
+
+impl StopRefusalView {
+    /// The view of `refusal`, naming each agent from this deck's `forecast`
+    /// (its own words for whether it comes back), else from the daemon's
+    /// `names` by agent id, else by its id.
+    pub fn from_parts(
+        refusal: &crate::daemon_protocol::StopDaemonRefusal,
+        forecast: Option<&crate::auto_restore::LocalForecast>,
+        names: &HashMap<String, String>,
+    ) -> Self {
+        let none = crate::interrupted_work::ComesBack {
+            kind: crate::interrupted_work::ComesBackKind::None,
+            reason: None,
+        };
+        let agents = refusal
+            .agent_ids
+            .iter()
+            .map(|id| {
+                let known = forecast.and_then(|f| f.agents.iter().find(|a| a.id == *id));
+                let label = known
+                    .and_then(|a| a.label.clone())
+                    .or_else(|| names.get(id).cloned())
+                    .unwrap_or_else(|| id.clone());
+                let comes_back = known
+                    .map(|a| a.comes_back)
+                    .filter(|c| c.kind != crate::interrupted_work::ComesBackKind::Conversation)
+                    .unwrap_or(none);
+                crate::interrupted_work::forecast_line(
+                    &crate::untrusted_text::escape_control_and_bidi(&label),
+                    Some(&comes_back),
+                )
+            })
+            .collect();
+        Self {
+            summary: crate::untrusted_text::escape_control_and_bidi(&refusal.summary),
+            agents,
+        }
+    }
+}
+
+/// PRD #1790 review R10: the Stop dialog once the daemon refused: its
+/// refusal, each agent that holds the stop up and why, and how to stop
+/// anyway. Wide enough, where the terminal allows, that the refusal reads on
+/// one row; a longer row wraps by words.
+fn render_stop_refusal(frame: &mut Frame, area: Rect, view: &StopRefusalView) -> ConfirmChoices {
+    use unicode_width::UnicodeWidthStr;
+    const CHROME: u16 = 6;
+    let max_width = area.width.saturating_sub(4);
+    let widest = std::iter::once(view.summary.width())
+        .chain(view.agents.iter().map(|a| a.width() + 2))
+        .chain(std::iter::once(STOP_ANYWAY_HINT.width()))
+        .max()
+        .unwrap_or(0);
+    let popup_width = u16::try_from(widest)
+        .unwrap_or(u16::MAX)
+        .saturating_add(CHROME)
+        .max(68)
+        .min(max_width);
+    let text_width = usize::from(popup_width.saturating_sub(CHROME)).max(1);
+    let mut body: Vec<Line> = vec![Line::from("")];
+    for row in wrap_words(&view.summary, text_width) {
+        body.push(Line::styled(
+            format!("  {row}"),
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        ));
+    }
+    body.push(Line::from(""));
+    for agent in &view.agents {
+        for (i, row) in wrap_words(agent, text_width.saturating_sub(2).max(1))
+            .into_iter()
+            .enumerate()
+        {
+            let indent = if i == 0 { "  · " } else { "    " };
+            body.push(Line::styled(format!("{indent}{row}"), text_primary()));
+        }
+    }
+    body.push(Line::from(""));
+    for row in wrap_words(STOP_ANYWAY_HINT, text_width) {
+        body.push(Line::styled(format!("  {row}"), text_primary()));
+    }
+    body.push(Line::from(""));
+    let first_choice = u16::try_from(body.len()).unwrap_or(u16::MAX);
+    let selected = Style::default()
+        .fg(Color::Yellow)
+        .add_modifier(Modifier::BOLD);
+    body.push(Line::styled("  > OK", selected));
+    body.push(Line::from(""));
+    body.push(Line::styled(
+        "  Enter / Esc returns to the deck; nothing was stopped",
+        text_primary(),
+    ));
+    let rows = u16::try_from(body.len())
+        .unwrap_or(u16::MAX)
+        .saturating_add(2);
+    let layout = ConfirmLayout { rows, first_choice };
+    let popup_height = layout.popup_height(0, area);
+    let x = (area.width.saturating_sub(popup_width)) / 2;
+    let y = (area.height.saturating_sub(popup_height)) / 2;
+    let popup_area = Rect::new(x, y, popup_width, popup_height);
+    frame.render_widget(Clear, popup_area);
+    let block = Block::default()
+        .title(" Stop refused ")
+        .title_style(Style::default().fg(Color::Red).add_modifier(Modifier::BOLD))
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Red));
+    frame.render_widget(Paragraph::new(body).block(block), popup_area);
+    layout.choices(popup_area, 0, ["OK"], 0)
+}
+
+/// L1 seam: [`render_stop_refusal`] into a standalone buffer.
+#[doc(hidden)]
+pub fn render_stop_refusal_to_buffer(
+    view: &StopRefusalView,
+    width: u16,
+    height: u16,
+) -> ratatui::buffer::Buffer {
+    draw_to_buffer(width, height, |frame| {
+        let frame_area = frame.area();
+        render_stop_refusal(frame, frame_area, view);
+    })
 }
 
 /// Width of the star prompt popup.

@@ -1504,6 +1504,11 @@ pub enum RestoreRefusal {
     /// Audit F3: the agent's recorded command reopens an earlier
     /// conversation, so starting it over would not start fresh.
     CommandReopens,
+    /// PRD #1790 review R1: the arguments the agent is really started with
+    /// give it a task, or run it without a person, so the daemon's own
+    /// automatic restore did not start it (the launch shim refused before
+    /// the agent ran).
+    CommandPrompt,
     /// Audit F3: the started-over agent reported its old conversation, or
     /// no conversation in time, so it was stopped before anything was sent.
     NotFresh,
@@ -1602,6 +1607,9 @@ pub fn restore_refusal_sentence(reason: RestoreRefusal) -> &'static str {
         }
         RestoreRefusal::BadSelection => {
             "Refused: the request named an agent twice, named too many agents, or used an id that is too long."
+        }
+        RestoreRefusal::CommandPrompt => {
+            "Refused: the agent's command gives it a task or runs it without you, so the deck does not bring it back on its own. Restore it yourself if you want that task run again."
         }
         RestoreRefusal::CommandReopens => {
             "Refused: the agent's command reopens an earlier conversation, so starting it over would not start fresh. Start it yourself without that option."
@@ -1837,6 +1845,13 @@ pub struct AutoRestoreStatus {
     /// left because the computer restarted.
     #[serde(default)]
     pub outcomes: Vec<AutoRestoreOutcome>,
+    /// Review R4: agents this start has spawned and not yet settled (a
+    /// restore waiting for its confirmation), by agent id, so a client that
+    /// attaches meanwhile can tell them from agents a person started.
+    /// Cleared once the restore settles. Additive: an older daemon sends
+    /// none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub starting: Vec<String>,
     /// Set when the phase is [`AutoRestorePhase::Held`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held: Option<AutoRestoreHeld>,
@@ -1897,6 +1912,18 @@ pub const AUTO_RESTORE_COMPUTER_RESTARTED: &str =
     "The computer restarted since this agent ran, so the deck did not bring it back.";
 /// A client's start of an agent the automatic restore is bringing back.
 pub const AUTO_RESTORE_PENDING: &str = "The deck is bringing this agent back after its restart.";
+/// Review R7: a saved workspace's start of an agent the automatic restore
+/// already brought back and that is still running.
+pub const AUTO_RESTORE_ALREADY_BACK: &str = "This agent is already back after the deck restarted.";
+/// Review R1: the outcome code of an agent whose command gives it a task.
+pub const AUTO_RESTORE_REASON_COMMAND_PROMPT: &str = "command-prompt";
+/// Review R1: why such an agent was not brought back on its own.
+pub const AUTO_RESTORE_COMMAND_PROMPT: &str = "The agent's command gives it a task or runs it without you, so the deck did not bring it back on its own: that would run the task again. Restore it yourself if you want it to.";
+/// Audit A4: the outcome code of an agent the automatic restore did not
+/// start over because it could not prove the old process gone.
+pub const AUTO_RESTORE_REASON_OLD_PROCESS_UNKNOWN: &str = "old-process-unknown";
+/// Audit A4: why such an agent was not started over on its own.
+pub const AUTO_RESTORE_OLD_PROCESS_UNKNOWN: &str = "The deck cannot tell whether this agent's old process is gone, so it did not start the agent over on its own. Start it over yourself once you know it has stopped.";
 /// A restart's forecast for an agent that comes back with its conversation.
 pub const FORECAST_CONVERSATION: &str = "back with its conversation, waiting for you";
 /// A restart's forecast for an agent that starts over.
@@ -2006,9 +2033,22 @@ pub fn forecast_line(label: &str, comes_back: Option<&ComesBack>) -> String {
 }
 
 /// The sentence of an automatic outcome's reason code.
+/// The automatic restore's own sentence for an outcome code, where it says
+/// more than the manual action's sentence for the same code would: the
+/// computer restarted, a command that gives its agent a task (review R1), an
+/// old process the deck cannot account for (audit A4).
+fn auto_code_sentence(code: &str) -> Option<&'static str> {
+    match code {
+        AUTO_RESTORE_REASON_COMPUTER_RESTARTED => Some(AUTO_RESTORE_COMPUTER_RESTARTED),
+        AUTO_RESTORE_REASON_COMMAND_PROMPT => Some(AUTO_RESTORE_COMMAND_PROMPT),
+        AUTO_RESTORE_REASON_OLD_PROCESS_UNKNOWN => Some(AUTO_RESTORE_OLD_PROCESS_UNKNOWN),
+        _ => None,
+    }
+}
+
 pub fn auto_outcome_sentence(code: &str) -> String {
-    if code == AUTO_RESTORE_REASON_COMPUTER_RESTARTED {
-        return AUTO_RESTORE_COMPUTER_RESTARTED.to_string();
+    if let Some(sentence) = auto_code_sentence(code) {
+        return sentence.to_string();
     }
     let quoted = serde_json::Value::String(code.to_string());
     if let Ok(reason) = serde_json::from_value::<RestoreReason>(quoted.clone())
@@ -2031,8 +2071,8 @@ pub fn auto_outcome_reason(outcome: &AutoRestoreOutcome) -> Option<String> {
         return None;
     }
     let known = outcome.reason.as_deref().and_then(|code| {
-        if code == AUTO_RESTORE_REASON_COMPUTER_RESTARTED {
-            return Some(AUTO_RESTORE_COMPUTER_RESTARTED.to_string());
+        if let Some(sentence) = auto_code_sentence(code) {
+            return Some(sentence.to_string());
         }
         let quoted = serde_json::Value::String(code.to_string());
         if let Ok(reason) = serde_json::from_value::<RestoreReason>(quoted.clone())
@@ -2703,9 +2743,15 @@ impl<'a> Index<'a> {
                     destination: *destination,
                 }),
                 Event::Closed { how, .. } => index.closes.entry(work).or_default().push(*how),
-                Event::RestoreFailed { attempt, .. } => {
+                // Review R1: an automatic restore the launch shim refused
+                // before the agent ran (its command gives it a task) left the
+                // conversation untouched, so a person can still restore it.
+                Event::RestoreFailed { attempt, shim, .. }
+                    if *shim != Some(crate::work_journal::ShimOutcome::CommandPrompt) =>
+                {
                     index.restore_failed.insert(attempt);
                 }
+                Event::RestoreFailed { .. } => {}
                 Event::AttemptSession { .. } => {
                     if let Some(report) = crate::work_journal::own_session_report(line) {
                         crate::work_journal::keep_latest(&mut index.sessions, report);

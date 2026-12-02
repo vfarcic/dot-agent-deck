@@ -669,6 +669,14 @@ export const AUTO_RESTORE_STORE_UNREADABLE = "The deck could not read its record
 export const AUTO_RESTORE_CONFIG_UNREADABLE = "The deck could not read its config file, so it does not bring agents back on its own until the file is fixed. They are listed in Interrupted work.";
 /** An agent from before the computer restarted. */
 export const AUTO_RESTORE_COMPUTER_RESTARTED = "The computer restarted since this agent ran, so the deck did not bring it back.";
+/** An agent whose command gives it a task, which an automatic restore would run again (review R1). */
+export const AUTO_RESTORE_COMMAND_PROMPT = "The agent's command gives it a task or runs it without you, so the deck did not bring it back on its own: that would run the task again. Restore it yourself if you want it to.";
+/** An agent the deck would start over without knowing its old process is gone (audit A4). */
+export const AUTO_RESTORE_OLD_PROCESS_UNKNOWN = "The deck cannot tell whether this agent's old process is gone, so it did not start the agent over on its own. Start it over yourself once you know it has stopped.";
+/** A client's start the deck refuses while it brings that agent back itself. */
+export const AUTO_RESTORE_PENDING = "The deck is bringing this agent back after its restart.";
+/** A saved workspace's start of an agent the deck already brought back (review R7). */
+export const AUTO_RESTORE_ALREADY_BACK = "This agent is already back after the deck restarted.";
 /** An item's details, under an agent the automatic restore started over. */
 export const AUTO_RESTORE_OUTCOME_STARTED_OVER = "After the restart the deck started this agent over without its conversation.";
 /** An item's details, under an agent the automatic restore did not bring back. */
@@ -711,6 +719,8 @@ export function autoOutcomeReason(outcome: AutoOutcome): string | undefined {
   const code = outcome.reason;
   let known: string | undefined;
   if (code === "computer-restarted") known = AUTO_RESTORE_COMPUTER_RESTARTED;
+  else if (code === "command-prompt") known = AUTO_RESTORE_COMMAND_PROMPT;
+  else if (code === "old-process-unknown") known = AUTO_RESTORE_OLD_PROCESS_UNKNOWN;
   else if (code !== undefined && code !== "unknown" && Object.hasOwn(RESTORE_REASON_SENTENCES, code)) known = RESTORE_REASON_SENTENCES[code];
   else if (code !== undefined && code !== "unknown" && Object.hasOwn(RESTORE_REFUSAL_SENTENCES, code)) known = RESTORE_REFUSAL_SENTENCES[code];
   if (known !== undefined) return known;
@@ -770,6 +780,7 @@ const RESTORE_REFUSAL_SENTENCES: Record<string, string> = {
   "session-in-use": "Refused: another agent the deck runs is in this conversation now, or is being restored into it, or an agent the deck could not confirm it stopped may be in it, so two agents would write to one conversation.",
   "too-many-pending": "Refused: too many restores are waiting for their agents to start. Try again in a minute.",
   "bad-selection": "Refused: the request named an agent twice, named too many agents, or used an id that is too long.",
+  "command-prompt": "Refused: the agent's command gives it a task or runs it without you, so the deck does not bring it back on its own. Restore it yourself if you want that task run again.",
   "command-reopens": "Refused: the agent's command reopens an earlier conversation, so starting it over would not start fresh. Start it yourself without that option.",
   "not-fresh": "The deck could not confirm that the agent started a new conversation rather than its old one, so it stopped the agent before sending it anything.",
   "not-stopped": "The deck stopped the agent it had just started, but could not confirm that all of it stopped. Make sure it is not running before you try again.",

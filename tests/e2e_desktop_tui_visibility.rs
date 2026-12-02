@@ -561,6 +561,7 @@ fn start_plain_from_desktop(daemon: &DaemonProc, cwd: String, pane_id: &str, dis
             authoring_kind: None,
             client_seeded_kind: None,
             remember_command: false,
+            from_snapshot: false,
         })
         .expect("desktop-shaped StartAgent over the attach socket");
     assert!(
@@ -1351,6 +1352,7 @@ fn visibility_002_desktop_prepared_orchestration_started_during_a_stream_gap_get
             authoring_kind: None,
             client_seeded_kind: None,
             remember_command: false,
+            from_snapshot: false,
         })
         .expect("StartAgent the trigger pane over the attach socket");
     assert!(

@@ -24,8 +24,13 @@
 //! ([`RunFile`]) says which dead runs that start took responsibility for
 //! (`decided_runs`). A start decides every dead run no file names yet; the
 //! first start with an empty store brings back only the dead run with the
-//! newest journal line, so a long history does not come back at once. A
-//! run from another boot of the computer is not brought back (decision D1).
+//! newest journal line, so a long history does not come back at once, and
+//! records that it took responsibility for everything up to that run
+//! (`adopted_through_ms`, review R8), so no older run becomes a candidate
+//! later. A run from before this boot of the computer is not brought back
+//! (decision D1): its run file's boot id says so, or, for a run with no file
+//! (an older build's), its newest journal line predates this boot's time; when
+//! neither can be told, it is not brought back either (review R9).
 //!
 //! **The crash-loop guard** (decision D12). A run that brought agents back
 //! writes `stable` five minutes after it settled ([`STABLE_AFTER`]), and a
@@ -36,9 +41,14 @@
 //! stopped, and was planning, running or settled, holds: it brings nothing
 //! back, and the runs it decided stay for a person for good.
 //!
-//! **Not spawning twice.** From planning until settled, a client's start of
-//! the same command in the same folder as a planned agent is refused
-//! ([`AutoRestore::pending_refusal`], [`AUTO_RESTORE_PENDING`]).
+//! **Not spawning twice** (review R7, [`AutoRestore::refusal`]). From
+//! planning until settled, a client's start of the same command in the same
+//! folder as a planned agent is refused ([`AUTO_RESTORE_PENDING`]); one that
+//! arrives while planning has not resolved is refused when it matches any
+//! launch record. Once settled, a saved workspace's start (`from_snapshot`)
+//! of an agent the restore brought back and that still runs is refused
+//! ([`AUTO_RESTORE_ALREADY_BACK`]); a start that does not say where it came
+//! from is refused only until the run is stable.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -60,7 +70,7 @@ use crate::launch_records::{LaunchRead, LaunchRecord};
 use crate::platform::trusted_dir::{TrustedDir, valid_component};
 use crate::work_journal::{AttemptId, Event, JournalRead, WorkId};
 
-pub use crate::interrupted_work::AUTO_RESTORE_PENDING;
+pub use crate::interrupted_work::{AUTO_RESTORE_ALREADY_BACK, AUTO_RESTORE_PENDING};
 
 /// The environment switch; `off` (or `0`, `false`, `no`) turns automatic
 /// restore off and wins over `[daemon] restore_after_restart`.
@@ -75,6 +85,10 @@ pub const BOOT_ID_ENV: &str = "DOT_AGENT_DECK_TEST_BOOT_ID";
 /// with the phase still planning, so a test can send a client's start while
 /// the plan is unresolved (review R7).
 pub const PLAN_DELAY_MS_ENV: &str = "DOT_AGENT_DECK_TEST_AUTO_RESTORE_PLAN_DELAY_MS";
+/// e2e only: the time this computer booted, in milliseconds since the Unix
+/// epoch, or `unknown`, so a test can model work from before a reboot
+/// (review R9).
+pub const BOOT_TIME_MS_ENV: &str = "DOT_AGENT_DECK_TEST_BOOT_TIME_MS";
 
 /// How long after settling a run that brought agents back must live before a
 /// crash of it no longer holds the next start's restore (decision D12).
@@ -133,6 +147,13 @@ pub struct RunFile {
     pub held: Option<AutoRestoreHeld>,
     /// A graceful stop, written before it stopped any agent.
     pub stopped: Option<Stopped>,
+    /// Review R8: no dead run whose newest journal line is at or before this
+    /// time (ms since the epoch) is ever a candidate: set by the first start
+    /// with an empty store (it adopted everything before it) and by a start
+    /// that had more undecided runs than it could name, and carried forward
+    /// by every later start, so it outlives the files that first set it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adopted_through_ms: Option<u64>,
 }
 
 /// A graceful stop of a run.
@@ -180,6 +201,14 @@ struct Inner {
     file: Option<RunFile>,
     stopped: bool,
     guarded: Vec<Guarded>,
+    /// Review R7: the agents this start brought back, by successor agent id,
+    /// and what a client's start of the same agent would look like.
+    successors: Vec<(String, Guarded)>,
+    /// Review R7: the run lived [`STABLE_AFTER`] past settling.
+    stable: bool,
+    /// The state directory, for a start that arrives while planning has not
+    /// resolved (review R7).
+    state_dir: Option<PathBuf>,
     held_tasks: HashMap<String, HeldTask>,
 }
 
@@ -269,34 +298,107 @@ impl AutoRestore {
         self.lock().status.as_ref().map(|status| status.phase)
     }
 
-    /// PRD #1790 §1.5: whether a client's start of `command` in `cwd` must
-    /// be refused because the automatic restore is bringing that agent back.
-    /// Waits for the plan, at most [`PLAN_WAIT`].
-    pub async fn pending_refusal(&self, command: Option<&str>, cwd: Option<&str>) -> bool {
+    /// PRD #1790 §1.5: why a client's start of `command` in `cwd` must be
+    /// refused because of the automatic restore, as the sentence the refusal
+    /// carries, or `None`. Waits for the plan, at most [`PLAN_WAIT`].
+    ///
+    /// - While planning or running, a start matching an agent the plan
+    ///   brings back: [`AUTO_RESTORE_PENDING`]. A plan still unresolved when
+    ///   the wait ends never admits a start because the wait ended (review
+    ///   R7): one matching any launch record the deck holds, or any start
+    ///   when those records cannot be read, is refused the same way until it
+    ///   resolves.
+    /// - Once settled, a start matching an agent the restore brought back
+    ///   that is still running (`live`): refused [`AUTO_RESTORE_ALREADY_BACK`]
+    ///   for that agent's life when it replays a saved workspace
+    ///   (`from_snapshot`), and, for a client that does not say so (an older
+    ///   TUI), until the run is stable ([`STABLE_AFTER`]). A person's start
+    ///   without the flag after that goes through.
+    pub async fn refusal(
+        &self,
+        command: Option<&str>,
+        cwd: Option<&str>,
+        from_snapshot: bool,
+        live: impl Fn(&str) -> bool,
+    ) -> Option<&'static str> {
         let deadline = tokio::time::Instant::now() + PLAN_WAIT;
         while self.phase() == Some(AutoRestorePhase::Planning)
             && tokio::time::Instant::now() < deadline
         {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        let guarded = {
-            let inner = self.lock();
-            match inner.status.as_ref().map(|status| status.phase) {
-                Some(AutoRestorePhase::Planning | AutoRestorePhase::Running) => {
-                    inner.guarded.clone()
-                }
-                _ => return false,
-            }
-        };
-        let Some(cwd) = cwd else {
-            return false;
-        };
+        let cwd = cwd?;
         let canonical = std::fs::canonicalize(cwd).ok();
-        guarded.iter().any(|target| {
+        let matches = |target: &Guarded| {
             target.command.as_deref() == command
                 && (target.cwd == cwd
                     || (canonical.is_some() && target.canonical.as_ref() == canonical.as_ref()))
-        })
+        };
+        let (phase, guarded, successors, stable, state_dir) = {
+            let inner = self.lock();
+            (
+                inner.status.as_ref().map(|status| status.phase),
+                inner.guarded.clone(),
+                inner.successors.clone(),
+                inner.stable,
+                inner.state_dir.clone(),
+            )
+        };
+        match phase {
+            Some(AutoRestorePhase::Planning) => {
+                let Some(state_dir) = state_dir else {
+                    return Some(AUTO_RESTORE_PENDING);
+                };
+                let records = tokio::task::spawn_blocking(move || {
+                    crate::launch_records::read_all_with_stats(&state_dir)
+                })
+                .await
+                .ok()
+                .and_then(Result::ok);
+                let could_match = match records {
+                    Some(read) if !read.truncated && read.skipped == 0 => {
+                        read.records.iter().any(|record| {
+                            let cwd = record.cwd.clone().unwrap_or_default();
+                            matches(&Guarded {
+                                canonical: std::fs::canonicalize(&cwd).ok(),
+                                cwd,
+                                command: record.command.clone(),
+                            })
+                        })
+                    }
+                    _ => true,
+                };
+                could_match.then_some(AUTO_RESTORE_PENDING)
+            }
+            Some(AutoRestorePhase::Running) => {
+                guarded.iter().any(matches).then_some(AUTO_RESTORE_PENDING)
+            }
+            Some(AutoRestorePhase::Settled) if from_snapshot || !stable => successors
+                .iter()
+                .any(|(agent, target)| matches(target) && live(agent))
+                .then_some(AUTO_RESTORE_ALREADY_BACK),
+            _ => None,
+        }
+    }
+
+    /// Review R7: agent `agent_id` is `agent`, brought back by this start.
+    fn brought_back(&self, agent_id: &str, agent: &Planned) {
+        if let Some(cwd) = agent.cwd.clone() {
+            self.lock().successors.push((
+                agent_id.to_string(),
+                Guarded {
+                    canonical: std::fs::canonicalize(&cwd).ok(),
+                    cwd,
+                    command: agent.command.clone(),
+                },
+            ));
+        }
+    }
+
+    /// Review R4: the automatic restore spawned agent `agent_id` and is
+    /// waiting for it to settle.
+    pub(crate) fn starting(&self, agent_id: &str) {
+        self.update_status(|status| status.starting.push(agent_id.to_string()));
     }
 
     /// Take agent `agent_id`'s held saved task, so it is sent once.
@@ -645,6 +747,80 @@ pub fn boot_id() -> Option<String> {
     }
 }
 
+/// When this computer booted, in milliseconds since the Unix epoch (review
+/// R9): Linux's `btime` in `/proc/stat`, macOS's `kern.boottime`; `None`
+/// where neither can be read.
+pub fn boot_time_ms() -> Option<u64> {
+    #[cfg(feature = "e2e")]
+    if let Ok(value) = std::env::var(BOOT_TIME_MS_ENV) {
+        let value = value.trim();
+        if value == "unknown" {
+            return None;
+        }
+        if let Ok(ms) = value.parse::<u64>() {
+            return Some(ms);
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let stat = std::fs::read_to_string("/proc/stat").ok()?;
+        stat.lines()
+            .find_map(|line| line.strip_prefix("btime "))
+            .and_then(|secs| secs.trim().parse::<u64>().ok())
+            .and_then(|secs| secs.checked_mul(1000))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let name = c"kern.boottime";
+        let mut tv = libc::timeval {
+            tv_sec: 0,
+            tv_usec: 0,
+        };
+        let mut len = std::mem::size_of::<libc::timeval>();
+        // SAFETY: `name` is NUL-terminated, `tv` and `len` describe a valid
+        // writable buffer of the size the call expects, and no new value is
+        // set.
+        let rc = unsafe {
+            libc::sysctlbyname(
+                name.as_ptr(),
+                (&mut tv as *mut libc::timeval).cast(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        if rc != 0 || len != std::mem::size_of::<libc::timeval>() || tv.tv_sec <= 0 {
+            return None;
+        }
+        u64::try_from(tv.tv_sec)
+            .ok()?
+            .checked_mul(1000)?
+            .checked_add(u64::try_from(tv.tv_usec).ok()? / 1000)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        None
+    }
+}
+
+/// Decision D1, review R9: whether a dead run is from before this boot of
+/// the computer. Its own run file's boot id decides when both it and this
+/// boot's are known. Otherwise (a run of an older build, which wrote no
+/// file) its newest journal line, `newest_ms`, is compared with this boot's
+/// time; when that is unknown too, it counts as from before the boot, so
+/// nothing comes back on a guess.
+fn from_before_boot(
+    file_boot: Option<&str>,
+    our_boot: Option<&str>,
+    newest_ms: u64,
+    boot_time_ms: Option<u64>,
+) -> bool {
+    match (file_boot, our_boot) {
+        (Some(theirs), Some(ours)) => theirs != ours,
+        _ => boot_time_ms.is_none_or(|booted| newest_ms < booted),
+    }
+}
+
 /// Whether an interrupted agent of this verdict and type comes back on its
 /// own, and how: `Some(true)` with its conversation, `Some(false)` started
 /// over, `None` not at all (decision D3).
@@ -785,6 +961,7 @@ fn plan(
     process: &str,
     switch: Switch,
     boot: Option<String>,
+    boot_time: Option<u64>,
 ) -> Plan {
     let own_run = journal.run().to_string();
     let now = crate::launch_records::now_ms();
@@ -801,12 +978,14 @@ fn plan(
         stable: false,
         held: None,
         stopped: None,
+        adopted_through_ms: None,
     };
     let mut status = AutoRestoreStatus {
         process: process.to_string(),
         phase: AutoRestorePhase::Settled,
         claimed: Vec::new(),
         outcomes: Vec::new(),
+        starting: Vec::new(),
         held: None,
         reason: None,
     };
@@ -857,12 +1036,30 @@ fn plan(
         .iter()
         .flat_map(|f| f.decided_runs.iter().map(String::as_str))
         .collect();
+    // Review R8: runs adopted, or left unnamed, by an earlier start.
+    let adopted_through = store.iter().filter_map(|f| f.adopted_through_ms).max();
     let mut undecided: Vec<(&str, u64)> = newest
         .iter()
-        .filter(|(run, _)| **run != own_run && !decided.contains(**run) && !live(run))
+        .filter(|(run, at)| {
+            **run != own_run
+                && !decided.contains(**run)
+                && !live(run)
+                && adopted_through.is_none_or(|through| **at > through)
+        })
         .map(|(run, at)| (*run, *at))
         .collect();
     undecided.sort_by_key(|(_, at)| std::cmp::Reverse(*at));
+    // Review R8: what this start takes responsibility for beyond the runs it
+    // names, for good: on first adoption everything up to the newest run;
+    // otherwise any run past the most one file names.
+    let newly_through = if store.is_empty() {
+        undecided.first().map(|(_, at)| *at)
+    } else {
+        undecided
+            .get(MAX_DECIDED_RUNS..)
+            .and_then(|dropped| dropped.iter().map(|(_, at)| *at).max())
+    };
+    file.adopted_through_ms = adopted_through.max(newly_through);
     undecided.truncate(MAX_DECIDED_RUNS);
     file.decided_runs = undecided.iter().map(|(run, _)| run.to_string()).collect();
     // First adoption: only the newest dead run comes back.
@@ -888,15 +1085,18 @@ fn plan(
         // Nothing to decide: nothing held.
         Switch::ConfigUnreadable => return done(file, status, AutoRestorePhase::Settled),
     }
-    // Decision D1: a run from another boot is not brought back.
+    // Decision D1, review R9: a run from before this boot is not brought
+    // back, nor one whose boot cannot be told.
     let rebooted: HashSet<&str> = candidates
         .iter()
         .copied()
         .filter(|run| {
-            files
-                .get(run)
-                .and_then(|f| f.boot.as_deref())
-                .is_some_and(|theirs| boot.as_deref().is_some_and(|ours| ours != theirs))
+            from_before_boot(
+                files.get(run).and_then(|f| f.boot.as_deref()),
+                boot.as_deref(),
+                newest.get(run).copied().unwrap_or_default(),
+                boot_time,
+            )
         })
         .collect();
     candidates.retain(|run| !rebooted.contains(run));
@@ -1016,11 +1216,13 @@ pub fn spawn(
         .to_string();
     {
         let mut inner = registry.auto_restore().lock();
+        inner.state_dir = Some(state_dir.clone());
         inner.status = Some(AutoRestoreStatus {
             process: process.clone(),
             phase: AutoRestorePhase::Planning,
             claimed: Vec::new(),
             outcomes: Vec::new(),
+            starting: Vec::new(),
             held: None,
             reason: None,
         });
@@ -1041,6 +1243,7 @@ async fn run(
     let retained = registry.inbox().retained_store();
     let switch = switch();
     let boot = boot_id();
+    let boot_time = boot_time_ms();
     let planned = {
         let journal = journal.clone();
         let state_dir = state_dir.clone();
@@ -1060,6 +1263,7 @@ async fn run(
                 &process,
                 switch,
                 boot,
+                boot_time,
             );
             let live = |run: &str| journal.run_is_live(run);
             prune_store(&state_dir, journal.run(), &live);
@@ -1156,6 +1360,7 @@ async fn run(
             for agent in &resume {
                 if let Some(back) = outcome.restored.iter().find(|r| r.attempt == agent.attempt) {
                     started += 1;
+                    auto.brought_back(&back.agent_id, agent);
                     outcomes.push(restored(agent, back.agent_id.clone()));
                 } else {
                     let refusal = outcome
@@ -1185,6 +1390,7 @@ async fn run(
             let result = match outcome.started {
                 Some(back) => {
                     started += 1;
+                    auto.brought_back(&back.agent_id, agent);
                     let held = agent.unit && agent.cwd.is_some();
                     if held {
                         auto.hold_saved_task(
@@ -1231,11 +1437,15 @@ async fn run(
         inner.guarded.clear();
         if let Some(status) = inner.status.as_mut() {
             status.phase = AutoRestorePhase::Settled;
+            status.starting.clear();
         }
     }
     tracing::info!(started, "automatic restore: settled");
     if started > 0 {
         tokio::time::sleep(stable_after()).await;
+        // Review R7: from here a client that does not say its start replays
+        // a saved workspace is a person's, and goes through.
+        auto.lock().stable = true;
         let writer = Arc::clone(&registry);
         let _ = tokio::task::spawn_blocking(move || {
             writer.auto_restore().update_file(|file| file.stable = true)
@@ -1665,7 +1875,22 @@ mod tests {
             stable: false,
             held: None,
             stopped: None,
+            adopted_through_ms: None,
         }
+    }
+
+    /// Review R9: a run's own boot id decides when both are known; otherwise
+    /// its newest journal line is compared with this boot's time, and an
+    /// unknown boot time counts as a reboot.
+    #[test]
+    fn a_run_is_from_before_the_boot_by_id_else_by_time_else_assumed() {
+        assert!(from_before_boot(Some("a"), Some("b"), 5, Some(1)));
+        assert!(!from_before_boot(Some("a"), Some("a"), 0, Some(10)));
+        assert!(from_before_boot(None, Some("b"), 5, Some(10)));
+        assert!(!from_before_boot(None, Some("b"), 15, Some(10)));
+        assert!(!from_before_boot(Some("a"), None, 15, Some(10)));
+        assert!(from_before_boot(None, None, 15, None));
+        assert!(from_before_boot(Some("a"), None, 15, None));
     }
 
     #[test]

@@ -3,7 +3,8 @@
 //! Drives the production `render_quit_confirm` through
 //! `render_quit_confirm_forecast_to_buffer` at terminal sizes where the
 //! forecast's sentences are wider or taller than the dialog's usual 64×10 box.
-//! Catalog ID `prompt/quit/007`.
+//! Catalog IDs `prompt/quit/007`, and `prompt/quit/008` for the Stop
+//! dialog's refusal view (review R10).
 
 use dot_agent_deck::interrupted_work::{
     ComesBack, FORECAST_CONVERSATION, FORECAST_NONE, FORECAST_START_OVER, RestoreReason,
@@ -169,4 +170,47 @@ fn quit_007_forecast_reads_in_full_and_buttons_stay_inside_the_border() {
         "the choices stay on screen:\n{}",
         rows.join("\n")
     );
+}
+
+/// Scenario: The daemon refuses Stop because one agent would not come back
+/// after the restart. The Stop dialog, drawn on 140×30 and 80×24 terminals,
+/// shows the daemon's refusal on one row, names the agent with `will not come
+/// back`, shows how to stop anyway with `--force`, and keeps its border
+/// intact.
+#[spec("prompt/quit/008")]
+#[test]
+fn quit_008_a_refused_stop_names_the_agent_and_the_force_route() {
+    use dot_agent_deck::daemon_protocol::{StopDaemonRefusal, StopRefusalReason};
+    use dot_agent_deck::ui::{STOP_ANYWAY_HINT, StopRefusalView, render_stop_refusal_to_buffer};
+    let summary = "daemon has 1 managed agent(s) running; pass --force to terminate them";
+    let refusal = StopDaemonRefusal {
+        reason: StopRefusalReason::LiveAgents,
+        roles: Vec::new(),
+        agent_ids: vec!["7".to_string()],
+        message: format!("{summary}\n"),
+        summary: summary.to_string(),
+    };
+    let names = std::collections::HashMap::from([("7".to_string(), "shell-074".to_string())]);
+    let view = StopRefusalView::from_parts(&refusal, None, &names);
+    for (width, height) in [(140, 30), (80, 24)] {
+        let rows = popup_rows(&render_stop_refusal_to_buffer(&view, width, height));
+        assert_border_intact(&rows);
+        assert!(
+            rows.iter().any(|row| row.contains(summary)),
+            "{width}x{height}: the refusal reads on one row:\n{}",
+            rows.join("\n")
+        );
+        let inside = squeezed_inside(&rows);
+        for words in [
+            format!("shell-074 — {FORECAST_NONE}"),
+            STOP_ANYWAY_HINT.to_string(),
+            "> OK".to_string(),
+        ] {
+            assert!(
+                inside.contains(&squeezed(&words)),
+                "{width}x{height}: the dialog must show {words:?}:\n{}",
+                rows.join("\n")
+            );
+        }
+    }
 }

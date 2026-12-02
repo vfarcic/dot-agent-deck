@@ -522,6 +522,10 @@ pub struct ResumeSpec {
     valid_id: fn(&str) -> bool,
     conflicting: fn(&[std::ffi::OsString]) -> bool,
     inspecting: fn(&[std::ffi::OsString]) -> bool,
+    /// PRD #1790 review R1: whether the agent's own arguments give it a task
+    /// (a prompt) or run it without a person (a non-interactive mode), which
+    /// the daemon's automatic restore never launches ([`Self::prompts`]).
+    prompting: fn(&[std::ffi::OsString]) -> bool,
     /// #2492: how a restore of this agent is confirmed without a model turn,
     /// for an agent whose own hooks report nothing before its first prompt
     /// ([`FirstHook::WithFirstPrompt`]). `None`: the first attested hook is
@@ -734,6 +738,16 @@ impl ResumeSpec {
         (self.inspecting)(args)
     }
 
+    /// PRD #1790 review R1: whether the agent's own `args` give it a task
+    /// (an initial prompt) or run it without a person (a non-interactive or
+    /// executing mode). The daemon's automatic restore, which nobody chose,
+    /// never launches such a command: resumed, the agent would act on that
+    /// task before the restart note asking it to wait reaches it. A person's
+    /// own restore keeps the command as it is.
+    pub fn prompts(&self, args: &[std::ffi::OsString]) -> bool {
+        (self.prompting)(args)
+    }
+
     /// The arguments that resume `id`, as separate argv entries.
     pub fn args(&self, id: &str) -> Vec<std::ffi::OsString> {
         let mut out: Vec<std::ffi::OsString> = match self.placement {
@@ -896,6 +910,9 @@ struct ClaudeArgs {
     inspect: bool,
     /// They reopen an earlier conversation (audit F3).
     reopen: bool,
+    /// They give it a task or run it without a person: a positional prompt,
+    /// one after `--`, or `--print` / `-p` (PRD #1790 review R1).
+    prompt: bool,
 }
 
 fn classify_claude(args: &[std::ffi::OsString]) -> ClaudeArgs {
@@ -910,6 +927,7 @@ fn classify_claude(args: &[std::ffi::OsString]) -> ClaudeArgs {
     while at < args.len() {
         let arg = args[at].as_ref();
         if arg == "--" {
+            out.prompt |= at + 1 < args.len();
             break;
         }
         if let Some(long) = arg.strip_prefix("--") {
@@ -921,6 +939,7 @@ fn classify_claude(args: &[std::ffi::OsString]) -> ClaudeArgs {
             let name = name.as_str();
             out.conflict |= CLAUDE_CONFLICTS.contains(&name);
             out.reopen |= CLAUDE_REOPENS.contains(&name);
+            out.prompt |= name == "--print";
             out.inspect |= name == "--help" || name == "--version";
             if !inline {
                 if CLAUDE_VALUE_OPTIONS.contains(&name) {
@@ -936,6 +955,7 @@ fn classify_claude(args: &[std::ffi::OsString]) -> ClaudeArgs {
             variadic = false;
             for (offset, flag) in cluster.char_indices() {
                 out.conflict |= CLAUDE_SHORT_CONFLICTS.contains(&flag);
+                out.prompt |= flag == 'p';
                 out.reopen |= flag == 'c' || flag == 'r';
                 out.inspect |= flag == 'h' || flag == 'v';
                 let rest_empty = offset + flag.len_utf8() == cluster.len();
@@ -965,6 +985,7 @@ fn classify_claude(args: &[std::ffi::OsString]) -> ClaudeArgs {
                 return out;
             }
             positionals += 1;
+            out.prompt = true;
         }
         at += 1;
     }
@@ -981,6 +1002,10 @@ fn claude_inspects(args: &[std::ffi::OsString]) -> bool {
 
 fn claude_reopens(args: &[std::ffi::OsString]) -> bool {
     classify_claude(args).reopen
+}
+
+fn claude_prompts(args: &[std::ffi::OsString]) -> bool {
+    classify_claude(args).prompt
 }
 
 /// Codex's options that take a value as the next argument (`codex --help`,
@@ -1472,6 +1497,7 @@ pub static CLAUDE_RESUME: ResumeSpec = ResumeSpec {
     valid_id: is_canonical_uuid,
     conflicting: claude_resume_conflicts,
     inspecting: claude_inspects,
+    prompting: claude_prompts,
     witness: None,
 };
 
@@ -1483,6 +1509,9 @@ pub static CODEX_RESUME: ResumeSpec = ResumeSpec {
     valid_id: is_canonical_uuid,
     conflicting: codex_resume_conflicts,
     inspecting: codex_inspects,
+    // Any positional argument is a prompt or a subcommand such as `exec`,
+    // which is what a Codex resume already refuses.
+    prompting: codex_resume_conflicts,
     witness: Some(&CODEX_ROLLOUT_WITNESS),
 };
 
@@ -3194,6 +3223,35 @@ mod tests {
         assert!(opencode.command_reopens("exec opencode --continue"));
         assert!(opencode.command_reopens("opencode -s ses_1"));
         assert!(!opencode.command_reopens("exec opencode"));
+    }
+
+    /// PRD #1790 review R1: Claude Code's arguments give it a task when they
+    /// carry a positional prompt, one after `--`, or `-p` / `--print`; an
+    /// option's value is not a prompt, and a managing subcommand is not one.
+    #[test]
+    fn claude_prompts_are_positionals_and_print() {
+        use std::ffi::OsString;
+        let claude = spec(&AgentType::ClaudeCode).resume.unwrap();
+        let os = |args: &[&str]| args.iter().map(OsString::from).collect::<Vec<_>>();
+        for args in [
+            vec!["fix the tests"],
+            vec!["--model", "haiku", "fix the tests"],
+            vec!["-p"],
+            vec!["--print"],
+            vec!["--", "hello"],
+            vec!["-cp"],
+        ] {
+            assert!(claude.prompts(&os(&args)), "no prompt read in {args:?}");
+        }
+        for args in [
+            vec![],
+            vec!["--model", "haiku"],
+            vec!["--append-system-prompt", "be brief"],
+            vec!["--dangerously-skip-permissions"],
+            vec!["--"],
+        ] {
+            assert!(!claude.prompts(&os(&args)), "a prompt read in {args:?}");
+        }
     }
 
     /// PRD #1790 stage 3 (review R4): Claude Code's conflicting options are

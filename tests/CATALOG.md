@@ -3800,7 +3800,7 @@ Measured while writing these, against Claude Code 2.1.289 through this path, and
 ##### prompt/quit/006 — Input queued before the Quit, Stop or ConfigGen dialog's first frame chooses nothing in it (PRD #1666 part 2).
 - **Layer:** L2.
 - **Agent:** none (synthetic — one running `cat` card).
-- **Asserts:** at 80×24, Ctrl+C, Down, Enter and `y` sent in one write leave Quit open on Detach with no Stop confirmation and the agent alive; mouse-opened Quit and keyboard/mouse-opened ConfigGen likewise keep their initial choices despite queued input. Enter on Quit's drawn Stop choice with a queued `y`, or a `[Stop]` click and a `y` in one write, leaves Stop open on No; a `y` after that confirmation is drawn stops the deck. Drawn ConfigGen navigates and cancels, and drawn Quit opens Stop (controls).
+- **Asserts:** at 80×24, Ctrl+C, Down, Enter and `y` sent in one write leave Quit open on Detach with no Stop confirmation and the agent alive; mouse-opened Quit and keyboard/mouse-opened ConfigGen likewise keep their initial choices despite queued input. Enter on Quit's drawn Stop choice with a queued `y`, or a `[Stop]` click and a `y` in one write, leaves Stop open on No; a `y` after that confirmation is drawn asks the daemon to stop, which refuses because the `cat` card would not come back, and the dialog shows the refusal with the agent still running (PRD #1790 review R10). Drawn ConfigGen navigates and cancels, and drawn Quit opens Stop (controls).
 - **Does not assert:** the close confirmation's own burst (`prompt/close-confirm/004`), or a confirmation too small to show its choices (the L1 `lifecycle/handshake/013` pins).
 - **Platform coverage:** linux.
 
@@ -3809,6 +3809,13 @@ Measured while writing these, against Claude Code 2.1.289 through this path, and
 - **Agent:** none.
 - **Asserts:** with three agents' forecasts, at 140×30 each forecast sentence sits whole on one row; at 80×30 and 44×30 a sentence wider than the dialog wraps over rows and still reads whole; at 80×18 the forecast ends in `…`; the side borders are intact, buttons and hint occupy the last two rows inside the border, and the full `Up/Down: navigate  Enter: confirm  Esc: cancel` hint reads at 80 columns and above.
 - **Does not assert:** the dialog without a forecast (`mouse/modal/002`, the `dashboard` modal snapshots), or the exact wording of the forecast (`journal/restore/111`).
+- **Platform coverage:** mac+linux.
+
+##### prompt/quit/008 — A refused Stop names the agents that would not come back and how to stop anyway (PRD #1790 review R10).
+- **Layer:** L1.
+- **Agent:** none.
+- **Asserts:** the Stop dialog's refusal view, at 140×30 and 80×24, shows the daemon's one-line refusal whole on one row, `<name> — will not come back` for the refused agent named from the daemon's names, the `dot-agent-deck daemon stop --force` hint and its `OK` choice, with the side borders intact.
+- **Does not assert:** that the TUI reaches this view from Stop against a real daemon (`journal/restore/128`), or the desktop's wording of the same refusal.
 - **Platform coverage:** mac+linux.
 
 #### prompt/dir-picker

@@ -569,6 +569,10 @@ pub enum ShimOutcome {
     SessionIdInvalid,
     /// Refused: the program has no resume by id.
     AgentCannotResume,
+    /// PRD #1790 review R1: refused, and the program not run: the
+    /// daemon's own automatic restore asked, and the arguments the agent is
+    /// really started with give it a task or run it without a person.
+    CommandPrompt,
     /// Refused, with a reason the deck could not read.
     Refused,
     /// An outcome of a newer daemon's.

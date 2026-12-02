@@ -1996,6 +1996,8 @@ impl EmbeddedPaneController {
         // Issue #1496: the authoring kind of a form start the TUI seeds
         // itself, recorded by the daemon on the agent.
         authoring_kind: Option<crate::authoring_seeds::AuthoringKind>,
+        // PRD #1790 review R7: a replay of the saved workspace.
+        from_snapshot: bool,
     ) -> Result<String, PaneError> {
         // Tag the spawned process so daemon-spawned agents see
         // DOT_AGENT_DECK_PANE_ID and can emit hook events back to this
@@ -2066,6 +2068,8 @@ impl EmbeddedPaneController {
                             .start_client_seeded_form_agent(opts, authoring_kind)
                             .await
                             .map(|form| form.agent_id)?
+                    } else if from_snapshot {
+                        client_for_calls.start_agent_from_snapshot(opts).await?
                     } else {
                         client_for_calls.start_agent(opts).await?
                     };
@@ -2965,6 +2969,60 @@ impl EmbeddedPaneController {
             .block_on(async move { client.send_shutdown().await })
             .map_err(|e| PaneError::CommandFailed(format!("send_shutdown: {e}")))
     }
+
+    /// PRD #1790 review R10: the **Stop** option's stop, with the guard
+    /// `dot-agent-deck daemon stop` and the desktop's Stop run. A daemon that
+    /// answers [`crate::daemon_protocol::CAP_STOP_DAEMON`] is asked to stop
+    /// without `--force`, and refuses while an agent it runs would not come
+    /// back after the restart ([`GuardedStop::Refused`]), which leaves the
+    /// daemon and every agent running. An older daemon is sent the
+    /// unguarded [`Self::shutdown_daemon`] frame, as before.
+    pub fn stop_daemon_guarded(&self) -> Result<GuardedStop, PaneError> {
+        let client = self.client.clone();
+        self.runtime.block_on(async move {
+            let guarded = client
+                .capabilities()
+                .await
+                .is_ok_and(|caps| caps.supports(crate::daemon_protocol::CAP_STOP_DAEMON));
+            if !guarded {
+                return client
+                    .send_shutdown()
+                    .await
+                    .map(|()| GuardedStop::Stopped)
+                    .map_err(|e| PaneError::CommandFailed(format!("send_shutdown: {e}")));
+            }
+            match client.stop_daemon(false).await {
+                Ok(_) => Ok(GuardedStop::Stopped),
+                Err(crate::daemon_stop::StopError::Refused(refusal)) => {
+                    // The names the daemon knows its agents by, so the
+                    // refusal names what holds the stop up.
+                    let names = client
+                        .list_agents()
+                        .await
+                        .unwrap_or_default()
+                        .into_iter()
+                        .filter_map(|record| Some((record.id, record.display_name?)))
+                        .collect();
+                    Ok(GuardedStop::Refused { refusal, names })
+                }
+                Err(e) => Err(PaneError::CommandFailed(format!("stop-daemon: {e}"))),
+            }
+        })
+    }
+}
+
+/// PRD #1790 review R10: what [`EmbeddedPaneController::stop_daemon_guarded`]
+/// did.
+#[derive(Debug)]
+pub enum GuardedStop {
+    /// The daemon stopped, or was not running.
+    Stopped,
+    /// The daemon refused and still runs, with every agent.
+    Refused {
+        refusal: crate::daemon_protocol::StopDaemonRefusal,
+        /// The daemon's name for each agent it listed, by agent id.
+        names: HashMap<String, String>,
+    },
 }
 
 /// Bounded wait for an in-flight daemon resize call. Two seconds is far
@@ -5273,6 +5331,7 @@ impl PaneController for EmbeddedPaneController {
             opts.seed,
             opts.remember_command,
             opts.authoring_kind,
+            opts.from_snapshot,
         );
         result.map(|id| (id, resolved))
     }

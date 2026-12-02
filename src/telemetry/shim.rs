@@ -59,9 +59,13 @@
 //! OpenCode and Pi go through the shim for this check only.
 //!
 //! Anything that goes wrong in step 2 runs the program unchanged: the shim
-//! never stops an agent from starting. The one refusal is a process tree that
-//! has passed through the shim [`MAX_HOPS`] times, which would otherwise keep
-//! re-entering it. A script that calls the agent by an absolute path,
+//! never stops an agent from starting, with two exceptions. One is a process
+//! tree that has passed through the shim [`MAX_HOPS`] times, which would
+//! otherwise keep re-entering it. The other is a resume request of the
+//! daemon's own automatic restore ([`RESUME_AUTOMATIC_ENV`], PRD #1790
+//! review R1) that the shim refuses, for one that gives the agent a task
+//! ([`REFUSED_COMMAND_PROMPT`]) or for any other reason: nobody chose that
+//! launch, so the program is not run unchanged. A script that calls the agent by an absolute path,
 //! replaces `PATH`, or puts a directory holding the real agent in front of
 //! the shim's, does not reach the shim. There is no shim on Windows.
 
@@ -90,6 +94,13 @@ pub const RESUME_TOKEN_ENV: &str = "DOT_AGENT_DECK_RESUME_TOKEN";
 /// The request's variables, removed from the environment of the program the
 /// request was for.
 pub const RESUME_ENV_KEYS: [&str; 3] = [RESUME_AGENT_ENV, RESUME_SESSION_ENV, RESUME_TOKEN_ENV];
+/// PRD #1790 review R1: set (`1`) on a resume request of the daemon's own
+/// automatic restore, which nobody chose. The shim then refuses, and does
+/// not run the program at all, when the arguments it is really started with
+/// give the agent a task or run it without a person
+/// ([`crate::agent_registry::ResumeSpec::prompts`], [`REFUSED_COMMAND_PROMPT`]),
+/// and does not run it on any other refusal either. Removed with the request.
+pub const RESUME_AUTOMATIC_ENV: &str = "DOT_AGENT_DECK_RESUME_AUTOMATIC";
 
 /// Audit B3: the program a Start over's spawn asks the shim to hold to a
 /// fresh start ([`crate::agent_registry::FreshSpec`]).
@@ -120,6 +131,9 @@ pub const REFUSED_ARGS_CONFLICT: &str = "resume-args-conflict";
 pub const REFUSED_SESSION_ID_INVALID: &str = "session-id-invalid";
 /// A refusal's reason: the program has no resume by id.
 pub const REFUSED_AGENT_CANNOT_RESUME: &str = "agent-cannot-resume";
+/// A refusal's reason, of an automatic restore's request only: the agent's
+/// own arguments give it a task or run it without a person (review R1).
+pub const REFUSED_COMMAND_PROMPT: &str = "command-prompt";
 
 /// The suffix of a token's claim: the one exclusive reservation a resume
 /// and a refusal share (audit S2).
@@ -292,11 +306,17 @@ struct ResumeRequest {
     agent: Option<String>,
     session: Option<String>,
     token: Option<String>,
+    /// Review R1: the daemon's own automatic restore asked
+    /// ([`RESUME_AUTOMATIC_ENV`]).
+    automatic: bool,
 }
 
 impl ResumeRequest {
     fn from_env(env: &EnvMap) -> Self {
-        Self::from_keys(env, RESUME_ENV_KEYS)
+        Self {
+            automatic: env.get(RESUME_AUTOMATIC_ENV).is_some_and(|v| v == "1"),
+            ..Self::from_keys(env, RESUME_ENV_KEYS)
+        }
     }
 
     /// Audit B3: a Start over's fresh-start request, which the environment
@@ -311,6 +331,7 @@ impl ResumeRequest {
             agent: get(agent),
             session: get(session),
             token: get(token),
+            automatic: false,
         }
     }
 }
@@ -342,6 +363,12 @@ fn run(name: &str, dir: &Path, args: Vec<OsString>) -> ExitCode {
         Err(Refused::NotFound) => {
             eprintln!("{name}: command not found");
             return ExitCode::from(127);
+        }
+        Err(Refused::Withheld) => {
+            eprintln!(
+                "{name}: not started: the deck restarted and does not bring this agent back on its own, because its command gives it a task or runs it without you; restore it yourself from Interrupted work"
+            );
+            return ExitCode::from(1);
         }
         Err(Refused::TooManyHops) => {
             eprintln!(
@@ -394,6 +421,10 @@ enum Refused {
     NotFound,
     /// The process tree has passed through the shim [`MAX_HOPS`] times.
     TooManyHops,
+    /// Review R1: the daemon's own automatic restore asked to resume this
+    /// program, and the shim refused the request (`<token>.refused`), so the
+    /// program is not run: unchanged, it would start work nobody chose.
+    Withheld,
 }
 
 /// The shim's plan for `name` called with `args`, with `PATH` = `path`,
@@ -460,10 +491,15 @@ fn plan_with(
     // A request for this program is consumed here, resumed or refused; one
     // for another program is left in the environment for it.
     let (mut resumed, mut remove_env) = if resume.agent.as_deref() == Some(name) {
-        (
-            resume_args(name, dir, &args, resume, env),
-            RESUME_ENV_KEYS.iter().map(OsString::from).collect(),
-        )
+        let resumed = match resume_args(name, dir, &args, resume, env) {
+            Ok(resumed) => resumed,
+            // Review R1: an automatic restore's refused request runs nothing.
+            Err(RequestRefused) if resume.automatic => return Err(Refused::Withheld),
+            Err(RequestRefused) => Vec::new(),
+        };
+        let mut remove: Vec<OsString> = RESUME_ENV_KEYS.iter().map(OsString::from).collect();
+        remove.push(RESUME_AUTOMATIC_ENV.into());
+        (resumed, remove)
     } else {
         (Vec::new(), Vec::new())
     };
@@ -520,24 +556,24 @@ fn resume_args(
     args: &[OsString],
     request: &ResumeRequest,
     env: Option<&EnvMap>,
-) -> Vec<OsString> {
+) -> Result<Vec<OsString>, RequestRefused> {
     let Some(token) = request.token.as_deref().filter(|t| is_resume_token(t)) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
     let spec = crate::agent_registry::ALL
         .iter()
         .filter_map(|spec| spec.session_args)
         .find(|resume| resume.program == name);
     if spec.is_some_and(|spec| spec.inspects(args)) {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     if !token_usable(token, now_secs()) {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let Ok(acks) = open_acks(dir, true) else {
-        return Vec::new();
+        return Ok(Vec::new());
     };
-    settle(
+    settle_request(
         &acks,
         token,
         name,
@@ -545,6 +581,7 @@ fn resume_args(
         request.session.as_deref(),
         args,
         env,
+        request.automatic,
     )
 }
 
@@ -555,9 +592,13 @@ fn resume_args(
     _args: &[OsString],
     _request: &ResumeRequest,
     _env: Option<&EnvMap>,
-) -> Vec<OsString> {
-    Vec::new()
+) -> Result<Vec<OsString>, RequestRefused> {
+    Ok(Vec::new())
 }
+
+/// The shim published `<token>.refused` for a resume request.
+#[derive(Debug, PartialEq, Eq)]
+struct RequestRefused;
 
 /// Audit B3: what a Start over's fresh-start `request` makes of `name`
 /// called with `args`: the arguments to put in front of them (Claude Code's
@@ -633,6 +674,20 @@ fn fresh_args(
     Vec::new()
 }
 
+/// The tests' form of [`settle_request`], for a person's request.
+#[cfg(all(unix, test))]
+fn settle(
+    acks: &crate::platform::trusted_dir::TrustedDir,
+    token: &str,
+    name: &str,
+    spec: Option<&crate::agent_registry::ResumeSpec>,
+    session: Option<&str>,
+    args: &[OsString],
+    env: Option<&EnvMap>,
+) -> Vec<OsString> {
+    settle_request(acks, token, name, spec, session, args, env, false).unwrap_or_default()
+}
+
 /// Audit S2: claim `token` in the held acknowledgements directory `acks`,
 /// then publish its one outcome. The claim is `<token>.claim`, created
 /// exclusively ([`CLAIM_SUFFIX`]): the one reservation a refusal and a resume
@@ -643,8 +698,15 @@ fn fresh_args(
 /// failed after claiming ([`AckState::Pending`]), which gives no arguments.
 /// The admission bound ([`MAX_ACK_ENTRIES`], audit S3) is checked first: a
 /// full directory claims nothing.
+///
+/// For a request that may be the daemon's own automatic
+/// restore's (`automatic`, review R1): then arguments that give the agent a
+/// task or run it without a person ([`crate::agent_registry::ResumeSpec::prompts`])
+/// are refused ([`REFUSED_COMMAND_PROMPT`]) before any other check of them.
+/// `Err` when it published the refused acknowledgement.
 #[cfg(unix)]
-fn settle(
+#[allow(clippy::too_many_arguments)]
+fn settle_request(
     acks: &crate::platform::trusted_dir::TrustedDir,
     token: &str,
     name: &str,
@@ -652,32 +714,34 @@ fn settle(
     session: Option<&str>,
     args: &[OsString],
     env: Option<&EnvMap>,
-) -> Vec<OsString> {
+    automatic: bool,
+) -> Result<Vec<OsString>, RequestRefused> {
     if count_entries(acks, MAX_ACK_ENTRIES) >= MAX_ACK_ENTRIES {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     if acks
         .create_new_owner_only(&format!("{token}{CLAIM_SUFFIX}"))
         .is_err()
     {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let session = session.unwrap_or_default();
     let refusal = match spec {
         None => Some(REFUSED_AGENT_CANNOT_RESUME),
         Some(spec) if !spec.valid_session_id(session) => Some(REFUSED_SESSION_ID_INVALID),
+        Some(spec) if automatic && spec.prompts(args) => Some(REFUSED_COMMAND_PROMPT),
         Some(spec) if spec.conflicts(args) => Some(REFUSED_ARGS_CONFLICT),
         Some(_) => None,
     };
     if let Some(reason) = refusal {
         let _ = publish(acks, token, &format!("{token}{REFUSED_SUFFIX}"), reason);
-        return Vec::new();
+        return Err(RequestRefused);
     }
     let body = applied_body(name, spec, session, env);
-    match (spec, publish(acks, token, token, &body)) {
+    Ok(match (spec, publish(acks, token, token, &body)) {
         (Some(spec), Ok(())) => spec.args(session),
         _ => Vec::new(),
-    }
+    })
 }
 
 /// #2492: the body of an applied resume's acknowledgement: the program, and,
@@ -811,7 +875,8 @@ pub enum AckState {
     /// The shim gave the agent its resume arguments, or, for a fresh-start
     /// request, checked its arguments and started it fresh.
     Resumed,
-    /// The shim refused the request and ran the agent unchanged.
+    /// The shim refused the request and ran the agent unchanged, or, for the
+    /// daemon's own automatic restore, did not run it at all.
     Refused,
 }
 
@@ -859,6 +924,7 @@ pub(crate) fn ack_outcome(
                 Ok(REFUSED_ARGS_CONFLICT) => ShimOutcome::ResumeArgsConflict,
                 Ok(REFUSED_SESSION_ID_INVALID) => ShimOutcome::SessionIdInvalid,
                 Ok(REFUSED_AGENT_CANNOT_RESUME) => ShimOutcome::AgentCannotResume,
+                Ok(REFUSED_COMMAND_PROMPT) => ShimOutcome::CommandPrompt,
                 _ => ShimOutcome::Refused,
             }
         }
@@ -1536,6 +1602,83 @@ mod tests {
         assert!(
             open_acks(&f.shim, true).is_err(),
             "a link where the directory was is refused"
+        );
+    }
+
+    /// PRD #1790 review R1: an automatic restore's request is refused
+    /// `command-prompt` when the agent's own arguments give it a task, before
+    /// the conflict check, and the daemon reads that outcome back; a person's
+    /// request with the same arguments resumes, and an automatic one with no
+    /// prompt resumes too.
+    #[test]
+    fn an_automatic_request_with_a_prompt_is_refused_command_prompt() {
+        let f = fixture();
+        let held = open_acks(&f.shim, true).unwrap();
+        let claude = crate::agent_registry::spec(&crate::event::AgentType::ClaudeCode).resume;
+        for (token, args) in [
+            ("prompt-token", os(&["fix the login tests"])),
+            ("print-token", os(&["-p", "hello"])),
+            ("dashdash-token", os(&["--", "hello"])),
+        ] {
+            let outcome = settle_request(
+                &held,
+                token,
+                "claude",
+                claude,
+                Some(RESUME_ID),
+                &args,
+                None,
+                true,
+            );
+            assert_eq!(outcome, Err(RequestRefused), "{args:?}");
+            assert_eq!(ack_state(&held, token), AckState::Refused, "{args:?}");
+            assert_eq!(
+                ack_outcome(&held, token),
+                crate::work_journal::ShimOutcome::CommandPrompt,
+                "{args:?}"
+            );
+        }
+        let manual = settle_request(
+            &held,
+            "manual-token",
+            "claude",
+            claude,
+            Some(RESUME_ID),
+            &os(&["fix the login tests"]),
+            None,
+            false,
+        );
+        assert_eq!(
+            manual,
+            Ok(os(&["--resume", RESUME_ID])),
+            "a person's restore keeps the prompt"
+        );
+        let quiet = settle_request(
+            &held,
+            "quiet-token",
+            "claude",
+            claude,
+            Some(RESUME_ID),
+            &os(&["--model", "haiku"]),
+            None,
+            true,
+        );
+        assert_eq!(quiet, Ok(os(&["--resume", RESUME_ID])));
+        let codex = crate::agent_registry::spec(&crate::event::AgentType::Codex).resume;
+        let exec = settle_request(
+            &held,
+            "codex-exec-token",
+            "codex",
+            codex,
+            Some(RESUME_ID),
+            &os(&["exec", "do it"]),
+            None,
+            true,
+        );
+        assert_eq!(exec, Err(RequestRefused));
+        assert_eq!(
+            ack_outcome(&held, "codex-exec-token"),
+            crate::work_journal::ShimOutcome::CommandPrompt
         );
     }
 

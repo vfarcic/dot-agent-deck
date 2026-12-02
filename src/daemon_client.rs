@@ -1026,6 +1026,8 @@ struct StartKind {
     authoring_kind: Option<crate::authoring_seeds::AuthoringKind>,
     /// The caller delivers this kind's seed itself; the daemon records it.
     client_seeded_kind: Option<crate::authoring_seeds::AuthoringKind>,
+    /// PRD #1790 review R7: the start replays a saved workspace.
+    from_snapshot: bool,
 }
 
 impl StartKind {
@@ -1033,6 +1035,7 @@ impl StartKind {
         Self {
             authoring_kind: Some(kind),
             client_seeded_kind: None,
+            from_snapshot: false,
         }
     }
 }
@@ -2346,6 +2349,22 @@ impl DaemonClient {
             .await
     }
 
+    /// PRD #1790 review R7: [`Self::start_agent`] for a start that replays a
+    /// saved workspace (the TUI's daemon-empty restore), marked
+    /// `from_snapshot` so a daemon that already brought the same agent back
+    /// on its own refuses it rather than starting a second one. An older
+    /// daemon drops the mark and starts it as before.
+    pub async fn start_agent_from_snapshot(
+        &self,
+        opts: StartAgentOptions,
+    ) -> Result<String, ClientError> {
+        let kind = StartKind {
+            from_snapshot: true,
+            ..StartKind::default()
+        };
+        self.send_start_agent(opts, kind, false).await
+    }
+
     /// Issue #1540 — [`Self::start_agent`] for a start submitted from a **New
     /// agent form** (the TUI's `Ctrl+n`, the desktop's New agent dialog). Use
     /// it for exactly those starts and nothing else: an orchestration role, a
@@ -2402,6 +2421,7 @@ impl DaemonClient {
                 StartKind {
                     authoring_kind: None,
                     client_seeded_kind: kind,
+                    from_snapshot: false,
                 },
                 keeper == LastCommandKeeper::Daemon,
             )
@@ -2757,6 +2777,7 @@ impl DaemonClient {
         let StartKind {
             authoring_kind,
             client_seeded_kind,
+            from_snapshot,
         } = kind;
         let (mut rd, mut wr, incarnation) = self.admitted_connect_learning().await?;
         let req = AttachRequest::StartAgent {
@@ -2772,6 +2793,7 @@ impl DaemonClient {
             authoring_kind,
             client_seeded_kind,
             remember_command,
+            from_snapshot,
         };
         let resp = issue_command(&mut rd, &mut wr, &req).await?;
         if !resp.ok {
@@ -10459,6 +10481,7 @@ start = true
                 authoring_kind: Some(AuthoringKind::Schedule),
                 client_seeded_kind: Some(AuthoringKind::Schedule),
                 remember_command: false,
+                from_snapshot: false,
             },
         )
         .await

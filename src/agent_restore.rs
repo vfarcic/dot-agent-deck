@@ -1864,6 +1864,20 @@ async fn start_over_as(
             );
         }
     };
+    // PRD #1790 audit A4: a start over nobody chose needs the same proof a
+    // resume does that the old process is gone; the weaker exception
+    // (`old-process-unknown` accepted) is a person's, for the manual action.
+    if auto
+        && matches!(
+            launch_gone(&target.record),
+            Err(ProcessNotGone::OldProcessUnknown)
+        )
+    {
+        return refused(
+            RestoreRefused::new(Some(target.attempt), RestoreRefusal::OldProcessUnknown),
+            item_id,
+        );
+    }
     if let Some(reason) = git
         .as_ref()
         .and_then(|git| git_refusal(git, Want::StartOver))
@@ -2205,6 +2219,15 @@ async fn start(
             env.push((session_key.to_string(), session));
         }
         env.push((token_key.to_string(), minted.clone()));
+        // PRD #1790 review R1: the daemon's own restore, which nobody chose,
+        // tells the shim so; it then refuses, and runs nothing, when the
+        // agent's real arguments give it a task.
+        if auto && want == Want::Resume {
+            env.push((
+                crate::telemetry::shim::RESUME_AUTOMATIC_ENV.to_string(),
+                "1".to_string(),
+            ));
+        }
         token = Some(minted);
     }
     // Every start through the shim watches for the conversation the agent
@@ -2297,6 +2320,11 @@ async fn start(
         pane_id: pane_id.clone(),
         role_name: None,
     };
+    // PRD #1790 review R4: a client that attaches while this agent waits for
+    // its confirmation can tell it is the automatic restore's.
+    if auto {
+        daemon.registry.auto_restore().starting(&agent_id);
+    }
     // Audit F4, F4a, round-4 F5: the new agent's session leader, named by
     // the pid and start time the registry read as it spawned it, before
     // anything could reap it, so a stop is proven against that process's
@@ -2448,12 +2476,15 @@ async fn start(
                 // Round-4 B2: where it went when it reported, else unknown.
                 let fence = Fence::new(std::iter::once(session.clone()).chain(seen.clone()))
                     .unknown_unless(seen.is_some());
-                return fail(
-                    Some((failure, shim_outcome)),
-                    fence,
-                    RestoreRefusal::NotResumed,
-                )
-                .await;
+                // Review R1: the shim refused an automatic restore's request,
+                // and ran nothing, because the agent's command gives it a
+                // task.
+                let refusal = if shim_outcome == Some(ShimOutcome::CommandPrompt) {
+                    RestoreRefusal::CommandPrompt
+                } else {
+                    RestoreRefusal::NotResumed
+                };
+                return fail(Some((failure, shim_outcome)), fence, refusal).await;
             }
             (
                 RestoredHow::Resumed,

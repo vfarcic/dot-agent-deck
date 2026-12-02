@@ -1847,6 +1847,7 @@ fn settled(outcomes: Vec<AutoRestoreOutcome>) -> AutoRestoreStatus {
         phase: AutoRestorePhase::Settled,
         claimed: Vec::new(),
         outcomes,
+        starting: Vec::new(),
         held: None,
         reason: None,
     }
