@@ -793,7 +793,8 @@ fn applied(
 /// resume's witness: created owner-only when it does not exist, then made
 /// empty, as `agy` 1.5.21 makes it when it starts, so no line from an
 /// earlier run is read as this one's. `None`, and the file left alone, when
-/// it is a link, not a regular file, or not this user's.
+/// it is a link, not a regular file, not this user's, or writable by another
+/// account (PR #2632 review), which could write the line that confirms.
 #[cfg(unix)]
 fn empty_user_log(file: &Path) -> Option<PathBuf> {
     use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
@@ -811,7 +812,7 @@ fn empty_user_log(file: &Path) -> Option<PathBuf> {
         .ok()?;
     let meta = log.metadata().ok()?;
     // SAFETY: `getuid` has no preconditions and cannot fail.
-    if !meta.is_file() || meta.uid() != unsafe { libc::getuid() } {
+    if !meta.is_file() || meta.uid() != unsafe { libc::getuid() } || meta.mode() & 0o022 != 0 {
         return None;
     }
     log.set_len(0).ok()?;
@@ -1792,8 +1793,8 @@ mod tests {
     /// gets a new owner-only `<token>.log` beside its acknowledgement, passed
     /// after `--conversation <id>`, and the acknowledgement names it at mark
     /// 0. One whose own arguments pass `--log-file` gets no second one: its
-    /// file, emptied, is the one named, and a link there is not followed or
-    /// named.
+    /// file, emptied, is the one named; a link there, or a file another
+    /// account can write, is neither emptied nor named.
     #[test]
     fn an_applied_agy_resume_names_the_log_file_it_writes() {
         use std::os::unix::fs::PermissionsExt as _;
@@ -1863,6 +1864,18 @@ mod tests {
             0o600,
             "created owner-only"
         );
+
+        let shared = f.telemetry.join("shared-agy.log");
+        std::fs::write(&shared, "kept\n").unwrap();
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o664)).unwrap();
+        let got = settle_agy("shared-token", &["--log-file", shared.to_str().unwrap()]);
+        assert_eq!(got, os(&["--conversation", RESUME_ID]));
+        assert_eq!(
+            ack_witness(&held, "shared-token"),
+            None,
+            "a log another account can write is not named"
+        );
+        assert_eq!(std::fs::read(&shared).unwrap(), b"kept\n", "nor emptied");
 
         let target = f.telemetry.join("kept.txt");
         std::fs::write(&target, "kept\n").unwrap();

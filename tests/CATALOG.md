@@ -1301,7 +1301,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Layer:** L2 headless `daemon serve`, restarted with a 4-second confirmation bound, lane 1 (`tests/e2e_agent_restore.rs`).
 - **Agent:** the 082 stand-in, its launcher passing `--log-file agy-debug.log` (relative to the work folder), with a `Resuming conversation <id>` line in that file as an earlier run would leave it; the restored start ignores all its arguments and runs blank, as a wrapper that drops them would.
 - **Asserts:** the shim adds no second `--log-file`; it empties the user's log, so the earlier line is not read and the restore times out (`timed_out`, `shim: resumed`); the blank agent is stopped before anything is sent, and the item stays listed.
-- **Does not assert:** a user's log that is a link or another user's file (the shim's unit test `an_applied_agy_resume_names_the_log_file_it_writes`).
+- **Does not assert:** a user's log that is a link, another user's file, or writable by another account (the unit tests `an_applied_agy_resume_names_the_log_file_it_writes` and `resume_witness::tests::a_log_others_can_write_is_not_read`).
 - **Platform coverage:** mac+linux (Unix).
 
 #### journal/compat

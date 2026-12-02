@@ -12,7 +12,8 @@
 //!
 //! The file is opened once, by a path whose name the agent's witness accepts
 //! for that conversation, without following a link at its last component,
-//! and only when it is a regular file owned by the daemon's user. A file
+//! and only when it is a regular file owned by the daemon's user, and, for a
+//! log the agent writes, one no other account can write. A file
 //! shorter than the shim's mark was replaced or truncated since, and is not
 //! read.
 
@@ -86,6 +87,17 @@ impl WitnessWatch {
             use std::os::unix::fs::MetadataExt as _;
             // SAFETY: `getuid` has no preconditions and cannot fail.
             if meta.uid() != unsafe { libc::getuid() } {
+                return None;
+            }
+            // #2629 (PR #2632 review): a log another account can write could
+            // carry a line that confirms a restore the agent never made. An
+            // agent's own store (Codex's rollout file) is left to its own
+            // mode: whoever can write it can rewrite the conversation itself.
+            let log = matches!(
+                witness.source(),
+                crate::agent_registry::WitnessSource::LogOption { .. }
+            );
+            if log && meta.mode() & 0o022 != 0 {
                 return None;
             }
         }
@@ -248,6 +260,31 @@ mod tests {
             }
         }
         assert!(confirmed);
+    }
+
+    /// #2629 (PR #2632 review): an `agy` log another account can write is
+    /// not read; Codex's rollout file is held to its owner only.
+    #[cfg(unix)]
+    #[test]
+    fn a_log_others_can_write_is_not_read() {
+        use crate::agent_registry::AGY_LOG_WITNESS;
+        use std::os::unix::fs::PermissionsExt as _;
+        const AGY: &str = "d4fd8b51-357c-480a-8b07-74da149915f6";
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("agy.log");
+        std::fs::write(&log, "").unwrap();
+        for (mode, read) in [(0o600, true), (0o620, false), (0o602, false)] {
+            std::fs::set_permissions(&log, std::fs::Permissions::from_mode(mode)).unwrap();
+            assert_eq!(
+                WitnessWatch::open(&AGY_LOG_WITNESS, &log, 0, AGY).is_some(),
+                read,
+                "{mode:o}"
+            );
+        }
+        let path = rollout(dir.path());
+        std::fs::write(&path, "").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o664)).unwrap();
+        assert!(WitnessWatch::open(&CODEX_ROLLOUT_WITNESS, &path, 0, ID).is_some());
     }
 
     /// #2629: an `agy` debug log is read from the start of the file the
