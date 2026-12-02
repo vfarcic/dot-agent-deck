@@ -134,8 +134,13 @@ inboxBinary(() => (isAbsoluteOverride(deckBin, process.platform) ? deckBin : und
  * only while no other submission was in flight from its gate to its start
  * (`ambiguous`), and one carried from an earlier version never commits by
  * its text.
+ * 8 (issue #2620, ruling 8 tightened): every input counts — an ordinary deck
+ * message past its gate contests a press both ways — a replacement marks what
+ * it carries ambiguous before it awaits anything and refuses text-only
+ * commits against the outgoing process while it drains, and the successor
+ * holds an unknown-inputs barrier (`barrier`) until a quiet settle.
  */
-export const INBOX_VERSION = 7;
+export const INBOX_VERSION = 8;
 /**
  * The oldest version whose state a replacement carries: 2 is the first
  * receipt-stream version, and 1 never shipped, so a receiver older than 2 is
@@ -278,6 +283,18 @@ interface InboxProcess {
 	 * too early: Pi does not say which prompts are still in its preflight.
 	 */
 	rivals: Rival[];
+	/**
+	 * Issue #2620 (ruling 8): `runs` when a version replacement put this
+	 * process in place, while inputs the outgoing version saw may still be in
+	 * flight: it cannot say which (an older one did not track them, and even a
+	 * carried `rivals` misses what reached a session waiting on the
+	 * replacement). A verbatim press passing its gate while it is set is
+	 * `ambiguous`. Cleared at a settle with no run active and nothing queued,
+	 * once a run started after it, with no rival remembered and none of this
+	 * extension's hand-overs sent or past a gate without starting
+	 * (`settled`). Undefined: no such barrier.
+	 */
+	barrier?: number;
 }
 
 /** What a replacement carries from a receiver of the same state version. */
@@ -295,6 +312,12 @@ interface Transfer {
 	runs: number;
 	reloadedFrom: number | undefined;
 	reportQueue: InboxProcess["reportQueue"] | undefined;
+	/**
+	 * The outgoing process's `rivals`, normalized (`carriedRivals`): version 6
+	 * kept bare texts. Carried where the shape allows; the successor's
+	 * `barrier` does not depend on it.
+	 */
+	rivals?: Rival[];
 }
 
 const INBOX_PROCESS = Symbol.for("dot-agent-deck.pi-receiver");
@@ -966,8 +989,11 @@ function commit(proc: InboxProcess, instance: Instance, message: unknown): void 
 			if (passed !== undefined) {
 				// Ruling 8: by its text alone, this message may be another
 				// submission that was in flight; such a press is never reported
-				// committed, so the deck does not show it delivered.
-				if (byText && passed.ambiguous) {
+				// committed, so the deck does not show it delivered. Nor is any
+				// press by its text in a process of another version, which a
+				// reload's successor witnesses while it drains (audit A6-1):
+				// that version may not have tracked what else was in flight.
+				if (byText && (passed.ambiguous || proc.version !== INBOX_VERSION)) {
 					continue;
 				}
 				refs.push(passed.ref);
@@ -1014,24 +1040,30 @@ function unstarted(proc: InboxProcess): [string, Passed][] {
 }
 
 /**
- * Issue #2620 (ruling 8): the attempts `keys` just passed a hand-over point.
- * A verbatim one is `ambiguous` when another submission is in flight — one
- * that is not a deck hand-over (`rivals`), or another verbatim press past its
- * gate that has not started — and that other press is then ambiguous too: a
- * later `input` handler or a prompt template could make either's text the
- * other's. A deck message carrying its blocks is told apart by them.
+ * Issue #2620 (ruling 8): the attempts `keys` just passed a hand-over point,
+ * together (one doorbell line) or alone. Every input counts. A verbatim one
+ * among them is `ambiguous` when anything else may be in flight: a
+ * submission that is not a deck hand-over (`rivals`), any other attempt past
+ * a hand-over point that has not started — an ordinary deck message too,
+ * since a later `input` handler can rewrite its text, blocks and all, into
+ * the press's — another attempt passing with it, or inputs a replaced
+ * version saw (`barrier`). And every verbatim press already past its gate and
+ * unstarted is ambiguous from now on, whatever `keys` are: their submission
+ * may become its text the same way.
  */
 function inFlight(proc: InboxProcess, keys: string[]): void {
-	const others = unstarted(proc).filter(([key, passed]) => passed.verbatim && !keys.includes(key));
-	if ((proc.rivals?.length ?? 0) === 0 && others.length === 0) {
+	const others = unstarted(proc).filter(([key]) => !keys.includes(key));
+	for (const [, passed] of others) {
+		if (passed.verbatim) {
+			passed.ambiguous = true;
+		}
+	}
+	if ((proc.rivals?.length ?? 0) === 0 && others.length === 0 && keys.length < 2 && proc.barrier === undefined) {
 		return;
 	}
-	const verbatim = keys.map((key) => proc.passed.get(key)).filter((passed) => passed?.verbatim);
-	for (const passed of verbatim) {
-		passed!.ambiguous = true;
-	}
-	if (verbatim.length > 0) {
-		for (const [, passed] of others) {
+	for (const key of keys) {
+		const passed = proc.passed.get(key);
+		if (passed?.verbatim) {
 			passed.ambiguous = true;
 		}
 	}
@@ -1143,6 +1175,12 @@ function settled(proc: InboxProcess, instance: Instance, ctx: ExtensionContext):
 		// nothing queued, started (its text changed on the way), or a later
 		// handler consumed it.
 		proc.rivals = (proc.rivals ?? []).filter((rival) => rival.run >= proc.runs);
+		// The inputs a replaced version saw are taken to have gone the same
+		// way once a run started after the replacement settled, with nothing
+		// of ours or anyone's known to be still on its way.
+		if (proc.barrier !== undefined && proc.barrier < proc.runs && proc.rivals.length === 0 && proc.sent.size === 0 && unstarted(proc).length === 0) {
+			proc.barrier = undefined;
+		}
 	}
 	pump(proc);
 }
@@ -1323,7 +1361,10 @@ function createProcess(transfer?: Transfer, replaced = false, tokenFloor = 0): I
 		replacing: undefined,
 		disposed: false,
 		notInDeck: false,
-		rivals: [],
+		rivals: transfer?.rivals ?? [],
+		// Ruling 8 (audit A6-3): what the outgoing version saw may still be in
+		// flight, and cannot all be reconstructed here.
+		barrier: replaced ? (transfer?.runs ?? 0) : undefined,
 	};
 	proc.receiver = inboxReceiver({
 		agent: "pi",
@@ -1345,12 +1386,42 @@ function createProcess(transfer?: Transfer, replaced = false, tokenFloor = 0): I
 	}
 	// Ruling 8: an earlier version did not track what else was in flight
 	// past a press's gate, so a press it passed never commits by its text.
+	// `replaceVersion` marked these before it awaited the drain already.
 	if (transfer !== undefined) {
-		for (const passed of proc.passed.values()) {
-			passed.ambiguous = true;
-		}
+		markCarried(proc.passed);
 	}
 	return proc;
+}
+
+/**
+ * Ruling 8 (audits A5-3, A6-1): every attempt a version replacement carries
+ * is provenance-unknown, so a verbatim press among them never commits by its
+ * text. Marked before the replacement's first await, since a reload's
+ * successor witnesses commits against the outgoing process while it drains.
+ */
+function markCarried(passed: Map<string, Passed> | undefined): void {
+	for (const attempt of passed?.values() ?? []) {
+		attempt.ambiguous = true;
+	}
+}
+
+/**
+ * The outgoing process's `rivals` in this version's shape: version 6 kept
+ * bare texts, dated here to the outgoing `runs`, so a settle after the next
+ * run forgets them as it does this version's.
+ */
+function carriedRivals(old: Partial<InboxProcess>): Rival[] {
+	const runs = typeof old.runs === "number" ? old.runs : 0;
+	const carried: Rival[] = [];
+	for (const rival of Array.isArray(old.rivals) ? (old.rivals as unknown[]) : []) {
+		if (typeof rival === "string") {
+			carried.push({ text: rival, run: runs });
+		} else if (typeof (rival as Partial<Rival> | null)?.text === "string") {
+			const run = (rival as Partial<Rival>).run;
+			carried.push({ text: (rival as Rival).text, run: typeof run === "number" ? Math.min(run, runs) : runs });
+		}
+	}
+	return carried.slice(-INBOX_RIVALS);
 }
 
 /**
@@ -1375,6 +1446,10 @@ function inboxProcess(): InboxProcess {
 		legacy.watcher = undefined;
 	}
 	const proc = createProcess();
+	if (legacy !== undefined) {
+		// Ruling 8: what the retired extension saw may still be in flight.
+		proc.barrier = proc.runs;
+	}
 	holder[INBOX_PROCESS] = proc;
 	return proc;
 }
@@ -1414,6 +1489,9 @@ async function replaceVersion(): Promise<InboxProcess> {
 		}
 		old.replacing = (async () => {
 			old.disposed = true;
+			// Audit A6-1: before the first await, while a reload's successor
+			// can witness commits against this process.
+			markCarried(old.passed);
 			const receiver = old.receiver as Partial<InboxReceiver> | undefined;
 			try {
 				if (typeof receiver?.drain === "function") {
@@ -1440,6 +1518,7 @@ async function replaceVersion(): Promise<InboxProcess> {
 					runs: old.runs ?? 0,
 					reloadedFrom: old.reloadedFrom,
 					reportQueue: old.reportQueue,
+					rivals: carriedRivals(old),
 				};
 				for (const timer of old.rechecks?.values() ?? []) {
 					clearTimeout(timer);
@@ -1721,8 +1800,12 @@ export default function orchestratorExtension(pi: ExtensionAPI): void {
 					return doorbell(proc, instance, ids, ctx);
 				}
 			}
-			if (proc !== undefined && proc.current?.token === instance.token) {
-				noteRival(proc, input.text);
+			// Ruling 8: every input past this hook counts, whichever session
+			// saw it. One reaching a session that waits on a version
+			// replacement is covered by the successor's `barrier` instead.
+			const counted = proc ?? (instance.starting ? (holder[INBOX_PROCESS] as InboxProcess | undefined) : undefined);
+			if (counted !== undefined && counted.version === INBOX_VERSION) {
+				noteRival(holding(counted), input.text);
 			}
 			await report("input", event, ctx);
 			return undefined;

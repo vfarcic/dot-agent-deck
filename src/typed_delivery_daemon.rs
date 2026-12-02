@@ -1387,8 +1387,12 @@ async fn settle_native(registry: &Arc<AgentPtyRegistry>, pane_id: &str, agent_id
                 // may have finished its turn before the receipt was read.
                 // Review R7: nor the post's: a turn between the post and
                 // the integration's submission is not the press's. It is
-                // the approval of the submission, when the receiver asked
-                // for one, else the hand-over's epoch.
+                // the moment the hub recorded right before the submission:
+                // the receiver's approval (`may`), or for a press handed
+                // over through a doorbell fetch, that fetch (review R10).
+                // A press with neither on record (its mark pushed out past
+                // `MAX_VERBATIM_MARKS`, for one) falls back to its
+                // hand-over epoch.
                 let approved = registry.inbox().verbatim_approved_at(inbox_id);
                 store.native_taken(&delivery.id, approved);
                 changed = true;

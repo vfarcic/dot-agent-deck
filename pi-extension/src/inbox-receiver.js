@@ -655,9 +655,11 @@ const inboxReceiver = ({ agent, doorbellOnly = false, active, deliver, exited, r
     // person's equal-text turn; the caller narrows that: `sessionID`, when
     // given, must be the session the attempt was handed to, and `key`, when
     // given, names the agent's message: the first one that matches an
-    // attempt is that attempt's hand-over, and no other message is (the Pi
-    // extension, which has neither, counts the equal-text submissions in
-    // flight instead). The text is compared exactly, with nothing trimmed.
+    // attempt is that attempt's hand-over, and no other message is. The Pi
+    // extension has neither, so it commits a press by this match only when
+    // nothing else was in flight from the press's gate to its start, and
+    // otherwise leaves it unconfirmed (ruling 8). The text is compared
+    // exactly, with nothing trimmed.
     verbatimIds: (text, sessionID, key) => {
       if (typeof text !== "string" || !text) return [];
       const ids = [];
