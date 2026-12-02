@@ -38,7 +38,7 @@ import { HookBinaryNotices } from "./HookBinaryNotice";
 import { InterruptedWorkBanner, InterruptedWorkDialog } from "./InterruptedWork";
 import { INTERRUPTED_COVERED, listedCount, mayHaveInterrupted, NOTHING_INTERRUPTED, shownInterruptedDialog, type InterruptedDialogControls } from "../lib/interruptedWork";
 import { agentKey as deckAgentKey, boundAgentKey, sameIncarnation } from "../lib/agentKey";
-import { AGENT_GONE_AFTER_RESTART, SAVED_TASK_FAILED, SAVED_TASK_HELD, SAVED_TASK_NONE, SAVED_TASK_SENT, SEND_SAVED_TASK } from "../lib/agentIdentity";
+import { AGENT_GONE_AFTER_RESTART, SAVED_TASK_FAILED, SAVED_TASK_HELD, SAVED_TASK_NONE, SAVED_TASK_SENT, SAVED_TASK_SEVERAL, SEND_SAVED_TASK } from "../lib/agentIdentity";
 import { inboxAttentionWords, INBOX_WORDS } from "../lib/inboxWords";
 import { ENDED_ROLE_WORDS, endedRoleOfCard, endedRolesOf } from "../lib/endedRoles";
 import { DeckAttention } from "./DeckAttention";
@@ -1598,8 +1598,10 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
     const send = runtime.sendSavedTask;
     if (!send) return SAVED_TASK_NONE;
     const holding = runtime.fleet.flatMap((deck) => deck.agents).map(savedTaskTarget).filter((one): one is SavedTaskTarget => one !== undefined && !savedTasks[boundAgentKey(one)]?.sent);
-    const target = pressed ?? (holding.length === 1 ? holding[0] : undefined);
-    if (target === undefined) return SAVED_TASK_NONE;
+    /* Review N8: an unnamed spoken command arrives with an empty agent id and no process, which names no agent. */
+    const named = pressed !== undefined && pressed.agentId === "" && pressed.incarnation === undefined ? undefined : pressed;
+    const target = named ?? (holding.length === 1 ? holding[0] : undefined);
+    if (target === undefined) return holding.length > 1 ? SAVED_TASK_SEVERAL : SAVED_TASK_NONE;
     const key = boundAgentKey(target);
     if (savedTasks[key]?.pending || savedTasks[key]?.sent) return SAVED_TASK_NONE;
     setSavedTasks((held) => ({ ...held, [key]: { pending: true, sent: false } }));
@@ -1933,6 +1935,25 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [agentPaneOpen, decks, hideInterruptedWork, interrupted, newAgent, showInterruptedWork]);
+  /*
+    PRD #1790 decision D4 (CLAUDE.md rule 22) — `T`, the TUI's Send saved task
+    key. The TUI sends the selected card's; the dashboard has no selected row,
+    so the key sends the one task that is waiting, and with several says so.
+    With none it does nothing. It stands down where `I` does.
+  */
+  useLayoutEffect(() => {
+    if (!runtime.sendSavedTask || agentPaneOpen || newAgent) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "T" || event.ctrlKey || event.metaKey || event.altKey || event.repeat || event.defaultPrevented) return;
+      const target = event.target;
+      if (target instanceof Element && target.matches("input, textarea, select, [contenteditable='true'], .xterm-helper-textarea")) return;
+      if (modalOpen() || !runtime.fleet.some((deck) => deck.agents.some((agent) => savedTaskTarget(agent) !== undefined))) return;
+      event.preventDefault();
+      VOICE_ACTIONS.sendSavedTask.run({ sendSavedTask, reportRefused: setDaemonNotice });
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [agentPaneOpen, newAgent, runtime.fleet, runtime.sendSavedTask, savedTaskTarget, sendSavedTask]);
   /**
    * PRD #1105 M5 — the overview's entry point into an agent's pane.
    *

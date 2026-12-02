@@ -703,6 +703,7 @@ const RESTORE_REASON_SENTENCES: Record<string, string> = {
   "auto-too-many": AUTO_RESTORE_TOO_MANY,
   "auto-store-unreadable": AUTO_RESTORE_STORE_UNREADABLE,
   "auto-config-unreadable": AUTO_RESTORE_CONFIG_UNREADABLE,
+  "command-prompt": AUTO_RESTORE_COMMAND_PROMPT,
 };
 const RESTORE_REASON_UNKNOWN = "The agent cannot be restored.";
 
@@ -719,7 +720,6 @@ export function autoOutcomeReason(outcome: AutoOutcome): string | undefined {
   const code = outcome.reason;
   let known: string | undefined;
   if (code === "computer-restarted") known = AUTO_RESTORE_COMPUTER_RESTARTED;
-  else if (code === "command-prompt") known = AUTO_RESTORE_COMMAND_PROMPT;
   else if (code === "old-process-unknown") known = AUTO_RESTORE_OLD_PROCESS_UNKNOWN;
   else if (code !== undefined && code !== "unknown" && Object.hasOwn(RESTORE_REASON_SENTENCES, code)) known = RESTORE_REASON_SENTENCES[code];
   else if (code !== undefined && code !== "unknown" && Object.hasOwn(RESTORE_REFUSAL_SENTENCES, code)) known = RESTORE_REFUSAL_SENTENCES[code];

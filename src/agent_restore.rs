@@ -2075,6 +2075,29 @@ async fn start(
         Ok(fresh) => fresh,
         Err(reason) => return refuse(reason),
     };
+    // PRD #1790 review N7: an automatic start over's proof that the old
+    // process is gone, for the launch record this start uses, read again with
+    // the claims and the lock held: the check before them ([`start_over_as`])
+    // read an earlier one.
+    if auto
+        && want == Want::StartOver
+        && let Err(gone) = launch_gone(&target.record)
+    {
+        return refuse(match gone {
+            ProcessNotGone::OldProcessUnknown => RestoreRefusal::OldProcessUnknown,
+            ProcessNotGone::StillRunning => RestoreRefusal::StillRunning,
+        });
+    }
+    // Review K1/N3: nor is a command that gives the agent a task run again by
+    // a start nobody chose; what the recorded command does not show, the shim
+    // checks on the real arguments.
+    if auto
+        && target.agent_type.as_ref().is_some_and(|agent| {
+            crate::agent_registry::command_prompts(agent, target.record.command.as_deref())
+        })
+    {
+        return refuse(RestoreRefusal::CommandPrompt);
+    }
     // Audit S5: Git and GitHub read for the item as this fresh read found
     // it, with the claims held, close to the spawn. A dry run read them
     // before, for the question.
@@ -2219,10 +2242,11 @@ async fn start(
             env.push((session_key.to_string(), session));
         }
         env.push((token_key.to_string(), minted.clone()));
-        // PRD #1790 review R1: the daemon's own restore, which nobody chose,
-        // tells the shim so; it then refuses, and runs nothing, when the
-        // agent's real arguments give it a task.
-        if auto && want == Want::Resume {
+        // PRD #1790 review R1/K1: the daemon's own restore or start over,
+        // which nobody chose, tells the shim so; it then refuses, and runs
+        // nothing, when the agent's real arguments give it a task or the
+        // request cannot be checked or applied (N1).
+        if auto {
             env.push((
                 crate::telemetry::shim::RESUME_AUTOMATIC_ENV.to_string(),
                 "1".to_string(),
@@ -2282,12 +2306,19 @@ async fn start(
         unknown: planned.unknown,
         kind: kind.clone(),
     };
+    // PRD #1790 review R4/N4: a client that attaches while this agent waits
+    // for its confirmation can tell it is the automatic restore's: the
+    // registry records it as it publishes the agent in this pane.
+    if auto {
+        daemon.registry.auto_restore().expect(&pane_id);
+    }
     let fenced = fenced_spawn(state_dir, &marker, || {
         let watch = crate::agent_pty::ForkWatch::arm();
         let spawned = daemon.registry.spawn_agent_in(opts, &dir);
         (spawned, watch.forked())
     });
     drop(dir);
+    daemon.registry.auto_restore().unexpect(&pane_id);
     let (placed, agent_id) = match fenced {
         Ok((placed, (Ok(id), _))) => (placed, id),
         Ok((placed, (Err(error), forked))) => {
@@ -2320,11 +2351,6 @@ async fn start(
         pane_id: pane_id.clone(),
         role_name: None,
     };
-    // PRD #1790 review R4: a client that attaches while this agent waits for
-    // its confirmation can tell it is the automatic restore's.
-    if auto {
-        daemon.registry.auto_restore().starting(&agent_id);
-    }
     // Audit F4, F4a, round-4 F5: the new agent's session leader, named by
     // the pid and start time the registry read as it spawned it, before
     // anything could reap it, so a stop is proven against that process's
@@ -3339,6 +3365,7 @@ async fn confirm_fresh(
         if state == AckState::Refused {
             let reason = match ack_outcome(acks, token) {
                 ShimOutcome::SessionIdInvalid => RestoreRefusal::NotFresh,
+                ShimOutcome::CommandPrompt => RestoreRefusal::CommandPrompt,
                 _ => RestoreRefusal::CommandReopens,
             };
             return Err(Unfresh { reason, seen });

@@ -2975,15 +2975,22 @@ impl EmbeddedPaneController {
     /// answers [`crate::daemon_protocol::CAP_STOP_DAEMON`] is asked to stop
     /// without `--force`, and refuses while an agent it runs would not come
     /// back after the restart ([`GuardedStop::Refused`]), which leaves the
-    /// daemon and every agent running. An older daemon is sent the
-    /// unguarded [`Self::shutdown_daemon`] frame, as before.
+    /// daemon and every agent running. A daemon that answered the question
+    /// and does not have that capability, an older one, is sent the unguarded
+    /// [`Self::shutdown_daemon`] frame, as before. One that did not answer it
+    /// is sent nothing ([`GuardedStop::Unchecked`], review N5): whether the
+    /// stop is safe is not known.
     pub fn stop_daemon_guarded(&self) -> Result<GuardedStop, PaneError> {
         let client = self.client.clone();
         self.runtime.block_on(async move {
-            let guarded = client
-                .capabilities()
-                .await
-                .is_ok_and(|caps| caps.supports(crate::daemon_protocol::CAP_STOP_DAEMON));
+            let guarded = match client.capabilities().await {
+                Ok(caps) => caps.supports(crate::daemon_protocol::CAP_STOP_DAEMON),
+                // No daemon was there to ask, so the stop failed.
+                Err(e) if not_reached(&e) => {
+                    return Err(PaneError::CommandFailed(format!("stop-daemon: {e}")));
+                }
+                Err(e) => return Ok(GuardedStop::Unchecked(e.to_string())),
+            };
             if !guarded {
                 return client
                     .send_shutdown()
@@ -3014,6 +3021,20 @@ impl EmbeddedPaneController {
     }
 }
 
+/// Whether `error` says no daemon was reached, rather than that one did not
+/// answer.
+fn not_reached(error: &crate::daemon_client::ClientError) -> bool {
+    use crate::daemon_client::ClientError;
+    match error {
+        ClientError::SocketMissing(_) => true,
+        ClientError::Io(e) => matches!(
+            e.kind(),
+            std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+        ),
+        _ => false,
+    }
+}
+
 /// PRD #1790 review R10: what [`EmbeddedPaneController::stop_daemon_guarded`]
 /// did.
 #[derive(Debug)]
@@ -3026,6 +3047,9 @@ pub enum GuardedStop {
         /// The daemon's name for each agent it listed, by agent id.
         names: HashMap<String, String>,
     },
+    /// Review N5: the daemon did not say whether it guards its stop, so it
+    /// was not asked to stop; why.
+    Unchecked(String),
 }
 
 /// Bounded wait for an in-flight daemon resize call. Two seconds is far
@@ -8583,6 +8607,68 @@ mod keep_close_deadline_tests {
     use crate::daemon_protocol::{
         AttachResponse, KIND_REQ, PROTOCOL_VERSION, read_frame, write_resp,
     };
+
+    /// PRD #1790 review N5: Stop against a daemon that fails the capability
+    /// query sends no stop of any kind; one that answers it without the
+    /// guarded stop, an older daemon, gets the old shutdown frame.
+    #[test]
+    fn a_failed_capability_query_stops_nothing() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("build the test runtime");
+        for answers in [false, true] {
+            let dir = crate::test_temp::tempdir().expect("scratch dir for the socket");
+            let path = dir.path().join("stop.sock");
+            let listener = {
+                let _runtime = runtime.enter();
+                tokio::net::UnixListener::bind(&path).expect("bind the fake daemon")
+            };
+            let frames = Arc::new(Mutex::new(Vec::new()));
+            let log = Arc::clone(&frames);
+            let server = runtime.spawn(async move {
+                while let Ok((mut stream, _)) = listener.accept().await {
+                    let log = Arc::clone(&log);
+                    tokio::spawn(async move {
+                        while let Ok(Some((kind, payload))) = read_frame(&mut stream).await {
+                            let hello = kind == KIND_REQ
+                                && serde_json::from_slice::<serde_json::Value>(&payload)
+                                    .is_ok_and(|request| request["op"] == "hello");
+                            if !hello {
+                                log.lock().unwrap().push(kind);
+                                return;
+                            }
+                            let reply = if answers {
+                                AttachResponse::hello(PROTOCOL_VERSION)
+                            } else {
+                                AttachResponse::err("not now")
+                            };
+                            if write_resp(&mut stream, &reply).await.is_err() {
+                                return;
+                            }
+                        }
+                    });
+                }
+            });
+            let controller = EmbeddedPaneController::new(path, runtime.handle().clone());
+            let stopped = controller.stop_daemon_guarded();
+            if answers {
+                assert_eq!(
+                    *frames.lock().unwrap(),
+                    vec![crate::daemon_protocol::KIND_SHUTDOWN],
+                    "an older daemon keeps the shutdown frame: {stopped:?}"
+                );
+            } else {
+                assert!(
+                    matches!(stopped, Ok(GuardedStop::Unchecked(_))),
+                    "{stopped:?}"
+                );
+                assert!(frames.lock().unwrap().is_empty(), "nothing was sent");
+            }
+            server.abort();
+        }
+    }
 
     /// A daemon whose pane slot `pane` is held by `agent-2`, and whose every
     /// `stop-agent` is recorded (id, keep) and then never answered.

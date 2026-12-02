@@ -12204,6 +12204,11 @@ fn close_tab_by_index(
     ui.mark_session_dirty();
 }
 
+/// PRD #1790 review N5: what Stop says when the daemon did not answer whether
+/// stopping is safe; [`STOP_ANYWAY_HINT`] follows it.
+const STOP_UNCHECKED: &str =
+    "The deck could not check whether a stop is safe, so it stopped nothing.";
+
 /// PRD #92 F1 / PRD #80 M5: finalise Stop — tell the daemon to terminate every
 /// managed agent and exit. Returns [`Flow::Break`] on success (the TUI's outer
 /// loop unwinds into the normal session-save + exit path); on a shutdown error
@@ -12231,6 +12236,20 @@ fn perform_stop_and_quit(ui: &mut UiState, pane: &dyn PaneController) -> Flow {
             ));
             ui.mode = UiMode::StopConfirm;
             ui.stop_confirm_selected = 0;
+            Flow::Continue
+        }
+        // PRD #1790 review N5: the daemon did not say whether the stop is
+        // safe, so it was not asked to stop.
+        Some(Ok(crate::embedded_pane::GuardedStop::Unchecked(reason))) => {
+            tracing::warn!(%reason, "stop not sent: the daemon did not answer the capability query");
+            ui.status_message = Some((
+                format!("{STOP_UNCHECKED} {STOP_ANYWAY_HINT}"),
+                std::time::Instant::now(),
+            ));
+            ui.mode = UiMode::Normal;
+            ui.stop_confirm_selected = 0;
+            ui.quit_confirm_selected = 0;
+            ui.quit_confirm_over_antigravity_notice = false;
             Flow::Continue
         }
         Some(Err(e)) => {
@@ -14353,36 +14372,99 @@ fn hydration_is_automatic_restore(
 /// for before it starts saved panes ([`saved_restore_deferral`]).
 const SAVED_RESTORE_LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// PRD #1790 stage 3: what [`should_defer_saved_agent_restore`] decides
-/// from — the attached daemon's interrupted work list and the launch records
-/// in this user's state directory — or `None` when no saved pane is left for
-/// the restore question.
+/// PRD #1790 stage 3: what the saved workspace's restore does with its plain
+/// panes ([`saved_restore_deferral`]).
+#[derive(Debug, PartialEq)]
+enum SavedRestore {
+    /// Every saved pane starts.
+    All,
+    /// Each starts unless [`should_defer_saved_agent_restore`] leaves it, by
+    /// the attached daemon's interrupted work list and the launch records in
+    /// this user's state directory.
+    Defer(
+        Box<crate::interrupted_work::InterruptedList>,
+        Vec<crate::launch_records::LaunchRecord>,
+    ),
+    /// Review N2: only plain shells start ([`crate::auto_restore::plain_shell`]).
+    ShellsOnly,
+}
+
+/// [`SavedRestore`] for a list or launch records that could not be read:
+/// whether the daemon restores on its own (`None`: it did not say). One that
+/// answered and does not, an older daemon, has its saved panes started as
+/// before.
+fn saved_restore_unread(auto_restores: Option<bool>) -> SavedRestore {
+    match auto_restores {
+        Some(false) => SavedRestore::All,
+        Some(true) | None => SavedRestore::ShellsOnly,
+    }
+}
+
+/// PRD #1790 §1.5 and review N4: the deferral to apply the saved workspace
+/// with although the daemon already runs agents, because every one of them is
+/// one its automatic restore brought back or is bringing back; `None` to
+/// leave the workspace to the daemon.
 ///
-/// It defers only when it can read the list. When the daemon does not answer
-/// within [`SAVED_RESTORE_LIST_TIMEOUT`], the request fails or the launch
-/// records cannot be read, every saved pane starts as it did before PRD #1790
-/// stage 3, fresh, and a `warn!` names the reason (PR #2497 review): holding
-/// back saved panes on a list nobody read would drop them silently. The
-/// person then closes the fresh pane and restores the agent from Interrupted
-/// work, as `docs/session-management.md` says.
+/// The list and the agents are two reads, so an agent that started between
+/// them is in no status yet: the status is read again before an agent that
+/// cannot be classified decides it, and again while the restore is still
+/// running, at most [`HYDRATION_READS`] times.
+fn automatic_restore_hydration(
+    mut deferral: impl FnMut() -> SavedRestore,
+    mut records: impl FnMut() -> Option<Vec<crate::agent_pty::AgentRecord>>,
+) -> Option<SavedRestore> {
+    let SavedRestore::Defer(..) = deferral() else {
+        return None;
+    };
+    for read in 0..HYDRATION_READS {
+        let records = records()?;
+        // The status as it is once those agents were listed.
+        let SavedRestore::Defer(list, launches) = deferral() else {
+            return None;
+        };
+        if hydration_is_automatic_restore(&list, &records) {
+            return Some(SavedRestore::Defer(list, launches));
+        }
+        let running = list
+            .auto_restore
+            .as_ref()
+            .is_some_and(|auto| auto.phase == crate::interrupted_work::AutoRestorePhase::Running);
+        // Settled: one more look, in case an agent it listed ended meanwhile.
+        if !running && read > 0 {
+            return None;
+        }
+        if running && read + 1 < HYDRATION_READS {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+    }
+    None
+}
+
+/// The most times [`automatic_restore_hydration`] reads the agents and the
+/// status.
+const HYDRATION_READS: usize = 5;
+
+/// PRD #1790 stage 3: [`SavedRestore`] for the saved workspace `saved`.
+///
+/// When the daemon does not answer within [`SAVED_RESTORE_LIST_TIMEOUT`], the
+/// request fails or the launch records cannot be read, which saved agents the
+/// daemon still lists is not known. A daemon that restores agents on its own
+/// decided about them, so only plain shells start (review N2), and a session
+/// warning names each pane left; an older one has no such decision, so every
+/// saved pane starts, as it did before PRD #1790 stage 3.
 ///
 /// The launch records are read locally, but only a record whose work id and
 /// attempt are those of an item and agent this daemon listed can match: a
 /// work id carries the deck id of the state directory that minted it and 64
 /// random bits, so a record of another deck's (a remote daemon's) matches
 /// nothing.
-fn saved_restore_deferral(
-    saved: &config::SavedSession,
-) -> Option<(
-    crate::interrupted_work::InterruptedList,
-    Vec<crate::launch_records::LaunchRecord>,
-)> {
+fn saved_restore_deferral(saved: &config::SavedSession) -> SavedRestore {
     if !saved
         .panes
         .iter()
         .any(|pane| pane.orchestration.is_none() && !pane.command.is_empty())
     {
-        return None;
+        return SavedRestore::All;
     }
     let answered = tokio::runtime::Handle::try_current()
         .map_err(|error| format!("no async runtime to ask the daemon on: {error}"))
@@ -14421,15 +14503,91 @@ fn saved_restore_deferral(
             crate::launch_records::read_all(&config::state_dir())
         })
     }) {
-        Ok(deferral) => deferral,
+        Ok(Some((list, launches))) => SavedRestore::Defer(Box::new(list), launches),
+        Ok(None) => SavedRestore::All,
         Err(reason) => {
+            let restore = saved_restore_unread(daemon_auto_restores());
             tracing::warn!(
                 reason = %reason,
-                "saved workspace: no saved pane was deferred for the restore question because \
-                 the interrupted work list could not be read; saved panes start fresh"
+                ?restore,
+                "saved workspace: the interrupted work list could not be read"
             );
-            None
+            restore
         }
+    }
+}
+
+/// Whether the attached daemon restores agents on its own
+/// ([`crate::daemon_protocol::CAP_AUTO_RESTORE`]), `None` when it does not
+/// answer within [`SAVED_RESTORE_LIST_TIMEOUT`].
+fn daemon_auto_restores() -> Option<bool> {
+    let handle = tokio::runtime::Handle::try_current().ok()?;
+    let client = crate::daemon_client::DaemonClient::new(
+        crate::endpoint_resolve::client_attach_socket_path(),
+    );
+    handle
+        .block_on(async {
+            tokio::time::timeout(SAVED_RESTORE_LIST_TIMEOUT, client.capabilities()).await
+        })
+        .ok()?
+        .ok()
+        .map(|caps| caps.supports(crate::daemon_protocol::CAP_AUTO_RESTORE))
+}
+
+#[cfg(test)]
+mod saved_restore_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    fn status(phase: &str, starting: &[&str]) -> SavedRestore {
+        SavedRestore::Defer(
+            Box::new(
+                serde_json::from_value(serde_json::json!({
+                    "items": [], "incomplete": false, "omitted": 0,
+                    "auto_restore": {
+                        "process": "p", "phase": phase, "claimed": ["r/1"],
+                        "outcomes": [], "starting": starting,
+                    },
+                }))
+                .unwrap(),
+            ),
+            Vec::new(),
+        )
+    }
+
+    fn agent(id: &str) -> crate::agent_pty::AgentRecord {
+        serde_json::from_value(serde_json::json!({"id": id, "rows": 24, "cols": 80})).unwrap()
+    }
+
+    /// Review N2: an unread list starts every saved pane only for a daemon
+    /// that said it does not restore on its own.
+    #[test]
+    fn an_unread_list_starts_only_shells_unless_the_daemon_is_older() {
+        assert_eq!(saved_restore_unread(Some(false)), SavedRestore::All);
+        assert_eq!(saved_restore_unread(Some(true)), SavedRestore::ShellsOnly);
+        assert_eq!(saved_restore_unread(None), SavedRestore::ShellsOnly);
+    }
+
+    /// Review N4: an agent listed before the status names it is classified by
+    /// reading the status again, so the saved shells are applied; one that
+    /// stays unknown once the restore settled leaves the workspace alone.
+    #[test]
+    fn an_unclassified_agent_is_decided_by_a_later_status() {
+        let reads = Cell::new(0);
+        let late = automatic_restore_hydration(
+            || {
+                reads.set(reads.get() + 1);
+                // The successor's entry shows up on the third read.
+                status("running", if reads.get() < 3 { &[] } else { &["7"] })
+            },
+            || Some(vec![agent("7")]),
+        );
+        assert_eq!(late, Some(status("running", &["7"])));
+        let person =
+            automatic_restore_hydration(|| status("settled", &[]), || Some(vec![agent("7")]));
+        assert_eq!(person, None);
+        let unread = automatic_restore_hydration(|| status("running", &["7"]), || None);
+        assert_eq!(unread, None);
     }
 }
 
@@ -14437,8 +14595,8 @@ fn saved_restore_deferral(
 /// decision from the daemon's answer, `None` when it gave none within its
 /// bound. `Ok(Some(..))` defers by what was read; `Ok(None)` has nothing to
 /// defer, because the daemon does not list interrupted work or offers no
-/// resume; `Err` names why the list or the launch records could not be read,
-/// and defers nothing either.
+/// resume; `Err` names why the list or the launch records could not be read
+/// ([`saved_restore_unread`]).
 pub fn saved_restore_deferral_from(
     answered: Option<
         Result<
@@ -16408,26 +16566,26 @@ pub fn run_tui(
     // brought back has not taken over the saved workspace; it is applied pane
     // by pane, each agent the restore claimed skipped, so saved shells and
     // other panes come back too.
-    let mut preread: Option<(config::SavedSession, _)> = None;
+    let mut preread: Option<(config::SavedSession, SavedRestore)> = None;
     if !apply_snapshot {
         let saved = config::SavedSession::load();
-        if let Some(deferral) = saved_restore_deferral(&saved)
-            && let Ok(handle) = tokio::runtime::Handle::try_current()
-        {
-            let client = crate::daemon_client::DaemonClient::new(
-                crate::endpoint_resolve::client_attach_socket_path(),
-            );
-            let records = handle
-                .block_on(async {
-                    tokio::time::timeout(SAVED_RESTORE_LIST_TIMEOUT, client.list_agents()).await
-                })
-                .ok()
-                .and_then(Result::ok)
-                .unwrap_or_default();
-            if hydration_is_automatic_restore(&deferral.0, &records) {
-                apply_snapshot = true;
-                preread = Some((saved, Some(deferral)));
-            }
+        if let Some(deferral) = automatic_restore_hydration(
+            || saved_restore_deferral(&saved),
+            || {
+                let client = crate::daemon_client::DaemonClient::new(
+                    crate::endpoint_resolve::client_attach_socket_path(),
+                );
+                tokio::runtime::Handle::try_current()
+                    .ok()?
+                    .block_on(async {
+                        tokio::time::timeout(SAVED_RESTORE_LIST_TIMEOUT, client.list_agents()).await
+                    })
+                    .ok()?
+                    .ok()
+            },
+        ) {
+            apply_snapshot = true;
+            preread = Some((saved, deferral));
         }
     }
     if apply_snapshot {
@@ -16442,8 +16600,9 @@ pub fn run_tui(
         // into the unconditional read without entangling the gate. Two loads by
         // design; see the note at the top-of-function read.
         // PRD #1790 stage 3: a saved agent the daemon can resume is left for
-        // the restore question rather than started blank, when the deck can
-        // read the interrupted work list now; otherwise it starts fresh.
+        // the restore question rather than started blank; when the deck
+        // cannot read the interrupted work list of a daemon that restores on
+        // its own, only plain shells start (review N2).
         let (saved, restore_deferral) = match preread.take() {
             Some(read) => read,
             None => {
@@ -16557,10 +16716,26 @@ pub fn run_tui(
                 ui.session_warnings
                     .push(legacy_mode_restore_warning(&saved_pane.name, mode_name));
             }
-            if let Some((interrupted, launches)) = &restore_deferral
-                && should_defer_saved_agent_restore(saved_pane, interrupted, launches)
-            {
-                continue;
+            match &restore_deferral {
+                SavedRestore::Defer(interrupted, launches)
+                    if should_defer_saved_agent_restore(saved_pane, interrupted, launches) =>
+                {
+                    continue;
+                }
+                // PRD #1790 review N2: which saved agents the daemon still
+                // lists is not known, so none is started.
+                SavedRestore::ShellsOnly
+                    if !crate::auto_restore::plain_shell(Some(&saved_pane.command)) =>
+                {
+                    ui.session_warnings
+                        .push(crate::untrusted_text::escape_control_and_bidi(&format!(
+                            "Warning: saved pane '{}' was not started: {}",
+                            saved_pane.name,
+                            crate::interrupted_work::AUTO_RESTORE_LISTED
+                        )));
+                    continue;
+                }
+                _ => {}
             }
             let cmd = if saved_pane.command.is_empty() {
                 None

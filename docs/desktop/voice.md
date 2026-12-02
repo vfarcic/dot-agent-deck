@@ -330,7 +330,7 @@ With the dialog open:
 
 Name an item by its place in the list ("the second one", "the last one") or by its name or branch. With no item named, these act on the selected row.
 
-After a restart, the deck brings agents back on its own, and starts over a dispatched unit it cannot bring back with its conversation without sending it its saved task ([Interrupted Work → What comes back on its own](../interrupted-work.md#what-comes-back-on-its-own)). On the dashboard, say **"send saved task"** to send that task, as the agent's **Send saved task** button does. With several agents waiting for their saved task, name the one you mean, for example "send fix-login its saved task"; with only one, it gets it. The task is sent once.
+After a restart, the deck brings agents back on its own, and starts over a dispatched unit it cannot bring back with its conversation without sending it its saved task ([Interrupted Work → What comes back on its own](../interrupted-work.md#what-comes-back-on-its-own)). On the dashboard, say **"send saved task"** to send that task, as the agent's **Send saved task** button does. With several agents waiting for their saved task, name the one you mean, for example "send fix-login its saved task"; with only one, "send saved task" sends that one. With several and no name, none is sent and the app says so. The task is sent once.
 
 ## Long lists are shown in pages
 

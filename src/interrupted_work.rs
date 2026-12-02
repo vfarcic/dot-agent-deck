@@ -265,6 +265,10 @@ pub enum RestoreReason {
     /// PRD #1790 (automatic restore, audit A9): the deck's config file exists
     /// but could not be read, so it brought nothing back on its own.
     AutoConfigUnreadable,
+    /// PRD #1790 (automatic restore, review R1/N3/K1): the agent's command
+    /// gives it a task or runs it without a person, so the deck does not
+    /// bring it back on its own. A person still can.
+    CommandPrompt,
     /// A reason of a newer daemon's.
     #[serde(other)]
     Unknown,
@@ -1329,6 +1333,7 @@ pub fn restore_reason_sentence(reason: RestoreReason) -> &'static str {
         RestoreReason::AutoTooMany => AUTO_RESTORE_TOO_MANY,
         RestoreReason::AutoStoreUnreadable => AUTO_RESTORE_STORE_UNREADABLE,
         RestoreReason::AutoConfigUnreadable => AUTO_RESTORE_CONFIG_UNREADABLE,
+        RestoreReason::CommandPrompt => AUTO_RESTORE_COMMAND_PROMPT,
         RestoreReason::Unknown => "The agent cannot be restored.",
     }
 }
@@ -1915,6 +1920,9 @@ pub const AUTO_RESTORE_PENDING: &str = "The deck is bringing this agent back aft
 /// Review R7: a saved workspace's start of an agent the automatic restore
 /// already brought back and that is still running.
 pub const AUTO_RESTORE_ALREADY_BACK: &str = "This agent is already back after the deck restarted.";
+/// Review N2: a saved workspace's start of an agent that is, or may be,
+/// listed as interrupted and was not brought back.
+pub const AUTO_RESTORE_LISTED: &str = "The deck did not start this agent from the saved workspace, because it is or may be listed in Interrupted work. Open Interrupted work to restore it or start it over.";
 /// Review R1: the outcome code of an agent whose command gives it a task.
 pub const AUTO_RESTORE_REASON_COMMAND_PROMPT: &str = "command-prompt";
 /// Review R1: why such an agent was not brought back on its own.

@@ -77,6 +77,8 @@ export const SEND_SAVED_TASK = "Send saved task";
 /** What Send saved task says once the task was sent. */
 export const SAVED_TASK_SENT = "Saved task sent.";
 /** Send saved task for an agent with no held task. */
+/** An unnamed Send saved task (`T`, or voice) while several agents hold one. */
+export const SAVED_TASK_SEVERAL = "Several agents have a saved task waiting. Send one with the Send saved task button on its row.";
 export const SAVED_TASK_NONE = "Refused: this agent has no saved task waiting to be sent.";
 /** Send saved task pressed on an agent another daemon process listed: the deck restarted since (review R6). */
 export const SAVED_TASK_OTHER_PROCESS = "Refused: the deck restarted since this agent was shown, so its saved task was not sent. Look at the agent again and send it from there.";

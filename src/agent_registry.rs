@@ -432,6 +432,22 @@ impl FreshSpec {
         (self.inspecting)(args)
     }
 
+    /// [`Self::inspects`] for the daemon's own automatic restore, which
+    /// believes it only of a call whose first argument already says so: an
+    /// option's value that reads like a managing subcommand would otherwise
+    /// let a command with a task through.
+    pub fn opens_inspecting(&self, args: &[std::ffi::OsString]) -> bool {
+        args.first()
+            .is_some_and(|first| self.inspects(std::slice::from_ref(first)))
+    }
+
+    /// PRD #1790 K1: whether the agent's own `args` give it a task or run it
+    /// without a person, as [`ResumeSpec::prompts`] reads them: what the
+    /// daemon's automatic start over, which nobody chose, refuses.
+    pub fn prompts(&self, args: &[std::ffi::OsString]) -> bool {
+        program_prompts(self.program, args)
+    }
+
     /// The arguments that start the agent under the new id `id`, as
     /// separate argv entries; none for an agent without
     /// [`Self::new_id_option`].
@@ -737,20 +753,14 @@ impl ResumeSpec {
     /// PRD #1790 review R1: whether the agent's own `args` give it a task
     /// (an initial prompt) or run it without a person (a non-interactive or
     /// executing mode). The daemon's automatic restore, which nobody chose,
-    /// never launches such a command: resumed, the agent would act on that
-    /// task before the restart note asking it to wait reaches it. A person's
-    /// own restore keeps the command as it is.
+    /// refuses such a command: resumed, the agent would act on that task
+    /// before the restart note asking it to wait reaches it. A person's own
+    /// restore keeps the command as it is.
     ///
     /// The agent's grammar is its row in [`PROMPT_GRAMMARS`]; an agent with
-    /// none gets [`any_positional_prompts`], which can only refuse more.
+    /// none gets [`any_argument_prompts`].
     pub fn prompts(&self, args: &[std::ffi::OsString]) -> bool {
-        PROMPT_GRAMMARS
-            .iter()
-            .find(|(program, _)| *program == self.program)
-            .map_or_else(
-                || any_positional_prompts(args),
-                |(_, grammar)| grammar(args),
-            )
+        program_prompts(self.program, args)
     }
 
     /// The arguments that resume `id`, as separate argv entries.
@@ -1499,32 +1509,272 @@ pub static DEVIN_FRESH: FreshSpec = FreshSpec {
 type PromptGrammar = fn(&[std::ffi::OsString]) -> bool;
 
 /// PRD #1790 review R1: the prompt grammar of each agent that has one, by its
-/// [`ResumeSpec::program`]: whether the agent's own arguments give it a task
-/// or run it without a person ([`ResumeSpec::prompts`]).
+/// program ([`ResumeSpec::program`], [`FreshSpec::program`]): whether the
+/// agent's own arguments give it a task or run it without a person
+/// ([`ResumeSpec::prompts`], [`FreshSpec::prompts`]).
 ///
-/// Kept beside [`ResumeSpec`] rather than in it so that a spec written without
+/// Kept beside those specs rather than in them so that a spec written without
 /// a grammar still compiles and gets the safe default,
-/// [`any_positional_prompts`]: the automatic restore then refuses a command
-/// with any positional argument rather than replay a task it cannot see. A
-/// grammar that knows the agent's options refuses less; add its row here.
+/// [`any_argument_prompts`]: the automatic restore then refuses a command
+/// with arguments rather than replay a task it cannot see. A grammar that
+/// knows the agent's options refuses less; add its row here.
 static PROMPT_GRAMMARS: &[(&str, PromptGrammar)] = &[
     ("claude", claude_prompts),
     // Any positional argument is a prompt or a subcommand such as `exec`,
     // which is what a Codex resume already refuses.
     ("codex", codex_resume_conflicts),
+    ("opencode", opencode_prompts),
 ];
 
-/// PRD #1790 review R1: the prompt grammar of an agent with none of its own
-/// in [`PROMPT_GRAMMARS`]. Any argument that is not an option counts as a
-/// prompt — an option's value included, since this grammar does not know
-/// which options take one — and so does anything after `--` and a lone `-`
-/// (standard input). It reads too many prompts rather than too few, so an
-/// automatic restore refuses rather than replays.
-fn any_positional_prompts(args: &[std::ffi::OsString]) -> bool {
-    args.iter().any(|arg| {
-        let arg = arg.to_string_lossy();
-        arg == "--" || arg == "-" || !arg.starts_with('-')
+/// Whether `program`'s arguments give it a task, by its row in
+/// [`PROMPT_GRAMMARS`] or the default.
+fn program_prompts(program: &str, args: &[std::ffi::OsString]) -> bool {
+    PROMPT_GRAMMARS
+        .iter()
+        .find(|(name, _)| *name == program)
+        .map_or_else(|| any_argument_prompts(args), |(_, grammar)| grammar(args))
+}
+
+/// PRD #1790 review N9: the prompt grammar of an agent with none of its own
+/// in [`PROMPT_GRAMMARS`]. An argument, an option included, counts as a
+/// possible task, since this grammar knows neither which options carry one
+/// (`--prompt=...`, `-p`) nor which run the agent without a person; so
+/// a bare command is the one it lets an automatic restore bring back.
+fn any_argument_prompts(args: &[std::ffi::OsString]) -> bool {
+    !args.is_empty()
+}
+
+/// OpenCode's options that neither carry a task nor run it without a person
+/// and take a value as the next argument (`opencode --help`, OpenCode 1.x and
+/// 2.4): which model and agent it uses, and its log level.
+const OPENCODE_IDLE_VALUE_OPTIONS: [&str; 4] = ["-m", "--model", "--agent", "--log-level"];
+
+/// And those that take none: `--standalone`, which the deck itself adds to an
+/// OpenCode 2.x it starts directly, and `--print-logs`.
+const OPENCODE_IDLE_FLAGS: [&str; 2] = ["--standalone", "--print-logs"];
+
+/// PRD #1790 review N9/K1: OpenCode's prompt grammar, a list of what is known
+/// to carry no task: the options above, a value attached to one that takes
+/// one included. Anything else counts as a possible task: a positional
+/// argument (a directory too), `--prompt`, a subcommand, an option not
+/// listed, and a value that looks like an option.
+fn opencode_prompts(args: &[std::ffi::OsString]) -> bool {
+    let mut args = args.iter().map(|arg| arg.to_string_lossy());
+    while let Some(arg) = args.next() {
+        let arg: &str = &arg;
+        if OPENCODE_IDLE_FLAGS.contains(&arg) {
+            continue;
+        }
+        if OPENCODE_IDLE_VALUE_OPTIONS.contains(&arg) {
+            if args.next().is_none_or(|value| value.starts_with('-')) {
+                return true;
+            }
+            continue;
+        }
+        let known = arg.split_once('=').is_some_and(|(name, value)| {
+            name.starts_with("--")
+                && !value.is_empty()
+                && OPENCODE_IDLE_VALUE_OPTIONS.contains(&name)
+        });
+        if !known {
+            return true;
+        }
+    }
+    false
+}
+
+/// PRD #1790 review N3/K1: whether the recorded shell command of an agent of
+/// type `agent` shows that the launch would give it a task or run it without
+/// a person, so the daemon's automatic restore leaves it listed
+/// (`command-prompt`) and the restart forecast says so.
+///
+/// Read for an agent the launch shim stands in front of: each place its
+/// program is named, the arguments up to the next unquoted shell separator
+/// with redirections left out, and the script of a `-c` the same way; a call
+/// that starts no conversation is passed over. This reading is early
+/// information, not the guarantee: a command that reaches the program another
+/// way (a script, a variable, `eval`) reads as giving no task here, and what
+/// refuses it then is the shim's check of the real arguments.
+///
+/// An agent the shim does not stand in front of has no such check, so for it
+/// anything but its bare program (`exec` aside) counts as a possible task.
+pub fn command_prompts(agent: &AgentType, command: Option<&str>) -> bool {
+    let Some(command) = command else {
+        return false;
+    };
+    let spec = spec(agent);
+    let shimmed = spec
+        .resume
+        .map(|resume| (resume.program, Inspects::Resume(resume)))
+        .or_else(|| {
+            spec.fresh_start
+                .map(|fresh| (fresh.program, Inspects::Fresh(fresh)))
+        });
+    match shimmed {
+        Some((program, inspects)) => {
+            script_prompts(command, program, &inspects, COMMAND_SCRIPT_DEPTH)
+        }
+        None => {
+            let words = command_words(command);
+            let bare = match words.as_slice() {
+                [CommandWord::Text(program)] => Some(program),
+                [CommandWord::Text(exec), CommandWord::Text(program)] if exec == "exec" => {
+                    Some(program)
+                }
+                _ => None,
+            };
+            bare.is_none_or(|program| {
+                AgentType::from_command(Some(program)).as_ref() != Some(agent)
+            })
+        }
+    }
+}
+
+/// How an agent's "starts no conversation" is read, by the spec it has.
+enum Inspects {
+    Resume(&'static ResumeSpec),
+    Fresh(&'static FreshSpec),
+}
+
+impl Inspects {
+    fn of(&self, args: &[std::ffi::OsString]) -> bool {
+        match self {
+            Self::Resume(spec) => spec.inspects(args),
+            Self::Fresh(spec) => spec.opens_inspecting(args),
+        }
+    }
+}
+
+/// How many `-c` scripts inside one another [`command_prompts`] reads before
+/// it counts one as a possible task.
+const COMMAND_SCRIPT_DEPTH: usize = 8;
+
+fn script_prompts(command: &str, program: &str, inspects: &Inspects, depth: usize) -> bool {
+    if depth == 0 {
+        return true;
+    }
+    let words = command_words(command);
+    words.iter().enumerate().any(|(at, word)| {
+        let CommandWord::Text(text) = word else {
+            return false;
+        };
+        let rest = || {
+            words[at + 1..].iter().map_while(|word| match word {
+                CommandWord::Text(text) => Some(text.as_str()),
+                CommandWord::Separator => None,
+            })
+        };
+        if text.rsplit('/').next() == Some(program) {
+            let args: Vec<std::ffi::OsString> = rest().map(Into::into).collect();
+            return !inspects.of(&args) && program_prompts(program, &args);
+        }
+        crate::event::is_shell_command_flag(text)
+            && rest()
+                .next()
+                .is_some_and(|script| script_prompts(script, program, inspects, depth - 1))
     })
+}
+
+/// One word of a shell command as [`command_words`] splits it.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum CommandWord {
+    Text(String),
+    /// `;`, `&`, `|`, `(`, `)` or a newline outside quotes.
+    Separator,
+}
+
+/// `command` split as a shell splits it, near enough to read an argument
+/// list: quotes and backslashes removed, separators told apart from the same
+/// characters inside quotes, a redirection and its target left out (an input
+/// redirection leaves `<`, since it can be a task), and an unquoted `$(...)`
+/// or backtick substitution kept whole inside its word.
+pub(crate) fn command_words(command: &str) -> Vec<CommandWord> {
+    let mut out = Vec::new();
+    // The word so far; `None` between words.
+    let mut word: Option<String> = None;
+    // The word being read is a redirection's target.
+    let mut target = false;
+    let mut chars = command.chars().peekable();
+    fn finish(out: &mut Vec<CommandWord>, word: &mut Option<String>, target: &mut bool) {
+        if let Some(text) = word.take()
+            && !std::mem::take(target)
+        {
+            out.push(CommandWord::Text(text));
+        }
+    }
+    while let Some(c) = chars.next() {
+        match c {
+            '\'' => word
+                .get_or_insert_default()
+                .extend(chars.by_ref().take_while(|c| *c != '\'')),
+            '"' => {
+                let text = word.get_or_insert_default();
+                while let Some(c) = chars.next() {
+                    match c {
+                        '"' => break,
+                        '\\' => match chars.next() {
+                            Some('\n') | None => {}
+                            Some(c @ ('"' | '\\' | '$' | '`')) => text.push(c),
+                            Some(c) => text.extend(['\\', c]),
+                        },
+                        c => text.push(c),
+                    }
+                }
+            }
+            '\\' => match chars.next() {
+                Some('\n') | None => {}
+                Some(c) => word.get_or_insert_default().push(c),
+            },
+            '`' => {
+                let text = word.get_or_insert_default();
+                text.push(c);
+                text.extend(chars.by_ref().take_while(|c| *c != '`'));
+            }
+            '$' if chars.peek() == Some(&'(') => {
+                let text = word.get_or_insert_default();
+                text.push(c);
+                let mut open = 0usize;
+                for c in chars.by_ref() {
+                    text.push(c);
+                    match c {
+                        '(' => open += 1,
+                        ')' => open -= 1,
+                        _ => {}
+                    }
+                    if open == 0 {
+                        break;
+                    }
+                }
+            }
+            '<' | '>' => {
+                // `2>file`: the number is the redirection's, not a word.
+                if word
+                    .as_deref()
+                    .is_some_and(|w| !w.is_empty() && w.bytes().all(|b| b.is_ascii_digit()))
+                {
+                    word = None;
+                }
+                finish(&mut out, &mut word, &mut target);
+                if c == '<' {
+                    out.push(CommandWord::Text("<".to_string()));
+                }
+                while chars
+                    .next_if(|c| matches!(c, '<' | '>' | '&' | '|'))
+                    .is_some()
+                {}
+                target = true;
+            }
+            ';' | '&' | '|' | '(' | ')' | '\n' => {
+                finish(&mut out, &mut word, &mut target);
+                target = false;
+                out.push(CommandWord::Separator);
+            }
+            c if c.is_whitespace() => finish(&mut out, &mut word, &mut target),
+            c => word.get_or_insert_default().push(c),
+        }
+    }
+    finish(&mut out, &mut word, &mut target);
+    out
 }
 
 /// Claude Code: `claude --resume <id> <its own arguments>`.
@@ -3287,13 +3537,13 @@ mod tests {
         }
     }
 
-    /// PRD #1790 review R1: a [`ResumeSpec`] with no row in
+    /// PRD #1790 reviews R1 and N9: a [`ResumeSpec`] with no row in
     /// [`PROMPT_GRAMMARS`] — as a spec added without a grammar is — counts any
-    /// argument that is not an option as a prompt, so the automatic restore
-    /// refuses it rather than replay a task; only options alone, or nothing,
-    /// read as no prompt.
+    /// argument, an option included, as a prompt, so the automatic restore
+    /// refuses it rather than replay a task; only the bare program reads as
+    /// no prompt.
     #[test]
-    fn a_resume_spec_without_a_grammar_counts_any_positional_as_a_prompt() {
+    fn a_resume_spec_without_a_grammar_counts_any_argument_as_a_prompt() {
         use std::ffi::OsString;
         let unknown = ResumeSpec {
             program: "no-grammar-agent",
@@ -3310,19 +3560,23 @@ mod tests {
             vec!["--model", "small"],
             vec!["--"],
             vec!["-"],
+            vec!["--continue"],
+            vec!["-y", "--model=small"],
+            vec!["--prompt=fix the tests"],
         ] {
             assert!(unknown.prompts(&os(&args)), "no prompt read in {args:?}");
         }
-        for args in [vec![], vec!["--continue"], vec!["-y", "--model=small"]] {
-            assert!(!unknown.prompts(&os(&args)), "a prompt read in {args:?}");
-        }
+        assert!(!unknown.prompts(&[]));
         assert!(
             PROMPT_GRAMMARS
                 .iter()
                 .all(|(program, _)| ALL.iter().any(|agent| agent
                     .resume
-                    .is_some_and(|resume| resume.program == *program))),
-            "every grammar names a resumable agent's program"
+                    .is_some_and(|resume| resume.program == *program)
+                    || agent
+                        .fresh_start
+                        .is_some_and(|fresh| fresh.program == *program))),
+            "every grammar names a program the shim stands in front of"
         );
     }
 
@@ -4103,5 +4357,85 @@ mod tests {
             "the resolver's own message must reach the CLI verbatim, not be replaced by a \
              generic one"
         );
+    }
+
+    fn os_args(args: &[&str]) -> Vec<std::ffi::OsString> {
+        args.iter().map(Into::into).collect()
+    }
+
+    /// Review N9: an agent with no grammar row counts any argument as a
+    /// possible task, an option included; only the bare command is none.
+    #[test]
+    fn an_agent_with_no_grammar_row_lets_only_its_bare_command_through() {
+        for fresh in [&PI_FRESH, &DEVIN_FRESH] {
+            assert!(!fresh.prompts(&[]), "{}", fresh.program);
+            for args in [
+                &["--prompt=x"][..],
+                &["-p"],
+                &["--model"],
+                &["word"],
+                &["--"],
+                &["-"],
+            ] {
+                assert!(fresh.prompts(&os_args(args)), "{} {args:?}", fresh.program);
+            }
+        }
+        for args in [
+            &[][..],
+            &["--model", "a/b"],
+            &["--agent=plan", "--print-logs"],
+        ] {
+            assert!(!OPENCODE_FRESH.prompts(&os_args(args)), "{args:?}");
+        }
+        for args in [
+            &["."][..],
+            &["run", "x"],
+            &["--prompt", "x"],
+            &["--auto"],
+            &["--model"],
+            &["--model", "--prompt=x"],
+            &["--model="],
+            &["--", "x"],
+        ] {
+            assert!(OPENCODE_FRESH.prompts(&os_args(args)), "{args:?}");
+        }
+        assert!(!OPENCODE_FRESH.opens_inspecting(&os_args(&["--agent", "debug"])));
+        assert!(OPENCODE_FRESH.opens_inspecting(&os_args(&["--version"])));
+    }
+
+    /// Review N3/K1: the recorded shell command is read where the agent's
+    /// program is named, quotes, separators, redirections and `-c` scripts
+    /// included; a command that does not name it is left to the shim.
+    #[test]
+    fn a_recorded_commands_task_is_read_from_its_text() {
+        use crate::event::AgentType::{ClaudeCode, OpenCode};
+        for command in [
+            "claude 'fix (the) tests; now'",
+            "cd /x && exec claude --model haiku \"do it\"",
+            "bash -lc 'claude \"do it\"'",
+            "claude -p hi",
+            "claude <task.txt",
+            "claude 2>/dev/null 'do it'",
+        ] {
+            assert!(command_prompts(&ClaudeCode, Some(command)), "{command}");
+        }
+        for command in [
+            "(umask 077; printf x > /tmp/y); exec claude --model haiku",
+            "claude --model haiku 2>&1",
+            "claude --version && claude",
+            "./launch-claude.sh 'do it'",
+            "mkdir -p /work/claude/x; cd /work/claude && claude; echo 'done it'",
+        ] {
+            assert!(!command_prompts(&ClaudeCode, Some(command)), "{command}");
+        }
+        assert!(!command_prompts(&ClaudeCode, None));
+        assert!(command_prompts(&OpenCode, Some("exec opencode 'do it'")));
+        assert!(!command_prompts(&OpenCode, Some("exec opencode")));
+        // An agent the shim does not stand in front of: its bare program only.
+        let unshimmed = ALL
+            .iter()
+            .find(|spec| spec.resume.is_none() && spec.fresh_start.is_none())
+            .expect("an agent with neither");
+        assert!(command_prompts(&unshimmed.agent_type, Some("./wrapper.sh")));
     }
 }

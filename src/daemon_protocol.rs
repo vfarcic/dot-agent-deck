@@ -7730,6 +7730,29 @@ async fn handle_connection(
         // Issue #1049: the guarded wire stop. `AttachRequest::StopDaemon`'s own
         // docs say why this exists beside BOTH the PID path and `KIND_SHUTDOWN`.
         AttachRequest::StopDaemon { force } => {
+            // PRD #1790 review N6: the same admission freeze `RestartDaemon`
+            // takes, from before the agents are listed to the drain, so an
+            // agent that starts while the forecast is read is not stopped
+            // unasked. Dropped by any answer that stops nothing. A forced stop
+            // is not refused for a respawn that does not settle: it was asked
+            // to stop whatever runs.
+            let admission = match registry.freeze_admission_for_stop().await {
+                Ok(admission) => Some(admission),
+                Err(crate::agent_pty::RespawnsInFlight) if force => None,
+                Err(crate::agent_pty::RespawnsInFlight) => {
+                    warn!("StopDaemon refused: an agent is being restarted");
+                    let resp = AttachResponse::err(
+                        "stop-daemon refused: an agent of this daemon is being restarted and did \
+                         not finish in time; try again once it is back",
+                    );
+                    write_resp(&mut stream, &resp).await?;
+                    return Ok(());
+                }
+            };
+            #[cfg(test)]
+            restart
+                .checkpoint(crate::daemon_restart::RestartPause::StopFrozen)
+                .await;
             // The two inputs the refusal reads, from the same sources the
             // `ListAgents` arm above reads them from. Deliberately not a second
             // derivation of either: if these drifted from that arm, the wire
@@ -7773,6 +7796,7 @@ async fn handle_connection(
                 resp.orchestration_roles = Some(roles);
                 resp.agents = Some(agent_ids);
                 resp.stop_refusal = Some(refusal);
+                drop(admission);
                 write_resp(&mut stream, &resp).await?;
                 return Ok(());
             }
@@ -7809,12 +7833,17 @@ async fn handle_connection(
                 let resp = AttachResponse::err(
                     crate::daemon_restart::STOP_REFUSED_RESTART_COMMITTED.to_string(),
                 );
+                drop(admission);
                 write_resp(&mut stream, &resp).await?;
                 return Ok(());
             };
-            // A failed write returns here and drops `claim`, withdrawing it.
+            // A failed write returns here and drops `claim` and `admission`,
+            // withdrawing both.
             write_resp(&mut stream, &AttachResponse::ok()).await?;
             claim.confirm("stop-daemon");
+            if let Some(admission) = admission {
+                admission.keep();
+            }
             // Issue #1109's disclosure, which this path lacked (PRD #1487
             // audit D1): `--force` stops live agents and roles, and the
             // acceptance log above carries only their counts. After the ack —
@@ -7916,7 +7945,9 @@ async fn handle_connection(
             // TUI replaying its saved workspace, say) would duplicate it, and
             // during the restore make it refuse `directory-in-use`. Refused
             // with a sentence instead; any other start goes through.
-            if let Some(sentence) = registry
+            // Review N2: and whatever its phase, a saved workspace's start of
+            // an agent it lists as interrupted and did not bring back.
+            let mut refused = registry
                 .auto_restore()
                 .refusal(command.as_deref(), cwd.as_deref(), from_snapshot, |agent| {
                     // Live only: an exited successor no longer blocks a start.
@@ -7925,8 +7956,17 @@ async fn handle_connection(
                         .iter()
                         .any(|record| record.id == agent)
                 })
-                .await
-            {
+                .await;
+            if refused.is_none() && from_snapshot {
+                refused = crate::auto_restore::snapshot_refusal(
+                    &registry,
+                    command.as_deref(),
+                    agent_type.as_ref(),
+                    cwd.as_deref(),
+                )
+                .await;
+            }
+            if let Some(sentence) = refused {
                 info!(from_snapshot, "start-agent refused: {sentence}");
                 write_resp(
                     &mut stream,
@@ -17508,6 +17548,67 @@ mod tests {
     #[cfg(unix)]
     fn stop_set_ids(set: &RestartStopSet) -> std::collections::BTreeSet<String> {
         set.agents.iter().map(|a| a.id.clone()).collect()
+    }
+
+    /// Scenario: an unforced stop reaches a daemon running nothing. While it
+    /// holds its admission freeze, another client's start is refused; the stop
+    /// is then accepted, and starts stay refused through the drain (PRD #1790
+    /// review N6).
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_start_racing_a_guarded_stop_is_refused_not_stopped_unasked() {
+        let fx = RestartFixture::start().await;
+        let checkpoint = fx
+            .restart
+            .pause_at(crate::daemon_restart::RestartPause::StopFrozen);
+        let stopping = {
+            let sock = fx.sock.clone();
+            tokio::spawn(async move {
+                crate::daemon_client::DaemonClient::new(sock)
+                    .stop_daemon(false)
+                    .await
+            })
+        };
+        tokio::time::timeout(Duration::from_secs(30), checkpoint.reached.notified())
+            .await
+            .expect("the stop took its freeze");
+        fx.start_agent()
+            .await
+            .expect_err("a start while the stop is decided must be refused");
+        checkpoint.resume.notify_one();
+        // The fixture's server outlives the drain, so only the decision is
+        // asserted: the freeze is kept and the registry drains.
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while !fx.registry.is_shutting_down() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the stop was accepted");
+        assert!(fx.registry.is_admission_frozen(), "the freeze is kept");
+        assert!(fx.agent_ids().is_empty());
+        stopping.abort();
+    }
+
+    /// Scenario: an unforced stop of a daemon running an agent that would not
+    /// come back is refused; the agent keeps running and agents may start
+    /// again (PRD #1790 review N6).
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn a_refused_guarded_stop_releases_its_freeze() {
+        let fx = RestartFixture::start().await;
+        let agent = fx.start_agent().await.expect("the agent starts");
+        let refused = fx.client().stop_daemon(false).await;
+        assert!(
+            matches!(refused, Err(crate::daemon_stop::StopError::Refused(_))),
+            "{refused:?}"
+        );
+        assert!(!fx.registry.is_admission_frozen());
+        let another = fx.start_agent().await.expect("agents may start again");
+        assert_eq!(
+            fx.agent_ids(),
+            std::collections::BTreeSet::from([agent, another])
+        );
     }
 
     /// Scenario: a client confirms restarting a daemon running one agent.

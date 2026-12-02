@@ -1400,6 +1400,96 @@ fn injected_io_error() -> io::Error {
     io::Error::other("injected I/O error")
 }
 
+/// The kept reports under `state_dir`, as the store the next daemon opens
+/// there would list them, read without opening that store: nothing is
+/// created, taken over or swept. No store yet is a complete, empty listing;
+/// a directory that cannot be read or is refused makes it
+/// [`KeptReports::incomplete`], as [`RetainedStore::kept_reports`] does.
+pub fn kept_reports_in(state_dir: &Path) -> KeptReports {
+    let mut out = KeptReports::default();
+    let files = TrustedDir::anchor(state_dir)
+        .and_then(|anchor| anchor.child(ROOT, false))
+        .and_then(|root| root.child(FILES, false));
+    match files {
+        Ok(files) => list_kept(&files, MAX_KEPT_LISTED, "", &HashMap::new(), &mut out),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(_) => out.incomplete = true,
+    }
+    out
+}
+
+/// List the kept reports in `files` into `out`, looking at no more than
+/// `budget` directory entries; `own` are run `run_id`'s files' states.
+fn list_kept(
+    files: &TrustedDir,
+    budget: usize,
+    run_id: &str,
+    own: &HashMap<String, OwnState>,
+    out: &mut KeptReports,
+) {
+    let mut runs = match files.stream() {
+        Ok(runs) => runs,
+        Err(_) => {
+            out.incomplete = true;
+            return;
+        }
+    };
+    let mut looked = 0usize;
+    // Charge one entry; `false` once the budget is spent.
+    let mut charge = |out: &mut KeptReports| {
+        if looked >= budget {
+            out.incomplete = true;
+            return false;
+        }
+        looked += 1;
+        true
+    };
+    'runs: while let Some(run) = runs.next_name() {
+        if !charge(out) {
+            break;
+        }
+        let Ok(run) = run else {
+            out.incomplete = true;
+            continue;
+        };
+        let Some(run) = run.to_str().filter(|run| valid_run_id(run)) else {
+            continue;
+        };
+        let dir = match files.child(run, false) {
+            Ok(dir) => dir,
+            Err(_) => {
+                out.incomplete = true;
+                continue;
+            }
+        };
+        let mut stream = match dir.stream() {
+            Ok(stream) => stream,
+            Err(_) => {
+                out.incomplete = true;
+                continue;
+            }
+        };
+        while let Some(name) = stream.next_name() {
+            if !charge(out) {
+                break 'runs;
+            }
+            let Ok(name) = name else {
+                out.incomplete = true;
+                continue;
+            };
+            let Some(name) = name.to_str() else {
+                continue;
+            };
+            let own_state = (run == run_id).then(|| own.get(name).copied());
+            if let Some(report) = KeptReport::from_name(run, name, own_state.flatten()) {
+                out.reports.push(report);
+            }
+        }
+    }
+    out.reports
+        .sort_by(|a, b| (&a.report_id, &a.run).cmp(&(&b.report_id, &b.run)));
+}
+
 impl RetainedStore {
     /// Open this run's store under `state_dir` (an absolute path), take over
     /// every ended run's files, and sweep once. Never fails: a directory that
@@ -1875,13 +1965,6 @@ impl RetainedStore {
             out.incomplete = true;
             return out;
         };
-        let mut runs = match dirs.files.stream() {
-            Ok(runs) => runs,
-            Err(_) => {
-                out.incomplete = true;
-                return out;
-            }
-        };
         let own: HashMap<String, OwnState> = match self.state.try_lock() {
             Ok(st) => st
                 .own
@@ -1893,60 +1976,7 @@ impl RetainedStore {
                 HashMap::new()
             }
         };
-        let mut looked = 0usize;
-        // Charge one entry; `false` once the budget is spent.
-        let mut charge = |out: &mut KeptReports| {
-            if looked >= budget {
-                out.incomplete = true;
-                return false;
-            }
-            looked += 1;
-            true
-        };
-        'runs: while let Some(run) = runs.next_name() {
-            if !charge(&mut out) {
-                break;
-            }
-            let Ok(run) = run else {
-                out.incomplete = true;
-                continue;
-            };
-            let Some(run) = run.to_str().filter(|run| valid_run_id(run)) else {
-                continue;
-            };
-            let dir = match dirs.files.child(run, false) {
-                Ok(dir) => dir,
-                Err(_) => {
-                    out.incomplete = true;
-                    continue;
-                }
-            };
-            let mut stream = match dir.stream() {
-                Ok(stream) => stream,
-                Err(_) => {
-                    out.incomplete = true;
-                    continue;
-                }
-            };
-            while let Some(name) = stream.next_name() {
-                if !charge(&mut out) {
-                    break 'runs;
-                }
-                let Ok(name) = name else {
-                    out.incomplete = true;
-                    continue;
-                };
-                let Some(name) = name.to_str() else {
-                    continue;
-                };
-                let own_state = (run == self.run_id).then(|| own.get(name).copied());
-                if let Some(report) = KeptReport::from_name(run, name, own_state.flatten()) {
-                    out.reports.push(report);
-                }
-            }
-        }
-        out.reports
-            .sort_by(|a, b| (&a.report_id, &a.run).cmp(&(&b.report_id, &b.run)));
+        list_kept(&dirs.files, budget, &self.run_id, &own, &mut out);
         out
     }
 

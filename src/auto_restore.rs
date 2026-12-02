@@ -36,7 +36,8 @@
 //! writes `stable` five minutes after it settled ([`STABLE_AFTER`]), and a
 //! graceful stop writes `stopped` before it stops any agent
 //! ([`AutoRestore::record_stopped`], from
-//! [`crate::agent_pty::AgentPtyRegistry::shutdown_all_graceful`]). A start
+//! [`crate::agent_pty::AgentPtyRegistry::shutdown_all_graceful`]); one that
+//! cannot be written leaves the run not cleanly stopped. A start
 //! that finds a dead run which brought agents back, is neither stable nor
 //! stopped, and was planning, running or settled, holds: it brings nothing
 //! back, and the runs it decided stay for a person for good.
@@ -48,7 +49,10 @@
 //! launch record. Once settled, a saved workspace's start (`from_snapshot`)
 //! of an agent the restore brought back and that still runs is refused
 //! ([`AUTO_RESTORE_ALREADY_BACK`]); a start that does not say where it came
-//! from is refused only until the run is stable.
+//! from is refused only until the run is stable. Review N2
+//! ([`snapshot_refusal`]): in every phase, a saved workspace's start of an
+//! agent that is listed as interrupted and was not brought back is refused
+//! ([`crate::interrupted_work::AUTO_RESTORE_LISTED`]).
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -210,6 +214,9 @@ struct Inner {
     /// resolved (review R7).
     state_dir: Option<PathBuf>,
     held_tasks: HashMap<String, HeldTask>,
+    /// Review N4: the panes the automatic restore is about to start an agent
+    /// in.
+    expected: HashSet<String>,
 }
 
 /// The daemon's automatic restore: its status, the run file it keeps, the
@@ -238,8 +245,13 @@ impl AutoRestore {
     }
 
     /// This run stopped on purpose: written into its run file before any
-    /// agent is stopped. Every graceful stop reaches it. Blocking.
-    pub fn record_stopped(&self) {
+    /// agent is stopped, by the teardown a graceful stop runs. Blocking.
+    ///
+    /// `false` when the file could not be written: the stop goes on, and the
+    /// run counts as not stopped cleanly, so a run that brought agents back
+    /// and was not stable yet holds the next start's automatic restore. A run
+    /// that keeps no file has nothing to record.
+    pub fn record_stopped(&self) -> bool {
         let stopped = Stopped {
             how: "stop".into(),
             ms: crate::launch_records::now_ms(),
@@ -247,11 +259,23 @@ impl AutoRestore {
         {
             let mut inner = self.lock();
             inner.stopped = true;
-            if let Some(file) = inner.file.as_mut() {
-                file.stopped = Some(stopped);
+            match inner.file.as_mut() {
+                Some(file) => file.stopped = Some(stopped),
+                None => return true,
             }
         }
-        self.persist();
+        let recorded = self.persist();
+        if !recorded {
+            // Not left for a later write of the file to claim.
+            if let Some(file) = self.lock().file.as_mut() {
+                file.stopped = None;
+            }
+            tracing::warn!(
+                "automatic restore: this stop could not be recorded, so the next start treats it \
+                 as a crash"
+            );
+        }
+        recorded
     }
 
     /// Update the run file and write it. Blocking: the write happens off the
@@ -395,10 +419,29 @@ impl AutoRestore {
         }
     }
 
-    /// Review R4: the automatic restore spawned agent `agent_id` and is
-    /// waiting for it to settle.
-    pub(crate) fn starting(&self, agent_id: &str) {
-        self.update_status(|status| status.starting.push(agent_id.to_string()));
+    /// Review N4: the automatic restore is about to start an agent in
+    /// `pane_id`, so the registry says so as it publishes it
+    /// ([`Self::publishing`]).
+    pub(crate) fn expect(&self, pane_id: &str) {
+        self.lock().expected.insert(pane_id.to_string());
+    }
+
+    /// The start in `pane_id` published no agent.
+    pub(crate) fn unexpect(&self, pane_id: &str) {
+        self.lock().expected.remove(pane_id);
+    }
+
+    /// Review R4/N4: agent `agent_id` is about to be published in `pane_id`.
+    /// One the automatic restore started there is in the status's `starting`
+    /// before a client can list it. Called under the registry's lock, so it
+    /// takes no other.
+    pub(crate) fn publishing(&self, pane_id: &str, agent_id: &str) {
+        let mut inner = self.lock();
+        if inner.expected.remove(pane_id)
+            && let Some(status) = inner.status.as_mut()
+        {
+            status.starting.push(agent_id.to_string());
+        }
     }
 
     /// Take agent `agent_id`'s held saved task, so it is sent once.
@@ -421,6 +464,144 @@ impl AutoRestore {
             }
         });
     }
+}
+
+/// Review N2: whether `command` starts a plain shell, which a saved workspace
+/// brings back whatever is interrupted: no command, or a shell's name,
+/// `exec` aside, with at most options that run no script.
+pub fn plain_shell(command: Option<&str>) -> bool {
+    use crate::agent_registry::{CommandWord, command_words};
+    let Some(command) = command.filter(|c| !c.trim().is_empty()) else {
+        return true;
+    };
+    let words = command_words(command);
+    let mut texts = Vec::new();
+    for word in &words {
+        match word {
+            CommandWord::Text(text) => texts.push(text.as_str()),
+            CommandWord::Separator => return false,
+        }
+    }
+    let rest = match texts.as_slice() {
+        ["exec", rest @ ..] => rest,
+        rest => rest,
+    };
+    let Some((program, options)) = rest.split_first() else {
+        return false;
+    };
+    let shell = matches!(
+        program.rsplit('/').next().unwrap_or(program),
+        "sh" | "bash" | "zsh" | "dash" | "ksh" | "ash" | "fish" | "nu" | "elvish" | "pwsh"
+    );
+    shell
+        && options
+            .iter()
+            .all(|option| matches!(*option, "-l" | "-i" | "-il" | "-li" | "--login"))
+}
+
+/// Review N2: a saved workspace's start of `command` in `cwd`, and what the
+/// deck lists as interrupted: whether it is, or may be, one of those agents,
+/// not brought back. Matched by the agent's launch record (the same command
+/// and folder), or, for an agent with no record or one that names no folder,
+/// by the folder of its piece of work. `agent_start` says the start itself
+/// names an agent. `complete` is false when the journal or the launch records
+/// could not be read whole, when any start may be one.
+fn listed_agent(
+    list: &crate::interrupted_work::InterruptedList,
+    launches: &[LaunchRecord],
+    complete: bool,
+    command: &str,
+    cwd: &str,
+    agent_start: bool,
+) -> bool {
+    if !complete {
+        return true;
+    }
+    let canonical = std::fs::canonicalize(cwd).ok();
+    let same_folder = |folder: &str| {
+        folder == cwd || (canonical.is_some() && std::fs::canonicalize(folder).ok() == canonical)
+    };
+    list.items.iter().any(|item| {
+        item.agents.iter().any(|agent| {
+            if matches!(
+                agent.restore.reason(),
+                Some(
+                    RestoreReason::DefaultShell
+                        | RestoreReason::NotInterrupted
+                        | RestoreReason::Restored
+                )
+            ) {
+                return false;
+            }
+            let is_agent = agent
+                .agent_type
+                .as_ref()
+                .is_some_and(|kind| *kind != AgentType::None);
+            let mut records = launches
+                .iter()
+                .filter(|record| record.attempt == agent.attempt)
+                .peekable();
+            if records.peek().is_none() {
+                return agent.restore.reason() == Some(RestoreReason::NoLaunchRecord)
+                    && (is_agent || agent_start)
+                    && item.worktree.as_deref().is_some_and(same_folder);
+            }
+            is_agent
+                && records.any(|record| {
+                    record.command.as_deref() == Some(command)
+                        && record
+                            .cwd
+                            .as_deref()
+                            .or(item.worktree.as_deref())
+                            .is_some_and(same_folder)
+                })
+        })
+    })
+}
+
+/// Review N2: why a saved workspace's start (`from_snapshot`) of `command` in
+/// `cwd` must be refused because it is an agent the deck lists as interrupted
+/// and has not brought back, whatever phase the automatic restore is in, or
+/// `None`. A plain shell is not refused, and a daemon with no automatic
+/// restore refuses nothing here.
+pub async fn snapshot_refusal(
+    registry: &AgentPtyRegistry,
+    command: Option<&str>,
+    agent_type: Option<&AgentType>,
+    cwd: Option<&str>,
+) -> Option<&'static str> {
+    if registry.auto_restore().status().is_none() || plain_shell(command) {
+        return None;
+    }
+    let (command, cwd) = (command?.to_string(), cwd?.to_string());
+    let agent_start = agent_type.is_some_and(|kind| *kind != AgentType::None)
+        || AgentType::from_command(Some(&command)).is_some();
+    let (journal, retained) = crate::interrupted_work_daemon::sources(registry).ok()?;
+    let listed = tokio::task::spawn_blocking(move || {
+        journal.flush();
+        let Ok(snap) = crate::interrupted_work_daemon::snapshot(&journal, retained.as_deref())
+        else {
+            return true;
+        };
+        let launches = journal
+            .state_dir()
+            .and_then(|dir| crate::launch_records::read_all_with_stats(dir).ok());
+        let complete = !crate::work_tracking::launch_read_incomplete(&snap.read.stats)
+            && launches
+                .as_ref()
+                .is_some_and(|read| !read.truncated && read.skipped == 0);
+        listed_agent(
+            &snap.list,
+            launches.as_ref().map_or(&[], |read| &read.records),
+            complete,
+            &command,
+            &cwd,
+            agent_start,
+        )
+    })
+    .await
+    .unwrap_or(true);
+    listed.then_some(crate::interrupted_work::AUTO_RESTORE_LISTED)
 }
 
 fn file_name(run: &str) -> String {
@@ -1150,12 +1331,6 @@ fn plan(
                     .push(left_for(agent, RestoreReason::IncompleteRead));
                 continue;
             }
-            if count >= MAX_AUTO_RESTORE {
-                status
-                    .outcomes
-                    .push(left_for(agent, RestoreReason::AutoTooMany));
-                continue;
-            }
             let mut records = launches.iter().filter(|r| r.attempt == agent.attempt);
             let Some(record) = records.next() else {
                 status
@@ -1163,6 +1338,21 @@ fn plan(
                     .push(left_for(agent, RestoreReason::NoLaunchRecord));
                 continue;
             };
+            // Review N3/K1: the same check the forecast makes.
+            if let Some(agent_type) = agent.agent_type.as_ref()
+                && crate::agent_registry::command_prompts(agent_type, record.command.as_deref())
+            {
+                status
+                    .outcomes
+                    .push(left_for(agent, RestoreReason::CommandPrompt));
+                continue;
+            }
+            if count >= MAX_AUTO_RESTORE {
+                status
+                    .outcomes
+                    .push(left_for(agent, RestoreReason::AutoTooMany));
+                continue;
+            }
             count += 1;
             agents.push(Planned {
                 attempt: agent.attempt.clone(),
@@ -1579,6 +1769,10 @@ pub fn forecast(
     let Some(agent) = known else {
         return ComesBack::none(RestoreReason::DefaultShell);
     };
+    // Review N3/K1: the same check the plan makes.
+    if crate::agent_registry::command_prompts(agent, record.command.as_deref()) {
+        return ComesBack::none(RestoreReason::CommandPrompt);
+    }
     match crate::agent_registry::spec(agent).resume {
         Some(resume) => match session {
             None => ComesBack::none(RestoreReason::NoSessionId),
@@ -1603,6 +1797,9 @@ pub struct ForecastBasis<'a> {
     pub switch: Switch,
     /// [`StoreRead::complete`].
     pub store_complete: bool,
+    /// Whether the kept reports could be listed completely, which the plan
+    /// needs too ([`crate::retained_store::kept_reports_in`]).
+    pub reports_complete: bool,
 }
 
 impl ForecastBasis<'_> {
@@ -1624,7 +1821,8 @@ impl ForecastBasis<'_> {
         let launches_incomplete = self
             .launches
             .is_none_or(|read| read.truncated || read.skipped > 0);
-        (journal_incomplete || launches_incomplete).then_some(RestoreReason::IncompleteRead)
+        (journal_incomplete || launches_incomplete || !self.reports_complete)
+            .then_some(RestoreReason::IncompleteRead)
     }
 }
 
@@ -1644,9 +1842,28 @@ pub fn forecast_batch(basis: &ForecastBasis<'_>, attempts: &[AttemptId]) -> Vec<
             .map(|_| ComesBack::none(RestoreReason::IncompleteRead))
             .collect();
     };
+    // Review N3: and by the verdicts the next start would derive, with no
+    // run live.
+    let listed = crate::interrupted_work::derive(read, launches, |_| false, &[]);
+    let verdicts: HashMap<&AttemptId, &crate::interrupted_work::ItemAgent> = listed
+        .items
+        .iter()
+        .flat_map(|item| item.agents.iter().map(|agent| (&agent.attempt, agent)))
+        .collect();
     let mut forecasts: Vec<ComesBack> = attempts
         .iter()
-        .map(|attempt| forecast(read, &launches.records, attempt, true))
+        .map(|attempt| {
+            let forecast = forecast(read, &launches.records, attempt, true);
+            match verdicts.get(attempt) {
+                Some(agent)
+                    if automatic_action(agent.restore, agent.agent_type.as_ref()).is_none()
+                        && forecast.kind != crate::interrupted_work::ComesBackKind::None =>
+                {
+                    ComesBack::none(agent.restore.reason().unwrap_or(RestoreReason::Unknown))
+                }
+                _ => forecast,
+            }
+        })
         .collect();
     let back = |kind| {
         matches!(
@@ -1678,6 +1895,8 @@ pub fn forecast_agents(
         launches: launches.as_ref(),
         switch: switch(),
         store_complete,
+        reports_complete: state_dir
+            .is_some_and(|dir| !crate::retained_store::kept_reports_in(dir).incomplete),
     };
     let known: Vec<(String, AttemptId)> = ids
         .iter()
@@ -1819,6 +2038,7 @@ pub fn local_forecast(state_dir: &Path) -> std::io::Result<LocalForecast> {
         launches: launches.as_ref(),
         switch,
         store_complete: read_store(state_dir).complete,
+        reports_complete: !crate::retained_store::kept_reports_in(state_dir).incomplete,
     };
     let attempts: Vec<AttemptId> = running.iter().map(|(a, _)| (*a).clone()).collect();
     let forecasts = forecast_batch(&basis, &attempts);
@@ -2321,6 +2541,7 @@ mod tests {
             launches: Some(&launches),
             switch: Switch::On,
             store_complete: true,
+            reports_complete: true,
         };
         let forecasts = forecast_batch(&basis, &[attempt(1), attempt(2)]);
         assert!(forecasts.iter().all(|f| *f == ComesBack::conversation()));
@@ -2358,6 +2579,7 @@ mod tests {
                     launches: Some(&skipped),
                     switch: Switch::On,
                     store_complete: true,
+                    reports_complete: true,
                 },
             ),
             (
@@ -2367,6 +2589,7 @@ mod tests {
                     launches: None,
                     switch: Switch::On,
                     store_complete: true,
+                    reports_complete: true,
                 },
             ),
             (
@@ -2376,6 +2599,7 @@ mod tests {
                     launches: Some(&launches),
                     switch: Switch::On,
                     store_complete: true,
+                    reports_complete: true,
                 },
             ),
             (
@@ -2385,6 +2609,7 @@ mod tests {
                     launches: Some(&launches),
                     switch: Switch::On,
                     store_complete: true,
+                    reports_complete: true,
                 },
             ),
         ] {
@@ -2409,6 +2634,7 @@ mod tests {
                 launches: Some(&launches),
                 switch,
                 store_complete,
+                reports_complete: true,
             };
             assert_eq!(
                 forecast_batch(&basis, &[attempt(1)]),
@@ -2429,6 +2655,7 @@ mod tests {
             launches: Some(&launches),
             switch: Switch::On,
             store_complete: true,
+            reports_complete: true,
         };
         let all: Vec<AttemptId> = (1..=at_most + 1).map(attempt).collect();
         let forecasts = forecast_batch(&basis, &all);
@@ -2485,5 +2712,190 @@ mod tests {
         let mut set = stop_set(Some(over));
         prefer_installed(&mut set.agents, None);
         assert_eq!(set.agents[0].comes_back, Some(over));
+    }
+
+    // -- Review batch 3. --
+
+    /// Review N3: an agent whose recorded command gives it a task is forecast
+    /// as the plan treats it, left for a person; so is every agent when the
+    /// kept reports could not be listed, which the plan counts as incomplete.
+    #[test]
+    fn a_command_with_a_task_and_unlisted_reports_forecast_none_back() {
+        let (read, mut launches) = (journal_of(1..=2), launches_of(1..=2));
+        launches.records[0].command = Some("claude 'fix the tests'".into());
+        let mut basis = ForecastBasis {
+            read: Some(&read),
+            launches: Some(&launches),
+            switch: Switch::On,
+            store_complete: true,
+            reports_complete: true,
+        };
+        assert_eq!(
+            forecast_batch(&basis, &[attempt(1), attempt(2)]),
+            vec![
+                ComesBack::none(RestoreReason::CommandPrompt),
+                ComesBack::conversation()
+            ]
+        );
+        basis.reports_complete = false;
+        assert_eq!(
+            forecast_batch(&basis, &[attempt(2)]),
+            vec![ComesBack::none(RestoreReason::IncompleteRead)]
+        );
+    }
+
+    fn listed(restore: RestoreVerdict) -> crate::interrupted_work::InterruptedList {
+        serde_json::from_value(serde_json::json!({
+            "items": [{
+                "id": "w-abcdefgh-0000000000000001", "kind": "agent", "name": "held",
+                "worktree": "/repo",
+                "last_entry": {"kind": "attempt_ended", "ts_ms": 1},
+                "agents": [{
+                    "attempt": attempt(1).to_string(),
+                    "agent_type": "claude_code",
+                    "restore": restore,
+                }],
+            }],
+            "incomplete": false,
+            "omitted": 0,
+        }))
+        .unwrap()
+    }
+
+    /// Review N2: a saved workspace's start of an agent that is listed and was
+    /// not brought back is matched by its launch record, or, without one, by
+    /// its folder; a shell, an agent already back, another command and another
+    /// folder are not; and an incomplete read may be any of them.
+    #[test]
+    fn a_snapshot_start_of_a_listed_agent_is_recognised_with_and_without_its_record() {
+        let mut launches = launches_of(1..=1).records;
+        launches[0].command = Some("claude --model haiku".into());
+        launches[0].cwd = Some("/repo".into());
+        let held = listed(RestoreVerdict::Resume);
+        let asks =
+            |list: &crate::interrupted_work::InterruptedList,
+             launches: &[LaunchRecord],
+             command: &str,
+             cwd: &str,
+             agent: bool| { listed_agent(list, launches, true, command, cwd, agent) };
+        assert!(asks(
+            &held,
+            &launches,
+            "claude --model haiku",
+            "/repo",
+            true
+        ));
+        assert!(!asks(
+            &held,
+            &launches,
+            "claude --model opus",
+            "/repo",
+            true
+        ));
+        assert!(!asks(
+            &held,
+            &launches,
+            "claude --model haiku",
+            "/other",
+            true
+        ));
+        for reason in [
+            RestoreReason::Restored,
+            RestoreReason::DefaultShell,
+            RestoreReason::NotInterrupted,
+        ] {
+            let list = listed(RestoreVerdict::NotRestorable { reason });
+            assert!(
+                !asks(&list, &launches, "claude --model haiku", "/repo", true),
+                "{reason:?}"
+            );
+        }
+        let lost = listed(RestoreVerdict::NotRestorable {
+            reason: RestoreReason::NoLaunchRecord,
+        });
+        assert!(asks(&lost, &[], "claude --model opus", "/repo", true));
+        assert!(!asks(&lost, &[], "claude --model opus", "/other", true));
+        assert!(
+            listed_agent(&lost, &[], false, "claude", "/elsewhere", true),
+            "an incomplete read may be hiding it"
+        );
+    }
+
+    #[test]
+    fn a_plain_shell_is_a_shell_that_runs_no_script() {
+        for command in [
+            None,
+            Some(""),
+            Some("bash"),
+            Some("exec /bin/zsh -il"),
+            Some("fish --login"),
+        ] {
+            assert!(plain_shell(command), "{command:?}");
+        }
+        for command in [
+            "bash -c claude",
+            "bash run.sh",
+            "sh; claude",
+            "claude",
+            "npm run dev",
+            "exec",
+        ] {
+            assert!(!plain_shell(Some(command)), "{command:?}");
+        }
+    }
+
+    fn running(dir: &Path) -> AutoRestore {
+        let auto = AutoRestore::default();
+        {
+            let mut inner = auto.lock();
+            inner.store = Some(Arc::new(open_store(dir, true).unwrap()));
+            inner.file = Some(file(AutoRestorePhase::Settled));
+        }
+        auto
+    }
+
+    /// A graceful stop whose marker cannot be written is not claimed later:
+    /// the run still trips the guard.
+    #[cfg(unix)]
+    #[test]
+    fn an_unrecorded_stop_still_trips_the_guard() {
+        let state = tempfile::tempdir().unwrap();
+        let recorded = running(state.path());
+        assert!(recorded.record_stopped());
+        assert!(!recorded.lock().file.as_ref().unwrap().tripped());
+
+        let state = tempfile::tempdir().unwrap();
+        let lost = running(state.path());
+        std::fs::remove_dir_all(state.path().join(STORE_DIR)).unwrap();
+        assert!(!lost.record_stopped(), "the write fails and says so");
+        assert!(lost.lock().file.as_ref().unwrap().tripped());
+        assert!(
+            AutoRestore::default().record_stopped(),
+            "a daemon that keeps no run file has nothing to record"
+        );
+    }
+
+    /// Review N4: only the agent published in the pane the automatic restore
+    /// is starting one in is named as its successor.
+    #[test]
+    fn publishing_names_only_the_expected_panes_agent() {
+        let auto = AutoRestore::default();
+        auto.lock().status = Some(AutoRestoreStatus {
+            process: "p".into(),
+            phase: AutoRestorePhase::Running,
+            claimed: Vec::new(),
+            outcomes: Vec::new(),
+            starting: Vec::new(),
+            held: None,
+            reason: None,
+        });
+        auto.expect("restored");
+        auto.publishing("another", "1");
+        auto.publishing("restored", "2");
+        auto.publishing("restored", "3");
+        auto.expect("failed");
+        auto.unexpect("failed");
+        auto.publishing("failed", "4");
+        assert_eq!(auto.status().unwrap().starting, vec!["2".to_string()]);
     }
 }

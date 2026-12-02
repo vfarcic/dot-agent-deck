@@ -9,7 +9,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::Read as _;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -8181,10 +8181,12 @@ impl<'a> Admission<'a> {
     }
 }
 
-/// A restart's hold on agent admission ([`AgentPtyRegistry::freeze_admission`]).
-/// Dropping it lets agents start again — the restart answered without
-/// restarting, or could not deliver its acceptance. [`Self::keep`] leaves
-/// admission refused for good, for an accepted restart whose drain follows.
+/// A restart's or a stop's hold on agent admission
+/// ([`AgentPtyRegistry::freeze_admission`]). Dropping it lets agents start
+/// again, unless another hold is still taken — the request answered without
+/// restarting or stopping, or could not deliver its acceptance.
+/// [`Self::keep`] leaves admission refused for good, for an accepted one
+/// whose drain follows.
 #[must_use = "dropping the reservation re-admits agents at once"]
 pub struct AdmissionFreeze<'a> {
     registry: &'a AgentPtyRegistry,
@@ -8204,7 +8206,7 @@ impl Drop for AdmissionFreeze<'_> {
         if self.release_on_drop {
             self.registry
                 .admission_frozen
-                .store(false, Ordering::SeqCst);
+                .fetch_sub(1, Ordering::SeqCst);
         }
     }
 }
@@ -9255,7 +9257,7 @@ pub struct AgentPtyRegistry {
     /// [`Self::shutting_down`], at entry and again under the lock that
     /// publishes the agent, so no agent can join the registry after the
     /// snapshot the client confirmed. See [`Self::freeze_admission`].
-    admission_frozen: AtomicBool,
+    admission_frozen: AtomicUsize,
     /// Issue #2110: spaces the `clear = true` restarts of the delegate path,
     /// so workers handed tasks together do not all start in one second. One
     /// per daemon, since the provider limit it spreads is the account's. See
@@ -9795,6 +9797,10 @@ type RespawnPause = Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>;
 /// several times what a healthy one takes; past it the restart is refused
 /// rather than left waiting on a respawn that is stuck.
 pub const RESPAWN_SETTLE_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// PRD #1790 review N6: the same wait for a guarded stop, inside the ten
+/// seconds its client gives the request.
+pub const STOP_RESPAWN_SETTLE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// [`AgentPtyRegistry::freeze_admission`] gave up waiting for a respawn
 /// already in its remove→replace window; the reservation was released.
@@ -11968,7 +11974,7 @@ impl AgentPtyRegistry {
             detach_count: AtomicU64::new(0),
             change_notify: Arc::new(Notify::new()),
             shutting_down: AtomicBool::new(false),
-            admission_frozen: AtomicBool::new(false),
+            admission_frozen: AtomicUsize::new(0),
             role_start_pacer: crate::role_start_pacing::RoleStartPacer::default(),
             restore_watches: Mutex::new(HashMap::new()),
             pane_input: Arc::new(Mutex::new(PaneInputState::default())),
@@ -15827,7 +15833,7 @@ impl AgentPtyRegistry {
         // its remove→replace window is the one exception: the reservation
         // waits for it to publish (re-check R2), so refusing it here would
         // strand the pane it already emptied.
-        if self.admission_frozen.load(Ordering::SeqCst) && !admission.is_admitted_respawn() {
+        if self.is_admission_frozen() && !admission.is_admitted_respawn() {
             return Err(AgentPtyError::Spawn(ADMISSION_FROZEN_REASON.into()));
         }
         // PRD #1666 part 3, round 5 test seam: a spawn that fails before its
@@ -16545,7 +16551,7 @@ impl AgentPtyRegistry {
         // agent the restart's snapshot did not name. An admitted respawn is
         // exempt for the reason Guard A gives: the reservation is still waiting
         // on it, so whatever it publishes is in the snapshot.
-        if self.admission_frozen.load(Ordering::SeqCst) && !admission.is_admitted_respawn() {
+        if self.is_admission_frozen() && !admission.is_admitted_respawn() {
             return Err(AgentPtyError::Spawn(ADMISSION_FROZEN_REASON.into()));
         }
         // PRD #1589 D4: a spawn that reserved before a `close` of its instance
@@ -16949,6 +16955,11 @@ impl AgentPtyRegistry {
         // the display watcher looks at it now: it may carry a predecessor's
         // discarded typing.
         agent.gate.watch_display(Arc::clone(&self.held_display));
+        // PRD #1790 review N4: the automatic restore's successor is named as
+        // its own before anything can list it.
+        if let Some(pane) = agent.pane_id_env.as_deref() {
+            self.auto_restore.publishing(pane, &id);
+        }
         inner.agents.insert(id.clone(), agent);
         self.held_display.notify_one();
         // PRD #1666 part 3, round 5-wake: a respawn's successor is published,
@@ -17863,7 +17874,7 @@ impl AgentPtyRegistry {
             // reservation is set under this lock too, so a respawn either sees
             // the reservation and leaves the pane alone or is counted in flight
             // below before the reservation's wait reads the count.
-            if self.admission_frozen.load(Ordering::SeqCst) {
+            if self.is_admission_frozen() {
                 return Err(AgentPtyError::Spawn(ADMISSION_FROZEN_REASON.into()));
             }
             let agent_id = inner
@@ -22651,6 +22662,14 @@ impl AgentPtyRegistry {
         *self.respawn_settle.lock().unwrap() = Some(settle);
     }
 
+    /// [`Self::freeze_admission`] for a stop (PRD #1790 review N6), whose
+    /// client waits for its answer less long than a restart's: bounded by
+    /// [`STOP_RESPAWN_SETTLE_TIMEOUT`].
+    pub async fn freeze_admission_for_stop(&self) -> Result<AdmissionFreeze<'_>, RespawnsInFlight> {
+        self.freeze_admission_within(STOP_RESPAWN_SETTLE_TIMEOUT)
+            .await
+    }
+
     /// [`Self::freeze_admission`] with its wait for respawns in flight bounded
     /// by `settle` rather than [`RESPAWN_SETTLE_TIMEOUT`].
     async fn freeze_admission_within(
@@ -22659,7 +22678,7 @@ impl AgentPtyRegistry {
     ) -> Result<AdmissionFreeze<'_>, RespawnsInFlight> {
         let freeze = {
             let _publishing = self.inner.lock_recovering();
-            self.admission_frozen.store(true, Ordering::SeqCst);
+            self.admission_frozen.fetch_add(1, Ordering::SeqCst);
             AdmissionFreeze {
                 registry: self,
                 release_on_drop: true,
@@ -22679,7 +22698,7 @@ impl AgentPtyRegistry {
             if tokio::time::timeout_at(deadline, settled).await.is_err() {
                 tracing::warn!(
                     in_flight,
-                    "a restart's admission freeze gave up waiting for respawns in progress; \
+                    "an admission freeze gave up waiting for respawns in progress; \
                      releasing it"
                 );
                 return Err(RespawnsInFlight);
@@ -22796,9 +22815,10 @@ impl AgentPtyRegistry {
         }
     }
 
-    /// Whether a restart's reservation currently refuses new agents.
+    /// Whether a restart's or a stop's reservation currently refuses new
+    /// agents.
     pub fn is_admission_frozen(&self) -> bool {
-        self.admission_frozen.load(Ordering::SeqCst)
+        self.admission_frozen.load(Ordering::SeqCst) > 0
     }
 
     /// SIGKILL every agent in `agents` — the whole descendant tree of each —
@@ -37703,6 +37723,19 @@ mod spawn_tests {
         );
         let _ = registry.close_agent(&admitted);
         registry.shutdown_all();
+    }
+
+    /// Review N6: two holders of the admission freeze (a stop and a
+    /// restart) do not lift each other's.
+    #[test]
+    fn one_admission_freeze_released_leaves_the_other_in_force() {
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let restart = freeze_now(&registry);
+        let stop = freeze_now(&registry);
+        drop(stop);
+        assert!(registry.is_admission_frozen());
+        drop(restart);
+        assert!(!registry.is_admission_frozen());
     }
 
     fn spawn_pane_worker(registry: &Arc<AgentPtyRegistry>, pane: &str) -> String {

@@ -282,54 +282,22 @@ pub async fn run_daemon_stop(
     };
 
     let (mut rd, mut wr) = stream.into_split();
-    let resp = issue_command(&mut rd, &mut wr, &AttachRequest::ListAgents)
+    let listed = issue_command(&mut rd, &mut wr, &AttachRequest::ListAgents)
         .await
         .map_err(|e| StopError::ListAgents(e.to_string()))?;
-    if !resp.ok {
-        return Err(StopError::ListAgents(resp.error.unwrap_or_default()));
-    }
-    // Prefer the typed agent_records (carries pane_id_env, display_name,
-    // etc.) but fall back to the legacy `agents` array of ids for
-    // forward-compat with daemons that don't emit agent_records.
-    let agent_ids: Vec<String> = resp
-        .agent_records
-        .map(|rs| rs.into_iter().map(|r| r.id).collect::<Vec<_>>())
-        .or(resp.agents)
-        .unwrap_or_default();
-    // Issue #770. Absent (`None`) is a daemon that predates the field, NOT a
-    // daemon with no roles — `unwrap_or_default()` collapses the two on purpose,
-    // because the only safe reading of "cannot answer" here is the pre-#770
-    // behaviour: skip this guard and let the agent guard below decide.
-    let orchestration_roles = resp.orchestration_roles.unwrap_or_default();
     drop(rd);
     drop(wr);
-
+    let mut listing = Listing::of(listed)?;
     debug!(
         target: "daemon_stop",
         pid,
-        agent_count = agent_ids.len(),
-        orchestration_role_count = orchestration_roles.len(),
+        agent_count = listing.agent_ids.len(),
+        orchestration_role_count = listing.roles.len(),
         force,
         "daemon_stop: probed daemon, deciding policy"
     );
-
-    // PRD #1790 decision D5: an agent that comes back with its conversation
-    // after the restart is not lost by the stop, so only the others hold it
-    // up. Judged by this build, which is what starts next, over the local
-    // state directory.
-    let agent_ids = if force || agent_ids.is_empty() {
-        agent_ids
-    } else {
-        let state_dir = crate::config::state_dir();
-        let ids = agent_ids.clone();
-        tokio::task::spawn_blocking(move || {
-            crate::auto_restore::not_coming_back_local(&state_dir, &ids)
-        })
-        .await
-        .unwrap_or(agent_ids)
-    };
-    if let Some(refusal) = stop_refusal(&orchestration_roles, &agent_ids, force) {
-        return Err(refusal);
+    if !force {
+        decide_stop(endpoint, &mut listing).await?;
     }
 
     let force_window = if force {
@@ -354,6 +322,117 @@ pub async fn run_daemon_stop(
         // them into KillFailed for forward-compat if that ever changes.
         Err(other) => Err(StopError::KillFailed(io::Error::other(other.to_string()))),
     }
+}
+
+/// What a daemon's `ListAgents` reply says a stop would take down.
+struct Listing {
+    agent_ids: Vec<String>,
+    /// The name of each agent that has one, by id.
+    names: std::collections::HashMap<String, String>,
+    roles: Vec<OrchestrationRoleRecord>,
+}
+
+impl Listing {
+    fn of(resp: crate::daemon_protocol::AttachResponse) -> Result<Self, StopError> {
+        if !resp.ok {
+            return Err(StopError::ListAgents(resp.error.unwrap_or_default()));
+        }
+        let names = resp
+            .agent_records
+            .iter()
+            .flatten()
+            .filter_map(|r| Some((r.id.clone(), r.display_name.clone()?)))
+            .collect();
+        // Prefer the typed agent_records (carries pane_id_env, display_name,
+        // etc.) but fall back to the legacy `agents` array of ids for
+        // forward-compat with daemons that don't emit agent_records.
+        let agent_ids = resp
+            .agent_records
+            .map(|rs| rs.into_iter().map(|r| r.id).collect::<Vec<_>>())
+            .or(resp.agents)
+            .unwrap_or_default();
+        // Issue #770. Absent (`None`) is a daemon that predates the field, NOT a
+        // daemon with no roles — `unwrap_or_default()` collapses the two on purpose,
+        // because the only safe reading of "cannot answer" here is the pre-#770
+        // behaviour: skip this guard and let the agent guard below decide.
+        let roles = resp.orchestration_roles.unwrap_or_default();
+        Ok(Self {
+            agent_ids,
+            names,
+            roles,
+        })
+    }
+
+    /// `ids` as a refusal names them: each id, with the agent's name after it
+    /// when the daemon knows one.
+    fn named(&self, ids: &[String]) -> Vec<String> {
+        ids.iter()
+            .map(|id| match self.names.get(id) {
+                Some(name) => format!(
+                    "{id} ({})",
+                    crate::untrusted_text::escape_control_and_bidi(name)
+                ),
+                None => id.clone(),
+            })
+            .collect()
+    }
+}
+
+/// How often [`decide_stop`] lists the agents again before it gives up on an
+/// unforced stop of a daemon whose agents keep changing.
+const STOP_RELISTS: usize = 3;
+
+/// Refuse an unforced stop that would lose something, or answer once the
+/// agents listed after the decision are the ones it was made for.
+///
+/// PRD #1790 review N6: the daemon's own admission freeze cannot be taken from
+/// this process, and the stop is a signal, so an agent that starts while the
+/// forecast reads the journal is caught by listing again instead. One that
+/// starts between the last listing and the signal is not.
+async fn decide_stop(endpoint: &LocalEndpoint, listing: &mut Listing) -> Result<(), StopError> {
+    for _ in 0..STOP_RELISTS {
+        // PRD #1790 decision D5: an agent that comes back with its
+        // conversation after the restart is not lost by the stop, so only the
+        // others hold it up. Judged by this build, which is what starts next,
+        // over the local state directory.
+        let holding = if listing.agent_ids.is_empty() {
+            Vec::new()
+        } else {
+            let state_dir = crate::config::state_dir();
+            let ids = listing.agent_ids.clone();
+            tokio::task::spawn_blocking(move || {
+                crate::auto_restore::not_coming_back_local(&state_dir, &ids)
+            })
+            .await
+            .unwrap_or_else(|_| listing.agent_ids.clone())
+        };
+        if let Some(refusal) = stop_refusal(&listing.roles, &listing.named(&holding), false) {
+            return Err(refusal);
+        }
+        // Gone meanwhile: nothing left to lose, and the stop says so.
+        let Ok(stream) = IpcStream::connect(endpoint.path()).await else {
+            return Ok(());
+        };
+        let (mut rd, mut wr) = stream.into_split();
+        let resp = issue_command(&mut rd, &mut wr, &AttachRequest::ListAgents)
+            .await
+            .map_err(|e| StopError::ListAgents(e.to_string()))?;
+        let again = Listing::of(resp)?;
+        let same = {
+            let ids = |l: &Listing| -> std::collections::BTreeSet<String> {
+                l.agent_ids.iter().cloned().collect()
+            };
+            // Fewer agents, or the same ones, were decided about already.
+            ids(&again).is_subset(&ids(listing)) && again.roles.len() <= listing.roles.len()
+        };
+        *listing = again;
+        if same {
+            return Ok(());
+        }
+    }
+    Err(StopError::ListAgents(
+        "its agents kept changing while the stop was being decided; try again".into(),
+    ))
 }
 
 /// The data-loss policy, as a pure decision over what the daemon just reported.

@@ -695,6 +695,9 @@ pub(crate) enum RestartPause {
     /// An answer that accepts nothing — `NeedsConfirmation` or a refusal —
     /// is written; the handler has not returned yet.
     AfterAnswering,
+    /// A guarded stop (`StopDaemon`) holds its admission freeze; it has not
+    /// listed the agents yet.
+    StopFrozen,
 }
 
 /// One pause in the restart handler (test only): it signals `reached`, then
