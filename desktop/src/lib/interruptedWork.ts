@@ -704,6 +704,9 @@ const RESTORE_REASON_SENTENCES: Record<string, string> = {
   "auto-store-unreadable": AUTO_RESTORE_STORE_UNREADABLE,
   "auto-config-unreadable": AUTO_RESTORE_CONFIG_UNREADABLE,
   "command-prompt": AUTO_RESTORE_COMMAND_PROMPT,
+  "folder-missing": "The agent's folder is not on disk.",
+  "folder-unsafe": "Another account could change the agent's folder, or the path to it.",
+  "session-in-use": "Another agent is, or may be, in the agent's conversation.",
 };
 const RESTORE_REASON_UNKNOWN = "The agent cannot be restored.";
 

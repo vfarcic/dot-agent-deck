@@ -7947,16 +7947,22 @@ async fn handle_connection(
             // with a sentence instead; any other start goes through.
             // Review N2: and whatever its phase, a saved workspace's start of
             // an agent it lists as interrupted and did not bring back.
-            let mut refused = registry
+            // PR #2646 review: `admission` is held until the spawn below is
+            // done, so a restore of the same agent waits for it.
+            let (admission, mut refused) = match registry
                 .auto_restore()
-                .refusal(command.as_deref(), cwd.as_deref(), from_snapshot, |agent| {
+                .admit(command.as_deref(), cwd.as_deref(), from_snapshot, |agent| {
                     // Live only: an exited successor no longer blocks a start.
                     registry
                         .agent_records()
                         .iter()
                         .any(|record| record.id == agent)
                 })
-                .await;
+                .await
+            {
+                Ok(admission) => (admission, None),
+                Err(sentence) => (None, Some(sentence)),
+            };
             if refused.is_none() && from_snapshot {
                 refused = crate::auto_restore::snapshot_refusal(
                     &registry,
@@ -8421,6 +8427,8 @@ async fn handle_connection(
             };
             #[cfg(not(unix))]
             let spawned = registry.spawn_agent(opts);
+            // Published, with its launch record written, or failed.
+            drop(admission);
             // The child has entered its directory (or the spawn failed), so the
             // held descriptor has done its job; it is `CLOEXEC` and never reached
             // the agent.

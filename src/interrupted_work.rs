@@ -269,6 +269,13 @@ pub enum RestoreReason {
     /// gives it a task or runs it without a person, so the deck does not
     /// bring it back on its own. A person still can.
     CommandPrompt,
+    /// PR #2646 review: the folder it runs in is not on disk.
+    FolderMissing,
+    /// PR #2646 review: another account could change the folder it runs in,
+    /// or the path to it.
+    FolderUnsafe,
+    /// PR #2646 review: another agent is, or may be, in its conversation.
+    SessionInUse,
     /// A reason of a newer daemon's.
     #[serde(other)]
     Unknown,
@@ -1334,6 +1341,9 @@ pub fn restore_reason_sentence(reason: RestoreReason) -> &'static str {
         RestoreReason::AutoStoreUnreadable => AUTO_RESTORE_STORE_UNREADABLE,
         RestoreReason::AutoConfigUnreadable => AUTO_RESTORE_CONFIG_UNREADABLE,
         RestoreReason::CommandPrompt => AUTO_RESTORE_COMMAND_PROMPT,
+        RestoreReason::FolderMissing => FORECAST_FOLDER_MISSING,
+        RestoreReason::FolderUnsafe => FORECAST_FOLDER_UNSAFE,
+        RestoreReason::SessionInUse => FORECAST_SESSION_IN_USE,
         RestoreReason::Unknown => "The agent cannot be restored.",
     }
 }
@@ -1927,6 +1937,14 @@ pub const AUTO_RESTORE_LISTED: &str = "The deck did not start this agent from th
 pub const AUTO_RESTORE_REASON_COMMAND_PROMPT: &str = "command-prompt";
 /// Review R1: why such an agent was not brought back on its own.
 pub const AUTO_RESTORE_COMMAND_PROMPT: &str = "The agent's command gives it a task or runs it without you, so the deck did not bring it back on its own: that would run the task again. Restore it yourself if you want it to.";
+/// PR #2646 review G1: a forecast for an agent whose folder is not on disk.
+pub const FORECAST_FOLDER_MISSING: &str = "The agent's folder is not on disk.";
+/// A forecast for an agent whose folder another account could change.
+pub const FORECAST_FOLDER_UNSAFE: &str =
+    "Another account could change the agent's folder, or the path to it.";
+/// A forecast for an agent another agent shares its conversation with.
+pub const FORECAST_SESSION_IN_USE: &str =
+    "Another agent is, or may be, in the agent's conversation.";
 /// Audit A4: the outcome code of an agent the automatic restore did not
 /// start over because it could not prove the old process gone.
 pub const AUTO_RESTORE_REASON_OLD_PROCESS_UNKNOWN: &str = "old-process-unknown";
@@ -2657,6 +2675,13 @@ struct Index<'a> {
     /// Review (Qodo #5): attempts a restore or start over brought back
     /// (`attempt_restored`'s `from`).
     restored: HashSet<&'a AttemptId>,
+    /// PR #2646 review Q7: attempts the daemon started over on its own, and
+    /// the agent each became. A dispatched unit's is closed only once a
+    /// person sent that agent its saved task, so until then this is what
+    /// says the unit carries on.
+    auto_started_over: HashMap<&'a AttemptId, &'a AttemptId>,
+    /// Attempts whose agent exited by itself.
+    exited: HashSet<&'a AttemptId>,
     /// Each attempt's latest session, as
     /// [`crate::work_journal::latest_session_of`] answers it, indexed in the
     /// one pass (review R5).
@@ -2691,6 +2716,8 @@ impl<'a> Index<'a> {
             role_of: HashMap::new(),
             restore_failed: HashSet::new(),
             restored: HashSet::new(),
+            auto_started_over: HashMap::new(),
+            exited: HashSet::new(),
             sessions: HashMap::new(),
         };
         let mut seen: HashSet<&WorkId> = HashSet::new();
@@ -2736,6 +2763,9 @@ impl<'a> Index<'a> {
                 Event::AttemptEnded { attempt, how, .. } => {
                     let interrupted = ends.entry(attempt).or_insert(false);
                     *interrupted |= *how == EndHow::Interrupted;
+                    if *how == EndHow::Exited {
+                        index.exited.insert(attempt);
+                    }
                 }
                 Event::Reported {
                     report_id,
@@ -2765,8 +2795,20 @@ impl<'a> Index<'a> {
                         crate::work_journal::keep_latest(&mut index.sessions, report);
                     }
                 }
-                Event::AttemptRestored { from, .. } => {
+                Event::AttemptRestored {
+                    from,
+                    to,
+                    how,
+                    auto,
+                    ..
+                } => {
                     index.restored.insert(from);
+                    if *auto && *how == crate::work_journal::RestoredHow::StartedOver {
+                        index.auto_started_over.insert(from, to);
+                    } else {
+                        // A person brought it back since.
+                        index.auto_started_over.remove(from);
+                    }
                 }
                 Event::Linked { .. } => {}
             }
@@ -2893,8 +2935,32 @@ impl<'a> Index<'a> {
                         AttemptState::Ended { interrupted: true }
                             | AttemptState::Open { live: false }
                     )
-                )
+                ) && !self.carried_on(work, attempt)
             })
+    }
+
+    /// PR #2646 review Q7: whether `attempt`, of the dispatched unit `work`,
+    /// carries on as the agent the daemon started it over as, whose saved
+    /// task was not sent yet. Not once that agent exited by itself: the saved
+    /// task is then for a person to start the unit over with. An agent a
+    /// person closed, or a restart interrupted (its own work is listed then),
+    /// is not started over from the first unit again.
+    fn carried_on(&self, work: &WorkId, attempt: &AttemptId) -> bool {
+        self.opened
+            .get(work)
+            .is_some_and(|opened| opened.launch == Launch::Dispatch)
+            && self
+                .auto_started_over
+                .get(attempt)
+                .is_some_and(|to| !self.exited.contains(to))
+    }
+
+    /// PR #2646 review Q7: `attempt` was started over on its own, and the
+    /// agent it became exited by itself.
+    fn successor_exited(&self, attempt: &AttemptId) -> bool {
+        self.auto_started_over
+            .get(attempt)
+            .is_some_and(|to| self.exited.contains(to))
     }
 
     fn has_live_attempt(&self, work: &WorkId) -> bool {
@@ -3165,7 +3231,7 @@ impl<'a> Index<'a> {
             none(RestoreReason::OrchestrationLater)
         } else if !interrupted {
             none(RestoreReason::NotInterrupted)
-        } else if self.restored.contains(attempt) {
+        } else if self.restored.contains(attempt) && !self.successor_exited(attempt) {
             // Review (Qodo #5): brought back by a request that left another
             // agent of the item interrupted; not offered again.
             none(RestoreReason::Restored)

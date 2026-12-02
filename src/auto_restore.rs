@@ -42,7 +42,7 @@
 //! stopped, and was planning, running or settled, holds: it brings nothing
 //! back, and the runs it decided stay for a person for good.
 //!
-//! **Not spawning twice** (review R7, [`AutoRestore::refusal`]). From
+//! **Not spawning twice** (review R7, [`AutoRestore::admit`]). From
 //! planning until settled, a client's start of the same command in the same
 //! folder as a planned agent is refused ([`AUTO_RESTORE_PENDING`]); one that
 //! arrives while planning has not resolved is refused when it matches any
@@ -103,6 +103,9 @@ pub const MAX_AUTO_RESTORE: usize = 64;
 const MAX_DECIDED_RUNS: usize = 256;
 /// How long a client's start waits for the plan.
 const PLAN_WAIT: Duration = Duration::from_secs(10);
+/// How long the restore of an agent waits for a client's start of the same
+/// agent that was let through before the plan was published.
+const ADMISSION_WAIT: Duration = Duration::from_secs(30);
 /// How long planning waits for the journal's first recovery attempt.
 const RECOVERY_WAIT: Duration = Duration::from_secs(10);
 /// How often an item refused `restore-busy` is tried again, and for how long.
@@ -185,16 +188,36 @@ impl RunFile {
 #[derive(Debug, Clone)]
 pub(crate) struct HeldTask {
     pub(crate) work: WorkId,
+    /// The unit's item, which sending the task closes.
+    pub(crate) item: WorkId,
     pub(crate) cwd: String,
     pub(crate) pane_id: String,
 }
 
-/// A planned agent a client's start must not duplicate.
+/// A planned agent a client's start must not duplicate, or such a start.
 #[derive(Debug, Clone)]
 struct Guarded {
     cwd: String,
     canonical: Option<PathBuf>,
     command: Option<String>,
+}
+
+impl Guarded {
+    /// Blocking: the folder's canonical path is read from disk.
+    fn of(command: Option<String>, cwd: String) -> Self {
+        Guarded {
+            canonical: std::fs::canonicalize(&cwd).ok(),
+            cwd,
+            command,
+        }
+    }
+
+    /// The same command in the same folder.
+    fn same_start(&self, other: &Guarded) -> bool {
+        self.command == other.command
+            && (self.cwd == other.cwd
+                || (self.canonical.is_some() && self.canonical == other.canonical))
+    }
 }
 
 #[derive(Default)]
@@ -217,6 +240,29 @@ struct Inner {
     /// Review N4: the panes the automatic restore is about to start an agent
     /// in.
     expected: HashSet<String>,
+    /// PR #2646 review: the clients' starts being decided or spawned now
+    /// ([`Admission`]), by admission.
+    admitting: HashMap<u64, Guarded>,
+    next_admission: u64,
+}
+
+/// PR #2646 review: a client's start [`AutoRestore::admit`] let through. Held
+/// until the start's agent is published (or its spawn failed): the automatic
+/// restore brings back no agent of the same command and folder meanwhile
+/// ([`AutoRestore::admissions_done`]).
+pub struct Admission {
+    inner: Arc<Mutex<Inner>>,
+    id: u64,
+}
+
+impl Drop for Admission {
+    fn drop(&mut self) {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .admitting
+            .remove(&self.id);
+    }
 }
 
 /// The daemon's automatic restore: its status, the run file it keeps, the
@@ -224,7 +270,7 @@ struct Inner {
 /// ([`AgentPtyRegistry::auto_restore`]).
 #[derive(Default)]
 pub struct AutoRestore {
-    inner: Mutex<Inner>,
+    inner: Arc<Mutex<Inner>>,
     /// Held across a run file's write, so the disk I/O never holds `inner`,
     /// which status reads and a client's start take (audit A8), and two
     /// writes cannot land out of order: each writes the file as it is when
@@ -333,9 +379,67 @@ impl AutoRestore {
         self.lock().status.as_ref().map(|status| status.phase)
     }
 
-    /// PRD #1790 §1.5: why a client's start of `command` in `cwd` must be
-    /// refused because of the automatic restore, as the sentence the refusal
-    /// carries, or `None`. Waits for the plan, at most [`PLAN_WAIT`].
+    /// PRD #1790 §1.5: admit a client's start of `command` in `cwd`, or answer
+    /// the sentence it is refused with ([`Self::refusal`]).
+    ///
+    /// PR #2646 review: the start is registered before it is checked, and
+    /// stays so until the returned [`Admission`] is dropped. The restore
+    /// publishes what it brings back before it looks for such a start
+    /// ([`Self::admissions_done`]), so either the check finds the planned
+    /// agent, or the restore finds the start and waits for its agent.
+    /// `None` is a start with no folder, which matches no planned agent.
+    pub async fn admit(
+        &self,
+        command: Option<&str>,
+        cwd: Option<&str>,
+        from_snapshot: bool,
+        live: impl Fn(&str) -> bool,
+    ) -> Result<Option<Admission>, &'static str> {
+        let Some(cwd) = cwd else {
+            return Ok(None);
+        };
+        let (command, cwd) = (command.map(str::to_string), cwd.to_string());
+        let start = blocking(move || Guarded::of(command, cwd)).await;
+        let admission = self.register(start.clone());
+        match self.refusal(start, from_snapshot, live).await {
+            Some(sentence) => Err(sentence),
+            None => Ok(Some(admission)),
+        }
+    }
+
+    fn register(&self, start: Guarded) -> Admission {
+        let mut inner = self.lock();
+        let id = inner.next_admission;
+        inner.next_admission += 1;
+        inner.admitting.insert(id, start);
+        Admission {
+            inner: Arc::clone(&self.inner),
+            id,
+        }
+    }
+
+    /// PR #2646 review: wait, at most `bound`, until no client's start of
+    /// `agent`'s command in its folder is being decided or spawned. `false`
+    /// when one still is, and `agent` is not brought back.
+    async fn admissions_done(&self, agent: &Guarded, bound: Duration) -> bool {
+        let deadline = tokio::time::Instant::now() + bound;
+        while self
+            .lock()
+            .admitting
+            .values()
+            .any(|start| start.same_start(agent))
+        {
+            if tokio::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        true
+    }
+
+    /// Why the client's start `start` must be refused because of the
+    /// automatic restore, as the sentence the refusal carries, or `None`.
+    /// Waits for the plan, at most [`PLAN_WAIT`].
     ///
     /// - While planning or running, a start matching an agent the plan
     ///   brings back: [`AUTO_RESTORE_PENDING`]. A plan still unresolved when
@@ -349,10 +453,9 @@ impl AutoRestore {
     ///   (`from_snapshot`), and, for a client that does not say so (an older
     ///   TUI), until the run is stable ([`STABLE_AFTER`]). A person's start
     ///   without the flag after that goes through.
-    pub async fn refusal(
+    async fn refusal(
         &self,
-        command: Option<&str>,
-        cwd: Option<&str>,
+        start: Guarded,
         from_snapshot: bool,
         live: impl Fn(&str) -> bool,
     ) -> Option<&'static str> {
@@ -362,13 +465,6 @@ impl AutoRestore {
         {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        let cwd = cwd?;
-        let canonical = std::fs::canonicalize(cwd).ok();
-        let matches = |target: &Guarded| {
-            target.command.as_deref() == command
-                && (target.cwd == cwd
-                    || (canonical.is_some() && target.canonical.as_ref() == canonical.as_ref()))
-        };
         let (phase, guarded, successors, stable, state_dir) = {
             let inner = self.lock();
             (
@@ -384,49 +480,37 @@ impl AutoRestore {
                 let Some(state_dir) = state_dir else {
                     return Some(AUTO_RESTORE_PENDING);
                 };
-                let records = tokio::task::spawn_blocking(move || {
-                    crate::launch_records::read_all_with_stats(&state_dir)
-                })
-                .await
-                .ok()
-                .and_then(Result::ok);
-                let could_match = match records {
-                    Some(read) if !read.truncated && read.skipped == 0 => {
-                        read.records.iter().any(|record| {
-                            let cwd = record.cwd.clone().unwrap_or_default();
-                            matches(&Guarded {
-                                canonical: std::fs::canonicalize(&cwd).ok(),
-                                cwd,
-                                command: record.command.clone(),
-                            })
-                        })
-                    }
-                    _ => true,
-                };
+                let could_match =
+                    blocking(move || {
+                        match crate::launch_records::read_all_with_stats(&state_dir) {
+                            Ok(read) if !read.truncated && read.skipped == 0 => {
+                                read.records.iter().any(|record| {
+                                    let cwd = record.cwd.clone().unwrap_or_default();
+                                    start.same_start(&Guarded::of(record.command.clone(), cwd))
+                                })
+                            }
+                            _ => true,
+                        }
+                    })
+                    .await;
                 could_match.then_some(AUTO_RESTORE_PENDING)
             }
-            Some(AutoRestorePhase::Running) => {
-                guarded.iter().any(matches).then_some(AUTO_RESTORE_PENDING)
-            }
+            Some(AutoRestorePhase::Running) => guarded
+                .iter()
+                .any(|target| start.same_start(target))
+                .then_some(AUTO_RESTORE_PENDING),
             Some(AutoRestorePhase::Settled) if from_snapshot || !stable => successors
                 .iter()
-                .any(|(agent, target)| matches(target) && live(agent))
+                .any(|(agent, target)| start.same_start(target) && live(agent))
                 .then_some(AUTO_RESTORE_ALREADY_BACK),
             _ => None,
         }
     }
 
     /// Review R7: agent `agent_id` is `agent`, brought back by this start.
-    fn brought_back(&self, agent_id: &str, agent: &Planned) {
-        if let Some(cwd) = agent.cwd.clone() {
-            self.lock().successors.push((
-                agent_id.to_string(),
-                Guarded {
-                    canonical: std::fs::canonicalize(&cwd).ok(),
-                    cwd,
-                    command: agent.command.clone(),
-                },
-            ));
+    async fn brought_back(&self, agent_id: &str, agent: &Planned) {
+        if let Some(target) = agent.guarded().await {
+            self.lock().successors.push((agent_id.to_string(), target));
         }
     }
 
@@ -463,6 +547,35 @@ impl AutoRestore {
     /// Hold it again: it could not be sent.
     pub(crate) fn hold_saved_task(&self, agent_id: &str, held: HeldTask) {
         self.lock().held_tasks.insert(agent_id.to_string(), held);
+    }
+
+    /// PR #2646 review Q7: a saved task whose agent exited can no longer be
+    /// sent, so it is neither held nor offered; its unit is listed in
+    /// Interrupted work again ([`crate::interrupted_work`]).
+    pub(crate) fn drop_exited_offers(&self, registry: &AgentPtyRegistry) {
+        // Read before the live agents are: an agent offered here was
+        // published, so one not live now has exited. The registry's lock is
+        // never taken under this one ([`Self::publishing`]).
+        let offered: Vec<String> = {
+            let inner = self.lock();
+            inner
+                .status
+                .iter()
+                .flat_map(|status| &status.outcomes)
+                .filter(|outcome| outcome.saved_task_held)
+                .filter_map(|outcome| outcome.successor_agent.clone())
+                .collect()
+        };
+        if offered.is_empty() {
+            return;
+        }
+        let live = registry.agent_records();
+        for agent in offered {
+            if !live.iter().any(|record| record.id == agent) {
+                self.lock().held_tasks.remove(&agent);
+                self.saved_task_sent(&agent);
+            }
+        }
     }
 
     /// It was sent: the card no longer offers it.
@@ -1040,6 +1153,25 @@ struct Planned {
     command: Option<String>,
 }
 
+impl Planned {
+    /// What a client's start of the same agent would look like; `None` with
+    /// no folder.
+    async fn guarded(&self) -> Option<Guarded> {
+        let (command, cwd) = (self.command.clone(), self.cwd.clone()?);
+        Some(blocking(move || Guarded::of(command, cwd)).await)
+    }
+}
+
+/// Run `f`, which reads the disk, on the blocking pool (PR #2646 review Q1).
+async fn blocking<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> T {
+    match tokio::task::spawn_blocking(f).await {
+        Ok(value) => value,
+        Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
+        // Cancelled: the runtime is going away, and this task with it.
+        Err(_) => std::future::pending().await,
+    }
+}
+
 /// One item's planned agents.
 #[derive(Debug, Clone)]
 struct PlannedItem {
@@ -1505,18 +1637,10 @@ async fn run(
         .await
         .unwrap_or(false)
     };
-    let guarded: Vec<Guarded> = items
-        .iter()
-        .flat_map(|item| item.agents.iter())
-        .filter_map(|agent| {
-            let cwd = agent.cwd.clone()?;
-            Some(Guarded {
-                canonical: std::fs::canonicalize(&cwd).ok(),
-                cwd,
-                command: agent.command.clone(),
-            })
-        })
-        .collect();
+    let mut guarded: Vec<Guarded> = Vec::new();
+    for agent in items.iter().flat_map(|item| item.agents.iter()) {
+        guarded.extend(agent.guarded().await);
+    }
     {
         let mut inner = registry.auto_restore().lock();
         let mut status = status;
@@ -1537,7 +1661,25 @@ async fn run(
     );
     let auto = registry.auto_restore();
     let mut started = 0u64;
-    for item in items {
+    for mut item in items {
+        // PR #2646 review: a client's start of the same agent that was let
+        // through before this plan was published is waited for, so the
+        // restore's own check finds its agent in the folder; one that stays
+        // undecided leaves the agent to a person.
+        let mut ready = Vec::new();
+        for agent in std::mem::take(&mut item.agents) {
+            let free = match agent.guarded().await {
+                Some(target) => auto.admissions_done(&target, ADMISSION_WAIT).await,
+                None => true,
+            };
+            if free {
+                ready.push(agent);
+            } else {
+                let left = not_restored(&agent, Some(RestoreRefusal::DirectoryInUse));
+                auto.update_status(|status| status.outcomes.push(left));
+            }
+        }
+        item.agents = ready;
         let resume: Vec<&Planned> = item.agents.iter().filter(|a| a.resume).collect();
         if !resume.is_empty() {
             let outcome = with_busy_retry(|| {
@@ -1556,7 +1698,7 @@ async fn run(
             for agent in &resume {
                 if let Some(back) = outcome.restored.iter().find(|r| r.attempt == agent.attempt) {
                     started += 1;
-                    auto.brought_back(&back.agent_id, agent);
+                    auto.brought_back(&back.agent_id, agent).await;
                     outcomes.push(restored(agent, back.agent_id.clone()));
                 } else {
                     let refusal = outcome
@@ -1586,13 +1728,15 @@ async fn run(
             let result = match outcome.started {
                 Some(back) => {
                     started += 1;
-                    auto.brought_back(&back.agent_id, agent);
+                    auto.brought_back(&back.agent_id, agent).await;
                     let held = agent.unit && agent.cwd.is_some();
                     if held {
                         auto.hold_saved_task(
                             &back.agent_id,
                             HeldTask {
                                 work: agent.work.clone(),
+                                item: WorkId::parse(&item.item)
+                                    .unwrap_or_else(|| agent.work.clone()),
                                 cwd: agent.cwd.clone().unwrap_or_default(),
                                 pane_id: back.pane_id.clone(),
                             },
@@ -1794,8 +1938,41 @@ pub fn forecast(
             }
             Some(_) => ComesBack::conversation(),
         },
+        // Audit A4: nor is one started over on its own without it.
+        None if record.pid.is_none() || record.pid_start.is_none() => {
+            ComesBack::none(RestoreReason::OldProcessUnknown)
+        }
         None => ComesBack::start_over(RestoreReason::AgentCannotResume),
     }
+}
+
+/// [`forecast_batch`], and what only the disk says (PR #2646 review G1): the
+/// checks of the restore itself a running agent can already be seen to fail
+/// ([`crate::agent_restore::forecast_refusals`]), its folder above all.
+/// Blocking.
+fn forecast_on_disk(
+    basis: &ForecastBasis<'_>,
+    state_dir: Option<&Path>,
+    attempts: &[AttemptId],
+) -> Vec<ComesBack> {
+    let mut forecasts = forecast_batch(basis, attempts);
+    let (Some(read), Some(launches), Some(state_dir)) = (basis.read, basis.launches, state_dir)
+    else {
+        return forecasts;
+    };
+    let back: Vec<(usize, &AttemptId)> = forecasts
+        .iter()
+        .zip(attempts)
+        .enumerate()
+        .filter(|(_, (forecast, _))| forecast.kind != crate::interrupted_work::ComesBackKind::None)
+        .map(|(at, (_, attempt))| (at, attempt))
+        .collect();
+    let refused =
+        crate::agent_restore::forecast_refusals(state_dir, read, &launches.records, &back);
+    for (at, reason) in refused {
+        forecasts[at] = ComesBack::none(reason);
+    }
+    forecasts
 }
 
 /// Everything a forecast reads, as the next start would read it.
@@ -1916,7 +2093,7 @@ pub fn forecast_agents(
     known
         .into_iter()
         .map(|(id, _)| id)
-        .zip(forecast_batch(&basis, &attempts))
+        .zip(forecast_on_disk(&basis, state_dir, &attempts))
         .collect()
 }
 
@@ -2051,7 +2228,7 @@ pub fn local_forecast(state_dir: &Path) -> std::io::Result<LocalForecast> {
         reports_complete: !crate::retained_store::kept_reports_in(state_dir).incomplete,
     };
     let attempts: Vec<AttemptId> = running.iter().map(|(a, _)| (*a).clone()).collect();
-    let forecasts = forecast_batch(&basis, &attempts);
+    let forecasts = forecast_on_disk(&basis, Some(state_dir), &attempts);
     let records: &[LaunchRecord] = launches.as_ref().map_or(&[], |l| l.records.as_slice());
     let agents = running
         .iter()
@@ -3072,5 +3249,70 @@ mod tests {
         auto.unexpect("failed");
         auto.publishing("failed", "4");
         assert_eq!(auto.status().unwrap().starting, vec!["2".to_string()]);
+    }
+
+    /// PR #2646 review G1: the plan starts no agent over whose launch record
+    /// does not name its process, so neither does the forecast.
+    #[test]
+    fn a_start_over_without_the_old_process_is_not_forecast() {
+        let mut launches = launches_of(1..=1).records;
+        launches[0].agent_type = Some(AgentType::Devin);
+        launches[0].command = Some("devin".into());
+        assert_eq!(
+            forecast(&JournalRead::default(), &launches, &attempt(1), true),
+            ComesBack::start_over(RestoreReason::AgentCannotResume)
+        );
+        launches[0].pid_start = None;
+        assert_eq!(
+            forecast(&JournalRead::default(), &launches, &attempt(1), true),
+            ComesBack::none(RestoreReason::OldProcessUnknown)
+        );
+    }
+
+    /// PR #2646 review Q3: a client's start that was let through before the
+    /// plan was published is seen by the restore of the same agent until its
+    /// agent is published, under any spelling of the folder; a refused start,
+    /// and one of another command, is not waited for.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_start_let_through_before_the_plan_holds_its_agents_restore() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let (real, link) = (dir.path().join("real"), dir.path().join("link"));
+        std::fs::create_dir(&real).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let agent =
+            |command: &str| Guarded::of(Some(command.into()), real.to_string_lossy().into_owned());
+        let auto = AutoRestore::default();
+        let start = |command: &'static str| {
+            let link = link.to_string_lossy().into_owned();
+            let auto = &auto;
+            async move {
+                auto.admit(Some(command), Some(&link), false, |_| false)
+                    .await
+            }
+        };
+        let moment = Duration::from_millis(20);
+        // Let through: the daemon has not published a phase yet.
+        let admission = start("claude").await.unwrap();
+        assert!(!auto.admissions_done(&agent("claude"), moment).await);
+        assert!(auto.admissions_done(&agent("codex"), moment).await);
+        drop(admission);
+        assert!(auto.admissions_done(&agent("claude"), moment).await);
+        // Refused: the plan is published and names that agent.
+        {
+            let mut inner = auto.lock();
+            inner.guarded = vec![agent("claude")];
+            inner.status = Some(AutoRestoreStatus {
+                process: "p".into(),
+                phase: AutoRestorePhase::Running,
+                claimed: Vec::new(),
+                outcomes: Vec::new(),
+                starting: Vec::new(),
+                held: None,
+                reason: None,
+            });
+        }
+        assert_eq!(start("claude").await.err(), Some(AUTO_RESTORE_PENDING));
+        assert!(auto.admissions_done(&agent("claude"), moment).await);
     }
 }

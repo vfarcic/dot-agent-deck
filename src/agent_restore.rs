@@ -868,7 +868,8 @@ struct Prepared {
 struct Sessions<'a> {
     latest: HashMap<&'a AttemptId, crate::work_journal::SessionReport<'a>>,
     ended: HashSet<&'a AttemptId>,
-    /// Audit F4: for each attempt, the agents its failed restores started.
+    /// Audit F4: for each attempt, the agents its failed restores started,
+    /// and (PR #2646 review Q7) the one the daemon started it over as.
     successors: HashMap<&'a AttemptId, Vec<&'a AttemptId>>,
     /// Audit B1: each restore's successor and the conversation it was
     /// confirmed in (`attempt_restored`'s `session`), the successor's
@@ -912,8 +913,19 @@ impl<'a> Sessions<'a> {
                     }
                 }
                 Event::AttemptRestored {
-                    from, to, session, ..
+                    from,
+                    to,
+                    session,
+                    how,
+                    auto,
+                    ..
                 } => {
+                    // PR #2646 review Q7: a unit started over on its own, whose
+                    // agent exited, can be started over again: what that
+                    // agent left must be gone first, as a failed one's must.
+                    if *auto && *how == RestoredHow::StartedOver {
+                        successors.entry(from).or_default().push(to);
+                    }
                     restored_from.insert(to, from);
                     if let Some(session) = session {
                         edges.push((to, session.as_str()));
@@ -1532,6 +1544,92 @@ fn verified_folder(
     Ok(dir)
 }
 
+/// PR #2646 review G1: of the running agents a forecast says come back
+/// (`back`, each with its place in the forecast), the ones a restore after a
+/// restart would refuse for what can be seen now, and why: a fence marker that
+/// cannot be read, a conversation another agent is, or may be, in, or a folder
+/// [`verified_folder`] refuses. Whether an agent's old process is gone, and
+/// what Git and GitHub then say of its branch, is not known before the
+/// restart. Blocking.
+pub(crate) fn forecast_refusals(
+    state_dir: &Path,
+    read: &crate::work_journal::JournalRead,
+    launches: &[LaunchRecord],
+    back: &[(usize, &AttemptId)],
+) -> Vec<(usize, RestoreReason)> {
+    let markers = claim::Markers::read(state_dir);
+    let sessions = Sessions::of(read);
+    let record_of = |attempt: &AttemptId| launches.iter().find(|r| r.attempt == *attempt);
+    let resumed = |attempt: &AttemptId| {
+        let record = record_of(attempt)?;
+        let report = sessions.latest.get(attempt)?;
+        let agent = record
+            .agent_type
+            .clone()
+            .unwrap_or_else(|| report.agent.clone());
+        crate::agent_registry::spec(&agent)
+            .resume
+            .map(|_| (report.session, agent))
+    };
+    // The first of two agents brought back into one conversation keeps the
+    // other out; which of them is first is not known now.
+    let mut agents_in: HashMap<&str, usize> = HashMap::new();
+    for (session, _) in back.iter().filter_map(|(_, attempt)| resumed(attempt)) {
+        *agents_in.entry(session).or_default() += 1;
+    }
+    let mut refused = Vec::new();
+    for (at, attempt) in back {
+        // Its own agent is stopped by the restart, so what it left is not
+        // judged here.
+        let gone =
+            |marker: &claim::Marker| marker_names(marker, attempt) || marker_gone(marker, launches);
+        let in_use = resumed(attempt).is_some_and(|(session, agent)| {
+            agents_in.get(session).is_some_and(|n| *n > 1)
+                || (sessions.fences.iter().all(|(to, _, _)| to != attempt)
+                    && sessions.fenced(session, Some(&agent), launches))
+                || markers.fenced(session, Some(&agent), &gone)
+        });
+        if markers.unreadable() {
+            refused.push((*at, RestoreReason::IncompleteRead));
+        } else if in_use {
+            refused.push((*at, RestoreReason::SessionInUse));
+        } else if let Some(reason) = record_of(attempt)
+            .and_then(|record| record.cwd.as_deref())
+            .and_then(folder_refusal)
+        {
+            refused.push((*at, reason));
+        }
+    }
+    refused
+}
+
+#[cfg(unix)]
+fn marker_names(marker: &claim::Marker, attempt: &AttemptId) -> bool {
+    marker.to.as_ref() == Some(attempt)
+}
+
+#[cfg(not(unix))]
+fn marker_names(_marker: &claim::Marker, _attempt: &AttemptId) -> bool {
+    false
+}
+
+/// Why [`verified_folder`] refuses the folder `cwd`, as the forecast says it.
+#[cfg(unix)]
+fn folder_refusal(cwd: &str) -> Option<RestoreReason> {
+    match verified_folder(cwd) {
+        Ok(_) => None,
+        Err(RestoreRefusal::FolderMissing) => Some(RestoreReason::FolderMissing),
+        Err(RestoreRefusal::FolderUnknown) => Some(RestoreReason::FolderUnknown),
+        Err(_) => Some(RestoreReason::FolderUnsafe),
+    }
+}
+
+/// Off Unix no agent is restored, and the forecast says so before this.
+#[cfg(not(unix))]
+fn folder_refusal(_cwd: &str) -> Option<RestoreReason> {
+    None
+}
+
 /// The pane id a restored or started-over agent runs in: `restored-`, its
 /// name and six random hex characters, through
 /// [`crate::spawn::next_pane_id_keeping`], which shortens a long name rather
@@ -1913,6 +2011,20 @@ async fn start_over_as(
             item: item_id,
             ..StartOverOutcome::default()
         },
+        // PR #2646 review Q7: a dispatched unit started over on its own was
+        // not sent its saved task, so it is closed only once a person sends
+        // it ([`send_saved_task`]): should its agent exit first, the unit is
+        // listed again ([`crate::interrupted_work`]). The successor link
+        // keeps it off the list meanwhile.
+        Started::Done(mut agent, _) if auto && item.kind == ItemKind::Unit => {
+            agent.recorded = true;
+            StartOverOutcome {
+                dry_run,
+                started: Some(agent),
+                item: item_id,
+                ..StartOverOutcome::default()
+            }
+        }
         Started::Done(mut agent, closing) => {
             agent.recorded = settle_item(&journal, &item.id, closing).await;
             StartOverOutcome {
@@ -1932,19 +2044,19 @@ async fn start_over_as(
 /// is read again through the verified folder, as a start over reads it, and
 /// posted as the agent's first message (reason `saved task`). Answers the
 /// sentence to show, or the refusal's. A task already sent, or an agent the
-/// automatic restore did not start over, is refused.
+/// automatic restore did not start over, is refused. So is an agent that
+/// exited, whose task is no longer offered: the unit is listed in Interrupted
+/// work again, to be started over with it. Sending closes the unit's work.
 #[cfg(unix)]
 pub(crate) async fn send_saved_task(
     registry: &Arc<AgentPtyRegistry>,
     agent_id: &str,
 ) -> Result<&'static str, &'static str> {
     use std::os::fd::AsFd as _;
+    registry.auto_restore().drop_exited_offers(registry);
     let Some(held) = registry.auto_restore().take_saved_task(agent_id) else {
         return Err(crate::interrupted_work::SAVED_TASK_NONE);
     };
-    if registry.agent_record_any(agent_id).is_none() {
-        return Err(crate::interrupted_work::SAVED_TASK_NONE);
-    }
     let cwd = held.cwd.clone();
     let work = held.work.clone();
     let task = tokio::task::spawn_blocking(move || {
@@ -1961,6 +2073,23 @@ pub(crate) async fn send_saved_task(
     });
     if posted {
         registry.auto_restore().saved_task_sent(agent_id);
+        if let Some(journal) = registry.work().journal().cloned() {
+            let (reader, item) = (journal.clone(), held.item.clone());
+            let works = tokio::task::spawn_blocking(move || {
+                let read = reader.read().ok()?;
+                Some(crate::interrupted_work::works_under(&read, &item))
+            })
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| vec![held.item.clone()]);
+            if !close_item(&journal, &works, CloseHow::StartedOver).await {
+                tracing::warn!(
+                    agent_id,
+                    "saved task: the unit's close could not be recorded"
+                );
+            }
+        }
         Ok(crate::interrupted_work::SAVED_TASK_SENT)
     } else {
         // Not sent: the person may try again.
