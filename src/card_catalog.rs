@@ -3616,6 +3616,7 @@ placement = \"card\" # on the card, on purpose
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o775)).unwrap();
         match crate::config::give_folder_the_private_group(&folder) {
             Some(_) => {
+                crate::config::give_file_the_group_new_files_get(&path);
                 add("private-group")
                     .expect("a folder writable only by the user's private group is saved to");
                 let saved = std::fs::read_to_string(&path).unwrap();
@@ -3642,6 +3643,7 @@ placement = \"card\" # on the card, on purpose
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o770)).unwrap();
         match crate::config::give_folder_a_shared_group(&folder) {
             Some(gid) => {
+                crate::config::give_file_the_group_new_files_get(&path);
                 let refused = add("deploy")
                     .expect_err("a folder writable by a group that is not private is refused");
                 assert!(refused.contains("other users"), "{refused}");
