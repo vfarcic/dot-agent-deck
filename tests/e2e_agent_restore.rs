@@ -1077,6 +1077,7 @@ fn journal_restore_122_settled_snapshot_is_refused_but_a_person_can_start_a_new_
     assert_eq!(decks.starts().len(), 2);
     request.as_object_mut().unwrap().remove("from_snapshot");
     request["display_name"] = json!("deliberate-pane-068");
+    request["env"] = json!([["DOT_AGENT_DECK_PANE_ID", "deliberate-pane-068"]]);
     let reply = inbox::attach(&decks.live, request);
     assert_eq!(
         reply["ok"], true,
