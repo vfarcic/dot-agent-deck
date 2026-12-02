@@ -401,10 +401,17 @@ fn journal_restore_104_start_over_holds_the_saved_task_until_a_person_sends_it()
     assert_eq!(decks.inbox(None).len(), 1);
 }
 
-/// Scenario: A dispatched unit starts over automatically, exits before its held task is sent, and a person invokes Send saved task. The command refuses, stops offering that dead agent's task, and Interrupted work still lets the person start over with the saved task.
+/// Scenario: A dispatched unit starts over automatically, then either exits or is closed by a person before its held task is sent. Send saved task refuses, the offer disappears, and Interrupted work still lets the person start over with the unchanged saved task.
 #[spec("journal/restore/104")]
 #[test]
 fn journal_restore_104_an_exited_successors_task_stays_recoverable_without_an_offer() {
+    for person_closes in [false, true] {
+        eprintln!("held-task recovery: person_closes={person_closes}");
+        successor_task_stays_recoverable(person_closes);
+    }
+}
+
+fn successor_task_stays_recoverable(person_closes: bool) {
     let mut decks = Decks::start();
     let attempt = dispatched_unit(&decks, "exited-saved-task");
     let original = decks.starts().into_iter().next().unwrap();
@@ -427,11 +434,19 @@ fn journal_restore_104_an_exited_successors_task_stays_recoverable_without_an_of
             .any(|o| o["successor_agent"] == agent && o["saved_task_held"] == true),
         "premise: saved task is offered: {status}"
     );
-    // SAFETY: this fixture owns the exact synthetic agent pid in its start record.
-    assert_eq!(
-        unsafe { libc::kill(fresh["pid"].as_u64().unwrap() as libc::pid_t, libc::SIGTERM) },
-        0
-    );
+    if person_closes {
+        let closed = inbox::attach(
+            &decks.live,
+            json!({"op":"stop-agent", "id":agent, "keep_worktree":true}),
+        );
+        assert_eq!(closed["ok"], true, "person closes successor: {closed}");
+    } else {
+        // SAFETY: this fixture owns the exact synthetic agent pid in its start record.
+        assert_eq!(
+            unsafe { libc::kill(fresh["pid"].as_u64().unwrap() as libc::pid_t, libc::SIGTERM) },
+            0
+        );
+    }
     assert!(
         common::wait_until(common::child_boot_budget(), || {
             !common::agent_records_on(&decks.live.attach_socket)
