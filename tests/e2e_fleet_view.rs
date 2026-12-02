@@ -551,13 +551,25 @@ fn fleet_view_send_004_unowned_agents_exclude_dispatchers_and_units() {
     }
 }
 
-/// Scenario: Leave a dispatcher and its unit running without opening Fleet, polling only ListFleetViews for three seconds. Their inbox histories and captured input bytes stay unchanged and the daemon runs no additional gh lookups.
+/// Scenario: Wait for a dispatcher's start notice and fetch it before leaving the dispatcher and its unit running without opening Fleet. Polling only ListFleetViews for three seconds leaves their inbox histories and captured input bytes unchanged and runs no additional gh lookups.
 #[test]
 #[spec("fleet-view/cost/001")]
 fn fleet_view_cost_001_listing_without_opening_sends_nothing() {
     let mut test = FleetDeck::new(&[]);
     let dispatcher = test.dispatcher("fleet-dispatcher");
     let unit = test.unit(&dispatcher);
+    // The unit can become observable before dispatch posts its start notice.
+    // Settle that asynchronous setup mail before measuring Fleet's traffic.
+    assert!(
+        common::wait_until(common::load_scaled(WAIT), || {
+            messages(&test, &dispatcher)
+                .iter()
+                .any(|message| message["provenance"]["phase"] == "started")
+        }),
+        "dispatch must post its start notice before the observation window: {:?}",
+        messages(&test, &dispatcher)
+    );
+    inbox::fetch(&test.daemon, &dispatcher, true);
     let before_ids = [ids(&test, &dispatcher), ids(&test, &unit)];
     let initial = messages(&test, &dispatcher);
     assert_eq!(
