@@ -1692,9 +1692,11 @@ fn untrusted_writer(_path: &Path, _writers: &TrustedWriters) -> Option<String> {
     None
 }
 
-/// `gid`'s name for a message, or the number when it has none.
+/// `gid`'s name for a message, or the number when it has none. Also used
+/// outside this module by the strict config writer's folder check
+/// (`config::folder_mode_refusal`) and its tests.
 #[cfg(unix)]
-fn group_label(gid: u32) -> String {
+pub(crate) fn group_label(gid: u32) -> String {
     group_record(gid)
         .map(|(name, _)| format!("`{}`", String::from_utf8_lossy(&name)))
         .unwrap_or_else(|| gid.to_string())
@@ -1717,7 +1719,7 @@ fn private_group(uid: u32) -> Option<u32> {
         uid,
         &group,
         &members,
-        &accounts_with_primary_group(gid),
+        &accounts_with_primary_group(gid)?,
     )
     .then_some(gid)
 }
@@ -1754,9 +1756,14 @@ fn is_private_group(
 
 /// The uid of every account the account database enumerates whose primary
 /// group is `gid`. An account a directory service does not enumerate (LDAP or
-/// SSSD with enumeration off, the usual default) is not seen.
+/// SSSD with enumeration off, the usual default) is not seen. `None` when the
+/// scan fails part-way: `getpwent` answers null both at the end of the list
+/// and on an error, and only `errno` tells them apart, so a null with an
+/// `errno` other than none or `ENOENT` (which glibc's backends can leave at
+/// the end) is a failure, and a list cut short by one is not answered as
+/// though it were whole.
 #[cfg(unix)]
-fn accounts_with_primary_group(gid: u32) -> Vec<u32> {
+fn accounts_with_primary_group(gid: u32) -> Option<Vec<u32>> {
     // `getpwent` walks one process-wide cursor, so this crate's callers take
     // turns on it; nothing else in the crate enumerates accounts.
     static ENUMERATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -1766,20 +1773,39 @@ fn accounts_with_primary_group(gid: u32) -> Vec<u32> {
     let mut uids = Vec::new();
     // SAFETY: `setpwent`/`endpwent` take no arguments. Each non-null record
     // `getpwent` returns is valid until the next call, and is read before it.
-    unsafe {
+    let complete = unsafe {
         libc::setpwent();
-        loop {
+        let complete = loop {
+            clear_errno();
             let entry = libc::getpwent();
             if entry.is_null() {
-                break;
+                let errno = std::io::Error::last_os_error().raw_os_error();
+                break matches!(errno, None | Some(0) | Some(libc::ENOENT));
             }
             if (*entry).pw_gid == gid {
                 uids.push((*entry).pw_uid);
             }
-        }
+        };
         libc::endpwent();
-    }
-    uids
+        complete
+    };
+    complete.then_some(uids)
+}
+
+/// Set this thread's `errno` to 0, so a call that reports an error only
+/// through it can be told apart from one that succeeded.
+#[cfg(unix)]
+fn clear_errno() {
+    // SAFETY: each returns this thread's `errno`, which is writable.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    unsafe {
+        *libc::__errno_location() = 0
+    };
+    // SAFETY: as above.
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
+    unsafe {
+        *libc::__error() = 0
+    };
 }
 
 /// Run one `get*_r` lookup with a buffer that grows on `ERANGE`. `call` returns
@@ -1895,9 +1921,16 @@ fn group_record(gid: u32) -> Option<(Vec<u8>, Vec<Vec<u8>>)> {
         let mut members = Vec::new();
         let mut cursor = record.gr_mem;
         // SAFETY: `gr_mem` is a NULL-terminated array of C strings in `buf`.
+        // Its entries are read unaligned: macOS was seen to place the array at
+        // an address that is not a multiple of 8, and an aligned `buf` does
+        // not settle where in it the array goes.
         unsafe {
-            while !cursor.is_null() && !(*cursor).is_null() {
-                members.push(std::ffi::CStr::from_ptr(*cursor).to_bytes().to_vec());
+            while !cursor.is_null() {
+                let member = cursor.read_unaligned();
+                if member.is_null() {
+                    break;
+                }
+                members.push(std::ffi::CStr::from_ptr(member).to_bytes().to_vec());
                 cursor = cursor.add(1);
             }
         }

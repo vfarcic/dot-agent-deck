@@ -1862,7 +1862,7 @@ fn docs_screenshot_project_trust() {
 // PRD #1790: the daemon brings agents back on its own after a restart.
 // ---------------------------------------------------------------------------
 
-/// The stand-in `claude` (and, copied, `opencode`) the automatic-restore
+/// The stand-in `claude` (and, copied, `devin`) the automatic-restore
 /// scenes run: never a real agent. It reports `SessionStart` through the real
 /// hook with a fixed conversation on its first fresh start (a new one on
 /// every later fresh start), the conversation it was given on `--resume`,
@@ -1928,7 +1928,7 @@ struct AutoRestoreScene {
 impl AutoRestoreScene {
     /// A daemon running two stand-in Claude Code agents, `Plan /
     /// architecture` and `Contract review`, side by side in one project, and
-    /// a dispatched unit, `user-path-verification`, recorded as an OpenCode
+    /// a dispatched unit, `user-path-verification`, recorded as a Devin
     /// agent so the deck can only start it over.
     fn start() -> Self {
         let scratch = common::harness_tempdir().expect("the scene's scratch dir");
@@ -1945,7 +1945,7 @@ impl AutoRestoreScene {
                 "__DECK__",
                 &serde_json::to_string(common::contained_deck_binary()).unwrap(),
             );
-        for name in ["claude", "opencode"] {
+        for name in ["claude", "devin"] {
             std::fs::write(bin.join(name), &script).unwrap();
             std::fs::set_permissions(bin.join(name), std::fs::Permissions::from_mode(0o700))
                 .unwrap();
@@ -1993,7 +1993,7 @@ impl AutoRestoreScene {
     }
 
     /// Dispatch a single-agent unit from a dispatcher pane, then record its
-    /// agent as OpenCode, which the deck cannot bring back with its
+    /// agent as Devin, which the deck cannot bring back with its
     /// conversation, so the restart starts it over and holds its task.
     fn dispatch_unit(&self, name: &str) {
         let before: Vec<String> = self.starts();
@@ -2045,8 +2045,10 @@ impl AutoRestoreScene {
             let mut record: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(entry.path()).unwrap()).unwrap();
             if record["attempt"] == attempt {
-                record["agent_type"] = serde_json::json!("open_code");
-                record["command"] = serde_json::json!(self.command().replace("claude", "opencode"));
+                record["agent_type"] = serde_json::json!("devin");
+                // The bare program: Devin's options are not known to the deck.
+                record["command"] =
+                    serde_json::json!(common::capability_export_command("exec devin"));
                 std::fs::write(entry.path(), serde_json::to_vec(&record).unwrap()).unwrap();
                 changed = true;
             }

@@ -656,6 +656,16 @@ pub enum Event {
         attempt: AttemptId,
         session: String,
         agent: crate::event::AgentType,
+        /// Issue #2495: `session` is the id the agent itself resumes by,
+        /// written by a daemon that records that id for every agent (for
+        /// OpenCode, the root session's raw id rather than the one the deck's
+        /// plugin files a folder's sessions under). A line an older daemon
+        /// wrote has none, and for OpenCode its id may name an older
+        /// conversation than the one the agent was in, so OpenCode is not
+        /// resumed from it ([`crate::agent_registry::needs_own_session`]).
+        /// Additive under `v:1`.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        own: bool,
     },
     AttemptEnded {
         work: WorkId,
@@ -833,6 +843,8 @@ pub struct SessionReport<'a> {
     pub seq: u64,
     pub session: &'a str,
     pub agent: &'a crate::event::AgentType,
+    /// The line's `own` (issue #2495).
+    pub own: bool,
 }
 
 /// `line` as a session report of an attempt of its own run, the only lines
@@ -845,12 +857,14 @@ pub fn own_session_report(line: &Line) -> Option<SessionReport<'_>> {
             attempt,
             session,
             agent,
+            own,
             ..
         } if line.run == attempt.run() => Some(SessionReport {
             attempt,
             seq: line.seq,
             session: session.as_str(),
             agent,
+            own: *own,
         }),
         _ => None,
     }

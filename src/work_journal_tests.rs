@@ -234,6 +234,7 @@ fn codec_round_trips_every_kind() {
             attempt: attempt(run, 9),
             session: "0f6c2a4e-6b1d-4f7a-9c2e-1a2b3c4d5e6f".into(),
             agent: crate::event::AgentType::ClaudeCode,
+            own: true,
         },
         ended(work(1), run, 9),
         Event::AttemptEnded {
@@ -544,6 +545,7 @@ fn an_attempt_session_is_accepted_but_a_path_like_session_is_refused() {
                 attempt: attempt("r1", 3),
                 session: id.into(),
                 agent: crate::event::AgentType::Codex,
+                own: true,
             },
         )
     };
@@ -587,6 +589,7 @@ fn the_reader_returns_attempt_sessions_in_order() {
                 attempt: attempt("r1", 2),
                 session: id.into(),
                 agent: crate::event::AgentType::ClaudeCode,
+                own: true,
             },
         ))
     };
@@ -643,6 +646,7 @@ fn the_latest_session_follows_seq_not_the_wall_clock() {
                 attempt: attempt("r1", 2),
                 session: id.into(),
                 agent: crate::event::AgentType::ClaudeCode,
+                own: true,
             },
         ))
     };

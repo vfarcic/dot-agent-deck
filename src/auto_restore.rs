@@ -1757,11 +1757,11 @@ pub fn forecast(
             RestoreReason::FolderUnknown
         });
     }
-    let session = crate::work_journal::latest_session_of(&read.lines, attempt);
+    let session = crate::work_journal::latest_sessions(&read.lines).remove(attempt);
     let agent_type = record
         .agent_type
         .clone()
-        .or_else(|| session.map(|(_, agent)| agent.clone()))
+        .or_else(|| session.map(|report| report.agent.clone()))
         .or_else(|| AgentType::from_command(record.command.as_deref()));
     let known = agent_type
         .as_ref()
@@ -1776,7 +1776,11 @@ pub fn forecast(
     match crate::agent_registry::spec(agent).resume {
         Some(resume) => match session {
             None => ComesBack::none(RestoreReason::NoSessionId),
-            Some((id, _)) if !resume.valid_session_id(id) => {
+            // Issue #2495: as the plan and the list read it.
+            Some(report) if !report.own && crate::agent_registry::needs_own_session(agent) => {
+                ComesBack::none(RestoreReason::NoSessionId)
+            }
+            Some(report) if !resume.valid_session_id(report.session) => {
                 ComesBack::none(RestoreReason::SessionIdInvalid)
             }
             Some(_) if record.pid.is_none() || record.pid_start.is_none() => {
@@ -2490,6 +2494,7 @@ mod tests {
                         attempt: attempt(agent),
                         session: SESSION.into(),
                         agent: AgentType::ClaudeCode,
+                        own: true,
                     },
                 })
                 .collect(),
@@ -2531,6 +2536,93 @@ mod tests {
         Option<RestoreReason>,
     )> {
         forecasts.iter().map(|f| (f.kind, f.reason)).collect()
+    }
+
+    /// Issue #2495's agents through this forecast: OpenCode and Pi come back
+    /// with their conversation when their command carries no task, and not at
+    /// all (`command-prompt`) when it does. An OpenCode line that does not say
+    /// its id is OpenCode's own is no session, as the plan reads it; Pi needs
+    /// no such word.
+    #[test]
+    fn opencode_and_pi_are_forecast_by_their_command_and_session() {
+        const OPENCODE: &str = "ses_dcd3fa97affeKRgAjkAjbDbTwm";
+        let predict = |agent: AgentType, command: &str, session: &str, own: bool| {
+            let mut read = journal_of(1..=1);
+            read.lines[0].event = Event::AttemptSession {
+                work: work(),
+                attempt: attempt(1),
+                session: session.into(),
+                agent: agent.clone(),
+                own,
+            };
+            let mut launches = launches_of(1..=1).records;
+            launches[0].agent_type = Some(agent);
+            launches[0].command = Some(command.into());
+            forecast(&read, &launches, &attempt(1), true)
+        };
+        for (agent, session, back, tasked) in [
+            (
+                AgentType::OpenCode,
+                OPENCODE,
+                vec![
+                    "opencode",
+                    "opencode --standalone",
+                    "exec opencode --model anthropic/claude-haiku-4-5 --agent=build",
+                    "devbox run opencode-build",
+                ],
+                vec![
+                    "opencode 'fix the tests'",
+                    "opencode run 'fix the tests'",
+                    "opencode --prompt 'fix the tests'",
+                    "opencode --model a/b --prompt=x",
+                ],
+            ),
+            (
+                AgentType::Pi,
+                SESSION,
+                vec![
+                    "pi",
+                    "exec pi --provider openai-codex --model gpt-6.1-sol --thinking low --approve",
+                    "devbox run pi-release",
+                ],
+                vec![
+                    "pi 'fix the tests'",
+                    "pi -p 'fix the tests'",
+                    "pi --model gpt-6.1-sol 'fix the tests'",
+                    "pi @task.md",
+                    "pi --model=gpt-6.1-sol",
+                    "pi --plan",
+                ],
+            ),
+        ] {
+            for command in back {
+                assert_eq!(
+                    predict(agent.clone(), command, session, true),
+                    ComesBack::conversation(),
+                    "{command}"
+                );
+            }
+            for command in tasked {
+                assert_eq!(
+                    predict(agent.clone(), command, session, true),
+                    ComesBack::none(RestoreReason::CommandPrompt),
+                    "{command}"
+                );
+            }
+        }
+        assert_eq!(
+            predict(AgentType::OpenCode, "opencode", OPENCODE, false),
+            ComesBack::none(RestoreReason::NoSessionId),
+            "an older deck's line names the folder's first session"
+        );
+        assert_eq!(
+            predict(AgentType::Pi, "pi", SESSION, false),
+            ComesBack::conversation()
+        );
+        assert_eq!(
+            predict(AgentType::OpenCode, "opencode", SESSION, true),
+            ComesBack::none(RestoreReason::SessionIdInvalid)
+        );
     }
 
     #[test]

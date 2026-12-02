@@ -525,6 +525,33 @@ fn resolve_program(
         .find(|candidate| is_file(candidate) && is_executable(candidate))
 }
 
+/// Issue #2495: the binary `program` runs, for asking its version: what
+/// [`resolve_program`] finds, unless that is the deck's own launch shim
+/// ([`crate::telemetry::shim::is_shim_file`]), which a restore (and telemetry)
+/// puts first on a spawn's `PATH` and which `exec`s the next `program` on
+/// it; then the first executable of that name on `path_env` that is not a
+/// shim. Recording the shim's version instead left the running client's
+/// version unknown, so OpenCode's own server and process daemon counted as
+/// background commands on its card.
+fn resolve_probed(
+    program: &str,
+    path_env: Option<&std::ffi::OsStr>,
+    cwd: Option<&Path>,
+) -> Option<PathBuf> {
+    let found = resolve_program(program, path_env, cwd)?;
+    if program.contains('/') || !crate::telemetry::shim::is_shim_file(&found) {
+        return Some(found);
+    }
+    std::env::split_paths(path_env?)
+        .filter(|dir| dir.is_absolute())
+        .map(|dir| dir.join(program))
+        .find(|candidate| {
+            std::fs::metadata(candidate).is_ok_and(|m| m.is_file())
+                && is_executable(candidate)
+                && !crate::telemetry::shim::is_shim_file(candidate)
+        })
+}
+
 #[cfg(unix)]
 fn is_executable(path: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt as _;
@@ -551,7 +578,12 @@ pub fn spawn_target_with(
     };
     match resolve_program(program, path_env, cwd) {
         Some(path) => {
-            let version = detect(&path);
+            // Issue #2495: the program the command runs stays the first one
+            // on `PATH`, a launch shim included, since a restore resumes
+            // through it; its version is the binary's behind the shim.
+            let version = resolve_probed(program, path_env, cwd)
+                .as_deref()
+                .and_then(detect);
             SpawnTarget::Direct {
                 program: path,
                 version,
@@ -584,10 +616,10 @@ pub fn probe_path_opencode_with(
     fallback_path: Option<&std::ffi::OsStr>,
     detect: impl FnOnce(&Path, Option<&std::ffi::OsStr>) -> Option<Version>,
 ) -> Option<(PathBuf, Option<Version>)> {
-    let (path, path_env) = resolve_program("opencode", spawn_path, None)
+    let (path, path_env) = resolve_probed("opencode", spawn_path, None)
         .map(|path| (path, spawn_path))
         .or_else(|| {
-            resolve_program("opencode", fallback_path, None).map(|path| (path, fallback_path))
+            resolve_probed("opencode", fallback_path, None).map(|path| (path, fallback_path))
         })?;
     let version = detect(&path, path_env);
     Some((path, version))
@@ -1002,6 +1034,68 @@ mod tests {
         let unknown = spawn_target_with(Some("opencode"), Some(&path_env), None, |_| None);
         assert_eq!(unknown.major(), None);
         assert!(matches!(unknown, SpawnTarget::Direct { version: None, .. }));
+    }
+
+    /// Issue #2495: with the deck's launch shim first on the spawn's `PATH`
+    /// (a restore, or telemetry), a direct `opencode` command still runs the
+    /// shim, which carries the resume, but the version asked and recorded is
+    /// the real binary's behind it, which the pane's client runs; a wrapper's
+    /// probe asks that binary too.
+    #[cfg(unix)]
+    #[test]
+    fn the_version_is_asked_of_the_binary_behind_the_launch_shim() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let shims = dir.path().join("shims");
+        let real = dir.path().join("real");
+        std::fs::create_dir_all(&shims).unwrap();
+        std::fs::create_dir_all(&real).unwrap();
+        let shim_dir = shims.to_str().unwrap();
+        for (path, body) in [
+            (
+                shims.join("opencode"),
+                format!(
+                    "#!/bin/sh\nexec /opt/dot-agent-deck {} opencode '{shim_dir}' -- \"$@\"\n",
+                    crate::telemetry::shim::SUBCOMMAND
+                ),
+            ),
+            (real.join("opencode"), "#!/bin/sh\n".to_string()),
+        ] {
+            crate::test_isolation::write_script(&path, body.as_bytes()).unwrap();
+            std::fs::set_permissions(
+                &path,
+                <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755),
+            )
+            .unwrap();
+        }
+        assert!(crate::telemetry::shim::is_shim_file(
+            &shims.join("opencode")
+        ));
+        let path_env = std::env::join_paths([&shims, &real]).unwrap();
+        let mut asked = Vec::new();
+        let target = spawn_target_with(Some("opencode --auto"), Some(&path_env), None, |p| {
+            asked.push(p.to_path_buf());
+            Some((2, 4, 2))
+        });
+        assert_eq!(
+            target,
+            SpawnTarget::Direct {
+                program: shims.join("opencode"),
+                version: Some((2, 4, 2)),
+            }
+        );
+        assert_eq!(asked, [real.join("opencode")]);
+        let probed = probe_path_opencode_with(Some(&path_env), None, |p, _| {
+            assert_eq!(p, real.join("opencode"));
+            Some((2, 4, 2))
+        });
+        assert_eq!(probed, Some((real.join("opencode"), Some((2, 4, 2)))));
+        let only_shims = std::ffi::OsString::from(shims.as_os_str());
+        assert!(matches!(
+            spawn_target_with(Some("opencode"), Some(&only_shims), None, |_| panic!(
+                "probed"
+            )),
+            SpawnTarget::Direct { version: None, .. }
+        ));
     }
 
     /// Scenario (review of PR #2060): a pane whose command names OpenCode by

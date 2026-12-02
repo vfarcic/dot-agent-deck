@@ -80,16 +80,32 @@ pub const MAX_SESSION_LINES: usize = 32;
 pub const SESSION_FLUSH_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// PRD #1790: whether `session`, reported by an agent of type `agent` on
-/// `pane`, names a session the agent could be resumed into. Pi's hooks report
-/// a synthetic `<pane>-session` id that is not Pi's own, so it is not one; an
-/// empty id is not one either. OpenCode's id is taken as reported, though its
-/// plugin reports every later session in a folder under the folder's first id
-/// (the docs say so; a later stage settles which id a resume needs).
-pub fn is_resumable_session(agent: &AgentType, pane: Option<&str>, session: &str) -> bool {
-    if session.is_empty() || *agent == AgentType::Pi {
-        return false;
-    }
-    !pane.is_some_and(|pane| session == format!("{pane}-session"))
+/// `pane`, names a session the agent could be resumed into. An empty id is not
+/// one, and neither is the synthetic `<pane>-session` id Pi's card events are
+/// keyed on ([`crate::hook::build_agent_event_cli`]).
+pub fn is_resumable_session(_agent: &AgentType, pane: Option<&str>, session: &str) -> bool {
+    !session.is_empty() && !pane.is_some_and(|pane| session == format!("{pane}-session"))
+}
+
+/// Issue #2495: the conversation a hook report of `agent` in `pane` names, as
+/// the agent resumes it, or `None` when it names none. For Pi and OpenCode it
+/// is `agent_session`, the agent's own id the report carries
+/// ([`crate::event::AGENT_SESSION_METADATA_KEY`]): Pi's `session` is
+/// `<pane>-session`, and the deck's OpenCode plugin files every later session
+/// in a folder under the folder's first id, so neither `session` is it. A
+/// report of theirs without one names none. For every other agent it is
+/// `session`.
+pub fn conversation_of<'a>(
+    agent: &AgentType,
+    pane: Option<&str>,
+    session: &'a str,
+    agent_session: Option<&'a str>,
+) -> Option<&'a str> {
+    let conversation = match agent {
+        AgentType::Pi | AgentType::OpenCode => agent_session?,
+        _ => session,
+    };
+    is_resumable_session(agent, pane, conversation).then_some(conversation)
 }
 
 /// What [`WorkTracker::launch_recorded`] writes about one launch: the spawn's
@@ -537,6 +553,7 @@ impl WorkTracker {
                 attempt,
                 session: session.clone(),
                 agent: agent.clone(),
+                own: true,
             };
             if journal.record_within(event, deadline) {
                 entry.last = Some(session);
@@ -837,6 +854,7 @@ impl WorkTracker {
             attempt: attempt.clone(),
             session: session.clone(),
             agent: agent.clone(),
+            own: true,
         };
         if journal.record_session(event) {
             entry.last = Some(session);
@@ -887,6 +905,7 @@ impl WorkTracker {
                 attempt,
                 session: session.clone(),
                 agent: agent.clone(),
+                own: true,
             };
             if journal.record_session(event) {
                 entry.last = Some(session);
@@ -920,6 +939,7 @@ impl WorkTracker {
                 attempt: attempt.clone(),
                 session,
                 agent,
+                own: true,
             });
         }
     }

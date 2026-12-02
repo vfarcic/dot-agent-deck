@@ -438,6 +438,11 @@ enum Commands {
         /// The turn whose reply `--turn-reply-stdin` reads ended in an error.
         #[arg(long = "turn-reply-failed")]
         turn_reply_failed: bool,
+        /// The agent's own conversation id, which the deck records so the
+        /// agent can be restored into that conversation after a restart
+        /// (issue #2495). Sent by the bundled Pi extension.
+        #[arg(long = "agent-session", allow_hyphen_values = true)]
+        agent_session: Option<String>,
     },
     /// Report a question an agent is asking and wait for the deck's answer
     /// (PRD #1631). Run by the deck's OpenCode plugin and Pi extension, not by
@@ -2549,6 +2554,7 @@ fn main() -> ExitCode {
             _reports_prompts,
             turn_reply_stdin,
             turn_reply_failed,
+            agent_session,
         }) => {
             let pane_id = match std::env::var(DOT_AGENT_DECK_PANE_ID) {
                 Ok(id) => id,
@@ -2606,6 +2612,7 @@ fn main() -> ExitCode {
                     prompt,
                     tool_name,
                     tool_detail,
+                    agent_session,
                 },
             );
             // Issue #318: present this pane's hook capability token.

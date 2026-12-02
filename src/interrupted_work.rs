@@ -3145,10 +3145,10 @@ impl<'a> Index<'a> {
         let session = self
             .sessions
             .get(attempt)
-            .map(|report| (report.session, report.agent));
+            .map(|report| (report.session, report.agent, report.own));
         let agent_type = record
             .and_then(|r| r.agent_type.clone())
-            .or_else(|| session.map(|(_, agent)| agent.clone()))
+            .or_else(|| session.map(|(_, agent, _)| agent.clone()))
             .or_else(|| {
                 record.and_then(|r| crate::event::AgentType::from_command(r.command.as_deref()))
             });
@@ -3188,7 +3188,16 @@ impl<'a> Index<'a> {
             } else if let Some(resume) = resume {
                 match session {
                     None => start_over(RestoreReason::NoSessionId),
-                    Some((id, _)) if !resume.valid_session_id(id) => {
+                    // Issue #2495: a line an older daemon wrote for an agent
+                    // whose id it did not record as the agent's own.
+                    Some((_, _, false))
+                        if agent_type
+                            .as_ref()
+                            .is_some_and(crate::agent_registry::needs_own_session) =>
+                    {
+                        start_over(RestoreReason::NoSessionId)
+                    }
+                    Some((id, _, _)) if !resume.valid_session_id(id) => {
                         start_over(RestoreReason::SessionIdInvalid)
                     }
                     Some(_) if self.restore_failed.contains(attempt) => {
@@ -3199,7 +3208,7 @@ impl<'a> Index<'a> {
                     Some(_) if record.pid.is_none() || record.pid_start.is_none() => {
                         start_over(RestoreReason::OldProcessUnknown)
                     }
-                    Some((id, _)) => {
+                    Some((id, _, _)) => {
                         resumed = Some(id);
                         RestoreVerdict::Resume
                     }
