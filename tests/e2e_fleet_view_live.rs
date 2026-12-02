@@ -63,10 +63,10 @@ fn real_claude_path() -> PathBuf {
 }
 
 /// Start the ordinary interactive Haiku UI. Allow Bash (the
-/// two fleet commands and `rm`) and reading and writing the view file.
+/// two fleet commands and `rm`) and reading, writing and editing the view file.
 fn claude_command() -> String {
     format!(
-        "{claude} --model {HAIKU_MODEL} --allowedTools Bash Read Write",
+        "{claude} --model {HAIKU_MODEL} --allowedTools Bash Read Write Edit MultiEdit",
         claude = shell_quote(&real_claude_path().to_string_lossy()),
     )
 }
