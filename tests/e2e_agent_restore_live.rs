@@ -854,6 +854,13 @@ fn focus(deck: &common::TuiDeck, agent: Agent) {
     });
 }
 
+/// Whether agent `id`'s own pane shows `probe`, wherever its composer wrapped
+/// it: the prompts name files by absolute path (#2632), and the file name at
+/// its end can fall across two rows.
+fn rendered(fixture: &LiveRestore, id: &str, probe: &str) -> bool {
+    common::pane_search_key_on(&fixture.live.attach_socket, id).contains(&common::search_key(probe))
+}
+
 fn prompt(
     fixture: &LiveRestore,
     deck: &common::TuiDeck,
@@ -901,7 +908,7 @@ fn prompt(
         let mut input = common::AttachInput::attach(&fixture.live.attach_socket, id);
         input.write(body);
         assert!(
-            common::wait_until(control(), || screen().contains(probe)),
+            common::wait_until(control(), || rendered(fixture, id, probe)),
             "the prompt never rendered:\n{}",
             screen()
         );
@@ -910,9 +917,12 @@ fn prompt(
         // Same outcome-based submission as e2e_shell_activity_real_agent's
         // Codex scenario. A separate Enter avoids an inferred-paste newline.
         deck.send_keys(body.as_bytes());
-        grid(deck, "the agent rendered the human prompt", |frame| {
-            frame.contains(probe)
-        });
+        assert!(
+            common::wait_until(control(), || deck.snapshot_grid().contains(probe)
+                || rendered(fixture, id, probe)),
+            "the agent rendered the human prompt:\n{}",
+            deck.snapshot_grid()
+        );
     }
     let deadline = Instant::now() + control();
     loop {
