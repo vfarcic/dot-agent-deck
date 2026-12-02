@@ -642,6 +642,9 @@ fn journal_restore_114_real_claude_returns_waits_and_recalls_after_a_person_resu
     let continue_name = format!("recall-{file_nonce}.txt");
     let ack_path = fixture.repo.join(&ack_name);
     let continue_path = fixture.repo.join(&continue_name);
+    // Use absolute paths, as in the manual restore tests: Haiku has written
+    // a relative acknowledgement into Claude Code's scratchpad instead.
+    assert!(!ack_path.exists() && !continue_path.exists());
     let attached = fixture.tui("automatic-before.toml");
     let original = fixture.start(agent);
     grid(&attached, "original agent visibly attached", |frame| {
@@ -654,11 +657,18 @@ fn journal_restore_114_real_claude_returns_waits_and_recalls_after_a_person_resu
         agent,
         &original,
         &format!(
-            "The project codename for this conversation is {word}. Create {ack_name} containing only OK using your shell tool. Your next task is to write the codename to {continue_name}, but do not do that until I explicitly tell you to resume. Finish your turn and wait."
+            "The project codename for this conversation is {word}. Create {} containing only OK using your shell tool. Your next task is to write the codename to {}, but do not do that until I explicitly tell you to resume. Finish your turn and wait.",
+            ack_path.display(),
+            continue_path.display()
         ),
         &ack_name,
     );
-    common::wait_for_file_trimmed_eq(&ack_path, "OK", turn()).unwrap();
+    common::wait_for_file_trimmed_eq(&ack_path, "OK", turn()).unwrap_or_else(|observed| {
+        panic!(
+            "initial acknowledgement missing: {observed}\npane:\n{}",
+            attached.snapshot_grid()
+        )
+    });
     fixture.wait_idle(&original, &attached);
     assert!(
         !continue_path.exists(),
@@ -746,7 +756,8 @@ fn journal_restore_114_real_claude_returns_waits_and_recalls_after_a_person_resu
         agent,
         &id,
         &format!(
-            "Resume, then tell me the project codename I gave you earlier. Write just that codename into {continue_name} using your shell tool, from our conversation without looking anything up. Finish your turn."
+            "Resume, then tell me the project codename I gave you earlier. Write just that codename into {} using your shell tool, from our conversation without looking anything up. Finish your turn.",
+            continue_path.display()
         ),
         &continue_name,
     );

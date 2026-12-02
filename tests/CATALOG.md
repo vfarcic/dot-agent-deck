@@ -1340,7 +1340,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L2 headless daemon and human CLI, lane 1 (`tests/e2e_agent_restore.rs`); desktop action registry (`desktop/src/lib/autoRestore.test.ts`) and Playwright fixture (`desktop/e2e/interrupted-work.spec.ts`).
 - **Agent:** synthetic Devin-typed unit; the fixture asserts a fresh start and no ResumeSpec.
-- **Asserts:** a fresh agent starts in its saved worktree, gets no task or note, leaves the saved task file untouched and closes the item; Send saved task posts once and refuses replay; after a successor exits, sending refuses, its task stops being offered and Interrupted work can start it over with the saved task; the desktop control and spoken action share the registry.
+- **Asserts:** a fresh agent starts in its saved worktree, gets no task or note and leaves the saved task file untouched; Send saved task posts once and refuses replay; after a successor exits or a person closes it keeping its worktree, sending refuses, its task stops being offered and Interrupted work can start it over with the saved task; the desktop control and spoken action share the registry.
 - **Does not assert:** real Devin; a failed resume's fallback (`105`).
 - **Platform coverage:** mac+linux.
 
@@ -1412,7 +1412,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L2 headless daemon and human CLI, lane 1 (`tests/e2e_agent_restore.rs`).
 - **Agent:** synthetic Claude and a shell stand-in.
-- **Asserts:** the restart stop set and daemon forecast --json each say the conversation returns and the shell does not; neither query stops the daemon; an unsafe or missing saved folder forecasts no return with its reason and refuses an unforced Stop, leaving the agent running.
+- **Asserts:** the restart stop set and daemon forecast --json each say the conversation returns and the shell does not; neither query stops the daemon; a persisted fence forecasts no return with session-in-use, removing it restores the safe forecast, and two live agents sharing a conversation both forecast session-in-use; an unsafe or missing saved folder forecasts no return with its reason. These refusals prevent an unforced Stop and leave the affected agents running.
 - **Does not assert:** remote SSH upgrade transport; teams.
 - **Platform coverage:** mac+linux.
 

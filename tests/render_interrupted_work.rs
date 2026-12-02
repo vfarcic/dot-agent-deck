@@ -320,6 +320,41 @@ fn journal_restore_111_restart_notice_renders_automatic_outcomes_and_a_crash_hol
         );
     }
     insta::assert_snapshot!("automatic_restore_quit_forecast", quit);
+    let opened = text(&dot_agent_deck::ui::render_quit_confirm_forecast_to_buffer(
+        1,
+        &[],
+        140,
+        40,
+    ));
+    let position = |shown: &str, needle: &str| {
+        shown
+            .lines()
+            .enumerate()
+            .find_map(|(y, row)| {
+                row.find(needle)
+                    .map(|byte| (row[..byte].chars().count(), y))
+            })
+            .unwrap_or_else(|| panic!("missing {needle:?}:\n{shown}"))
+    };
+    for control in ["[Detach]", "[Stop]", "[Cancel]", "Up/Down: navigate"] {
+        assert_eq!(
+            position(&opened, control),
+            position(&quit, control),
+            "an arriving forecast must keep {control:?} at its opening position"
+        );
+    }
+    for label in [
+        "Quit dot-agent-deck?",
+        "Detach  —",
+        "Stop    —",
+        "Cancel  —",
+    ] {
+        assert_eq!(
+            position(&opened, label).0,
+            position(&quit, label).0,
+            "an arriving forecast must retain the opening column of {label:?}"
+        );
+    }
 }
 
 /// Scenario: A deck restart left one interrupted unit. On the dashboard the

@@ -11,22 +11,19 @@ expression: quit
                                                                                                                                             
                                                                                                                                             
                                                                                                                                             
-                                                                                                                                            
-                                                                                                                                            
-                                                                                                                                            
   ┌ Quit ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐  
   │                                                                                                                                      │  
-  │  Quit dot-agent-deck?                                                                                                                │  
+  │                                      Quit dot-agent-deck?                                                                            │  
   │                                                                                                                                      │  
-  │    Detach  — leave agents running on the daemon                                                                                      │  
-  │  > Stop    — shut down agents and daemon                                                                                             │  
-  │    Cancel  — return to dashboard                                                                                                     │  
+  │                                        Detach  — leave agents running on the daemon                                                  │  
+  │                                      > Stop    — shut down agents and daemon                                                         │  
+  │                                        Cancel  — return to dashboard                                                                 │  
   │                                                                                                                                      │  
   │  When the deck starts again after Stop:                                                                                              │  
   │    restored-coder — back with its conversation, waiting for you                                                                      │  
   │    fresh-worker — starts over without its conversation; its saved task is not sent. The agent cannot be restored with its            │  
   │      conversation yet.                                                                                                               │  
   │    moved-agent — will not come back. The agent's folder was moved, is gone, or others can write to it.                               │  
-  │ [Detach] [Stop] [Cancel]                                                                                                             │  
-  │  Up/Down: navigate  Enter: confirm  Esc: cancel                                                                                      │  
+  │                                     [Detach] [Stop] [Cancel]                                                                         │  
+  │                                      Up/Down: navigate  Enter: confirm  Esc: cancel                                                  │  
   └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘

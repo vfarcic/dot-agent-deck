@@ -734,7 +734,7 @@ fn journal_restore_112_tui_start_restores_the_conversation_and_saved_shell_witho
     );
 }
 
-/// Scenario: Ask a live daemon what a restart would stop and run the installed binary's local forecast without restarting. Both answers say the synthetic Claude returns with its conversation and the shell does not.
+/// Scenario: Ask a live daemon what a restart would stop and run the installed binary's local forecast without restarting. Both answers say the synthetic Claude returns with its conversation and the shell does not. A persisted fence, then a second agent sharing the conversation, each changes that conversation's forecast to no return and refuses an unforced Stop while leaving the agents running.
 #[spec("journal/restore/113")]
 #[test]
 fn journal_restore_113_restart_stop_set_and_local_forecast_agree() {
@@ -777,6 +777,93 @@ fn journal_restore_113_restart_stop_set_and_local_forecast_agree() {
     assert!(
         decks.live.is_alive_public(),
         "forecast does not stop the daemon"
+    );
+
+    // Model a surviving restore's durable fence, independent of the live
+    // attempt. Its known live process keeps the fenced conversation in use.
+    let claims = decks.state.join("restore-claims");
+    std::fs::create_dir_all(&claims).unwrap();
+    std::fs::set_permissions(&claims, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let marker = claims.join("fence-forecast-control.json");
+    let pid = original["pid"].as_u64().unwrap() as u32;
+    std::fs::write(
+        &marker,
+        serde_json::to_vec(&json!({
+            "from":"forecast-survivor/1", "to":"forecast-survivor/2",
+            "pid":pid,
+            "pid_start":dot_agent_deck::platform::proc::process_start_of(pid).unwrap(),
+            "sessions":[SESSION], "unknown":false, "kind":"claude_code"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    assert_session_in_use_forecast(&decks, &[string(&original, "agent")]);
+    std::fs::remove_file(marker).unwrap();
+    let control = decks.person(&["daemon", "forecast", "--json"]);
+    exit(&control, 0);
+    let control: Value = serde_json::from_slice(&control.stdout).unwrap();
+    assert_eq!(
+        control["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["id"] == original["agent"])
+            .unwrap()["comes_back"]["kind"],
+        "conversation",
+        "removing the fence restores the safe forecast: {control}"
+    );
+    std::fs::write(decks.root.join("fixed-session"), "").unwrap();
+    let shared = decks.start_pane_with(
+        "forecast-shared",
+        &decks.folder("forecast-shared"),
+        &decks.command(),
+    );
+    assert_eq!(
+        shared["session"], original["session"],
+        "shared conversation premise"
+    );
+    assert_session_in_use_forecast(
+        &decks,
+        &[string(&original, "agent"), string(&shared, "agent")],
+    );
+}
+
+fn assert_session_in_use_forecast(decks: &Decks, ids: &[String]) {
+    let out = decks.person(&["daemon", "forecast", "--json"]);
+    exit(&out, 0);
+    let forecast: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let restart = inbox::attach(
+        &decks.live,
+        json!({"op":"restart-daemon", "successor":"client-spawns"}),
+    );
+    assert_eq!(
+        restart["restart"]["outcome"], "needs-confirmation",
+        "{restart}"
+    );
+    for id in ids {
+        for agents in [
+            &forecast["agents"],
+            &restart["restart"]["at_stake"]["agents"],
+        ] {
+            let agent = agents
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|a| a["id"] == *id)
+                .unwrap();
+            assert_eq!(
+                agent["comes_back"]["kind"], "none",
+                "fenced or shared conversation must forecast no return: {agent}"
+            );
+            assert_eq!(agent["comes_back"]["reason"], "session-in-use", "{agent}");
+        }
+    }
+    let stop = inbox::attach(&decks.live, json!({"op":"stop-daemon", "force":false}));
+    assert_eq!(stop["ok"], false, "unforced Stop must refuse: {stop}");
+    let running = common::agent_records_on(&decks.live.attach_socket);
+    assert!(
+        ids.iter().all(|id| running.iter().any(|a| a.id == *id)),
+        "refused Stop leaves the forecast agents running"
     );
 }
 
