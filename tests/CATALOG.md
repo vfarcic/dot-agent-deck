@@ -873,7 +873,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L1 pure-data unit (`src/interrupted_work_tests.rs`).
 - **Agent:** none; synthetic records for the supported agent types.
-- **Asserts:** Devin and Antigravity yield `start_over` with `agent-cannot-resume` (Pi and OpenCode resume since issue #2495, `journal/restore/070`); a default shell yields `default-shell`; orchestration roles, multi-attempt dispatches and a single-attempt unit with a delegation yield `none` with `orchestration-later`, listing each distinct attempt once.
+- **Asserts:** Devin yields `start_over` with `agent-cannot-resume` (Pi and OpenCode resume since issue #2495, `journal/restore/070`), and Antigravity yields `resume` (#2629, `journal/restore/082`); a default shell yields `default-shell`; orchestration roles, multi-attempt dispatches and a single-attempt unit with a delegation yield `none` with `orchestration-later`, listing each distinct attempt once.
 - **Does not assert:** start-over execution or saved-task delivery.
 - **Platform coverage:** mac+linux.
 
@@ -888,8 +888,8 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 ##### journal/restore/004 — The launch shim injects resume arguments once and acknowledges them privately.
 
 - **Layer:** L1 unit (`src/telemetry/shim.rs`), real temporary files, no child launched; registry inputs also pinned by `journal_restore_resume_specs_define_literal_arguments_and_safe_inputs` in `src/agent_registry.rs`.
-- **Agent:** synthetic executable files and shell-script launchers named Claude or Codex.
-- **Asserts:** Claude gets `--resume <uuid>` and Codex gets `resume <uuid>` before user and embedded args (the shim reads each agent's `session_args`); an applied Codex resume names its conversation's rollout file and that file's length before Codex starts, read back by the daemon (`an_applied_codex_resume_marks_its_rollout_file`, #2492); matching requests remove their one-shot variables from the child plan; private acknowledgement creation is exclusive; unmatched and absent requests pass through, and ordinary Claude gets no telemetry args. The existing installation tests also require Claude, Codex and Devin shims with telemetry on or off, while ordinary spawn PATH remains conditional on telemetry.
+- **Agent:** synthetic executable files and shell-script launchers named Claude, Codex or `agy`.
+- **Asserts:** Claude gets `--resume <uuid>`, Codex gets `resume <uuid>` and Antigravity gets `--conversation <uuid>` followed by the shim's owner-only `--log-file` (#2629) before user and embedded args (the shim reads each agent's `session_args`); an applied Codex resume names its conversation's rollout file and that file's length before Codex starts, read back by the daemon (`an_applied_codex_resume_marks_its_rollout_file`, #2492); matching requests remove their one-shot variables from the child plan; private acknowledgement creation is exclusive; unmatched and absent requests pass through, and ordinary Claude gets no telemetry args. The existing installation tests also require Claude, Codex and Devin shims with telemetry on or off, while ordinary spawn PATH remains conditional on telemetry.
 - **Does not assert:** `exec` applying the child plan, agent session confirmation, or a real conversation.
 - **Platform coverage:** mac+linux.
 
@@ -897,7 +897,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L1 unit (`src/telemetry/shim.rs` and registry inputs in `src/agent_registry.rs`).
 - **Agent:** synthetic executable files; no agent launched.
-- **Asserts:** Claude conversation-selecting and print arguments and Codex subcommands or prompts leave argv unchanged and write a private `resume-args-conflict` refusal; invalid ids write `session-id-invalid`; each refusal removes the one-shot environment. Registry inputs require canonical lowercase UUIDs, reject leading dashes and shell text, preserve supported option/value pairs, and expose no resume specification for GAP agents.
+- **Asserts:** Claude conversation-selecting and print arguments, Codex subcommands or prompts, and Antigravity's `--continue`, `-conversation=<id>` and `-i <prompt>` leave argv unchanged and write a private `resume-args-conflict` refusal; invalid ids write `session-id-invalid`; each refusal removes the one-shot environment. Registry inputs require canonical lowercase UUIDs, reject leading dashes and shell text, preserve supported option/value pairs, and expose no resume specification for GAP agents.
 - **Does not assert:** daemon handling of refused acknowledgements.
 - **Platform coverage:** mac+linux.
 
@@ -1262,6 +1262,48 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Asserts:** the `journal/restore/016` checks (visible lookups into OpenCode's own storage and its `.db`), exercising `opencode --session <root session id>`, confirmed by the TUI plugin's report of the session it opened, before any prompt.
 - **Does not assert:** OpenCode 1.x (its TUI plugin's report is not measured), `opencode mini`, or an OpenCode on its shared background service.
 - **Platform coverage:** mac+linux intended; lane 2 is run locally.
+
+##### journal/restore/080 — An agy started by a launcher script resumes through the daemon's shim.
+
+- **Layer:** L2 TUI + daemon, lane 1 (`tests/e2e_antigravity_resume.rs`); telemetry on (an unreachable endpoint), which is what puts the shim on an ordinary spawn's `PATH`.
+- **Agent:** the `agy` stand-in (`tests/fixtures/antigravity/agy`), on `PATH` behind the shim, started by `start-agy.sh`, which first runs `agy --version` and then `exec agy --model …` with a one-shot resume request in its own environment, as a restore spawn's carries one.
+- **Asserts:** the stand-in gets `--conversation <id>` and `--log-file <resume-acks>/<token>.log` in front of the script's own arguments, through the shim (its guard names `agy`), without the request in its environment; the log is owner-only; the acknowledgement is `agy`'s and names that log at mark 0 with its device and inode, and nothing was refused, so the version call claimed nothing; its first prompt hook (`PreInvocation` alone, as a resumed real `agy` sends no `SessionStart`) shows Thinking with the prompt, and the journal records the requested conversation for the attempt.
+- **Does not assert:** a restore by the daemon (`journal/restore/082`–`084`); a real `agy` (`/081`).
+- **Platform coverage:** mac+linux.
+
+##### journal/restore/081 — Real Antigravity recalls its conversation after the human CLI restores and continues it.
+
+- **Layer:** L2 real interactive `agy` under an attached TUI, lane 2 (`tests/e2e_agent_restore_live.rs`), the `journal/restore/017` scenario. Developer machine only, never CI or RWX.
+- **Agent:** real `agy` on `antigravity_test_model()` (default `gemini-4-hydrogen-low`), `--mode auto --dangerously-skip-permissions`, its HOME seeded by `antigravity_live::seed_home`; `check_antigravity_available` skips cleanly without a sign-in, and fails under `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`.
+- **Asserts:** the same checks as 017, through `agy --conversation <session> --log-file <the shim's log>` from the saved command, the restore confirmed from the `Resuming conversation <id>` line of `agy`'s debug log before any prompt (#2629).
+- **Does not assert:** what 017 does not.
+- **The canary for `agy`'s log wording:** run it after every `agy` upgrade. A changed line times the restore out, the agent is started over, and this test fails.
+- **Platform coverage:** mac+linux intended; lane 2 is run locally.
+
+##### journal/restore/082 — An Antigravity restore is confirmed from its debug log.
+
+- **Layer:** L2 headless `daemon serve`, restarted, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic `agy` (`AGY_STAND_IN`), started by `agy-launcher`, a script on `PATH` that runs `agy` by name: like `agy` 1.5.21, a resumed one sends no hook before a prompt, empties the file `--log-file` names and writes `Resuming conversation <id>` there for a conversation it has, then a second later sends the `PreInvocation` its first prompt would; the fresh start reports its conversation through a `SessionStart` hook, as the first prompt would.
+- **Asserts:** the interrupted Antigravity is offered `resume`; `interrupted restore --continue --yes` launches it once with `--conversation <id> --log-file <path>` in front of the launcher's own arguments, the log owner-only in `resume-acks`; the restore is confirmed from the log, the restart note is the agent's one first message, and the item leaves the list; the resumed agent's first `PreInvocation`, with no `SessionStart` before it, records the conversation for the restored attempt (`attempt_session`).
+- **Does not assert:** a real `agy` (`journal/restore/081`).
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/083 — An Antigravity without its conversation is stopped at once.
+
+- **Layer:** L2 headless `daemon serve`, restarted with a 60-second confirmation bound, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** the 082 stand-in, its stored conversation removed before the restore, so it writes `Conversation <id> not found, ignoring --conversation flag` to its log and runs on blank, as `agy` 1.5.21 does.
+- **Asserts:** the restore answers `not-resumed` well before the bound (under 45 s); the blank agent is stopped, nothing is sent to it, the journal's `restore_failed` records `failure: conversation_not_found` with `shim: resumed`, and the item stays listed.
+- **Does not assert:** what the person sees in the TUI or the desktop app for it, which is the existing not-resumed answer.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/084 — A log of the user's own confirms only this run.
+
+- **Layer:** L2 headless `daemon serve`, restarted with a 4-second confirmation bound, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** the 082 stand-in, its launcher passing `--log-file agy-debug.log` (relative to the work folder), with a `Resuming conversation <id>` line in that file as an earlier run would leave it; the restored start ignores all its arguments and runs blank, as a wrapper that drops them would.
+- **Asserts:** the shim adds no second `--log-file`; it empties the user's log, so the earlier line is not read and the restore times out (`timed_out`, `shim: resumed`); the blank agent is stopped before anything is sent, and the item stays listed.
+- **Does not assert:** a user's log that is a link, another user's file, or writable by another account (the unit tests `an_applied_agy_resume_names_the_log_file_it_writes` and `resume_witness::tests::a_log_others_can_write_is_not_read`).
+- **Platform coverage:** mac+linux (Unix).
+
 #### journal/compat
 
 ##### journal/compat/001 — Lines of a newer schema or an unknown kind are skipped and kept.
@@ -7388,9 +7430,9 @@ without depending on the config struct API.
 ##### orchestration/route/003 — An Antigravity orchestration role receives its first delegate after OSC idle and returns its work-done report.
 
 - **Layer:** L2 synthetic, lane 1 (`tests/e2e_antigravity_inbox.rs`), attached TUI, real daemon, PTYs, hook and work-done CLIs.
-- **Agent:** none; the shared Antigravity replay stand-in and existing routing orchestrator stand-in.
-- **Asserts:** the configured Antigravity role receives no input before idle, through the launch auth signal and a pending permission; the idle doorbell carries no task bytes, its hook displays the delegated task in the role pane's PTY scrollback (even when the work-done footer pushes it above the viewport), and the worker's task-scoped work-done reaches its orchestrator with Untrusted framing.
-- **Does not assert:** a model deciding to delegate or perform the work, or multi-tab isolation (route/001).
+- **Agent:** none; the shared Antigravity replay stand-in and existing routing orchestrator stand-in. Three cases (issue #2642): started directly; with a test-owned client answering `agy`'s start-up queries (DA2, DA1, DECRQM 2026 and 2027, OSC 11) as xterm.js 6.0.0 does, which the deck used to read as typing (`cannot_type`); and behind a launcher's `Info:` line, with the 1.5.21 header drawn inline on row 2 rather than row 1. The client stands in for the desktop app.
+- **Asserts:** in each case, the configured Antigravity role receives no input before idle, through the launch auth signal and a pending permission; the idle doorbell carries no task bytes, its hook displays the delegated task in the role pane's PTY scrollback (even when the work-done footer pushes it above the viewport), and the worker's task-scoped work-done reaches its orchestrator with Untrusted framing.
+- **Does not assert:** a model deciding to delegate or perform the work, or multi-tab isolation (route/001); `agy` 1.5.21's header under its logo, which the scanner's unit tests read from captured bytes (`release_scanner::antigravity_tests`).
 - **Platform coverage:** mac+linux.
 
 #### orchestration/orphan
@@ -8752,8 +8794,8 @@ These entries cover PRD #89 Phase 4: with auto-restore now the default, a user w
 
 ##### antigravity/live/002 — A real Antigravity worker receives a delegated task and reports completion.
 - **Layer:** L2 PTY-attached, lane 2 (`tests/e2e_antigravity_live.rs`), mac+linux; developer credentials required.
-- **Agent:** real interactive `agy` worker on the same cheap model as 001; synthetic orchestration start role runs the real inbox CLI.
-- **Asserts:** delegation before the worker's first prompt reaches real Antigravity through the production wake/delivery path, creates a unique sentinel, and a real worker-run `work-done --task-id` reaches the orchestrator as a framed untrusted report with the task id.
+- **Agent:** real interactive `agy` worker on the same cheap model as 001; synthetic orchestration start role runs the real inbox CLI. Two cases: `agy` started directly; and, as issue #2642's reviewer, behind a line printed first as `devbox run agy-neon` does, with a test-owned client attached before it starts that answers its queries as the desktop app's terminal does.
+- **Asserts:** in both cases, delegation before the worker's first prompt reaches real Antigravity through the production wake/delivery path, creates a unique sentinel, and a real worker-run `work-done --task-id` reaches the orchestrator as a framed untrusted report with the task id.
 - **Does not assert:** a real orchestrator model or multi-worker scheduling.
 
 #### antigravity/inbox
@@ -13162,7 +13204,7 @@ The composer probe (`src/composer_probe/`, PRD #1666 part 3, Q35): checking an a
 ##### inbox/probe/045 — The D3′ query ledger keeps eight outstanding queries, saturates for good at the ninth without refusing anything, and exempts only whole solicited replies, a CPR reply only outside a modified F3 key's shape, before it saturates.
 - **Layer:** Fast. Pure in `tests/query_ledger.rs` (`QueryLedger`, and `GenerationInput` with the real `OutputHook`, `src/composer_probe/{query_ledger,epoch,paste_mode}.rs`); in-module in `src/agent_pty_input_epoch_tests.rs` (on Unix, a real `/bin/cat` generation spawned through the registry).
 - **Agent:** none.
-- **Asserts:** eight CPR queries, or eight of DA1, OSC 11 and CPR mixed, are kept with history `Exact`; the ninth saturates the ledger: history `Unknown`, the query dropped and counted, no reply exempt or eligible to pass ahead, a freed slot not unsaturating it, while a reply to a kept query is still solicited and still settles it, and touches. A whole solicited DA1 or OSC 11 reply, ended by BEL or ST, is exempt once; a duplicate, a reply to nothing and a reply inside a paste move the epoch, the pasted one answering nothing; a reply split over two writes moves the epoch and still answers its query; a query whose reply never comes stays outstanding until a later reply. A CPR reply settles its query; a whole one is exempt, and one in a modified F3 key's shape (`CSI 1;2R`) touches (issue #2467 narrowed OQ3 to that shape; `inbox/probe/105`). A native Ctrl+G accepted behind an unanswered CPR is latched, stays non-clear over three quiet periods, and the reply doesn't pop it. The output hook notes DA1 (`CSI c`, `CSI 0 c`), OSC 10/11 `?` and CPR (`CSI 6 n`, `CSI ? 6 n`) queries split at every offset, and not a DA1 with another parameter, DA2, another DSR, a CPR with another parameter or an intermediate, an OSC 12 query, an OSC 10 set, or query text in an OSC or DCS payload. On a spawned `cat` generation, a DA1 query pushed through the bus makes the pane writer's whole reply exempt, and a duplicate touches.
+- **Asserts:** eight CPR queries, or eight of DA1, OSC 11 and CPR mixed, are kept with history `Exact`; the ninth saturates the ledger: history `Unknown`, the query dropped and counted, no reply exempt or eligible to pass ahead, a freed slot not unsaturating it, while a reply to a kept query is still solicited and still settles it, and touches. A whole solicited DA1 or OSC 11 reply, ended by BEL or ST, is exempt once; so is each reply xterm.js sends to what real `agy` 1.5.21 asks as it starts, DA2 and DECRQM among them, where an unsolicited one, a duplicate, or a DECRQM reply for another mode touches (issue #2642); a duplicate, a reply to nothing and a reply inside a paste move the epoch, the pasted one answering nothing; a reply split over two writes moves the epoch and still answers its query; a query whose reply never comes stays outstanding until a later reply. A CPR reply settles its query; a whole one is exempt, and one in a modified F3 key's shape (`CSI 1;2R`) touches (issue #2467 narrowed OQ3 to that shape; `inbox/probe/105`). A native Ctrl+G accepted behind an unanswered CPR is latched, stays non-clear over three quiet periods, and the reply doesn't pop it. The output hook notes DA1 (`CSI c`, `CSI 0 c`), OSC 10/11 `?` and CPR (`CSI 6 n`, `CSI ? 6 n`) queries split at every offset, and not a DA1 with another parameter, DA2, another DSR, a CPR with another parameter or an intermediate, an OSC 12 query, an OSC 10 set, or query text in an OSC or DCS payload. On a spawned `cat` generation, a DA1 query pushed through the bus makes the pane writer's whole reply exempt, and a duplicate touches.
 - **Does not assert:** which queries a real agent emits or a real client answers (M35); a reply's classification at physical acceptance rather than enqueue (Q35-15/16); admission reading any of it (Q35-19); C1's settlement interface (`settle_query(… Dropped)`).
 - **Platform coverage:** all; the spawned generation on Unix.
 

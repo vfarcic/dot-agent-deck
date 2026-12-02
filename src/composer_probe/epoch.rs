@@ -22,7 +22,7 @@
 //! [`DeckJobId::ring`], Q35-21). One with no job named
 //! ([`Writer::UnnamedDeck`], which only tests write) counts as foreign. Exempt reports
 //! don't move it: a whole focus or SGR mouse report while the agent has that
-//! report mode on (D3), and a whole DA1 or OSC 10/11 reply to a query the
+//! report mode on (D3), and a whole DA1, DA2, DECRQM or OSC 10/11 reply to a query the
 //! ledger keeps (D3′), and a whole CPR reply to one too unless it has a
 //! modified F3's shape (`CSI 1 ; m R`, `m` ≥ 2), which OQ3 refused for every
 //! CPR reply until issue #2467 ([`QueryKind::exempt_reply`]). Whether an op is
@@ -338,7 +338,11 @@ impl ReportModes {
         match report {
             Report::FocusIn | Report::FocusOut => self.focus,
             Report::SgrMouse => self.tracking.is_some() && self.encoding == Some(1006),
-            Report::Cpr { .. } | Report::Da1 | Report::OscColour { .. } => false,
+            Report::Cpr { .. }
+            | Report::Da1
+            | Report::Da2
+            | Report::Decrpm { .. }
+            | Report::OscColour { .. } => false,
         }
     }
 }
@@ -411,19 +415,29 @@ pub(super) fn sync_begin(token: &Token<'_>, csi: &Csi<'_>) -> bool {
         && !token.in_paste
 }
 
-/// A whole CPR or DA1 query.
+/// A whole CPR, DA1, DA2 or private DECRQM query.
 fn csi_query(csi: &Csi<'_>) -> Option<QueryKind> {
-    if !csi.intermediates.is_empty() {
-        return None;
-    }
     let mut params = csi.params();
     let first = params.next().map(|p| (p.value(), p.subparams().count()));
     if params.next().is_some() {
         return None;
     }
+    if csi.intermediates == b"$" {
+        return match (csi.private, csi.final_byte, first) {
+            (Some(b'?'), b'p', Some((Some(mode), 1))) => {
+                let mode = u16::try_from(mode).ok()?;
+                Some(QueryKind::Decrqm { mode })
+            }
+            _ => None,
+        };
+    }
+    if !csi.intermediates.is_empty() {
+        return None;
+    }
     match (csi.private, csi.final_byte, first) {
         (None | Some(b'?'), b'n', Some((Some(6), 1))) => Some(QueryKind::Cpr),
         (None, b'c', None | Some((Some(0), 1))) => Some(QueryKind::Da1),
+        (Some(b'>'), b'c', None | Some((Some(0), 1))) => Some(QueryKind::Da2),
         _ => None,
     }
 }

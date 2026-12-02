@@ -216,6 +216,42 @@ fn probe_045_the_output_hook_notes_whole_queries_only() {
     assert_eq!(input.reply_class(DA1), (true, true), "the control");
 }
 
+/// Scenario: Have a generation's output ask its terminal what real `agy` 1.5.21 asks as it starts, and write each reply the desktop app's terminal sends, one write per reply: the box stays untouched. The same replies a second time, and before any query, each touch it, as does a DECRQM reply for a mode nobody asked about.
+#[spec("inbox/probe/045")]
+#[test]
+fn probe_045_a_terminals_replies_to_agys_start_up_queries_leave_the_box_untouched() {
+    let replies: [&[u8]; 5] = [
+        b"\x1b[>0;276;0c",
+        b"\x1b[?1;2c",
+        b"\x1b[?2026;2$y",
+        b"\x1b[?2027;0$y",
+        b"\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\",
+    ];
+    for reply in replies {
+        let input = GenerationInput::default();
+        assert!(moved(input.enqueue(Writer::Human, reply)), "unsolicited");
+    }
+    let input = Arc::new(GenerationInput::default());
+    OutputHook::new(Arc::clone(&input))
+        .on_output(b"\x1b[>c\x1b[>q\x1b[c\x1b[?2026$p\x1b[?2027$p\x1b]11;?\x07");
+    assert!(
+        moved(input.enqueue(Writer::Human, b"\x1b[?2004;1$y")),
+        "a mode nobody asked about"
+    );
+    let touching: Vec<_> = replies
+        .iter()
+        .filter(|reply| moved(input.enqueue(Writer::Human, reply)))
+        .map(|reply| String::from_utf8_lossy(reply).into_owned())
+        .collect();
+    assert!(
+        touching.is_empty(),
+        "solicited replies touched: {touching:?}"
+    );
+    for reply in replies {
+        assert!(moved(input.enqueue(Writer::Human, reply)), "a duplicate");
+    }
+}
+
 // ---- inbox/probe/060: B ----
 
 /// Scenario: On a profile whose CPR waits end at the next frame, emit a CPR query then `?2026h`, then the same query followed by each other spelling of a mode set (combined, extra, empty or sub-parameters, a leading zero, intermediates, a control or high byte inside, or between the ESC and the `[`, another private marker or final byte); a `?2026h` then a CPR query; each inside an OSC and a DCS string; and each split across pushes. Only the exact marker after the query ends `B`, a fresh one after an interrupted escape included (whether it then reached an intermediate, a CSI, an OSC or ground), a frame before it doesn't, and neither counts inside a string.

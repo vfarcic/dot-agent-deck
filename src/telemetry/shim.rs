@@ -76,9 +76,9 @@ use super::config::EnvMap;
 pub const SUBCOMMAND: &str = "__telemetry-shim";
 
 /// The programs the shim stands in front of. OpenCode and Pi only for a
-/// Start over's fresh-start check (audit B3): the shim adds nothing to them
-/// otherwise.
-pub const PROGRAMS: [&str; 5] = ["claude", "codex", "devin", "opencode", "pi"];
+/// Start over's fresh-start check (audit B3), and Antigravity's `agy` only
+/// for a restore's resume (#2629): the shim adds nothing to them otherwise.
+pub const PROGRAMS: [&str; 6] = ["agy", "claude", "codex", "devin", "opencode", "pi"];
 
 /// PRD #1790 stage 3: the program a restore spawn asks to resume, by the
 /// name the shim stands in front of ([`crate::agent_registry::ResumeSpec`]).
@@ -124,6 +124,12 @@ pub const REFUSED_AGENT_CANNOT_RESUME: &str = "agent-cannot-resume";
 /// The suffix of a token's claim: the one exclusive reservation a resume
 /// and a refusal share (audit S2).
 pub const CLAIM_SUFFIX: &str = ".claim";
+
+/// #2629: the suffix of the log file the shim creates for an applied resume
+/// whose witness is a log the agent writes where an option names
+/// ([`crate::agent_registry::WitnessSource::LogOption`]), beside the
+/// token's acknowledgement and retired with it ([`retire_expired`]).
+pub const LOG_SUFFIX: &str = ".log";
 
 /// #2492: the most bytes of an acknowledgement [`ack_witness`] reads: a
 /// program name, a path and a length.
@@ -545,6 +551,7 @@ fn resume_args(
         request.session.as_deref(),
         args,
         env,
+        resume_acks_dir(dir).as_deref(),
     )
 }
 
@@ -642,8 +649,10 @@ fn fresh_args(
 /// `<token>.refused` for a refusal. A claim with no outcome is a call that
 /// failed after claiming ([`AckState::Pending`]), which gives no arguments.
 /// The admission bound ([`MAX_ACK_ENTRIES`], audit S3) is checked first: a
-/// full directory claims nothing.
+/// full directory claims nothing. `acks_path` is where `acks` is, for a log
+/// file the shim creates in it ([`applied`]).
 #[cfg(unix)]
+#[allow(clippy::too_many_arguments)]
 fn settle(
     acks: &crate::platform::trusted_dir::TrustedDir,
     token: &str,
@@ -652,6 +661,7 @@ fn settle(
     session: Option<&str>,
     args: &[OsString],
     env: Option<&EnvMap>,
+    acks_path: Option<&Path>,
 ) -> Vec<OsString> {
     if count_entries(acks, MAX_ACK_ENTRIES) >= MAX_ACK_ENTRIES {
         return Vec::new();
@@ -673,40 +683,143 @@ fn settle(
         let _ = publish(acks, token, &format!("{token}{REFUSED_SUFFIX}"), reason);
         return Vec::new();
     }
-    let body = applied_body(name, spec, session, env);
+    let (body, added) = applied(
+        Applied {
+            name,
+            spec,
+            session,
+            args,
+            env,
+            token,
+            acks_path,
+        },
+        acks,
+    );
     match (spec, publish(acks, token, token, &body)) {
-        (Some(spec), Ok(())) => spec.args(session),
+        (Some(spec), Ok(())) => spec.args(session).into_iter().chain(added).collect(),
         _ => Vec::new(),
     }
 }
 
-/// #2492: the body of an applied resume's acknowledgement: the program, and,
-/// for an agent confirmed from its own store
-/// ([`crate::agent_registry::StoreWitness`]), the file it keeps the
-/// conversation in and that file's length now, before the agent is started,
-/// one per line ([`ack_witness`] reads them). The file is found in the
-/// agent's own environment `env`, after any script or launcher; with no
-/// environment read exactly, no file found, or a path that is not one line
-/// of UTF-8, the body is the program alone and the restore is not
-/// confirmed from the store.
+/// What [`applied`] reads: an applied resume of `name` (`spec`) into
+/// conversation `session`, the agent's own `args` and environment `env`,
+/// the request's `token`, and where the acknowledgements are.
 #[cfg(unix)]
-fn applied_body(
-    name: &str,
-    spec: Option<&crate::agent_registry::ResumeSpec>,
-    session: &str,
-    env: Option<&EnvMap>,
-) -> String {
-    let mark = || {
-        let witness = spec?.witness?;
-        let path = witness.locate(env?, session)?;
-        let text = path.to_str().filter(|p| !p.contains(['\n', '\r']))?;
-        let len = std::fs::symlink_metadata(&path)
-            .ok()
-            .filter(|meta| meta.is_file())?
-            .len();
-        Some(format!("{name}\n{text}\n{len}"))
+struct Applied<'a> {
+    name: &'a str,
+    spec: Option<&'a crate::agent_registry::ResumeSpec>,
+    session: &'a str,
+    args: &'a [OsString],
+    env: Option<&'a EnvMap>,
+    token: &'a str,
+    acks_path: Option<&'a Path>,
+}
+
+/// #2492: the body of an applied resume's acknowledgement, and the
+/// arguments the shim adds after the resume's own. The body is the
+/// program, and, for an agent confirmed from a file it writes
+/// ([`crate::agent_registry::StoreWitness`]), that file and its length now,
+/// before the agent is started, one per line ([`ack_witness`] reads them).
+///
+/// - Codex's rollout file ([`crate::agent_registry::WitnessSource::Store`]) is found in the agent's
+///   own environment `env`, after any script or launcher.
+/// - #2629: Antigravity's debug log
+///   ([`crate::agent_registry::WitnessSource::LogOption`]) is the
+///   file its own arguments already pass with `--log-file`, made empty here
+///   (as `agy` 1.5.21 makes it when it starts) and owner-only when it is
+///   new, or else a new owner-only `<token>.log` in the acknowledgements
+///   directory, passed to it with `--log-file`. Either way its mark is 0:
+///   every line in it is this run's.
+///
+/// With no environment read exactly, no file, a file that is not a regular
+/// one of this user, or a path that is not one line of UTF-8, the body is
+/// the program alone, nothing is added, and the restore is not confirmed
+/// from a file.
+#[cfg(unix)]
+fn applied(
+    resume: Applied<'_>,
+    acks: &crate::platform::trusted_dir::TrustedDir,
+) -> (String, Vec<OsString>) {
+    use crate::agent_registry::WitnessSource;
+    use std::os::unix::fs::MetadataExt as _;
+    let name = resume.name;
+    let plain = || (name.to_string(), Vec::new());
+    let Some(witness) = resume.spec.and_then(|spec| spec.witness) else {
+        return plain();
     };
-    mark().unwrap_or_else(|| name.to_string())
+    let one_line = |path: &Path| {
+        path.to_str()
+            .filter(|p| !p.contains(['\n', '\r']))
+            .map(str::to_string)
+    };
+    match witness.source() {
+        WitnessSource::Store(_) => {
+            let mark = || {
+                let path = witness.locate(resume.env?, resume.session)?;
+                let text = one_line(&path)?;
+                let len = std::fs::symlink_metadata(&path)
+                    .ok()
+                    .filter(|meta| meta.is_file())?
+                    .len();
+                Some(format!("{name}\n{text}\n{len}"))
+            };
+            mark().map_or_else(plain, |body| (body, Vec::new()))
+        }
+        WitnessSource::LogOption { option, given } => match given(resume.args) {
+            Some(file) => {
+                let mark = || {
+                    let (path, (dev, ino)) = empty_user_log(Path::new(&file))?;
+                    Some(format!("{name}\n{}\n0 {dev} {ino}", one_line(&path)?))
+                };
+                mark().map_or_else(plain, |body| (body, Vec::new()))
+            }
+            None => {
+                let file = format!("{}{LOG_SUFFIX}", resume.token);
+                let mark = || {
+                    let path = resume.acks_path?.join(&file);
+                    let text = one_line(&path).filter(|_| path.is_absolute())?;
+                    let log = acks.create_new_owner_only(&file).ok()?;
+                    let meta = log.metadata().ok()?;
+                    let (dev, ino) = (meta.dev(), meta.ino());
+                    Some((format!("{name}\n{text}\n0 {dev} {ino}"), path))
+                };
+                mark().map_or_else(plain, |(body, path)| {
+                    (body, vec![OsString::from(option), path.into_os_string()])
+                })
+            }
+        },
+    }
+}
+
+/// #2629: the log file the agent's own arguments name, `file` (relative to
+/// this process's directory, which the agent inherits), made ready for a
+/// resume's witness: created owner-only when it does not exist, then made
+/// empty, as `agy` 1.5.21 makes it when it starts, so no line from an
+/// earlier run is read as this one's. `None`, and the file left alone, when
+/// it is a link, not a regular file, not this user's, or writable by another
+/// account (PR #2632 review), which could write the line that confirms.
+#[cfg(unix)]
+fn empty_user_log(file: &Path) -> Option<(PathBuf, (u64, u64))> {
+    use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+    let path = if file.is_absolute() {
+        file.to_path_buf()
+    } else {
+        std::env::current_dir().ok()?.join(file)
+    };
+    let log = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&path)
+        .ok()?;
+    let meta = log.metadata().ok()?;
+    // SAFETY: `getuid` has no preconditions and cannot fail.
+    if !meta.is_file() || meta.uid() != unsafe { libc::getuid() } || meta.mode() & 0o022 != 0 {
+        return None;
+    }
+    log.set_len(0).ok()?;
+    Some((path, (meta.dev(), meta.ino())))
 }
 
 /// #2492: the witness file and its length at the agent's start, as the
@@ -717,7 +830,7 @@ fn applied_body(
 pub(crate) fn ack_witness(
     acks: &crate::platform::trusted_dir::TrustedDir,
     token: &str,
-) -> Option<(PathBuf, u64)> {
+) -> Option<(PathBuf, crate::resume_witness::Mark)> {
     use std::io::Read;
     let mut body = String::new();
     acks.open_regular(token)
@@ -730,8 +843,20 @@ pub(crate) fn ack_witness(
     if lines.next().is_some() {
         return None;
     }
-    let path = PathBuf::from(path);
-    Some((path, len.parse().ok()?)).filter(|(path, _)| path.is_absolute())
+    let numbers: Vec<u64> = len
+        .split(' ')
+        .map(|n| n.parse().ok())
+        .collect::<Option<_>>()?;
+    let mark = match numbers[..] {
+        [len] => len.into(),
+        // #2629: a log, and the device and inode of the file prepared.
+        [len, dev, ino] => crate::resume_witness::Mark {
+            len,
+            file: Some((dev, ino)),
+        },
+        _ => return None,
+    };
+    Some((PathBuf::from(path), mark)).filter(|(path, _)| path.is_absolute())
 }
 
 /// Write `body` and a newline to a staging file beside `name` in `acks`,
@@ -1264,11 +1389,15 @@ mod tests {
         }
     }
 
-    /// Scenario: Launch Claude or Codex through the shim with a one-shot resume request, including a shell-script launcher and Codex's embedded arguments. The child receives separate resume arguments, loses the request environment and gets a private exclusive acknowledgement; unrelated launches pass through.
+    /// Scenario: Launch Claude, Codex or Antigravity through the shim with a one-shot resume request, including a shell-script launcher and Codex's embedded arguments. The child receives separate resume arguments (for Antigravity, followed by the shim's own log file), loses the request environment and gets a private exclusive acknowledgement; unrelated launches pass through.
     #[spec("journal/restore/004")]
     #[test]
     fn journal_restore_004_the_shim_resumes_once_before_user_and_embedded_args() {
-        for (program, prefix) in [("claude", "--resume"), ("codex", "resume")] {
+        for (program, prefix) in [
+            ("claude", "--resume"),
+            ("codex", "resume"),
+            ("agy", "--conversation"),
+        ] {
             let f = fixture();
             // A wrapper is deliberately not a telemetry-certain launcher.
             crate::test_isolation::write_script(f.real.join(program), b"#!/bin/sh\nexit 0\n")
@@ -1282,6 +1411,11 @@ mod tests {
             input.extend(["--model", "mini"]);
             let planned = f.plan(program, &input, &request).unwrap();
             let mut expected = os(&[prefix, RESUME_ID]);
+            if program == "agy" {
+                // #2629: the log its restore is confirmed from.
+                let log = f.telemetry.join("resume-acks/restore-token.log");
+                expected.extend(os(&["--log-file", log.to_str().unwrap()]));
+            }
             expected.extend(os(&input));
             assert_eq!(planned.program, f.real.join(program));
             assert_eq!(planned.args, expected, "{program}");
@@ -1305,7 +1439,7 @@ mod tests {
             );
             assert_resume_env_removed(&repeated);
         }
-        for program in ["claude", "codex"] {
+        for program in ["claude", "codex", "agy"] {
             let f = fixture();
             executable(&f.real.join(program));
             let plain = f.plan(program, &["--model", "mini"], &env(&[])).unwrap();
@@ -1415,6 +1549,20 @@ mod tests {
                 "session-id-invalid",
             ),
             ("claude", vec![], "$(touch sentinel)", "session-id-invalid"),
+            ("agy", vec!["--continue"], RESUME_ID, "resume-args-conflict"),
+            (
+                "agy",
+                vec!["-conversation=another"],
+                RESUME_ID,
+                "resume-args-conflict",
+            ),
+            (
+                "agy",
+                vec!["-i", "the task again"],
+                RESUME_ID,
+                "resume-args-conflict",
+            ),
+            ("agy", vec![], "not-a-conversation", "session-id-invalid"),
         ] {
             let f = fixture();
             executable(&f.real.join(program));
@@ -1591,6 +1739,7 @@ mod tests {
             Some(RESUME_ID),
             &[],
             None,
+            None,
         );
         assert_eq!(args, os(&["--resume", RESUME_ID]));
         assert!(moved.join("held-token").is_file());
@@ -1626,10 +1775,11 @@ mod tests {
             Some(RESUME_ID),
             &[],
             Some(&env),
+            None,
         );
         assert_eq!(args, os(&["resume", RESUME_ID]));
         assert_eq!(ack_state(&held, "codex-token"), AckState::Resumed);
-        assert_eq!(ack_witness(&held, "codex-token"), Some((rollout, 6)));
+        assert_eq!(ack_witness(&held, "codex-token"), Some((rollout, 6.into())));
 
         for (token, env) in [
             ("no-env-token", None),
@@ -1646,11 +1796,137 @@ mod tests {
                 Some(RESUME_ID),
                 &[],
                 env.as_ref(),
+                None,
             );
             assert_eq!(args, os(&["resume", RESUME_ID]), "{token}");
             assert_eq!(ack_state(&held, token), AckState::Resumed, "{token}");
             assert_eq!(ack_witness(&held, token), None, "{token}");
         }
+    }
+
+    /// #2629: an applied Antigravity resume with no `--log-file` of its own
+    /// gets a new owner-only `<token>.log` beside its acknowledgement, passed
+    /// after `--conversation <id>`, and the acknowledgement names it at mark
+    /// 0. One whose own arguments pass `--log-file` gets no second one: its
+    /// file, emptied, is the one named; a link there, or a file another
+    /// account can write, is neither emptied nor named.
+    #[test]
+    fn an_applied_agy_resume_names_the_log_file_it_writes() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let f = fixture();
+        let held = open_acks(&f.shim, true).unwrap();
+        let acks = f.telemetry.join(RESUME_ACKS_DIR);
+        let spec = crate::agent_registry::spec(&crate::event::AgentType::Antigravity).resume;
+        assert!(spec.is_some(), "Antigravity is resumed");
+        let settle_agy = |token: &str, args: &[&str]| {
+            settle(
+                &held,
+                token,
+                "agy",
+                spec,
+                Some(RESUME_ID),
+                &os(args),
+                None,
+                Some(&acks),
+            )
+        };
+
+        let prepared = |path: &Path| {
+            use std::os::unix::fs::MetadataExt as _;
+            let meta = std::fs::metadata(path).unwrap();
+            crate::resume_witness::Mark {
+                len: 0,
+                file: Some((meta.dev(), meta.ino())),
+            }
+        };
+        let made = acks.join("agy-token.log");
+        let args = settle_agy("agy-token", &["--model", "m"]);
+        let made_text = made.to_str().unwrap();
+        assert_eq!(
+            args,
+            os(&["--conversation", RESUME_ID, "--log-file", made_text])
+        );
+        assert_eq!(ack_state(&held, "agy-token"), AckState::Resumed);
+        assert_eq!(
+            ack_witness(&held, "agy-token"),
+            Some((made.clone(), prepared(&made)))
+        );
+        let meta = std::fs::symlink_metadata(&made).unwrap();
+        assert!(meta.is_file());
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600, "owner-only");
+
+        let own = f.telemetry.join("own-agy.log");
+        std::fs::write(&own, "a line of an earlier run\n").unwrap();
+        let own_text = own.to_str().unwrap();
+        let attached = format!("-log-file={own_text}");
+        for (token, args) in [
+            ("own-token", vec!["--log-file", own_text]),
+            ("own-eq-token", vec![attached.as_str()]),
+        ] {
+            let got = settle_agy(token, &args);
+            assert_eq!(
+                got,
+                os(&["--conversation", RESUME_ID]),
+                "{token}: no second --log-file"
+            );
+            assert_eq!(
+                ack_witness(&held, token),
+                Some((own.clone(), prepared(&own))),
+                "{token}"
+            );
+            assert_eq!(
+                std::fs::read(&own).unwrap(),
+                b"",
+                "{token}: emptied, as agy does"
+            );
+            assert!(!acks.join(format!("{token}.log")).exists(), "{token}");
+        }
+
+        let new_own = f.telemetry.join("new-agy.log");
+        settle_agy("new-own-token", &["--log-file", new_own.to_str().unwrap()]);
+        assert_eq!(
+            ack_witness(&held, "new-own-token"),
+            Some((new_own.clone(), prepared(&new_own)))
+        );
+        let meta = std::fs::symlink_metadata(&new_own).unwrap();
+        assert_eq!(
+            meta.permissions().mode() & 0o777,
+            0o600,
+            "created owner-only"
+        );
+
+        let shared = f.telemetry.join("shared-agy.log");
+        std::fs::write(&shared, "kept\n").unwrap();
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o664)).unwrap();
+        let got = settle_agy("shared-token", &["--log-file", shared.to_str().unwrap()]);
+        assert_eq!(got, os(&["--conversation", RESUME_ID]));
+        assert_eq!(
+            ack_witness(&held, "shared-token"),
+            None,
+            "a log another account can write is not named"
+        );
+        assert_eq!(std::fs::read(&shared).unwrap(), b"kept\n", "nor emptied");
+
+        let target = f.telemetry.join("kept.txt");
+        std::fs::write(&target, "kept\n").unwrap();
+        let link = f.telemetry.join("link-agy.log");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let got = settle_agy("link-token", &["--log-file", link.to_str().unwrap()]);
+        assert_eq!(got, os(&["--conversation", RESUME_ID]));
+        assert_eq!(ack_state(&held, "link-token"), AckState::Resumed);
+        assert_eq!(
+            ack_witness(&held, "link-token"),
+            None,
+            "a link is not named"
+        );
+        assert_eq!(std::fs::read(&target).unwrap(), b"kept\n", "nor emptied");
+
+        // Retired with its token.
+        let expired = mint_token(1_000, 60).unwrap();
+        settle_agy(&expired, &[]);
+        assert!(acks.join(format!("{expired}{LOG_SUFFIX}")).is_file());
+        retire_expired(&held, 1_000 + 60 + ACK_RETIRE_GRACE_SECS + 1);
+        assert!(!acks.join(format!("{expired}{LOG_SUFFIX}")).exists());
     }
 
     /// PRD #1790 stage 3 (audit S3): a minted token names its expiry; one past

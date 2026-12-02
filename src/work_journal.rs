@@ -542,6 +542,9 @@ pub enum RestoreFailure {
     ShimNotReached,
     /// The resume was applied but no confirmation came in time.
     TimedOut,
+    /// #2629: the agent said it does not have the conversation, and went on
+    /// in a blank one (Antigravity's debug log).
+    ConversationNotFound,
     /// A failure of a newer daemon's.
     #[serde(other)]
     Unknown,

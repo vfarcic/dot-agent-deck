@@ -2286,6 +2286,19 @@ fn pane_keyed_report(agent: &crate::event::AgentType, pane: &str, session: &str)
     *agent == crate::event::AgentType::Pi && session == format!("{pane}-session")
 }
 
+/// #2629: whether `pane`'s hook session, `current`, is still the pane's own
+/// id while a report names conversation `session`. Antigravity's terminal
+/// status (OSC 7501) reports under the pane's id until the pane has a
+/// conversation, and only a `SessionStart` moves a pane that has one (issue
+/// #532). A resumed `agy` 1.5.21 sends no `SessionStart`: its first report is
+/// its first prompt's `PreInvocation`, naming the conversation, which leaves
+/// the pane on its own id. Such a report, attested as any other
+/// ([`attempt_session_report`]), is still the attempt's conversation; the
+/// pane's generation is left as #532 has it.
+fn status_keyed_pane(current: Option<&str>, pane: &str, session: &str) -> bool {
+    current == Some(pane) && session != pane
+}
+
 /// The body of [`ingest_event_unless`]; its caller holds the question
 /// lifecycle of `held`, the pane it resolved the event to (`None`: none). Under
 /// the `AppState` write lock, before anything else, the event is resolved again
@@ -2624,7 +2637,12 @@ where
     // is the id the report carries beside its `session_id`.
     if let Some((pane, generation, session, agent_type)) = session_report
         && (state.pane_hook_session_id(&pane).as_deref() == Some(session.as_str())
-            || pane_keyed_report(&agent_type, &pane, &session))
+            || pane_keyed_report(&agent_type, &pane, &session)
+            || status_keyed_pane(
+                state.pane_hook_session_id(&pane).as_deref(),
+                &pane,
+                &session,
+            ))
         && let Some(conversation) = crate::work_tracking::conversation_of(
             &agent_type,
             Some(&pane),
@@ -21323,6 +21341,113 @@ mod hook_provenance_audit_tests {
             recorded,
             ["attested-session"],
             "control: an attested report is recorded"
+        );
+    }
+
+    /// #2629: on a pane whose hook session is still its own id, as
+    /// Antigravity's terminal status leaves it, an attested report naming a
+    /// conversation (a resumed `agy`'s first `PreInvocation`, which comes
+    /// with no `SessionStart`) records that conversation for the attempt
+    /// without moving the pane's session (#532); an unattested one records
+    /// nothing.
+    #[tokio::test]
+    async fn an_attested_report_on_a_status_keyed_pane_records_its_conversation() {
+        let temp = crate::test_temp::tempdir().unwrap();
+        let state_dir = temp.path().join("state");
+        std::fs::create_dir(&state_dir).unwrap();
+        let registry = Arc::new(AgentPtyRegistry::new());
+        registry.work().install(
+            crate::work_journal::WorkJournal::try_open_with(
+                &state_dir,
+                "run1",
+                &crate::deck_identity::DeckId::generate(),
+                crate::work_journal::JournalOptions::default(),
+            )
+            .unwrap(),
+        );
+        let agent = {
+            let registry = registry.clone();
+            tokio::task::spawn_blocking(move || {
+                registry.spawn_agent(SpawnOptions {
+                    command: Some("/bin/cat"),
+                    env: vec![(DOT_AGENT_DECK_PANE_ID.into(), "agy-pane".into())],
+                    agent_type: Some(crate::event::AgentType::Antigravity),
+                    ..Default::default()
+                })
+            })
+            .await
+            .unwrap()
+            .expect("the spawn publishes")
+        };
+        let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
+        let (event_tx, _) = broadcast::channel(EVENT_BROADCAST_CAPACITY);
+        let report = |session: &str, kind: &str| {
+            let mut payload = line(session, Some("agy-pane"), Some(&agent), kind, None);
+            payload["agent_type"] = "antigravity".into();
+            event_of(payload)
+        };
+        const CONVERSATION: &str = "d4fd8b51-357c-480a-8b07-74da149915f6";
+        let sessions = |registry: &AgentPtyRegistry| {
+            registry.work().drain(Duration::from_secs(5));
+            let read = crate::work_journal::read_journal(&state_dir).unwrap();
+            read.lines
+                .iter()
+                .filter_map(|l| match &l.event {
+                    crate::work_journal::Event::AttemptSession { session, .. } => {
+                        Some(session.clone())
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        state.write().await.register_pane("agy-pane".to_string());
+        // The terminal status: under the pane's id, unattested.
+        let mut status = report("agy-pane", "idle");
+        status.metadata.insert(
+            crate::event::STATUS_SIGNAL_METADATA_KEY.to_string(),
+            crate::event::STATUS_SIGNAL_METADATA_VALUE.to_string(),
+        );
+        ingest_event_unless(&state, &event_tx, &registry, status, false, None, |_| false).await;
+        assert_eq!(
+            state
+                .read()
+                .await
+                .pane_hook_session_id("agy-pane")
+                .as_deref(),
+            Some("agy-pane"),
+            "precondition: the status keyed the pane on its own id"
+        );
+        ingest_event_unless(
+            &state,
+            &event_tx,
+            &registry,
+            report(CONVERSATION, "thinking"),
+            false,
+            None,
+            |_| false,
+        )
+        .await;
+        assert_eq!(sessions(&registry), Vec::<String>::new(), "unattested");
+
+        ingest_event_unless(
+            &state,
+            &event_tx,
+            &registry,
+            report(CONVERSATION, "thinking"),
+            false,
+            Some(&agent),
+            |_| false,
+        )
+        .await;
+        let recorded = sessions(&registry);
+        let pane_session = state.read().await.pane_hook_session_id("agy-pane");
+        registry.shutdown_all();
+        assert_eq!(recorded, [CONVERSATION], "the attested report is recorded");
+        assert_eq!(
+            pane_session.as_deref(),
+            Some("agy-pane"),
+            "the pane's session is left as #532 has it"
         );
     }
 

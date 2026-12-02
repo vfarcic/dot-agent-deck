@@ -1076,6 +1076,16 @@ fn antigravity_placeholder(text: &str) -> bool {
 /// the text does not show ([`Composer::hidden`]). The hint is reported as
 /// `dim`, the placeholder style the profile reads ([`antigravity_placeholder`]).
 ///
+/// #2629, measured on 1.5.21 at 40 and 80 columns: a row holds at most
+/// `cols - 3` characters from the indent ([`antigravity_full_row`]), and a
+/// row broken at a blank holds fewer, since the blank needs a cell. A word
+/// too long for the row is broken at that last cell with nothing between
+/// the parts (`…/bin/dot` then `-agent-deck`), and a word that ends there
+/// carries its following blank to the start of the next row (`   next`). So
+/// a full row joins the next with nothing between, keeping any blank that
+/// row starts with. The deck's own line meets this when its path crosses
+/// the last cell, as a restored pane's 80 columns can make it.
+///
 /// The cursor sits right after the text, or at column 2 of an empty
 /// composer, in every measured frame.
 fn antigravity_composer(grid: &Grid) -> Option<Composer> {
@@ -1088,16 +1098,20 @@ fn antigravity_composer(grid: &Grid) -> Option<Composer> {
     let mut text = grid.text_from(prompt_row, ANTIGRAVITY_INDENT);
     let mut last_row = prompt_row;
     let mut hidden = false;
+    let mut full = antigravity_full_row(grid, prompt_row);
     for row in prompt_row + 1..close {
         let next = grid.text_from(row, 0);
         let indented = next
             .strip_prefix("  ")
-            .filter(|rest| !rest.starts_with(' ') && !rest.is_empty());
+            .filter(|rest| !rest.is_empty() && (full || !rest.starts_with(' ')));
         match indented {
             Some(rest) if !hidden && !text.is_empty() => {
-                text.push(' ');
+                if !full {
+                    text.push(' ');
+                }
                 text.push_str(rest);
                 last_row = row;
+                full = antigravity_full_row(grid, row);
             }
             _ => hidden = true,
         }
@@ -1125,6 +1139,14 @@ fn antigravity_composer(grid: &Grid) -> Option<Composer> {
         cursor_at_end,
         hidden,
     })
+}
+
+/// Whether composer row `row` is full: `cols - 3` characters from
+/// [`ANTIGRAVITY_INDENT`], where `agy` 1.5.21 breaks a word too long for the
+/// row (#2629).
+fn antigravity_full_row(grid: &Grid, row: u16) -> bool {
+    grid.text_from(row, ANTIGRAVITY_INDENT).chars().count()
+        == usize::from(grid.cols.saturating_sub(ANTIGRAVITY_INDENT + 1))
 }
 
 /// The ready screen: the composer framed by two full-width rules, and
@@ -2284,6 +2306,56 @@ pub(crate) mod antigravity_tests {
         assert_eq!(agy.holds(&wrapped, LINE), Some(ComposerText::Exact));
         let unindented = frame(80, &[&format!("> {first}"), &second[1..]], "", (8, 1));
         assert_eq!(agy.holds(&unindented, LINE), Some(ComposerText::Other));
+    }
+
+    /// #2629: `agy` 1.5.21 breaks a word too long for its row at the last
+    /// cell, `cols - 3` characters from the indent, with nothing between the
+    /// parts, and a word that ends there carries its blank to the next row.
+    /// Each frame is one it drew (2026-12-02): the deck's line at 80 columns
+    /// in a restored pane, its path broken inside `dot-agent-deck`, and three
+    /// lines at 40 columns. A short row still joins with one blank, and a
+    /// short row followed by one starting with a blank is not the line.
+    #[test]
+    fn antigravity_hard_broken_rows_join_without_a_blank() {
+        let agy = &ANTIGRAVITY_PROFILE;
+        let deck = "(xaobmc) dot-agent-deck: message m-773bbd4v-be4294498aac3da4 waiting, run: /var/tmp/dad-e2e-1000/dad-tests-3787658-qc1LMa/.tmpVWVo7w/home/.local/bin/dot-agent-deck inbox fetch";
+        let restored = frame(
+            80,
+            &[
+                "> (xaobmc) dot-agent-deck: message m-773bbd4v-be4294498aac3da4 waiting, run:",
+                "  /var/tmp/dad-e2e-1000/dad-tests-3787658-qc1LMa/.tmpVWVo7w/home/.local/bin/dot",
+                "  -agent-deck inbox fetch",
+            ],
+            "",
+            (9, 26),
+        );
+        assert_eq!(agy.holds(&restored, deck), Some(ComposerText::Exact));
+
+        let w = "W".repeat(38);
+        let broken = frame(40, &[&format!("> {}", &w[..37]), "  W"], "", (8, 4));
+        assert_eq!(agy.holds(&broken, &w), Some(ComposerText::Exact));
+
+        let x = format!("{} next", "X".repeat(37));
+        let carried = frame(
+            40,
+            &[&format!("> {}", "X".repeat(37)), "   next"],
+            "",
+            (8, 8),
+        );
+        assert_eq!(agy.holds(&carried, &x), Some(ComposerText::Exact));
+
+        let z = format!("ab {} next", "Z".repeat(33));
+        let soft = frame(
+            40,
+            &[&format!("> ab {}", "Z".repeat(33)), "  next"],
+            "",
+            (8, 7),
+        );
+        assert_eq!(agy.holds(&soft, &z), Some(ComposerText::Exact));
+
+        let short = frame(40, &["> ab", "   next"], "", (8, 8));
+        assert_ne!(agy.holds(&short, "ab  next"), Some(ComposerText::Exact));
+        assert_ne!(agy.holds(&short, "ab next"), Some(ComposerText::Exact));
     }
 
     /// After Ctrl+U `agy` 1.5.9 leaves a blank composer with no hint: empty

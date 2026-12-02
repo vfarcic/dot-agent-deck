@@ -1921,9 +1921,16 @@ fn group_record(gid: u32) -> Option<(Vec<u8>, Vec<Vec<u8>>)> {
         let mut members = Vec::new();
         let mut cursor = record.gr_mem;
         // SAFETY: `gr_mem` is a NULL-terminated array of C strings in `buf`.
+        // Its entries are read unaligned: macOS was seen to place the array at
+        // an address that is not a multiple of 8, and an aligned `buf` does
+        // not settle where in it the array goes.
         unsafe {
-            while !cursor.is_null() && !(*cursor).is_null() {
-                members.push(std::ffi::CStr::from_ptr(*cursor).to_bytes().to_vec());
+            while !cursor.is_null() {
+                let member = cursor.read_unaligned();
+                if member.is_null() {
+                    break;
+                }
+                members.push(std::ffi::CStr::from_ptr(member).to_bytes().to_vec());
                 cursor = cursor.add(1);
             }
         }
