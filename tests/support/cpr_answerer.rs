@@ -18,6 +18,7 @@ pub struct CprAnswerer {
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     answered: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     replies: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    streaming: std::sync::Arc<std::sync::atomic::AtomicBool>,
     size: std::sync::Arc<std::sync::Mutex<(u16, u16)>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
@@ -65,6 +66,8 @@ impl CprAnswerer {
         let answered = Arc::new(AtomicUsize::new(0));
         let replies = Arc::new(Mutex::new(Vec::new()));
         let replies_t = replies.clone();
+        let streaming = Arc::new(AtomicBool::new(false));
+        let streaming_t = streaming.clone();
         let size = Arc::new(Mutex::new((rows, cols)));
         let (stop_t, answered_t, size_t) = (stop.clone(), answered.clone(), size.clone());
         let thread = std::thread::spawn(move || {
@@ -101,6 +104,7 @@ impl CprAnswerer {
                     if kind != KIND_STREAM_OUT {
                         continue;
                     }
+                    streaming_t.store(true, Ordering::Relaxed);
                     let wanted = *size_t.lock().unwrap();
                     if wanted != model_size {
                         dot_agent_deck::vt_grid::set_size(model.screen_mut(), wanted.0, wanted.1);
@@ -156,6 +160,7 @@ impl CprAnswerer {
             stop,
             answered,
             replies,
+            streaming,
             size,
             thread: Some(thread),
         }
@@ -164,6 +169,11 @@ impl CprAnswerer {
     /// How many queries it has answered.
     pub fn answered(&self) -> usize {
         self.answered.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Whether the pane's output has reached it.
+    pub fn streaming(&self) -> bool {
+        self.streaming.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// The replies it has sent, in order.

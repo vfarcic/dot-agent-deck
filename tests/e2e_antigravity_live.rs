@@ -57,8 +57,8 @@ impl Agy {
     /// `launched`: start `agy` as the reviewer role of issue #2642 is started:
     /// behind a line a launcher prints first (`devbox run agy-neon` prints
     /// `Info: Running script …`), in a pane a desktop client shows, whose
-    /// terminal answers what `agy` asks as it starts. The wait lets that
-    /// client attach first. The client stands in for the desktop app.
+    /// terminal answers what `agy` asks as it starts. The launcher waits for
+    /// `agy-go`, written once that client has been sent the pane's output. The client stands in for the desktop app.
     fn start_with_permissions(team: bool, bypass: bool, launched: bool) -> Self {
         let deck = TuiDeck::builder()
             .with_pty_size(220, 60)
@@ -93,7 +93,7 @@ impl Agy {
         let command = common::capability_export_command(&format!(
             "{}exec agy --mode auto {} --model {}",
             if launched {
-                "printf '\\033[33mInfo: \\033[0mRunning script \"agy-neon\" on %s\\r\\n' \"$PWD\"; sleep 3; "
+                "printf '\\033[33mInfo: \\033[0mRunning script \"agy-neon\" on %s\\r\\n' \"$PWD\"; while [ ! -e agy-go ]; do sleep 0.1; done; "
             } else {
                 ""
             },
@@ -146,6 +146,13 @@ impl Agy {
                 XTERM,
             )
         });
+        if let Some(client) = &client {
+            assert!(
+                common::wait_until(Duration::from_secs(30), || client.streaming()),
+                "the client must be attached before agy starts"
+            );
+            std::fs::write(deck.workdir().join("agy-go"), "").unwrap();
+        }
         let token = tokio::runtime::Runtime::new()
             .unwrap()
             .block_on(common::recorded_hook_capability(deck.workdir(), &agent))

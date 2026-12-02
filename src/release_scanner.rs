@@ -32,8 +32,8 @@
 //! measured launch draws it on, so a header-like text drawn on another row and
 //! moved there whole (a scroll, an inserted line) is missed rather than read,
 //! since a moved row is not checked again; for Antigravity, which draws its
-//! start-up screen from wherever the cursor is, any row. Either way the header
-//! itself is read when it is drawn.
+//! start-up screen from wherever the cursor is, also any row that has its logo
+//! where it draws it. Either way the header itself is read when it is drawn.
 //! The scanner works to a budget ([`SCANNER_WORK_PER_PUSH`],
 //! [`SCANNER_WORK_TOTAL`]) counted in [`crate::vt_work`]'s units before each
 //! byte is parsed, so a pane that prints whole-grid operations without pause
@@ -99,18 +99,21 @@ pub enum HeaderRow {
     /// This row only: every measured launch of the agent draws its header
     /// there, so a header-like text elsewhere is not one.
     At(u16),
-    /// Any row, for an agent that draws its start-up screen inline from
-    /// wherever the cursor is, so that whatever a launcher printed first
-    /// moves its header down (issue #2642: `devbox run` prints an `Info:`
-    /// line before `agy`). The column and the text still have to match.
-    Any,
+    /// Any row whose logo is where the agent draws it: `glyph` at `col`, `up`
+    /// rows above the header. For an agent that draws its start-up screen from
+    /// wherever the cursor is, so that what a launcher printed first moves its
+    /// header down (issue #2642). The same words without that glyph, as in a
+    /// file or a reply that quotes a version, are not the header.
+    BesideLogo { up: u16, col: u16, glyph: char },
 }
 
 impl HeaderRow {
-    fn admits(self, row: u16) -> bool {
+    fn admits(self, screen: &vt100::Screen, row: u16) -> bool {
         match self {
             HeaderRow::At(at) => at == row,
-            HeaderRow::Any => true,
+            HeaderRow::BesideLogo { up, col, glyph } => row
+                .checked_sub(up)
+                .is_some_and(|logo| cell_char(screen, logo, col) == Some(glyph)),
         }
     }
 }
@@ -149,15 +152,26 @@ pub const VERSION_CHARS_MAX: usize = 64;
 /// columns, in a fresh pane and in its redraws after two resizes: a blank
 /// row, then `Antigravity CLI 1.5.9` at row 1, column 18, right of its logo,
 /// left with a bare line feed (`agy` runs its terminal raw).
-///
-/// Read on any row (issue #2642): `agy` draws its start-up screen inline from
-/// the cursor (`CR ESC[J LF`), so it lands on row 1 only when nothing was
-/// printed before it. Measured on 1.5.21 on 2026-12-02: `devbox run agy-neon`
-/// prints its `Info:` line first and the header sits on row 2; after a resize
-/// `agy` clears the screen and redraws it on row 1.
 pub const ANTIGRAVITY_HEADER: HeaderRecogniser = HeaderRecogniser {
     agent: AgentType::Antigravity,
-    row: HeaderRow::Any,
+    row: HeaderRow::At(1),
+    col: 18,
+    text: "Antigravity CLI ",
+    end: VersionEnd::BlankPassed,
+};
+
+/// The same header on another row (issue #2642): `agy` draws its start-up
+/// screen from the cursor (`CR ESC[J LF`), so it lands on row 1 only when
+/// nothing was printed before it. Measured on 1.5.21 on 2026-12-02: under
+/// `devbox run agy-neon`, which prints its `Info:` line first, the header sits
+/// on row 2, beside its logo's first row, a `▄` from column 6.
+pub const ANTIGRAVITY_LAUNCHED_HEADER: HeaderRecogniser = HeaderRecogniser {
+    agent: AgentType::Antigravity,
+    row: HeaderRow::BesideLogo {
+        up: 0,
+        col: 6,
+        glyph: '▄',
+    },
     col: 18,
     text: "Antigravity CLI ",
     end: VersionEnd::BlankPassed,
@@ -165,14 +179,16 @@ pub const ANTIGRAVITY_HEADER: HeaderRecogniser = HeaderRecogniser {
 
 /// Antigravity's header under its logo (issue #2642), measured on `agy`
 /// 1.5.21 on 2026-12-02: with a folder too long to sit beside the logo it
-/// draws the logo's five rows, a blank row, then `Antigravity CLI 1.5.21`
-/// from column 2, ended by `CR LF`. Seen with a 122-character folder at 120
-/// columns, 110 at 120, 95 at 100 and 52 at 60 and 65; a 52-character folder
-/// at 69 to 72 columns, 64 at 80 and 85 and 122 at 175 stayed beside the logo
-/// ([`ANTIGRAVITY_HEADER`]), the folder shortened where it did not fit.
+/// draws the logo's five rows, the last a `▄` from column 2, then a blank row,
+/// then `Antigravity CLI 1.5.21` from column 2, ended by `CR LF`. Seen with a
+/// 122-character folder at 120 columns and a 52-character one at 65.
 pub const ANTIGRAVITY_STACKED_HEADER: HeaderRecogniser = HeaderRecogniser {
     agent: AgentType::Antigravity,
-    row: HeaderRow::Any,
+    row: HeaderRow::BesideLogo {
+        up: 2,
+        col: 2,
+        glyph: '▄',
+    },
     col: 2,
     text: "Antigravity CLI ",
     end: VersionEnd::BlankPassed,
@@ -183,8 +199,14 @@ pub const HEADER_RECOGNISERS: &[HeaderRecogniser] = &[
     CODEX_HEADER,
     CLAUDE_HEADER,
     ANTIGRAVITY_HEADER,
+    ANTIGRAVITY_LAUNCHED_HEADER,
     ANTIGRAVITY_STACKED_HEADER,
 ];
+
+/// The headers read in a shell pane's output between hooks, which holds
+/// whatever the shell printed: each on its one row.
+pub const SHELL_HEADER_RECOGNISERS: &[HeaderRecogniser] =
+    &[CODEX_HEADER, CLAUDE_HEADER, ANTIGRAVITY_HEADER];
 
 /// A cell's text, with an untouched cell read as a blank.
 fn cell_char(screen: &vt100::Screen, row: u16, col: u16) -> Option<char> {
@@ -203,7 +225,7 @@ fn cell_char(screen: &vt100::Screen, row: u16, col: u16) -> Option<char> {
 impl HeaderRecogniser {
     /// The release this header shows on `row`, if the whole pattern is there.
     pub fn read(&self, screen: &vt100::Screen, row: u16) -> Option<Version> {
-        if !self.row.admits(row) {
+        if !self.row.admits(screen, row) {
             return None;
         }
         let mut text = self.text.chars();
@@ -790,14 +812,17 @@ mod antigravity_tests {
         );
     }
 
-    /// The same words in a column neither layout draws them in are not the
-    /// header, on whichever row.
+    /// The same words in a column neither layout draws them in, or off row 1
+    /// with no logo, are not the header.
     #[test]
-    fn antigravity_words_off_the_header_columns_latch_nothing() {
+    fn antigravity_words_that_are_not_the_header_latch_nothing() {
         let mut scanner = ReleaseScanner::new(48, 175, HEADER_RECOGNISERS).unwrap();
         scanner.feed(b"\r\n\r\n\r\n      Antigravity CLI 1.5.9\r\n");
         scanner.feed(b"\x1b[H Antigravity CLI 1.5.9\r\n");
         scanner.feed(b"\x1b[9;20HAntigravity CLI 1.5.9\r\n");
+        // In each layout's column, but with no logo: quoted text.
+        scanner.feed(b"\x1b[12;19HAntigravity CLI 1.5.9\r\n");
+        scanner.feed(b"\x1b[14;3HAntigravity CLI 1.5.9\r\n");
         assert_eq!(scanner.latch(), &ScanLatch::Pending);
     }
 
