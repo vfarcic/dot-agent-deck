@@ -728,6 +728,33 @@ const docsAgents: AgentSession[] = [
   crowdedAgent({ id: "4", displayName: "User-path verification", role: "Open code", cli: "opencode", status: "needs_input", cwd: DOCS_CWD, toolCount: 0, upForMinutes: DOCS_UP_MINUTES.verify, quietForMinutes: DOCS_QUIET_MINUTES, lastUserPrompt: "Walk the checkout path and report failures.", tab: { kind: "dashboard" } }),
 ];
 
+/** Whether the page was opened with `name=value` in its URL. */
+function sceneParam(name: string, value: string): boolean {
+  return typeof window !== "undefined" && new URLSearchParams(window.location.search).get(name) === value;
+}
+
+/**
+ * PRD #1790 — the `docs` agents just after the deck brought them back on its
+ * own (`interrupted=auto-docs`), each idle and up a minute: the Claude Code
+ * and Codex agents in their conversations, and the unit started over, a Devin
+ * because the deck cannot resume one.
+ */
+function autoRestoredDocsAgents(): AgentSession[] {
+  return docsAgents.map((agent) => {
+    const cli = agent.displayName === "User-path verification" ? "devin" : agent.cli;
+    return {
+      ...agent,
+      cli,
+      ...(cli === "devin" ? { role: "Devin" } : {}),
+      ...fixtureAgentIdentity(cli, "idle"),
+      status: "idle",
+      activeTool: undefined,
+      activeToolDetail: undefined,
+      spawnedAtMs: Date.now() - 60_000,
+    };
+  });
+}
+
 /** PRD #2557 — whether the `docs` scene is Fleet's (`fleet-view=1` in the URL). */
 export function fleetViewScene(): boolean {
   return typeof window !== "undefined" && new URLSearchParams(window.location.search).get("fleet-view") === "1";
@@ -1462,6 +1489,19 @@ function upgradeIncompatibleDeck(): DeckSnapshot {
  * agents running (Upgrade asks before stopping them), and the refused remote
  * deck above.
  */
+/**
+ * PRD #1790 — the remote deck's agents in the forecast scene (`forecast=1`):
+ * a Claude Code, which comes back with its conversation, and a Devin, which
+ * the deck can only start over.
+ */
+function forecastRemoteAgents(): AgentSession[] {
+  const standalone = { tab: { kind: "dashboard" as const }, inOrchestration: false, isStartRole: false };
+  return [
+    { ...remoteAgents[0], ...standalone, role: "Claude code", cli: "claude", ...fixtureAgentIdentity("claude", remoteAgents[0].status) },
+    { ...remoteAgents[2], ...standalone, displayName: "Flaky test hunt", role: "Devin", cli: "devin", status: "idle", ...fixtureAgentIdentity("devin", "idle") },
+  ];
+}
+
 function upgradeFleet(): DeckSnapshot[] {
   return [
     fleetDeck(
@@ -1476,7 +1516,7 @@ function upgradeFleet(): DeckSnapshot[] {
     fleetDeck(
       FIXTURE_REMOTE_DAEMON_ID,
       { status: "connected", deckId: FIXTURE_REMOTE_DAEMON_ID, socketPath: FIXTURE_REMOTE_DAEMON_ID, message: "Daemon responding", deckKind: "remote", localOnlyReason: "Replace daemon acts on a process on this machine.", upgradeOffer: FIXTURE_OLDER },
-      remoteAgents,
+      sceneParam("forecast", "1") ? forecastRemoteAgents() : remoteAgents,
       "/home/dev/code/dot-agent-deck",
     ),
     upgradeIncompatibleDeck(),
@@ -1616,7 +1656,12 @@ export function createFixtureSnapshot(state: FixtureState = "connected"): DeckSn
     ? [...docsAgents, ...treeAgents].map((agent) => ({ ...agent, worktree: "storefront", ...(agent.displayName === "Contract review" ? { transcript: DOCS_REVIEW_TRANSCRIPT } : {}) }))
     : state === "docs" && fleetViewScene()
       ? fleetViewAgents()
-      : docsAgents;
+      : state === "docs" && sceneParam("interrupted", "auto-docs")
+        ? autoRestoredDocsAgents()
+        /* Held: the deck brought none of them back. */
+        : state === "docs" && sceneParam("interrupted", "auto-held")
+          ? []
+          : docsAgents;
   const fleet = messagingParam === "attention" ? docsAttentionAgents : messaging ? docsMessagingAgents : state === "empty" ? [] : state === "crowded" ? crowdedAgents : state === "docs" ? docsInScene : state === "docs-question" ? docsQuestionAgents : state === "docs-restart" ? docsRestartAgents : agents;
   // The docs scenario carries only what its screenshots show, so nothing from
   // the demo run (its worktree, stages, handoffs, evidence) leaks into one.

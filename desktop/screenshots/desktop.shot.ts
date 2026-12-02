@@ -618,14 +618,13 @@ desktopScenario("interrupted-work", async (page) => {
 });
 
 // PRD #1790 — the daemon brought the `docs` agents back on its own after a
-// restart (`interrupted=auto-docs`): the two Claude Code agents with their
-// conversations, the Codex and the OpenCode unit started over, the unit's
-// saved task held. The corner notice says so, as the TUI's footer does.
+// restart (`interrupted=auto-docs`): the two Claude Code agents and the Codex
+// with their conversations, the Devin unit started over, its saved task held. The corner notice says so, as the TUI's footer does.
 desktopScenario("auto-restore-notice", async (page) => {
   await overview(page, "docs", "&interrupted=auto-docs");
   const toast = page.getByTestId("restart-toast");
-  await expect(toast).toContainText("The deck restarted. Back with their conversations, waiting for you: Plan / architecture, Contract review.");
-  await expect(toast).toContainText("Started over without their conversations: Desktop implementation, User-path verification.");
+  await expect(toast).toContainText("The deck restarted. Back with their conversations, waiting for you: Plan / architecture, Desktop implementation, Contract review.");
+  await expect(toast).toContainText("Started over without their conversations: User-path verification.");
   await expect(page.locator(".overview-row")).toHaveCount(4);
 });
 
@@ -634,6 +633,7 @@ desktopScenario("auto-restore-notice", async (page) => {
 desktopScenario("auto-restore-held", async (page) => {
   await overview(page, "docs", "&interrupted=auto-held");
   await expect(page.getByTestId("restart-toast")).toContainText("The deck stopped unexpectedly soon after it last restored agents, so this time it did not bring them back.");
+  await expect(page.locator(".overview-row")).toHaveCount(0);
 });
 
 // PRD #1790 decision D4 — the started-over unit's row offers Send saved task.
@@ -669,8 +669,8 @@ desktopScenario("restart-forecast", async (page) => {
   await buildBox.getByTestId("daemon-upgrade").click();
   await page.getByTestId("upgrade-start").click();
   await expect(page.getByTestId("upgrade-decision")).toBeVisible();
-  await expect(page.getByTestId("upgrade-at-stake")).toContainText("will not come back");
-  await expect(page.getByTestId("upgrade-at-stake")).toContainText("starts over without its conversation; its saved task is not sent");
+  await expect(page.getByTestId("upgrade-at-stake")).toContainText("back with its conversation, waiting for you");
+  await expect(page.getByTestId("upgrade-at-stake")).toContainText("starts over without its conversation; its saved task is not sent. The agent cannot be restored with its conversation yet.");
 });
 
 // PRD #1790 review R10 — Stop daemon refused, in the TUI's words: a live
@@ -683,10 +683,10 @@ desktopScenario("stop-refusal", async (page) => {
   const summary = "daemon has 2 managed agent(s) running; pass --force to terminate them";
   const heldBy = [
     "reviewer — starts over without its conversation; its saved task is not sent. The agent cannot be restored with its conversation yet.",
-    "scratch-shell — will not come back. The deck has no record of how the agent was started.",
+    "scratch-shell — will not come back. The pane ran a shell, not an agent, so there is no conversation to restore.",
   ];
   const agents = [
-    { id: "7", displayName: "reviewer", agentType: "opencode", status: "idle" },
+    { id: "7", displayName: "reviewer", agentType: "devin", status: "idle" },
     { id: "8", displayName: "scratch-shell", agentType: "shell", status: "idle" },
   ];
   const snapshot = {

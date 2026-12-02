@@ -138,8 +138,8 @@ function savedTaskAgent(automatic: FixtureAutomatic | undefined): string | undef
  * `held` after a crash loop; `started-over`, a unit started over whose
  * saved task waits for Send saved task (`sent` once it was sent); or `docs`,
  * the `docs` state's agents as the docs screenshots show them: the two
- * Claude Code agents back with their conversations, the Codex and the
- * OpenCode unit started over, the unit's saved task held.
+ * Claude Code agents and the Codex back with their conversations, the Devin
+ * unit started over, its saved task held.
  */
 function fixtureAutoRestore(automatic: FixtureAutomatic, process: string, sent: boolean): AutoRestoreStatus {
   if (automatic === "held") return { process, phase: "held", claimed: [], outcomes: [], held: { reason: "crash-after-restore", of_run: "fixture-crashed-run" } };
@@ -150,8 +150,8 @@ function fixtureAutoRestore(automatic: FixtureAutomatic, process: string, sent: 
       claimed: ["fixture-run/1", "fixture-run/2", "fixture-run/3", "fixture-run/4"],
       outcomes: [
         { attempt: "fixture-run/1", name: "Plan / architecture", outcome: "restored", successor_agent: "1" },
+        { attempt: "fixture-run/2", name: "Desktop implementation", outcome: "restored", successor_agent: "2" },
         { attempt: "fixture-run/3", name: "Contract review", outcome: "restored", successor_agent: "3" },
-        { attempt: "fixture-run/2", name: "Desktop implementation", outcome: "started_over", reason: "agent-cannot-resume", successor_agent: "2" },
         { attempt: "fixture-run/4", name: "User-path verification", outcome: "started_over", reason: "agent-cannot-resume", successor_agent: FIXTURE_DOCS_SAVED_TASK_AGENT, ...(sent ? {} : { saved_task_held: true }) },
       ],
     };

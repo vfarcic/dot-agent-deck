@@ -2881,8 +2881,8 @@ const FIXTURE_PASTED_PATH_REFUSAL = "enter an absolute directory path, without c
 /**
  * PRD #1790 — `forecast=1` on the `upgrade` preview: the restart question
  * says what becomes of each agent, as a daemon with automatic restore does.
- * Claude Code comes back with its conversation, an agent the deck cannot
- * resume starts over, and an orchestration's role or a pane with no agent
+ * An agent the deck can resume comes back with its conversation, one it
+ * cannot starts over, and an orchestration's role or a pane with no agent
  * does not come back.
  */
 const fixtureForecast = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("forecast") === "1";
@@ -2891,7 +2891,7 @@ function fixtureComesBack(agent: Pick<AgentSession, "agentType" | "inOrchestrati
   /* An orchestration's roles do not come back on their own yet. */
   if (agent.inOrchestration || agent.tab.kind === "orchestration") return { kind: "none", reason: "orchestration-later" };
   const agentType = agent.agentType;
-  if (agentType === "claude_code") return { kind: "conversation" };
+  if (agentType === "claude_code" || agentType === "codex" || agentType === "open_code" || agentType === "pi") return { kind: "conversation" };
   if (agentType === undefined || agentType === "none") return { kind: "none", reason: "default-shell" };
   return { kind: "start_over", reason: "agent-cannot-resume" };
 }
