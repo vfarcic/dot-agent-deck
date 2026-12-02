@@ -7756,8 +7756,8 @@ async fn handle_connection(
             // The two inputs the refusal reads, from the same sources the
             // `ListAgents` arm above reads them from. Deliberately not a second
             // derivation of either: if these drifted from that arm, the wire
-            // stop and the CLI stop — which reads exactly that reply — would
-            // start disagreeing about whether a deck is safe to stop, and a
+            // stop and the CLI's pid path — which reads exactly that reply —
+            // would start disagreeing about whether a deck is safe to stop, and a
             // guard that disagrees with the guard beside it is worse than
             // either alone.
             let agent_ids: Vec<String> =

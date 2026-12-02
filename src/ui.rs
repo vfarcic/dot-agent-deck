@@ -12204,11 +12204,6 @@ fn close_tab_by_index(
     ui.mark_session_dirty();
 }
 
-/// PRD #1790 review N5: what Stop says when the daemon did not answer whether
-/// stopping is safe; [`STOP_ANYWAY_HINT`] follows it.
-const STOP_UNCHECKED: &str =
-    "The deck could not check whether a stop is safe, so it stopped nothing.";
-
 /// PRD #92 F1 / PRD #80 M5: finalise Stop — tell the daemon to terminate every
 /// managed agent and exit. Returns [`Flow::Break`] on success (the TUI's outer
 /// loop unwinds into the normal session-save + exit path); on a shutdown error
@@ -12243,7 +12238,7 @@ fn perform_stop_and_quit(ui: &mut UiState, pane: &dyn PaneController) -> Flow {
         Some(Ok(crate::embedded_pane::GuardedStop::Unchecked(reason))) => {
             tracing::warn!(%reason, "stop not sent: the daemon did not answer the capability query");
             ui.status_message = Some((
-                format!("{STOP_UNCHECKED} {STOP_ANYWAY_HINT}"),
+                format!("{} {STOP_ANYWAY_HINT}", crate::daemon_stop::STOP_UNCHECKED),
                 std::time::Instant::now(),
             ));
             ui.mode = UiMode::Normal;
@@ -14387,6 +14382,57 @@ enum SavedRestore {
     ),
     /// Review N2: only plain shells start ([`crate::auto_restore::plain_shell`]).
     ShellsOnly,
+    /// Review F4: the daemon already runs agents and which of them its
+    /// automatic restore brought back is not known, so of the saved workspace
+    /// only the plain shells that are not running start
+    /// ([`missing_saved_shells`]).
+    MissingShells,
+}
+
+/// PRD #1790 review F4: which of `saved`'s panes are plain shells that none of
+/// the `running` panes is, by position. A running pane of the same folder
+/// counts as a saved shell when it has its name too, whatever runs in it
+/// (a saved workspace records no command for a pane it got from the daemon),
+/// and otherwise when no agent is known to run in it; each counts once.
+fn missing_saved_shells(
+    saved: &[config::SavedPane],
+    running: &[crate::embedded_pane::HydratedPane],
+) -> HashSet<usize> {
+    let mut left: Vec<_> = running
+        .iter()
+        .filter(|pane| pane.tab_membership.is_none())
+        .collect();
+    let mut missing: Vec<usize> = saved
+        .iter()
+        .enumerate()
+        .filter(|(_, pane)| {
+            pane.orchestration.is_none() && crate::auto_restore::plain_shell(Some(&pane.command))
+        })
+        .map(|(index, _)| index)
+        .collect();
+    for by_name in [true, false] {
+        missing.retain(|index| {
+            let pane = &saved[*index];
+            let found = left.iter().position(|run| {
+                run.cwd.as_deref() == Some(pane.dir.as_str())
+                    && if by_name {
+                        run.display_name.as_deref() == Some(pane.name.as_str())
+                    } else {
+                        run.agent_type
+                            .as_ref()
+                            .is_none_or(|kind| *kind == AgentType::None)
+                    }
+            });
+            match found {
+                Some(found) => {
+                    left.remove(found);
+                    false
+                }
+                None => true,
+            }
+        });
+    }
+    missing.into_iter().collect()
 }
 
 /// [`SavedRestore`] for a list or launch records that could not be read:
@@ -14400,10 +14446,13 @@ fn saved_restore_unread(auto_restores: Option<bool>) -> SavedRestore {
     }
 }
 
-/// PRD #1790 §1.5 and review N4: the deferral to apply the saved workspace
-/// with although the daemon already runs agents, because every one of them is
-/// one its automatic restore brought back or is bringing back; `None` to
-/// leave the workspace to the daemon.
+/// PRD #1790 §1.5 and review N4: what to apply of the saved workspace although
+/// the daemon already runs agents. Its deferral when every one of them is one
+/// the automatic restore brought back or is bringing back; its missing plain
+/// shells (review F4) when that cannot be told: the list, the launch records or
+/// the agents could not be read, the restore is still running, or the agents
+/// that ran have ended. `None` to leave the workspace to the daemon: it did not
+/// bring anything back on its own, or someone else started an agent since.
 ///
 /// The list and the agents are two reads, so an agent that started between
 /// them is in no status yet: the status is read again before an agent that
@@ -14413,14 +14462,24 @@ fn automatic_restore_hydration(
     mut deferral: impl FnMut() -> SavedRestore,
     mut records: impl FnMut() -> Option<Vec<crate::agent_pty::AgentRecord>>,
 ) -> Option<SavedRestore> {
-    let SavedRestore::Defer(..) = deferral() else {
-        return None;
+    // A daemon that answered and brought nothing back, or an older one, is
+    // `All`: what it runs is not the automatic restore's.
+    let unclassified = |restore: SavedRestore| match restore {
+        SavedRestore::All => None,
+        _ => Some(SavedRestore::MissingShells),
     };
+    match deferral() {
+        SavedRestore::Defer(..) => {}
+        other => return unclassified(other),
+    }
     for read in 0..HYDRATION_READS {
-        let records = records()?;
+        let Some(records) = records() else {
+            return Some(SavedRestore::MissingShells);
+        };
         // The status as it is once those agents were listed.
-        let SavedRestore::Defer(list, launches) = deferral() else {
-            return None;
+        let (list, launches) = match deferral() {
+            SavedRestore::Defer(list, launches) => (list, launches),
+            other => return unclassified(other),
         };
         if hydration_is_automatic_restore(&list, &records) {
             return Some(SavedRestore::Defer(list, launches));
@@ -14431,13 +14490,42 @@ fn automatic_restore_hydration(
             .is_some_and(|auto| auto.phase == crate::interrupted_work::AutoRestorePhase::Running);
         // Settled: one more look, in case an agent it listed ended meanwhile.
         if !running && read > 0 {
-            return None;
+            // Every agent it ran has ended, so none of them holds the
+            // workspace.
+            let ended = records.is_empty() && list.auto_restore.is_some();
+            return ended.then_some(SavedRestore::MissingShells);
         }
         if running && read + 1 < HYDRATION_READS {
             std::thread::sleep(std::time::Duration::from_millis(200));
         }
     }
-    None
+    Some(SavedRestore::MissingShells)
+}
+
+/// [`automatic_restore_hydration`] for the saved workspace `saved`: a workspace
+/// with no plain pane has nothing to apply, and one whose plain panes are all
+/// shells has no agent to defer, so of it the missing shells start.
+fn saved_restore_beside_agents(
+    saved: &config::SavedSession,
+    deferral: impl FnMut() -> SavedRestore,
+    records: impl FnMut() -> Option<Vec<crate::agent_pty::AgentRecord>>,
+) -> Option<SavedRestore> {
+    if !saved.panes.iter().any(|pane| pane.orchestration.is_none()) {
+        return None;
+    }
+    let restore = automatic_restore_hydration(deferral, records)?;
+    Some(match restore {
+        SavedRestore::Defer(..) if !has_saved_command(saved) => SavedRestore::MissingShells,
+        other => other,
+    })
+}
+
+/// Whether `saved` has a plain pane that records a command.
+fn has_saved_command(saved: &config::SavedSession) -> bool {
+    saved
+        .panes
+        .iter()
+        .any(|pane| pane.orchestration.is_none() && !pane.command.is_empty())
 }
 
 /// The most times [`automatic_restore_hydration`] reads the agents and the
@@ -14459,13 +14547,14 @@ const HYDRATION_READS: usize = 5;
 /// random bits, so a record of another deck's (a remote daemon's) matches
 /// nothing.
 fn saved_restore_deferral(saved: &config::SavedSession) -> SavedRestore {
-    if !saved
-        .panes
-        .iter()
-        .any(|pane| pane.orchestration.is_none() && !pane.command.is_empty())
-    {
+    if !has_saved_command(saved) {
         return SavedRestore::All;
     }
+    ask_saved_restore()
+}
+
+/// [`saved_restore_deferral`]'s question to the daemon.
+fn ask_saved_restore() -> SavedRestore {
     let answered = tokio::runtime::Handle::try_current()
         .map_err(|error| format!("no async runtime to ask the daemon on: {error}"))
         .map(|handle| {
@@ -14586,8 +14675,163 @@ mod saved_restore_tests {
         let person =
             automatic_restore_hydration(|| status("settled", &[]), || Some(vec![agent("7")]));
         assert_eq!(person, None);
-        let unread = automatic_restore_hydration(|| status("running", &["7"]), || None);
-        assert_eq!(unread, None);
+    }
+
+    fn saved(name: &str, dir: &str, command: &str) -> config::SavedPane {
+        config::SavedPane {
+            dir: dir.into(),
+            name: name.into(),
+            command: command.into(),
+            mode: None,
+            orchestration: None,
+        }
+    }
+
+    fn session(panes: &[config::SavedPane]) -> config::SavedSession {
+        config::SavedSession {
+            panes: panes.to_vec(),
+            ..Default::default()
+        }
+    }
+
+    fn mixed() -> config::SavedSession {
+        session(&[
+            saved("coder", "/repo", "claude"),
+            saved("shell", "/repo", ""),
+        ])
+    }
+
+    /// Review F4, the list or the launch records: not read at first.
+    #[test]
+    fn an_unread_list_still_starts_the_missing_shells() {
+        let restore = saved_restore_beside_agents(
+            &mixed(),
+            || SavedRestore::ShellsOnly,
+            || Some(vec![agent("7")]),
+        );
+        assert_eq!(restore, Some(SavedRestore::MissingShells));
+    }
+
+    /// Review F4, the list or the launch records: not read the second time.
+    #[test]
+    fn a_status_lost_between_reads_still_starts_the_missing_shells() {
+        let reads = Cell::new(0);
+        let restore = saved_restore_beside_agents(
+            &mixed(),
+            || {
+                reads.set(reads.get() + 1);
+                match reads.get() {
+                    1 => status("running", &["7"]),
+                    _ => SavedRestore::ShellsOnly,
+                }
+            },
+            || Some(vec![agent("7")]),
+        );
+        assert_eq!(restore, Some(SavedRestore::MissingShells));
+    }
+
+    /// Review F4: the agents could not be listed.
+    #[test]
+    fn a_failed_agent_read_still_starts_the_missing_shells() {
+        let restore = saved_restore_beside_agents(&mixed(), || status("running", &["7"]), || None);
+        assert_eq!(restore, Some(SavedRestore::MissingShells));
+    }
+
+    /// Review F4: the successor hydrated at startup ended before the agents
+    /// were listed.
+    #[test]
+    fn an_ended_successor_still_starts_the_missing_shells() {
+        for phase in ["running", "settled"] {
+            let restore =
+                saved_restore_beside_agents(&mixed(), || status(phase, &[]), || Some(Vec::new()));
+            assert_eq!(restore, Some(SavedRestore::MissingShells), "{phase}");
+        }
+    }
+
+    /// Review F4: the restore is still running after the last read.
+    #[test]
+    fn an_agent_never_classified_still_starts_the_missing_shells() {
+        let restore = saved_restore_beside_agents(
+            &mixed(),
+            || status("running", &[]),
+            || Some(vec![agent("7")]),
+        );
+        assert_eq!(restore, Some(SavedRestore::MissingShells));
+    }
+
+    /// Review F4: a workspace of shells only asks too, and starts the missing
+    /// ones; one with no plain pane starts nothing.
+    #[test]
+    fn saved_shells_with_no_command_start_beside_the_restored_agents() {
+        let restored = || status("settled", &["7"]);
+        let agents = || Some(vec![agent("7")]);
+        let shells = session(&[saved("shell", "/repo", "")]);
+        assert_eq!(
+            saved_restore_beside_agents(&shells, restored, agents),
+            Some(SavedRestore::MissingShells)
+        );
+        assert_eq!(
+            saved_restore_beside_agents(&mixed(), restored, agents),
+            Some(restored()),
+            "agent panes are deferred one by one"
+        );
+        assert_eq!(
+            saved_restore_beside_agents(&session(&[]), restored, agents),
+            None
+        );
+    }
+
+    /// Review F4: a daemon that brought nothing back, or an older one, owns
+    /// the workspace as before.
+    #[test]
+    fn a_daemon_that_restored_nothing_keeps_the_workspace() {
+        let restore =
+            saved_restore_beside_agents(&mixed(), || SavedRestore::All, || Some(vec![agent("7")]));
+        assert_eq!(restore, None);
+    }
+
+    fn pane(name: &str, dir: &str, kind: Option<AgentType>) -> crate::embedded_pane::HydratedPane {
+        crate::embedded_pane::HydratedPane {
+            pane_id: name.into(),
+            agent_id: name.into(),
+            display_name: Some(name.into()),
+            cwd: Some(dir.into()),
+            tab_membership: None,
+            agent_type: kind,
+            live: None,
+            orchestrator_context_path: None,
+            incarnation: crate::daemon_client::Incarnation::UNNAMED,
+        }
+    }
+
+    /// Review F4: a saved shell that is running does not start again, each
+    /// running pane accounts for one, and an agent is not a shell.
+    #[test]
+    fn only_saved_shells_that_are_not_running_are_missing() {
+        let panes = [
+            saved("coder", "/repo", "claude"),
+            saved("one", "/repo", ""),
+            saved("two", "/repo", "bash"),
+            saved("logs", "/repo", "tail -f log"),
+            saved("other", "/other", ""),
+        ];
+        let missing = |running: &[crate::embedded_pane::HydratedPane]| {
+            let mut missing: Vec<_> = missing_saved_shells(&panes, running).into_iter().collect();
+            missing.sort_unstable();
+            missing
+        };
+        assert_eq!(missing(&[]), vec![1, 2, 4]);
+        let coder = pane("coder", "/repo", Some(AgentType::ClaudeCode));
+        assert_eq!(missing(std::slice::from_ref(&coder)), vec![1, 2, 4]);
+        let two = pane("two", "/repo", None);
+        assert_eq!(missing(&[coder.clone(), two.clone()]), vec![1, 4]);
+        // Renamed, it is still a shell of that folder.
+        let renamed = pane("renamed", "/repo", Some(AgentType::None));
+        assert_eq!(missing(&[coder, renamed]), vec![2, 4]);
+        // Saved without its command, an agent that is back under its name is
+        // no missing shell.
+        let back = pane("one", "/repo", Some(AgentType::ClaudeCode));
+        assert_eq!(missing(&[back]), vec![2, 4]);
     }
 }
 
@@ -16132,6 +16376,8 @@ pub fn run_tui(
     // it back on `list_agents`). Empty on the daemon-empty path. Consumed
     // by `SavedFocus::retain_pane_ids` at the restore seam after both blocks.
     let mut daemon_pane_ids: HashSet<String> = HashSet::new();
+    // PRD #1790 review F4: what the daemon ran then, for `missing_saved_shells`.
+    let mut hydrated_panes: Vec<crate::embedded_pane::HydratedPane> = Vec::new();
 
     // PRD #76 M2.x / M2.11: in external-daemon mode the daemon may already
     // own live agents from a previous TUI session (the user ssh-disconnected
@@ -16149,6 +16395,7 @@ pub fn run_tui(
     // metadata intact — no separate persistence file is required.
     if let Some(embedded) = pane.as_any().downcast_ref::<EmbeddedPaneController>() {
         let hydrated = embedded.hydrate_from_daemon();
+        hydrated_panes = hydrated.clone();
         daemon_pane_ids.extend(hydrated.iter().map(|h| h.pane_id.clone()));
         for h in &hydrated {
             let mut st = state.blocking_write();
@@ -16569,21 +16816,18 @@ pub fn run_tui(
     let mut preread: Option<(config::SavedSession, SavedRestore)> = None;
     if !apply_snapshot {
         let saved = config::SavedSession::load();
-        if let Some(deferral) = automatic_restore_hydration(
-            || saved_restore_deferral(&saved),
-            || {
-                let client = crate::daemon_client::DaemonClient::new(
-                    crate::endpoint_resolve::client_attach_socket_path(),
-                );
-                tokio::runtime::Handle::try_current()
-                    .ok()?
-                    .block_on(async {
-                        tokio::time::timeout(SAVED_RESTORE_LIST_TIMEOUT, client.list_agents()).await
-                    })
-                    .ok()?
-                    .ok()
-            },
-        ) {
+        if let Some(deferral) = saved_restore_beside_agents(&saved, ask_saved_restore, || {
+            let client = crate::daemon_client::DaemonClient::new(
+                crate::endpoint_resolve::client_attach_socket_path(),
+            );
+            tokio::runtime::Handle::try_current()
+                .ok()?
+                .block_on(async {
+                    tokio::time::timeout(SAVED_RESTORE_LIST_TIMEOUT, client.list_agents()).await
+                })
+                .ok()?
+                .ok()
+        }) {
             apply_snapshot = true;
             preread = Some((saved, deferral));
         }
@@ -16615,7 +16859,16 @@ pub fn run_tui(
         // so we can land on it (start cursor) after the loop rather than snapping
         // back to the dashboard — mirroring the hydration block's landing logic.
         let mut first_restored_orch_tab: Option<usize> = None;
-        for saved_pane in &saved.panes {
+        let missing_shells = matches!(restore_deferral, SavedRestore::MissingShells)
+            .then(|| missing_saved_shells(&saved.panes, &hydrated_panes));
+        for (index, saved_pane) in saved.panes.iter().enumerate() {
+            // PRD #1790 review F4: nothing else of the workspace.
+            if missing_shells
+                .as_ref()
+                .is_some_and(|missing| !missing.contains(&index))
+            {
+                continue;
+            }
             let dir = std::path::Path::new(&saved_pane.dir);
             if !dir.is_dir() {
                 ui.session_warnings.push(format!(

@@ -1648,11 +1648,12 @@ impl WireDaemonPort {
     /// cover what the stop would actually take down: an agent started while
     /// the question was open would be stopped unnamed. So no one is asked.
     /// The unforced [`run_daemon_stop`](crate::daemon_stop::run_daemon_stop)
-    /// lists the daemon's agents and orchestration roles itself immediately
-    /// before it signals, and refuses if there are any; that refusal becomes
+    /// has a daemon that advertises the guarded stop decide for itself, and
+    /// otherwise lists the daemon's agents and orchestration roles immediately
+    /// before it signals; either refusal becomes
     /// [`NotRestartedReason::OlderDaemonBusy`], naming them.
     ///
-    /// **Residual window:** between that listing and the signal (one local
+    /// **Residual window:** where it signals, between that listing and the signal (one local
     /// round trip, then the signal) an agent can still be started by another
     /// client or a schedule, and it is stopped with the daemon. An older
     /// daemon has no way to freeze new starts, so this narrows the window

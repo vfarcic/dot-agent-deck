@@ -1100,8 +1100,9 @@ fn listing_options(response: &AttachResponse) -> bool {
 /// #1073). `wire_stop` is whether the deck's `Hello` advertised
 /// `AttachRequest::StopDaemon`.
 ///
-/// The local deck is always stoppable: `stop_daemon_action` falls back to the
-/// pid stop, which reaches a daemon of any version. A remote deck has only the
+/// The local deck is always offered the stop: `stop_daemon_action` falls back
+/// to `run_daemon_stop`, whose pid stop reaches a daemon older than the verb.
+/// A remote deck has only the
 /// wire verb — the pid stop over a forwarded socket would signal the local
 /// `ssh` client (PRD #741 M2) — so one that predates it cannot be stopped from
 /// here. The sentence says what to do instead and leaves the verb's name out,
@@ -6610,6 +6611,59 @@ mod tests {
             "the selected local deck is still answering"
         );
         assert_eq!(on_local, vec![(local_agent, None)], "and keeps its agent");
+    }
+
+    /// Scenario (PRD #1790 review F3): Stop daemon on the local deck, whose
+    /// daemon fails the capability query. It is sent nothing but the question,
+    /// and the action says the stop could not be checked and how to stop
+    /// anyway, as the TUI's Stop does. A regression to the pid stop takes this
+    /// test process down: the scripted daemon is in it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_local_stop_that_cannot_be_checked_stops_nothing() {
+        use dot_agent_deck::daemon_protocol::{KIND_REQ, KIND_RESP, read_frame, write_frame};
+        let _selection = crate::dto::SELECTION_LOCK.lock().await;
+        let (dir, socket) = scratch_socket("1790-stop-unchecked");
+        let listener = crate::test_listener::bind_owner_only(&socket).expect("bind the deck");
+        let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let server = {
+            let sent = Arc::clone(&sent);
+            tokio::spawn(async move {
+                while let Ok(mut stream) = listener.accept().await {
+                    let Ok(Some((kind, payload))) = read_frame(&mut stream).await else {
+                        continue;
+                    };
+                    let request: serde_json::Value =
+                        serde_json::from_slice(&payload).unwrap_or_default();
+                    sent.lock().unwrap().push((kind, request["op"].clone()));
+                    let reply = serde_json::to_vec(&AttachResponse::err("not now")).unwrap();
+                    let _ = write_frame(&mut stream, KIND_RESP, &reply).await;
+                }
+            })
+        };
+        let _local_deck = crate::local_deck::test_override::point_local_deck_at(&socket);
+        crate::dto::apply_settings_selection(&crate::settings::DesktopSettings::default());
+        let state = crate::terminal::DesktopState::default();
+        let deck = deck_wire_id(&Endpoint::Local(LocalEndpoint::at(&socket)));
+        let stopped = crate::stop_daemon_action(&state, &deck, false).await;
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert_eq!(
+            stopped.expect_err("the stop is refused").message(),
+            format!(
+                "{} {}",
+                dot_agent_deck::daemon_stop::STOP_UNCHECKED,
+                dot_agent_deck::daemon_stop::STOP_ANYWAY_HINT
+            )
+        );
+        let sent = sent.lock().unwrap();
+        assert!(!sent.is_empty(), "the daemon was asked");
+        assert!(
+            sent.iter()
+                .all(|(kind, op)| *kind == KIND_REQ && op == "hello"),
+            "and sent nothing else: {sent:?}"
+        );
     }
 
     /// Scenario (issue #1073): which decks say Stop daemon cannot act on them.

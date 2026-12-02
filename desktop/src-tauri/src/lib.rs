@@ -6373,10 +6373,13 @@ async fn worktree_close_preview_on(
 ///   deck advertises it. The daemon runs the #770 refusal itself and stops
 ///   itself, so nothing here reads a pid or sends a signal — which is why it
 ///   is the only path that reaches a remote deck.
-/// - **The pid stop** ([`run_daemon_stop`]) for a local deck that predates the
-///   verb or does not answer the handshake, and for a forced stop of a local
-///   deck: escalating past a graceful stop needs a signal, which a caller on the
-///   wire does not have.
+/// - **[`run_daemon_stop`]** for a local deck whose handshake or capability
+///   query did not say it has the verb. It asks the daemon itself (PRD #1790
+///   review F3): the wire verb when the daemon advertises it, the pid stop for
+///   one that answered without it, "no daemon was running" when none is there,
+///   and a refusal when the daemon did not answer. A forced stop of a local
+///   deck is its pid stop too: escalating past a graceful stop needs a signal,
+///   which a caller on the wire does not have.
 /// - **A refusal** for a remote deck without the verb. The pid path takes a
 ///   `LocalEndpoint`, and over a forwarded socket its peer-credential lookup
 ///   would name the local `ssh` client (PRD #741 M2), so there is nothing safe
@@ -6405,8 +6408,8 @@ pub(crate) async fn stop_daemon_action(
                     });
                 supported.then_some(daemon)
             }
-            // A local deck that does not answer is the pid path's to report —
-            // "no daemon was running" is its idempotent answer.
+            // A local deck that does not answer is `run_daemon_stop`'s to
+            // report: no daemon was running, or a stop it could not check.
             Err(_) if local.is_some() => None,
             Err(error) => return Err(error.into()),
         },

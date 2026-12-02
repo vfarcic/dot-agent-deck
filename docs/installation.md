@@ -649,7 +649,8 @@ dot-agent-deck daemon stop
 - **No daemon running**: prints `no daemon running` and exits 0.
 - **Managed agents running**: stopping the daemon stops them, and the next daemon brings back on its own the ones it can ([Interrupted Work → What comes back on its own](interrupted-work.md#what-comes-back-on-its-own)). So `daemon stop` goes ahead when every running agent would come back with its conversation. When some would start over or not come back, it refuses, lists their ids and exits non-zero. Close them first, or pass `--force`.
 - **Orchestration roles held**: if the daemon holds [orchestration](orchestration.md) roles whose panes still have a live agent, it refuses and lists each pane id, role and orchestration. The daemon keeps role registrations in memory only, so after a forced stop an agent that survives keeps running but can no longer delegate; its card is marked `orphaned` (see [Session statuses](session-management.md#diagnostic-markers-on-a-card)). Let the orchestration finish, or pass `--force` accepting that.
-- **Shutdown**: sends `SIGTERM` and waits up to 5 seconds for the daemon to stop. If it has not, the command exits non-zero; with `--force` it sends `SIGKILL` instead.
+- **The daemon does not answer**: it stops nothing, says `The deck could not check whether a stop is safe, so it stopped nothing.` and exits non-zero. Try again, or pass `--force`.
+- **Shutdown**: asks the daemon to stop and waits up to 5 seconds. If it has not stopped, the command exits non-zero; with `--force` it kills the daemon instead.
 
 ```bash
 dot-agent-deck daemon stop --force   # stops managed agents and strands live orchestrations

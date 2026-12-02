@@ -249,8 +249,11 @@ impl AutoRestore {
     ///
     /// `false` when the file could not be written: the stop goes on, and the
     /// run counts as not stopped cleanly, so a run that brought agents back
-    /// and was not stable yet holds the next start's automatic restore. A run
-    /// that keeps no file has nothing to record.
+    /// and was not stable yet holds the next start's automatic restore. The
+    /// write can fail after it replaced the file (its directory sync), so the
+    /// file is then written again without the marker, once (review F5); when
+    /// that fails as well, a marker the first write left on disk still counts
+    /// the stop as clean. A run that keeps no file has nothing to record.
     pub fn record_stopped(&self) -> bool {
         let stopped = Stopped {
             how: "stop".into(),
@@ -270,10 +273,18 @@ impl AutoRestore {
             if let Some(file) = self.lock().file.as_mut() {
                 file.stopped = None;
             }
-            tracing::warn!(
-                "automatic restore: this stop could not be recorded, so the next start treats it \
-                 as a crash"
-            );
+            if self.persist() {
+                tracing::warn!(
+                    "automatic restore: this stop could not be recorded, so the next start \
+                     treats it as a crash"
+                );
+            } else {
+                tracing::warn!(
+                    "automatic restore: this stop could not be recorded, nor its record taken \
+                     back; if the record reached the disk, the next start treats the stop as \
+                     clean"
+                );
+            }
         }
         recorded
     }
@@ -466,37 +477,32 @@ impl AutoRestore {
     }
 }
 
-/// Review N2: whether `command` starts a plain shell, which a saved workspace
-/// brings back whatever is interrupted: no command, or a shell's name,
-/// `exec` aside, with at most options that run no script.
+/// Reviews N2 and F2: whether `command` starts a plain shell, which a saved
+/// workspace brings back whatever is interrupted: no command, or the name of an
+/// interactive shell and nothing else.
 pub fn plain_shell(command: Option<&str>) -> bool {
-    use crate::agent_registry::{CommandWord, command_words};
+    let own = std::env::var("SHELL").unwrap_or_default();
+    plain_shell_for(command, own.rsplit('/').next().unwrap_or_default())
+}
+
+/// [`plain_shell`] for a user whose own shell is named `own`. Compared as the
+/// whole text, never split into words: an argument, a redirection, a
+/// substitution, an operator, a quote or a space beside the name makes it
+/// something else.
+fn plain_shell_for(command: Option<&str>, own: &str) -> bool {
     let Some(command) = command.filter(|c| !c.trim().is_empty()) else {
         return true;
     };
-    let words = command_words(command);
-    let mut texts = Vec::new();
-    for word in &words {
-        match word {
-            CommandWord::Text(text) => texts.push(text.as_str()),
-            CommandWord::Separator => return false,
-        }
-    }
-    let rest = match texts.as_slice() {
-        ["exec", rest @ ..] => rest,
-        rest => rest,
+    // The name itself, or it by absolute path.
+    let name = match command.rsplit_once('/') {
+        Some((folder, name)) if folder.is_empty() || folder.starts_with('/') => name,
+        Some(_) => return false,
+        None => command,
     };
-    let Some((program, options)) = rest.split_first() else {
-        return false;
-    };
-    let shell = matches!(
-        program.rsplit('/').next().unwrap_or(program),
-        "sh" | "bash" | "zsh" | "dash" | "ksh" | "ash" | "fish" | "nu" | "elvish" | "pwsh"
-    );
-    shell
-        && options
-            .iter()
-            .all(|option| matches!(*option, "-l" | "-i" | "-il" | "-li" | "--login"))
+    let inert = |c: char| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | '+');
+    command.chars().all(inert)
+        && (matches!(name, "bash" | "zsh" | "sh" | "fish" | "dash" | "ksh")
+            || (!name.is_empty() && name == own))
 }
 
 /// Review N2: a saved workspace's start of `command` in `cwd`, and what the
@@ -2913,27 +2919,76 @@ mod tests {
         );
     }
 
+    /// Reviews N2 and F2: a plain shell is no command, or a shell's name alone;
+    /// text the shell that reads the command would act on makes it something
+    /// else, whatever the first word is.
     #[test]
-    fn a_plain_shell_is_a_shell_that_runs_no_script() {
+    fn a_plain_shell_is_a_shells_name_and_nothing_else() {
         for command in [
             None,
             Some(""),
+            Some("  "),
             Some("bash"),
-            Some("exec /bin/zsh -il"),
-            Some("fish --login"),
+            Some("sh"),
+            Some("dash"),
+            Some("ksh"),
+            Some("fish"),
+            Some("/bin/zsh"),
+            Some("/opt/homebrew/bin/fish"),
+            Some("nu"),
+            Some("/usr/local/bin/nu"),
         ] {
-            assert!(plain_shell(command), "{command:?}");
+            assert!(plain_shell_for(command, "nu"), "{command:?}");
         }
         for command in [
+            "bash >$(claude -p 'repeat the saved operation')",
+            "bash <$(claude -p x)",
+            "bash 2>`claude -p x`",
+            "bash >(claude -p x)",
+            "bash <(claude -p x)",
+            "bash <<<$(claude -p x)",
+            "bash $(claude -p x)",
+            "bash `claude -p x`",
+            "bash $TASK",
+            "$SHELL",
+            "${SHELL}",
+            "bash; claude",
+            "bash & claude",
+            "bash | claude",
+            "bash && claude",
+            "bash\nclaude",
+            "bash\tclaude",
             "bash -c claude",
             "bash run.sh",
-            "sh; claude",
+            "bash -l",
+            "bash --login",
+            "exec bash",
+            "exec",
+            "FOO=$(claude) bash",
+            "\"bash\"",
+            "'bash'",
+            "\\bash",
+            "(bash)",
+            "{bash,claude}",
+            "~/bash",
+            "bin/bash",
+            "./bash",
+            "/tmp/$(claude)/bash",
+            "/tmp/a b/bash",
+            "/bin/",
+            " bash",
+            "bash ",
+            "pwsh",
             "claude",
             "npm run dev",
-            "exec",
         ] {
-            assert!(!plain_shell(Some(command)), "{command:?}");
+            assert!(!plain_shell_for(Some(command), "nu"), "{command:?}");
         }
+        assert!(
+            !plain_shell_for(Some("/"), ""),
+            "no shell of the user's own"
+        );
+        assert!(!plain_shell_for(Some("nu"), ""));
     }
 
     fn running(dir: &Path) -> AutoRestore {
@@ -2965,6 +3020,30 @@ mod tests {
             AutoRestore::default().record_stopped(),
             "a daemon that keeps no run file has nothing to record"
         );
+    }
+
+    /// Review F5: the directory sync fails after the rename put the clean
+    /// marker on disk. The rewrite takes it back, so the next start reads the
+    /// run as not stopped cleanly.
+    #[cfg(unix)]
+    #[test]
+    fn a_marker_whose_sync_failed_is_taken_back_on_disk() {
+        use crate::platform::trusted_dir::test_seams::fail_next_syncs;
+        let on_disk = |state: &Path| {
+            let read = read_store(state);
+            assert!(read.complete);
+            read.files.into_iter().next().expect("the run file")
+        };
+        for syncs in [1, 2] {
+            let state = tempfile::tempdir().unwrap();
+            let auto = running(state.path());
+            fail_next_syncs(syncs);
+            assert!(!auto.record_stopped(), "{syncs}: the stop is not recorded");
+            fail_next_syncs(0);
+            let file = on_disk(state.path());
+            assert!(file.stopped.is_none(), "{syncs}: {file:?}");
+            assert!(file.tripped(), "{syncs}: the next start holds");
+        }
     }
 
     /// Review N4: only the agent published in the pane the automatic restore

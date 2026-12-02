@@ -891,7 +891,8 @@ async fn request_shutdown_over_protocol(attach_path: &Path) {
 
 /// Poll until the daemon stops answering connects on `attach_path`, or
 /// `budget` elapses. Returns `true` on the former. Used by
-/// [`terminate_daemon_graceful`]'s wait loops.
+/// [`terminate_daemon_graceful`]'s wait loops and by the local wire stop
+/// ([`crate::daemon_stop::run_daemon_stop`]).
 ///
 /// "Daemon is gone" is `UnixStream::connect` failure (typically
 /// `ECONNREFUSED` against a stale inode after the listener fd was
@@ -900,7 +901,7 @@ async fn request_shutdown_over_protocol(attach_path: &Path) {
 /// does not unlink its socket on exit; only the next `daemon serve`'s
 /// `bind(2)` cleanup does — so a file-existence poll would unconditionally
 /// time out against a real production daemon that just died.
-async fn poll_daemon_gone(attach_path: &Path, budget: Duration) -> bool {
+pub(crate) async fn poll_daemon_gone(attach_path: &Path, budget: Duration) -> bool {
     let start = Instant::now();
     while start.elapsed() < budget {
         // PRD #163 M3: the file-existence short-circuit is only meaningful where
