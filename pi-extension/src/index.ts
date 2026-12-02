@@ -139,8 +139,11 @@ inboxBinary(() => (isAbsoluteOverride(deckBin, process.platform) ? deckBin : und
  * it carries ambiguous before it awaits anything and refuses text-only
  * commits against the outgoing process while it drains, and the successor
  * holds an unknown-inputs barrier (`barrier`) until a quiet settle.
+ * 9 (issue #2620, audit A7-1): a verbatim press is acknowledged by its own
+ * text only, never by a block naming its id, so a module that would still
+ * commit one by a block stops witnessing commits.
  */
-export const INBOX_VERSION = 8;
+export const INBOX_VERSION = 9;
 /**
  * The oldest version whose state a replacement carries: 2 is the first
  * receipt-stream version, and 1 never shipped, so a receiver older than 2 is
@@ -962,9 +965,12 @@ function witness(proc: InboxProcess, instance: Instance): boolean {
 }
 
 /**
- * Pi committed `message` (`message_start`): every attempt of each deck id a
- * user message carries that passed a hand-over point, or that was sent and
- * reached Pi around the gate, is committed, when `instance` is a witness.
+ * Pi committed `message` (`message_start`), when `instance` is a witness: an
+ * ordinary deck message's attempts that passed a hand-over point, or were sent
+ * and reached Pi around the gate, are committed by a block the user message
+ * carries; a verbatim press's attempt only by its own start — past its own
+ * gate, uncontested, in a process of this version, and with exactly its text
+ * (ruling 8). A block naming a verbatim press's id never commits it.
  * One made while a replacement drains `proc` is kept by its receiver as an
  * unsent report and carried to the successor, whose watcher publishes it.
  */
@@ -975,11 +981,15 @@ function commit(proc: InboxProcess, instance: Instance, message: unknown): void 
 	const refs: InboxRef[] = [];
 	const { blocks, verbatim } = idsToAck(proc, message);
 	for (const id of new Set([...blocks, ...verbatim])) {
-		// Issue #2620: a press recognised by its text alone carries no block
-		// naming it, so only an attempt that passed its own tagged gate can
-		// be the message: one still sent may be a person's turn with the same
-		// text, and its own hand-over has not reached Pi yet.
-		const byText = !blocks.includes(id);
+		// Issue #2620: a verbatim press carries no block naming it, so it is
+		// classified by its own metadata, never by whether this message
+		// happens to carry a block with its id: an id is no proof of which
+		// submission this is (audit A7-1). Only an attempt past its own
+		// tagged gate whose text this is exactly can be the message; one
+		// still sent may be another submission, and its own hand-over has not
+		// reached Pi yet. An ordinary deck message is its block.
+		const byBlock = blocks.includes(id);
+		const byText = verbatim.includes(id);
 		for (const key of proc.byId.get(id) ?? []) {
 			if (proc.committed.has(key)) {
 				continue;
@@ -987,17 +997,21 @@ function commit(proc: InboxProcess, instance: Instance, message: unknown): void 
 			const passed = proc.passed.get(key);
 			const sent = proc.sent.get(key);
 			if (passed !== undefined) {
-				// Ruling 8: by its text alone, this message may be another
-				// submission that was in flight; such a press is never reported
-				// committed, so the deck does not show it delivered. Nor is any
-				// press by its text in a process of another version, which a
-				// reload's successor witnesses while it drains (audit A6-1):
-				// that version may not have tracked what else was in flight.
-				if (byText && (passed.ambiguous || proc.version !== INBOX_VERSION)) {
+				if (passed.verbatim === true) {
+					// Ruling 8: this message may be another submission that was
+					// in flight; such a press is never reported committed, so
+					// the deck does not show it delivered. Nor is any press in a
+					// process of another version, which a reload's successor
+					// witnesses while it drains (audit A6-1): that version may
+					// not have tracked what else was in flight.
+					if (!byText || passed.ambiguous || proc.version !== INBOX_VERSION) {
+						continue;
+					}
+				} else if (!byBlock) {
 					continue;
 				}
 				refs.push(passed.ref);
-			} else if (sent !== undefined && !byText) {
+			} else if (sent !== undefined && byBlock && sent.message.verbatim !== true) {
 				proc.sent.delete(key);
 				clearRecheck(proc, key);
 				proc.receiver.calling(sent.ref);
@@ -1010,7 +1024,7 @@ function commit(proc: InboxProcess, instance: Instance, message: unknown): void 
 		}
 		// One of its attempts still sent, or past its gate and not committed
 		// by this message, keeps the id for its own commit.
-		if (!byText || ![...(proc.byId.get(id) ?? [])].some((key) => proc.sent.has(key) || proc.passed.has(key))) {
+		if (![...(proc.byId.get(id) ?? [])].some((key) => !proc.committed.has(key) && (proc.sent.has(key) || proc.passed.has(key)))) {
 			proc.byId.delete(id);
 		}
 	}
@@ -1103,20 +1117,23 @@ function startedRival(proc: InboxProcess, message: unknown): void {
 
 /**
  * A `before_agent_start` prompt carries these attempts: they are about to run,
- * or be refused. One recognised by its text alone is not marked when it is
- * `ambiguous` (ruling 8): the prompt may be another submission's.
+ * or be refused. An ordinary deck message is carried by its block; a verbatim
+ * press only by its text, and not when it is `ambiguous` (ruling 8): the
+ * prompt may be another submission's.
  */
 function starting(proc: InboxProcess, instance: Instance, prompt: unknown): void {
 	if (proc.current?.token !== instance.token) {
 		return;
 	}
 	const blocks = new Set(inboxIdsIn(prompt));
-	const ids = new Set([...blocks, ...proc.receiver.verbatimIds(prompt)]);
+	const byText = new Set(proc.receiver.verbatimIds(prompt));
 	for (const passed of proc.passed.values()) {
-		if (passed.token === instance.token && passed.stage === "input" && ids.has(passed.ref.id)) {
-			if (!blocks.has(passed.ref.id) && passed.ambiguous) {
-				continue;
-			}
+		if (passed.token !== instance.token || passed.stage !== "input") {
+			continue;
+		}
+		// A verbatim press by its own text alone, never by a block naming its
+		// id (audit A7-1); an ordinary deck message by its block.
+		if (passed.verbatim === true ? byText.has(passed.ref.id) && !passed.ambiguous : blocks.has(passed.ref.id)) {
 			passed.stage = "start";
 			passed.suspect = false;
 		}
@@ -1388,7 +1405,7 @@ function createProcess(transfer?: Transfer, replaced = false, tokenFloor = 0): I
 	// past a press's gate, so a press it passed never commits by its text.
 	// `replaceVersion` marked these before it awaited the drain already.
 	if (transfer !== undefined) {
-		markCarried(proc.passed);
+		markCarried(proc.passed, transfer.receiver);
 	}
 	return proc;
 }
@@ -1398,10 +1415,32 @@ function createProcess(transfer?: Transfer, replaced = false, tokenFloor = 0): I
  * is provenance-unknown, so a verbatim press among them never commits by its
  * text. Marked before the replacement's first await, since a reload's
  * successor witnesses commits against the outgoing process while it drains.
+ * A version before 6 kept no `verbatim` flag on an attempt past its gate, so
+ * a press among them is recognised by the outgoing receiver's held entry for
+ * it (`state`, its `exportState`), which keeps a verbatim hand-out's text:
+ * a block naming its id must not commit it either (audit A7-1).
  */
-function markCarried(passed: Map<string, Passed> | undefined): void {
+function markCarried(passed: Map<string, Passed> | undefined, state?: unknown): void {
+	const held = (state as InboxReceiverState | undefined)?.held;
+	const verbatim = new Set(
+		(Array.isArray(held) ? held : [])
+			.filter((entry) => typeof entry?.verbatim === "string")
+			.map((entry) => inboxKey(entry)),
+	);
 	for (const attempt of passed?.values() ?? []) {
 		attempt.ambiguous = true;
+		if (attempt.verbatim === undefined && verbatim.has(inboxKey(attempt.ref))) {
+			attempt.verbatim = true;
+		}
+	}
+}
+
+/** The receiver's state as `exportState` gives it, when it can. */
+function exported(receiver: Partial<InboxReceiver> | undefined): InboxReceiverState | undefined {
+	try {
+		return typeof receiver?.exportState === "function" ? receiver.exportState() : undefined;
+	} catch {
+		return undefined;
 	}
 }
 
@@ -1491,8 +1530,8 @@ async function replaceVersion(): Promise<InboxProcess> {
 			old.disposed = true;
 			// Audit A6-1: before the first await, while a reload's successor
 			// can witness commits against this process.
-			markCarried(old.passed);
 			const receiver = old.receiver as Partial<InboxReceiver> | undefined;
+			markCarried(old.passed, exported(receiver));
 			try {
 				if (typeof receiver?.drain === "function") {
 					await receiver.drain();
