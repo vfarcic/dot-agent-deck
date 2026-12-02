@@ -806,7 +806,8 @@ fn run_upgrade(
                 // build restores after the restart, so its forecast, read
                 // again whenever the daemon's stop set moved, says what
                 // becomes of each agent, ahead of the running daemon's own.
-                // The prompt shows it; decision D11 authorizes only on it.
+                // The prompt shows it; it authorizes nothing (decision D11,
+                // reversed: a restart with live work always needs a person).
                 if forecast.is_none() || stale {
                     forecast = Some(daemon.forecast());
                 }
@@ -823,18 +824,9 @@ fn run_upgrade(
                     RestartChoice::KeepCurrent => {
                         return not_restarted(NotRestartedReason::KeptByUser { at_stake });
                     }
-                    // PRD #1790 decision D11: with no one to ask, the restart
-                    // still goes ahead when every agent it stops comes back
-                    // with its conversation and waits, by the installed
-                    // build's own forecast.
-                    RestartChoice::NoOneToAsk
-                        if crate::auto_restore::all_come_back(
-                            &at_stake,
-                            forecast.as_ref().and_then(Option::as_ref),
-                        ) =>
-                    {
-                        confirm = Some(at_stake)
-                    }
+                    // PRD #1790 decision D11 (reversed 2026-12-02): an
+                    // upgrade always needs a person. With no one to ask, live
+                    // work is kept whatever the forecast says of it.
                     RestartChoice::NoOneToAsk => {
                         return not_restarted(NotRestartedReason::NoOneToAsk { at_stake });
                     }
@@ -1811,6 +1803,7 @@ mod tests {
         spawned: Cell<usize>,
         spawn_result: Result<(), String>,
         legacy: Option<UpgradeOutcome>,
+        forecast: Option<crate::auto_restore::LocalForecast>,
     }
 
     impl FakePort {
@@ -1823,6 +1816,7 @@ mod tests {
                 spawned: Cell::new(0),
                 spawn_result: Ok(()),
                 legacy: None,
+                forecast: None,
             }
         }
     }
@@ -1852,6 +1846,9 @@ mod tests {
         }
         fn legacy_restart(&self) -> Option<UpgradeOutcome> {
             self.legacy.clone()
+        }
+        fn forecast(&self) -> Option<crate::auto_restore::LocalForecast> {
+            self.forecast.clone()
         }
     }
 
@@ -2181,6 +2178,63 @@ mod tests {
             }
         );
         assert!(!outcome.is_failure());
+    }
+
+    /// PRD #1790 decision D11, reversed by the maintainer on 2026-12-02: an
+    /// upgrade always needs a person. With no one to ask, the restart is
+    /// refused even when the stop set holds no role and the installed
+    /// build's forecast is read, switched on, and says every agent comes back
+    /// with its conversation. The forecast still reaches the stop set the
+    /// refusal names, for the prompt's wording.
+    #[test]
+    fn no_one_to_ask_refuses_even_when_the_installed_forecast_brings_every_agent_back() {
+        use crate::auto_restore::{LocalForecast, LocalForecastAgent};
+        use crate::interrupted_work::ComesBack;
+        let mut agents_only = live("a");
+        agents_only.roles.clear();
+        let mut second = agents_only.agents[0].clone();
+        second.id = "id-b".into();
+        second.label = "b".into();
+        agents_only.agents.push(second);
+        let mut port = FakePort::new(
+            vec![Ok(Some(hello("0.1.0", "b")))],
+            vec![needs(agents_only.clone(), false)],
+        );
+        port.forecast = Some(LocalForecast {
+            enabled: true,
+            agents: agents_only
+                .agents
+                .iter()
+                .map(|agent| LocalForecastAgent {
+                    id: agent.id.clone(),
+                    label: None,
+                    comes_back: ComesBack::conversation(),
+                })
+                .collect(),
+        });
+        let (outcome, _) = run(
+            &FakeInstaller::ok("0.2.0", InstallMethod::LocalBin),
+            &port,
+            &NoDecider,
+            &remote_plan(),
+        );
+        let mut named = agents_only;
+        for agent in &mut named.agents {
+            agent.comes_back = Some(ComesBack::conversation());
+        }
+        assert_eq!(
+            outcome,
+            UpgradeOutcome::InstalledNotRestarted {
+                from_version: Some("0.1.0".into()),
+                installed_version: "0.2.0".into(),
+                reason: NotRestartedReason::NoOneToAsk { at_stake: named },
+            }
+        );
+        // Asked once, never confirmed: nothing was stopped.
+        let requests = port.requests.borrow();
+        assert_eq!(requests.len(), 1);
+        assert!(requests[0].confirm.is_none());
+        assert_eq!(port.spawned.get(), 0);
     }
 
     #[test]

@@ -190,7 +190,7 @@ What happens to the running daemon depends on what it is running:
   ```
 
   `r` restarts now and stops exactly what is listed; the new daemon then brings back the agents it can. Anything else, including `Enter`, keeps the current daemon: the new release stays installed, the old daemon keeps running with your agents, and the next time it restarts it runs the new release. If what is running changes while you are deciding, nothing is stopped and you are asked again with the new list.
-- **Agents or roles running, and no terminal** (a script, a pipe, a scheduled job): nobody can answer. When no orchestration role is running and every agent would come back with its conversation, the command restarts the daemon, since those agents lose nothing. Otherwise it installs the new release, keeps the current daemon, and lists what is still running. Run `remote upgrade` again from a terminal to choose, or once that work has finished.
+- **Agents or roles running, and no terminal** (a script, a pipe, a scheduled job): nobody can answer, so the command installs the new release, keeps the current daemon, and lists what is still running, even when every agent would come back with its conversation. Run `remote upgrade` again from a terminal to choose, or once that work has finished.
 - **No daemon running**: the command installs and says so; the next daemon to start runs the new release.
 
 Once the daemon has agreed to restart, it starts no new agents: starting one, from any terminal or the desktop app, fails with `the daemon is restarting; start the agent again once it is back`. Start it again once the upgrade has finished. An agent that starts while you are still deciding is added to the list, and you are asked again.

@@ -1750,33 +1750,6 @@ pub fn not_coming_back_local(state_dir: &Path, ids: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// PRD #1790 decision D11: whether a restart that would stop `at_stake` may
-/// go ahead with no one to ask: it stops agents and no orchestration role,
-/// and the installed build's forecast (`forecast`, the build that will
-/// restore them) was read, is switched on, and says of every one, by a
-/// single entry, that it comes back with its conversation (review R11 /
-/// audit A5). The running daemon's own `comes_back` never decides: it is
-/// the build being replaced.
-pub fn all_come_back(
-    at_stake: &crate::daemon_protocol::RestartStopSet,
-    forecast: Option<&LocalForecast>,
-) -> bool {
-    if !at_stake.roles.is_empty() || at_stake.agents.is_empty() {
-        return false;
-    }
-    let Some(forecast) = forecast.filter(|f| f.enabled) else {
-        return false;
-    };
-    at_stake.agents.iter().all(|agent| {
-        let mut named = forecast.agents.iter().filter(|a| a.id == agent.id);
-        matches!(
-            (named.next(), named.next()),
-            (Some(one), None)
-                if one.comes_back.kind == crate::interrupted_work::ComesBackKind::Conversation
-        )
-    })
-}
-
 /// The restart forecast to show for `agents`: the installed build's entry
 /// where it names the agent, since that build restores them, else what the
 /// running daemon said (review R11).
@@ -2355,7 +2328,7 @@ mod tests {
 
     /// Review R3 / audit A6: one malformed launch record makes the next
     /// start plan nothing, so no agent is forecast to come back, and a stop
-    /// or an unattended upgrade is not waved through.
+    /// is not waved through.
     #[test]
     fn an_incomplete_read_forecasts_no_agent_back() {
         let (read, launches) = (journal_of(1..=2), launches_of(1..=2));
@@ -2471,7 +2444,7 @@ mod tests {
         assert!(forecasts.iter().all(|f| *f == ComesBack::conversation()));
     }
 
-    // -- Decision D11's authority (review R11 / audit A5). --
+    // -- The installed build's forecast (review R11 / audit A5). --
 
     fn stop_set(daemon_says: Option<ComesBack>) -> crate::daemon_protocol::RestartStopSet {
         let agent: crate::daemon_protocol::RestartAgent =
@@ -2498,42 +2471,6 @@ mod tests {
                 comes_back,
             }],
         }
-    }
-
-    /// Review R11 / audit A5: an unattended restart is authorized only by the
-    /// installed build's forecast, never by the old daemon's own answer.
-    #[test]
-    fn only_the_installed_builds_forecast_authorizes_an_unattended_restart() {
-        let back = ComesBack::conversation();
-        let over = ComesBack::start_over(RestoreReason::AgentCannotResume);
-        // The old daemon promises it; the installed build could not be read.
-        assert!(!all_come_back(&stop_set(Some(back)), None));
-        // The old daemon promises it; the installed build cannot do it.
-        assert!(!all_come_back(
-            &stop_set(Some(back)),
-            Some(&installed(true, over))
-        ));
-        // The installed build is switched off.
-        assert!(!all_come_back(
-            &stop_set(Some(back)),
-            Some(&installed(false, back))
-        ));
-        // The installed build does not name the agent.
-        let unnamed = LocalForecast {
-            enabled: true,
-            agents: Vec::new(),
-        };
-        assert!(!all_come_back(&stop_set(Some(back)), Some(&unnamed)));
-        // Named twice, ambiguously.
-        let mut twice = installed(true, back);
-        twice.agents.push(twice.agents[0].clone());
-        assert!(!all_come_back(&stop_set(Some(back)), Some(&twice)));
-        // The old daemon says it starts over; the installed build resumes it.
-        assert!(all_come_back(
-            &stop_set(Some(over)),
-            Some(&installed(true, back))
-        ));
-        assert!(all_come_back(&stop_set(None), Some(&installed(true, back))));
     }
 
     /// Review R11: the prompt shows the installed build's forecast ahead of
