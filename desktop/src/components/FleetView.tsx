@@ -532,20 +532,27 @@ function fillTemplate(template: string, values: ReadonlyMap<string, unknown>, em
  * control may send, which is known before the text is built (round 9, S3).
  * The button then stays disabled and shows the text with every such
  * character as a marker; nothing is stripped from what it sends.
+ *
+ * With `typed` (the daemon advertises `typed-presses`, so the press is typed
+ * into the dispatcher's input box), a text that would start with `/`, `!` or
+ * `#` cannot be sent either ({@link fleetLeadingCommandProblem}; issue #2620,
+ * decision 4). Without it the press is posted to the dispatcher's inbox,
+ * framed as a message, where no leader runs anything, so the button works as
+ * it did before (PR #2639 review).
  */
-export function fleetPromptProblem(template: string, values: ReadonlyMap<string, unknown>): string | undefined {
+export function fleetPromptProblem(template: string, values: ReadonlyMap<string, unknown>, typed = false): string | undefined {
   const { text, tooLong } = fillTemplate(template, values, "");
-  return tooLong ? FLEET_TOO_LONG : fleetTypedProblem(text, true) ?? fleetLeadingCommandProblem(text);
+  return tooLong ? FLEET_TOO_LONG : fleetTypedProblem(text, true) ?? (typed ? fleetLeadingCommandProblem(text) : undefined);
 }
 
 /**
  * A PromptButton's text with its `{/path}` placeholders filled, or
  * `undefined` while one it needs is empty or the text cannot be sent as it
- * shows ({@link fleetPromptProblem}).
+ * shows ({@link fleetPromptProblem}, with the same `typed`).
  */
-export function fleetPromptText(template: string, values: ReadonlyMap<string, unknown>): string | undefined {
+export function fleetPromptText(template: string, values: ReadonlyMap<string, unknown>, typed = false): string | undefined {
   const { text, tooLong, missing } = fillTemplate(template, values, "");
-  return missing || tooLong || fleetTypedProblem(text, true) !== undefined || fleetLeadingCommandProblem(text) !== undefined ? undefined : text;
+  return missing || tooLong || fleetTypedProblem(text, true) !== undefined || (typed && fleetLeadingCommandProblem(text) !== undefined) ? undefined : text;
 }
 
 /** The value at each of a PromptButton's placeholder paths, as the deck checks the text against them. */
@@ -786,7 +793,7 @@ export function fleetControlsOnScreen(dispatchers: readonly FleetDispatcher[], v
     for (const [path, value] of values(dispatcher.dispatcherPaneId) ?? []) picked.set(path, value);
     return promptButtons(view).map((button) => {
       const { template, cut } = promptTemplate(button);
-      return { dispatcher, sourceComponentId: button.id, text: fleetPromptText(template, picked), values: fleetPromptValues(template, picked), cut, ...hiddenFlag(view, button.id, dispatcher, open) };
+      return { dispatcher, sourceComponentId: button.id, text: fleetPromptText(template, picked, dispatcher.typedPresses === true), values: fleetPromptValues(template, picked), cut, ...hiddenFlag(view, button.id, dispatcher, open) };
     });
   });
 }
@@ -1277,8 +1284,9 @@ function DeliveryLine({ delivery, controls }: { delivery: FleetDelivery; control
 /** What a PromptButton and its receipt lines both read: the text it sends, and what the deck says about its latest press. */
 function promptModel(node: Component, ctx: DrawContext) {
   const { template } = promptTemplate(node);
-  const text = fleetPromptText(template, ctx.values);
-  const problem = text === undefined ? fleetPromptProblem(template, ctx.values) : undefined;
+  const typed = ctx.dispatcher.typedPresses === true;
+  const text = fleetPromptText(template, ctx.values, typed);
+  const problem = text === undefined ? fleetPromptProblem(template, ctx.values, typed) : undefined;
   const shown = clampText(text ?? pendingText(template, ctx.values), FLEET_LIMITS.sentText);
   /* A press the ledger no longer lists keeps the non-delivery a listing showed for it (PR #2622 review). */
   const delivery = latestDelivery(ctx.dispatcher.deliveries, node.id) ?? ctx.controls.retainedFailureFor?.(ctx.dispatcher, node.id);

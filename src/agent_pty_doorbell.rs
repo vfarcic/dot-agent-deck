@@ -1685,6 +1685,9 @@ struct TypedWritesFacts<'a> {
     bound: Option<crate::doorbell_screen::ComposerShown>,
     /// Where the writes record how far they may have gone.
     progress: &'a TypedProgress,
+    /// The press's delivery id, whose Enter is recorded in the typed
+    /// delivery store as it is queued.
+    delivery: &'a str,
 }
 
 /// Ends a typed press's doorbell transaction ([`AgentPtyRegistry::doorbell_txn_end`])
@@ -1918,6 +1921,7 @@ impl AgentPtyRegistry {
         self: &Arc<Self>,
         pane_id: &str,
         agent_id: &str,
+        delivery_id: &str,
         text: &str,
         hook_route: bool,
         admitted: TypedAdmissionCheck,
@@ -1954,13 +1958,14 @@ impl AgentPtyRegistry {
         }
         let registry = Arc::clone(self);
         let text = text.to_string();
+        let delivery = delivery_id.to_string();
         let progress = Arc::new(TypedProgress::default());
         let run = {
             let progress = Arc::clone(&progress);
             async move {
                 registry
                     .run_typed(
-                        generation, guard, payload, text, hook_route, admitted, progress,
+                        generation, guard, payload, text, delivery, hook_route, admitted, progress,
                     )
                     .await
             }
@@ -1975,6 +1980,7 @@ impl AgentPtyRegistry {
         guard: tokio::sync::OwnedMutexGuard<PaneWriter>,
         payload: Vec<u8>,
         text: String,
+        delivery: String,
         hook_route: bool,
         admitted: TypedAdmissionCheck,
         progress: Arc<TypedProgress>,
@@ -2129,6 +2135,7 @@ impl AgentPtyRegistry {
                     shown_at_admission,
                     bound,
                     progress: &progress,
+                    delivery: &delivery,
                 },
             )
             .await;
@@ -2354,6 +2361,7 @@ impl AgentPtyRegistry {
             shown_at_admission,
             bound,
             progress,
+            delivery,
         }: TypedWritesFacts<'_>,
     ) -> TypeOutcome {
         use crate::typed_delivery::WaitReason;
@@ -2452,11 +2460,15 @@ impl AgentPtyRegistry {
             return TypeOutcome::LeftInInput;
         }
         progress.may_have_written(TypedStage::Enter);
+        // PR #2639 review: from here a prompt hook may be this press's own;
+        // one read before this cannot be (`TypedDeliveryStore::note_prompt`).
+        self.typed_deliveries().enter_queued(delivery);
         let enter = self
             .typed_job(guard, b"\r".to_vec(), ring, admitted, None, deadline)
             .await;
         if enter.wrote_nothing() {
             progress.may_have_written(TypedStage::Paste);
+            self.typed_deliveries().enter_withdrawn(delivery);
         }
         match enter {
             TypedJob::Written => {}

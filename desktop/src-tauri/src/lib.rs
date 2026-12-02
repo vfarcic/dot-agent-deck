@@ -1742,6 +1742,7 @@ async fn fleet_views_list(
             scope.endpoint(),
             list,
             incarnation,
+            advertises_typed_presses(&daemon.client).await,
         ))),
         GatedQuery::Unsupported => Ok(None),
     }
@@ -1763,11 +1764,23 @@ async fn emit_fleet_views(app: &AppHandle, endpoint: &Endpoint, links: &DaemonLi
     )
     .await
     {
+        let typed_presses = advertises_typed_presses(&daemon.client).await;
         let _ = app.emit(
             "desktop://fleet-views",
-            crate::dto::FleetViewsDto::new(endpoint, list, incarnation),
+            crate::dto::FleetViewsDto::new(endpoint, list, incarnation, typed_presses),
         );
     }
+}
+
+/// Issue #2620 (PR #2639 review): whether `client`'s daemon advertises
+/// `typed-presses`, which decides whether a Fleet press is typed (or handed
+/// to the agent's integration) or posted to its inbox
+/// ([`typed_or_inbox`]). A set the client cannot read counts as not
+/// advertised: the webview then refuses nothing an older daemon would take.
+async fn advertises_typed_presses(client: &DaemonClient) -> bool {
+    client.capabilities().await.is_ok_and(|capabilities| {
+        capabilities.supports(dot_agent_deck::daemon_protocol::CAP_TYPED_PRESSES)
+    })
 }
 
 /// PRD #2557: ask the dispatcher in `dispatcher_pane_id` on deck `deck_id`

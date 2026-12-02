@@ -1151,7 +1151,7 @@ async fn drive_one(
     let epoch = read.epoch;
     tokio::spawn(async move {
         let outcome = registry
-            .type_press(&pane, &agent, &text, hooked, admitted)
+            .type_press(&pane, &agent, &id, &text, hooked, admitted)
             .await;
         let store = registry.typed_deliveries();
         match outcome {

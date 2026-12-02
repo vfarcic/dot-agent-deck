@@ -2946,6 +2946,15 @@ pub struct FleetViewsDto {
     /// no process, whose messages are then refused.
     #[serde(skip_serializing_if = "Incarnation::is_unnamed")]
     pub incarnation: Incarnation,
+    /// Issue #2620 (PR #2639 review): whether this deck's daemon advertises
+    /// `typed-presses`, so a PromptButton press is typed into the
+    /// dispatcher's input box (or handed to its integration) rather than
+    /// posted to its inbox. Only then does the webview refuse a button whose
+    /// text would start with `/`, `!` or `#`; against an older daemon the
+    /// press goes the inbox way, framed as a message, as it did before.
+    /// Absent (false) from an older daemon.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub typed_presses: bool,
 }
 
 /// PRD #2557: one dispatcher's row of a [`FleetViewsDto`].
@@ -3443,9 +3452,11 @@ impl FleetViewsDto {
         endpoint: &Endpoint,
         list: dot_agent_deck::fleet_view_store::FleetViewList,
         incarnation: Incarnation,
+        typed_presses: bool,
     ) -> Self {
         Self {
             incarnation,
+            typed_presses,
             ..Self::admit(deck_wire_id(endpoint), list)
         }
     }
@@ -3476,6 +3487,7 @@ impl FleetViewsDto {
                 .take(FLEET_MAX_UNOWNED_AGENTS)
                 .collect(),
             incarnation: Incarnation::UNNAMED,
+            typed_presses: false,
         }
     }
 }
@@ -7324,6 +7336,19 @@ mod fleet_view_dto_tests {
         assert_eq!(row["deliveries"][0]["sourceComponentId"], "go");
         assert_eq!(row["deliveries"][0]["sentAt"], "2026-11-28T13:20:00Z");
         assert_eq!(wire["unownedAgents"], json!(["p9"]));
+        assert!(
+            wire.get("typedPresses").is_none(),
+            "a deck not known to advertise typed-presses names nothing"
+        );
+        let typed = FleetViewsDto {
+            typed_presses: true,
+            ..dto
+        };
+        assert_eq!(
+            serde_json::to_value(&typed).unwrap()["typedPresses"],
+            true,
+            "issue #2620: the webview refuses a leading /, ! or # only for such a deck"
+        );
     }
 
     /// A view with `components` and the data-model values `data`, as a

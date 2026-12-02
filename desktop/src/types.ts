@@ -777,6 +777,14 @@ export interface FleetDispatcher {
    * agent id starts with an empty field and is sent nothing.
    */
   incarnation?: string;
+  /**
+   * Issue #2620 (PR #2639 review) — whether this row's daemon advertises
+   * `typed-presses` ({@link FleetViews.typedPresses}), stamped on each row by
+   * the bridge: a press is then typed into the dispatcher's input box, so a
+   * button whose text would start with `/`, `!` or `#` cannot be pressed.
+   * Absent (an older daemon): the press is posted to its inbox, as before.
+   */
+  typedPresses?: boolean;
 }
 
 /** One deck's fleet views: its dispatchers, and the panes of the agents that belong to none. */
@@ -784,6 +792,8 @@ export interface FleetViews {
   deckId?: string;
   /** Issue #2616 (audit round 2, N1) — the daemon process that answered this listing. Absent from a daemon that names none. */
   incarnation?: string;
+  /** Issue #2620 (PR #2639 review) — the daemon advertises `typed-presses`: its Fleet presses are typed (or handed to the agent's integration), not posted to its inbox. Absent from an older daemon. */
+  typedPresses?: boolean;
   dispatchers: FleetDispatcher[];
   unownedAgents: string[];
   /** Set by the desktop, never by the deck: why the listing shown is not current — the last listing of this deck failed, so this is the one before it. Cleared by the next listing the deck answers. */

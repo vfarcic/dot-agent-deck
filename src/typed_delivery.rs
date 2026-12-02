@@ -773,7 +773,10 @@ pub struct Delivery {
     /// A Fleet control's view: a newer view stored before the press is
     /// typed fails it ([`FailReason::ViewReplaced`]).
     pub view_id: Option<String>,
-    /// When the deck pressed Enter after the text, for the submit evidence.
+    /// When the deck pressed Enter after the text, for the submit evidence:
+    /// on the typed route, set right before the Enter is queued
+    /// ([`TypedDeliveryStore::enter_queued`]), so a prompt hook read before
+    /// it cannot be this press's ([`TypedDeliveryStore::note_prompt`]).
     pub submitted_at: Option<std::time::Instant>,
     /// [`Route::Typed`] or [`Route::Native`].
     pub route: Route,
@@ -1583,44 +1586,70 @@ impl TypedDeliveryStore {
         failed
     }
 
-    /// The agent's prompt hook reported `prompt` as submitted by
-    /// `agent_id`: a typed delivery to it whose text that is, typing or
-    /// unconfirmed, is delivered. Whether one was. A native press's evidence
-    /// is its integration's report instead, read from the inbox.
-    ///
-    /// Issue #2620 (PR #2639 review): two deliveries can carry equal text, a
-    /// deliberate Press again after "Not confirmed" being the usual way. The
-    /// one settled is the press in flight (`Typing`), newest first, and only
-    /// when none is typing the newest unconfirmed one, so an older
-    /// unconfirmed press never takes the evidence of the one being typed.
-    pub fn note_prompt(&self, agent_id: &str, prompt: &str) -> bool {
+    /// Issue #2620 (PR #2639 review): typed press `id`'s Enter is about to
+    /// be queued, so from now on it may have been submitted, and a prompt
+    /// hook read from now on may be its own ([`Self::note_prompt`]).
+    pub fn enter_queued(&self, id: &str) {
         let mut inner = self.lock();
-        let matching = |d: &Delivery, state: TypedState| {
+        if let Some(d) = inner
+            .deliveries
+            .get_mut(id)
+            .filter(|d| d.route == Route::Typed && d.state == TypedState::Typing)
+        {
+            d.submitted_at = Some(std::time::Instant::now());
+        }
+    }
+
+    /// Typed press `id`'s Enter, queued after [`Self::enter_queued`], wrote
+    /// nothing: the press was not submitted, so no prompt hook is its own.
+    pub fn enter_withdrawn(&self, id: &str) {
+        let mut inner = self.lock();
+        if let Some(d) = inner
+            .deliveries
+            .get_mut(id)
+            .filter(|d| d.route == Route::Typed && d.state == TypedState::Typing)
+        {
+            d.submitted_at = None;
+        }
+    }
+
+    /// The agent's prompt hook, read at `read_at`, reported `prompt` as
+    /// submitted by `agent_id`: a typed delivery to it whose text that is,
+    /// typing or unconfirmed, is delivered. Whether one was. A native press's
+    /// evidence is its integration's report instead, read from the inbox.
+    ///
+    /// Issue #2620 (PR #2639 review): the hook carries the prompt's text and
+    /// nothing that names the press, and two deliveries can carry equal text,
+    /// a deliberate Press again after "Not confirmed" being the usual way. So
+    /// a hook is evidence only for a press whose Enter was queued before the
+    /// hook was read ([`Delivery::submitted_at`]): a press still being typed,
+    /// its Enter not yet queued, is never settled by a hook, whoever's late
+    /// hook it is. When more than one submitted press matches, the hook could
+    /// be any of theirs, so it settles none of them: each keeps what its own
+    /// evidence says (the press in flight its screen check, an older one
+    /// unconfirmed), rather than one being reported delivered on another's
+    /// receipt. An older unconfirmed press is therefore never settled ahead of
+    /// the one in flight.
+    pub fn note_prompt(&self, agent_id: &str, prompt: &str, read_at: std::time::Instant) -> bool {
+        let mut inner = self.lock();
+        let mut candidates = inner.deliveries.values_mut().filter(|d| {
             d.agent_id == agent_id
                 && d.route == Route::Typed
-                && d.state == state
+                && matches!(d.state, TypedState::Typing | TypedState::Unconfirmed)
+                && d.submitted_at.is_some_and(|at| at <= read_at)
                 && crate::submitted_prompt::prompt_submission_matches(&d.text, prompt)
-        };
-        let newest = |state: TypedState| {
-            inner
-                .order
-                .iter()
-                .rev()
-                .find(|id| {
-                    inner
-                        .deliveries
-                        .get(*id)
-                        .is_some_and(|d| matching(d, state))
-                })
-                .cloned()
-        };
-        let Some(id) = newest(TypedState::Typing).or_else(|| newest(TypedState::Unconfirmed))
-        else {
+        });
+        let Some(d) = candidates.next() else {
             return false;
         };
-        let Some(d) = inner.deliveries.get_mut(&id) else {
+        if candidates.next().is_some() {
+            tracing::info!(
+                target: "doorbell",
+                agent_id,
+                "typed press: a prompt hook matches more than one submitted press; settling none"
+            );
             return false;
-        };
+        }
         d.state = TypedState::Delivered;
         d.fail_reason = None;
         true
@@ -1987,52 +2016,108 @@ mod tests {
         assert!(store.open_generations().is_empty());
     }
 
+    /// A prompt hook for `agent` reporting `text`, read now.
+    fn hook(store: &TypedDeliveryStore, agent: &str, text: &str) -> bool {
+        store.note_prompt(agent, text, std::time::Instant::now())
+    }
+
+    /// A typed press of `text` to agent "1", taken up and its Enter queued.
+    fn entered(store: &TypedDeliveryStore, text: &str) -> Delivery {
+        let d = store.enqueue("p", "1", text.into(), None).unwrap();
+        assert!(store.start_typing(&d.id));
+        store.enter_queued(&d.id);
+        d
+    }
+
     #[test]
     fn the_prompt_hook_delivers_the_typed_press_whose_text_it_reports() {
         let store = TypedDeliveryStore::default();
         let d = store
             .enqueue("p", "1", "Merge it\nthen report".into(), None)
             .unwrap();
-        assert!(
-            !store.note_prompt("1", "Merge it\nthen report"),
-            "not typed yet"
-        );
+        assert!(!hook(&store, "1", "Merge it\nthen report"), "not typed yet");
         assert!(store.start_typing(&d.id));
-        store.finish(&d.id, TypedState::Unconfirmed, None);
         assert!(
-            !store.note_prompt("2", "Merge it\nthen report"),
-            "another agent"
+            !hook(&store, "1", "Merge it\nthen report"),
+            "typing, its Enter not queued"
         );
-        assert!(!store.note_prompt("1", "something else"));
-        assert!(store.note_prompt("1", "Merge it\nthen report"));
+        store.enter_queued(&d.id);
+        store.finish(&d.id, TypedState::Unconfirmed, None);
+        assert!(!hook(&store, "2", "Merge it\nthen report"), "another agent");
+        assert!(!hook(&store, "1", "something else"));
+        assert!(hook(&store, "1", "Merge it\nthen report"));
         assert_eq!(store.get(&d.id).unwrap().state, TypedState::Delivered);
     }
 
-    /// PR #2639 review: a deliberate Press again types the same text as an
-    /// earlier press that ended unconfirmed. The prompt hook for the new
-    /// submission settles the press being typed, not the older one, and the
-    /// older one is settled by a later equal report only once nothing is
-    /// typing.
+    /// Scenario: a press ends unconfirmed, and a deliberate Press again of
+    /// the same text is being typed, its Enter not yet queued, when the old
+    /// press's late prompt hook arrives. The retry stays typing (a hook can
+    /// be evidence only for a press already submitted) and the old press,
+    /// the only submitted one, is settled; a hook read before a press's
+    /// Enter was queued never settles it, even once it is queued (PR #2639
+    /// review, issue #2620).
     #[test]
-    fn the_prompt_hook_settles_the_press_in_flight_before_an_older_equal_one() {
+    fn typed_delivery_a_late_hook_never_settles_a_retry_still_being_typed() {
         let store = TypedDeliveryStore::default();
-        let old = store.enqueue("p", "1", "Ship it".into(), None).unwrap();
-        assert!(store.start_typing(&old.id));
-        store.finish(&old.id, TypedState::Unconfirmed, None);
+        let old = entered(&store, "Ship it");
+        store.submitted(&old.id, TypedState::Unconfirmed, 1);
         let again = store.enqueue("p", "1", "Ship it".into(), None).unwrap();
         assert!(store.start_typing(&again.id));
 
-        assert!(store.note_prompt("1", "Ship it"));
+        // The old press's hook, read while the retry is still being typed.
+        let late = std::time::Instant::now();
+        assert!(store.note_prompt("1", "Ship it", late));
+        assert_eq!(store.get(&again.id).unwrap().state, TypedState::Typing);
+        assert_eq!(store.get(&old.id).unwrap().state, TypedState::Delivered);
+
+        // Its Enter queued after that hook was read: that hook is still not
+        // the retry's, however late it is processed.
+        store.enter_queued(&again.id);
+        assert!(!store.note_prompt("1", "Ship it", late));
+        assert_eq!(store.get(&again.id).unwrap().state, TypedState::Typing);
+
+        // An Enter that wrote nothing submitted nothing.
+        let withdrawn = store.enqueue("p", "1", "Hold it".into(), None).unwrap();
+        assert!(store.start_typing(&withdrawn.id));
+        store.enter_queued(&withdrawn.id);
+        store.enter_withdrawn(&withdrawn.id);
+        assert!(!hook(&store, "1", "Hold it"));
+        assert_eq!(store.get(&withdrawn.id).unwrap().state, TypedState::Typing);
+    }
+
+    /// Scenario: a deliberate Press again types the same text as an earlier
+    /// press that ended unconfirmed, and a prompt hook for that text arrives
+    /// once both have been submitted. It could be either press's, so it
+    /// settles neither: the older press is never settled ahead of the one in
+    /// flight, and the one in flight ends on its own screen check. Once a
+    /// single submitted press matches, its hook settles it (PR #2639 review,
+    /// issue #2620; it replaces the newest-typing-first rule, which a late
+    /// hook from the older press could make settle a retry before its
+    /// Enter).
+    #[test]
+    fn the_prompt_hook_settles_no_press_it_cannot_tell_apart() {
+        let store = TypedDeliveryStore::default();
+        let old = entered(&store, "Ship it");
+        store.submitted(&old.id, TypedState::Unconfirmed, 1);
+        let again = entered(&store, "Ship it");
+
+        assert!(!hook(&store, "1", "Ship it"));
+        assert_eq!(store.get(&again.id).unwrap().state, TypedState::Typing);
+        assert_eq!(store.get(&old.id).unwrap().state, TypedState::Unconfirmed);
+        store.submitted(&again.id, TypedState::Delivered, 2);
         assert_eq!(store.get(&again.id).unwrap().state, TypedState::Delivered);
+
+        // Two unconfirmed equal presses: still neither.
+        let third = entered(&store, "Ship it");
+        store.submitted(&third.id, TypedState::Unconfirmed, 3);
+        assert!(!hook(&store, "1", "Ship it"));
+        assert_eq!(store.get(&third.id).unwrap().state, TypedState::Unconfirmed);
         assert_eq!(store.get(&old.id).unwrap().state, TypedState::Unconfirmed);
 
-        // With nothing typing, the newest unconfirmed equal press is next.
-        let third = store.enqueue("p", "1", "Ship it".into(), None).unwrap();
-        assert!(store.start_typing(&third.id));
-        store.finish(&third.id, TypedState::Unconfirmed, None);
-        assert!(store.note_prompt("1", "Ship it"));
-        assert_eq!(store.get(&third.id).unwrap().state, TypedState::Delivered);
-        assert_eq!(store.get(&old.id).unwrap().state, TypedState::Unconfirmed);
+        // A press of other text has one submitted match: it is settled.
+        let other = entered(&store, "Deploy");
+        assert!(hook(&store, "1", "Deploy"));
+        assert_eq!(store.get(&other.id).unwrap().state, TypedState::Delivered);
     }
 
     fn answer(delivery: &str) -> TypedPressResult {
@@ -2402,7 +2487,10 @@ mod tests {
         assert_eq!(mark(&store), Some(TurnMark::Epoch(4)));
         let e = store.enqueue("p", "a", "two".into(), None).unwrap();
         assert!(store.start_typing(&e.id));
-        assert!(store.note_prompt("a", "two"));
+        // A hook settles only a press whose Enter was queued before it was
+        // read (PR #2639 review).
+        store.enter_queued(&e.id);
+        assert!(store.note_prompt("a", "two", std::time::Instant::now()));
         store.submitted(&e.id, TypedState::Unconfirmed, 6);
         assert_eq!(store.get(&e.id).unwrap().state, TypedState::Delivered);
         assert_eq!(mark(&store), Some(TurnMark::Epoch(6)));
@@ -2500,7 +2588,7 @@ mod tests {
             .enqueue_native("p", "a", "hi there".into(), None, post())
             .unwrap();
         assert!(store.start_typing(&d.id));
-        assert!(!store.note_prompt("a", "hi there"));
+        assert!(!store.note_prompt("a", "hi there", std::time::Instant::now()));
         assert_eq!(store.get(&d.id).unwrap().state, TypedState::Typing);
     }
 

@@ -2853,13 +2853,16 @@ export function normalizeFleetViews(value: unknown): FleetViews | null {
   if (!Array.isArray(record.dispatchers) || !Array.isArray(record.unownedAgents)) return null;
   /* Issue #2616 (audit round 2, N1) — the daemon process that answered this listing, stamped on every row it lists: a row's message field is keyed and sent by it. */
   const incarnation = typeof record.incarnation === "string" && record.incarnation !== "" ? record.incarnation : undefined;
+  /* Issue #2620 (PR #2639 review) — the daemon types its presses: stamped on every row, whose buttons then refuse a leading `/`, `!` or `#`. */
+  const typedPresses = record.typedPresses === true;
   const dispatchers = record.dispatchers.slice(0, FLEET_LIMITS.dispatchers).filter((row): row is FleetViews["dispatchers"][number] => {
     if (typeof row !== "object" || row === null) return false;
     const entry = row as Record<string, unknown>;
     return typeof entry.dispatcherPaneId === "string" && typeof entry.agentId === "string" && Array.isArray(entry.deliveries);
-  }).map(({ incarnation: _listed, ...row }) => ({
+  }).map(({ incarnation: _listed, typedPresses: _typed, ...row }) => ({
     ...row,
     ...(incarnation !== undefined ? { incarnation } : {}),
+    ...(typedPresses ? { typedPresses } : {}),
     view: row.view && Array.isArray(row.view.messages) ? { ...row.view, messages: row.view.messages.slice(0, FLEET_LIMITS.messages) } : null,
     refused: typeof row.refused === "string" ? row.refused : null,
     checkedRefs: typeof row.checkedRefs === "object" && row.checkedRefs !== null ? row.checkedRefs : {},
@@ -2870,6 +2873,7 @@ export function normalizeFleetViews(value: unknown): FleetViews | null {
   return {
     ...(typeof record.deckId === "string" ? { deckId: record.deckId } : {}),
     ...(incarnation !== undefined ? { incarnation } : {}),
+    ...(typedPresses ? { typedPresses } : {}),
     dispatchers,
     unownedAgents: record.unownedAgents.slice(0, FLEET_LIMITS.unownedAgents).filter((pane): pane is string => typeof pane === "string"),
   };

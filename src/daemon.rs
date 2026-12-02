@@ -2024,10 +2024,13 @@ async fn ingest_hook_line(
         registry.close_release_window(owner);
     }
     // Issue #2620: the generation's own prompt hook reporting a typed
-    // press's text as its submitted prompt delivers that press.
+    // press's text as its submitted prompt delivers that press: one whose
+    // Enter was queued before this line was read (PR #2639 review).
     if let (Some(prompt), Some(owner)) = (event.user_prompt.as_deref(), attested_agent.as_deref())
         && !unproven
-        && registry.typed_deliveries().note_prompt(owner, prompt)
+        && registry
+            .typed_deliveries()
+            .note_prompt(owner, prompt, read_at)
         && let Some(pane) = event.pane_id.as_deref()
     {
         crate::fleet_view_store::ring_state(registry, pane, owner);

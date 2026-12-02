@@ -143,6 +143,9 @@ export const FLEET_TOO_LONG = `This is longer than ${FLEET_LIMITS.sentText} char
  * but a TextField's value that begins the button can: the press is typed into
  * the dispatcher's input box, where that character runs a command instead of
  * sending a message, so the deck refuses it and the button says why first.
+ * Applied only against a daemon that types its presses (`typed-presses`):
+ * an older one posts the press to the dispatcher's inbox, framed as a
+ * message, where no leader runs anything.
  */
 export function fleetLeadingCommandProblem(text: string): string | undefined {
   const leader = text.trimStart().charAt(0);
