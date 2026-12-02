@@ -2786,7 +2786,7 @@ impl AgentBus {
         let mut scanner = crate::release_scanner::ReleaseScanner::new(
             rows,
             cols,
-            crate::release_scanner::HEADER_RECOGNISERS,
+            crate::release_scanner::SHELL_HEADER_RECOGNISERS,
         )
         .ok()?;
         scanner.feed(&bytes);

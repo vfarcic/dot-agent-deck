@@ -144,6 +144,8 @@ impl Rig {
     fn query(&self, kind: QueryKind) {
         let bytes: &[u8] = match kind {
             QueryKind::Da1 => b"\x1b[c",
+            QueryKind::Da2 => b"\x1b[>c",
+            QueryKind::Decrqm { .. } => b"\x1b[?2026$p",
             QueryKind::Cpr => b"\x1b[6n",
             QueryKind::OscColour { .. } => b"\x1b]11;?\x07",
         };

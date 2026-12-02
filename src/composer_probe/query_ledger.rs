@@ -4,7 +4,7 @@
 //! input epoch's leaf lock (`super::epoch::GenerationInput`):
 //!
 //! - [`QueryLedger`], D3′'s exemption ledger: the queries of the reply forms
-//!   (CPR, DA1, OSC 10/11) the output emitted and nothing has answered yet,
+//!   (CPR, DA1, DA2, DECRQM, OSC 10/11) the output emitted and nothing has answered yet,
 //!   each with the output offset it was noted at (its provenance, Q35-15).
 //!   At most [`LEDGER_SLOTS`], never evicted. A query past them saturates it
 //!   for the generation's life: from then on no reply is exempt and none can
@@ -65,6 +65,12 @@ pub enum QueryKind {
     Cpr,
     /// `CSI c` or `CSI 0 c`.
     Da1,
+    /// `CSI > c` or `CSI > 0 c`. Its reply, like a DECRQM's, is no key's, and
+    /// the desktop app's terminal sends both; unrecognised, they left an
+    /// Antigravity box touched with no check to clear it (issue #2642).
+    Da2,
+    /// `CSI ? mode $ p` (DECRQM), answered by a reply naming the same mode.
+    Decrqm { mode: u16 },
     /// `OSC 10 ; ?` or `OSC 11 ; ?`.
     OscColour { slot: u8 },
 }
@@ -75,6 +81,8 @@ impl QueryKind {
         match report {
             Report::Cpr { .. } => Some(Self::Cpr),
             Report::Da1 => Some(Self::Da1),
+            Report::Da2 => Some(Self::Da2),
+            Report::Decrpm { mode } => Some(Self::Decrqm { mode }),
             Report::OscColour { slot } => Some(Self::OscColour { slot }),
             Report::FocusIn | Report::FocusOut | Report::SgrMouse => None,
         }
