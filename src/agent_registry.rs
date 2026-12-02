@@ -370,17 +370,16 @@ pub struct AgentSpec {
     pub status_osc7501: Option<StatusOsc7501>,
     /// PRD #1790 stage 3: how this agent is resumed into a conversation it
     /// was in, by the id the deck holds for it. `None` for an agent the deck
-    /// cannot resume today (a documented gap: OpenCode, Pi, Devin,
-    /// Antigravity) and the placeholder; such an agent's restore offers a
-    /// fresh start instead. An agent that reports the conversation it
-    /// reopened only with its first prompt (Codex) is confirmed through its
-    /// [`ResumeSpec::witness`] instead (#2492).
+    /// cannot resume today (a documented gap: OpenCode, Pi, Devin) and the
+    /// placeholder; such an agent's restore offers a fresh start instead. An
+    /// agent that reports the conversation it reopened only with its first
+    /// prompt (Codex, Antigravity) is confirmed through its
+    /// [`ResumeSpec::witness`] instead (#2492, #2629).
     pub resume: Option<&'static ResumeSpec>,
     /// PRD #1790 stage 3: how this agent's own arguments choose a
     /// conversation for a resume, read even where [`Self::resume`] is
     /// `None`, by the launch shim, which resumes by id only when the daemon
     /// asked it to (it asks only for an agent with [`Self::resume`]).
-    /// Antigravity keeps its table here for #2629.
     pub session_args: Option<&'static ResumeSpec>,
     /// Audit B3/F3: how a Start over is held to a fresh start for this
     /// agent, separately from whether the deck can resume it: the program
@@ -530,39 +529,66 @@ pub struct ResumeSpec {
     pub witness: Option<&'static StoreWitness>,
 }
 
-/// #2492: a restore's confirmation read from the agent's own conversation
-/// store, for an agent that reports nothing before its first prompt. The
-/// launch shim, in the agent's real environment and before it starts the
-/// agent, finds the file the agent keeps the conversation in
-/// ([`Self::locate`]) and records its path and length in its
-/// acknowledgement; the daemon then reads only the records appended past
-/// that length, and the restore is confirmed by the first one that says the
-/// agent opened the requested conversation ([`Self::names`]).
+/// #2492: a restore's confirmation read from a file the agent writes, for
+/// an agent that reports nothing before its first prompt. The launch shim,
+/// in the agent's real environment and before it starts the agent, settles
+/// which file that is ([`WitnessSource`]) and records its path and length in
+/// its acknowledgement; the daemon then reads only the lines appended past
+/// that length. The restore is confirmed by the first one that says the
+/// agent opened the requested conversation ([`Self::names`]), and fails
+/// straight away on one that says the agent does not have it
+/// ([`Self::refutes`]).
 ///
 /// An agent can use this when, reopening a conversation by id with no
-/// prompt, it writes a line naming that id into a newline-delimited
-/// file of its own, and when an id it cannot find never leaves it running
-/// in a blank conversation that writes to that same file. A blank agent
-/// (its arguments dropped by a wrapper, or the shim not reached) writes
-/// nothing there, so it is never confirmed.
+/// prompt, it writes a line naming that id into a newline-delimited file,
+/// and when a blank conversation never writes such a line there. A blank
+/// agent (its arguments dropped by a wrapper, or the shim not reached)
+/// writes no such line, so it is never confirmed.
 #[derive(Debug)]
 pub struct StoreWitness {
-    /// The file the agent keeps conversation `id` in, as its environment
-    /// `env` names it; `None` when it cannot be found exactly once.
-    locate: fn(&HashMap<String, String>, &str) -> Option<std::path::PathBuf>,
+    /// Where the file is.
+    source: WitnessSource,
     /// Whether `path`, as the acknowledgement names it, is a file this agent
-    /// keeps conversation `id` in (by its name only).
+    /// may be confirmed from for conversation `id` (by its name only).
     file_names: fn(&std::path::Path, &str) -> bool,
     /// Whether one line of that file, its newline removed, says the agent
     /// opened conversation `id`.
     names: fn(&str, &str) -> bool,
+    /// Whether one line says the agent does not have conversation `id`.
+    refutes: fn(&str, &str) -> bool,
+}
+
+/// Where a [`StoreWitness`]'s file is.
+#[derive(Debug, Clone, Copy)]
+pub enum WitnessSource {
+    /// The file the agent keeps conversation `id` in, as its environment
+    /// `env` names it; `None` when it cannot be found exactly once (Codex's
+    /// rollout file, #2492).
+    Store(fn(&HashMap<String, String>, &str) -> Option<std::path::PathBuf>),
+    /// A log the agent writes to the file its option `option` names
+    /// (Antigravity's `--log-file`, #2629). `given` reads the path the
+    /// agent's own arguments already pass with it, if any; otherwise the
+    /// shim creates the file and passes `option` and its path itself.
+    LogOption {
+        option: &'static str,
+        given: fn(&[std::ffi::OsString]) -> Option<std::ffi::OsString>,
+    },
 }
 
 impl StoreWitness {
-    /// The file the agent keeps conversation `id` in, in the environment
-    /// `env`.
+    /// Where the file is.
+    pub fn source(&self) -> WitnessSource {
+        self.source
+    }
+
+    /// For a [`WitnessSource::Store`] witness, the file the agent keeps
+    /// conversation `id` in, in the environment `env`; `None` for another
+    /// source.
     pub fn locate(&self, env: &HashMap<String, String>, id: &str) -> Option<std::path::PathBuf> {
-        (self.locate)(env, id)
+        match self.source {
+            WitnessSource::Store(locate) => locate(env, id),
+            WitnessSource::LogOption { .. } => None,
+        }
     }
 
     /// Whether `path` is named as this agent's file for conversation `id`.
@@ -574,6 +600,12 @@ impl StoreWitness {
     /// conversation `id`.
     pub fn names(&self, line: &str, id: &str) -> bool {
         (self.names)(line, id)
+    }
+
+    /// Whether `line`, one line of the file, says the agent does not have
+    /// conversation `id`.
+    pub fn refutes(&self, line: &str, id: &str) -> bool {
+        (self.refutes)(line, id)
     }
 }
 
@@ -709,9 +741,62 @@ fn codex_record_names(line: &str, id: &str) -> bool {
 
 /// #2492: Codex's restore witness, its rollout file.
 pub static CODEX_ROLLOUT_WITNESS: StoreWitness = StoreWitness {
-    locate: codex_rollout_for,
+    source: WitnessSource::Store(codex_rollout_for),
     file_names: codex_rollout_names,
     names: codex_record_names,
+    // An id Codex cannot find exits it (`No saved session found`), read as
+    // the agent exiting.
+    refutes: |_, _| false,
+};
+
+/// The message of one line of `agy`'s debug log, after its glog header
+/// (`I1201 18:00:21.690488       1 common.go:496] `); `None` for a line
+/// with no such header.
+fn agy_log_message(line: &str) -> Option<&str> {
+    let (header, message) = line.split_once("] ")?;
+    header
+        .starts_with(['I', 'W', 'E', 'F'])
+        .then_some(message.trim_end())
+}
+
+/// Whether an `agy` debug-log line says it reopened conversation `id`:
+/// `Resuming conversation <id>`, written about 0.3 s after a resumed `agy`
+/// 1.5.21 starts, with no prompt (measured on #2629).
+fn agy_log_resumes(line: &str, id: &str) -> bool {
+    is_canonical_uuid(id)
+        && agy_log_message(line).and_then(|message| message.strip_prefix("Resuming conversation "))
+            == Some(id)
+}
+
+/// Whether an `agy` debug-log line says it does not have conversation `id`:
+/// `Conversation <id> not found, ignoring --conversation flag`, after which
+/// `agy` 1.5.21 runs on in a blank conversation (measured on #2629).
+fn agy_log_lacks(line: &str, id: &str) -> bool {
+    is_canonical_uuid(id)
+        && agy_log_message(line)
+            .and_then(|message| message.strip_prefix("Conversation "))
+            .and_then(|message| message.strip_prefix(id))
+            .is_some_and(|rest| rest.starts_with(" not found"))
+}
+
+/// #2629: Antigravity's restore witness, its debug log, written where
+/// `--log-file` names: the file the user's own arguments pass, or one the
+/// shim creates owner-only beside its acknowledgement. `agy` truncates that
+/// file when it starts (1.5.21), so every line in it after the shim's start
+/// is this run's. Its name is the user's choice or the shim's, so any name
+/// is accepted; the acknowledgement that names it is the shim's own,
+/// owner-only, and the daemon still reads it only as a regular file of its
+/// user, never through a link. The log's wording is not a contract: if a
+/// later `agy` changes it, the restore is not confirmed and the agent is
+/// started over.
+pub static AGY_LOG_WITNESS: StoreWitness = StoreWitness {
+    source: WitnessSource::LogOption {
+        option: "--log-file",
+        given: agy_log_file,
+    },
+    file_names: |_, id| is_canonical_uuid(id),
+    names: agy_log_resumes,
+    refutes: agy_log_lacks,
 };
 
 impl ResumeSpec {
@@ -1502,13 +1587,15 @@ const AGY_MANAGING_SUBCOMMANDS: [&str; 14] = [
 /// value is attached with `=` or is the next argument, there are no short
 /// clusters, and options end at `--` or the first other argument, which is a
 /// subcommand or, for anything else, an error (`unexpected argument`).
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
 struct AgyArgs {
     /// They choose a conversation, run a prompt, or are not a session start
     /// this reading understands.
     conflict: bool,
     /// They start no conversation: help, `--version`, or a subcommand.
     inspect: bool,
+    /// The file `--log-file` names, its last one as Go's `flag` keeps it.
+    log_file: Option<std::ffi::OsString>,
 }
 
 fn classify_agy(args: &[std::ffi::OsString]) -> AgyArgs {
@@ -1531,9 +1618,12 @@ fn classify_agy(args: &[std::ffi::OsString]) -> AgyArgs {
         };
         let flag = flag.strip_prefix('-').unwrap_or(flag);
         let (name, attached) = match flag.split_once('=') {
-            Some((name, _)) => (name, true),
-            None => (flag, false),
+            Some((name, value)) => (name, Some(std::ffi::OsString::from(value))),
+            None => (flag, None),
         };
+        if name == "log-file" {
+            out.log_file = attached.clone().or_else(|| args.get(at + 1).cloned());
+        }
         if matches!(name, "h" | "help" | "version") {
             out.inspect = true;
         }
@@ -1542,7 +1632,7 @@ fn classify_agy(args: &[std::ffi::OsString]) -> AgyArgs {
         if name.is_empty() || name.starts_with(['-', '=']) || AGY_CONFLICTS.contains(&name) {
             out.conflict = true;
         }
-        if !attached && AGY_VALUE_OPTIONS.contains(&name) {
+        if attached.is_none() && AGY_VALUE_OPTIONS.contains(&name) {
             at += 1;
         }
         at += 1;
@@ -1556,6 +1646,11 @@ fn agy_resume_conflicts(args: &[std::ffi::OsString]) -> bool {
 
 fn agy_inspects(args: &[std::ffi::OsString]) -> bool {
     classify_agy(args).inspect
+}
+
+/// The file Antigravity's own `args` pass with `--log-file`, if any.
+fn agy_log_file(args: &[std::ffi::OsString]) -> Option<std::ffi::OsString> {
+    classify_agy(args).log_file
 }
 
 /// Claude Code's fresh start: started under a new id the deck chooses.
@@ -1630,8 +1725,7 @@ pub static ANTIGRAVITY_RESUME: ResumeSpec = ResumeSpec {
     valid_id: is_canonical_uuid,
     conflicting: agy_resume_conflicts,
     inspecting: agy_inspects,
-    // No turn-free witness reaches agy yet (#2629).
-    witness: None,
+    witness: Some(&AGY_LOG_WITNESS),
 };
 
 /// PRD #211 ([`AgentSpec::status_osc7501`]): how one agent reports its status
@@ -2726,14 +2820,12 @@ pub static ANTIGRAVITY: AgentSpec = AgentSpec {
         app: "antigravity",
         enable_env: ("AGY_CLI_OSC7501", "on"),
     }),
-    // PRD #1790 stage 3: a documented gap (#2629), for Codex's reason
-    // (#2492). Measured on `agy` 1.5.21: resumed, it reports nothing before
-    // its first prompt (no hook, and no conversation id in its OSC 7501
-    // status), writes nothing naming the conversation to its store, and
-    // then sends no `SessionStart` at all, only `PreInvocation` onwards. So
-    // a restore cannot confirm the conversation came back before the restart
-    // note. The table stays for the shim.
-    resume: None,
+    // PRD #1790 stage 3 (#2629). Measured on `agy` 1.5.21: resumed, it
+    // reports nothing before its first prompt (no hook, and no conversation
+    // id in its OSC 7501 status) and writes nothing naming the conversation
+    // to its store, so the restore is confirmed from its debug log
+    // ([`AGY_LOG_WITNESS`], the maintainer's decision of 2026-12-02).
+    resume: Some(&ANTIGRAVITY_RESUME),
     session_args: Some(&ANTIGRAVITY_RESUME),
     // No fresh-start check yet: Start over reads no Antigravity arguments.
     fresh_start: None,
@@ -2971,13 +3063,13 @@ mod tests {
                 .is_some_and(|w| std::ptr::eq(w, &CODEX_ROLLOUT_WITNESS)),
             "Codex confirms from its rollout file"
         );
-        // #2629: the deck does not resume Antigravity; its table is the shim's.
+        // #2629: Antigravity is resumed, confirmed from its debug log.
+        let agy: &ResumeSpec = spec(&AgentType::Antigravity).resume.unwrap();
         assert!(
-            spec(&AgentType::Antigravity).resume.is_none(),
-            "Antigravity is a gap"
+            agy.witness
+                .is_some_and(|w| std::ptr::eq(w, &AGY_LOG_WITNESS)),
+            "Antigravity confirms from its debug log"
         );
-        let agy: &ResumeSpec = spec(&AgentType::Antigravity).session_args.unwrap();
-        assert!(agy.witness.is_none(), "no turn-free witness for agy yet");
         assert_eq!(claude.program, "claude");
         assert_eq!(claude.placement, ResumePlacement::Flag(&["--resume"]));
         assert_eq!(codex.program, "codex");
@@ -3094,7 +3186,6 @@ mod tests {
             AgentType::OpenCode,
             AgentType::Pi,
             AgentType::Devin,
-            AgentType::Antigravity,
             AgentType::None,
         ] {
             assert!(
@@ -3124,6 +3215,78 @@ mod tests {
                     "an agent the deck resumes reads its arguments with the same table"
                 );
             }
+        }
+    }
+
+    /// #2629: Antigravity's debug-log witness confirms on the line a
+    /// resumed `agy` writes for the requested conversation and refutes on
+    /// the one an unknown id gets, both as measured on 1.5.21, and reads the
+    /// file the user's own arguments pass with `--log-file` the way Go's
+    /// `flag` does.
+    #[test]
+    fn agy_log_witness_reads_the_resume_and_the_unknown_conversation_lines() {
+        use std::ffi::OsString;
+        const ID: &str = "d4fd8b51-357c-480a-8b07-74da149915f6";
+        const OTHER: &str = "11111111-2222-4333-8444-555555555555";
+        let w = &AGY_LOG_WITNESS;
+        let resumed =
+            format!("I1201 18:00:21.690488       1 common.go:496] Resuming conversation {ID}");
+        let lacks = format!(
+            "W1201 18:00:30.854530       1 projectresolve.go:78] Conversation {ID} not found, ignoring --conversation flag"
+        );
+        let searching = format!(
+            "I1201 18:00:30.854406       1 server.go:3640] GetConversationDetail: conversation {ID} not found locally, searching fallback import dirs"
+        );
+        assert!(w.names(&resumed, ID));
+        assert!(w.names(&format!("{resumed}\r"), ID));
+        assert!(!w.names(&resumed, OTHER));
+        assert!(
+            !w.names(&format!("Resuming conversation {ID}"), ID),
+            "no header"
+        );
+        assert!(!w.names(&format!("{resumed}-extra"), ID));
+        assert!(!w.names(
+            &format!("I1201 x.go:1] said: Resuming conversation {ID}"),
+            ID
+        ));
+        assert!(!w.names(&lacks, ID));
+        assert!(w.refutes(&lacks, ID));
+        assert!(!w.refutes(&lacks, OTHER));
+        assert!(
+            !w.refutes(&searching, ID),
+            "agy goes on looking after this one"
+        );
+        assert!(!w.refutes(&resumed, ID));
+        assert!(!w.names("", ID) && !w.refutes("", ID));
+        assert!(w.file_names(std::path::Path::new("/any/name.log"), ID));
+        assert!(!w.file_names(std::path::Path::new("/any/name.log"), "not-an-id"));
+        assert!(
+            w.locate(&HashMap::new(), ID).is_none(),
+            "the shim names the file"
+        );
+        let WitnessSource::LogOption { option, given } = w.source() else {
+            panic!("a log witness");
+        };
+        assert_eq!(option, "--log-file");
+        let os = |args: &[&str]| args.iter().map(OsString::from).collect::<Vec<_>>();
+        for (args, file) in [
+            (vec![], None),
+            (vec!["--model", "m"], None),
+            (vec!["--log-file", "/a.log"], Some("/a.log")),
+            (
+                vec!["-log-file", "rel.log", "--model", "m"],
+                Some("rel.log"),
+            ),
+            (vec!["--log-file=/b.log"], Some("/b.log")),
+            (
+                vec!["-log-file=/a.log", "--log-file", "/c.log"],
+                Some("/c.log"),
+            ),
+            (vec!["--model", "--log-file"], None),
+            (vec!["--log-file"], None),
+            (vec!["--", "--log-file", "/a.log"], None),
+        ] {
+            assert_eq!(given(&os(&args)), file.map(OsString::from), "{args:?}");
         }
     }
 

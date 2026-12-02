@@ -409,8 +409,9 @@ impl LiveRestore {
                     .and_then(|line| line["session"].as_str().map(str::to_string));
                 found.borrow().is_some()
             }),
-            "attested session never flushed for {attempt}: {}",
-            journal::dump(&self.state)
+            "attested session never flushed for {attempt}: {}\n{}",
+            journal::dump(&self.state),
+            self.delivery_diagnostics()
         );
         found.into_inner().unwrap()
     }
@@ -526,6 +527,27 @@ impl LiveRestore {
     /// Why a restore was refused, redacted for test output: every daemon
     /// lifetime's `restore:` log lines and the journal's `restore_failed`
     /// lines, whose `failure` and `shim` name the cause.
+    /// Each daemon log's lines about a restore or about delivering the
+    /// first message, for a restored agent that never reported.
+    fn delivery_diagnostics(&self) -> String {
+        let mut out = String::new();
+        for log in &self.logs {
+            let text = std::fs::read_to_string(log)
+                .unwrap_or_else(|error| format!("<unreadable: {error}>"));
+            out.push_str(&format!("daemon log {}:\n", log.display()));
+            for line in text.lines().filter(|line| {
+                [
+                    "restore:", "doorbell", "wake", "ring", "hold", "probe", "composer",
+                ]
+                .iter()
+                .any(|word| line.contains(word))
+            }) {
+                out.push_str(&format!("  {line}\n"));
+            }
+        }
+        common::redact_credentials_for_output(&out)
+    }
+
     fn restore_diagnostics(&self) -> String {
         let mut out = String::new();
         for log in &self.logs {
@@ -1025,15 +1047,9 @@ fn journal_restore_048_real_codex_started_by_a_launcher_recalls_its_conversation
 /// Scenario: A real interactive Antigravity on the cheap Gemini model is told a unique project codename under an attached TUI before its daemon is stopped by pid. After restart, a human CLI restore with --continue --yes brings back the same native conversation through `agy --conversation`, delivers the restart note before the recall request, and, with no copy of the codename in any regular file anywhere under its work folder and no visible look into its stored transcript, writes the codename into a new file while leaving the first acknowledgement unchanged and showing a live named card.
 #[spec("journal/restore/081")]
 #[test]
-// Quarantined (CLAUDE.md rule 6): a resumed agy (1.5.21) reports nothing
-// before its first prompt and writes nothing to its conversation store, so
-// neither its hook nor a store witness (#2492) confirms the conversation came
-// back before the restart note. Run with Antigravity's registry `resume` set,
-// it timed out with the shim's resume applied (#2629). The deck does not
-// restore Antigravity (`resume: None`); a witness that reaches agy, or the
-// maintainer's acceptance of one, lifts this quarantine with the body
-// unchanged.
-#[ignore = "quarantined: vfarcic, #2629"]
+// #2629: a resumed agy (1.5.21) reports nothing before its first prompt, so
+// the restore is confirmed from its debug log, whose wording is not a
+// contract: run this after every agy upgrade, as the canary for that line.
 fn journal_restore_081_real_antigravity_recalls_its_conversation_after_cli_restore() {
     // A missing CLI, sign-in or model skips, and fails under REQUIRE=1.
     skip_unless!(antigravity::check_antigravity_available());

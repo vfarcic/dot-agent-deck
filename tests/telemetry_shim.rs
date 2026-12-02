@@ -418,18 +418,29 @@ fn version_first_then_resume(program: &str, prefix: &str) {
     assert!(out.status.success(), "{program}: {out:?}");
     let stdout = String::from_utf8(out.stdout).unwrap();
     let calls: Vec<&str> = stdout.lines().collect();
+    let acks = telemetry.join(shim::RESUME_ACKS_DIR);
+    // #2629: agy also gets the log file its restore is confirmed from, and
+    // its acknowledgement names that file at mark 0.
+    let log = acks.join(format!("{token}{}", shim::LOG_SUFFIX));
+    let (added, ack) = if program == "agy" {
+        (
+            format!(" --log-file {}", log.display()),
+            format!("{program}\n{}\n0\n", log.display()),
+        )
+    } else {
+        (String::new(), format!("{program}\n"))
+    };
     assert_eq!(
         calls,
         [
             "call --version token=".to_string(),
-            format!("call {prefix} {ID} --model cheap token="),
+            format!("call {prefix} {ID}{added} --model cheap token="),
         ],
         "{program}: the version call is unchanged and the real start resumes"
     );
-    let acks = telemetry.join(shim::RESUME_ACKS_DIR);
     assert_eq!(
         std::fs::read_to_string(acks.join(&token)).unwrap(),
-        format!("{program}\n"),
+        ack,
         "{program}: the real start owns the acknowledgement"
     );
     assert!(

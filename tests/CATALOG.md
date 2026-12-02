@@ -889,7 +889,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L1 unit (`src/telemetry/shim.rs`), real temporary files, no child launched; registry inputs also pinned by `journal_restore_resume_specs_define_literal_arguments_and_safe_inputs` in `src/agent_registry.rs`.
 - **Agent:** synthetic executable files and shell-script launchers named Claude, Codex or `agy`.
-- **Asserts:** Claude gets `--resume <uuid>`, Codex gets `resume <uuid>` and Antigravity gets `--conversation <uuid>` before user and embedded args (the shim reads each agent's `session_args`, which Antigravity keeps although the daemon does not resume it yet, #2629); an applied Codex resume names its conversation's rollout file and that file's length before Codex starts, read back by the daemon (`an_applied_codex_resume_marks_its_rollout_file`, #2492); matching requests remove their one-shot variables from the child plan; private acknowledgement creation is exclusive; unmatched and absent requests pass through, and ordinary Claude gets no telemetry args. The existing installation tests also require Claude, Codex and Devin shims with telemetry on or off, while ordinary spawn PATH remains conditional on telemetry.
+- **Asserts:** Claude gets `--resume <uuid>`, Codex gets `resume <uuid>` and Antigravity gets `--conversation <uuid>` followed by the shim's owner-only `--log-file` (#2629) before user and embedded args (the shim reads each agent's `session_args`); an applied Codex resume names its conversation's rollout file and that file's length before Codex starts, read back by the daemon (`an_applied_codex_resume_marks_its_rollout_file`, #2492); matching requests remove their one-shot variables from the child plan; private acknowledgement creation is exclusive; unmatched and absent requests pass through, and ordinary Claude gets no telemetry args. The existing installation tests also require Claude, Codex and Devin shims with telemetry on or off, while ordinary spawn PATH remains conditional on telemetry.
 - **Does not assert:** `exec` applying the child plan, agent session confirmation, or a real conversation.
 - **Platform coverage:** mac+linux.
 
@@ -1233,19 +1233,43 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 ##### journal/restore/080 — An agy started by a launcher script resumes through the daemon's shim.
 
 - **Layer:** L2 TUI + daemon, lane 1 (`tests/e2e_antigravity_resume.rs`); telemetry on (an unreachable endpoint), which is what puts the shim on an ordinary spawn's `PATH`.
-- **Agent:** the `agy` stand-in (`tests/fixtures/antigravity/agy`), on `PATH` behind the shim, started by `start-agy.sh`, which first runs `agy --version` and then `exec agy --model …` with a one-shot resume request in its own environment (the deck does not restore Antigravity yet, #2629, so no restore spawn carries one).
-- **Asserts:** the stand-in gets `--conversation <id>` in front of the script's own arguments, through the shim (its guard names `agy`), without the request in its environment; the acknowledgement is `agy`'s and nothing was refused, so the version call claimed nothing; its first prompt hook (`PreInvocation` alone, as a resumed real `agy` sends no `SessionStart`) shows Thinking with the prompt, and the journal records the requested conversation for the attempt.
-- **Does not assert:** a restore by the daemon (`journal/restore/081`, quarantined); a real `agy`.
+- **Agent:** the `agy` stand-in (`tests/fixtures/antigravity/agy`), on `PATH` behind the shim, started by `start-agy.sh`, which first runs `agy --version` and then `exec agy --model …` with a one-shot resume request in its own environment, as a restore spawn's carries one.
+- **Asserts:** the stand-in gets `--conversation <id>` and `--log-file <resume-acks>/<token>.log` in front of the script's own arguments, through the shim (its guard names `agy`), without the request in its environment; the log is owner-only; the acknowledgement is `agy`'s and names that log at mark 0, and nothing was refused, so the version call claimed nothing; its first prompt hook (`PreInvocation` alone, as a resumed real `agy` sends no `SessionStart`) shows Thinking with the prompt, and the journal records the requested conversation for the attempt.
+- **Does not assert:** a restore by the daemon (`journal/restore/082`–`084`); a real `agy` (`/081`).
 - **Platform coverage:** mac+linux.
 
 ##### journal/restore/081 — Real Antigravity recalls its conversation after the human CLI restores and continues it.
 
 - **Layer:** L2 real interactive `agy` under an attached TUI, lane 2 (`tests/e2e_agent_restore_live.rs`), the `journal/restore/017` scenario. Developer machine only, never CI or RWX.
 - **Agent:** real `agy` on `antigravity_test_model()` (default `gemini-4-hydrogen-low`), `--mode auto --dangerously-skip-permissions`, its HOME seeded by `antigravity_live::seed_home`; `check_antigravity_available` skips cleanly without a sign-in, and fails under `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`.
-- **Asserts:** the same checks as 017, through `agy --conversation <session>` from the saved command.
+- **Asserts:** the same checks as 017, through `agy --conversation <session> --log-file <the shim's log>` from the saved command, the restore confirmed from the `Resuming conversation <id>` line of `agy`'s debug log before any prompt (#2629).
 - **Does not assert:** what 017 does not.
-- **Quarantined** (`#[ignore = "quarantined: vfarcic, #2629"]`): a resumed `agy` reports nothing before its first prompt, so the restore cannot confirm the conversation before the restart note. The registry's `resume` is `None`; run with it switched on (2026-12-01) the restore timed out with the shim's resume applied. A confirmation that needs no turn, or the maintainer's acceptance of one, lifts this with the body unchanged.
+- **The canary for `agy`'s log wording:** run it after every `agy` upgrade. A changed line times the restore out, the agent is started over, and this test fails.
 - **Platform coverage:** mac+linux intended; lane 2 is run locally.
+
+##### journal/restore/082 — An Antigravity restore is confirmed from its debug log.
+
+- **Layer:** L2 headless `daemon serve`, restarted, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic `agy` (`AGY_STAND_IN`), started by `agy-launcher`, a script on `PATH` that runs `agy` by name: like `agy` 1.5.21, a resumed one sends no hook before a prompt, empties the file `--log-file` names and writes `Resuming conversation <id>` there for a conversation it has, then a second later sends the `PreInvocation` its first prompt would; the fresh start reports its conversation through a `SessionStart` hook, as the first prompt would.
+- **Asserts:** the interrupted Antigravity is offered `resume`; `interrupted restore --continue --yes` launches it once with `--conversation <id> --log-file <path>` in front of the launcher's own arguments, the log owner-only in `resume-acks`; the restore is confirmed from the log, the restart note is the agent's one first message, and the item leaves the list; the resumed agent's first `PreInvocation`, with no `SessionStart` before it, records the conversation for the restored attempt (`attempt_session`).
+- **Does not assert:** a real `agy` (`journal/restore/081`).
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/083 — An Antigravity without its conversation is stopped at once.
+
+- **Layer:** L2 headless `daemon serve`, restarted with a 60-second confirmation bound, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** the 082 stand-in, its stored conversation removed before the restore, so it writes `Conversation <id> not found, ignoring --conversation flag` to its log and runs on blank, as `agy` 1.5.21 does.
+- **Asserts:** the restore answers `not-resumed` well before the bound (under 45 s); the blank agent is stopped, nothing is sent to it, the journal's `restore_failed` records `failure: conversation_not_found` with `shim: resumed`, and the item stays listed.
+- **Does not assert:** what the person sees in the TUI or the desktop app for it, which is the existing not-resumed answer.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/084 — A log of the user's own confirms only this run.
+
+- **Layer:** L2 headless `daemon serve`, restarted with a 4-second confirmation bound, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** the 082 stand-in, its launcher passing `--log-file agy-debug.log` (relative to the work folder), with a `Resuming conversation <id>` line in that file as an earlier run would leave it; the restored start ignores all its arguments and runs blank, as a wrapper that drops them would.
+- **Asserts:** the shim adds no second `--log-file`; it empties the user's log, so the earlier line is not read and the restore times out (`timed_out`, `shim: resumed`); the blank agent is stopped before anything is sent, and the item stays listed.
+- **Does not assert:** a user's log that is a link or another user's file (the shim's unit test `an_applied_agy_resume_names_the_log_file_it_writes`).
+- **Platform coverage:** mac+linux (Unix).
 
 #### journal/compat
 

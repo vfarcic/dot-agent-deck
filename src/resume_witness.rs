@@ -1,12 +1,14 @@
 //! #2492: read a restore's store witness ([`crate::agent_registry::StoreWitness`]).
 //!
-//! A restored agent that reports nothing before its first prompt (Codex) is
-//! confirmed by the line it writes, when it reopens the conversation, into
-//! the file it keeps that conversation in. The launch shim names that file
-//! and its length before it starts the agent
+//! A restored agent that reports nothing before its first prompt (Codex,
+//! Antigravity) is confirmed by the line it writes, when it reopens the
+//! conversation, into a file: the one Codex keeps that conversation in, or
+//! the debug log Antigravity writes where the shim named (#2629). The
+//! launch shim names that file and its length before it starts the agent
 //! ([`crate::telemetry::shim::ack_witness`]); a [`WitnessWatch`] reads only
 //! what is appended past that length, a bounded amount per poll, and answers
-//! once a complete line says the agent opened the requested conversation.
+//! once a complete line says the agent opened the requested conversation,
+//! or that it does not have it.
 //!
 //! The file is opened once, by a path whose name the agent's witness accepts
 //! for that conversation, without following a link at its last component,
@@ -29,6 +31,18 @@ const MAX_READ_TOTAL: u64 = 64 * 1024 * 1024;
 
 /// The longest line a watch looks at; a longer one is skipped whole.
 const MAX_LINE: usize = 4 * 1024 * 1024;
+
+/// What one [`WitnessWatch::poll`] read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Witnessed {
+    /// No complete line says either.
+    Nothing,
+    /// A line says the agent opened the conversation.
+    Opened,
+    /// A line says the agent does not have the conversation
+    /// ([`StoreWitness::refutes`]).
+    Lacks,
+}
 
 /// Reading one witness file past the shim's mark.
 #[derive(Debug)]
@@ -86,30 +100,34 @@ impl WitnessWatch {
     }
 
     /// Read what was appended since the last poll, at most
-    /// [`MAX_READ_PER_POLL`], and answer whether a complete line among it
-    /// says the agent opened conversation `id`. A line still being written
-    /// is kept for the next poll.
-    pub(crate) fn poll(&mut self, witness: &StoreWitness, id: &str) -> bool {
+    /// [`MAX_READ_PER_POLL`], and answer what the first complete line among
+    /// it that says anything about conversation `id` says. A line still
+    /// being written is kept for the next poll.
+    pub(crate) fn poll(&mut self, witness: &StoreWitness, id: &str) -> Witnessed {
         let budget = MAX_READ_TOTAL.saturating_sub(self.read);
         let want = MAX_READ_PER_POLL.min(usize::try_from(budget).unwrap_or(usize::MAX));
         if want == 0 {
-            return false;
+            return Witnessed::Nothing;
         }
         if self.chunk.len() < want {
             self.chunk.resize(want, 0);
         }
         let Ok(got) = self.file.read(&mut self.chunk[..want]) else {
-            return false;
+            return Witnessed::Nothing;
         };
         self.read += got as u64;
         for &byte in &self.chunk[..got] {
             if byte == b'\n' {
-                let named = !self.skipping
-                    && std::str::from_utf8(&self.line).is_ok_and(|line| witness.names(line, id));
+                let said = match std::str::from_utf8(&self.line) {
+                    _ if self.skipping => Witnessed::Nothing,
+                    Ok(line) if witness.names(line, id) => Witnessed::Opened,
+                    Ok(line) if witness.refutes(line, id) => Witnessed::Lacks,
+                    _ => Witnessed::Nothing,
+                };
                 self.line.clear();
                 self.skipping = false;
-                if named {
-                    return true;
+                if said != Witnessed::Nothing {
+                    return said;
                 }
             } else if !self.skipping {
                 if self.line.len() >= MAX_LINE {
@@ -120,7 +138,7 @@ impl WitnessWatch {
                 }
             }
         }
-        false
+        Witnessed::Nothing
     }
 }
 
@@ -154,20 +172,28 @@ mod tests {
         std::fs::write(&path, &before).unwrap();
         let w = &CODEX_ROLLOUT_WITNESS;
         let mut watch = WitnessWatch::open(w, &path, before.len() as u64, ID).unwrap();
-        assert!(!watch.poll(w, ID), "the line before the mark is not read");
+        assert_eq!(
+            watch.poll(w, ID),
+            Witnessed::Nothing,
+            "the line before the mark is not read"
+        );
         let mut file = std::fs::OpenOptions::new()
             .append(true)
             .open(&path)
             .unwrap();
         file.write_all(named("01a22c97-0fe7-70e1-b272-e6a3747b84e2").as_bytes())
             .unwrap();
-        assert!(!watch.poll(w, ID), "another thread");
+        assert_eq!(watch.poll(w, ID), Witnessed::Nothing, "another thread");
         let line = named(ID);
         let (head, tail) = line.split_at(20);
         file.write_all(head.as_bytes()).unwrap();
-        assert!(!watch.poll(w, ID), "a line still being written");
+        assert_eq!(
+            watch.poll(w, ID),
+            Witnessed::Nothing,
+            "a line still being written"
+        );
         file.write_all(tail.as_bytes()).unwrap();
-        assert!(watch.poll(w, ID), "the completed line");
+        assert_eq!(watch.poll(w, ID), Witnessed::Opened, "the completed line");
     }
 
     /// #2492: the file is not read when its name is not the conversation's,
@@ -216,11 +242,50 @@ mod tests {
         let mut watch = WitnessWatch::open(w, &path, 0, ID).unwrap();
         let mut confirmed = false;
         for _ in 0..10 {
-            if watch.poll(w, ID) {
+            if watch.poll(w, ID) == Witnessed::Opened {
                 confirmed = true;
                 break;
             }
         }
         assert!(confirmed);
+    }
+
+    /// #2629: an `agy` debug log is read from the start of the file the
+    /// shim named, and its unknown-conversation line answers straight away
+    /// that the agent does not have it, while its earlier "not found
+    /// locally" line does not.
+    #[test]
+    fn an_agy_log_answers_opened_or_lacks() {
+        use crate::agent_registry::AGY_LOG_WITNESS;
+        const AGY: &str = "d4fd8b51-357c-480a-8b07-74da149915f6";
+        let dir = tempfile::tempdir().unwrap();
+        let w = &AGY_LOG_WITNESS;
+        for (lines, said) in [
+            (
+                vec![
+                    "I1201 18:00:21.000001       1 resolver.go:85] Model resolved".to_string(),
+                    format!(
+                        "I1201 18:00:21.690488       1 common.go:496] Resuming conversation {AGY}"
+                    ),
+                ],
+                Witnessed::Opened,
+            ),
+            (
+                vec![
+                    format!(
+                        "I1201 18:00:30.854406       1 server.go:3640] GetConversationDetail: conversation {AGY} not found locally, searching fallback import dirs"
+                    ),
+                    format!(
+                        "W1201 18:00:30.854530       1 projectresolve.go:78] Conversation {AGY} not found, ignoring --conversation flag"
+                    ),
+                ],
+                Witnessed::Lacks,
+            ),
+        ] {
+            let path = dir.path().join("agy.log");
+            std::fs::write(&path, lines.join("\n") + "\n").unwrap();
+            let mut watch = WitnessWatch::open(w, &path, 0, AGY).unwrap();
+            assert_eq!(watch.poll(w, AGY), said, "{lines:?}");
+        }
     }
 }

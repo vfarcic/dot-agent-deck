@@ -15509,7 +15509,25 @@ impl AppState {
                         // `SessionStart`, Pi reports under one pane-derived id
                         // for its whole life, and such a producer was already
                         // invisible to `latch_generation`.
-                        announces_generation
+                        //
+                        // #2629: one exception, a generation that names no
+                        // conversation, only the pane itself. Antigravity's
+                        // terminal status (OSC 7501, `is_status_signal`)
+                        // reports under the pane's id until the pane has a
+                        // conversation, and a resumed `agy` 1.5.21 never sends
+                        // `SessionStart`: its first report is its first
+                        // prompt's `PreInvocation`, naming the conversation.
+                        // The agent's own first report naming one replaces
+                        // that placeholder, as an announcement would, once:
+                        // after it the pane has a conversation, and the rule
+                        // above holds again.
+                        let placeholder = *current_id == *pane_id
+                            && incoming_session_id != *pane_id
+                            && !provisional_start
+                            && !event.is_status_signal()
+                            && !event.is_daemon_synthetic()
+                            && !event.is_wrapper_output_classified();
+                        announces_generation || placeholder
                     }
                 }
             };
@@ -17296,6 +17314,68 @@ mod tests {
             gone.to_string_lossy(),
             "an unresolvable directory keeps its spelling"
         );
+    }
+
+    /// #2629: an Antigravity pane's terminal status reports under the pane's
+    /// own id until it has a conversation; a resumed `agy` never sends
+    /// `SessionStart`, so its first prompt's `PreInvocation` (an ordinary
+    /// `Thinking`) is what names the conversation, and it replaces that
+    /// placeholder. Once the pane has a conversation, an ordinary frame
+    /// naming another one, or a status signal, still does not move it (#532).
+    #[test]
+    fn an_agents_first_conversation_replaces_the_status_signals_pane_id() {
+        fn frame(session: &str, event_type: EventType, secs: i64, status: bool) -> AgentEvent {
+            let mut metadata = std::collections::HashMap::new();
+            if status {
+                metadata.insert(
+                    crate::event::STATUS_SIGNAL_METADATA_KEY.to_string(),
+                    crate::event::STATUS_SIGNAL_METADATA_VALUE.to_string(),
+                );
+            }
+            AgentEvent {
+                session_id: session.to_string(),
+                agent_type: AgentType::Antigravity,
+                event_type,
+                tool_name: None,
+                tool_detail: None,
+                cwd: None,
+                timestamp: DateTime::<Utc>::UNIX_EPOCH + chrono::TimeDelta::seconds(secs),
+                user_prompt: None,
+                metadata,
+                pane_id: Some("pane".into()),
+                agent_id: Some("1".into()),
+                agent_version: None,
+                schema_version: None,
+                live_target: None,
+                background: None,
+                background_revision: None,
+            }
+        }
+
+        let mut state = AppState::default();
+        state.register_pane("pane".to_string());
+        state.apply_event(frame("pane", EventType::Idle, 1, true));
+        assert_eq!(state.pane_hook_session_id("pane").as_deref(), Some("pane"));
+        state.apply_event(frame("conversation", EventType::Thinking, 2, false));
+        assert_eq!(
+            state.pane_hook_session_id("pane").as_deref(),
+            Some("conversation"),
+            "the agent's own report names the conversation"
+        );
+        state.apply_event(frame("pane", EventType::Idle, 3, true));
+        state.apply_event(frame("other", EventType::Thinking, 4, false));
+        assert_eq!(
+            state.pane_hook_session_id("pane").as_deref(),
+            Some("conversation"),
+            "after that, only an announcement moves it"
+        );
+
+        // A status signal never takes the placeholder's place itself.
+        let mut fresh = AppState::default();
+        fresh.register_pane("pane".to_string());
+        fresh.apply_event(frame("pane", EventType::Idle, 1, true));
+        fresh.apply_event(frame("elsewhere", EventType::Idle, 2, true));
+        assert_eq!(fresh.pane_hook_session_id("pane").as_deref(), Some("pane"));
     }
 
     /// Issue #424 D2: `AppState`'s pane generation must not be pinnable by a

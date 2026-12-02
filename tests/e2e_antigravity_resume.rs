@@ -1,10 +1,10 @@
 #![cfg(all(feature = "e2e", unix))]
 
 //! #2629: the launch half of restoring an Antigravity (`agy`) agent, against
-//! the real daemon, its installed launch shim and the `agy` stand-in. The
-//! deck does not restore Antigravity yet (its registry `resume` is `None`,
-//! for #2492's reason), so the one-shot resume request a restore spawn would
-//! carry is set here by the launcher script itself.
+//! the real daemon under an attached TUI, its installed launch shim and the
+//! `agy` stand-in. The one-shot resume request a restore spawn carries is set
+//! here by the launcher script itself; the daemon's whole restore is
+//! `journal/restore/082`-`084` (`tests/e2e_agent_restore.rs`).
 
 dot_agent_deck_test_harness::link!();
 #[path = "support/work_journal.rs"]
@@ -36,7 +36,7 @@ fn launch_test_shell(root: &Path) -> std::path::PathBuf {
     shell
 }
 
-/// Scenario: A pane runs a launcher script that first asks agy for its version and then starts it by name with a one-shot resume request, as a restore spawn carries one. The daemon's launch shim gives the agy stand-in `--conversation <id>` in front of the script's own arguments and acknowledges it privately, the version call claims nothing, and the stand-in's first prompt hook, with no SessionStart as real agy sends on resume, shows on the card and is recorded under the requested conversation.
+/// Scenario: A pane runs a launcher script that first asks agy for its version and then starts it by name with a one-shot resume request, as a restore spawn carries one. The daemon's launch shim gives the agy stand-in `--conversation <id>` and an owner-only `--log-file` for the restore's confirmation in front of the script's own arguments and acknowledges both privately, the version call claims nothing, and the stand-in's first prompt hook, with no SessionStart as real agy sends on resume, shows on the card and is recorded under the requested conversation.
 #[spec("journal/restore/080")]
 #[test]
 fn journal_restore_080_an_agy_started_by_a_script_resumes_through_the_shim() {
@@ -86,10 +86,22 @@ fn journal_restore_080_an_agy_started_by_a_script_resumes_through_the_shim() {
     let launch = deck.workdir().join("launch.json");
     common::wait_for_file_contains(&launch, "argv");
     let record: Value = serde_json::from_slice(&std::fs::read(&launch).unwrap()).unwrap();
+    let acks = deck
+        .workdir()
+        .join("state/telemetry")
+        .join(shim::RESUME_ACKS_DIR);
+    let log = acks.join(format!("{token}{}", shim::LOG_SUFFIX));
     assert_eq!(
         record["argv"],
-        json!(["--conversation", ID, "--model", "gemini-4-hydrogen-low"]),
-        "the resume goes in front of the script's own arguments: {record}"
+        json!([
+            "--conversation",
+            ID,
+            "--log-file",
+            log,
+            "--model",
+            "gemini-4-hydrogen-low"
+        ]),
+        "the resume and the log it is confirmed from go in front of the script's own arguments: {record}"
     );
     assert_eq!(record["conversation"], ID);
     assert_eq!(record["shimmed"], "agy", "the launch went through the shim");
@@ -98,15 +110,13 @@ fn journal_restore_080_an_agy_started_by_a_script_resumes_through_the_shim() {
         json!(["", "", ""]),
         "the request is taken out of the agent's environment"
     );
-    let acks = deck
-        .workdir()
-        .join("state/telemetry")
-        .join(shim::RESUME_ACKS_DIR);
     assert_eq!(
         std::fs::read_to_string(acks.join(&token)).unwrap(),
-        "agy\n",
-        "the real start owns the acknowledgement, not the version call"
+        format!("agy\n{}\n0\n", log.display()),
+        "the real start owns the acknowledgement, and names its log, not the version call"
     );
+    let mode = std::fs::metadata(&log).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "the log is owner-only");
     assert!(
         !acks
             .join(format!("{token}{}", shim::REFUSED_SUFFIX))
