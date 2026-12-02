@@ -873,7 +873,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L1 pure-data unit (`src/interrupted_work_tests.rs`).
 - **Agent:** none; synthetic records for the supported agent types.
-- **Asserts:** Pi, OpenCode, Devin and Antigravity yield `start_over` with `agent-cannot-resume`; a default shell yields `default-shell`; orchestration roles, multi-attempt dispatches and a single-attempt unit with a delegation yield `none` with `orchestration-later`, listing each distinct attempt once.
+- **Asserts:** Devin yields `start_over` with `agent-cannot-resume` (Pi and OpenCode resume since issue #2495, `journal/restore/070`), and Antigravity yields `resume` (#2629, `journal/restore/082`); a default shell yields `default-shell`; orchestration roles, multi-attempt dispatches and a single-attempt unit with a delegation yield `none` with `orchestration-later`, listing each distinct attempt once.
 - **Does not assert:** start-over execution or saved-task delivery.
 - **Platform coverage:** mac+linux.
 
@@ -1206,6 +1206,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** the match between a saved pane and a launch record (`journal/restore/018`); the `warn!` line itself or a real slow daemon.
 - **Platform coverage:** mac+linux.
 
+
 ##### journal/restore/046 — A Codex started by a launcher is confirmed from its rollout file.
 
 - **Layer:** L2 headless `daemon serve`, restarted, lane 1 (`tests/e2e_agent_restore.rs`).
@@ -1228,6 +1229,38 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Agent:** real Codex on `common::codex_test_model()`, started by `codex-launcher`, a script on `PATH` that runs `codex` by name with 017's arguments: the shape of `devbox run codex-big`.
 - **Asserts:** everything 017 asserts, with the resume reaching Codex through the launch shim behind the launcher, and the restore confirmed from the rollout file before any prompt.
 - **Does not assert:** `devbox` itself, or a launcher that changes `CODEX_HOME` (lane-1 `journal/restore/046` covers that with a stand-in).
+- **Platform coverage:** mac+linux intended; lane 2 is run locally.
+
+##### journal/restore/070 — Pi and OpenCode resume by their own session id.
+
+- **Layer:** L1 pure-data unit (`src/interrupted_work_tests.rs`); the recording side is pinned by the unit tests `a_pi_report_records_its_own_session_id` (`src/daemon.rs`), `a_synthetic_pi_session_is_not_written` (`src/work_tracking_tests.rs`), `the_agents_own_session_id_rides_the_event` (`src/hook.rs`), `opencode_plugin_reports_each_root_sessions_own_id` and `opencode_tui_reports_the_session_it_opened_at_start` (`src/opencode_manage.rs`), the shim's `pi_and_opencode_are_resumed_by_session_before_user_args` and the registry's `opencode_and_pi_resume_by_their_own_session_option`.
+- **Agent:** none; in-memory Pi and OpenCode journal records.
+- **Asserts:** an interrupted Pi with a UUID session and an OpenCode with an `ses_…` session the line marks `own` offer `resume`; an OpenCode line without `own` (an older deck's, which recorded the folder's first session) offers Start over with `no-session-id`; an id of the other agent's syntax offers Start over with `session-id-invalid`.
+- **Does not assert:** the restore itself (`journal/restore/071`–`073`).
+- **Platform coverage:** mac+linux.
+
+##### journal/restore/071 — Pi and OpenCode resume their own session through the launch shim.
+
+- **Layer:** L2 headless `daemon serve`, restarted, lane 1 (`tests/e2e_agent_restore_by_session.rs`); the real CLI outside a pane, no terminal on stdin.
+- **Agent:** one synthetic Python executable named `pi` and `opencode` on PATH, reporting through the deck's own CLI what Pi's extension (`agent-event --agent-session`) and OpenCode's plugins (`hook --agent opencode` with `agent_session`) report. Pi is started directly, OpenCode through a launch script of the user's that starts `opencode` by name with its arguments. No agent credential.
+- **Asserts:** OpenCode's recorded session is the later root session's own id, not the folder's first one its plugin keys the card on; after a restart both items offer `resume`; `interrupted restore --continue --yes` starts each original command once with `--session <its own id>` in front of its own arguments (through the script for OpenCode), none of the one-shot resume variables reaches the agent, the folder is the original one, the first and only inbox message is the continue restart note, and the item leaves the list.
+- **Does not assert:** a real agent recalling its conversation (lane 2, `journal/restore/072`/`073`); an OpenCode id that names no session (the restore times out, as any unconfirmed one does).
+- **Platform coverage:** mac+linux.
+
+##### journal/restore/072 — Real Pi recalls its conversation after Restore and continue from the attached TUI.
+
+- **Layer:** L2 PTY-attached `TuiDeck` and vt100 grid, lane 2 (`tests/e2e_agent_restore_live.rs`); developer machine only, never CI or RWX.
+- **Agent:** real interactive Pi on `common::pi_test_model()` with `--approve`, its login imported into the fixture HOME's `.pi/agent` and the deck's extension written there by the daemon. `check_pi_available` and `skip_unless!` skip a missing CLI or login, or fail under `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`. Prompts are typed through the attach socket.
+- **Asserts:** the same conversation-memory, work-folder, visible-lookup (Pi's `.pi` storage and `.jsonl` files), unchanged-acknowledgement, first acknowledged restart-note, new-attempt/same-session, exactly-one-agent and live-card checks as `journal/restore/016`, restored with `I`, `s`, `c`; the session both attempts record is Pi's own id, which the resume passes as `pi --session <id>`.
+- **Does not assert:** a Pi started with `--no-session` (a resume conflicts with it) or never sent a message (its id names no saved session, so `pi --session` exits and Start over is offered).
+- **Platform coverage:** mac+linux intended; lane 2 is run locally.
+
+##### journal/restore/073 — Real OpenCode 2 recalls its conversation after the human CLI restores and continues it.
+
+- **Layer:** L2 real interactive OpenCode under an attached TUI, lane 2 (`tests/e2e_agent_restore_live.rs`); the restore choice uses the real CLI `interrupted restore <item> --agent <old-attempt> --continue --yes`. Developer machine only, never CI or RWX.
+- **Agent:** real OpenCode 2 started `--standalone --auto` on `common::opencode_test_model()`, which must be an `anthropic/` model with `ANTHROPIC_API_KEY` set (the fixture HOME gets no stored OpenCode login); the deck's plugins installed with `hooks install --agent opencode`. Skipped without the CLI, a usable model, OpenCode 2 or the key, and failed instead under `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`. Prompts are typed in the agent's focused pane of the attached TUI.
+- **Asserts:** the `journal/restore/016` checks (visible lookups into OpenCode's own storage and its `.db`), exercising `opencode --session <root session id>`, confirmed by the TUI plugin's report of the session it opened, before any prompt.
+- **Does not assert:** OpenCode 1.x (its TUI plugin's report is not measured), `opencode mini`, or an OpenCode on its shared background service.
 - **Platform coverage:** mac+linux intended; lane 2 is run locally.
 
 ##### journal/restore/080 — An agy started by a launcher script resumes through the daemon's shim.

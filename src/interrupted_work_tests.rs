@@ -36,6 +36,7 @@ fn restore_session(
             attempt: a.clone(),
             session: id.into(),
             agent,
+            own: true,
         },
     );
 }
@@ -173,18 +174,76 @@ fn journal_restore_037_an_agent_left_out_of_the_list_still_makes_a_shared_conver
     }
 }
 
-/// Scenario: List interrupted agents that cannot resume, a default shell among them, and list a team's roles and multi-attempt units. Fresh starts are offered for the unsupported single agents; team roles and units outside the single-agent scope say orchestration-later.
+/// Scenario: List an interrupted Pi and an interrupted OpenCode, each with the conversation id the agent itself reported. Both offer resume by that id; an OpenCode line an older deck wrote, without the mark that its id is OpenCode's own, offers Start over because its id may name an older conversation, and an id of the wrong syntax offers Start over as invalid.
+#[spec("journal/restore/070")]
+#[test]
+fn journal_restore_070_pi_and_opencode_resume_by_their_own_session_id() {
+    use crate::event::AgentType;
+    const OPENCODE_SESSION: &str = "ses_dcd3fa97affeKRgAjkAjbDbTwm";
+    let verdict = |agent: AgentType, id: &str, own: bool| {
+        let mut j = Journal::default();
+        let (w, a) = pane(&mut j, 1);
+        j.push(
+            a.run(),
+            Event::AttemptSession {
+                work: w.clone(),
+                attempt: a.clone(),
+                session: id.into(),
+                agent: agent.clone(),
+                own,
+            },
+        );
+        j.ended(&w, &a, EndHow::Interrupted);
+        let mut r = restore_record(&w, &a, agent.clone());
+        r.command = crate::agent_registry::spec(&agent)
+            .default_command
+            .map(str::to_string);
+        let list = derive_in(&j, vec![r], &[]);
+        restore_verdict(&list.items[0].agents[0])
+    };
+    let resume = serde_json::json!({"kind": "resume"});
+    assert_eq!(verdict(AgentType::Pi, RESTORE_SESSION, true), resume);
+    assert_eq!(
+        verdict(AgentType::Pi, RESTORE_SESSION, false),
+        resume,
+        "no older deck recorded Pi's"
+    );
+    assert_eq!(verdict(AgentType::OpenCode, OPENCODE_SESSION, true), resume);
+    assert_eq!(
+        verdict(AgentType::OpenCode, OPENCODE_SESSION, false),
+        serde_json::json!({"kind": "start_over", "reason": "no-session-id"}),
+        "an older deck recorded the folder's first session for OpenCode"
+    );
+    assert_eq!(
+        verdict(AgentType::OpenCode, RESTORE_SESSION, true),
+        serde_json::json!({"kind": "start_over", "reason": "session-id-invalid"})
+    );
+    assert_eq!(
+        verdict(AgentType::Pi, OPENCODE_SESSION, true),
+        serde_json::json!({"kind": "start_over", "reason": "session-id-invalid"})
+    );
+}
+
+/// Scenario: List interrupted agents that cannot resume, a default shell among them, and list a team's roles and multi-attempt units. Fresh starts are offered for the unsupported single agents, and an interrupted Antigravity is offered a resume; team roles and units outside the single-agent scope say orchestration-later.
 #[spec("journal/restore/002")]
 #[test]
 fn journal_restore_002_gaps_start_over_and_teams_wait_for_orchestration_restore() {
     use crate::event::AgentType;
-    for agent_type in [
-        AgentType::Pi,
-        AgentType::OpenCode,
-        AgentType::Devin,
-        AgentType::Antigravity,
-        AgentType::None,
-    ] {
+    // #2629: Antigravity resumes, confirmed from its debug log.
+    {
+        let mut j = Journal::default();
+        let (w, a) = pane(&mut j, 1);
+        restore_session(&mut j, &w, &a, AgentType::Antigravity, RESTORE_SESSION);
+        j.ended(&w, &a, EndHow::Interrupted);
+        let mut r = restore_record(&w, &a, AgentType::Antigravity);
+        r.command = Some("agy".to_string());
+        let list = derive_in(&j, vec![r], &[]);
+        assert_eq!(
+            restore_verdict(&list.items[0].agents[0]),
+            serde_json::json!({"kind": "resume"})
+        );
+    }
+    for agent_type in [AgentType::Devin, AgentType::None] {
         let mut j = Journal::default();
         let (w, a) = pane(&mut j, 1);
         restore_session(&mut j, &w, &a, agent_type.clone(), RESTORE_SESSION);

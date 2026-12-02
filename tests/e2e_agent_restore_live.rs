@@ -77,6 +77,8 @@ fn control() -> Duration {
 enum Agent {
     Claude,
     Codex,
+    Pi,
+    OpenCode,
     /// #2492: Codex started through a launcher script on `PATH` that runs
     /// `codex` by name, the shape of `devbox run codex-big`.
     CodexLauncher,
@@ -88,6 +90,8 @@ impl Agent {
         match self {
             Self::Claude => "claude_code",
             Self::Codex | Self::CodexLauncher => "codex",
+            Self::Pi => "pi",
+            Self::OpenCode => "open_code",
             Self::Antigravity => "antigravity",
         }
     }
@@ -106,6 +110,25 @@ impl Agent {
                 "exec agy --mode auto --dangerously-skip-permissions --model {}",
                 quote(&antigravity::antigravity_test_model())
             ),
+            // Issue #2495: Pi's extension and OpenCode's plugins are the
+            // deck's own, installed in this HOME; `--auto` lets OpenCode 2
+            // run its shell tool without asking.
+            Self::Pi => format!("exec pi {} --approve", common::pi_test_model().cli_args()),
+            Self::OpenCode => format!(
+                "exec {}",
+                common::opencode_interactive_command(false, true, "")
+            ),
+        }
+    }
+
+    /// The agent's own conversation storage, which a recall turn must not be
+    /// seen reading.
+    fn storage(self) -> &'static [&'static str] {
+        match self {
+            Self::Claude | Self::Codex | Self::CodexLauncher => &[".claude", ".codex", ".jsonl"],
+            Self::Pi => &[".pi", ".jsonl"],
+            Self::OpenCode => &["opencode", ".db"],
+            Self::Antigravity => &[".gemini", ".jsonl"],
         }
     }
 
@@ -221,6 +244,23 @@ impl LiveRestore {
             }
             // Its sign-in token, onboarding and the work folder's trust.
             Agent::Antigravity => antigravity::seed_home(&home, &repo).unwrap(),
+            Agent::Pi => {
+                // The login for the test model's provider; the daemon writes
+                // the deck's extension beside it when it starts.
+                common::import_pi_credentials(&home.join(".pi/agent")).unwrap();
+            }
+            Agent::OpenCode => {
+                // OpenCode reads its model from its config and authenticates
+                // through the key the daemon passes on (`spawn`); the deck's
+                // plugins are installed below.
+                let config = home.join(".config/opencode");
+                std::fs::create_dir_all(&config).unwrap();
+                std::fs::write(
+                    config.join("opencode.json"),
+                    json!({"model": common::opencode_test_model()}).to_string(),
+                )
+                .unwrap();
+            }
         }
         // DaemonProc seeds its own private HOME, so explicitly seed the stable
         // override too. Codex's hook commands need the durable contained binary.
@@ -265,6 +305,9 @@ impl LiveRestore {
         let hook_agent = match agent {
             Agent::Claude => "claude-code",
             Agent::Codex | Agent::CodexLauncher => "codex",
+            Agent::OpenCode => "opencode",
+            // Pi's extension is written by the daemon at start.
+            Agent::Pi => return fixture,
             Agent::Antigravity => "antigravity",
         };
         // The real install command completes Codex's app-server migration and
@@ -275,7 +318,7 @@ impl LiveRestore {
             let mut install = fixture.command();
             install.args(["hooks", "install", "--agent", hook_agent]);
             let output = bounded(install, deadline.saturating_duration_since(Instant::now()));
-            if let Agent::Claude | Agent::Antigravity = agent {
+            if !matches!(agent, Agent::Codex | Agent::CodexLauncher) {
                 succeeded(output);
                 break;
             }
@@ -627,6 +670,10 @@ fn command_mode(deck: &common::TuiDeck) {
 }
 
 fn focus(deck: &common::TuiDeck, agent: Agent) {
+    // Pi is typed to through the attach socket ([`prompt`]).
+    if matches!(agent, Agent::Pi) {
+        return;
+    }
     command_mode(deck);
     deck.send_keys(b"1"); // The fixture owns exactly one dashboard pane.
     grid(deck, "focus the restored interactive agent", |frame| {
@@ -647,6 +694,9 @@ fn focus(deck: &common::TuiDeck, agent: Agent) {
         }
         Agent::Codex | Agent::CodexLauncher => frame.contains("Ask Codex to do anything"),
         Agent::Antigravity => frame.contains("? for shortcuts"),
+        // OpenCode 2's footer, drawn on the home screen and in a session.
+        Agent::OpenCode => frame.contains("ctrl+p"),
+        Agent::Pi => true,
     });
 }
 
@@ -677,15 +727,44 @@ fn prompt(
             !frame.contains("Auto is now the default agent mode")
         });
     }
-    // Same outcome-based submission as e2e_shell_activity_real_agent's Codex
-    // scenario. A separate Enter avoids an inferred-paste newline.
-    deck.send_keys(body.as_bytes());
-    grid(deck, "Codex rendered the human prompt", |frame| {
-        frame.contains(probe)
-    });
+    // Issue #2495: Pi is typed to as a client types, through the attach
+    // socket, once its card is Idle from its `session_start`. OpenCode is
+    // typed to in the focused pane of the attached TUI, as Codex is.
+    let mut typed = None;
+    if matches!(agent, Agent::Pi) {
+        let screen = || {
+            String::from_utf8_lossy(&common::pane_snapshot_on(&fixture.live.attach_socket, id))
+                .into_owned()
+        };
+        assert!(
+            common::wait_until(control(), || fixture
+                .records()
+                .iter()
+                .any(|record| record["id"] == id && record["live"]["status"] == "Idle")),
+            "the agent's composer never came up:\n{}",
+            screen()
+        );
+        let mut input = common::AttachInput::attach(&fixture.live.attach_socket, id);
+        input.write(body);
+        assert!(
+            common::wait_until(control(), || screen().contains(probe)),
+            "the prompt never rendered:\n{}",
+            screen()
+        );
+        typed = Some(input);
+    } else {
+        // Same outcome-based submission as e2e_shell_activity_real_agent's
+        // Codex scenario. A separate Enter avoids an inferred-paste newline.
+        deck.send_keys(body.as_bytes());
+        grid(deck, "the agent rendered the human prompt", |frame| {
+            frame.contains(probe)
+        });
+    }
     let deadline = Instant::now() + control();
     loop {
-        if !deck.snapshot_grid().contains("Waiting for startup") {
+        if let Some(input) = typed.as_mut() {
+            input.write("\r");
+        } else if !deck.snapshot_grid().contains("Waiting for startup") {
             deck.send_keys(b"\r");
         }
         if events
@@ -987,7 +1066,8 @@ fn exercise(agent: Agent, name: &str, tui_restore: bool) {
         })
         .filter_map(|event| event.tool_detail)
         .filter(|detail| {
-            [".claude", ".codex", ".gemini", ".jsonl"]
+            agent
+                .storage()
                 .iter()
                 .any(|storage| detail.contains(storage))
         })
@@ -1054,4 +1134,41 @@ fn journal_restore_081_real_antigravity_recalls_its_conversation_after_cli_resto
     // A missing CLI, sign-in or model skips, and fails under REQUIRE=1.
     skip_unless!(antigravity::check_antigravity_available());
     exercise(Agent::Antigravity, "agy-081", false);
+}
+
+/// Issue #2495: OpenCode authenticates here through the key the daemon
+/// passes on, so the test model must be an `anthropic/` one with
+/// `ANTHROPIC_API_KEY` set; a stored OpenCode login is not copied into this
+/// fixture's HOME.
+fn opencode_key_authorises() -> Result<(), String> {
+    let keyed = std::env::var("ANTHROPIC_API_KEY").is_ok_and(|key| !key.trim().is_empty());
+    if common::opencode_test_model().starts_with("anthropic/") && keyed {
+        Ok(())
+    } else {
+        Err(format!(
+            "the OpenCode restore test authenticates through ANTHROPIC_API_KEY, so it needs an \
+             anthropic/ test model and the key set (model: {})",
+            common::opencode_test_model()
+        ))
+    }
+}
+
+/// Scenario: In an attached TUI, a real interactive Pi on the harness's cheap test model is told a unique project codename and writes an acknowledgement, then the test stops its daemon by pid and starts a replacement sharing the same state directory and isolated HOME. The person presses I, s and c to restore and continue; Pi comes back through `pi --session <its own id>`, receives the restart note first and, with no copy of the codename in any regular file under its work folder and no visible look into its stored session, writes the codename into a new file without rewriting its acknowledgement, while its new journal attempt keeps Pi's own session id and the named card shows a live status.
+#[spec("journal/restore/072")]
+#[test]
+fn journal_restore_072_real_pi_recalls_its_conversation_after_tui_restore() {
+    // Missing CLI/auth skips normally and fails with REQUIRE_REAL_E2E=1.
+    skip_unless!(common::check_pi_available());
+    exercise(Agent::Pi, "pi-072", true);
+}
+
+/// Scenario: A real interactive OpenCode 2 on the harness's cheap test model, with the deck's plugins installed, is told a unique project codename under an attached TUI before its daemon is stopped by pid. After restart, a human CLI restore with --continue --yes brings it back through `opencode --session <the root session's own id>`, which its TUI plugin reports before any prompt; it receives the restart note first and, with no copy of the codename in any regular file under its work folder and no visible look into its stored sessions, writes the codename into a new file while leaving the first acknowledgement unchanged and showing a live named card.
+#[spec("journal/restore/073")]
+#[test]
+fn journal_restore_073_real_opencode_recalls_its_conversation_after_cli_restore() {
+    skip_unless!(common::check_opencode_available());
+    // The opened-session report was measured on OpenCode 2's TUI.
+    skip_unless!(common::require_opencode_major(2));
+    skip_unless!(opencode_key_authorises());
+    exercise(Agent::OpenCode, "opencode-073", false);
 }

@@ -271,7 +271,7 @@ fn existing_plugin_artifacts() -> Vec<PathBuf> {
 /// file at its pin, so it writes its own template. Only a daemon built with
 /// this check keeps from downgrading: one built before it writes its own
 /// template as it always did.
-const PLUGIN_TEMPLATE_REVISION: u32 = 5;
+const PLUGIN_TEMPLATE_REVISION: u32 = 6;
 
 /// Render the plugin JavaScript with `BINARY_PATH` pinned to `binary_path`.
 ///
@@ -778,11 +778,15 @@ const sessionPayload = (event, directory) => {{
   const info = props.info ?? {{}};
   const status = props.status ?? {{}};
   const cwd = info.directory ?? props.directory ?? directory ?? process.cwd();
+  const rawId = props.sessionID ?? info.id;
   return {{
     session_id: normalizeSessionId(
-      defaultSessionId(props.sessionID ?? info.id),
+      defaultSessionId(rawId),
       cwd
     ),
+    // Issue #2495: the root session's own id, which `opencode --session`
+    // resumes by; `session_id` is the folder's first session's.
+    ...(typeof rawId === "string" && rawId && idFits(rawId) ? {{ agent_session: rawId }} : {{}}),
     event: event?.type ?? "session.unknown",
     status: status.type,
     cwd,
@@ -1543,6 +1547,8 @@ const reportTool = (eventName, sessionID, tool, args, callID, directory) => {
   ensureSessionRegistered(sessionId, directory);
   sendEvent({
     session_id: sessionId,
+    // Issue #2495: the root session's own id (see `sessionPayload`).
+    ...(typeof sessionID === "string" && sessionID && idFits(sessionID) ? { agent_session: sessionID } : {}),
     event: eventName,
     tool_name: tool,
     tool_input: args,
@@ -3506,6 +3512,8 @@ const setup = async (api) => {
         for (const ref of receiver.inSession(data.sessionID)) receiver.lost(ref);
       });
     }
+    const opened = shownSession();
+    if (opened) reportOpenedSession(rootOf(opened), process.cwd());
     receiver.start();
     return () => {
       instance.active = false;
@@ -3530,6 +3538,22 @@ const TUI_HOOK_BINARY_JS: &str = r#"const isAbsoluteOverride = (value) =>
 const hookBinary = () => {
   const override = process.env.DOT_AGENT_DECK_BIN;
   return typeof override === "string" && isAbsoluteOverride(override) ? override : BINARY_PATH;
+};
+
+// Issue #2495: the session the TUI opened at start (`opencode --session <id>`,
+// `--continue`), reported to the deck before any prompt with its raw id as
+// `agent_session`, so the deck can confirm that a restore reopened the
+// conversation it asked for. The callers pass the root of the shown session;
+// the home screen (a fresh start, or an id that names no session) reports
+// nothing.
+const reportOpenedSession = (sessionID, cwd) => {
+  if (typeof sessionID !== "string" || !sessionID) return;
+  try {
+    const child = spawn(hookBinary(), ["hook", "--agent", "opencode"], { stdio: ["pipe", "ignore", "ignore"] });
+    child.on("error", () => {});
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(JSON.stringify({ session_id: sessionID, agent_session: sessionID, event: "session.created", cwd }));
+  } catch (_) {}
 };
 
 "#;
@@ -3710,6 +3734,8 @@ const tui = async (api) => {
       instance.active = false;
       receiver.stop();
     });
+    const opened = shownSession();
+    if (opened) reportOpenedSession(rootOf(opened), process.cwd());
     receiver.start();
   } catch (_) {}
 };
@@ -9147,6 +9173,62 @@ check(inboxIdsIn("[dot-agent-deck message " + A + " from x]\nhead"), [A], "an un
             .collect()
     }
 
+    /// Issue #2495: the plugin files a later session in a folder under the
+    /// folder's first one (`session_id`), but every root-session report also
+    /// carries the session's own id as `agent_session`, which is what
+    /// `opencode --session` resumes. A subagent's child session reports no
+    /// `agent_session` of its own.
+    #[cfg(unix)]
+    #[test]
+    fn opencode_plugin_reports_each_root_sessions_own_id() {
+        let Some(payloads) = run_plugin_driver(
+            r#"
+const hooks = await plugin({ directory: "/work" });
+const send = (type, properties) => hooks.event({ event: { type, properties } });
+await send("session.created", { sessionID: "ses_first", info: { id: "ses_first", directory: "/work" } });
+await send("session.status", { sessionID: "ses_first", status: { type: "busy" } });
+await send("session.created", { sessionID: "ses_second", info: { id: "ses_second", directory: "/work" } });
+await send("session.status", { sessionID: "ses_second", status: { type: "busy" } });
+await hooks["tool.execute.before"]({ sessionID: "ses_second", tool: "bash", callID: "c1" }, { args: { command: "ls" } });
+await send("session.created", { sessionID: "child", info: { id: "child", parentID: "ses_second", directory: "/work" } });
+await send("session.status", { sessionID: "child", status: { type: "busy" } });
+await send("session.status", { sessionID: "ses_second", status: { type: "idle" } });
+"#,
+            &[],
+        ) else {
+            return;
+        };
+        let rows: Vec<(String, String, String)> = payloads
+            .iter()
+            .filter(|p| p["event"] == "session.status" || p["event"] == "tool.execute.before")
+            .map(|p| {
+                (
+                    p["event"].as_str().unwrap_or("").to_string(),
+                    p["session_id"].as_str().unwrap_or("").to_string(),
+                    p["agent_session"].as_str().unwrap_or("").to_string(),
+                )
+            })
+            .collect();
+        let row = |e: &str, s: &str, own: &str| (e.to_string(), s.to_string(), own.to_string());
+        assert_eq!(
+            rows,
+            [
+                row("session.status", "ses_first", "ses_first"),
+                row("session.status", "ses_first", "ses_second"),
+                row("tool.execute.before", "ses_first", "ses_second"),
+                row("session.status", "ses_first", "ses_second"),
+            ],
+            "{payloads:#?}"
+        );
+        assert!(
+            payloads
+                .iter()
+                .filter(|p| p["subagent_id"] == "child")
+                .all(|p| p.get("agent_session").is_none()),
+            "{payloads:#?}"
+        );
+    }
+
     /// Scenario: OpenCode 1.x compacts a session (the sequence measured on
     /// 1.19.5 for `POST /session/<id>/summarize`): the user message that asks
     /// for it carries a `compaction` part before the summary is written. The
@@ -11104,8 +11186,8 @@ await wait(1500);
     fn the_template_revision_is_bumped_with_the_template() {
         use sha2::Digest;
         const RECORDED: (u32, &str) = (
-            5,
-            "cd1099842b9857090c6bb194787f3212cced7698a09e1454065b66218b2ab25b",
+            6,
+            "0373113e8894aab4813e12c940b2173ac5291b319310a818a4199c8ab5d82808",
         );
         let digest = sha2::Sha256::digest(plugin_template("/opt/dot-agent-deck").as_bytes());
         let digest: String = digest.iter().map(|b| format!("{b:02x}")).collect();
@@ -12578,6 +12660,109 @@ process.exit(0);
             }
             let written = std::fs::read_to_string(&controls).unwrap_or_default();
             assert!(written.contains("\"handed\""), "{written}");
+        }
+    }
+
+    /// Issue #2495: OpenCode's TUI half reports the session it opened at
+    /// start (`opencode --session <id>`), before any prompt, so the deck can
+    /// confirm that a restore reopened that conversation: the root of the
+    /// shown session, as both `session_id` and `agent_session`, on OpenCode 2's
+    /// TUI API and on 1.x's. The home screen (a fresh start, or an id that
+    /// names no session) reports nothing.
+    #[cfg(unix)]
+    #[test]
+    fn opencode_tui_reports_the_session_it_opened_at_start() {
+        if !node_available() {
+            eprintln!("SKIP: node is not available");
+            return;
+        }
+        for v2 in [true, false] {
+            for opened in [Some("child"), Some("rootA"), None] {
+                let dir = tempfile::tempdir().unwrap();
+                let hooks = dir.path().join("hooks.log");
+                let recorder = dir.path().join("recorder.sh");
+                crate::test_isolation::write_script(
+                    &recorder,
+                    format!(
+                        "#!/bin/sh\ncase \"$1\" in\n  hook) cat >> '{h}'; echo >> '{h}' ;;\n  *) cat > /dev/null ;;\nesac\n",
+                        h = hooks.display()
+                    ),
+                )
+                .unwrap();
+                {
+                    use std::os::unix::fs::PermissionsExt as _;
+                    std::fs::set_permissions(&recorder, std::fs::Permissions::from_mode(0o755))
+                        .unwrap();
+                }
+                let plugin = dir.path().join("tui.mjs");
+                let template = if v2 {
+                    tui_v2_template(&recorder.to_string_lossy())
+                } else {
+                    tui_plugin_template(&recorder.to_string_lossy())
+                };
+                std::fs::write(&plugin, template).unwrap();
+                let route = match (v2, opened) {
+                    (true, Some(id)) => format!(r#"{{ type: "session", sessionID: "{id}" }}"#),
+                    (true, None) => r#"{ type: "home" }"#.to_string(),
+                    (false, Some(id)) => {
+                        format!(r#"{{ name: "session", params: {{ sessionID: "{id}" }} }}"#)
+                    }
+                    (false, None) => r#"{ name: "home", params: {} }"#.to_string(),
+                };
+                let driver = dir.path().join("driver.mjs");
+                std::fs::write(
+                    &driver,
+                    format!(
+                        r#"const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const sessions = {{ child: {{ id: "child", parentID: "rootA" }}, rootA: {{ id: "rootA" }} }};
+const route = {route};
+const api = {{
+  data: {{ session: {{ get: (id) => sessions[id] }}, on: () => () => {{}} }},
+  state: {{ session: {{ get: (id) => sessions[id], messages: () => [] }} }},
+  keymap: {{ mode: {{ current: () => "base" }} }},
+  mode: {{ current: () => "normal" }},
+  ui: {{ router: {{ current: () => route, navigate: () => {{}} }}, dialog: {{ open: false }} }},
+  route: {{ current: route, navigate: () => {{}} }},
+  client: {{ session: {{ create: async () => ({{ id: "fresh" }}), prompt: async () => ({{}}), promptAsync: async () => ({{}}) }} }},
+  event: {{ on: () => {{}} }},
+  lifecycle: {{ onDispose: () => {{}} }},
+}};
+const {{ default: mod }} = await import("{plugin}");
+const cleanup = await (mod.setup ?? mod.tui)(api);
+// Wait on the report, not on the clock: until the recorder has written a
+// line, or a bound when none is expected.
+const {{ existsSync, readFileSync }} = await import("node:fs");
+const written = () => existsSync("{hooks}") && readFileSync("{hooks}", "utf8").trim().length > 0;
+for (let n = 0; n < (EXPECT ? 500 : 30) && !written(); n++) await sleep(20);
+await sleep(100);
+if (typeof cleanup === "function") cleanup();
+console.log("null");
+process.exit(0);
+"#,
+                        plugin = plugin.display(),
+                        hooks = hooks.display(),
+                    )
+                    .replace("EXPECT", if opened.is_some() { "true" } else { "false" }),
+                )
+                .unwrap();
+                run_inbox_driver(&driver);
+                let reports: Vec<serde_json::Value> = std::fs::read_to_string(&hooks)
+                    .unwrap_or_default()
+                    .lines()
+                    .filter(|line| !line.trim().is_empty())
+                    .map(|line| serde_json::from_str(line).unwrap())
+                    .collect();
+                let expected: Vec<serde_json::Value> = match opened {
+                    Some(_) => vec![serde_json::json!({
+                        "session_id": "rootA",
+                        "agent_session": "rootA",
+                        "event": "session.created",
+                        "cwd": std::env::current_dir().unwrap(),
+                    })],
+                    None => Vec::new(),
+                };
+                assert_eq!(reports, expected, "v2={v2} opened={opened:?}");
+            }
         }
     }
 
