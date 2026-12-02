@@ -3071,7 +3071,7 @@ async fn confirm(
                             tracing::info!(
                                 requested = %session,
                                 file = %shown,
-                                mark,
+                                mark = mark.len,
                                 "restore: the conversation file the shim named cannot be read for the resume; only a hook can confirm it"
                             );
                         }

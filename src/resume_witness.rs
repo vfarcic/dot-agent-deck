@@ -13,7 +13,8 @@
 //! The file is opened once, by a path whose name the agent's witness accepts
 //! for that conversation, without following a link at its last component,
 //! and only when it is a regular file owned by the daemon's user, and, for a
-//! log the agent writes, one no other account can write. A file
+//! log the agent writes, one no other account can write and the very file the
+//! shim prepared, by its device and inode. A file
 //! shorter than the shim's mark was replaced or truncated since, and is not
 //! read.
 
@@ -32,6 +33,22 @@ const MAX_READ_TOTAL: u64 = 64 * 1024 * 1024;
 
 /// The longest line a watch looks at; a longer one is skipped whole.
 const MAX_LINE: usize = 4 * 1024 * 1024;
+
+/// What the shim recorded of a witness file before it started the agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Mark {
+    /// The file's length: only what is past it is read.
+    pub(crate) len: u64,
+    /// The device and inode of the log the shim prepared, for a witness
+    /// that is a log (#2629); `None` for an agent's own store.
+    pub(crate) file: Option<(u64, u64)>,
+}
+
+impl From<u64> for Mark {
+    fn from(len: u64) -> Mark {
+        Mark { len, file: None }
+    }
+}
 
 /// What one [`WitnessWatch::poll`] read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,9 +81,10 @@ impl WitnessWatch {
     pub(crate) fn open(
         witness: &StoreWitness,
         path: &Path,
-        mark: u64,
+        mark: impl Into<Mark>,
         id: &str,
     ) -> Option<WitnessWatch> {
+        let mark = mark.into();
         if !path.is_absolute() || !witness.file_names(path, id) {
             return None;
         }
@@ -79,7 +97,7 @@ impl WitnessWatch {
         }
         let mut file = options.open(path).ok()?;
         let meta = file.metadata().ok()?;
-        if !meta.is_file() || meta.len() < mark {
+        if !meta.is_file() || meta.len() < mark.len {
             return None;
         }
         #[cfg(unix)]
@@ -97,11 +115,14 @@ impl WitnessWatch {
                 witness.source(),
                 crate::agent_registry::WitnessSource::LogOption { .. }
             );
-            if log && meta.mode() & 0o022 != 0 {
+            // And only the file the shim prepared: in a folder another
+            // account can rename files in, an older log could be put back
+            // under its name.
+            if log && (meta.mode() & 0o022 != 0 || mark.file != Some((meta.dev(), meta.ino()))) {
                 return None;
             }
         }
-        file.seek(SeekFrom::Start(mark)).ok()?;
+        file.seek(SeekFrom::Start(mark.len)).ok()?;
         Some(WitnessWatch {
             file,
             read: 0,
@@ -262,6 +283,49 @@ mod tests {
         assert!(confirmed);
     }
 
+    /// The mark the shim records for the empty log it prepared at `path`.
+    #[cfg(unix)]
+    fn prepared(path: &Path) -> Mark {
+        use std::os::unix::fs::MetadataExt as _;
+        let meta = std::fs::metadata(path).unwrap();
+        Mark {
+            len: 0,
+            file: Some((meta.dev(), meta.ino())),
+        }
+    }
+
+    /// #2629 (PR #2632 review): an older owner-only `agy` log renamed into
+    /// the place of the one the shim prepared is not read, and neither is a
+    /// log whose acknowledgement names no file; the prepared one is.
+    #[cfg(unix)]
+    #[test]
+    fn a_log_swapped_for_the_prepared_one_is_not_read() {
+        use crate::agent_registry::AGY_LOG_WITNESS;
+        use std::os::unix::fs::PermissionsExt as _;
+        const AGY: &str = "d4fd8b51-357c-480a-8b07-74da149915f6";
+        let w = &AGY_LOG_WITNESS;
+        let dir = tempfile::tempdir().unwrap();
+        let (log, older) = (dir.path().join("agy.log"), dir.path().join("older.log"));
+        std::fs::write(&log, "").unwrap();
+        std::fs::write(
+            &older,
+            format!("I1201 18:00:21.690488       1 common.go:496] Resuming conversation {AGY}\n"),
+        )
+        .unwrap();
+        for file in [&log, &older] {
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let mark = prepared(&log);
+        assert!(WitnessWatch::open(w, &log, mark, AGY).is_some());
+        assert!(
+            WitnessWatch::open(w, &log, 0, AGY).is_none(),
+            "no file named"
+        );
+        std::fs::rename(&log, dir.path().join("away.log")).unwrap();
+        std::fs::rename(&older, &log).unwrap();
+        assert!(WitnessWatch::open(w, &log, mark, AGY).is_none(), "swapped");
+    }
+
     /// #2629 (PR #2632 review): an `agy` log another account can write is
     /// not read; Codex's rollout file is held to its owner only.
     #[cfg(unix)]
@@ -276,7 +340,7 @@ mod tests {
         for (mode, read) in [(0o600, true), (0o620, false), (0o602, false)] {
             std::fs::set_permissions(&log, std::fs::Permissions::from_mode(mode)).unwrap();
             assert_eq!(
-                WitnessWatch::open(&AGY_LOG_WITNESS, &log, 0, AGY).is_some(),
+                WitnessWatch::open(&AGY_LOG_WITNESS, &log, prepared(&log), AGY).is_some(),
                 read,
                 "{mode:o}"
             );
@@ -291,9 +355,11 @@ mod tests {
     /// shim named, and its unknown-conversation line answers straight away
     /// that the agent does not have it, while its earlier "not found
     /// locally" line does not.
+    #[cfg(unix)]
     #[test]
     fn an_agy_log_answers_opened_or_lacks() {
         use crate::agent_registry::AGY_LOG_WITNESS;
+        use std::os::unix::fs::PermissionsExt as _;
         const AGY: &str = "d4fd8b51-357c-480a-8b07-74da149915f6";
         let dir = tempfile::tempdir().unwrap();
         let w = &AGY_LOG_WITNESS;
@@ -321,7 +387,8 @@ mod tests {
         ] {
             let path = dir.path().join("agy.log");
             std::fs::write(&path, lines.join("\n") + "\n").unwrap();
-            let mut watch = WitnessWatch::open(w, &path, 0, AGY).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            let mut watch = WitnessWatch::open(w, &path, prepared(&path), AGY).unwrap();
             assert_eq!(watch.poll(w, AGY), said, "{lines:?}");
         }
     }

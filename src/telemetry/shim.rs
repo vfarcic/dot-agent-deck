@@ -741,6 +741,7 @@ fn applied(
     acks: &crate::platform::trusted_dir::TrustedDir,
 ) -> (String, Vec<OsString>) {
     use crate::agent_registry::WitnessSource;
+    use std::os::unix::fs::MetadataExt as _;
     let name = resume.name;
     let plain = || (name.to_string(), Vec::new());
     let Some(witness) = resume.spec.and_then(|spec| spec.witness) else {
@@ -767,8 +768,8 @@ fn applied(
         WitnessSource::LogOption { option, given } => match given(resume.args) {
             Some(file) => {
                 let mark = || {
-                    let path = empty_user_log(Path::new(&file))?;
-                    Some(format!("{name}\n{}\n0", one_line(&path)?))
+                    let (path, (dev, ino)) = empty_user_log(Path::new(&file))?;
+                    Some(format!("{name}\n{}\n0 {dev} {ino}", one_line(&path)?))
                 };
                 mark().map_or_else(plain, |body| (body, Vec::new()))
             }
@@ -777,8 +778,10 @@ fn applied(
                 let mark = || {
                     let path = resume.acks_path?.join(&file);
                     let text = one_line(&path).filter(|_| path.is_absolute())?;
-                    acks.create_new_owner_only(&file).ok()?;
-                    Some((format!("{name}\n{text}\n0"), path))
+                    let log = acks.create_new_owner_only(&file).ok()?;
+                    let meta = log.metadata().ok()?;
+                    let (dev, ino) = (meta.dev(), meta.ino());
+                    Some((format!("{name}\n{text}\n0 {dev} {ino}"), path))
                 };
                 mark().map_or_else(plain, |(body, path)| {
                     (body, vec![OsString::from(option), path.into_os_string()])
@@ -796,7 +799,7 @@ fn applied(
 /// it is a link, not a regular file, not this user's, or writable by another
 /// account (PR #2632 review), which could write the line that confirms.
 #[cfg(unix)]
-fn empty_user_log(file: &Path) -> Option<PathBuf> {
+fn empty_user_log(file: &Path) -> Option<(PathBuf, (u64, u64))> {
     use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
     let path = if file.is_absolute() {
         file.to_path_buf()
@@ -816,7 +819,7 @@ fn empty_user_log(file: &Path) -> Option<PathBuf> {
         return None;
     }
     log.set_len(0).ok()?;
-    Some(path)
+    Some((path, (meta.dev(), meta.ino())))
 }
 
 /// #2492: the witness file and its length at the agent's start, as the
@@ -827,7 +830,7 @@ fn empty_user_log(file: &Path) -> Option<PathBuf> {
 pub(crate) fn ack_witness(
     acks: &crate::platform::trusted_dir::TrustedDir,
     token: &str,
-) -> Option<(PathBuf, u64)> {
+) -> Option<(PathBuf, crate::resume_witness::Mark)> {
     use std::io::Read;
     let mut body = String::new();
     acks.open_regular(token)
@@ -840,8 +843,20 @@ pub(crate) fn ack_witness(
     if lines.next().is_some() {
         return None;
     }
-    let path = PathBuf::from(path);
-    Some((path, len.parse().ok()?)).filter(|(path, _)| path.is_absolute())
+    let numbers: Vec<u64> = len
+        .split(' ')
+        .map(|n| n.parse().ok())
+        .collect::<Option<_>>()?;
+    let mark = match numbers[..] {
+        [len] => len.into(),
+        // #2629: a log, and the device and inode of the file prepared.
+        [len, dev, ino] => crate::resume_witness::Mark {
+            len,
+            file: Some((dev, ino)),
+        },
+        _ => return None,
+    };
+    Some((PathBuf::from(path), mark)).filter(|(path, _)| path.is_absolute())
 }
 
 /// Write `body` and a newline to a staging file beside `name` in `acks`,
@@ -1764,7 +1779,7 @@ mod tests {
         );
         assert_eq!(args, os(&["resume", RESUME_ID]));
         assert_eq!(ack_state(&held, "codex-token"), AckState::Resumed);
-        assert_eq!(ack_witness(&held, "codex-token"), Some((rollout, 6)));
+        assert_eq!(ack_witness(&held, "codex-token"), Some((rollout, 6.into())));
 
         for (token, env) in [
             ("no-env-token", None),
@@ -1816,6 +1831,14 @@ mod tests {
             )
         };
 
+        let prepared = |path: &Path| {
+            use std::os::unix::fs::MetadataExt as _;
+            let meta = std::fs::metadata(path).unwrap();
+            crate::resume_witness::Mark {
+                len: 0,
+                file: Some((meta.dev(), meta.ino())),
+            }
+        };
         let made = acks.join("agy-token.log");
         let args = settle_agy("agy-token", &["--model", "m"]);
         let made_text = made.to_str().unwrap();
@@ -1824,7 +1847,10 @@ mod tests {
             os(&["--conversation", RESUME_ID, "--log-file", made_text])
         );
         assert_eq!(ack_state(&held, "agy-token"), AckState::Resumed);
-        assert_eq!(ack_witness(&held, "agy-token"), Some((made.clone(), 0)));
+        assert_eq!(
+            ack_witness(&held, "agy-token"),
+            Some((made.clone(), prepared(&made)))
+        );
         let meta = std::fs::symlink_metadata(&made).unwrap();
         assert!(meta.is_file());
         assert_eq!(meta.permissions().mode() & 0o777, 0o600, "owner-only");
@@ -1843,7 +1869,11 @@ mod tests {
                 os(&["--conversation", RESUME_ID]),
                 "{token}: no second --log-file"
             );
-            assert_eq!(ack_witness(&held, token), Some((own.clone(), 0)), "{token}");
+            assert_eq!(
+                ack_witness(&held, token),
+                Some((own.clone(), prepared(&own))),
+                "{token}"
+            );
             assert_eq!(
                 std::fs::read(&own).unwrap(),
                 b"",
@@ -1856,7 +1886,7 @@ mod tests {
         settle_agy("new-own-token", &["--log-file", new_own.to_str().unwrap()]);
         assert_eq!(
             ack_witness(&held, "new-own-token"),
-            Some((new_own.clone(), 0))
+            Some((new_own.clone(), prepared(&new_own)))
         );
         let meta = std::fs::symlink_metadata(&new_own).unwrap();
         assert_eq!(

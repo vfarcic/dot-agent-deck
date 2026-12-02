@@ -423,9 +423,16 @@ fn version_first_then_resume(program: &str, prefix: &str) {
     // its acknowledgement names that file at mark 0.
     let log = acks.join(format!("{token}{}", shim::LOG_SUFFIX));
     let (added, ack) = if program == "agy" {
+        use std::os::unix::fs::MetadataExt as _;
+        let meta = std::fs::metadata(&log).unwrap();
         (
             format!(" --log-file {}", log.display()),
-            format!("{program}\n{}\n0\n", log.display()),
+            format!(
+                "{program}\n{}\n0 {} {}\n",
+                log.display(),
+                meta.dev(),
+                meta.ino()
+            ),
         )
     } else {
         (String::new(), format!("{program}\n"))

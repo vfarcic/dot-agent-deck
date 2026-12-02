@@ -14,7 +14,7 @@ use common::TuiDeck;
 use dot_agent_deck::telemetry::shim;
 use serde_json::{Value, json};
 use spec::spec;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::Path;
 use std::time::Duration;
 
@@ -110,12 +110,18 @@ fn journal_restore_080_an_agy_started_by_a_script_resumes_through_the_shim() {
         json!(["", "", ""]),
         "the request is taken out of the agent's environment"
     );
+    let log_meta = std::fs::metadata(&log).unwrap();
     assert_eq!(
         std::fs::read_to_string(acks.join(&token)).unwrap(),
-        format!("agy\n{}\n0\n", log.display()),
+        format!(
+            "agy\n{}\n0 {} {}\n",
+            log.display(),
+            log_meta.dev(),
+            log_meta.ino()
+        ),
         "the real start owns the acknowledgement, and names its log, not the version call"
     );
-    let mode = std::fs::metadata(&log).unwrap().permissions().mode() & 0o777;
+    let mode = log_meta.permissions().mode() & 0o777;
     assert_eq!(mode, 0o600, "the log is owner-only");
     assert!(
         !acks
