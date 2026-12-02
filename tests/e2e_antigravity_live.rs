@@ -7,6 +7,9 @@ mod inbox;
 #[path = "support/inbox_route.rs"]
 mod route;
 
+#[path = "support/cpr_answerer.rs"]
+mod cpr_answerer;
+
 #[path = "support/antigravity_live.rs"]
 mod antigravity;
 #[path = "common/questions.rs"]
@@ -29,7 +32,18 @@ fn quote(s: &str) -> String {
     format!("'{}'", s.replace('\'', "'\\''"))
 }
 
+/// What xterm.js 6.0.0, the desktop app's terminal, answers of the queries
+/// `agy` 1.5.21 starts with (issue #2642).
+const XTERM: &[(&[u8], &str)] = &[
+    (b"\x1b[>c", "\x1b[>0;276;0c"),
+    (b"\x1b[c", "\x1b[?1;2c"),
+    (b"\x1b[?2026$p", "\x1b[?2026;2$y"),
+    (b"\x1b[?2027$p", "\x1b[?2027;0$y"),
+    (b"\x1b]11;?\x07", "\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\"),
+];
+
 struct Agy {
+    client: Option<cpr_answerer::CprAnswerer>,
     deck: TuiDeck,
     pane: Pane,
     orchestrator: Option<Pane>,
@@ -37,10 +51,15 @@ struct Agy {
 
 impl Agy {
     fn start(team: bool) -> Self {
-        Self::start_with_permissions(team, true)
+        Self::start_with_permissions(team, true, false)
     }
 
-    fn start_with_permissions(team: bool, bypass: bool) -> Self {
+    /// `launched`: start `agy` as the reviewer role of issue #2642 is started:
+    /// behind a line a launcher prints first (`devbox run agy-neon` prints
+    /// `Info: Running script …`), in a pane a desktop client shows, whose
+    /// terminal answers what `agy` asks as it starts. The wait lets that
+    /// client attach first. The client stands in for the desktop app.
+    fn start_with_permissions(team: bool, bypass: bool, launched: bool) -> Self {
         let deck = TuiDeck::builder()
             .with_pty_size(220, 60)
             .with_env("PATH", common::path_with_binary_dir())
@@ -72,7 +91,12 @@ impl Agy {
         // Explicitly approve tools for this bounded scratch-file scenario:
         // real 1.5.9 still asked to create a file with --mode auto alone.
         let command = common::capability_export_command(&format!(
-            "exec agy --mode auto {} --model {}",
+            "{}exec agy --mode auto {} --model {}",
+            if launched {
+                "printf '\\033[33mInfo: \\033[0mRunning script \"agy-neon\" on %s\\r\\n' \"$PWD\"; sleep 3; "
+            } else {
+                ""
+            },
             if bypass {
                 "--dangerously-skip-permissions"
             } else {
@@ -113,6 +137,15 @@ impl Agy {
         let reply = inbox::attach(&deck, request);
         assert_eq!(reply["ok"], true, "start real Antigravity: {reply}");
         let agent = reply["id"].as_str().unwrap().to_owned();
+        let client = launched.then(|| {
+            cpr_answerer::CprAnswerer::attach_answering(
+                deck.attach_socket_path(),
+                &agent,
+                48,
+                175,
+                XTERM,
+            )
+        });
         let token = tokio::runtime::Runtime::new()
             .unwrap()
             .block_on(common::recorded_hook_capability(deck.workdir(), &agent))
@@ -126,6 +159,7 @@ impl Agy {
             attach_socket: deck.attach_socket_path().into(),
         };
         let result = Self {
+            client,
             deck,
             pane,
             orchestrator,
@@ -248,12 +282,33 @@ fn antigravity_live_001_attached_real_agent_creates_a_sentinel_with_visible_stat
     agy.card("Idle");
 }
 
-/// Scenario: Delegate a task from an orchestration's start role to a real interactive Antigravity worker before its first prompt. The worker creates the unique sentinel and reports its task id through the real work-done CLI, whose framed report is fetched by the orchestrator.
+/// Scenario: Delegate a task from an orchestration's start role to a real interactive Antigravity worker before its first prompt. The worker creates the unique sentinel and reports its task id through the real work-done CLI, whose framed report is fetched by the orchestrator. It does so again with the worker started behind a launcher that prints a line first, as `devbox run` does, and shown in a client whose terminal answers what `agy` asks as it starts, as the desktop app's does.
 #[spec("antigravity/live/002")]
 #[test]
 fn antigravity_live_002_real_worker_receives_delegate_and_reports_work_done() {
     skip_unless!(check_antigravity_available());
-    let agy = Agy::start(true);
+    live_002_case(false);
+    // Issue #2642: a reviewer started by `devbox run agy-neon`, shown in a
+    // desktop client, never took its task: the client's terminal replies were
+    // read as typing.
+    live_002_case(true);
+}
+
+fn live_002_case(launched: bool) {
+    let agy = Agy::start_with_permissions(true, true, launched);
+    if let Some(client) = &agy.client {
+        // The DECRQM queries; measured 2026-12-02, 1.5.21 asks `CSI > c` (DA2)
+        // in some environments only, and not in this harness's.
+        assert!(
+            common::wait_until(Duration::from_secs(10), || client
+                .replies()
+                .iter()
+                .any(|reply| reply.starts_with("\x1b[?2026;"))),
+            "the client must answer agy's start-up queries ({:?}): {}",
+            client.replies(),
+            agy.evidence()
+        );
+    }
     let orchestrator = agy.orchestrator.as_ref().unwrap();
     let sentinel = agy.deck.workdir().join("agy-delegate-sentinel-2c6f19.txt");
     assert!(!sentinel.exists());
@@ -265,7 +320,9 @@ fn antigravity_live_002_real_worker_receives_delegate_and_reports_work_done() {
     let id = route::delegate(&agy.deck, orchestrator, &task, false);
     common::wait_for_file_trimmed_eq(&sentinel, CONTENT, BUDGET).unwrap_or_else(|why| {
         panic!(
-            "real Antigravity must act on delegated {id}: {why}; {}",
+            "real Antigravity must act on delegated {id} (client replies {:?}): {why}; inbox {}; {}",
+            agy.client.as_ref().map(|client| client.replies()),
+            inbox::listing(&agy.deck, &agy.pane),
             agy.evidence()
         )
     });
@@ -291,7 +348,7 @@ fn question_live_009_antigravity_permission_allow_once_continues() {
     use dot_agent_deck::question::{AnswerChannel, OptionRole, QuestionKind};
 
     skip_unless!(check_antigravity_available());
-    let agy = Agy::start_with_permissions(false, false);
+    let agy = Agy::start_with_permissions(false, false, false);
     let sentinel = agy.deck.workdir().join("question_agy_permission_836ab.txt");
     std::fs::write(&sentinel, "permission sentinel\n").unwrap();
     let mut input = common::AttachInput::attach(agy.deck.attach_socket_path(), &agy.pane.agent);

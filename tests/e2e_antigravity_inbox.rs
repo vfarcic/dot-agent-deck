@@ -17,6 +17,17 @@ use std::time::Duration;
 const TASK: &str = "AGY-ROLE-TASK-c294: perform the delegated operation";
 const REPORT: &str = "AGY-ROLE-REPORT-e871: delegated work complete";
 
+/// xterm.js 6.0.0's replies to the queries `agy` 1.5.21 starts with (DA2, DA1,
+/// DECRQM 2026 and 2027, OSC 11), as the desktop app's terminal sends them. It
+/// answers no XTVERSION (`CSI > q`).
+const XTERM_REPLIES: [&str; 5] = [
+    "\x1b[>0;276;0c",
+    "\x1b[?1;2c",
+    "\x1b[?2026;2$y",
+    "\x1b[?2027;0$y",
+    "\x1b]11;rgb:1e1e/1e1e/2e2e\x1b\\",
+];
+
 struct Agy {
     pane: Pane,
     deck: TuiDeck,
@@ -25,6 +36,14 @@ struct Agy {
 
 impl Agy {
     fn start(team: bool) -> (Self, Option<Pane>) {
+        Self::start_launched(team, None)
+    }
+
+    /// `launcher`: the line a launcher prints before `agy` starts (issue
+    /// #2642: `devbox run agy-neon` prints `Info: Running script …`), after
+    /// which the stand-in draws its header inline from the cursor, as real
+    /// `agy` 1.5.21 does, rather than on row 1.
+    fn start_launched(team: bool, launcher: Option<&str>) -> (Self, Option<Pane>) {
         let deck = TuiDeck::builder()
             .without_agent_credentials()
             .with_pty_size(240, 60)
@@ -64,6 +83,12 @@ impl Agy {
             "display_name":"Antigravity worker",
             "env":[["DOT_AGENT_DECK_PANE_ID","agy-worker"],
                 ["AGY_TEST_DECK_BIN",common::contained_deck_binary()]]});
+        if let Some(line) = launcher {
+            request["env"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(["AGY_STANDIN_LAUNCHER_LINE", line]));
+        }
         if team {
             request["tab_membership"] = membership("coder", 1, false);
         }
@@ -750,12 +775,45 @@ fn reading_reply_007_antigravity_transcript_publishes_only_finished_turns() {
     });
 }
 
-/// Scenario: Delegate from an orchestration to its Antigravity role before its first prompt, holding launch auth and then a permission dialog. Neither accepts input; once OSC reports idle, the role displays its task in the pane scrollback through the doorbell and its real work-done CLI sends the report back to the orchestrator.
+/// Scenario: Delegate from an orchestration to its Antigravity role before its first prompt, holding launch auth and then a permission dialog. Neither accepts input; once OSC reports idle, the role displays its task in the pane scrollback through the doorbell and its real work-done CLI sends the report back to the orchestrator. The same holds for a role a launcher starts, as `devbox run` does: a line printed before `agy`, whose 1.5.21 header is then drawn below it rather than on the first row.
 #[spec("orchestration/route/003")]
 #[test]
 fn route_003_antigravity_role_waits_for_idle_and_reports_work_done() {
-    let (agy, orchestrator) = Agy::start(true);
+    route_003_case(None, false);
+    // Issue #2642: a desktop terminal's replies to what `agy` asks it are not
+    // typing, so they leave the box empty.
+    route_003_case(None, true);
+    // Issue #2642: a launcher's line moves `agy`'s header off the first row.
+    route_003_case(
+        Some("\u{1b}[33mInfo: \u{1b}[0mRunning script \"agy-neon\" on /home/user/project"),
+        false,
+    );
+}
+
+fn route_003_case(launcher: Option<&str>, client_answers: bool) {
+    let (agy, orchestrator) = Agy::start_launched(true, launcher);
     let orchestrator = orchestrator.unwrap();
+    // A client that shows the pane answers what `agy` asks, one write per
+    // reply, as the desktop app's terminal (xterm.js 6.0.0) does. It stays
+    // attached. It stands in for the desktop, not for its own reply path.
+    let _client = client_answers.then(|| {
+        let mut client =
+            common::AttachInput::attach(agy.deck.attach_socket_path(), &agy.pane.agent);
+        agy.replay(json!([{"terminal_queries":true}]));
+        for reply in XTERM_REPLIES {
+            client.write(reply);
+        }
+        let want = XTERM_REPLIES.concat();
+        assert!(
+            common::wait_until(Duration::from_secs(10), || {
+                std::fs::read_to_string(agy.deck.workdir().join("replies.bytes"))
+                    .is_ok_and(|got| got == want)
+            }),
+            "the client's replies must reach agy: {}",
+            agy.diagnostic()
+        );
+        client
+    });
     std::fs::write(agy.deck.workdir().join("complete-delegate"), "").unwrap();
     let id = route::delegate(&agy.deck, &orchestrator, TASK, false);
     agy.no_input("before the first OSC idle");

@@ -2697,10 +2697,12 @@ impl AgentBus {
     /// with `--conversation=<id>` fires no `SessionStart` and its first hook
     /// reports the same session id. It redraws its header, as the exiting
     /// `agy` reprints its own, but in the captured shell run neither was on
-    /// the row [`crate::release_scanner::ANTIGRAVITY_HEADER`] reads, so
-    /// [`Self::header_since_mark`] read none. Such a resume is not detected:
-    /// it keeps the reader, its epoch and the earlier invocation's release,
-    /// when one was read. That release authorises no answer: a permission
+    /// row 1, the only row the header was then read on, so
+    /// [`Self::header_since_mark`] read none. Since issue #2642 the header is
+    /// read on any row, in the columns its two layouts draw it; whether that
+    /// shell run's redraws are now read was not measured again. A resume
+    /// that is not detected keeps the reader, its epoch and the earlier
+    /// invocation's release, when one was read. That release authorises no answer: a permission
     /// question in a generation spawned as a shell is keyboard-only whatever
     /// release was latched (`daemon::answer_release`). This does not
     /// authenticate the process.
