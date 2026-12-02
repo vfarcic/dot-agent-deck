@@ -1864,8 +1864,9 @@ fn docs_screenshot_project_trust() {
 
 /// The stand-in `claude` (and, copied, `devin`) the automatic-restore
 /// scenes run: never a real agent. It reports `SessionStart` through the real
-/// hook with a fixed conversation on its first fresh start (a new one on
-/// every later fresh start), the conversation it was given on `--resume`,
+/// hook, as the agent it was started as, with a fixed conversation on its
+/// first fresh start (a new one on every later fresh start), the
+/// conversation it was given on `--resume`,
 /// and draws an empty prompt. `__ROOT__` and `__DECK__` are JSON strings.
 /// SIGALRM ends it after 300 seconds, whatever happens to the scene.
 const AUTO_RESTORE_STAND_IN: &str = r#"#!/usr/bin/env python3
@@ -1898,7 +1899,8 @@ with open(tmp, 'w') as f:
 os.replace(tmp, os.path.join(root, 'start-' + pane + '.json'))
 payload = {'hook_event_name':'SessionStart', 'session_id':session,
            'source':source, 'cwd':os.getcwd()}
-hook = subprocess.run([deck, 'hook', '--agent', 'claude-code'],
+agent = 'devin' if os.path.basename(sys.argv[0]) == 'devin' else 'claude-code'
+hook = subprocess.run([deck, 'hook', '--agent', agent],
                       input=json.dumps(payload).encode(), capture_output=True, timeout=8)
 if hook.returncode:
     sys.exit(97)
