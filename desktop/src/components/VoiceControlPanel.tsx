@@ -4255,12 +4255,25 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
     overlay answers against each other and against a close, and nothing else.
   */
   const vocabularyRequest = useRef(0);
+  /*
+    Whether the overlay is open as of the last open or close, written in the
+    same call as the state. A dispatch reads it (through the published
+    channel's `dismissVoiceOverlay` getter below) rather than reading
+    `vocabulary`, because "what can I say?" and the "close this" after it can
+    be dispatched before React has committed the render that opened the list:
+    the channel is published from a passive effect, and on a loaded WebKit
+    runner the next utterance's dispatch was seen to run before it, so the
+    close answered "Nothing to close" over an open list.
+  */
+  const vocabularyOpen = useRef(false);
   const closeVocabulary = useCallback(() => {
     vocabularyRequest.current += 1;
+    vocabularyOpen.current = false;
     setVocabulary(undefined);
   }, []);
   const showVoiceCommands = useCallback(() => {
     const mine = ++vocabularyRequest.current;
+    vocabularyOpen.current = true;
     setVocabulary({});
     if (!voiceCommands) return;
     /* `screenRef` rather than the prop: this runs from a dispatch, which is a
@@ -5152,12 +5165,18 @@ export function VoiceControlPanel({ runtime, screen, onDispatch, channel, direct
       reportPending,
       askVoiceChoice,
       ...(voiceCommands ? { showVoiceCommands } : {}),
-      /* PRD #802 — published only while the overlay is OPEN, and that is how
-         "an overlay is open" reaches a dispatch at all: it is a `useState`
-         boolean here and `screens` draws on `DeckView`, so the fact cannot be a
-         column. `closeTopmost` reads its presence, which is why this must not
-         become an always-published no-op. */
-      ...(vocabulary !== undefined ? { dismissVoiceOverlay: closeVocabulary } : {}),
+      /* PRD #802 — offered only while the overlay is OPEN, and that is how
+         "an overlay is open" reaches a dispatch at all: it is state here and
+         `screens` draws on `DeckView`, so the fact cannot be a column.
+         `closeTopmost` reads its presence, which is why this must not become
+         an always-offered no-op.
+
+         A getter over `vocabularyOpen` rather than a value chosen from
+         `vocabulary` at publish time: `App` spreads this object when it
+         dispatches, which evaluates the getter then, so a "close this"
+         dispatched before the opening render has committed still finds the
+         list open. */
+      get dismissVoiceOverlay() { return vocabularyOpen.current ? closeVocabulary : undefined; },
     };
     channel.current = published;
     return () => { channel.current = undefined; };
