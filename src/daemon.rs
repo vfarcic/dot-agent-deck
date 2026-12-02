@@ -2274,6 +2274,18 @@ fn attempt_session_report(
     ))
 }
 
+/// Issue #2495: whether a report of `agent` on `pane` keyed on `session` is
+/// one of Pi's, which are all keyed on `<pane>-session`
+/// ([`crate::hook::build_agent_event_cli`]) and none of which is a
+/// `SessionStart`, so they establish no conversation for the pane to compare
+/// against ([`crate::state::AppState::pane_hook_session_id`]). The
+/// conversation such a report names is the one it carries
+/// ([`crate::event::AGENT_SESSION_METADATA_KEY`]), held to the same
+/// attestation as any other ([`attempt_session_report`]).
+fn pane_keyed_report(agent: &crate::event::AgentType, pane: &str, session: &str) -> bool {
+    *agent == crate::event::AgentType::Pi && session == format!("{pane}-session")
+}
+
 /// The body of [`ingest_event_unless`]; its caller holds the question
 /// lifecycle of `held`, the pane it resolved the event to (`None`: none). Under
 /// the `AppState` write lock, before anything else, the event is resolved again
@@ -2583,6 +2595,9 @@ where
     // PRD #1790: what the work journal's `attempt_session` needs, taken
     // before the apply consumes the event ([`attempt_session_report`]).
     let session_report = attempt_session_report(&event, unproven, attested_agent);
+    // Issue #2495: the conversation id the agent itself resumes by, for an
+    // agent whose `session_id` is not it (Pi, OpenCode).
+    let agent_session = crate::event::agent_session(&event).map(str::to_string);
     // PRD #82: a compaction or `/clear` on an orchestration's coordinator owes
     // it its role again. Asked before the apply, which is what tells a
     // compaction from a repeat of one, and only of a report from the pane's own
@@ -2604,10 +2619,20 @@ where
     // for its start. Under this lock, so sessions reach the journal in the
     // order the state applied them; it takes the registry's lock and the
     // tracker's leaf mutex, as the apply above already reads the registry.
+    // Issue #2495: what is recorded is the conversation the agent resumes by
+    // ([`crate::work_tracking::conversation_of`]), which for Pi and OpenCode
+    // is the id the report carries beside its `session_id`.
     if let Some((pane, generation, session, agent_type)) = session_report
-        && state.pane_hook_session_id(&pane).as_deref() == Some(session.as_str())
+        && (state.pane_hook_session_id(&pane).as_deref() == Some(session.as_str())
+            || pane_keyed_report(&agent_type, &pane, &session))
+        && let Some(conversation) = crate::work_tracking::conversation_of(
+            &agent_type,
+            Some(&pane),
+            &session,
+            agent_session.as_deref(),
+        )
     {
-        registry.session_seen(&generation, Some(&pane), &session, &agent_type);
+        registry.session_seen(&generation, Some(&pane), conversation, &agent_type);
     }
     // Stamped on the frame that changed the aggregate, and on every shell frame
     // of a pane that reports its own turns — the client's cue that the frame
@@ -21299,6 +21324,99 @@ mod hook_provenance_audit_tests {
             ["attested-session"],
             "control: an attested report is recorded"
         );
+    }
+
+    /// Issue #2495: a Pi report keyed on `<pane>-session` records the
+    /// conversation id it carries as `agent_session`, both in the journal
+    /// and for a restore watching the pane; one without it records nothing.
+    #[tokio::test]
+    async fn a_pi_report_records_its_own_session_id() {
+        let temp = crate::test_temp::tempdir().unwrap();
+        let state_dir = temp.path().join("state");
+        std::fs::create_dir(&state_dir).unwrap();
+        let registry = Arc::new(AgentPtyRegistry::new());
+        registry.work().install(
+            crate::work_journal::WorkJournal::try_open_with(
+                &state_dir,
+                "run1",
+                &crate::deck_identity::DeckId::generate(),
+                crate::work_journal::JournalOptions::default(),
+            )
+            .unwrap(),
+        );
+        let agent = {
+            let registry = registry.clone();
+            tokio::task::spawn_blocking(move || {
+                registry.spawn_agent(SpawnOptions {
+                    command: Some("/bin/cat"),
+                    env: vec![(DOT_AGENT_DECK_PANE_ID.into(), "pi-pane".into())],
+                    agent_type: Some(crate::event::AgentType::Pi),
+                    ..Default::default()
+                })
+            })
+            .await
+            .unwrap()
+            .expect("the spawn publishes")
+        };
+        registry.watch_restore_session("pi-pane");
+        let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
+        let (event_tx, _) = broadcast::channel(EVENT_BROADCAST_CAPACITY);
+        let report = |own: Option<&str>| {
+            let mut payload = line(
+                "pi-pane-session",
+                Some("pi-pane"),
+                Some(&agent),
+                "idle",
+                None,
+            );
+            if let Some(own) = own {
+                payload["metadata"] = serde_json::json!({
+                    crate::event::AGENT_SESSION_METADATA_KEY: own,
+                });
+            }
+            event_of(payload)
+        };
+        let sessions = |registry: &AgentPtyRegistry| {
+            registry.work().drain(Duration::from_secs(5));
+            let read = crate::work_journal::read_journal(&state_dir).unwrap();
+            read.lines
+                .iter()
+                .filter_map(|l| match &l.event {
+                    crate::work_journal::Event::AttemptSession { session, own, .. } => {
+                        Some((session.clone(), *own))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        ingest_event_unless(
+            &state,
+            &event_tx,
+            &registry,
+            report(None),
+            false,
+            Some(&agent),
+            |_| false,
+        )
+        .await;
+        assert_eq!(sessions(&registry), Vec::<(String, bool)>::new());
+        assert_eq!(registry.restore_session_seen("pi-pane"), None);
+        let id = "01a232be-71af-7657-adc2-22b8a848f425";
+        ingest_event_unless(
+            &state,
+            &event_tx,
+            &registry,
+            report(Some(id)),
+            false,
+            Some(&agent),
+            |_| false,
+        )
+        .await;
+        let recorded = sessions(&registry);
+        let seen = registry.restore_session_seen("pi-pane");
+        registry.shutdown_all();
+        assert_eq!(recorded, [(id.to_string(), true)]);
+        assert_eq!(seen, Some((agent.clone(), id.to_string())));
     }
 
     /// Scenario: Agent A is sent keys, and its PTY takes them, but the deck

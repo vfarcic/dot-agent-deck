@@ -3628,10 +3628,12 @@ placement = \"card\" # on the card, on purpose
     }
 
     /// Issue #2399 re-audit 5: a save is refused where another user could
-    /// swap the config by changing a folder on its path — here the config's
-    /// own folder is group-writable — and the file is left as it was. A
-    /// sticky world-writable folder (as `/tmp` is) and a private one are
-    /// saved to.
+    /// swap the config by changing a folder on its path, and the file is left
+    /// as it was. Scenario: save card actions into a config whose folder is
+    /// writable by the user's private group, as a Debian/Ubuntu `umask 002`
+    /// leaves it (saved), writable by every user (refused), writable by a
+    /// group of this user's that is not their private group (refused), sticky
+    /// and world-writable as `/tmp` is (saved), and private (saved).
     #[cfg(unix)]
     #[test]
     fn an_edit_is_refused_where_another_user_can_change_a_folder_on_the_path() {
@@ -3649,14 +3651,53 @@ placement = \"card\" # on the card, on purpose
                 }),
             )
         };
-        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o770)).unwrap();
-        let refused = add("deploy").expect_err("a group-writable folder is refused");
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o775)).unwrap();
+        match crate::config::give_folder_the_private_group(&folder) {
+            Some(_) => {
+                add("private-group")
+                    .expect("a folder writable only by the user's private group is saved to");
+                let saved = std::fs::read_to_string(&path).unwrap();
+                assert!(
+                    resolve(Some(&saved)).action("private-group").is_some(),
+                    "{saved}"
+                );
+            }
+            None => eprintln!(
+                "NOTE: this user has no private group, so a folder writable by one cannot be \
+                 made here; covered by \
+                 config::tests::a_group_writable_folder_is_refused_unless_its_group_is_private"
+            ),
+        }
+
+        let before = std::fs::read_to_string(&path).unwrap();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let refused = add("deploy").expect_err("a world-writable folder is refused");
         assert!(refused.contains("other users"), "{refused}");
+        assert!(refused.contains("every user can write to it"), "{refused}");
         assert!(refused.contains("shared"), "{refused}");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), EDITED_CONFIG);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o770)).unwrap();
+        match crate::config::give_folder_a_shared_group(&folder) {
+            Some(gid) => {
+                let refused = add("deploy")
+                    .expect_err("a folder writable by a group that is not private is refused");
+                assert!(refused.contains("other users"), "{refused}");
+                assert!(
+                    refused.contains(&crate::platform::paths::group_label(gid)),
+                    "the refusal names the group: {refused}"
+                );
+                assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+            }
+            None => eprintln!(
+                "NOTE: this user has no group but their private one that chown accepts; \
+                 the shared-group case is covered by \
+                 config::tests::a_group_writable_folder_is_refused_unless_its_group_is_private"
+            ),
+        }
 
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o1777)).unwrap();
-        add("deploy").expect("a sticky folder is saved to");
+        add("sticky").expect("a sticky folder is saved to");
         std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
         add("release").expect("a private folder is saved to");
         let saved = std::fs::read_to_string(&path).unwrap();
@@ -4072,7 +4113,7 @@ placement = \"card\" # on the card, on purpose
 
     /// Issue #2399 final audit A2: the folder check walks the config's path
     /// as configured as well as where it leads. `shared/alias/config.toml`,
-    /// with `shared` group-writable and `alias` a link to a private folder,
+    /// with `shared` writable by every user and `alias` a link to a private folder,
     /// is refused, naming `shared` — whoever can change `shared` can point
     /// `alias` elsewhere — and the file is left as it was.
     #[cfg(unix)]
@@ -4088,7 +4129,7 @@ placement = \"card\" # on the card, on purpose
         std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
         std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o700)).unwrap();
         std::os::unix::fs::symlink(&private, shared.join("alias")).unwrap();
-        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o770)).unwrap();
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o777)).unwrap();
         std::fs::write(private.join("config.toml"), EDITED_CONFIG).unwrap();
         let path = shared.join("alias").join("config.toml");
 
@@ -4119,7 +4160,7 @@ placement = \"card\" # on the card, on purpose
     /// Issue #2399 final audit A2, round 4: a folder holding a link is judged
     /// even when the path reaches it only through another link's expansion.
     /// `outer -> shared/alias` and `shared/alias -> private`, with `shared`
-    /// group-writable: `outer/config.toml` is refused naming `shared`, though
+    /// writable by every user: `outer/config.toml` is refused naming `shared`, though
     /// neither the path as written nor where it ends passes through `shared`,
     /// and the file is left as it was.
     #[cfg(unix)]
@@ -4136,7 +4177,7 @@ placement = \"card\" # on the card, on purpose
         std::fs::set_permissions(&private, std::fs::Permissions::from_mode(0o700)).unwrap();
         std::os::unix::fs::symlink(&private, shared.join("alias")).unwrap();
         std::os::unix::fs::symlink(shared.join("alias"), home.join("outer")).unwrap();
-        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o770)).unwrap();
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o777)).unwrap();
         std::fs::write(private.join("config.toml"), EDITED_CONFIG).unwrap();
         let path = home.join("outer").join("config.toml");
         let add = || {
@@ -4163,7 +4204,7 @@ placement = \"card\" # on the card, on purpose
     /// Issue #2399 final audit A2, round 4: a folder holding a hop of the
     /// final file's own link chain is judged, not only the chain's two ends.
     /// `via-hop.toml -> shared/hop.toml -> private/config.toml`, with `shared`
-    /// group-writable, is refused naming `shared`, and the file is left as it
+    /// writable by every user, is refused naming `shared`, and the file is left as it
     /// was.
     #[cfg(unix)]
     #[test]
@@ -4180,7 +4221,7 @@ placement = \"card\" # on the card, on purpose
         std::fs::write(private.join("config.toml"), EDITED_CONFIG).unwrap();
         std::os::unix::fs::symlink(private.join("config.toml"), shared.join("hop.toml")).unwrap();
         std::os::unix::fs::symlink(shared.join("hop.toml"), home.join("via-hop.toml")).unwrap();
-        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o770)).unwrap();
+        std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o777)).unwrap();
         let path = home.join("via-hop.toml");
         let add = || {
             edit_user_catalog_at(
@@ -4205,7 +4246,7 @@ placement = \"card\" # on the card, on purpose
 
     /// Issue #2399 final audit A2, round 5 (C1): the folder the config is in
     /// is judged even when it is above the home. With `$HOME` at
-    /// `team/alice` and `team` group-writable, an existing
+    /// `team/alice` and `team` writable by every user, an existing
     /// `team/config.toml`, an absent `team/new.toml` and `../config.toml`
     /// from the home are each refused naming `team`, and nothing is written;
     /// with `team` `0750` all three are saved to.
@@ -4261,7 +4302,7 @@ placement = \"card\" # on the card, on purpose
             )
         };
 
-        std::fs::set_permissions(&team, std::fs::Permissions::from_mode(0o770)).unwrap();
+        std::fs::set_permissions(&team, std::fs::Permissions::from_mode(0o777)).unwrap();
         for (path, case) in [
             (existing.as_path(), "an existing config"),
             (absent.as_path(), "an absent config"),
