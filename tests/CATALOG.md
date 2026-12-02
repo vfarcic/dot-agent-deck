@@ -1354,7 +1354,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L2 headless daemon and manual restore, lane 1 (`tests/e2e_agent_restore.rs`).
 - **Agent:** synthetic Claude.
-- **Asserts:** a command carrying an initial prompt stays interrupted with command-prompt; the agent executable never sees a second launch; manual Restore retains the unchanged command and prompt.
+- **Asserts:** a running command carrying an initial prompt forecasts none with command-prompt and unforced Stop refuses and names it; after a restart it stays interrupted with command-prompt, the agent executable never sees a second launch, and manual Restore retains the unchanged command and prompt.
 - **Does not assert:** real-agent task execution.
 - **Platform coverage:** mac+linux.
 
@@ -1370,7 +1370,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`).
 - **Agent:** synthetic non-resumable OpenCode and shell.
-- **Asserts:** a saved agent pane cannot bypass Held after an automatic start over; its saved shell still appears.
+- **Asserts:** a saved agent pane cannot bypass Held after an automatic start over; its saved shell still appears; after removing that agent's launch evidence, a directly sent from_snapshot StartAgent modeling a failed client deferral read is refused by the held daemon, names Interrupted work and starts nothing.
 - **Does not assert:** real agent crashes.
 - **Platform coverage:** mac+linux.
 
@@ -1386,7 +1386,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`).
 - **Agent:** synthetic Claude, non-resumable OpenCode and shell.
-- **Asserts:** an excluded older AgentCannotResume item is never launched by the snapshot; the latest conversation and saved shell run; a latest-run agent missing its launch record gets a planning-time not_restored outcome with the no-launch-record reason and sentence, and stays listed.
+- **Asserts:** an excluded older AgentCannotResume item is never launched by the snapshot; the latest conversation and saved shell run; a latest-run agent missing its launch record gets a planning-time not_restored outcome with the no-launch-record reason and sentence, stays listed, and is not launched when its own pane appears in the saved snapshot.
 - **Does not assert:** manual Start over UI.
 - **Platform coverage:** mac+linux.
 
@@ -1468,6 +1468,30 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Agent:** synthetic Claude.
 - **Asserts:** Stop plus confirmation exits both TUI and daemon when its only agent returns with its conversation.
 - **Does not assert:** the following daemon restart.
+- **Platform coverage:** mac+linux.
+
+##### journal/restore/130 — Automatic start over refuses a command carrying a task.
+
+- **Layer:** L2 headless daemon, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic non-resumable OpenCode.
+- **Asserts:** a bare command starts over waiting without any inbox message; a command of the same type carrying a positional task does not execute again, remains listed and gets command-prompt.
+- **Does not assert:** real-agent task execution or manual Start over.
+- **Platform coverage:** mac+linux.
+
+##### journal/restore/131 — Automatic start over rechecks the old process identity after its barrier.
+
+- **Layer:** L2 headless daemon with the existing restore barrier, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic non-resumable OpenCode.
+- **Asserts:** loss of the launch record's pid identity after the first eligibility check causes the fresh automatic check to refuse old-process-unknown; no successor starts and the item stays listed.
+- **Does not assert:** an operating-system process probe changing independently of the launch record.
+- **Platform coverage:** mac+linux.
+
+##### journal/restore/132 — An automatic resume unable to claim its acknowledgement runs nothing.
+
+- **Layer:** L2 headless daemon with a delayed launch script, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic Claude.
+- **Asserts:** replacing resume-acks with a regular file after preflight and before reaching the shim never executes the agent, sends nothing and keeps the original work interrupted.
+- **Does not assert:** every token error, capacity exhaustion or acknowledgement publication failure.
 - **Platform coverage:** mac+linux.
 
 #### journal/compat

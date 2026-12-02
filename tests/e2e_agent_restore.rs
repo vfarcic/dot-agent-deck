@@ -731,12 +731,18 @@ fn cannot_resume(decks: &Decks, attempt: &str) -> String {
 
 /// A real TUI attached to this test's daemon, replaying one agent and a shell.
 fn snapshot_tui(decks: &Decks, name: &str, command: &str) -> common::TuiDeck {
+    snapshot_tui_with_agents(
+        decks,
+        name,
+        vec![json!({"dir":decks.repo,"name":name,"command":command})],
+    )
+}
+
+fn snapshot_tui_with_agents(decks: &Decks, name: &str, mut panes: Vec<Value>) -> common::TuiDeck {
     let snapshot = decks.root.join(format!("saved-{name}.toml"));
-    let session: dot_agent_deck::config::SavedSession = serde_json::from_value(json!({"panes":[
-        {"dir":decks.repo,"name":name,"command":command},
-        {"dir":decks.folder("saved-shell-batch2"),"name":"saved-shell-batch2","command":"exec cat"}
-    ]}))
-    .unwrap();
+    panes.push(json!({"dir":decks.folder("saved-shell-batch2"),"name":"saved-shell-batch2","command":"exec cat"}));
+    let session: dot_agent_deck::config::SavedSession =
+        serde_json::from_value(json!({"panes":panes})).unwrap();
     std::fs::write(&snapshot, toml::to_string(&session).unwrap()).unwrap();
     common::TuiDeck::builder()
         .with_pty_size(180, 50)
@@ -778,7 +784,7 @@ fn start_after_stop(decks: &mut Decks, extra: &[(&str, &str)]) {
     decks.gone.push(std::mem::replace(&mut decks.live, next));
 }
 
-/// Scenario: Restart an agent launched with a positional task in its recorded command. Automatic restore leaves it interrupted without replaying the task; a person's manual Restore still executes the unchanged command.
+/// Scenario: Forecast a running agent launched with a positional task and ask to stop its daemon without force: the forecast says it will not return because of the command prompt, and Stop refuses and names it. After a restart, automatic restore leaves it interrupted without replaying the task; a person's manual Restore still executes the unchanged command.
 #[spec("journal/restore/115")]
 #[test]
 fn journal_restore_115_automatic_restore_does_not_replay_a_command_prompt() {
@@ -794,6 +800,10 @@ fn journal_restore_116_automatic_restore_checks_the_real_argv_for_a_prompt() {
 
 fn prompt_is_manual(wrapper: bool) {
     let mut decks = Decks::start();
+    if !wrapper {
+        decks.restart_auto(&[]);
+        decks.auto_status("settled");
+    }
     let prompt = "RESTORE-PROMPT-MUST-WAIT-061";
     let command = if wrapper {
         let script = decks.repo.join("launch-with-task.sh");
@@ -816,6 +826,33 @@ fn prompt_is_manual(wrapper: bool) {
         "fixture receives original prompt: {original}"
     );
     let attempt = string(&decks.attempt(&string(&original, "agent")), "attempt");
+    if !wrapper {
+        let forecast = decks.person(&["daemon", "forecast", "--json"]);
+        exit(&forecast, 0);
+        let forecast: Value = serde_json::from_slice(&forecast.stdout).unwrap();
+        let agent = forecast["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|agent| agent["id"] == original["agent"])
+            .expect("the running agent is forecast");
+        let stopped = decks.person(&["daemon", "stop"]);
+        assert_eq!(
+            agent["comes_back"],
+            json!({"kind":"none", "reason":"command-prompt"}),
+            "a command prompt cannot forecast a conversation restore: {forecast}; Stop: {}",
+            text(&stopped)
+        );
+        assert!(
+            !stopped.status.success() && text(&stopped).contains("prompt-waits-061"),
+            "unforced Stop must refuse and name the prompt-bearing agent: {}",
+            text(&stopped)
+        );
+        assert!(
+            decks.live.is_alive_public(),
+            "refused Stop keeps the daemon up"
+        );
+    }
     decks.restart_auto(&[]);
     let status = decks.auto_status("settled");
     assert_eq!(
@@ -851,7 +888,7 @@ fn prompt_is_manual(wrapper: bool) {
     );
 }
 
-/// Scenario: An agent type that cannot resume starts over once, then its daemon crashes inside the guard window. Attaching a TUI with its saved pane starts the saved shell but never restarts that held agent.
+/// Scenario: An agent type that cannot resume starts over once, then its daemon crashes inside the guard window. Attaching a TUI with its saved pane starts the saved shell but never restarts that held agent; after its launch evidence is removed, a snapshot-originated StartAgent modeling the TUI's failed deferral read is also refused and points at Interrupted work.
 #[spec("journal/restore/117")]
 #[test]
 fn journal_restore_117_tui_snapshot_does_not_restart_a_held_agent() {
@@ -878,6 +915,44 @@ fn journal_restore_117_tui_snapshot_does_not_restart_a_held_agent() {
         "only the saved shell runs"
     );
     assert!(!decks.list()["items"].as_array().unwrap().is_empty());
+    // A client unable to join the saved pane to its interrupted attempt
+    // still sends this same public request; the daemon is the backstop.
+    let mut removed = 0;
+    for entry in std::fs::read_dir(decks.state.join("launch-records")).unwrap() {
+        let path = entry.unwrap().path();
+        let record: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        if record["command"] == command && record["cwd"] == json!(decks.repo) {
+            std::fs::remove_file(path).unwrap();
+            removed += 1;
+        }
+    }
+    assert!(
+        removed > 0,
+        "fixture removes the held agent's launch evidence"
+    );
+    let reply = inbox::attach(
+        &decks.live,
+        json!({"op":"start-agent", "command":command, "cwd":decks.repo,
+            "display_name":"held-snapshot-replay-117", "agent_type":"open_code",
+            "rows":40, "cols":140, "from_snapshot":true,
+            "env":[["DOT_AGENT_DECK_PANE_ID", "held-snapshot-replay-117"]]}),
+    );
+    assert_eq!(
+        reply["ok"], false,
+        "the daemon must refuse snapshot replay of a held agent: {reply}"
+    );
+    assert!(
+        reply
+            .to_string()
+            .to_lowercase()
+            .contains("interrupted work"),
+        "the refusal points at Interrupted work: {reply}"
+    );
+    assert_eq!(
+        decks.starts().len(),
+        2,
+        "held snapshot replay starts nothing"
+    );
 }
 
 /// Scenario: Automatic resume fails its conversation check, leaving Start over offered, and its daemon restarts again. A TUI then attaches with the old workspace; the saved shell returns but the failed agent stays interrupted until a person acts.
@@ -915,7 +990,7 @@ fn journal_restore_118_tui_snapshot_does_not_start_over_a_failed_resume() {
     decks.item_for(&attempt);
 }
 
-/// Scenario: A non-resumable agent belongs to an older run excluded at first adoption, while the newest conversation returns and an agent without a launch record is left out with a reason. The TUI's saved workspace starts its shell and leaves the excluded agents listed, even though the older agent's verdict offers Start over.
+/// Scenario: A non-resumable agent belongs to an older run excluded at first adoption, while the newest conversation returns and an agent without a launch record is left out with a reason. The TUI's saved workspace includes both excluded agents and starts its shell, leaving both agents listed even when the missing record prevents joining the saved pane to its interrupted item.
 #[spec("journal/restore/119")]
 #[test]
 fn journal_restore_119_tui_snapshot_leaves_a_nonresumable_interrupted_item_alone() {
@@ -968,16 +1043,24 @@ fn journal_restore_119_tui_snapshot_leaves_a_nonresumable_interrupted_item_alone
         decks.item_for(&attempt)["agents"][0]["restore"]["reason"],
         "agent-cannot-resume"
     );
-    let tui = snapshot_tui(&decks, "cannot-resume-snapshot-065", &command);
+    let tui = snapshot_tui_with_agents(
+        &decks,
+        "cannot-resume-snapshot-065",
+        vec![
+            json!({"dir":decks.repo,"name":"cannot-resume-snapshot-065","command":command}),
+            json!({"dir":missing["cwd"],"name":"no-launch-snapshot-119","command":decks.command()}),
+        ],
+    );
     saved_shell_visible(&tui);
     assert_eq!(
         decks.starts().len(),
         4,
-        "snapshot must leave the non-resumable interrupted item alone:\n{}",
+        "snapshot must leave both the non-resumable and missing-record agents interrupted:\n{}",
         tui.snapshot_grid()
     );
     assert_eq!(common::agent_records_on(&decks.live.attach_socket).len(), 2);
     decks.item_for(&attempt);
+    decks.item_for(&missing_attempt);
 }
 
 /// Scenario: Attach the TUI while an automatically restored agent is visible but its SessionStart confirmation is delayed. The saved shell still appears, the original conversation settles, and the snapshot never duplicates its agent.
@@ -1234,6 +1317,176 @@ fn unproven_process(unknown_probe: bool) {
         reply["interrupted_start_over"]["started"].is_object(),
         "manual exception stays available: {reply}"
     );
+}
+
+/// Scenario: Restart two agents of a type that cannot resume, one with a positional task in its launch command and one with a bare command. Only the bare command starts over, waiting without an inbox message; the task-bearing command stays interrupted with command-prompt and never executes again.
+#[spec("journal/restore/130")]
+#[test]
+fn journal_restore_130_automatic_start_over_does_not_replay_a_command_prompt() {
+    let mut decks = Decks::start();
+    let prompt = "START-OVER-PROMPT-MUST-WAIT-130";
+    let bare = decks.start_pane_with(
+        "start-over-bare-130",
+        &decks.folder("start-over-bare-130"),
+        &decks.command(),
+    );
+    let tasked = decks.start_pane_with(
+        "start-over-tasked-130",
+        &decks.folder("start-over-tasked-130"),
+        &format!("{} '{prompt}'", decks.command()),
+    );
+    assert!(tasked["argv"].as_array().unwrap().contains(&json!(prompt)));
+    let bare_attempt = string(&decks.attempt(&string(&bare, "agent")), "attempt");
+    let tasked_attempt = string(&decks.attempt(&string(&tasked, "agent")), "attempt");
+    for (attempt, command) in [
+        (&bare_attempt, "exec opencode".to_string()),
+        (&tasked_attempt, format!("exec opencode '{prompt}'")),
+    ] {
+        cannot_resume(&decks, attempt);
+        edit_launch(&decks, attempt, |record| {
+            record["command"] = json!(common::capability_export_command(&command));
+        });
+    }
+    decks.restart_auto(&[]);
+    let status = decks.auto_status("settled");
+    assert!(
+        status["outcomes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|outcome| {
+                outcome["attempt"] == bare_attempt && outcome["outcome"] == "started_over"
+            }),
+        "control: the bare command still starts over: {status}"
+    );
+    assert!(
+        decks.inbox(None).is_empty(),
+        "start over waits for a person"
+    );
+    assert_eq!(
+        decks.starts().len(),
+        3,
+        "only the bare command may start over; a command carrying a task must not run: {status}"
+    );
+    assert!(
+        status["outcomes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|outcome| {
+                outcome["attempt"] == tasked_attempt
+                    && outcome["outcome"] == "not_restored"
+                    && outcome["reason"] == "command-prompt"
+            }),
+        "the refused start over explains the command prompt: {status}"
+    );
+    decks.item_for(&tasked_attempt);
+    assert_eq!(common::agent_records_on(&decks.live.attach_socket).len(), 1);
+}
+
+/// Scenario: Hold an automatic start over after its first eligibility check, remove the old process identity from its launch record, then release it. The fresh check refuses old-process-unknown, keeps the item interrupted and starts nothing.
+#[spec("journal/restore/131")]
+#[test]
+fn journal_restore_131_automatic_start_over_rechecks_the_old_process_identity() {
+    let mut decks = Decks::start();
+    let original = decks.start_pane("revalidate-identity-131");
+    let attempt = string(&decks.attempt(&string(&original, "agent")), "attempt");
+    cannot_resume(&decks, &attempt);
+    edit_launch(&decks, &attempt, |record| {
+        record["command"] = json!(common::capability_export_command("exec opencode"));
+    });
+    let barrier = decks.root.join("identity-revalidation-barrier");
+    std::fs::write(&barrier, "").unwrap();
+    decks.restart_auto(&[(
+        "DOT_AGENT_DECK_TEST_RESTORE_BARRIER",
+        barrier.to_str().unwrap(),
+    )]);
+    assert!(
+        common::wait_until(common::child_boot_budget(), || barrier
+            .with_extension("reached")
+            .is_file()),
+        "automatic start over must reach the barrier after its first identity proof"
+    );
+    edit_launch(&decks, &attempt, |record| {
+        record.as_object_mut().unwrap().remove("pid");
+        record.as_object_mut().unwrap().remove("pid_start");
+    });
+    std::fs::remove_file(&barrier).unwrap();
+    let status = decks.auto_status("settled");
+    assert_eq!(
+        decks.starts().len(),
+        1,
+        "automatic start over must prove the fresh Target's old process is gone: {status}"
+    );
+    assert!(
+        status.to_string().contains("old-process-unknown"),
+        "{status}"
+    );
+    assert!(common::agent_records_on(&decks.live.attach_socket).is_empty());
+    decks.item_for(&attempt);
+}
+
+/// Scenario: Delay a resumed launch script after the daemon's acknowledgement preflight but before it calls the agent shim, then replace the acknowledgement directory with a regular file. The automatic request must run no agent and leave its original work interrupted when the shim cannot claim its acknowledgement.
+#[spec("journal/restore/132")]
+#[test]
+fn journal_restore_132_an_automatic_resume_with_no_ack_claim_runs_nothing() {
+    let mut decks = Decks::start();
+    let hold = decks.root.join("hold-before-resume-shim");
+    let reached = decks.root.join("before-resume-shim.json");
+    let script = decks.repo.join("delayed-resume.py");
+    let body = r#"#!/usr/bin/env python3
+import json, os, shutil, signal, time
+signal.signal(signal.SIGALRM, lambda *_: os._exit(98))
+signal.alarm(120)
+if os.environ.get('DOT_AGENT_DECK_RESUME_AUTOMATIC') == '1':
+    with open(__REACHED__ + '.tmp', 'w') as f:
+        json.dump(shutil.which('claude'), f)
+    os.replace(__REACHED__ + '.tmp', __REACHED__)
+    while os.path.exists(__HOLD__):
+        time.sleep(0.05)
+os.execvp('claude', ['claude', '--model', 'restore-synthetic'])
+"#
+    .replace("__REACHED__", &serde_json::to_string(&reached).unwrap())
+    .replace("__HOLD__", &serde_json::to_string(&hold).unwrap());
+    std::fs::write(&script, body).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let command = common::capability_export_command("exec ./delayed-resume.py");
+    let original = decks.start_pane_with("no-ack-claim-132", &decks.repo, &command);
+    let attempt = string(&decks.attempt(&string(&original, "agent")), "attempt");
+    std::fs::write(&hold, "").unwrap();
+    decks.restart_auto(&[("DOT_AGENT_DECK_TEST_RESTORE_CONFIRM_SECS", "4")]);
+    assert!(
+        common::wait_until(common::child_boot_budget(), || reached.is_file()),
+        "the automatic launch must reach its script after acknowledgement preflight"
+    );
+    let shim: PathBuf = serde_json::from_slice(&std::fs::read(&reached).unwrap()).unwrap();
+    assert_ne!(
+        shim,
+        decks.bin.join("claude"),
+        "the request reaches the shim first"
+    );
+    let acks = dot_agent_deck::telemetry::shim::resume_acks_dir(shim.parent().unwrap())
+        .expect("the shim has an acknowledgement directory");
+    assert!(
+        acks.is_dir(),
+        "preflight created the acknowledgement directory"
+    );
+    let held_acks = acks.with_file_name("resume-acks-before-obstruction");
+    std::fs::rename(&acks, &held_acks).unwrap();
+    std::fs::write(&acks, "acknowledgement directory unavailable").unwrap();
+    std::fs::remove_file(&hold).unwrap();
+    let status = decks.auto_status("settled");
+    assert_eq!(
+        decks.starts().len(),
+        1,
+        "a shim that cannot claim an automatic request must run nothing: {status}"
+    );
+    assert!(common::agent_records_on(&decks.live.attach_socket).is_empty());
+    assert!(
+        decks.inbox(None).is_empty(),
+        "nothing reaches an unconfirmed agent"
+    );
+    decks.item_for(&attempt);
 }
 
 fn choose_tui_stop(tui: &common::TuiDeck) {
