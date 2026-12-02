@@ -1607,10 +1607,10 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
     setSavedTasks((held) => ({ ...held, [key]: { pending: true, sent: false } }));
     return send(target).then((refused) => {
       setSavedTasks((held) => ({ ...held, [key]: refused === undefined ? { pending: false, sent: true, message: SAVED_TASK_SENT } : { pending: false, sent: false, message: refused } }));
-      return undefined;
+      return refused;
     }, () => {
       setSavedTasks((held) => ({ ...held, [key]: { pending: false, sent: false, message: SAVED_TASK_FAILED } }));
-      return undefined;
+      return SAVED_TASK_FAILED;
     });
   }, [runtime.fleet, runtime.sendSavedTask, savedTaskTarget, savedTasks]);
   const savedTaskControls = useMemo<SavedTaskControls>(() => ({
@@ -1623,7 +1623,14 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
       const pressed = Object.keys(savedTasks).find((key) => key.startsWith(prefix) && (agent.incarnation === undefined || key.slice(prefix.length) === agent.incarnation));
       return pressed === undefined ? undefined : savedTasks[pressed];
     },
-    voice: { sendSavedTask, reportRefused: setDaemonNotice },
+    /* The row says what its own press came to, so only a refusal the press was answered with at once is reported elsewhere (PR #2646 review Q4). */
+    voice: {
+      sendSavedTask: (target) => {
+        const refused = sendSavedTask(target);
+        return refused instanceof Promise ? undefined : refused;
+      },
+      reportRefused: setDaemonNotice,
+    },
   }), [savedTaskTarget, savedTasks, sendSavedTask]);
   /*
     Final reviewer 2 — `I`, the restart notice's Show and "show interrupted

@@ -1211,7 +1211,10 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
 .confirm-dialog .keep-worktree-option { margin: -6px auto 14px; display: flex; align-items: center; justify-content: center; gap: 6px; color: var(--ink); font-size: var(--text-base); cursor: pointer; }
 .confirm-dialog .keep-worktree-option input { margin: 0; accent-color: var(--red); }
 /* PRD #1790 review R10 — a refused Stop daemon, shown in the dialog that asked: the refusal, one line per agent that holds it up, and the CLI's way to stop anyway, as the TUI's Stop dialog shows them. Wider than a question, so a summary and its agent lines read on few rows. */
-.confirm-dialog.confirm-refusal { width: min(520px, 100%); }
+.confirm-dialog.confirm-refusal { width: min(520px, 100%); display: flex; flex-direction: column; }
+/* PR #2646 review Q5: a long list of agents scrolls, so OK and the hint stay in view, as the TUI's do. */
+.confirm-dialog.confirm-refusal > * { flex-shrink: 0; }
+.confirm-dialog.confirm-refusal > .confirm-refusal-lines { width: 100%; min-height: 3em; flex-shrink: 1; overflow-y: auto; }
 .confirm-dialog.confirm-refusal p.confirm-refusal-summary { max-width: none; color: var(--ink); }
 .confirm-dialog .confirm-refusal-lines { margin: 0 auto 14px; padding: 0; list-style: none; text-align: left; color: var(--ink); font-size: var(--text-base); line-height: 1.5; overflow-wrap: anywhere; }
 .confirm-dialog .confirm-refusal-lines li::before { content: "· "; color: var(--muted); }
