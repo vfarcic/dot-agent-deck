@@ -935,6 +935,12 @@ fn issue_to(
             return out;
         };
         generation.model.post(id, offer);
+        // Issue #2620 (ruling 8): a press posted verbatim may reach the agent
+        // as the user's own message, so one that may have is never repeated
+        // automatically, whichever receiver it was handed to.
+        if st.verbatim.iter().any(|marked| marked == id) {
+            generation.model.no_auto_repeat(id);
+        }
         // Measured before it is issued: a message that would take the batch
         // past the budget stays waiting for the next hand-out, unissued. The
         // first is always taken, even over the budget on its own.
@@ -1460,6 +1466,14 @@ pub(super) fn doorbell_fetch(
         false,
         now,
     );
+    // Issue #2620 (review R10): a press handed over verbatim through a
+    // doorbell substitution is submitted with no `may` approval, right after
+    // this fetch; the turn it starts is the agent's first after `now`, so the
+    // one-press-per-turn gate counts from here, under the lock it was issued
+    // under, not from the post.
+    for delivery in batch.iter().filter(|delivery| delivery.verbatim) {
+        st.verbatim_approved.insert(delivery.id.clone(), now);
+    }
     let issued: Vec<InboxIssued> = batch
         .iter_mut()
         .filter_map(|delivery| {

@@ -119,7 +119,8 @@ export function typedStatus(ledger: TypedLedger, who: string): TypedStatus | und
     case "waiting": return { text: typedWaitWords(ledger.waitReason, who), cancellable: true };
     case "typing": return { text: ledger.route === "native" ? `Handed to ${who}…` : "Typing into its input box…", cancellable: false };
     case "delivered": return { text: "Delivered", cancellable: false };
-    case "unconfirmed": return { text: "Typed, not confirmed — check its pane", cancellable: false };
+    // Ruling 8: a native press whose start the agent's integration cannot prove may have reached it, and is never sent again on its own.
+    case "unconfirmed": return { text: ledger.route === "native" ? `Not confirmed: it may have reached ${who}. Check its pane before you send it again.` : "Typed, not confirmed — check its pane", cancellable: false };
     case "failed": return { text: typedFailWords(ledger.failReason, who), cancellable: false };
     case "cancelled": return { text: "Cancelled: nothing was sent", cancellable: false };
     default: return { text: ledger.typedState.replace(/_/g, " "), cancellable: false };

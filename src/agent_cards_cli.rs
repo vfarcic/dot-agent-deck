@@ -639,9 +639,11 @@ pub fn typed_act_output(result: &crate::typed_delivery::TypedPressResult, json: 
             entry_revision: result.entry_revision,
         };
         let mut out = act_output(&card, json);
-        // Ruling 1: say why it went to the inbox, as the desktop does.
+        // Ruling 1: say why it went to the inbox, as the desktop does. On
+        // stderr, so stdout stays the inbox verb's one line, which scripts
+        // read the message id from.
         if !json && let Some(why) = result.inbox_reason.and_then(inbox_reason_words) {
-            out.stdout
+            out.stderr
                 .push_str(&format!("It went to its inbox: {why}.\n"));
         }
         return out;
@@ -787,7 +789,7 @@ mod tests {
         assert_eq!(read.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
-    /// Scenario: `card act` presses an action that the deck posts to the agent's inbox because the agent's OpenCode plugin is from an earlier release. The text output says it was sent, then why it went to the inbox and how to update the integration; the JSON output stays the inbox verb's answer (issue #2620, ruling 1).
+    /// Scenario: `card act` presses an action that the deck posts to the agent's inbox because the agent's OpenCode plugin is from an earlier release. Its standard output is the inbox verb's one line saying it was sent, and its standard error says why it went to the inbox and how to update the integration; the JSON output stays the inbox verb's answer (issue #2620, ruling 1).
     #[test]
     fn typed_delivery_card_act_says_why_a_press_went_to_the_inbox() {
         use crate::typed_delivery::{InboxReason, OUTCOME_ACCEPTED, Route, TypedPressResult};
@@ -802,13 +804,10 @@ mod tests {
         };
         let text = typed_act_output(&result, false);
         assert_eq!(text.code, 0);
+        assert_eq!(text.stdout, "Sent to coder: message m-1 (queued).\n");
+        assert!(text.stderr.contains("It went to its inbox: this agent was started with the deck's OpenCode plugin or Pi extension from an earlier release."));
         assert!(
-            text.stdout
-                .starts_with("Sent to coder: message m-1 (queued).\n")
-        );
-        assert!(text.stdout.contains("It went to its inbox: this agent was started with the deck's OpenCode plugin or Pi extension from an earlier release."));
-        assert!(
-            text.stdout
+            text.stderr
                 .contains("dot-agent-deck hooks install --agent opencode")
         );
         let json = typed_act_output(&result, true);

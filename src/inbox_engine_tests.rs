@@ -6057,3 +6057,135 @@ async fn a_verbatim_post_is_the_body_alone_only_where_the_stream_honours_it() {
     );
     older.close().await;
 }
+
+/// Scenario: A native press is posted to an OpenCode agent whose receiver
+/// takes mail only by doorbell substitution, an unrelated turn runs, and only
+/// then does a doorbell fetch hand the press over verbatim, which OpenCode
+/// submits with no approval asked for (review R10). The fetch records its own
+/// moment as the press's hand-over, so once the agent takes it the next
+/// press is measured from the fetch: the unrelated turn's busy report does
+/// not count, and one after the fetch does (issue #2620).
+#[test]
+fn typed_delivery_a_doorbell_fetched_native_press_is_measured_from_the_fetch() {
+    use crate::inbox_attempts::Slot;
+    use crate::typed_delivery::{NativePost, TurnMark, TypedDeliveryStore};
+    let (hub, _state) = hub_with_spool(Duration::from_secs(30), Duration::from_secs(60));
+    let key: AgentKey = ("p".into(), "a".into());
+    let live = || true;
+    let press = hub
+        .post_verbatim_where(Recipient::bound("p", "a"), content("Keep the file"), &live)
+        .unwrap();
+    let spool = hub.generation_spool("p", "a").unwrap().unwrap();
+    let (tx, _lines) = tokio::sync::mpsc::channel(8);
+    let t = Instant::now();
+    let rx = {
+        let mut st = hub.lock();
+        let generation = engine::generation_mut(&mut st, &key, Some(Ok(Arc::clone(&spool))));
+        let rx = generation.model.register(t, Slot::OpencodeServer, false).rx;
+        generation.links.insert(
+            rx,
+            engine::Link {
+                conn_id: 1,
+                tx,
+                component: InboxComponent::OpenCodePlugin,
+                doorbell_only: true,
+                kind: engine::LinkKind::Stream,
+                registered_at: t,
+                compaction: false,
+                verbatim: true,
+            },
+        );
+        rx
+    };
+    assert_eq!(hub.verbatim_approved_at(press.as_str()), None);
+    let unrelated_busy = Instant::now();
+    std::thread::sleep(Duration::from_millis(2));
+    let fetched = Instant::now();
+    let mut out = engine::Outbox::new();
+    let batch =
+        engine::doorbell_fetch(&mut hub.lock(), &key, rx, None, None, fetched, &mut out).unwrap();
+    drop(out);
+    assert_eq!(batch[0].id, press.as_str());
+    assert!(batch[0].verbatim, "handed over as the user's text");
+    assert_eq!(hub.verbatim_approved_at(press.as_str()), Some(fetched));
+
+    let store = TypedDeliveryStore::default();
+    let post = NativePost {
+        reason: "fleet_control",
+        subject: "fleet control: b".into(),
+        untrusted: false,
+    };
+    let d = store
+        .enqueue_native("p", "a", "Keep the file".into(), None, post)
+        .unwrap();
+    assert!(store.start_typing(&d.id));
+    store.hand_native(&d.id, press.to_string(), 2);
+    store.native_taken(&d.id, hub.verbatim_approved_at(press.as_str()));
+    let gate = store.turn_gate("p", "a").unwrap();
+    assert_eq!(gate.mark, TurnMark::At(fetched));
+    assert!(
+        gate.unfinished(9, Some(unrelated_busy), gate.since),
+        "a turn seen before the fetch is not the press's"
+    );
+    assert!(
+        !gate.unfinished(9, Some(fetched + Duration::from_millis(1)), gate.since),
+        "a turn seen after the fetch is"
+    );
+}
+
+/// Scenario: A press posted verbatim is handed to a Pi receiver, which then
+/// leaves it out of its possession, as the extension does with a press it
+/// cannot prove started (issue #2620, ruling 8). The deck hands nothing out
+/// again and lists the press as uncertain, for the user to decide; an
+/// ordinary message left out the same way gets its marked repeat.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn typed_delivery_a_released_native_press_is_uncertain_and_never_repeated() {
+    let hub = hub_with(Duration::from_secs(30), Duration::from_secs(60));
+    let live = || true;
+    let verbatim = ReceiptArm {
+        verbatim: true,
+        ..INTEGRATION
+    };
+    let mut peer = Peer::open(&hub, "p", "a", InboxComponent::PiExtension, verbatim).await;
+    assert!(peer.next().await.registered.is_some());
+    let press = hub
+        .post_verbatim_where(Recipient::bound("p", "a"), content("Keep the file"), &live)
+        .unwrap();
+    let handed = peer.handout().await;
+    assert!(handed[0].verbatim);
+    let d = attempt(&handed[0]).d;
+    peer.send(serde_json::json!({"possess": {"seq": 1, "seen": d, "held": []}}))
+        .await;
+    until("the press to be uncertain", || {
+        hub.tick();
+        hub.delivery_uncertain("p", "a", press.as_str())
+    })
+    .await;
+    for _ in 0..10 {
+        hub.tick();
+        if let Ok(reply) = tokio::time::timeout(Duration::from_millis(20), peer.next()).await {
+            assert!(
+                reply.messages.is_none(),
+                "a native press is never handed out again on its own: {:?}",
+                reply.messages
+            );
+        }
+    }
+    let attention = hub.summary("p", "a").notices.attention;
+    assert_eq!(attention.len(), 1, "{attention:?}");
+    assert_eq!(attention[0].kind, AttentionKind::Uncertain);
+    assert_eq!(attention[0].message_id, press.as_str());
+
+    let mail = hub
+        .post_direct(Recipient::bound("p", "a"), content("plain"))
+        .unwrap();
+    let handed = peer.handout().await;
+    assert_eq!(handed[0].id, mail.as_str());
+    let d = attempt(&handed[0]).d;
+    peer.send(serde_json::json!({"possess": {"seq": 2, "seen": d, "held": []}}))
+        .await;
+    let repeat = peer.handout_ticking(&hub).await;
+    assert_eq!(repeat[0].id, mail.as_str(), "control: ordinary mail");
+    assert!(attempt(&repeat[0]).repeat);
+    peer.close().await;
+}

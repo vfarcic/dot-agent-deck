@@ -1568,7 +1568,7 @@ pub enum TypeOutcome {
 
 /// How one typed press job ended ([`AgentPtyRegistry::typed_job`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TypedJob {
+pub(super) enum TypedJob {
     /// All of it written.
     Written,
     /// None of it written: refused at the writer, or taken back.
@@ -1580,8 +1580,23 @@ enum TypedJob {
     /// without waiting on a lock (review R8); [`AgentPtyRegistry::typed_job`]
     /// asks again and queues it once more.
     Contended,
+    /// None of it written: a person's input was admitted since the press's
+    /// admission read (the watermark moved), or is still outstanding, at the
+    /// check made with the ledger held right before the paste was queued
+    /// (review R11: on a contended retry too).
+    HumanInput,
     /// A failed or unfinished write that may have put some of it in.
     Partial,
+}
+
+/// Issue #2620 (audit A2, review R11): the pre-first-byte rule a press's
+/// paste is queued under: no person's operation admitted since the
+/// admission's reads (`watermark`), and none outstanding. Not applied to the
+/// Enter: a person's input admitted after the paste waits behind it.
+#[derive(Clone, Copy)]
+pub(super) struct BeforeFirstByte<'g> {
+    pub(super) ledger: &'g crate::ingress_ledger::IngressLedger,
+    pub(super) watermark: u64,
 }
 
 /// `text` as the one bracketed paste a press types: line breaks as LF
@@ -1893,18 +1908,21 @@ impl AgentPtyRegistry {
     /// `deadline`. A job the writer refused because the press's admission
     /// read contended there (review R8: the writer thread does not wait on
     /// a lock) wrote nothing: it is queued again once the admission reads as
-    /// holding from here, and is [`TypedJob::AdmissionLost`] otherwise.
-    async fn typed_job(
+    /// holding from here, and is [`TypedJob::AdmissionLost`] otherwise. With
+    /// `first_byte` (the paste), each queueing, a retry's included, is made
+    /// only while that rule holds (review R11).
+    pub(super) async fn typed_job(
         &self,
         guard: &tokio::sync::OwnedMutexGuard<PaneWriter>,
         bytes: Vec<u8>,
         ring: crate::composer_probe::epoch::DeckJobId,
         admitted: &TypedAdmissionCheck,
+        first_byte: Option<BeforeFirstByte<'_>>,
         deadline: Instant,
     ) -> TypedJob {
         loop {
             match self
-                .typed_job_once(guard, bytes.clone(), ring, admitted, deadline)
+                .typed_job_once(guard, bytes.clone(), ring, admitted, first_byte, deadline)
                 .await
             {
                 TypedJob::Contended => {
@@ -1928,12 +1946,30 @@ impl AgentPtyRegistry {
         bytes: Vec<u8>,
         ring: crate::composer_probe::epoch::DeckJobId,
         admitted: &TypedAdmissionCheck,
+        first_byte: Option<BeforeFirstByte<'_>>,
         deadline: Instant,
     ) -> TypedJob {
+        // Review R11, the doorbell's final seam: the ledger is held from the
+        // check until the job is queued, so no person's operation is admitted
+        // between them. A ledger busy right now is asked again, as a
+        // contended admission read is.
+        let hold = match first_byte {
+            Some(rule) => {
+                let Some(hold) = rule.ledger.try_hold() else {
+                    return TypedJob::Contended;
+                };
+                let marks = hold.marks();
+                if marks.watermark != rule.watermark || marks.outstanding != 0 {
+                    return TypedJob::HumanInput;
+                }
+                Some(hold)
+            }
+            None => None,
+        };
         let claim = Arc::new(txn::JobClaim::default());
-        let Some(mut job) =
-            guard.queue_typed_job(bytes, Arc::clone(&claim), ring, Arc::clone(admitted))
-        else {
+        let queued = guard.queue_typed_job(bytes, Arc::clone(&claim), ring, Arc::clone(admitted));
+        drop(hold);
+        let Some(mut job) = queued else {
             tracing::debug!(target: "doorbell", "typed press job not queued");
             return TypedJob::NotWritten;
         };
@@ -2022,11 +2058,16 @@ impl AgentPtyRegistry {
             return TypeOutcome::NotTyped(WaitReason::InputNotEmpty);
         }
         let written_since = || generation.ledger.marks().job_mark != job_mark;
+        let first_byte = BeforeFirstByte {
+            ledger: &generation.ledger,
+            watermark,
+        };
         match self
-            .typed_job(guard, payload, ring, admitted, deadline)
+            .typed_job(guard, payload, ring, admitted, Some(first_byte), deadline)
             .await
         {
             TypedJob::Written => {}
+            TypedJob::HumanInput => return TypeOutcome::NotTyped(WaitReason::InputNotEmpty),
             TypedJob::NotWritten => return TypeOutcome::NotTyped(WaitReason::AgentBusy),
             TypedJob::AdmissionLost | TypedJob::Contended => return TypeOutcome::AdmissionLost,
             TypedJob::Partial => return TypeOutcome::LeftInInput,
@@ -2078,7 +2119,7 @@ impl AgentPtyRegistry {
             return TypeOutcome::LeftInInput;
         }
         match self
-            .typed_job(guard, b"\r".to_vec(), ring, admitted, deadline)
+            .typed_job(guard, b"\r".to_vec(), ring, admitted, None, deadline)
             .await
         {
             TypedJob::Written => {}

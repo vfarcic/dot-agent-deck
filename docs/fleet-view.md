@@ -91,7 +91,7 @@ A press, and a message from the **Message the dispatcher** box, reach a dispatch
 
 Under the button, a press then reads:
 
-- **Waiting** and why, with a **Cancel** button. A press made while the dispatcher is working is not lost: it waits its turn and goes in as soon as the reason is gone, one press per turn of the dispatcher, in the order you made them. When what went in starts no turn, such as Claude Code's `/cost`, the next press goes in about ten seconds later. The reasons:
+- **Waiting** and why, with a **Cancel** button. A press made while the dispatcher is working is not lost: it waits its turn and goes in as soon as the reason is gone, one press per turn of the dispatcher, in the order you made them. When what went in starts no turn, such as Claude Code's `/cost`, the next press goes in about ten seconds later. The deck tells that apart from a running turn by the dispatcher's own report that it is busy, so if that report comes more than about ten seconds late, or is lost, while the dispatcher is working, the next press can go into that running turn. The reasons:
   - *the dispatcher is busy*: it is sent when the dispatcher is idle.
   - *the dispatcher is at a prompt or a dialog in its pane*: answer it there.
   - *you have text in its input box*: submit or clear what you typed in the dispatcher's pane, and the press goes in. The deck never types a press into something you are writing.
@@ -104,6 +104,7 @@ Under the button, a press then reads:
 - **Typing into its input box…**, or **Handed to the dispatcher…** for OpenCode and Pi, while it goes in. Keys you type in the dispatcher's pane once the deck has typed the press wait until the deck has submitted it, and then go in as your own separate turn; if the deck could not submit it (*the text was left in its input box*, below), they go in after its text.
 - **Delivered** once the dispatcher took it as your turn.
 - **Typed, not confirmed — check its pane** when the deck typed and submitted it but saw no sign that the dispatcher took it. The deck does not type it again; look at the dispatcher's pane.
+- **Not confirmed: it may have reached the dispatcher. Check its pane before you send it again.** on OpenCode and Pi, when the press was handed over but the deck cannot tell whether it started the dispatcher's turn. On Pi this happens when something else is submitted to the dispatcher at about the same time, such as text you type in its pane, because Pi does not tell the deck which submission started a turn. The deck never sends such a press again on its own; press it again yourself if the dispatcher's pane shows it did not get it.
 - **Not sent** and why, and the button works again:
   - *the dispatcher exited or was replaced before it was sent*: a waiting press is never typed into another agent that took the pane.
   - *the dispatcher sent a newer view first*: a press acts only on the view you made it in. Press again in the new view if you still want it.

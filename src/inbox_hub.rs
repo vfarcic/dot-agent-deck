@@ -1265,6 +1265,20 @@ impl InboxHub {
             })
     }
 
+    /// Issue #2620 (ruling 8): whether the deck no longer knows whether
+    /// message `id`, handed to `agent_id`'s generation in `pane_id`, reached
+    /// the agent: it may have been handed, nobody holds it, and nothing more
+    /// is handed out on its own (the attempt model's `Uncertain`). A press on
+    /// the native route ends there rather than being repeated.
+    pub fn delivery_uncertain(&self, pane_id: &str, agent_id: &str, id: &str) -> bool {
+        let st = self.lock();
+        st.receipts
+            .gens
+            .get(&(pane_id.to_string(), agent_id.to_string()))
+            .and_then(|generation| generation.model.state(id))
+            .is_some_and(|state| matches!(state, crate::inbox_attempts::MessageState::Uncertain(_)))
+    }
+
     /// Issue #1947: [`Inbox::admit_agent_direct`] — [`Self::admit_direct`]
     /// with the sender's quota. Run before anything is saved for the post.
     pub fn admit_agent_direct(&self, to: &Recipient, content: &Content) -> Result<(), PostError> {

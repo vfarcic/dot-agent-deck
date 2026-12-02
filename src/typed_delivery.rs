@@ -679,10 +679,17 @@ pub const MAX_REMEMBERED_REQUESTS: usize = 1024;
 /// evidence and the doorbell gives a native wake-up
 /// ([`crate::doorbell::DEFAULT_ARM_GRACE`]): an agent that starts a turn
 /// reports it as the turn begins, from its prompt hook, so a report that has
-/// not come in that long is taken as no turn. A report later than this lets
-/// the next press go while that turn starts; the typed route's admission
-/// re-check at the writer still refuses to type once the busy report lands,
-/// and the native route's integration queues it behind the running turn.
+/// not come in that long is taken as no turn.
+///
+/// That is an accepted trade (ruling 9), and its cost is real: the deck
+/// cannot tell a submission that started no turn from a turn whose busy
+/// report is more than about 10 s late, or lost, so in that case the next
+/// press can be typed or handed over into the turn that is running. Nothing
+/// later catches it: the admission re-check at the writer reads the same
+/// hook status, which still says idle until the busy report lands, and on
+/// the native route OpenCode's plugin only serialises its own calls (OpenCode
+/// may fold queued user messages into one turn), while Pi queues the message
+/// as a follow-up.
 pub const TURN_START_GRACE: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Issue #2620 (reviews R2, R3, R7): what a generation's latest press is
@@ -2377,6 +2384,26 @@ mod tests {
         assert!(
             !gate.unfinished(9, Some(approved + std::time::Duration::from_millis(1)), now),
             "a turn seen after the approval is"
+        );
+    }
+
+    /// Scenario: A press starts a real turn, but the agent's busy report for it arrives only after TURN_START_GRACE (review R9, A5-4). This pins the accepted trade of ruling 9: at the grace the gate reads finished, so the next press may go into that running turn; nothing in the gate sees the turn until the late report lands, and only then does the agent's own busy status hold the next press (issue #2620).
+    #[test]
+    fn typed_delivery_a_late_busy_report_past_the_grace_lets_the_next_press_in() {
+        let since = std::time::Instant::now();
+        let gate = TurnGate {
+            mark: TurnMark::At(since),
+            since,
+        };
+        let grace_over = since + TURN_START_GRACE;
+        assert!(
+            !gate.unfinished(0, None, grace_over),
+            "the documented trade: a busy report later than the grace is not waited for"
+        );
+        let late_busy = grace_over + std::time::Duration::from_secs(1);
+        assert!(
+            !gate.unfinished(1, Some(late_busy), late_busy),
+            "once the late report lands the turn reads started; the agent's busy status holds the next press from then"
         );
     }
 

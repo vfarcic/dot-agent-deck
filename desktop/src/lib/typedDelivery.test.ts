@@ -33,12 +33,13 @@ describe("typed delivery words (issue #2620)", () => {
     expect(typedWaitWords("a_reason_from_a_newer_deck", "the dispatcher")).toBe("Waiting.");
   });
 
-  /// Scenario: a press is typing, handed over, delivered, typed but not confirmed, failed for each reason, and cancelled; each reads as its own words and none can be cancelled.
+  /// Scenario: a press is typing, handed over, delivered, typed but not confirmed, handed over but not confirmed, failed for each reason, and cancelled; each reads as its own words and none can be cancelled.
   it("says where a press is once it stopped waiting, and why one failed", () => {
     expect(typedStatus({ route: "typed", typedState: "typing" }, "the dispatcher")?.text).toBe("Typing into its input box…");
     expect(typedStatus({ route: "native", typedState: "typing" }, "the dispatcher")?.text).toBe("Handed to the dispatcher…");
     expect(typedStatus({ route: "typed", typedState: "delivered" }, "the dispatcher")?.text).toBe("Delivered");
     expect(typedStatus({ route: "typed", typedState: "unconfirmed" }, "the dispatcher")?.text).toBe("Typed, not confirmed — check its pane");
+    expect(typedStatus({ route: "native", typedState: "unconfirmed" }, "the dispatcher")?.text).toBe("Not confirmed: it may have reached the dispatcher. Check its pane before you send it again.");
     expect(typedStatus({ route: "typed", typedState: "cancelled" }, "the dispatcher")?.text).toBe("Cancelled: nothing was sent");
     expect(typedFailWords("left_in_input", "the dispatcher")).toBe("Not sent: the text was left in its input box. Check its pane.");
     expect(typedFailWords("agent_gone", "the dispatcher")).toMatch(/the dispatcher exited or was replaced/);

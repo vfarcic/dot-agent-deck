@@ -1252,7 +1252,9 @@ fn post_native(
 /// were handed over, from the inbox: taken by the agent (its integration
 /// reported it started on the message) is delivered, and opens the gate for
 /// the next native press only once the agent's status moves on; a message
-/// the inbox gave up on is failed; one the inbox no longer keeps is
+/// the inbox gave up on is failed; one the inbox no longer keeps, or whose
+/// delivery is uncertain (it may have reached the agent, nobody holds it,
+/// and a native press is never repeated automatically: ruling 8), is
 /// unconfirmed. Anything else is still on its way.
 async fn settle_native(registry: &Arc<AgentPtyRegistry>, pane_id: &str, agent_id: &str) {
     let store = registry.typed_deliveries();
@@ -1288,6 +1290,17 @@ async fn settle_native(registry: &Arc<AgentPtyRegistry>, pane_id: &str, agent_id
                     _ => FailReason::NotTaken,
                 };
                 store.finish(&delivery.id, TypedState::Failed, Some(fail));
+                changed = true;
+            }
+            // Ruling 8: possibly handed and no longer held, with no automatic
+            // repeat to follow: it may have reached the agent, and the user
+            // checks its pane before sending it again.
+            Some(_)
+                if registry
+                    .inbox()
+                    .delivery_uncertain(pane_id, agent_id, inbox_id) =>
+            {
+                store.finish(&delivery.id, TypedState::Unconfirmed, None);
                 changed = true;
             }
             Some(_) => {}

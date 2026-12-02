@@ -337,6 +337,178 @@ test("typed_015 reload replaces the actual pre-fix receiver before matching huma
 	assert.equal(oldWatcher.ended, true, "the pre-fix watcher is drained");
 });
 
+/**
+ * Pi's `prompt` for one submission from this extension's `input` hook on: a
+ * later `input` handler may pause it (`hold`), then consume it (`later`
+ * returns `undefined`) or change its text, as another extension's handler or
+ * a prompt template does; otherwise its run starts and settles.
+ */
+async function piSubmit(
+	pi: ReturnType<typeof instance>,
+	input: string,
+	source: string,
+	{ hold, later }: { hold?: Promise<void>; later?: (text: string) => string | undefined } = {},
+): Promise<"handled" | "consumed" | "started"> {
+	const answer: any = await pi.emit("input", { text: input, source });
+	if (answer?.action === "handled") return "handled";
+	let prompt: string | undefined = answer?.action === "transform" ? answer.text : input;
+	if (hold) await hold;
+	if (later) prompt = later(prompt!);
+	if (prompt === undefined) return "consumed";
+	await pi.emit("before_agent_start", { prompt });
+	await pi.emit("agent_start");
+	await pi.emit("message_start", { message: { role: "user", content: [{ type: "text", text: prompt }] } });
+	await pi.emit("agent_settled");
+	return "started";
+}
+
+/** A pause a test releases: `held` resolves once `release` is called. */
+function pause() {
+	let release!: () => void;
+	const held = new Promise<void>((resolve) => { release = resolve; });
+	return { held, release };
+}
+
+/**
+ * Ruling 8's outcome for a press whose start cannot be proved: never reported
+ * committed (delivered), never reported not handed (which the deck answers by
+ * handing it out again), released from possession (the deck then holds it
+ * uncertain and repeats nothing), and submitted to Pi once.
+ */
+function unproven(child: Watcher, pi: ReturnType<typeof instance>, press = ref()) {
+	assert.deepEqual(child.refs("committed"), [], "no evidence that the press's own submission started, so it is not delivered");
+	assert.deepEqual(child.refs("not_handed"), [], "a press past its gate is never reported not handed, so the deck does not hand it out again");
+	const held = child.sent("possess").at(-1)?.held ?? [];
+	assert.ok(!held.some((h: Ref) => h.id === press.id && h.a === press.a && h.e === press.e), "released: uncertain at the deck, which never repeats a native press");
+	assert.equal(pi.sends.length, 1, "submitted to Pi once");
+}
+
+/// Scenario: A native press passes the deck's tagged gate and is paused in a later input handler. A person submits the same text, which starts and settles first; then the press's own submission starts. Neither user message commits the press, and it is released for the deck to hold uncertain, with no second submission (audit A5-1, ruling 8).
+test("typed_015 a rival's settle then the native start leaves the press unconfirmed, not repeated", async () => {
+	const { pi, child } = await started();
+	const text = "Keep the file";
+	child.say({ messages: [{ ...ref(), d: 1, text, verbatim: true }] });
+	await settle();
+	const gate = pause();
+	const native = piSubmit(pi, pi.sends[0].text, "extension", { hold: gate.held });
+	await settle();
+	assert.equal(await piSubmit(pi, text, "interactive"), "started");
+	await settle();
+	assert.deepEqual(child.refs("committed"), [], "the person's equal-text turn does not commit the press");
+	gate.release();
+	assert.equal(await native, "started");
+	await settle();
+	unproven(child, pi);
+});
+
+/// Scenario: A native press with text S passes its tagged gate and is paused in a later input handler. A person submits other text T, which a later handler turns into S, and that user message starts; the paused press is then consumed or starts. No user message commits the press, and it is released, never repeated (audit A5-2, ruling 8).
+test("typed_015 a later handler turning other text into the press's does not deliver it", async (t) => {
+	for (const nativeOutcome of ["consumed", "started"] as const) {
+		await t.test(nativeOutcome, async () => {
+			const { pi, child } = await started();
+			const text = "Keep the file";
+			child.say({ messages: [{ ...ref(), d: 1, text, verbatim: true }] });
+			await settle();
+			const gate = pause();
+			const native = piSubmit(pi, pi.sends[0].text, "extension", {
+				hold: gate.held,
+				later: (prompt) => (nativeOutcome === "consumed" ? undefined : prompt),
+			});
+			await settle();
+			assert.equal(await piSubmit(pi, "Do something else", "interactive", { later: () => text }), "started");
+			await settle();
+			assert.deepEqual(child.refs("committed"), [], "the transformed person's message is not the press's");
+			gate.release();
+			assert.equal(await native, nativeOutcome);
+			await settle();
+			unproven(child, pi);
+		});
+	}
+});
+
+/// Scenario: A person's input with the press's text reaches the deck's input hook and a later handler consumes it, so it never starts. A native press with that text then passes its gate and starts its own turn: it is not reported delivered, since the consumed input could still have been the message, and it is released, never repeated. After that run settles, a second press with nothing else in flight commits (audit A5-2, ruling 8).
+test("typed_015 a consumed human input in flight leaves the next press unconfirmed, and only that one", async () => {
+	const { pi, child } = await started();
+	const text = "Keep the file";
+	assert.equal(await piSubmit(pi, text, "interactive", { later: () => undefined }), "consumed");
+	child.say({ messages: [{ ...ref(), d: 1, text, verbatim: true }] });
+	await settle();
+	assert.equal(await piSubmit(pi, pi.sends[0].text, "extension"), "started");
+	await settle();
+	unproven(child, pi);
+	child.say({ messages: [{ ...ref(ID2), d: 2, text: "Second press", verbatim: true }] });
+	await settle();
+	assert.equal(pi.sends.length, 2);
+	assert.equal(await piSubmit(pi, pi.sends[1].text, "extension"), "started");
+	await settle();
+	assert.deepEqual(child.refs("committed"), [ref(ID2)], "with nothing else in flight, the press's own start is proof");
+});
+
+/// Scenario: A native press with text S passes its tagged gate and is paused. A person types a prompt-template command that Pi expands to S after the input hooks, and that user message starts first. The press is not reported delivered by it and is released, never repeated (audit A5-2, ruling 8).
+test("typed_015 a prompt template expanding to the press's text does not deliver it", async () => {
+	const { pi, child } = await started();
+	const text = "Review the open pull requests and summarise them";
+	child.say({ messages: [{ ...ref(), d: 1, text, verbatim: true }] });
+	await settle();
+	const gate = pause();
+	const native = piSubmit(pi, pi.sends[0].text, "extension", { hold: gate.held });
+	await settle();
+	assert.equal(await piSubmit(pi, "/prs", "interactive", { later: (typed) => (typed === "/prs" ? text : typed) }), "started");
+	await settle();
+	assert.deepEqual(child.refs("committed"), [], "the expanded template is not the press");
+	gate.release();
+	await native;
+	await settle();
+	unproven(child, pi);
+});
+
+/// Scenario: A process runs the actual v5 extension and receiver, a native press passes its tagged gate, and a person submits the same text, which has not started. The current extension reloads in its place and carries the press over; the person's message then starts and settles. It does not commit the carried press, whose provenance the old version did not track, and the press is released, never repeated (audit A5-3, ruling 8).
+test("typed_015 a press carried from the v5 receiver never commits by its text", async () => {
+	const archived = new URL("./fixtures/inbox-v5/index.ts.txt", import.meta.url);
+	const source = readFileSync(archived, "utf8").replace(/from "\.\/([^\"]+)"/g, (_match, name: string) => {
+		const url = name === "inbox-receiver.js"
+			? new URL("./fixtures/inbox-v5/inbox-receiver.js", import.meta.url)
+			: new URL(`../src/${name}`, import.meta.url);
+		return `from ${JSON.stringify(url.href)}`;
+	});
+	const types = registerHooks({ resolve(specifier, context, next) {
+		if (specifier === "typebox") return { url: "data:text/javascript,export const Type = new Proxy({}, {get:()=> (...args)=>({args})});", shortCircuit: true };
+		return next(specifier, context);
+	} });
+	let previous: typeof extension;
+	try {
+		previous = (await import(`data:text/javascript;base64,${Buffer.from(stripTypeScriptTypes(source)).toString("base64")}`)).default;
+	} finally { types.deregister(); }
+	freshProcess();
+	const oldPi = instance(previous);
+	await oldPi.emit("session_start", { reason: "startup" });
+	const oldWatcher = watcher();
+	oldWatcher.register();
+	await settle();
+	const text = "Keep the file";
+	oldWatcher.say({ messages: [{ ...ref(), d: 1, text, verbatim: true }] });
+	await settle();
+	assert.deepEqual(await oldPi.gate(), { action: "transform", text }, "the press passed the v5 gate");
+	await oldPi.emit("input", { text, source: "interactive" });
+	await oldPi.emit("session_shutdown", { reason: "reload" });
+	const next = instance();
+	const start = next.emit("session_start", { reason: "reload" });
+	await settle();
+	if (oldWatcher.ended) oldWatcher.exit(0);
+	await start;
+	const currentWatcher = watcher();
+	assert.notEqual(currentWatcher, oldWatcher, "the v5 receiver was replaced");
+	currentWatcher.register(8, { resume: [ref()] });
+	await settle();
+	await next.emit("before_agent_start", { prompt: text });
+	await next.emit("agent_start");
+	await next.emit("message_start", { message: { role: "user", content: [{ type: "text", text }] } });
+	await next.emit("agent_settled");
+	await settle();
+	unproven(currentWatcher, oldPi);
+	assert.equal(next.sends.length, 0, "the successor does not submit the carried press again");
+});
+
 /// Scenario: Pi starts on a deck message, and the deck then hands the same attempt out again and a marked repeat of it, as it does when the commit has not reached it. Pi runs the message once: neither is sent to Pi or asks for an approval, each is reported committed, and nothing is left held.
 test("pi_007 an attempt of a message Pi already committed is reported committed, not sent again", async () => {
 	const { pi, child } = await started();

@@ -977,6 +977,71 @@ async fn probe_010_held_typing_wakes_the_release_driver() {
     }
 }
 
+/// Scenario: Type a press's paste through the deck's typing path on the real pane writer, whose first try the writer refuses because the press's admission read contended; while the typing side waits to queue it again, a person's keystroke is admitted to the pane's input ledger (issue #2620, review R11). The retry checks the ledger before queueing and writes nothing, so the press goes back to waiting; the same retry for the Enter, which a person's input admitted after the paste waits behind, is written.
+#[tokio::test(flavor = "multi_thread")]
+async fn typed_delivery_a_contended_paste_retry_rechecks_human_input_before_the_first_byte() {
+    use super::doorbell_ring::{BeforeFirstByte, TypedJob};
+    let registry = AgentPtyRegistry::new();
+    let ring = crate::composer_probe::epoch::DeckJobId::ring(1);
+    for paste in [true, false] {
+        let rig = Rig::new(true, None);
+        let watermark = rig.ledger.marks().watermark;
+        let ticket: Arc<Mutex<Option<crate::ingress_ledger::TicketGuard>>> = Arc::default();
+        // The writer's read is contended once; the person's key is admitted
+        // right after that refusal, before the typing side asks again.
+        let check: TypedAdmissionCheck = Arc::new({
+            let ledger = Arc::clone(&rig.ledger);
+            let ticket = Arc::clone(&ticket);
+            move || {
+                let mut ticket = ticket.lock().unwrap();
+                if ticket.is_none() {
+                    *ticket = Some(ledger.admit());
+                    TypedAdmission::Contended
+                } else {
+                    TypedAdmission::Holds
+                }
+            }
+        });
+        let taken = Arc::clone(&rig.taken);
+        let ledger = Arc::clone(&rig.ledger);
+        let guard = Arc::new(tokio::sync::Mutex::new(rig.writer))
+            .lock_owned()
+            .await;
+        let first_byte = paste.then_some(BeforeFirstByte {
+            ledger: &ledger,
+            watermark,
+        });
+        let job = registry
+            .typed_job(
+                &guard,
+                b"press|".to_vec(),
+                ring,
+                &check,
+                first_byte,
+                Instant::now() + Duration::from_secs(5),
+            )
+            .await;
+        assert!(
+            ticket.lock().unwrap().is_some(),
+            "the person's key was admitted"
+        );
+        if paste {
+            assert_eq!(job, TypedJob::HumanInput, "the press goes back to waiting");
+            assert!(
+                taken.lock().unwrap().is_empty(),
+                "no byte of the paste written"
+            );
+        } else {
+            assert_eq!(
+                job,
+                TypedJob::Written,
+                "control: the Enter's retry is not held back"
+            );
+            assert_eq!(taken.lock().unwrap().as_slice(), b"press|");
+        }
+    }
+}
+
 /// Scenario: Queue a typed press's job on the real pane writer while the press's admission check reads contended, then while it reads as holding (issue #2620, review R8). The contended job is refused at the writer thread without a byte written and without the writer waiting; the async typing side asks again after short sleeps and goes on once the read is free, or gives up within its bound when it never is.
 #[tokio::test(flavor = "multi_thread")]
 async fn typed_delivery_a_contended_admission_is_refused_at_the_writer_and_retried_async() {
