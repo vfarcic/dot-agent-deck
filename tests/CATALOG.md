@@ -1340,8 +1340,8 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L2 headless daemon and human CLI, lane 1 (`tests/e2e_agent_restore.rs`); desktop action registry (`desktop/src/lib/autoRestore.test.ts`) and Playwright fixture (`desktop/e2e/interrupted-work.spec.ts`).
 - **Agent:** synthetic Devin-typed unit; the fixture asserts a fresh start and no ResumeSpec.
-- **Asserts:** a fresh agent starts in its saved worktree, gets no task or note and leaves the saved task file untouched; Send saved task posts once and refuses replay; after a successor exits or a person closes it keeping its worktree, sending refuses, its task stops being offered and Interrupted work can start it over with the saved task; the desktop control and spoken action share the registry.
-- **Does not assert:** real Devin; a failed resume's fallback (`105`).
+- **Asserts:** a fresh agent starts in its saved worktree, gets no task or note and leaves the saved task file untouched; Send saved task posts once and refuses replay; after a successor naturally exits, sending refuses, its task stops being offered and Interrupted work can start it over with the saved task; a person's close keeps the unit closed. An unsent task survives a second clean restart, an interruption during the next restore's planning, and a crash without a successor end event, with exactly one recovery route, no duplicate successor item, and one delivery to one agent. The desktop control and spoken action share the registry.
+- **Does not assert:** real Devin; a failed resume's fallback (`105`); interrupting a successor between confirmation and publication of its saved-task offer.
 - **Platform coverage:** mac+linux.
 
 ##### journal/restore/105 — A failed automatic resume stays interrupted without a fresh fallback.
@@ -1476,8 +1476,8 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L2 headless daemon with planning-delay override, lane 1 (`tests/e2e_agent_restore.rs`).
 - **Agent:** synthetic Claude.
-- **Asserts:** a matching StartAgent is refused even when planning exceeds the old ten-second wait; one successor returns.
-- **Does not assert:** unrelated starts during unresolved planning.
+- **Asserts:** a matching StartAgent is refused even when planning exceeds the old ten-second wait, including an omitted cwd with the child's HOME set to the saved folder; one successor returns.
+- **Does not assert:** unrelated starts during unresolved planning; resolving a configured role command before admission.
 - **Platform coverage:** mac+linux.
 
 ##### journal/restore/122 — Snapshot provenance guards a live successor after settling.

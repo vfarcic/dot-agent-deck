@@ -401,7 +401,7 @@ fn journal_restore_104_start_over_holds_the_saved_task_until_a_person_sends_it()
     assert_eq!(decks.inbox(None).len(), 1);
 }
 
-/// Scenario: A dispatched unit starts over automatically, then either exits or is closed by a person before its held task is sent. Send saved task refuses, the offer disappears, and Interrupted work still lets the person start over with the unchanged saved task.
+/// Scenario: A dispatched unit starts over automatically, then either exits or is closed by a person before its held task is sent. Send saved task refuses and its offer disappears; a natural exit leaves the saved task recoverable through Interrupted work, while a person's close keeps the unit closed.
 #[spec("journal/restore/104")]
 #[test]
 fn journal_restore_104_an_exited_successors_task_stays_recoverable_without_an_offer() {
@@ -469,13 +469,18 @@ fn successor_task_stays_recoverable(person_closes: bool) {
             .unwrap()
             .iter()
             .any(|o| o["successor_agent"] == agent && o["saved_task_held"] == true)
-            && list["items"]
+            && (list["items"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|item| item["id"] == work),
-        "an exited successor must stop offering Send saved task and keep its saved unit reachable through Interrupted work; status: {after}; list: {list}"
+                .any(|item| item["id"] == work)
+                != person_closes),
+        "Send saved task must disappear; only a natural exit relists the saved unit (person_closes={person_closes}); status: {after}; list: {list}"
     );
+    if person_closes {
+        assert_eq!(decks.starts().len(), 2, "a closed unit stays closed");
+        return;
+    }
     let item = decks.item_for(&attempt);
     let recovered = decks.person(&[
         "interrupted",
@@ -496,6 +501,199 @@ fn successor_task_stays_recoverable(person_closes: bool) {
         .find(|s| s["pane"] != original["pane"] && s["pane"] != fresh["pane"])
         .unwrap();
     decks.assert_first_message(&recovered, "saved task", TASK);
+}
+
+/// Scenario: Automatically start a dispatched unit over without sending its saved task, then cleanly restart the daemon again. Exactly one Send saved task offer or original Interrupted work item keeps that task reachable, and a person sends it once to one agent.
+#[spec("journal/restore/104")]
+#[test]
+fn journal_restore_104_an_unsent_task_survives_a_second_clean_restart() {
+    unsent_task_survives_restart("clean");
+}
+
+/// Scenario: Automatically start a dispatched unit over without sending its saved task, then interrupt its next daemon while automatic planning is still running. The replacement exposes exactly one recovery route for the original unit, without a second successor item, and delivers its saved task once.
+#[spec("journal/restore/104")]
+#[test]
+fn journal_restore_104_an_unsent_task_survives_an_interrupted_restart() {
+    unsent_task_survives_restart("interrupted");
+}
+
+/// Scenario: Automatically start a dispatched unit over without sending its saved task, then kill that sandbox daemon without recording an end for its successor. The next daemon keeps the original task reachable once, coalesces the successor's item, and lets a person send the task once.
+#[spec("journal/restore/104")]
+#[test]
+fn journal_restore_104_an_unsent_task_survives_a_crash_without_an_end_event() {
+    unsent_task_survives_restart("crash");
+}
+
+fn unsent_task_survives_restart(mode: &str) {
+    let mut decks = Decks::start();
+    let attempt = dispatched_unit(&decks, &format!("unsent-{mode}"));
+    let original = decks.starts().into_iter().next().unwrap();
+    let work = string(&decks.attempt(&string(&original, "agent")), "work");
+    let task = PathBuf::from(string(&original, "cwd"))
+        .join(".dot-agent-deck")
+        .join(format!("dispatch-task-{work}.md"));
+    let before = std::fs::read(&task).unwrap();
+    cannot_resume(&decks, &attempt);
+    decks.restart_auto(&[("DOT_AGENT_DECK_TEST_AUTO_RESTORE_STABLE_SECS", "600")]);
+    let status = decks.auto_status("settled");
+    assert!(
+        status["outcomes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|o| o["attempt"] == attempt && o["saved_task_held"] == true),
+        "premise: the unit's unsent saved task is offered: {status}"
+    );
+    let fresh = decks
+        .starts()
+        .into_iter()
+        .find(|s| s["pane"] != original["pane"])
+        .unwrap();
+    let fresh = decks.wait_start(&string(&fresh, "pane"));
+    decks.wait_journaled(&string(&fresh, "agent"), &fresh);
+    assert!(decks.inbox(None).is_empty(), "no automatic task delivery");
+    match mode {
+        "clean" => decks.restart_auto(&[]),
+        "interrupted" => {
+            decks.restart_auto(&[("DOT_AGENT_DECK_TEST_AUTO_RESTORE_PLAN_DELAY_MS", "15000")]);
+            decks.auto_status("planning");
+            decks.crash_auto(&[]);
+        }
+        "crash" => {
+            let lines = journal::lines(&decks.state);
+            let successor = journal::find(&lines, "attempt_session", |line| {
+                line["session"] == fresh["session"]
+            })
+            .expect("the fresh successor's conversation is journalled");
+            let successor_attempt = string(successor, "attempt");
+            // SAFETY: kill only this fixture's owned daemon, before it can
+            // journal a clean end for its still-running successor.
+            assert_eq!(
+                unsafe { libc::kill(decks.live.pid() as libc::pid_t, libc::SIGKILL) },
+                0
+            );
+            assert!(decks.live.wait_for_exit(common::child_boot_budget()));
+            assert!(
+                journal::find(&journal::lines(&decks.state), "attempt_ended", |line| {
+                    line["attempt"] == successor_attempt
+                })
+                .is_none(),
+                "premise: the crashed successor has no end event"
+            );
+            let next = automatic_daemon(&decks.state, &decks.path, &[]);
+            decks.gone.push(std::mem::replace(&mut decks.live, next));
+        }
+        _ => unreachable!(),
+    }
+    let list = RefCell::new(Value::Null);
+    assert!(
+        common::wait_until(common::load_scaled(Duration::from_secs(60)), || {
+            *list.borrow_mut() = decks.list();
+            matches!(
+                list.borrow()["auto_restore"]["phase"].as_str(),
+                Some("settled" | "held")
+            )
+        }),
+        "replacement never settled: {}",
+        list.borrow()
+    );
+    let list = list.into_inner();
+    let items = list["items"].as_array().unwrap();
+    let units: Vec<_> = items.iter().filter(|item| item["id"] == work).collect();
+    let offers: Vec<_> = list["auto_restore"]["outcomes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|o| o["saved_task_held"] == true)
+        .collect();
+    assert_eq!(
+        units.len() + offers.len(),
+        1,
+        "{mode}: an unsent saved task must have exactly one recovery route (the original unit or Send saved task); list: {list}"
+    );
+    let starts = decks.starts();
+    let successor_attempts: Vec<_> = journal::lines(&decks.state)
+        .into_iter()
+        .filter(|line| {
+            line["kind"] == "attempt_session"
+                && starts.iter().any(|started| {
+                    started["pane"] != original["pane"] && line["session"] == started["session"]
+                })
+        })
+        .map(|line| string(&line, "attempt"))
+        .collect();
+    assert!(
+        !items.iter().any(
+            |item| item["agents"].as_array().unwrap().iter().any(|agent| {
+                successor_attempts
+                    .iter()
+                    .any(|attempt| agent["attempt"] == *attempt)
+            })
+        ),
+        "{mode}: the successor's own item must not be listed beside its saved unit: {list}"
+    );
+    assert_eq!(
+        std::fs::read(&task).unwrap(),
+        before,
+        "saved task stays unchanged"
+    );
+    assert!(
+        decks.inbox(None).is_empty(),
+        "a restart never sends the held task"
+    );
+    let receiving_agent = if let Some(offer) = offers.first() {
+        let agent = string(offer, "successor_agent");
+        let sent = decks.person(&["send-saved-task", &agent]);
+        exit(&sent, 0);
+        let again = decks.person(&["send-saved-task", &agent]);
+        assert!(
+            !again.status.success(),
+            "held task must not replay: {}",
+            text(&again)
+        );
+        agent
+    } else {
+        let sent = decks.person(&[
+            "interrupted",
+            "start-over",
+            &work,
+            "--agent",
+            &attempt,
+            "--yes",
+        ]);
+        exit(&sent, 0);
+        let again = decks.person(&[
+            "interrupted",
+            "start-over",
+            &work,
+            "--agent",
+            &attempt,
+            "--yes",
+        ]);
+        assert!(
+            !again.status.success(),
+            "unit task must not replay: {}",
+            text(&again)
+        );
+        let records = common::agent_records_on(&decks.live.attach_socket);
+        assert_eq!(
+            records.len(),
+            1,
+            "one agent receives the recovered task: {records:?}"
+        );
+        records[0].id.clone()
+    };
+    let messages = decks.inbox(None);
+    assert_eq!(
+        messages.len(),
+        1,
+        "one delivery across every successor: {messages:?}"
+    );
+    assert_eq!(messages[0]["bind_agent"], receiving_agent);
+    let pane = string(&messages[0]["recipient"], "pane_id");
+    let receiving = decks.wait_start(&pane);
+    decks.assert_first_message(&receiving, "saved task", TASK);
+    decks.assert_gone_from_list(&work);
 }
 
 /// Scenario: An automatic resume reports a different conversation. The blank process is stopped, the interrupted work offers Start over, and the daemon does not automatically start it fresh.
@@ -1344,19 +1542,52 @@ fn journal_restore_120_attaching_during_confirmation_keeps_the_saved_shell() {
 #[spec("journal/restore/121")]
 #[test]
 fn journal_restore_121_unresolved_planning_does_not_admit_a_duplicate() {
+    planning_refuses_duplicate(false);
+}
+
+/// Scenario: Delay automatic planning and request the interrupted agent's command without a working folder, setting the child's HOME to that saved folder. The matching effective launch is refused with the restart sentence, and only the automatic successor starts.
+#[spec("journal/restore/121")]
+#[test]
+fn journal_restore_121_planning_checks_the_home_folder_when_cwd_is_omitted() {
+    planning_refuses_duplicate(true);
+}
+
+fn planning_refuses_duplicate(no_cwd: bool) {
     let mut decks = Decks::start();
     let original = decks.start_pane("slow-plan-067");
     decks.restart_auto(&[("DOT_AGENT_DECK_TEST_AUTO_RESTORE_PLAN_DELAY_MS", "15000")]);
     decks.auto_status("planning");
     // The ordinary inbox helper has a ten-second read timeout, exactly the
     // admission window under test; this request must be allowed to outlive it.
-    let reply = final_reply(
-        &decks,
-        json!({"op":"start-agent", "command":decks.command(), "cwd":decks.repo, "display_name":"duplicate-plan-067", "agent_type":"claude_code", "rows":40, "cols":140}),
-    );
+    let mut request = json!({"op":"start-agent", "command":decks.command(), "cwd":decks.repo, "display_name":"duplicate-plan-067", "agent_type":"claude_code", "rows":40, "cols":140});
+    if no_cwd {
+        request.as_object_mut().unwrap().remove("cwd");
+        request["env"] = json!([
+            ["HOME", decks.repo.to_str().unwrap()],
+            ["DOT_AGENT_DECK_PANE_ID", "duplicate-plan-067"]
+        ]);
+    }
+    let reply = final_reply(&decks, request);
+    if no_cwd && reply["ok"] == true {
+        assert!(common::wait_until(common::child_boot_budget(), || decks
+            .starts()
+            .len()
+            == 2));
+        let duplicate = decks
+            .starts()
+            .into_iter()
+            .find(|started| started["pane"] != original["pane"])
+            .unwrap();
+        let duplicate = decks.wait_start(&string(&duplicate, "pane"));
+        assert_eq!(
+            duplicate["cwd"], original["cwd"],
+            "premise: omitted cwd really launches in the interrupted agent's folder"
+        );
+        eprintln!("accepted matching launch without cwd: {duplicate}");
+    }
     assert_eq!(
         reply["ok"], false,
-        "a timed-out planning wait cannot authorize a duplicate: {reply}"
+        "a matching effective launch must be refused while planning (no_cwd={no_cwd}): {reply}"
     );
     assert!(
         reply
