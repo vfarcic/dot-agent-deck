@@ -1552,6 +1552,13 @@ button.deck-attention-name { text-decoration: underline; text-underline-offset: 
    voice row) keep the whole window's width. Not beside
    `scrollbar-color`/`scrollbar-width`, which make Chromium ignore these rules. */
 .overview-screen .deck-main { height: calc(100vh - var(--bottom-rail-height)); min-height: 0; display: flex; flex-direction: column; }
+/* Only the region below shrinks and scrolls. A bar above it (the filter line,
+   the demo-data bar) keeps its height: otherwise, once the region's content
+   outgrows the window, the bar is squeezed by part of every growth, so a receipt
+   appearing under a pressed button moves everything above it in the region
+   (issue #2620, desktop/fleet-view/029 at 375px). The top bar is `flex: none`
+   already. */
+.overview-screen .deck-main > :not(.overview-body) { flex-shrink: 0; }
 /* `position: relative` makes the region the containing block of what is
    absolutely positioned inside it — the visually hidden table headers — so it
    clips them; otherwise they sit at their static place below the window and
