@@ -2301,3 +2301,36 @@ fn docs_screenshot_restart_forecast() {
             && grid.contains("starts over without")
     });
 }
+
+/// Scenario: After the restart brought the agents back, attach the TUI,
+/// press `Ctrl+C`, choose Stop and confirm it: the daemon refuses, because the
+/// started-over unit would start over again, and the `Stop refused` dialog
+/// shows the daemon's reason, that agent's line and how to stop anyway with
+/// `dot-agent-deck daemon stop --force`; that frame is written as
+/// `stop-refusal-tui.html`.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_stop_refusal() {
+    html_dir();
+    let mut scene = AutoRestoreScene::start();
+    scene.restart(&[]);
+    scene.wait_phase("settled");
+    let deck = scene.attach_tui();
+    deck.wait_until_grid("the restored agents have cards", |grid| {
+        grid.contains("Plan / architecture") && grid.contains("Contract review")
+    });
+    deck.send_keys(b"\x03");
+    deck.wait_for_string("Quit dot-agent-deck?");
+    deck.send_keys(b"\x1b[B");
+    deck.wait_until_grid("Quit selects Stop", |grid| grid.contains("> Stop"));
+    deck.send_keys(b"\r");
+    deck.wait_until_grid("the Stop confirmation is drawn", |grid| {
+        grid.contains("will be terminated")
+    });
+    deck.send_keys(b"y");
+    capture(&deck, "stop-refusal", |grid| {
+        grid.contains("Stop refused")
+            && grid.contains("user-path-verification")
+            && grid.contains("daemon stop --force")
+    });
+}

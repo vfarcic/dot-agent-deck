@@ -103,7 +103,9 @@ pub enum StopError {
     /// arriving already rendered. Folding them would mean re-deriving a message
     /// the daemon already sent, and a remote client cannot check the daemon's
     /// reasoning anyway — it has no view of the pane list except this reply.
-    Refused(StopDaemonRefusal),
+    /// Boxed: the refusal carries both renderings and every agent's
+    /// forecast, which would make every `Result<_, StopError>` that large.
+    Refused(Box<StopDaemonRefusal>),
     /// Issue #1049, wire path only: the daemon answered `ok = false` with no
     /// structured refusal. Either a genuine unrelated error, or — the case worth
     /// naming — a daemon predating [`AttachRequest::StopDaemon`], whose serde
@@ -768,7 +770,118 @@ pub fn wire_stop_refusal(
         agent_ids: agent_ids.to_vec(),
         message,
         summary,
+        forecast: Vec::new(),
     })
+}
+
+/// PRD #1790 review R10: the title both clients give a refused Stop — the
+/// TUI's Stop dialog and the desktop's Stop daemon dialog (CLAUDE.md rule 22).
+/// `desktop/src/lib/stopDaemon.ts` copies it, pinned by `stopDaemon.test.ts`.
+pub const STOP_REFUSED_TITLE: &str = "Stop refused";
+
+/// PRD #1790 review R10: how both clients say to stop anyway. Neither offers an
+/// in-app force: the way past the refusal is the CLI's `--force`, which is the
+/// same command whichever client refused. `desktop/src/lib/stopDaemon.ts`
+/// copies it, pinned by `stopDaemon.test.ts`.
+pub const STOP_ANYWAY_HINT: &str = "To stop anyway, run: dot-agent-deck daemon stop --force";
+
+/// PRD #1790 review R10: a refused stop as a client shows it — the TUI's Stop
+/// dialog and the desktop's Stop daemon dialog build it here, so the two show
+/// the same lines for the same refusal (CLAUDE.md rule 22).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StopRefusalView {
+    /// The daemon's one-line refusal, word for word what `dot-agent-deck
+    /// daemon stop` is told.
+    pub summary: String,
+    /// One forecast line per agent that holds the stop up, by its name where
+    /// the client knows it.
+    pub agents: Vec<String>,
+}
+
+impl StopRefusalView {
+    /// The view of `refusal`, naming each agent from the client's `forecast`
+    /// (this build's words for whether it comes back, with the reason where it
+    /// has one), else from the daemon's `names` by agent id, else by its id.
+    /// What would become of an agent is the client's forecast where it names
+    /// the agent, else the daemon's own ([`StopDaemonRefusal::forecast`]), else
+    /// "will not come back".
+    pub fn from_parts(
+        refusal: &StopDaemonRefusal,
+        forecast: Option<&crate::auto_restore::LocalForecast>,
+        names: &std::collections::HashMap<String, String>,
+    ) -> Self {
+        let none = crate::interrupted_work::ComesBack {
+            kind: crate::interrupted_work::ComesBackKind::None,
+            reason: None,
+        };
+        let agents = refusal
+            .agent_ids
+            .iter()
+            .enumerate()
+            .map(|(index, id)| {
+                let known = forecast.and_then(|f| f.agents.iter().find(|a| a.id == *id));
+                let label = known
+                    .and_then(|a| a.label.clone())
+                    .or_else(|| names.get(id).cloned())
+                    .unwrap_or_else(|| id.clone());
+                let comes_back = known
+                    .map(|a| a.comes_back)
+                    .or_else(|| refusal.forecast.get(index).copied().flatten())
+                    .filter(|c| c.kind != crate::interrupted_work::ComesBackKind::Conversation)
+                    .unwrap_or(none);
+                crate::interrupted_work::forecast_line(
+                    &crate::untrusted_text::escape_control_and_bidi(&label),
+                    Some(&comes_back),
+                )
+            })
+            .collect();
+        Self {
+            summary: crate::untrusted_text::escape_control_and_bidi(&refusal.summary),
+            agents,
+        }
+    }
+
+    /// The view of a stop's error when it is a refusal — the daemon's own
+    /// ([`StopError::Refused`]) or the one `daemon stop`'s pid path reaches for
+    /// an older daemon ([`StopError::LiveAgents`],
+    /// [`StopError::LiveOrchestrations`]) — and `None` for every other error,
+    /// which is a failure to say as it is rather than a refusal.
+    pub fn from_error(
+        error: &StopError,
+        forecast: Option<&crate::auto_restore::LocalForecast>,
+        names: &std::collections::HashMap<String, String>,
+    ) -> Option<Self> {
+        let refusal = match error {
+            StopError::Refused(refusal) => (**refusal).clone(),
+            StopError::LiveAgents { ids } => StopDaemonRefusal {
+                reason: StopRefusalReason::LiveAgents,
+                roles: Vec::new(),
+                agent_ids: ids.clone(),
+                message: format_live_agents_refusal(ids),
+                summary: error.to_string(),
+                forecast: Vec::new(),
+            },
+            StopError::LiveOrchestrations { roles } => StopDaemonRefusal {
+                reason: StopRefusalReason::LiveOrchestrations,
+                roles: roles.clone(),
+                agent_ids: Vec::new(),
+                message: format_live_orchestrations_refusal(roles),
+                summary: error.to_string(),
+                forecast: Vec::new(),
+            },
+            _ => return None,
+        };
+        Some(Self::from_parts(&refusal, forecast, names))
+    }
+
+    /// Every line the refusal is shown with, in order: the summary, each
+    /// agent's line, and [`STOP_ANYWAY_HINT`].
+    pub fn lines(&self) -> Vec<String> {
+        std::iter::once(self.summary.clone())
+            .chain(self.agents.iter().cloned())
+            .chain(std::iter::once(STOP_ANYWAY_HINT.to_string()))
+            .collect()
+    }
 }
 
 /// How long to wait for a wire-stopped daemon to actually stop answering.
@@ -931,7 +1044,7 @@ pub async fn run_daemon_stop_over_wire_with(
         // said, which for a daemon predating the verb is serde's `unknown
         // variant` — see `StopError::WireRejected`.
         return Err(match resp.stop_refusal {
-            Some(refusal) => StopError::Refused(refusal),
+            Some(refusal) => StopError::Refused(Box::new(refusal)),
             None => StopError::WireRejected(
                 resp.error
                     .unwrap_or_else(|| "stop-daemon failed with no reason given".into()),
@@ -1376,6 +1489,75 @@ mod tests {
     /// Issue #1049: the wire refusal is the CLI refusal, not a second opinion.
     /// If these ever diverge, a deck is safe to stop from one path and not the
     /// other — the single worst outcome for a guard that exists to be trusted.
+    /// Scenario (PRD #1790 review R10): a refusal whose agents the client has
+    /// no forecast for says what would become of each from the daemon's own
+    /// forecast, reason included; an agent the daemon could not tell about
+    /// reads "will not come back"; and the lines end with the CLI's way to
+    /// stop anyway, which is how both clients show it.
+    #[test]
+    fn a_refusal_view_names_each_agent_with_the_daemons_forecast() {
+        use crate::interrupted_work::{
+            ComesBack, FORECAST_NONE, FORECAST_START_OVER, RestoreReason, restore_reason_sentence,
+        };
+        let refusal = StopDaemonRefusal {
+            reason: StopRefusalReason::LiveAgents,
+            roles: Vec::new(),
+            agent_ids: vec!["3".into(), "4".into(), "5".into()],
+            message: "daemon has 3 managed agent(s) running:\n".into(),
+            summary: "daemon has 3 managed agent(s) running; pass --force to terminate them".into(),
+            forecast: vec![
+                Some(ComesBack::start_over(RestoreReason::AgentCannotResume)),
+                None,
+                Some(ComesBack::conversation()),
+            ],
+        };
+        let names = std::collections::HashMap::from([("3".to_string(), "coder".to_string())]);
+        let view = StopRefusalView::from_parts(&refusal, None, &names);
+        assert_eq!(
+            view.lines(),
+            vec![
+                refusal.summary.clone(),
+                format!(
+                    "coder — {FORECAST_START_OVER}. {}",
+                    restore_reason_sentence(RestoreReason::AgentCannotResume)
+                ),
+                format!("4 — {FORECAST_NONE}"),
+                format!("5 — {FORECAST_NONE}"),
+                STOP_ANYWAY_HINT.to_string(),
+            ]
+        );
+    }
+
+    /// Scenario (PRD #1790 review R10): an older daemon's refusal, reached by
+    /// the pid path, is shown the same way — its sentence, its agents, the
+    /// CLI's way to stop anyway — and an error that is not a refusal is not
+    /// turned into one.
+    #[test]
+    fn a_pid_path_refusal_is_shown_as_a_refusal_and_nothing_else_is() {
+        let names = std::collections::HashMap::new();
+        let error = StopError::LiveAgents {
+            ids: vec!["9".into()],
+        };
+        let view = StopRefusalView::from_error(&error, None, &names).expect("a refusal");
+        assert_eq!(view.summary, error.to_string());
+        assert_eq!(
+            view.agents,
+            vec![format!("9 — {}", crate::interrupted_work::FORECAST_NONE)]
+        );
+        assert_eq!(
+            view.lines().last().map(String::as_str),
+            Some(STOP_ANYWAY_HINT)
+        );
+        let roles = StopError::LiveOrchestrations {
+            roles: vec![role("sched-1", "orchestrator", true)],
+        };
+        let view = StopRefusalView::from_error(&roles, None, &names).expect("a refusal");
+        assert!(view.agents.is_empty());
+        assert!(
+            StopRefusalView::from_error(&StopError::TimedOut { pid: 1 }, None, &names).is_none()
+        );
+    }
+
     #[test]
     fn wire_stop_refusal_agrees_with_the_cli_refusal() {
         let roles = vec![role("sched-issue-work-1-r0", "orchestrator", true)];

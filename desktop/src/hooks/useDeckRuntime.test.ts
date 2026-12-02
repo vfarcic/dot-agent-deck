@@ -8,7 +8,7 @@ import { FLEET_VIEWS_UNSUPPORTED, FleetControlUnanswered, type DeckBridge } from
 import { FleetDeckBody } from "../components/FleetView";
 import { useFleetView } from "./useFleetView";
 import { ASKED_AT, CONTROL_TEXT, PANE, fleetViews } from "../test/fleetView";
-import { LaunchCleanupError } from "../lib/actionError";
+import { LaunchCleanupError, StopRefusedError } from "../lib/actionError";
 import type { AgentCardsSnapshot, DeckFleet, TerminalChunk } from "../types";
 
 /*
@@ -67,6 +67,18 @@ describe("useDeckRuntime", () => {
     bridge.connect.mockResolvedValue([createFixtureSnapshot("connected")]);
     bridge.subscribe.mockResolvedValue(() => {});
     bridge.onTerminalGeometry.mockReturnValue(() => {});
+  });
+
+  /** Scenario: a Stop daemon the daemon refuses rejects to its caller, whose dialog shows the refusal in full, and the runtime files no error toast that would say it a second time (PRD #1790 R10). */
+  it("leaves a refused stop to the dialog that asked", async () => {
+    bridge.runAction.mockRejectedValue(new StopRefusedError("daemon has 1 managed agent(s) running", "daemon has 1 managed agent(s) running", []));
+    const { result } = renderHook(() => useDeckRuntime());
+    await waitFor(() => expect(result.current.snapshot.connection.status).toBe("connected"));
+
+    await act(async () => {
+      await expect(result.current.runAction({ type: "stop_daemon", deckId: FIXTURE_DAEMON_ID })).rejects.toBeInstanceOf(StopRefusedError);
+    });
+    expect(result.current.error).toBeUndefined();
   });
 
   /**

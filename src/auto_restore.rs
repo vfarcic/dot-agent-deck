@@ -1707,8 +1707,19 @@ pub fn forecast_registry(
 /// conversations after a restart (decision D5): the ones a stop still
 /// refuses for. Blocking.
 pub fn not_coming_back(registry: &AgentPtyRegistry, ids: &[String]) -> Vec<String> {
+    not_coming_back_forecast(registry, ids).0
+}
+
+/// [`not_coming_back`]'s ids, each with the forecast that kept it in, in the
+/// same order (`None` where there is none), so a refusal can say what would
+/// become of each (PRD #1790 review R10). Without a journal, every id, and no
+/// forecast at all. Blocking.
+pub fn not_coming_back_forecast(
+    registry: &AgentPtyRegistry,
+    ids: &[String],
+) -> (Vec<String>, Vec<Option<ComesBack>>) {
     let Some(journal) = registry.work().journal().cloned() else {
-        return ids.to_vec();
+        return (ids.to_vec(), Vec::new());
     };
     let forecasts = forecast_agents(&journal, ids);
     ids.iter()
@@ -1716,8 +1727,8 @@ pub fn not_coming_back(registry: &AgentPtyRegistry, ids: &[String]) -> Vec<Strin
             forecasts.get(*id).map(|f| f.kind)
                 != Some(crate::interrupted_work::ComesBackKind::Conversation)
         })
-        .cloned()
-        .collect()
+        .map(|id| (id.clone(), forecasts.get(id).copied()))
+        .unzip()
 }
 
 /// The agent ids of `ids` that, by this build's forecast over the local

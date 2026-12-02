@@ -72,7 +72,7 @@ import { ConnectionDetail } from "./components/ConnectionDetail";
 import { HookBinaryNotices } from "./components/HookBinaryNotice";
 import { ORCHESTRATION_TITLE_TAKEN, liveOrchestrationDirectories, liveOrchestrationTitles } from "./lib/newAgent";
 import { useDeckRuntime } from "./hooks/useDeckRuntime";
-import { stopDaemonConfirmCopy, stopDaemonOffer } from "./lib/stopDaemon";
+import { stopDaemonConfirmCopy, stopDaemonOffer, stopRefusalFrom } from "./lib/stopDaemon";
 import { useDaemonProjects } from "./hooks/useDaemonProjects";
 import { useDesktopSettings, type DesktopSettingsState } from "./hooks/useDesktopSettings";
 import { useQuestionNotifications } from "./hooks/useQuestionNotifications";
@@ -2841,6 +2841,9 @@ export function DeckSurface({ runtime, settings, onNavigate, openAgent, onCloseA
             const result = await runtime.runAction({ type: "stop_daemon", deckId });
             setNotice(result.message ?? "Daemon stopped.");
           } catch (cause) {
+            // PRD #1790 review R10: a refusal stays in the dialog, as the TUI's Stop shows it.
+            const refusal = stopRefusalFrom(cause);
+            if (refusal) return refusal;
             setNotice(cause instanceof Error ? cause.message : String(cause));
           }
         },

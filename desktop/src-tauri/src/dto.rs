@@ -1672,6 +1672,36 @@ pub struct WorktreeCloseReport {
 pub enum DesktopActionError {
     Message(String),
     LaunchCleanup(DesktopLaunchCleanupFailure),
+    /// PRD #1790 review R10: a refused Stop daemon, as the lines the TUI's
+    /// Stop dialog shows for the same refusal (CLAUDE.md rule 22).
+    StopRefused(DesktopStopRefusal),
+}
+
+/// A refused Stop daemon — see [`DesktopActionError::StopRefused`]. Built from
+/// [`dot_agent_deck::daemon_stop::StopRefusalView`], the TUI's view of the same
+/// refusal; the dialog's title and its "to stop anyway" line are the webview's
+/// copies of `STOP_REFUSED_TITLE` and `STOP_ANYWAY_HINT`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DesktopStopRefusal {
+    /// Every line of the refusal on one string, for a reader with one line to
+    /// spend.
+    pub message: String,
+    /// The daemon's refusal, word for word.
+    pub summary: String,
+    /// One line per agent that holds the stop up: its name and what would
+    /// become of it, possibly empty. The key the webview tells this rejection by.
+    pub stop_held_by: Vec<String>,
+}
+
+impl From<&dot_agent_deck::daemon_stop::StopRefusalView> for DesktopStopRefusal {
+    fn from(view: &dot_agent_deck::daemon_stop::StopRefusalView) -> Self {
+        Self {
+            message: view.lines().join("\n"),
+            summary: view.summary.clone(),
+            stop_held_by: view.agents.clone(),
+        }
+    }
 }
 
 /// What `desktop_set_settings` rejects with (issue #1350's review).
@@ -1735,6 +1765,7 @@ impl DesktopActionError {
         match self {
             Self::Message(message) => message,
             Self::LaunchCleanup(failure) => &failure.message,
+            Self::StopRefused(refusal) => &refusal.message,
         }
     }
 
@@ -6764,6 +6795,30 @@ mod tests {
                 "unconfirmedStops": ["reviewer", "planner"],
             }),
             "each role name goes through safe_message"
+        );
+    }
+
+    /// Scenario (PRD #1790 review R10): a refused Stop daemon rejects with
+    /// the refusal as data — the daemon's summary and one line per agent —
+    /// beside every line on one string, which ends with the CLI's way to stop
+    /// anyway, as the TUI shows it.
+    #[test]
+    fn a_stop_refusal_rejects_with_its_lines_as_data() {
+        let view = dot_agent_deck::daemon_stop::StopRefusalView {
+            summary: "daemon has 1 managed agent(s) running; pass --force to terminate them".into(),
+            agents: vec!["coder — will not come back".into()],
+        };
+        assert_eq!(
+            serde_json::to_value(DesktopActionError::StopRefused((&view).into())).unwrap(),
+            serde_json::json!({
+                "message": format!(
+                    "{}\ncoder — will not come back\n{}",
+                    view.summary,
+                    dot_agent_deck::daemon_stop::STOP_ANYWAY_HINT
+                ),
+                "summary": view.summary,
+                "stopHeldBy": ["coder — will not come back"],
+            })
         );
     }
 

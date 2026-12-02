@@ -673,6 +673,67 @@ desktopScenario("restart-forecast", async (page) => {
   await expect(page.getByTestId("upgrade-at-stake")).toContainText("starts over without its conversation; its saved task is not sent");
 });
 
+// PRD #1790 review R10 — Stop daemon refused, in the TUI's words: a live
+// remote deck with Tauri's IPC mocked, whose daemon refuses the stop with two
+// agents that hold it up. The rejection is the object
+// `DesktopActionError::StopRefused` serialises to. The fixture preview offers
+// no Stop daemon, which is why this one is live.
+desktopScenario("stop-refusal", async (page) => {
+  const deck = "deck-0000000000001790";
+  const summary = "daemon has 2 managed agent(s) running; pass --force to terminate them";
+  const heldBy = [
+    "reviewer — starts over without its conversation; its saved task is not sent. The agent cannot be restored with its conversation yet.",
+    "scratch-shell — will not come back. The deck has no record of how the agent was started.",
+  ];
+  const agents = [
+    { id: "7", displayName: "reviewer", agentType: "opencode", status: "idle" },
+    { id: "8", displayName: "scratch-shell", agentType: "shell", status: "idle" },
+  ];
+  const snapshot = {
+    connection: {
+      status: "connected", deckKind: "remote", deckId: deck, socketPath: "deploy@build-box",
+      clientProtocolVersion: 10, serverProtocolVersion: 10, clientBuildVersion: "0.51.0", daemonBuildVersion: "0.51.0",
+      daemonDetected: true, runningAgentCount: agents.length,
+    },
+    agents: agents.map((agent) => ({ ...agent, paneId: `pane-${agent.id}`, toolCount: 0, rows: 32, cols: 120, incarnation: `refusal-${agent.id}`, tab: { kind: "dashboard" } })),
+    protocolVersion: 10, source: "daemon", fleet: [deck],
+  };
+  const refusal = { message: [summary, ...heldBy, "To stop anyway, run: dot-agent-deck daemon stop --force"].join("\n"), summary, stopHeldBy: heldBy };
+  await page.addInitScript(([initial, refused]) => {
+    const callbacks = new Map<number, (event: unknown) => void>();
+    let next = 0;
+    Object.defineProperty(window, "__TAURI_INTERNALS__", { value: {
+      transformCallback: (callback: (event: unknown) => void) => { const id = ++next; callbacks.set(id, callback); return id; },
+      unregisterCallback: (id: number) => callbacks.delete(id),
+      invoke: async (command: string, args: Record<string, unknown> = {}) => {
+        if (command === "plugin:event|listen") return args.handler;
+        if (command === "plugin:event|unlisten") return;
+        if (command === "desktop_bootstrap" || command === "desktop_get_snapshot") return initial;
+        if (command === "desktop_features") return {};
+        if (command === "desktop_get_settings") {
+          const mode = window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+          return { settings: { version: 1, appearance: { mode }, zoom: { level: 1 } } };
+        }
+        if (command === "desktop_set_zoom") return args.level;
+        if (command === "desktop_run_action" && (args.action as { type?: string } | undefined)?.type === "stop_daemon") throw refused;
+        return { ok: true };
+      },
+    } });
+    Object.defineProperty(window, "__TAURI_EVENT_PLUGIN_INTERNALS__", {
+      value: { unregisterListener: (_event: string, id: number) => callbacks.delete(id) },
+    });
+  }, [snapshot, refusal] as const);
+  await page.goto("/?live=1");
+  const card = page.locator(`[data-testid="daemon-group"][data-daemon-id="${deck}"]`);
+  await expect(card).toHaveAttribute("data-deck-connected", "yes");
+  await card.getByTestId("daemon-stop").click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Stop daemon" }).click();
+  const refused = page.getByTestId("confirm-refusal");
+  await expect(refused.getByRole("heading")).toHaveText("Stop refused");
+  await expect(refused.getByRole("listitem")).toHaveCount(2);
+  await expect(refused).toContainText("dot-agent-deck daemon stop --force");
+});
+
 /** Select the fixture project's directory in the shared New agent form. */
 async function projectInNewAgent(page: Page, query = ""): Promise<void> {
   await page.goto(`/?fixture=1&state=docs${query}`);

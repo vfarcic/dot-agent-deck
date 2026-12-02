@@ -23156,59 +23156,10 @@ fn render_stop_confirm(
     STOP_CONFIRM.choices(popup_area, 0, options.map(|(label, _)| label), selected)
 }
 
-/// PRD #1790 review R10: the daemon's refusal of Stop, as the Stop dialog
-/// shows it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StopRefusalView {
-    /// The daemon's one-line refusal, word for word what `dot-agent-deck
-    /// daemon stop` and the desktop's Stop are told.
-    pub summary: String,
-    /// One forecast line per agent that holds the stop up, by its name where
-    /// this deck knows it.
-    pub agents: Vec<String>,
-}
-
-/// PRD #1790 review R10: how the TUI says to stop anyway.
-pub const STOP_ANYWAY_HINT: &str = "To stop anyway, run: dot-agent-deck daemon stop --force";
-
-impl StopRefusalView {
-    /// The view of `refusal`, naming each agent from this deck's `forecast`
-    /// (its own words for whether it comes back), else from the daemon's
-    /// `names` by agent id, else by its id.
-    pub fn from_parts(
-        refusal: &crate::daemon_protocol::StopDaemonRefusal,
-        forecast: Option<&crate::auto_restore::LocalForecast>,
-        names: &HashMap<String, String>,
-    ) -> Self {
-        let none = crate::interrupted_work::ComesBack {
-            kind: crate::interrupted_work::ComesBackKind::None,
-            reason: None,
-        };
-        let agents = refusal
-            .agent_ids
-            .iter()
-            .map(|id| {
-                let known = forecast.and_then(|f| f.agents.iter().find(|a| a.id == *id));
-                let label = known
-                    .and_then(|a| a.label.clone())
-                    .or_else(|| names.get(id).cloned())
-                    .unwrap_or_else(|| id.clone());
-                let comes_back = known
-                    .map(|a| a.comes_back)
-                    .filter(|c| c.kind != crate::interrupted_work::ComesBackKind::Conversation)
-                    .unwrap_or(none);
-                crate::interrupted_work::forecast_line(
-                    &crate::untrusted_text::escape_control_and_bidi(&label),
-                    Some(&comes_back),
-                )
-            })
-            .collect();
-        Self {
-            summary: crate::untrusted_text::escape_control_and_bidi(&refusal.summary),
-            agents,
-        }
-    }
-}
+/// PRD #1790 review R10: the daemon's refusal of Stop, built in
+/// [`crate::daemon_stop`] so the desktop's Stop daemon shows the same words
+/// (CLAUDE.md rule 22).
+pub use crate::daemon_stop::{STOP_ANYWAY_HINT, STOP_REFUSED_TITLE, StopRefusalView};
 
 /// PRD #1790 review R10: the Stop dialog once the daemon refused: its
 /// refusal, each agent that holds the stop up and why, and how to stop
@@ -23273,7 +23224,7 @@ fn render_stop_refusal(frame: &mut Frame, area: Rect, view: &StopRefusalView) ->
     let popup_area = Rect::new(x, y, popup_width, popup_height);
     frame.render_widget(Clear, popup_area);
     let block = Block::default()
-        .title(" Stop refused ")
+        .title(format!(" {STOP_REFUSED_TITLE} "))
         .title_style(Style::default().fg(Color::Red).add_modifier(Modifier::BOLD))
         .borders(Borders::ALL)
         .border_style(Style::default().fg(Color::Red));

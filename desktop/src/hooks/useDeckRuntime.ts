@@ -6,7 +6,7 @@ import type { DesktopSettingsDto, EndpointSettingsDto, RemoteEndpointDto, VoiceD
 import type { ReadingSentenceDto, ReadingTarget } from "../lib/reading";
 import { voiceDeckStep } from "../lib/newAgent";
 import { agentKey, boundAgentKey } from "../lib/agentKey";
-import { LaunchCleanupError } from "../lib/actionError";
+import { LaunchCleanupError, StopRefusedError } from "../lib/actionError";
 import type { ProjectTrustTarget } from "../lib/projectTrust";
 import type { RoleCommandEdit, RoleCommandsTarget } from "../lib/roleCommands";
 import type { StarChoice } from "../lib/starPrompt";
@@ -338,7 +338,9 @@ export function useDeckRuntime(): DeckRuntimeState {
       return result;
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause);
-      setError(message);
+      // PRD #1790 review R10: a refused Stop daemon is shown by the dialog that
+      // asked, in full, so the toast does not say it a second time.
+      if (!(cause instanceof StopRefusedError)) setError(message);
       // Issue #1234: the roles as data (audit V7), in a queue of their own, so
       // a later rejection replacing the sentence above cannot take them too.
       if (cause instanceof LaunchCleanupError) {

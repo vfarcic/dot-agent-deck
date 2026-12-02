@@ -3003,7 +3003,10 @@ impl EmbeddedPaneController {
                         .into_iter()
                         .filter_map(|record| Some((record.id, record.display_name?)))
                         .collect();
-                    Ok(GuardedStop::Refused { refusal, names })
+                    Ok(GuardedStop::Refused {
+                        refusal: *refusal,
+                        names,
+                    })
                 }
                 Err(e) => Err(PaneError::CommandFailed(format!("stop-daemon: {e}"))),
             }

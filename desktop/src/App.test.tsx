@@ -1806,6 +1806,36 @@ describe("ControlDeck", () => {
     expect(screen.getByText("Daemon stopped.")).toBeVisible();
   });
 
+  /** Scenario: Stop daemon from the topbar is refused because an agent would start over after the restart. The dialog turns into "Stop refused" with the daemon's sentence, the agent's line with its reason, and the CLI's way to stop anyway, as the TUI's Stop shows it; no toast repeats it, and OK closes it. */
+  it("shows a refused topbar stop in the dialog, in the TUI's words (PRD #1790 R10)", async () => {
+    const { StopRefusedError } = await import("./lib/actionError");
+    const { STOP_ANYWAY_HINT, STOP_REFUSED_TITLE } = await import("./lib/stopDaemon");
+    const connectedNoAgents = createFixtureSnapshot("connected");
+    connectedNoAgents.agents = [];
+    connectedNoAgents.stages = [];
+    connectedNoAgents.evidence = [];
+    const summary = "daemon has 1 managed agent(s) running; pass --force to terminate them";
+    const line = "coder — starts over without its conversation. The deck cannot resume this agent.";
+    const runAction = vi.fn(async (): Promise<import("./types").DeckActionResult> => {
+      throw new StopRefusedError([summary, line, STOP_ANYWAY_HINT].join("\n"), summary, [line]);
+    });
+    const live = runtime({ mode: "live", snapshot: connectedNoAgents, runAction });
+    render(<ControlDeck runtime={live} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Stop daemon" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "Stop daemon" }).at(-1)!);
+
+    const refused = await screen.findByTestId("confirm-refusal");
+    expect(within(refused).getByRole("heading")).toHaveTextContent(STOP_REFUSED_TITLE);
+    expect(refused).toHaveTextContent(summary);
+    expect(within(refused).getByRole("listitem")).toHaveTextContent(line);
+    expect(refused).toHaveTextContent(STOP_ANYWAY_HINT);
+    expect(screen.getAllByText(summary)).toHaveLength(1);
+    fireEvent.click(within(refused).getByRole("button", { name: "OK" }));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(live.runAction).toHaveBeenCalledTimes(1);
+  });
+
   /** Scenario: Replaces an incompatible zero-agent daemon through an explicit confirmation, on the shared upgrade path. */
   it("replaces an incompatible zero-agent daemon through an explicit confirmation", async () => {
     const incompatible = createFixtureSnapshot("error");

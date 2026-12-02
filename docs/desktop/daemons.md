@@ -120,7 +120,13 @@ Each daemon's section on the Dashboard has a **Stop daemon** button while that d
 1. On the Dashboard, press **Stop daemon** on the daemon's section header.
 2. The app asks first, naming where the daemon runs (`Stop the daemon on this machine?`, or the remote's name) and how many agents it reports running. Press **Stop daemon** in that dialog; **Cancel** stops nothing.
 
-The next time that daemon starts, it brings back on its own the agents it can ([Interrupted Work → What comes back on its own](../interrupted-work.md#what-comes-back-on-its-own)), so agents that would come back with their conversation do not hold the stop up. The stop is refused while agents that would start over or not come back are running on that daemon: the app says how many, and the daemon and its agents keep running. Close them first ([Dashboard → Closing agents and orchestrations](dashboard.md#closing-agents-and-orchestrations)), then press **Stop daemon** again.
+The next time that daemon starts, it brings back on its own the agents it can ([Interrupted Work → What comes back on its own](../interrupted-work.md#what-comes-back-on-its-own)), so agents that would come back with their conversation do not hold the stop up. The stop is refused while agents that would start over or not come back, or an orchestration, are running on that daemon. The daemon and its agents keep running, and the dialog turns into `Stop refused`, the same as the TUI's **Stop** when it is refused:
+
+- the daemon's reason, such as `daemon has 1 managed agent(s) running; pass --force to terminate them`;
+- one line for each agent that holds the stop up, with what would become of it, such as `reviewer — will not come back`, and why where the daemon can say;
+- `To stop anyway, run: dot-agent-deck daemon stop --force`.
+
+Press **OK** to close it. Then close those agents ([Dashboard → Closing agents and orchestrations](dashboard.md#closing-agents-and-orchestrations)) and press **Stop daemon** again, or, if you accept that they start over or stay listed, run that command in a terminal on the daemon's computer. The app has no button that stops anyway.
 
 **Check it worked:** the section shows **Daemon disconnected**, with **Start daemon** to start it again ([Start a daemon from the app](#start-a-daemon-from-the-app)). A remote daemon that is still closing after a few seconds is reported as still shutting down; its section turns to **Daemon disconnected** once it has gone.
 

@@ -6388,7 +6388,7 @@ pub(crate) async fn stop_daemon_action(
     state: &DesktopState,
     deck_id: &str,
     force: bool,
-) -> Result<(crate::dto::DeckScope, String), String> {
+) -> Result<(crate::dto::DeckScope, String), DesktopActionError> {
     let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
     let endpoint = scope.endpoint().clone();
     let local = endpoint.as_local();
@@ -6408,15 +6408,36 @@ pub(crate) async fn stop_daemon_action(
             // A local deck that does not answer is the pid path's to report —
             // "no daemon was running" is its idempotent answer.
             Err(_) if local.is_some() => None,
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         },
     };
     let message = match (wire, local) {
-        (Some(daemon), _) => wire_stop_message(daemon.client.stop_daemon(force).await)?,
-        (None, Some(local)) => pid_stop_message(run_daemon_stop(local, force).await)?,
+        (Some(daemon), _) => match daemon.client.stop_daemon(force).await {
+            // PRD #1790 review R10: the daemon's names for its agents, so the
+            // refusal names what holds the stop up, as the TUI's does.
+            Err(error @ StopError::Refused(_)) => {
+                let names = daemon
+                    .client
+                    .list_agents()
+                    .await
+                    .unwrap_or_default()
+                    .into_iter()
+                    .filter_map(|record| Some((record.id, record.display_name?)))
+                    .collect();
+                return Err(stop_refusal_error(&error, &names));
+            }
+            outcome => wire_stop_message(outcome)?,
+        },
+        (None, Some(local)) => match run_daemon_stop(local, force).await {
+            Err(error) => {
+                return Err(stop_refusal_error(&error, &HashMap::new()));
+            }
+            outcome => pid_stop_message(outcome)?,
+        },
         (None, None) => {
             return Err(crate::daemon_bridge::stop_daemon_reason(&endpoint, false)
-                .unwrap_or_else(|| "This daemon cannot be stopped from this app.".into()));
+                .unwrap_or_else(|| "This daemon cannot be stopped from this app.".into())
+                .into());
         }
     };
     // PRD #741 M4(a): the daemon this link was established against is going
@@ -6434,7 +6455,7 @@ fn pid_stop_message(outcome: Result<StopOutcome, StopError>) -> Result<String, S
         Ok(StopOutcome::NoDaemonRunning) => Ok("No daemon was running.".into()),
         Ok(StopOutcome::Stopped { pid }) => Ok(format!("Daemon stopped gracefully (pid {pid}).")),
         Ok(StopOutcome::ForceKilled { pid }) => Ok(format!("Daemon force-killed (pid {pid}).")),
-        Err(error) => Err(stop_refusal_message(&error)),
+        Err(error) => Err(stop_refusal_text(&error)),
     }
 }
 
@@ -6454,39 +6475,33 @@ pub(crate) fn wire_stop_message(
             "The daemon accepted the stop and is still shutting down; its agents are being closed."
                 .into(),
         ),
-        Err(error) => Err(stop_refusal_message(&error)),
+        Err(error) => Err(stop_refusal_text(&error)),
     }
 }
 
-/// A refused stop in the app's words, from either path.
+/// A failed stop as the app rejects with it, from either path.
 ///
-/// The daemon's own refusal ends in "pass --force", which is the CLI's way out
-/// and not one this app offers, so the two guards are worded here; every other
-/// error is the daemon's or the transport's own sentence.
-fn stop_refusal_message(error: &StopError) -> String {
-    use dot_agent_deck::daemon_protocol::StopRefusalReason;
-    let agents = |count: usize| {
-        format!(
-            "The daemon was not stopped: {count} agent{} still running on it. Close {} first, then stop the daemon.",
-            if count == 1 { " is" } else { "s are" },
-            if count == 1 { "it" } else { "them" },
-        )
-    };
-    let roles = |count: usize| {
-        format!(
-            "The daemon was not stopped: it runs orchestration roles ({count}) that would be left unable to delegate. Close the orchestration first, then stop the daemon."
-        )
-    };
-    match error {
-        StopError::LiveAgents { ids } => agents(ids.len()),
-        StopError::LiveOrchestrations { roles: held } => roles(held.len()),
-        StopError::Refused(refusal) => match refusal.reason {
-            StopRefusalReason::LiveOrchestrations => roles(refusal.roles.len()),
-            StopRefusalReason::LiveAgents => agents(refusal.agent_ids.len()),
-            StopRefusalReason::Unknown => safe_message(refusal.summary.clone()),
-        },
-        other => safe_message(other.to_string()),
+/// PRD #1790 review R10: a refusal is the TUI's Stop refusal, line for line
+/// ([`dot_agent_deck::daemon_stop::StopRefusalView`]): the daemon's own
+/// summary, one line per agent that holds the stop up with what would become of
+/// it, and the CLI's `--force` as the way to stop anyway (CLAUDE.md rule 22).
+/// The agents are named from the daemon's `names`, and what would become of
+/// each is the daemon's own forecast in its refusal: the desktop reads no
+/// state directory of its own (linkage-check rule 12). Every other error is the
+/// daemon's or the transport's own sentence.
+fn stop_refusal_error(error: &StopError, names: &HashMap<String, String>) -> DesktopActionError {
+    match dot_agent_deck::daemon_stop::StopRefusalView::from_error(error, None, names) {
+        Some(view) => DesktopActionError::StopRefused((&view).into()),
+        None => safe_message(error.to_string()).into(),
     }
+}
+
+/// A failed stop as one string: a refusal's lines, as [`stop_refusal_error`]
+/// shows them, or the error's own sentence.
+fn stop_refusal_text(error: &StopError) -> String {
+    dot_agent_deck::daemon_stop::StopRefusalView::from_error(error, None, &HashMap::new())
+        .map(|view| view.lines().join("\n"))
+        .unwrap_or_else(|| safe_message(error.to_string()))
 }
 
 /// Stop one agent on the selected deck, and tear down **that deck's** terminal

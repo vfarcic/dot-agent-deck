@@ -1,4 +1,6 @@
+import type { ConfirmRefusal } from "../components/ConfirmDialog";
 import type { ConnectionView } from "../types";
+import { StopRefusedError } from "./actionError";
 import { deckName } from "./displayText";
 
 /**
@@ -20,6 +22,19 @@ export function stopDaemonOffer(connection: ConnectionView): { offered: false } 
   return connection.status === "connected" || connection.daemonDetected === true ? { offered: true } : { offered: false };
 }
 
+/**
+ * PRD #1790 review R10 — the title of a refused Stop daemon, the TUI's
+ * `STOP_REFUSED_TITLE` in `src/daemon_stop.rs` (CLAUDE.md rule 22).
+ */
+export const STOP_REFUSED_TITLE = "Stop refused";
+
+/**
+ * PRD #1790 review R10 — how both clients say to stop anyway: the CLI's
+ * `--force`, the TUI's `STOP_ANYWAY_HINT` in `src/daemon_stop.rs`. Neither
+ * client offers an in-app force.
+ */
+export const STOP_ANYWAY_HINT = "To stop anyway, run: dot-agent-deck daemon stop --force";
+
 /** Where a Stop daemon confirmation says the daemon runs: this machine, or the deck's name. */
 function where(connection: ConnectionView): string {
   return connection.deckKind === "remote" ? deckName(connection) : "this machine";
@@ -31,7 +46,19 @@ export function stopDaemonConfirmCopy(connection: ConnectionView): { title: stri
   return {
     title: `Stop the daemon on ${where(connection)}?`,
     body: liveAgents && liveAgents > 0
-      ? `The daemon reports ${liveAgents} live agent${liveAgents === 1 ? "" : "s"}. The stop will be refused until ${liveAgents === 1 ? "that agent is" : "those agents are"} closed.`
+      ? `The daemon reports ${liveAgents} live agent${liveAgents === 1 ? "" : "s"}. The stop is refused while ${liveAgents === 1 ? "that agent" : "any of them"} would start over or not come back after the restart.`
       : `This stops the daemon on ${where(connection)}. No live agents are reported, so this only shuts down the daemon.`,
   };
+}
+
+/**
+ * PRD #1790 review R10 — a refused Stop daemon as its dialog shows it, the
+ * TUI's Stop refusal line for line: {@link STOP_REFUSED_TITLE}, the daemon's
+ * summary, one line per agent that holds the stop up, and
+ * {@link STOP_ANYWAY_HINT}. `undefined` for any other failure, which the
+ * caller reports as it did.
+ */
+export function stopRefusalFrom(cause: unknown): ConfirmRefusal | undefined {
+  if (!(cause instanceof StopRefusedError)) return undefined;
+  return { title: STOP_REFUSED_TITLE, summary: cause.summary, lines: cause.heldBy, hint: STOP_ANYWAY_HINT };
 }

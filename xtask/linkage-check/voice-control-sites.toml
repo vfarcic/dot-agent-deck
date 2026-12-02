@@ -740,6 +740,18 @@ reason = "Confirmation dialog Cancel: a dismissal, not a capability."
 
 [[site]]
 file = "desktop/src/components/ConfirmDialog.tsx"
+handler = "onMouseDown"
+code = "onClose"
+reason = "A refused act's dialog backdrop (PRD #1790 review R10, the Stop daemon refusal): a dismissal, not a capability."
+
+[[site]]
+file = "desktop/src/components/ConfirmDialog.tsx"
+handler = "onClick"
+code = "onClose"
+reason = "A refused act's OK (PRD #1790 review R10, the Stop daemon refusal): a dismissal of a dialog that did nothing; voice's `close` does the same."
+
+[[site]]
+file = "desktop/src/components/ConfirmDialog.tsx"
 handler = "onClick"
 code = "confirm"
 reason = "Confirmation dialog Confirm button: runs the destructive action the opener staged. Kept manual by design: voice raises the same confirmation (`stop_agent`, `close_orchestration`) and the user confirms it by hand."

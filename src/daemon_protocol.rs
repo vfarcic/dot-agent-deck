@@ -4265,6 +4265,14 @@ pub struct StopDaemonRefusal {
     /// line of the multi-line form is a header that omits `--force`, so a
     /// client cutting it there would show a refusal with no way out of it.
     pub summary: String,
+    /// PRD #1790 review R10: the daemon's restart forecast for each agent in
+    /// [`Self::agent_ids`], in that order (`None` where it could not tell), so
+    /// a client names what would become of each agent that holds the stop up,
+    /// remote decks included. Empty from an older daemon, a forced stop, or a
+    /// refusal that holds no agent; a client then says each one will not come
+    /// back. Additive and optional.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forecast: Vec<Option<crate::interrupted_work::ComesBack>>,
 }
 
 /// Which of the two `daemon stop` guards refused (issue #1049).
@@ -7735,19 +7743,23 @@ async fn handle_connection(
             // PRD #1790 decision D5: an agent that comes back with its
             // conversation after the restart does not hold the stop up; the
             // others still do, named.
-            let agent_ids = if force || agent_ids.is_empty() {
-                agent_ids
+            let (agent_ids, forecast) = if force || agent_ids.is_empty() {
+                (agent_ids, Vec::new())
             } else {
                 let forecaster = Arc::clone(&registry);
                 let ids = agent_ids.clone();
                 tokio::task::spawn_blocking(move || {
-                    crate::auto_restore::not_coming_back(&forecaster, &ids)
+                    crate::auto_restore::not_coming_back_forecast(&forecaster, &ids)
                 })
                 .await
-                .unwrap_or(agent_ids)
+                .unwrap_or((agent_ids, Vec::new()))
             };
-            if let Some(refusal) = crate::daemon_stop::wire_stop_refusal(&roles, &agent_ids, force)
+            if let Some(mut refusal) =
+                crate::daemon_stop::wire_stop_refusal(&roles, &agent_ids, force)
             {
+                // PRD #1790 review R10: what would become of each agent that
+                // holds the stop up, for the client's refusal to say.
+                refusal.forecast = forecast;
                 warn!(
                     reason = ?refusal.reason,
                     role_count = refusal.roles.len(),

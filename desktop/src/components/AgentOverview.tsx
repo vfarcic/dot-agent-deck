@@ -21,7 +21,7 @@ import { DashboardCounters } from "./DashboardCounters";
 import { chooseHostDeck } from "../lib/hostMetrics";
 import { CONNECT_ANYWAY_BODY, disconnectedDetails, incompatibleRemedy, startDaemonConfirmCopy } from "../lib/connectionRemedy";
 import { StartDaemonError } from "../lib/actionError";
-import { stopDaemonConfirmCopy, stopDaemonOffer } from "../lib/stopDaemon";
+import { stopDaemonConfirmCopy, stopDaemonOffer, stopRefusalFrom } from "../lib/stopDaemon";
 import { NewAgentDialog, NO_DIALOG_FOR_DECK, NO_DIALOG_TO_DISCARD, NO_DIRECTORY_BROWSER, NO_NEW_AGENT_DIALOG, NO_NEW_AGENT_FORM, type NewAgentRuntime } from "./NewAgentDialog";
 import type { NewAgentDraft } from "../lib/newAgentDraft";
 import { DeckSelector } from "./DeckSelector";
@@ -2496,8 +2496,11 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
           // when it stopped waiting, whose card may still read connected.
           const result = await runtime.runAction({ type: "stop_daemon", deckId });
           if (stop === latestDaemonStop.current) setDaemonNotice(`${deckName(target)}: ${result.message ?? "Daemon stopped."}`);
-        } catch {
-          // The runtime files the refusal under its global error.
+        } catch (cause) {
+          // PRD #1790 review R10: a refusal stays in the dialog, as the TUI's
+          // Stop shows it. The runtime files any other failure under its
+          // global error.
+          return stopRefusalFrom(cause);
         }
       },
     });

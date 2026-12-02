@@ -522,10 +522,6 @@ pub struct ResumeSpec {
     valid_id: fn(&str) -> bool,
     conflicting: fn(&[std::ffi::OsString]) -> bool,
     inspecting: fn(&[std::ffi::OsString]) -> bool,
-    /// PRD #1790 review R1: whether the agent's own arguments give it a task
-    /// (a prompt) or run it without a person (a non-interactive mode), which
-    /// the daemon's automatic restore never launches ([`Self::prompts`]).
-    prompting: fn(&[std::ffi::OsString]) -> bool,
     /// #2492: how a restore of this agent is confirmed without a model turn,
     /// for an agent whose own hooks report nothing before its first prompt
     /// ([`FirstHook::WithFirstPrompt`]). `None`: the first attested hook is
@@ -744,8 +740,17 @@ impl ResumeSpec {
     /// never launches such a command: resumed, the agent would act on that
     /// task before the restart note asking it to wait reaches it. A person's
     /// own restore keeps the command as it is.
+    ///
+    /// The agent's grammar is its row in [`PROMPT_GRAMMARS`]; an agent with
+    /// none gets [`any_positional_prompts`], which can only refuse more.
     pub fn prompts(&self, args: &[std::ffi::OsString]) -> bool {
-        (self.prompting)(args)
+        PROMPT_GRAMMARS
+            .iter()
+            .find(|(program, _)| *program == self.program)
+            .map_or_else(
+                || any_positional_prompts(args),
+                |(_, grammar)| grammar(args),
+            )
     }
 
     /// The arguments that resume `id`, as separate argv entries.
@@ -1490,6 +1495,38 @@ pub static DEVIN_FRESH: FreshSpec = FreshSpec {
     inspecting: devin_inspects,
 };
 
+/// A prompt grammar: whether these arguments give the agent a task.
+type PromptGrammar = fn(&[std::ffi::OsString]) -> bool;
+
+/// PRD #1790 review R1: the prompt grammar of each agent that has one, by its
+/// [`ResumeSpec::program`]: whether the agent's own arguments give it a task
+/// or run it without a person ([`ResumeSpec::prompts`]).
+///
+/// Kept beside [`ResumeSpec`] rather than in it so that a spec written without
+/// a grammar still compiles and gets the safe default,
+/// [`any_positional_prompts`]: the automatic restore then refuses a command
+/// with any positional argument rather than replay a task it cannot see. A
+/// grammar that knows the agent's options refuses less; add its row here.
+static PROMPT_GRAMMARS: &[(&str, PromptGrammar)] = &[
+    ("claude", claude_prompts),
+    // Any positional argument is a prompt or a subcommand such as `exec`,
+    // which is what a Codex resume already refuses.
+    ("codex", codex_resume_conflicts),
+];
+
+/// PRD #1790 review R1: the prompt grammar of an agent with none of its own
+/// in [`PROMPT_GRAMMARS`]. Any argument that is not an option counts as a
+/// prompt — an option's value included, since this grammar does not know
+/// which options take one — and so does anything after `--` and a lone `-`
+/// (standard input). It reads too many prompts rather than too few, so an
+/// automatic restore refuses rather than replays.
+fn any_positional_prompts(args: &[std::ffi::OsString]) -> bool {
+    args.iter().any(|arg| {
+        let arg = arg.to_string_lossy();
+        arg == "--" || arg == "-" || !arg.starts_with('-')
+    })
+}
+
 /// Claude Code: `claude --resume <id> <its own arguments>`.
 pub static CLAUDE_RESUME: ResumeSpec = ResumeSpec {
     program: "claude",
@@ -1497,7 +1534,6 @@ pub static CLAUDE_RESUME: ResumeSpec = ResumeSpec {
     valid_id: is_canonical_uuid,
     conflicting: claude_resume_conflicts,
     inspecting: claude_inspects,
-    prompting: claude_prompts,
     witness: None,
 };
 
@@ -1509,9 +1545,6 @@ pub static CODEX_RESUME: ResumeSpec = ResumeSpec {
     valid_id: is_canonical_uuid,
     conflicting: codex_resume_conflicts,
     inspecting: codex_inspects,
-    // Any positional argument is a prompt or a subcommand such as `exec`,
-    // which is what a Codex resume already refuses.
-    prompting: codex_resume_conflicts,
     witness: Some(&CODEX_ROLLOUT_WITNESS),
 };
 
@@ -3252,6 +3285,45 @@ mod tests {
         ] {
             assert!(!claude.prompts(&os(&args)), "a prompt read in {args:?}");
         }
+    }
+
+    /// PRD #1790 review R1: a [`ResumeSpec`] with no row in
+    /// [`PROMPT_GRAMMARS`] — as a spec added without a grammar is — counts any
+    /// argument that is not an option as a prompt, so the automatic restore
+    /// refuses it rather than replay a task; only options alone, or nothing,
+    /// read as no prompt.
+    #[test]
+    fn a_resume_spec_without_a_grammar_counts_any_positional_as_a_prompt() {
+        use std::ffi::OsString;
+        let unknown = ResumeSpec {
+            program: "no-grammar-agent",
+            placement: ResumePlacement::Flag(&["--session"]),
+            valid_id: is_canonical_uuid,
+            conflicting: |_| false,
+            inspecting: |_| false,
+            witness: None,
+        };
+        let os = |args: &[&str]| args.iter().map(OsString::from).collect::<Vec<_>>();
+        for args in [
+            vec!["fix the tests"],
+            vec!["run", "fix the tests"],
+            vec!["--model", "small"],
+            vec!["--"],
+            vec!["-"],
+        ] {
+            assert!(unknown.prompts(&os(&args)), "no prompt read in {args:?}");
+        }
+        for args in [vec![], vec!["--continue"], vec!["-y", "--model=small"]] {
+            assert!(!unknown.prompts(&os(&args)), "a prompt read in {args:?}");
+        }
+        assert!(
+            PROMPT_GRAMMARS
+                .iter()
+                .all(|(program, _)| ALL.iter().any(|agent| agent
+                    .resume
+                    .is_some_and(|resume| resume.program == *program))),
+            "every grammar names a resumable agent's program"
+        );
     }
 
     /// PRD #1790 stage 3 (review R4): Claude Code's conflicting options are

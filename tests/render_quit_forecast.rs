@@ -189,6 +189,7 @@ fn quit_008_a_refused_stop_names_the_agent_and_the_force_route() {
         agent_ids: vec!["7".to_string()],
         message: format!("{summary}\n"),
         summary: summary.to_string(),
+        forecast: Vec::new(),
     };
     let names = std::collections::HashMap::from([("7".to_string(), "shell-074".to_string())]);
     let view = StopRefusalView::from_parts(&refusal, None, &names);

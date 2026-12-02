@@ -6559,19 +6559,35 @@ mod tests {
 
         let unknown = unknown.expect_err("a deck this app does not observe is refused");
         assert!(
-            unknown.contains("not one this app is observing"),
-            "{unknown}"
+            unknown.message().contains("not one this app is observing"),
+            "{unknown:?}"
         );
         assert_eq!(handshakes_for_unknown, 0, "no deck was contacted for it");
 
+        // PRD #1790 review R10: the refusal is the TUI's, line for line — the
+        // daemon's summary, the agent that holds it up, and the CLI's way to
+        // stop anyway (CLAUDE.md rule 22).
         let busy = busy.expect_err("a deck running an agent refuses the stop");
+        let crate::dto::DesktopActionError::StopRefused(refused) = &busy else {
+            panic!("a refusal arrives as data: {busy:?}");
+        };
         assert!(
-            busy.contains("1 agent is still running"),
-            "the app's own sentence: {busy}"
+            refused.summary.contains("1 managed agent(s) running"),
+            "the daemon's own summary: {refused:?}"
+        );
+        assert_eq!(
+            refused.stop_held_by,
+            vec![format!(
+                "{remote_agent} — {}",
+                dot_agent_deck::interrupted_work::FORECAST_NONE
+            )],
+            "the agent that holds the stop up, by the daemon's name for it"
         );
         assert!(
-            !busy.contains("--force"),
-            "no CLI advice in the app: {busy}"
+            refused
+                .message
+                .ends_with(dot_agent_deck::daemon_stop::STOP_ANYWAY_HINT),
+            "the CLI's way to stop anyway: {refused:?}"
         );
         assert_eq!(
             remote_after_refusal,
@@ -6626,10 +6642,10 @@ mod tests {
         );
     }
 
-    /// Scenario (issue #1073): the wire stop's outcomes in the app's words. A
-    /// stop the daemon accepted but was not seen to finish is never reported as
-    /// stopped, and a refusal names what is running without the CLI's
-    /// `--force` advice.
+    /// Scenario (issue #1073, PRD #1790 review R10): the wire stop's outcomes
+    /// in the app's words. A stop the daemon accepted but was not seen to
+    /// finish is never reported as stopped, and a refusal reads as the TUI's:
+    /// the daemon's summary, one line per agent, and the CLI's `--force`.
     #[test]
     fn the_wire_stop_reports_what_it_saw() {
         use dot_agent_deck::daemon_protocol::{StopDaemonRefusal, StopRefusalReason};
@@ -6642,25 +6658,35 @@ mod tests {
         assert!(!pending.contains("stopped"), "{pending}");
         assert!(pending.contains("still shutting down"), "{pending}");
         let refusal = |reason, agent_ids: Vec<&str>| {
-            StopError::Refused(StopDaemonRefusal {
+            StopError::Refused(Box::new(StopDaemonRefusal {
                 reason,
                 roles: Vec::new(),
                 agent_ids: agent_ids.into_iter().map(str::to_string).collect(),
                 message: "pass --force".into(),
                 summary: "pass --force".into(),
-            })
+                forecast: Vec::new(),
+            }))
         };
         let agents =
             crate::wire_stop_message(Err(refusal(StopRefusalReason::LiveAgents, vec!["1", "2"])))
                 .unwrap_err();
-        assert!(agents.contains("2 agents are still running"), "{agents}");
-        assert!(!agents.contains("--force"), "{agents}");
+        let none = dot_agent_deck::interrupted_work::FORECAST_NONE;
+        assert_eq!(
+            agents,
+            format!(
+                "pass --force\n1 — {none}\n2 — {none}\n{}",
+                dot_agent_deck::daemon_stop::STOP_ANYWAY_HINT
+            )
+        );
         let roles = crate::wire_stop_message(Err(refusal(
             StopRefusalReason::LiveOrchestrations,
             vec!["1"],
         )))
         .unwrap_err();
-        assert!(roles.contains("Close the orchestration first"), "{roles}");
+        assert!(
+            roles.ends_with(dot_agent_deck::daemon_stop::STOP_ANYWAY_HINT),
+            "{roles}"
+        );
     }
 
     /// Scenario: two real daemons — the local deck and a remote row routed to
