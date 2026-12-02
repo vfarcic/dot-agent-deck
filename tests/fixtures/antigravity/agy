@@ -20,6 +20,40 @@ if "--version" in sys.argv:
     print("Antigravity CLI 1.5.9")
     sys.exit(0)
 root = Path.cwd()
+
+
+def resumed_conversation(args):
+    """The id `--conversation`, `-r` or `--resume` names, spelled as agy's Go
+    flag parser takes them (one dash or two, the value attached with `=` or
+    the next argument); `None` for a fresh start. A stand-in's reading: it
+    does not skip other options' values."""
+    for at, arg in enumerate(args):
+        if arg == "--":
+            break
+        name, attached, value = arg.lstrip("-").partition("=") if arg.startswith("-") else ("", "", "")
+        if name in ("conversation", "r", "resume"):
+            return value if attached else (args[at + 1] if at + 1 < len(args) else None)
+    return None
+
+
+# #2629: what this launch was given, for a test of the launch path (the
+# deck's shim in front of it, a launcher script). Real agy 1.5.21 resumed
+# with `--conversation <id>` reports nothing until its first prompt and then
+# no SessionStart: its PreInvocation onwards name that id, so every replayed
+# hook here names it too unless the action's own payload says otherwise.
+conversation = resumed_conversation(sys.argv[1:])
+(root / "launch.json").write_text(json.dumps({
+    "argv": sys.argv[1:],
+    "conversation": conversation,
+    "shimmed": os.environ.get("DOT_AGENT_DECK_TELEMETRY_SHIMMED", ""),
+    "resume_request": [
+        os.environ.get(key, "") for key in (
+            "DOT_AGENT_DECK_RESUME_AGENT",
+            "DOT_AGENT_DECK_RESUME_SESSION",
+            "DOT_AGENT_DECK_RESUME_TOKEN",
+        )
+    ],
+}))
 sequences = json.loads((root / "osc7501-sequences.json").read_text())["sequences"]
 (root / "replay-ready").touch()
 tty.setraw(0, termios.TCSANOW)
@@ -161,6 +195,8 @@ def replay(action):
         # but point it at this test's real isolated workspace.
         payload["cwd"] = str(root)
         payload["workspacePaths"] = [str(root)]
+        if conversation:
+            payload["conversationId"] = conversation
         payload.update(action.get("payload", {}))
         agent = action.get("agent", "antigravity")
         if agent == "claude-code":
