@@ -23266,7 +23266,7 @@ fn render_quit_confirm(
     // The popup widens, up to the terminal, to show each agent's forecast on
     // one line; a line the terminal is too narrow for wraps instead of losing
     // its end, and the popup grows a row per wrapped line.
-    let (popup_width, forecast_lines) = quit_forecast_layout(forecast, area);
+    let (forecast_width, forecast_lines) = quit_forecast_layout(forecast, area);
     let wanted = if forecast_lines.is_empty() {
         0
     } else {
@@ -23280,9 +23280,38 @@ fn render_quit_confirm(
         forecast_lines,
         popup_height.saturating_sub(QUIT_CONFIRM.rows),
     );
-    let x = (area.width.saturating_sub(popup_width)) / 2;
-    let y = (area.height.saturating_sub(popup_height)) / 2;
+    // PR #2646 review C1: the forecast arrives while the dialog is open, so it
+    // grows from the box it opened in, whose left edge is where the buttons
+    // and the choices start and whose bottom edge the buttons sit on: it
+    // widens to the right, and to the left only for the columns the right has
+    // no room for, under which the buttons and the choices keep their column.
+    // It grows upwards; only where the rows above it do not suffice does it
+    // reach further down, and then the buttons move straight down, so the cell
+    // one was aimed at is never another button's.
+    let base_width = QUIT_MIN_WIDTH.min(area.width.saturating_sub(4));
+    let popup_width = if forecast_lines.is_empty() {
+        base_width
+    } else {
+        forecast_width
+    };
+    let base_height = QUIT_CONFIRM.popup_height(0, area);
+    let base_x = (area.width.saturating_sub(base_width)) / 2;
+    let base_bottom = (area.height.saturating_sub(base_height)) / 2 + base_height;
+    const MARGIN: u16 = 2;
+    let x = base_x.min(area.width.saturating_sub(popup_width + MARGIN));
+    let y = if popup_height > base_height {
+        base_bottom.saturating_sub(popup_height).max(MARGIN)
+    } else {
+        base_bottom - popup_height
+    };
     let popup_area = Rect::new(x, y, popup_width, popup_height);
+    // The columns the dialog's own words, its choices and its buttons have.
+    let column = Rect {
+        x: base_x,
+        width: popup_area.right().saturating_sub(base_x),
+        ..popup_area
+    };
+    let indent = " ".repeat(usize::from(base_x - x));
 
     frame.render_widget(Clear, popup_area);
 
@@ -23300,7 +23329,7 @@ fn render_quit_confirm(
     let mut text = vec![
         Line::from(""),
         Line::styled(
-            "  Quit dot-agent-deck?",
+            format!("{indent}  Quit dot-agent-deck?"),
             Style::default()
                 .fg(Color::Yellow)
                 .add_modifier(Modifier::BOLD),
@@ -23318,7 +23347,7 @@ fn render_quit_confirm(
             text_primary()
         };
         text.push(Line::styled(
-            format!("  {cursor} {label:<7} \u{2014} {desc}"),
+            format!("{indent}  {cursor} {label:<7} \u{2014} {desc}"),
             style,
         ));
     }
@@ -23333,7 +23362,7 @@ fn render_quit_confirm(
 
     text.push(Line::from(""));
     text.push(Line::styled(
-        "  Up/Down: navigate  Enter: confirm  Esc: cancel",
+        format!("{indent}  Up/Down: navigate  Enter: confirm  Esc: cancel"),
         text_primary(),
     ));
 
@@ -23358,14 +23387,14 @@ fn render_quit_confirm(
         Button::new("Cancel", "", Action::DismissModal, true),
     ];
     let btn_row = Rect {
-        x: popup_area.x + 1,
+        x: column.x + 1,
         y: popup_area.y + popup_area.height.saturating_sub(3),
-        width: popup_area.width.saturating_sub(2),
+        width: column.width.saturating_sub(2),
         height: 1,
     };
     ConfirmDrawing {
         buttons: render_confirm_buttons(frame, &buttons, btn_row),
-        choices: QUIT_CONFIRM.choices(popup_area, 0, options.map(|(label, _)| label), selected),
+        choices: QUIT_CONFIRM.choices(column, 0, options.map(|(label, _)| label), selected),
     }
 }
 
@@ -23592,7 +23621,9 @@ pub use crate::daemon_stop::{STOP_ANYWAY_HINT, STOP_REFUSED_TITLE, StopRefusalVi
 /// PRD #1790 review R10: the Stop dialog once the daemon refused: its
 /// refusal, each agent that holds the stop up and why, and how to stop
 /// anyway. Wide enough, where the terminal allows, that the refusal reads on
-/// one row; a longer row wraps by words.
+/// one row; a longer row wraps by words. PR #2646 review Q5: on a terminal too
+/// short for every agent, the list ends in how many more there are, so OK and
+/// the key hint stay on screen.
 fn render_stop_refusal(frame: &mut Frame, area: Rect, view: &StopRefusalView) -> ConfirmChoices {
     use unicode_width::UnicodeWidthStr;
     const CHROME: u16 = 6;
@@ -23618,17 +23649,39 @@ fn render_stop_refusal(frame: &mut Frame, area: Rect, view: &StopRefusalView) ->
         ));
     }
     body.push(Line::from(""));
-    for agent in &view.agents {
+    let hint = wrap_words(STOP_ANYWAY_HINT, text_width);
+    // Each agent's rows, with the agent they are of.
+    let mut agents: Vec<(usize, String)> = Vec::new();
+    for (n, agent) in view.agents.iter().enumerate() {
         for (i, row) in wrap_words(agent, text_width.saturating_sub(2).max(1))
             .into_iter()
             .enumerate()
         {
             let indent = if i == 0 { "  · " } else { "    " };
-            body.push(Line::styled(format!("{indent}{row}"), text_primary()));
+            agents.push((n, format!("{indent}{row}")));
         }
     }
+    // Besides the agents and the rows above and below them: the border, a
+    // blank row, OK, a blank row and the key hint, and the blank row between
+    // OK and the hint.
+    let others = u16::try_from(body.len() + 1 + hint.len() + 4 + 2).unwrap_or(u16::MAX);
+    let room = usize::from(area.height.saturating_sub(4).saturating_sub(others));
+    if agents.len() > room {
+        agents.truncate(room.saturating_sub(1));
+        // An agent cut within its rows counts as one more: it is not all here.
+        let whole = agents.last().map_or(0, |(n, _)| n + 1);
+        let more = view.agents.len().saturating_sub(whole);
+        if room > 0 && more > 0 {
+            agents.push((whole, format!("  … and {more} more")));
+        }
+    }
+    body.extend(
+        agents
+            .into_iter()
+            .map(|(_, row)| Line::styled(row, text_primary())),
+    );
     body.push(Line::from(""));
-    for row in wrap_words(STOP_ANYWAY_HINT, text_width) {
+    for row in hint {
         body.push(Line::styled(format!("  {row}"), text_primary()));
     }
     body.push(Line::from(""));
@@ -25104,7 +25157,9 @@ fn render_restart_notice_overlay(
     interrupted_hint: Option<String>,
 ) -> Vec<(Action, Rect)> {
     // PRD #1790 (§3.3): with the automatic restore's notice, its sentences
-    // are the overlay's opening words and no stopped agent is listed.
+    // are what the overlay lists, and no stopped agent is. PR #2646 review
+    // G3: they scroll, since forty agents' outcomes are longer than a short
+    // terminal.
     let entries: Vec<String> = if notice.auto.is_some() {
         Vec::new()
     } else {
@@ -25129,16 +25184,37 @@ fn render_restart_notice_overlay(
     // Inside the border, an entry's first row is indented by two columns and
     // its continuation rows by four.
     let text_width = usize::from(popup_width.saturating_sub(2 + 4));
-    let opening_text = match &notice.auto {
-        Some(auto) => auto.clone(),
-        None => format!("{}:", crate::daemon_client::AGENTS_STOPPED_BY_RESTART),
-    };
-    let opening = crate::upgrade_dialog::wrap(
-        &opening_text,
-        usize::from(popup_width.saturating_sub(2 + 2)),
-    );
-    // Each visual row of the list, with the index of the agent it belongs to.
+    let opening_width = usize::from(popup_width.saturating_sub(2 + 2));
+    // Each visual row of the list, with the index of the agent it belongs to
+    // (of the automatic notice, its row).
     let mut rows: Vec<(usize, String)> = Vec::new();
+    let opening = match &notice.auto {
+        Some(auto) => {
+            let wrapped = crate::upgrade_dialog::wrap(auto, opening_width);
+            rows.extend(
+                wrapped
+                    .into_iter()
+                    .enumerate()
+                    .map(|(n, row)| (n, format!("  {row}"))),
+            );
+            Vec::new()
+        }
+        None => crate::upgrade_dialog::wrap(
+            &format!("{}:", crate::daemon_client::AGENTS_STOPPED_BY_RESTART),
+            opening_width,
+        ),
+    };
+    // The opening words and the blank row under them.
+    let opening_rows = if opening.is_empty() {
+        0
+    } else {
+        opening.len() + 1
+    };
+    let (listed, row_style) = if notice.auto.is_some() {
+        (rows.len(), Style::default().fg(Color::Yellow))
+    } else {
+        (notice.agents.len(), text_primary())
+    };
     for (index, entry) in entries.iter().enumerate() {
         let wrapped = crate::upgrade_dialog::wrap(entry, text_width);
         for (n, row) in wrapped.into_iter().enumerate() {
@@ -25161,7 +25237,7 @@ fn render_restart_notice_overlay(
     let hint_rows = hint_lines.len();
     let popup_height = rows
         .len()
-        .saturating_add(opening.len() + 1 + 3 + 2 + hint_rows)
+        .saturating_add(opening_rows.max(1) + 3 + 2 + hint_rows)
         .min(usize::from(area.height.saturating_sub(2))) as u16;
     let x = area.x + (area.width.saturating_sub(popup_width)) / 2;
     let y = area.y + (area.height.saturating_sub(popup_height)) / 2;
@@ -25171,19 +25247,16 @@ fn render_restart_notice_overlay(
     let footer_height: u16 = 2 + hint_rows as u16;
     let inner_height = popup_height.saturating_sub(2);
     let shown =
-        usize::from(inner_height.saturating_sub(footer_height)).saturating_sub(opening.len() + 1);
+        usize::from(inner_height.saturating_sub(footer_height)).saturating_sub(opening_rows);
     notice.scroll = notice.scroll.min(rows.len().saturating_sub(shown));
     let last = (notice.scroll + shown).min(rows.len());
     let title = match (
         rows.get(notice.scroll),
         last.checked_sub(1).and_then(|l| rows.get(l)),
     ) {
-        (Some((first, _)), Some((end, _))) if last - notice.scroll < rows.len() => format!(
-            " Restart notice · {}–{} of {} ",
-            first + 1,
-            end + 1,
-            notice.agents.len()
-        ),
+        (Some((first, _)), Some((end, _))) if last - notice.scroll < rows.len() => {
+            format!(" Restart notice · {}–{} of {} ", first + 1, end + 1, listed)
+        }
         _ => " Restart notice ".to_string(),
     };
     let block = Block::default()
@@ -25197,11 +25270,13 @@ fn render_restart_notice_overlay(
         .into_iter()
         .map(|row| Line::styled(format!("  {row}"), Style::default().fg(Color::Yellow)))
         .collect();
-    lines.push(Line::from(""));
+    if opening_rows > 0 {
+        lines.push(Line::from(""));
+    }
     lines.extend(
         rows[notice.scroll..last]
             .iter()
-            .map(|(_, row)| Line::styled(row.clone(), text_primary())),
+            .map(|(_, row)| Line::styled(row.clone(), row_style)),
     );
     // PRD #1666 part 2 (G-fix7f): a popup with no row left for the list says
     // how to see it, rather than showing its opening words over nothing.
