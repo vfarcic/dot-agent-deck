@@ -853,24 +853,39 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     process, even with no stopped card to report, and dismissed with the rest.
   */
   const autoNotices = interruptedWork
-    ? Object.values(interruptedWork.decks).flatMap((deck) => {
+    ? Object.entries(interruptedWork.decks).flatMap(([deckId, deck]) => {
       const auto = deck.list?.auto_restore;
       if (auto === undefined || auto.process !== deck.instance) return [];
       const text = autoRestoreNotice(auto);
-      return text === undefined ? [] : [{ process: deck.instance, text }];
+      return text === undefined ? [] : [{ deckId, process: deck.instance, text }];
     })
     : [];
   const [dismissedAuto, setDismissedAuto] = useState<ReadonlySet<string>>(new Set()); // voice-registry-exempt: which daemon processes' automatic restore notice the person dismissed
   const shownAuto = autoNotices.filter((notice) => !dismissedAuto.has(notice.process));
-  const restartText = shownAuto.length > 0 ? shownAuto.map((notice) => notice.text).join(" ") : restart.notice;
-  const dismissRestart = useCallback(() => {
-    restart.dismiss();
-    setDismissedAuto((held) => new Set([...held, ...autoNotices.map((notice) => notice.process)]));
-  }, [autoNotices, restart]);
+  /*
+    PR #2646 review G2 — per deck: a deck whose daemon says what it brought
+    back has its own notice, in place of naming its agents stopped; the other
+    decks' stopped agents keep theirs beside it, and each is dismissed on its
+    own. Dismissing an automatic notice also drops that deck's stopped agents,
+    which it had replaced.
+  */
+  const autoDecks = new Set(shownAuto.map((notice) => notice.deckId));
+  const stoppedText = restart.notice(autoDecks);
+  const restartNotices: RestartNoticeEntry[] = [
+    ...shownAuto.map(({ deckId, process, text }) => ({
+      key: `auto:${process}`,
+      text,
+      dismiss: () => {
+        restart.dismiss((deck) => deck === deckId);
+        setDismissedAuto((held) => new Set([...held, process]));
+      },
+    })),
+    ...(stoppedText === undefined ? [] : [{ key: "stopped", text: stoppedText, dismiss: () => restart.dismiss((deck) => !autoDecks.has(deck)) }]),
+  ];
   /* PR #2431 review — every daemon the dashboard draws a banner for, an empty list it could not read whole included. */
   const interruptedListing = interruptedWork ? Object.entries(interruptedWork.decks).filter(([, deck]) => mayHaveInterrupted(deck.list)) : [];
   const interruptedTotal = interruptedListing.reduce((sum, [, deck]) => sum + listedCount(deck.list), 0);
-  const restartInterrupted: RestartInterrupted | undefined = restartText && interruptedWork && interruptedListing.length > 0
+  const restartInterrupted: RestartInterrupted | undefined = restartNotices.length > 0 && interruptedWork && interruptedListing.length > 0
     ? {
       text: interruptedTotal > 0 ? interruptedFooter(interruptedTotal) : INTERRUPTED_UNREAD,
       context: {
@@ -1915,11 +1930,11 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
           mounted together, so there is at most one toast. The cleanup
           warnings ride with it but outlive it (issue #1234).
         */}
-        <Toast message={runtime.error} onDismiss={runtime.clearError} warnings={runtime.cleanupWarnings} onDismissWarning={runtime.dismissCleanupWarning} restart={restartText} onDismissRestart={dismissRestart} restartInterrupted={restartInterrupted} worktrees={runtime.worktreeKept} onDismissWorktree={runtime.dismissWorktreeKept} star={starNotice} onDismissStar={dismissStarNotice} antigravity={antigravityToast} onDismissAntigravity={dismissAntigravityToast} trust={trustNotice} onDismissTrust={dismissTrustNotice} />
+        <Toast message={runtime.error} onDismiss={runtime.clearError} warnings={runtime.cleanupWarnings} onDismissWarning={runtime.dismissCleanupWarning} restart={restartNotices} restartInterrupted={restartInterrupted} worktrees={runtime.worktreeKept} onDismissWorktree={runtime.dismissWorktreeKept} star={starNotice} onDismissStar={dismissStarNotice} antigravity={antigravityToast} onDismissAntigravity={dismissAntigravityToast} trust={trustNotice} onDismissTrust={dismissTrustNotice} />
       </>
     )
     // voice-registry-exempt: the deck's navigator, which it names as `navigate` in its own registry context and dispatches through `VOICE_ACTIONS`
-    : <DeckSurface runtime={runtime} settings={settings} onNavigate={setView} openAgent={openAgent} onCloseAgent={closeAgent} stopContext={agentStopContext} generateConfig={paneGenerateConfig} voiceChannel={deckVoiceContext} overlays={deckOverlays} onConfirmationChange={setConfirmationOpen} onPaneTabChange={setPaneTab} restartNotice={restartText} onDismissRestartNotice={dismissRestart} restartInterrupted={restartInterrupted} starNotice={starNotice} onDismissStarNotice={dismissStarNotice} antigravityNotice={antigravityToast} onDismissAntigravityNotice={dismissAntigravityToast} trustNotice={trustNotice} onDismissTrustNotice={dismissTrustNotice} />;
+    : <DeckSurface runtime={runtime} settings={settings} onNavigate={setView} openAgent={openAgent} onCloseAgent={closeAgent} stopContext={agentStopContext} generateConfig={paneGenerateConfig} voiceChannel={deckVoiceContext} overlays={deckOverlays} onConfirmationChange={setConfirmationOpen} onPaneTabChange={setPaneTab} restartNotice={restartNotices} restartInterrupted={restartInterrupted} starNotice={starNotice} onDismissStarNotice={dismissStarNotice} antigravityNotice={antigravityToast} onDismissAntigravityNotice={dismissAntigravityToast} trustNotice={trustNotice} onDismissTrustNotice={dismissTrustNotice} />;
   /*
     PRD #802 M6 — the voice surface is a SIBLING of the screen switch, and this
     shape is the whole of that decision.
@@ -2317,7 +2332,7 @@ function tileKey(agent: { daemonId: string; id: string; incarnation?: string }):
   return `${agent.daemonId}\u0000${agent.id}\u0000${agent.incarnation ?? ""}`;
 }
 
-export function DeckSurface({ runtime, settings, onNavigate, openAgent, onCloseAgent, stopContext, generateConfig, voiceChannel, overlays: shellOverlays, onConfirmationChange, onPaneTabChange, restartNotice, onDismissRestartNotice, restartInterrupted, starNotice, onDismissStarNotice, antigravityNotice, onDismissAntigravityNotice, trustNotice, onDismissTrustNotice }: { runtime: DeckRuntimeState; settings: DesktopSettingsState; onNavigate?: (view: DeckView) => void; openAgent?: { deckId: string; agentId: string; incarnation?: string }; onCloseAgent?: () => void; stopContext?: AgentTileProps["stopContext"]; generateConfig?: AgentTileProps["generateConfig"]; voiceChannel?: VoiceContextChannel; overlays?: ScreenOverlays; onConfirmationChange?: (open: boolean) => void; onPaneTabChange?: (tab: PanelTab) => void; restartNotice?: string; onDismissRestartNotice?: () => void; restartInterrupted?: RestartInterrupted; starNotice?: string; onDismissStarNotice?: () => void; antigravityNotice?: string; onDismissAntigravityNotice?: () => void; trustNotice?: TrustRequestNotice; onDismissTrustNotice?: () => void }) {
+export function DeckSurface({ runtime, settings, onNavigate, openAgent, onCloseAgent, stopContext, generateConfig, voiceChannel, overlays: shellOverlays, onConfirmationChange, onPaneTabChange, restartNotice, restartInterrupted, starNotice, onDismissStarNotice, antigravityNotice, onDismissAntigravityNotice, trustNotice, onDismissTrustNotice }: { runtime: DeckRuntimeState; settings: DesktopSettingsState; onNavigate?: (view: DeckView) => void; openAgent?: { deckId: string; agentId: string; incarnation?: string }; onCloseAgent?: () => void; stopContext?: AgentTileProps["stopContext"]; generateConfig?: AgentTileProps["generateConfig"]; voiceChannel?: VoiceContextChannel; overlays?: ScreenOverlays; onConfirmationChange?: (open: boolean) => void; onPaneTabChange?: (tab: PanelTab) => void; restartNotice?: readonly RestartNoticeEntry[]; restartInterrupted?: RestartInterrupted; starNotice?: string; onDismissStarNotice?: () => void; antigravityNotice?: string; onDismissAntigravityNotice?: () => void; trustNotice?: TrustRequestNotice; onDismissTrustNotice?: () => void }) {
   const { mode, setShownTerminals } = runtime;
   const keyboardInput = useKeyboardInput(runtime.sendTerminalInput);
   // #1083: this screen cannot merge across decks, so under All Decks it shows
@@ -3435,7 +3450,7 @@ export function DeckSurface({ runtime, settings, onNavigate, openAgent, onCloseA
           overview's is, so the notices are a modal peer of every overlay: one
           mounted by the shell (the pull request browser, Settings) inerts the
           whole deck, which would take the notices with it if they were in it. */}
-      <Toast message={notice || runtime.error} detail={notice ? noticeState?.detail : undefined} onDismiss={dismissToast} warnings={runtime.cleanupWarnings} onDismissWarning={runtime.dismissCleanupWarning} restart={restartNotice} onDismissRestart={onDismissRestartNotice} restartInterrupted={restartInterrupted} worktrees={runtime.worktreeKept} onDismissWorktree={runtime.dismissWorktreeKept} star={starNotice} onDismissStar={onDismissStarNotice} antigravity={antigravityNotice} onDismissAntigravity={onDismissAntigravityNotice} trust={trustNotice} onDismissTrust={onDismissTrustNotice} />
+      <Toast message={notice || runtime.error} detail={notice ? noticeState?.detail : undefined} onDismiss={dismissToast} warnings={runtime.cleanupWarnings} onDismissWarning={runtime.dismissCleanupWarning} restart={restartNotice} restartInterrupted={restartInterrupted} worktrees={runtime.worktreeKept} onDismissWorktree={runtime.dismissWorktreeKept} star={starNotice} onDismissStar={onDismissStarNotice} antigravity={antigravityNotice} onDismissAntigravity={onDismissAntigravityNotice} trust={trustNotice} onDismissTrust={onDismissTrustNotice} />
     </>
   );
 }
@@ -3461,23 +3476,26 @@ export function DeckSurface({ runtime, settings, onNavigate, openAgent, onCloseA
  * while a warning that roles may still be running ends only when the user
  * dismisses THAT warning.
  */
-/** PRD #1790 stage 2 — the restart notice's interrupted work line: its words, and what its Show opens. */
+/** PR #2646 review G2 — one restart notice: one deck's automatic restore, or the stopped agents of the decks with none. */
+interface RestartNoticeEntry { key: string; text: string; dismiss: () => void }
+/** PRD #1790 stage 2 — the restart notices' interrupted work line: its words, and what its Show opens. */
 interface RestartInterrupted { text: string; context: Pick<VoiceActionContext, "showInterruptedWork"> }
 
-function Toast({ message, detail, onDismiss, warnings, onDismissWarning, restart, onDismissRestart, restartInterrupted, worktrees, onDismissWorktree, star, onDismissStar, antigravity, onDismissAntigravity, trust, onDismissTrust }: { message?: string; detail?: string; onDismiss: () => void; warnings?: readonly CleanupWarningEntry[]; onDismissWarning?: (id: number) => void; restart?: string; onDismissRestart?: () => void; restartInterrupted?: RestartInterrupted; worktrees?: readonly WorktreeKeptEntry[]; onDismissWorktree?: (id: number) => void; star?: string; onDismissStar?: () => void; antigravity?: string; onDismissAntigravity?: () => void; trust?: TrustRequestNotice; onDismissTrust?: () => void }) {
+function Toast({ message, detail, onDismiss, warnings, onDismissWarning, restart, restartInterrupted, worktrees, onDismissWorktree, star, onDismissStar, antigravity, onDismissAntigravity, trust, onDismissTrust }: { message?: string; detail?: string; onDismiss: () => void; warnings?: readonly CleanupWarningEntry[]; onDismissWarning?: (id: number) => void; restart?: readonly RestartNoticeEntry[]; restartInterrupted?: RestartInterrupted; worktrees?: readonly WorktreeKeptEntry[]; onDismissWorktree?: (id: number) => void; star?: string; onDismissStar?: () => void; antigravity?: string; onDismissAntigravity?: () => void; trust?: TrustRequestNotice; onDismissTrust?: () => void }) {
   /* The newest entries are at the bottom, so an overflowing stack is kept
      scrolled there whenever something is added or the message changes. */
   const stack = useRef<HTMLDivElement>(null);
   const newestWarning = warnings?.at(-1)?.id;
   const newestWorktree = worktrees?.at(-1)?.id;
+  const restartText = restart?.map((notice) => notice.text).join("\n");
   useEffect(() => {
     if (stack.current) stack.current.scrollTop = stack.current.scrollHeight;
-  }, [newestWarning, newestWorktree, message, restart, star, antigravity, trust]);
+  }, [newestWarning, newestWorktree, message, restartText, star, antigravity, trust]);
   /* Issue #2555: the stack is a modal peer, reachable over the agent's pane.
      Show navigates to the dashboard and opens a dialog there, which is the way
      out of a pane but not of a dialog drawn above one, so it waits for those. */
   const showReachable = useNoOverlayAbove(OVERLAY_LAYER.pane);
-  if (!message && !warnings?.length && !restart && !worktrees?.length && !star && !antigravity && !trust) return null;
+  if (!message && !warnings?.length && !restart?.length && !worktrees?.length && !star && !antigravity && !trust) return null;
   return (
     <div className="toast-stack" ref={stack} {...NOTICE_PEER_PROPS}>
       {worktrees?.map((kept) => (
@@ -3496,26 +3514,26 @@ function Toast({ message, detail, onDismiss, warnings, onDismissWarning, restart
       ))}
       {/* PRD #1666 part 2 (G-fix7c): the agents a deck restart stopped, in a
           slot of its own so an action's sentence never replaces it unseen. */}
-      {restart && (
-        <div className="toast toast-restart" data-testid="restart-toast" role="status">
+      {restart?.map((notice, index) => (
+        <div key={notice.key} className="toast toast-restart" data-testid="restart-toast" role="status">
           <AlertTriangle size={15} />
           <div className="toast-body">
             {/* G-fix7d: every agent the notice names, unclamped — the last
                 ones are as much the point as the first — in a body that
                 scrolls when the list is long. `useRestartNotice` clamps each
                 name it takes. */}
-            <span>{sanitizeText(restart)}</span>
-            {/* PRD #1790 stage 2: the TUI's hint line, when a daemon lists interrupted work. */}
-            {restartInterrupted && (
+            <span>{sanitizeText(notice.text)}</span>
+            {/* PRD #1790 stage 2: the TUI's hint line, when a daemon lists interrupted work, once. */}
+            {restartInterrupted && index === restart.length - 1 && (
               <span className="toast-hint" data-testid="restart-toast-interrupted">
                 {restartInterrupted.text}{" "}
                 <button type="button" className="button secondary compact" data-testid="restart-toast-interrupted-show" disabled={!showReachable} onClick={() => VOICE_ACTIONS.showInterruptedWork.run(restartInterrupted.context, {})}>Show</button>
               </span>
             )}
           </div>
-          <button aria-label="Dismiss restart notice" onClick={onDismissRestart}><X size={14} /></button>
+          <button aria-label="Dismiss restart notice" onClick={notice.dismiss}><X size={14} /></button>
         </div>
-      )}
+      ))}
       {/* PRD #2174: Star's sentence, in a slot of its own so it never replaces an action's. */}
       {star && (
         <div className="toast" data-testid="star-toast" role="status">

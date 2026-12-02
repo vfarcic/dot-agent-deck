@@ -17,17 +17,27 @@ function clampNames({ label, role, orchestration }: StoppedAgent): StoppedAgent 
  * gone from the fleet, and an open pane of one closes on its own; this says
  * why. Held until dismissed (G-fix7d): the agents a later restart stops join
  * the notice rather than replace the ones the user has not acknowledged, as
- * in the TUI (CLAUDE.md rule 22).
+ * in the TUI (CLAUDE.md rule 22). `without` leaves out the decks whose own
+ * daemon says what it brought back, and `dismiss` drops the named decks'
+ * agents only (PR #2646 review G2).
  */
-export function useRestartNotice(fleet: DeckFleet): { notice?: string; dismiss: () => void } {
+export function useRestartNotice(fleet: DeckFleet): { notice: (without: ReadonlySet<string>) => string | undefined; dismiss: (which: (deckId: string) => boolean) => void } {
   const held = useRef<HeldListings>(new Map());
   // voice-registry-exempt: the agents the restart notice names, reporting what deck restarts stopped
-  const [stopped, setStopped] = useState<readonly StoppedAgent[]>([]);
+  const [stopped, setStopped] = useState<readonly { deckId: string; agent: StoppedAgent }[]>([]);
   useEffect(() => {
-    const { held: next, stopped: more } = observeRestarts(held.current, fleet);
+    const next = observeRestarts(held.current, fleet).held;
+    const more = fleet.flatMap((deck) => {
+      const deckId = deck.connection.deckId;
+      return deckId === undefined ? [] : observeRestarts(held.current, [deck]).stopped.map((agent) => ({ deckId, agent: clampNames(agent) }));
+    });
     held.current = next;
-    if (more.length > 0) setStopped((shown) => [...shown, ...more.map(clampNames)]);
+    if (more.length > 0) setStopped((shown) => [...shown, ...more]);
   }, [fleet]);
-  const dismiss = useCallback(() => setStopped([]), []);
-  return { notice: stopped.length > 0 ? agentsStoppedByRestartNotice(stopped) : undefined, dismiss };
+  const notice = useCallback((without: ReadonlySet<string>) => {
+    const named = stopped.filter(({ deckId }) => !without.has(deckId)).map(({ agent }) => agent);
+    return named.length > 0 ? agentsStoppedByRestartNotice(named) : undefined;
+  }, [stopped]);
+  const dismiss = useCallback((which: (deckId: string) => boolean) => setStopped((shown) => shown.filter(({ deckId }) => !which(deckId))), []);
+  return { notice, dismiss };
 }

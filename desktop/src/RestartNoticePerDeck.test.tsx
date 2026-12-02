@@ -1,0 +1,88 @@
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { createFixtureSnapshot } from "./data/fixture";
+import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures, LOCAL_ENDPOINT_SELECTION, type DesktopSettingsDto } from "./lib/bridge";
+import { AGENTS_STOPPED_BY_RESTART, AUTO_RESTORE_CONVERSATIONS } from "./lib/agentIdentity";
+import type { AgentSession, DeckRuntimeState, DeckSnapshot } from "./types";
+
+vi.mock("./components/TerminalViewport", () => ({
+  TerminalViewport: ({ agentId }: { agentId: string }) => <pre data-testid={`terminal-${agentId}`}>terminal</pre>,
+}));
+
+import { DeckShell } from "./App";
+
+/**
+ * PR #2646 review G2 — the restart notice, per deck: what one deck's daemon
+ * says it brought back neither hides nor dismisses another deck's stopped
+ * agents.
+ */
+function deckOf(deckId: string, process: string, name: string): DeckSnapshot {
+  const snapshot = createFixtureSnapshot("connected");
+  return {
+    ...snapshot,
+    connection: { ...snapshot.connection, deckId, incarnation: process },
+    agents: [{ ...snapshot.agents[0], id: "1", daemonId: deckId, displayName: name, tab: { kind: "dashboard" }, incarnation: process } as AgentSession],
+  };
+}
+
+function runtimeOf(decks: DeckSnapshot[], auto?: { deckId: string; instance: string; name: string }): DeckRuntimeState {
+  const settings: DesktopSettingsDto = { ...structuredClone(DEFAULT_DESKTOP_SETTINGS), endpoints: { remote: [], selection: LOCAL_ENDPOINT_SELECTION } };
+  return {
+    mode: "live",
+    desktopFeatures: fixtureDesktopFeatures("?experimental=1"),
+    terminalData: {},
+    clearError: vi.fn(),
+    runAction: vi.fn(async () => ({ ok: true })),
+    sendTerminalInput: vi.fn(async () => undefined),
+    resizeTerminal: vi.fn(async () => undefined),
+    setShownTerminals: vi.fn(async () => undefined),
+    reconnect: vi.fn(async () => undefined),
+    listProjects: vi.fn(async () => ({ projects: [] })),
+    resolveProject: vi.fn(async () => { throw new Error("unresolved"); }),
+    setZoom: vi.fn(async (level: number) => level),
+    getSettings: vi.fn(async () => ({ settings: structuredClone(settings), path: "/tmp/desktop.toml" })),
+    saveSettings: vi.fn(async (next: DesktopSettingsDto) => structuredClone(next)),
+    snapshot: decks[0],
+    fleet: decks,
+    ...(auto ? { interruptedWork: { decks: { [auto.deckId]: { instance: auto.instance, list: { items: [], auto_restore: { process: auto.instance, phase: "settled", claimed: [], outcomes: [{ attempt: "r/1", name: auto.name, outcome: "restored" }] } } } } } } : {}),
+  } as unknown as DeckRuntimeState;
+}
+
+const before = [deckOf("deck-a", "a-1", "alpha"), deckOf("deck-b", "b-1", "bravo")];
+/** Both decks restarted; deck B's daemon brought its agent back, deck A's says nothing. */
+const after = [deckOf("deck-a", "a-2", "alpha-new"), deckOf("deck-b", "b-2", "bravo")];
+const autoB = { deckId: "deck-b", instance: "b-2", name: "bravo" };
+const stoppedA = `${AGENTS_STOPPED_BY_RESTART}: alpha.`;
+const backB = `${AUTO_RESTORE_CONVERSATIONS}: bravo.`;
+const toasts = () => screen.queryAllByTestId("restart-toast").map((toast) => toast.textContent ?? "");
+const dismiss = (words: string) => {
+  const toast = screen.getAllByTestId("restart-toast").find((one) => one.textContent?.includes(words));
+  fireEvent.click(within(toast as HTMLElement).getByRole("button", { name: "Dismiss restart notice" }));
+};
+
+describe("the restart notice of several decks", () => {
+  beforeEach(() => window.localStorage.clear());
+
+  async function restarted() {
+    const view = render(<DeckShell runtime={runtimeOf(before)} initialView={{ kind: "overview" }} />);
+    await act(async () => { view.rerender(<DeckShell runtime={runtimeOf(after, autoB)} initialView={{ kind: "overview" }} />); });
+    return view;
+  }
+
+  /** Scenario: two decks restart, and only deck B's daemon brought its agent back. The app shows deck B's outcomes and, beside them, that deck A's agent was stopped; deck B's agent is not called stopped. */
+  it("shows one deck's outcomes beside another's stopped agents", async () => {
+    await restarted();
+    expect(toasts().join("\n")).toContain(stoppedA);
+    expect(toasts().join("\n")).toContain(backB);
+    expect(toasts().join("\n")).not.toMatch(/were stopped: [^.]*bravo/);
+  });
+
+  /** Scenario: with both notices up, dismissing deck B's outcomes leaves deck A's stopped agent on screen, and dismissing deck A's leaves deck B's outcomes. Deck B's dismissed outcomes do not turn its agents into stopped ones. */
+  it.each([[backB, stoppedA], [stoppedA, backB]])("dismisses only the notice pressed (%s)", async (pressed, left) => {
+    const view = await restarted();
+    dismiss(pressed);
+    await act(async () => { view.rerender(<DeckShell runtime={runtimeOf(after, autoB)} initialView={{ kind: "overview" }} />); });
+    expect(toasts()).toHaveLength(1);
+    expect(toasts()[0]).toContain(left);
+  });
+});

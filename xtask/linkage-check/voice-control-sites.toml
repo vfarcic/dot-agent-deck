@@ -107,8 +107,8 @@ reason = "Dismisses the status toast: a dismissal."
 [[site]]
 file = "desktop/src/App.tsx"
 handler = "onClick"
-code = "onDismissRestart"
-reason = "Dismisses the toast naming the agents a deck restart stopped: a dismissal."
+code = "notice.dismiss"
+reason = "Dismisses one restart notice (the agents a deck restart stopped, or what a deck brought back after it): a dismissal."
 
 [[site]]
 file = "desktop/src/App.tsx"
