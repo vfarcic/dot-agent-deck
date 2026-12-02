@@ -322,7 +322,7 @@ pub enum Edit {
 }
 
 /// A terminal report or reply a client forwards through the input channel:
-/// D3's focus and SGR mouse reports, and D3′'s DA1, OSC 10/11 colour and
+/// D3's focus and SGR mouse reports, and D3′'s DA1, DA2, DECRQM, OSC 10/11 colour and
 /// CPR replies (a CPR reply only when it can't be a modified F3, issue #2467;
 /// `super::query_ledger::QueryKind::exempt_reply`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -338,6 +338,10 @@ pub enum Report {
     Cpr { row: u16, col: u16 },
     /// `CSI ? … c`
     Da1,
+    /// `CSI > … c`
+    Da2,
+    /// `CSI ? mode ; state $ y`, `state` 0 to 4: a DECRQM reply.
+    Decrpm { mode: u16 },
     /// `OSC 10 ; rgb:h/h/h` or `OSC 11 ; …`, ended by BEL or ST, each
     /// channel one to four hex digits.
     OscColour {
@@ -837,9 +841,6 @@ fn report_of(token: &Token<'_>) -> Option<Report> {
 }
 
 fn csi_report(csi: &Csi<'_>) -> Option<Report> {
-    if !csi.intermediates.is_empty() {
-        return None;
-    }
     let values: Option<Vec<u16>> = csi
         .params()
         .map(|p| {
@@ -852,12 +853,22 @@ fn csi_report(csi: &Csi<'_>) -> Option<Report> {
         })
         .collect();
     let values = values?;
+    if csi.intermediates == b"$" {
+        return match (csi.private, csi.final_byte, values.as_slice()) {
+            (Some(b'?'), b'y', &[mode, 0..=4]) => Some(Report::Decrpm { mode }),
+            _ => None,
+        };
+    }
+    if !csi.intermediates.is_empty() {
+        return None;
+    }
     match (csi.private, csi.final_byte, values.as_slice()) {
         (None, b'I', []) => Some(Report::FocusIn),
         (None, b'O', []) => Some(Report::FocusOut),
         (Some(b'<'), b'M' | b'm', [_, x, y]) if *x > 0 && *y > 0 => Some(Report::SgrMouse),
         (None, b'R', &[row, col]) if row > 0 && col > 0 => Some(Report::Cpr { row, col }),
         (Some(b'?'), b'c', [_, ..]) => Some(Report::Da1),
+        (Some(b'>'), b'c', [_, ..]) => Some(Report::Da2),
         _ => None,
     }
 }

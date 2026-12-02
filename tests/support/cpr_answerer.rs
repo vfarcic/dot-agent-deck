@@ -17,14 +17,27 @@ use std::time::Duration;
 pub struct CprAnswerer {
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     answered: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    replies: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+    streaming: std::sync::Arc<std::sync::atomic::AtomicBool>,
     size: std::sync::Arc<std::sync::Mutex<(u16, u16)>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl CprAnswerer {
     /// Attach to `agent` on `socket` with a terminal model of `rows` ×
-    /// `cols`, and answer from now on.
+    /// `cols`, and answer cursor position queries from now on.
     pub fn attach(socket: &std::path::Path, agent: &str, rows: u16, cols: u16) -> Self {
+        Self::attach_answering(socket, agent, rows, cols, &[])
+    }
+
+    /// [`Self::attach`], also answering each query in `fixed` with its reply.
+    pub fn attach_answering(
+        socket: &std::path::Path,
+        agent: &str,
+        rows: u16,
+        cols: u16,
+        fixed: &'static [(&'static [u8], &'static str)],
+    ) -> Self {
         use dot_agent_deck::daemon_protocol::{
             AttachRequest, KIND_REQ, KIND_STREAM_IN, KIND_STREAM_OUT,
         };
@@ -51,6 +64,10 @@ impl CprAnswerer {
             .unwrap();
         let stop = Arc::new(AtomicBool::new(false));
         let answered = Arc::new(AtomicUsize::new(0));
+        let replies = Arc::new(Mutex::new(Vec::new()));
+        let replies_t = replies.clone();
+        let streaming = Arc::new(AtomicBool::new(false));
+        let streaming_t = streaming.clone();
         let size = Arc::new(Mutex::new((rows, cols)));
         let (stop_t, answered_t, size_t) = (stop.clone(), answered.clone(), size.clone());
         let thread = std::thread::spawn(move || {
@@ -87,6 +104,7 @@ impl CprAnswerer {
                     if kind != KIND_STREAM_OUT {
                         continue;
                     }
+                    streaming_t.store(true, Ordering::Relaxed);
                     let wanted = *size_t.lock().unwrap();
                     if wanted != model_size {
                         dot_agent_deck::vt_grid::set_size(model.screen_mut(), wanted.0, wanted.1);
@@ -100,14 +118,17 @@ impl CprAnswerer {
                     joined.extend_from_slice(&body);
                     let mut fed = fed_from;
                     let mut at = 0;
-                    while let Some(found) = find_cpr(&joined[at..]) {
+                    while let Some(found) = find_query(&joined[at..], fixed) {
                         let end = at + found.1;
                         if end > fed {
                             model.process(&joined[fed..end]);
                             fed = end;
                         }
                         let (row, col) = model.screen().cursor_position();
-                        let reply = format!("\x1b[{};{}R", row + 1, col + 1);
+                        let reply = found
+                            .2
+                            .map(str::to_owned)
+                            .unwrap_or_else(|| format!("\x1b[{};{}R", row + 1, col + 1));
                         let mut header = [0u8; 5];
                         header[0] = KIND_STREAM_IN;
                         header[1..].copy_from_slice(&(reply.len() as u32).to_be_bytes());
@@ -116,17 +137,18 @@ impl CprAnswerer {
                         {
                             return;
                         }
+                        replies_t.lock().unwrap().push(reply);
                         answered_t.fetch_add(1, Ordering::Relaxed);
                         at = end;
                     }
                     if fed < joined.len() {
                         model.process(&joined[fed..]);
                     }
-                    let keep = joined.len().saturating_sub(5).max(at);
+                    let keep = joined.len().saturating_sub(12).max(at);
                     tail = joined[keep..].to_vec();
                     // Bytes already fed must not be fed again: keep them only
                     // to find a split query, then skip them next time.
-                    tail = if find_cpr_prefix(&tail) {
+                    tail = if ends_in_query_prefix(&tail, fixed) {
                         tail
                     } else {
                         Vec::new()
@@ -137,6 +159,8 @@ impl CprAnswerer {
         Self {
             stop,
             answered,
+            replies,
+            streaming,
             size,
             thread: Some(thread),
         }
@@ -145,6 +169,16 @@ impl CprAnswerer {
     /// How many queries it has answered.
     pub fn answered(&self) -> usize {
         self.answered.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Whether the pane's output has reached it.
+    pub fn streaming(&self) -> bool {
+        self.streaming.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// The replies it has sent, in order.
+    pub fn replies(&self) -> Vec<String> {
+        self.replies.lock().unwrap().clone()
     }
 
     /// The pane's terminal is now `rows` × `cols`.
@@ -162,22 +196,34 @@ impl Drop for CprAnswerer {
     }
 }
 
-/// The first cursor position query in `bytes`: its start and end.
-fn find_cpr(bytes: &[u8]) -> Option<(usize, usize)> {
-    for (query, len) in [(&b"\x1b[6n"[..], 4), (&b"\x1b[?6n"[..], 5)] {
-        if let Some(i) = bytes.windows(len).position(|w| w == query) {
-            return Some((i, i + len));
-        }
-    }
-    None
+const CPR_QUERIES: [&[u8]; 2] = [b"\x1b[6n", b"\x1b[?6n"];
+
+/// The first query in `bytes`: its start, its end, and its fixed reply (a
+/// cursor position query has none).
+fn find_query(
+    bytes: &[u8],
+    fixed: &'static [(&'static [u8], &'static str)],
+) -> Option<(usize, usize, Option<&'static str>)> {
+    CPR_QUERIES
+        .iter()
+        .map(|query| (*query, None))
+        .chain(fixed.iter().map(|(query, reply)| (*query, Some(*reply))))
+        .filter_map(|(query, reply)| {
+            let at = bytes.windows(query.len()).position(|w| w == query)?;
+            Some((at, at + query.len(), reply))
+        })
+        .min_by_key(|(at, ..)| *at)
 }
 
 /// Whether `tail` ends with the start of a query, which the next frame may
 /// complete.
-fn find_cpr_prefix(tail: &[u8]) -> bool {
+fn ends_in_query_prefix(tail: &[u8], fixed: &[(&[u8], &str)]) -> bool {
     tail.iter().rposition(|b| *b == 0x1b).is_some_and(|i| {
         let rest = &tail[i..];
-        (b"\x1b[6n".starts_with(rest) && rest.len() < 4)
-            || (b"\x1b[?6n".starts_with(rest) && rest.len() < 5)
+        CPR_QUERIES
+            .iter()
+            .copied()
+            .chain(fixed.iter().map(|(query, _)| *query))
+            .any(|query| query.len() > rest.len() && query.starts_with(rest))
     })
 }
