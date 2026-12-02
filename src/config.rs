@@ -3578,6 +3578,24 @@ pub(crate) fn give_folder_the_private_group(folder: &Path) -> Option<u32> {
     Some(gid)
 }
 
+/// Test support for a test that regroups a config's folder with
+/// [`give_folder_a_shared_group`] or [`give_folder_the_private_group`]: give
+/// `file` the group a new file in its folder gets now, as a config first
+/// saved in the regrouped folder would have. The strict writer refuses a swap
+/// that would change the config's group, and its replacement takes that
+/// group: the folder's on macOS (BSD semantics), the process's on Linux unless
+/// the folder is setgid. Without this, every save after a regroup is refused
+/// on macOS for the group rather than for what the test is about.
+#[cfg(all(test, unix))]
+pub(crate) fn give_file_the_group_new_files_get(file: &Path) {
+    use std::os::unix::fs::MetadataExt as _;
+    let probe = file.with_file_name("group-probe");
+    std::fs::write(&probe, "").unwrap();
+    let gid = std::fs::metadata(&probe).unwrap().gid();
+    std::fs::remove_file(&probe).unwrap();
+    std::os::unix::fs::chown(file, None, Some(gid)).unwrap();
+}
+
 /// Serializes tests that mutate `DOT_AGENT_DECK_STATE_DIR` /
 /// `XDG_STATE_HOME` / `HOME`. Rust runs unit tests in parallel and these are
 /// process-global, so any test that wants to observe a specific value of

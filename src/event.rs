@@ -821,6 +821,47 @@ impl GenerationVerdict {
 /// `changelog.d/243.breaking.md`.
 pub const SESSION_START_ORIGIN_METADATA_KEY: &str = "session_start_origin";
 
+/// Issue #2495: the conversation id the agent itself resumes by, for an agent
+/// whose event `session_id` is not that id. Pi's events are keyed on
+/// `<pane>-session` (`crate::hook::build_agent_event_cli`), and the deck's
+/// OpenCode plugin files every later session in a folder under the folder's
+/// first one, so neither `session_id` names the conversation to resume. The
+/// Pi extension sends Pi's own session id with `agent-event --agent-session`,
+/// and the OpenCode plugins send the root session's raw id as the payload's
+/// `agent_session`; [`agent_session`] reads it back.
+///
+/// The daemon records it, not `session_id`, as the attempt's session for
+/// those two agents (`crate::work_tracking::conversation_of`). It is held to
+/// the same provenance as the event's `session_id`: only an attested report
+/// of the pane's own agent is recorded. Additive: an older daemon ignores the
+/// key, and a report without it records no session for Pi or OpenCode.
+pub const AGENT_SESSION_METADATA_KEY: &str = "agent_session";
+
+/// The longest [`AGENT_SESSION_METADATA_KEY`] value the deck accepts.
+pub const MAX_AGENT_SESSION_BYTES: usize = 128;
+
+/// `id` as an [`AGENT_SESSION_METADATA_KEY`] value, or `None` when it is
+/// empty, longer than [`MAX_AGENT_SESSION_BYTES`], or holds anything but
+/// ASCII letters, digits, `-` and `_` (the ids Pi and OpenCode report, and
+/// nothing a shell or a terminal reads specially).
+pub fn plausible_agent_session(id: &str) -> Option<&str> {
+    (!id.is_empty()
+        && id.len() <= MAX_AGENT_SESSION_BYTES
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+    .then_some(id)
+}
+
+/// The conversation id `event` carries under [`AGENT_SESSION_METADATA_KEY`],
+/// when it is a plausible one ([`plausible_agent_session`]).
+pub fn agent_session(event: &AgentEvent) -> Option<&str> {
+    event
+        .metadata
+        .get(AGENT_SESSION_METADATA_KEY)
+        .and_then(|id| plausible_agent_session(id))
+}
+
 /// The [`SESSION_START_ORIGIN_METADATA_KEY`] value meaning "this `SessionStart`
 /// was emitted by `dot-agent-deck wrap` right after `fork`/`exec`, purely to
 /// surface the dashboard card for a slow-booting agent" (PRD #225 M3). It does

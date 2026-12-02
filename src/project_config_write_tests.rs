@@ -644,6 +644,7 @@ fn a_project_folder_writable_only_by_the_private_group_is_saved_to() {
     std::fs::set_permissions(&project.dir, std::fs::Permissions::from_mode(0o775)).unwrap();
     match crate::config::give_folder_the_private_group(&project.dir) {
         Some(_) => {
+            crate::config::give_file_the_group_new_files_get(&project.path());
             project
                 .write("mixed", &[edit("coder", "claude --model opus")])
                 .expect("a folder writable only by the user's private group is saved to");
