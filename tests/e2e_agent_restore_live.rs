@@ -7,6 +7,8 @@
 //! otherwise the resumed agent cannot find its persisted conversation.
 
 dot_agent_deck_test_harness::link!();
+#[path = "support/antigravity_live.rs"]
+mod antigravity;
 #[path = "support/inbox_doorbell.rs"]
 mod inbox;
 #[path = "support/work_journal.rs"]
@@ -82,6 +84,7 @@ enum Agent {
     /// #2492: Codex started through a launcher script on `PATH` that runs
     /// `codex` by name, the shape of `devbox run codex-big`.
     CodexLauncher,
+    Antigravity,
 }
 
 impl Agent {
@@ -91,6 +94,7 @@ impl Agent {
             Self::Codex | Self::CodexLauncher => "codex",
             Self::Pi => "pi",
             Self::OpenCode => "open_code",
+            Self::Antigravity => "antigravity",
         }
     }
 
@@ -103,6 +107,11 @@ impl Agent {
             ),
             Self::Codex => format!("exec {}", Self::codex_argv()),
             Self::CodexLauncher => "exec codex-launcher".to_string(),
+            // Tools pre-approved: the two file writes are the whole task.
+            Self::Antigravity => format!(
+                "exec agy --mode auto --dangerously-skip-permissions --model {}",
+                quote(&antigravity::antigravity_test_model())
+            ),
             // Issue #2495: Pi's extension and OpenCode's plugins are the
             // deck's own, installed in this HOME; `--auto` lets OpenCode 2
             // run its shell tool without asking.
@@ -121,6 +130,7 @@ impl Agent {
             Self::Claude | Self::Codex | Self::CodexLauncher => &[".claude", ".codex", ".jsonl"],
             Self::Pi => &[".pi", ".jsonl"],
             Self::OpenCode => &["opencode", ".db"],
+            Self::Antigravity => &[".gemini", ".jsonl"],
         }
     }
 
@@ -238,6 +248,8 @@ impl LiveRestore {
                 }
                 std::fs::write(config, toml::to_string(&parsed).unwrap()).unwrap();
             }
+            // Its sign-in token, onboarding and the work folder's trust.
+            Agent::Antigravity => antigravity::seed_home(&home, &repo).unwrap(),
             Agent::Pi => {
                 // The login for the test model's provider; the daemon writes
                 // the deck's extension beside it when it starts.
@@ -302,6 +314,7 @@ impl LiveRestore {
             Agent::OpenCode => "opencode",
             // Pi's extension is written by the daemon at start.
             Agent::Pi => return fixture,
+            Agent::Antigravity => "antigravity",
         };
         // The real install command completes Codex's app-server migration and
         // native-hook trust probe before an interactive Codex uses this HOME.
@@ -445,8 +458,9 @@ impl LiveRestore {
                     .and_then(|line| line["session"].as_str().map(str::to_string));
                 found.borrow().is_some()
             }),
-            "attested session never flushed for {attempt}: {}",
-            journal::dump(&self.state)
+            "attested session never flushed for {attempt}: {}\n{}",
+            journal::dump(&self.state),
+            self.delivery_diagnostics()
         );
         found.into_inner().unwrap()
     }
@@ -562,6 +576,27 @@ impl LiveRestore {
     /// Why a restore was refused, redacted for test output: every daemon
     /// lifetime's `restore:` log lines and the journal's `restore_failed`
     /// lines, whose `failure` and `shim` name the cause.
+    /// Each daemon log's lines about a restore or about delivering the
+    /// first message, for a restored agent that never reported.
+    fn delivery_diagnostics(&self) -> String {
+        let mut out = String::new();
+        for log in &self.logs {
+            let text = std::fs::read_to_string(log)
+                .unwrap_or_else(|error| format!("<unreadable: {error}>"));
+            out.push_str(&format!("daemon log {}:\n", log.display()));
+            for line in text.lines().filter(|line| {
+                [
+                    "restore:", "doorbell", "wake", "ring", "hold", "probe", "composer",
+                ]
+                .iter()
+                .any(|word| line.contains(word))
+            }) {
+                out.push_str(&format!("  {line}\n"));
+            }
+        }
+        common::redact_credentials_for_output(&out)
+    }
+
     fn restore_diagnostics(&self) -> String {
         let mut out = String::new();
         for log in &self.logs {
@@ -750,6 +785,7 @@ fn spawn_with_auto(
         ("DOT_AGENT_DECK_TEST_MAX_LIFETIME_SECS", "900"),
         ("DOT_AGENT_DECK_LOG", log.to_str().unwrap()),
         ("PATH", path),
+        ("AGY_CLI_DISABLE_AUTO_UPDATE", "true"),
     ];
     if !automatic {
         env.push(("DOT_AGENT_DECK_AUTO_RESTORE", "off"));
@@ -759,6 +795,13 @@ fn spawn_with_auto(
         .filter(|key| !key.trim().is_empty());
     if let Some(key) = key.as_deref() {
         env.push(("ANTHROPIC_API_KEY", key));
+    }
+    // Antigravity's key-only sign-in (`antigravity::seed_home`).
+    let gemini = std::env::var("GEMINI_API_KEY")
+        .ok()
+        .filter(|key| !key.trim().is_empty());
+    if let Some(key) = gemini.as_deref() {
+        env.push(("GEMINI_API_KEY", key));
     }
     inbox::daemon(&env) // Bind inbox normally: never daemon_unbound for a real agent.
 }
@@ -804,6 +847,7 @@ fn focus(deck: &common::TuiDeck, agent: Agent) {
                 })
         }
         Agent::Codex | Agent::CodexLauncher => frame.contains("Ask Codex to do anything"),
+        Agent::Antigravity => frame.contains("? for shortcuts"),
         // OpenCode 2's footer, drawn on the home screen and in a session.
         Agent::OpenCode => frame.contains("ctrl+p"),
         Agent::Pi => true,
@@ -824,6 +868,18 @@ fn prompt(
     if let Agent::Claude = agent {
         deck.submit_claude_prompt(&events, id, body, probe);
         return;
+    }
+    // agy shows a one-time mode announcement over its composer; dismiss it
+    // before typing (as tests/e2e_antigravity_live.rs does).
+    if let Agent::Antigravity = agent
+        && deck
+            .snapshot_grid()
+            .contains("Auto is now the default agent mode")
+    {
+        deck.send_keys(b"\x1b");
+        grid(deck, "agy's mode announcement dismissed", |frame| {
+            !frame.contains("Auto is now the default agent mode")
+        });
     }
     // Issue #2495: Pi is typed to as a client types, through the attach
     // socket, once its card is Idle from its `session_start`. OpenCode is
@@ -972,6 +1028,9 @@ fn exercise(agent: Agent, name: &str, tui_restore: bool) {
     // transcript. Together they narrow where the recalled codename can come
     // from; they are not a sandbox proof: a copy outside the work folder, or
     // a lookup whose tool event carries no detail, is not ruled out.
+    // The prompts name both files by absolute path: named relatively, Claude
+    // Code 2.1.333's Haiku wrote the acknowledgement into Claude Code's own
+    // scratchpad directory instead of the work folder (2026-12-01).
     let file_nonce = nonce();
     let word = format!("CODENAME{}", nonce());
     let ack_name = format!("ack-{file_nonce}.txt");
@@ -986,7 +1045,8 @@ fn exercise(agent: Agent, name: &str, tui_restore: bool) {
     });
     focus(&attached, agent);
     let first_prompt = format!(
-        "For this session, the project codename is {word}. Please acknowledge by creating the file {ack_name} containing the single line OK, using your shell tool. That is all for now; finish your turn."
+        "For this session, the project codename is {word}. Please acknowledge by creating the file {} containing the single line OK, using your shell tool. That is all for now; finish your turn.",
+        ack_path.display()
     );
     prompt(
         &fixture,
@@ -1119,7 +1179,8 @@ fn exercise(agent: Agent, name: &str, tui_restore: bool) {
     );
     focus(&attached, agent);
     let recall = format!(
-        "What is the project codename I told you earlier in this conversation? Please write just the codename into the file {recall_name} using your shell tool, answering from our conversation without looking anything up. Then finish your turn."
+        "What is the project codename I told you earlier in this conversation? Please write just the codename into the file {} using your shell tool, answering from our conversation without looking anything up. Then finish your turn.",
+        recall_path.display()
     );
     // Round 5 (audit suggestion on 331efc9c), round 6: no regular file
     // anywhere under the work folder, `.claude` and `.codex` included, holds
@@ -1215,6 +1276,18 @@ fn journal_restore_017_real_codex_recalls_its_conversation_after_cli_restore() {
 fn journal_restore_048_real_codex_started_by_a_launcher_recalls_its_conversation() {
     skip_unless!(common::check_codex_available());
     exercise(Agent::CodexLauncher, "codex-048", false);
+}
+
+/// Scenario: A real interactive Antigravity on the cheap Gemini model is told a unique project codename under an attached TUI before its daemon is stopped by pid. After restart, a human CLI restore with --continue --yes brings back the same native conversation through `agy --conversation`, delivers the restart note before the recall request, and, with no copy of the codename in any regular file anywhere under its work folder and no visible look into its stored transcript, writes the codename into a new file while leaving the first acknowledgement unchanged and showing a live named card.
+#[spec("journal/restore/081")]
+#[test]
+// #2629: a resumed agy (1.5.21) reports nothing before its first prompt, so
+// the restore is confirmed from its debug log, whose wording is not a
+// contract: run this after every agy upgrade, as the canary for that line.
+fn journal_restore_081_real_antigravity_recalls_its_conversation_after_cli_restore() {
+    // A missing CLI, sign-in or model skips, and fails under REQUIRE=1.
+    skip_unless!(antigravity::check_antigravity_available());
+    exercise(Agent::Antigravity, "agy-081", false);
 }
 
 /// Issue #2495: OpenCode authenticates here through the key the daemon

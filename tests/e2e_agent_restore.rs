@@ -4497,3 +4497,356 @@ fn journal_restore_047_a_blank_codex_is_never_taken_for_a_restored_one() {
     assert_eq!(failed["shim"], "resumed", "the shim did apply it: {failed}");
     assert_eq!(decks.item_for(&attempt)["id"], id, "the item stays listed");
 }
+
+// #2629: a synthetic `agy`. Like `agy` 1.5.21, a resumed one sends no hook
+// before a prompt, and writes to the file `--log-file` names (made empty
+// first, as `agy` does) `Resuming conversation <id>` for a conversation it
+// has, or `Conversation <id> not found, ignoring --conversation flag` for
+// one it does not, and then runs on blank. Resumed, it sends a second later
+// the `PreInvocation` its first prompt would, naming the conversation. It has a conversation when a
+// file of that name is in `agy-conversations` in the sentinel root, which
+// its first, fresh start creates; that start reports its conversation
+// through a hook, as the first prompt would. With `drop-resume` in the
+// sentinel root it ignores its arguments, `--conversation` and `--log-file`
+// among them, and starts blank, as a wrapper of the user's that drops its
+// arguments would.
+const AGY_STAND_IN: &str = r#"#!/usr/bin/env python3
+import json, os, select, signal, subprocess, sys, tty
+root = __ROOT__
+deck = __DECK__
+signal.signal(signal.SIGALRM, lambda *_: os._exit(0))
+signal.alarm(180)
+args = sys.argv[1:]
+def option(names):
+    found = None
+    at = 0
+    while at < len(args):
+        arg = args[at]
+        if arg == '--' or not arg.startswith('-'):
+            break
+        name, eq, value = arg.lstrip('-').partition('=')
+        if name in names:
+            found = value if eq else (args[at + 1] if at + 1 < len(args) else None)
+        if not eq and name in ('conversation', 'log-file', 'model', 'mode'):
+            at += 1
+        at += 1
+    return found
+agent = os.environ['DOT_AGENT_DECK_AGENT_ID']
+pane = os.environ['DOT_AGENT_DECK_PANE_ID']
+known = os.path.join(root, 'agy-conversations')
+dropped = os.path.exists(os.path.join(root, 'drop-resume'))
+log_file = None if dropped else option(('log-file',))
+log = open(log_file, 'w') if log_file else None
+def glog(level, where, message):
+    if log:
+        log.write(level + '1202 13:34:50.404219       1 ' + where + '] ' + message + '\n')
+        log.flush()
+glog('I', 'resolver.go:111', 'Model resolved via default')
+asked = None if dropped else option(('conversation',))
+session = None
+if asked:
+    if os.path.exists(os.path.join(known, asked)):
+        session = asked
+        glog('I', 'common.go:496', 'Resuming conversation ' + asked)
+    else:
+        glog('I', 'server.go:3640', 'GetConversationDetail: conversation ' + asked + ' not found locally, searching fallback import dirs')
+        glog('W', 'projectresolve.go:78', 'Conversation ' + asked + ' not found, ignoring --conversation flag')
+fresh = asked is None and not dropped
+if fresh:
+    session = __SESSION__
+    os.makedirs(known, exist_ok=True)
+    open(os.path.join(known, session), 'w').close()
+record = {'agent':agent, 'pane':pane, 'pid':os.getpid(), 'cwd':os.getcwd(),
+          'argv':args, 'session':session, 'log_file':log_file,
+          'resume_env':[k for k in ['DOT_AGENT_DECK_RESUME_AGENT',
+              'DOT_AGENT_DECK_RESUME_SESSION', 'DOT_AGENT_DECK_RESUME_TOKEN'] if k in os.environ]}
+tmp = os.path.join(root, 'restore-argv-' + pane + '.json.tmp')
+with open(tmp, 'w') as f:
+    json.dump(record, f)
+os.replace(tmp, os.path.join(root, 'restore-argv-' + pane + '.json'))
+if fresh:
+    payload = {'hookEventName':'SessionStart', 'conversationId':session,
+               'cwd':os.getcwd(), 'workspacePaths':[os.getcwd()],
+               'lastUserInput':'start', 'modelName':'restore-synthetic'}
+    hook = subprocess.run([deck, 'hook', '--agent', 'antigravity'],
+                          input=json.dumps(payload).encode(), capture_output=True, timeout=8)
+    if hook.returncode:
+        sys.stderr.buffer.write(hook.stderr)
+        sys.exit(97)
+open(os.path.join(root, 'ready-' + pane), 'w').close()
+tty.setraw(0)
+os.write(1, '> \r\n? for shortcuts\r\n'.encode())
+import time
+prompt_at = time.time() + 1 if session and not fresh else None
+while True:
+    if select.select([0], [], [], 0.05)[0] and not os.read(0, 4096):
+        break
+    # A resumed agy's first hook is its first prompt's PreInvocation, naming
+    # the conversation; it sends no SessionStart. Sent a second after the
+    # resume, as the restart note's prompt would.
+    if prompt_at and time.time() >= prompt_at:
+        prompt_at = None
+        payload = {'hookEventName':'PreInvocation', 'conversationId':session,
+                   'cwd':os.getcwd(), 'workspacePaths':[os.getcwd()],
+                   'lastUserInput':'the restart note', 'modelName':'restore-synthetic'}
+        subprocess.run([deck, 'hook', '--agent', 'antigravity'],
+                       input=json.dumps(payload).encode(), capture_output=True, timeout=8)
+"#;
+
+impl Decks {
+    /// #2629: an `agy` stand-in in the fixture's `bin` ([`AGY_STAND_IN`]),
+    /// and a launcher script `agy-launcher` that starts `agy` by name with
+    /// arguments of its own, `extra` among them, as a `devbox run` script
+    /// would.
+    fn install_agy(&self, extra: &str) {
+        let script = AGY_STAND_IN
+            .replace("__ROOT__", &serde_json::to_string(&self.root).unwrap())
+            .replace(
+                "__DECK__",
+                &serde_json::to_string(common::contained_deck_binary()).unwrap(),
+            )
+            .replace("__SESSION__", &serde_json::to_string(SESSION).unwrap());
+        for (name, body) in [
+            ("agy", script),
+            (
+                "agy-launcher",
+                format!("#!/bin/sh\nexec agy --model restore-synthetic {extra} \"$@\"\n"),
+            ),
+        ] {
+            let path = self.bin.join(name);
+            std::fs::write(&path, body).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+    }
+
+    /// An Antigravity pane named `name` started through `agy-launcher` in
+    /// the repository, once its conversation is journalled; answers its
+    /// attempt.
+    fn start_agy(&self, name: &str) -> String {
+        let reply = inbox::attach(
+            &self.live,
+            json!({
+                "op":"start-agent",
+                "command":common::capability_export_command("exec agy-launcher"),
+                "cwd":self.repo, "display_name":name, "agent_type":"antigravity",
+                "rows":40, "cols":140, "env":[["DOT_AGENT_DECK_PANE_ID", name]]
+            }),
+        );
+        assert_eq!(reply["ok"], true, "fixture launch: {reply}");
+        let agent = string(&reply, "id");
+        let started = self.wait_start(name);
+        self.wait_journaled(&agent, &json!({"session": SESSION}));
+        assert_eq!(started["session"], SESSION, "premise: {started}");
+        string(&self.attempt(&agent), "attempt")
+    }
+
+    /// The start record of the one pane other than `first`.
+    fn restored_start(&self, first: &str) -> Value {
+        let starts = self.starts();
+        assert_eq!(starts.len(), 2, "restore launched once: {starts:?}");
+        starts.into_iter().find(|s| s["pane"] != first).unwrap()
+    }
+}
+
+/// Scenario: Start a scripted Antigravity through a launcher script that runs `agy` by name, then restart the daemon. Restore and continue resumes it with `--conversation <id>` and an owner-only `--log-file` the shim made beside its acknowledgement, and, although the resumed agy sends no hook before a prompt, confirms it from the `Resuming conversation <id>` line agy writes there, then delivers the restart note and removes the item. The resumed agy's first PreInvocation, with no SessionStart before it, records the conversation for the restored attempt.
+#[spec("journal/restore/082")]
+#[test]
+fn journal_restore_082_an_agy_restore_is_confirmed_from_its_debug_log() {
+    let mut decks = Decks::start();
+    decks.install_agy("");
+    let attempt = decks.start_agy("restore-agy-082");
+    decks.restart();
+    let item = decks.item_for(&attempt);
+    let id = string(&item, "id");
+    assert_eq!(
+        item["agents"][0]["restore"],
+        json!({"kind":"resume"}),
+        "Antigravity is offered a restore with its conversation: {item}"
+    );
+    let restored = decks.person(&["interrupted", "restore", &id, "--continue", "--yes"]);
+    exit(&restored, 0);
+    let resumed = decks.restored_start("restore-agy-082");
+    let argv = resumed["argv"].as_array().unwrap();
+    let log = Path::new(resumed["log_file"].as_str().expect("the shim named a log"));
+    assert_eq!(
+        argv[..4],
+        [
+            json!("--conversation"),
+            json!(SESSION),
+            json!("--log-file"),
+            json!(log)
+        ],
+        "the shim put the resume and its log in front: {resumed}"
+    );
+    assert!(
+        argv.contains(&json!("restore-synthetic")),
+        "the launcher's own arguments still reach agy: {resumed}"
+    );
+    assert_eq!(
+        log.parent().and_then(Path::file_name),
+        Some(std::ffi::OsStr::new("resume-acks")),
+        "beside the acknowledgement: {resumed}"
+    );
+    let mode = std::fs::metadata(log).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "the log is owner-only");
+    assert_eq!(resumed["session"], SESSION, "{resumed}");
+    assert_eq!(resumed["resume_env"], json!([]), "{resumed}");
+    decks.assert_first_message(&resumed, "restart note", CONTINUE_NOTE);
+    decks.assert_gone_from_list(&id);
+    // Its first prompt's PreInvocation, with no SessionStart before it,
+    // records the conversation for the restored attempt.
+    let pane = string(&resumed, "pane");
+    let restored_attempt = journal::wait_for(&decks.state, "the restored attempt", |lines| {
+        journal::find(lines, "attempt_started", |line| {
+            line["pane"] == pane.as_str()
+        })
+        .cloned()
+    });
+    let restored_attempt = string(&restored_attempt, "attempt");
+    journal::wait_for(
+        &decks.state,
+        "the restored attempt's conversation",
+        |lines| {
+            journal::find(lines, "attempt_session", |line| {
+                line["attempt"] == restored_attempt.as_str() && line["session"] == SESSION
+            })
+            .cloned()
+        },
+    );
+}
+
+/// Scenario: Start a scripted Antigravity, lose its stored conversation, and restart the daemon with a 60-second confirmation bound. Restore and continue resumes it, the resumed agy writes `Conversation <id> not found` to its debug log and runs on blank, and the restore gives up at that line, well before the bound: the blank agy is stopped before any message reaches it, the journal records `conversation_not_found`, and the item stays listed.
+#[spec("journal/restore/083")]
+#[test]
+fn journal_restore_083_an_agy_without_its_conversation_fails_at_once() {
+    let mut decks = Decks::start();
+    decks.install_agy("");
+    let attempt = decks.start_agy("restore-agy-083");
+    decks.restart_with(&[("DOT_AGENT_DECK_TEST_RESTORE_CONFIRM_SECS", "60")]);
+    std::fs::remove_file(decks.root.join("agy-conversations").join(SESSION)).unwrap();
+    let item = decks.item_for(&attempt);
+    let id = string(&item, "id");
+    let asked = std::time::Instant::now();
+    let reply = final_reply(&decks, restore_request(&id, &attempt));
+    let took = asked.elapsed();
+    assert_refused(&reply, &attempt, "not-resumed");
+    assert!(
+        took < Duration::from_secs(45),
+        "gave up at the log's line, not at the 60-second bound: {took:?}"
+    );
+    let resumed = decks.restored_start("restore-agy-083");
+    assert_eq!(
+        resumed["session"],
+        Value::Null,
+        "premise: it ran blank: {resumed}"
+    );
+    assert!(
+        common::wait_until(common::load_scaled(Duration::from_secs(10)), || {
+            common::agent_records_on(&decks.live.attach_socket).is_empty()
+        }),
+        "the blank agy is stopped"
+    );
+    assert!(decks.inbox(None).is_empty(), "nothing was sent to it");
+    let failed = journal::wait_for(&decks.state, "the failed restore", |lines| {
+        journal::find(lines, "restore_failed", |line| {
+            line["attempt"] == attempt.as_str()
+        })
+        .cloned()
+    });
+    assert_eq!(failed["failure"], "conversation_not_found", "{failed}");
+    assert_eq!(failed["shim"], "resumed", "the shim did apply it: {failed}");
+    assert_eq!(decks.item_for(&attempt)["id"], id, "the item stays listed");
+}
+
+/// Scenario: Start a scripted Antigravity through a launcher that passes its own relative `--log-file`, put a `Resuming conversation <id>` line in that log as an earlier run would leave it, restart the daemon, and make the next start ignore its arguments and come up blank, as a wrapper that drops them would. The shim adds no second `--log-file` and empties the user's log, so the earlier line is not read as this run's: the blank agy is never confirmed, is stopped before any message reaches it, and the item stays listed.
+#[spec("journal/restore/084")]
+#[test]
+fn journal_restore_084_an_agy_log_of_the_users_own_confirms_only_this_run() {
+    let mut decks = Decks::start();
+    decks.install_agy("--log-file agy-debug.log");
+    let attempt = decks.start_agy("restore-agy-084");
+    let own = decks.repo.join("agy-debug.log");
+    std::fs::write(
+        &own,
+        format!("I1202 13:34:50.404219       1 common.go:496] Resuming conversation {SESSION}\n"),
+    )
+    .unwrap();
+    decks.restart_with(&[("DOT_AGENT_DECK_TEST_RESTORE_CONFIRM_SECS", "4")]);
+    std::fs::write(decks.root.join("drop-resume"), "").unwrap();
+    let item = decks.item_for(&attempt);
+    let id = string(&item, "id");
+    let reply = final_reply(&decks, restore_request(&id, &attempt));
+    assert_refused(&reply, &attempt, "not-resumed");
+    let resumed = decks.restored_start("restore-agy-084");
+    let argv = resumed["argv"].as_array().unwrap();
+    assert_eq!(
+        argv.iter()
+            .filter(|a| a.as_str() == Some("--log-file"))
+            .count(),
+        1,
+        "the user's --log-file is the only one: {resumed}"
+    );
+    assert!(argv.contains(&json!("agy-debug.log")), "{resumed}");
+    assert_eq!(
+        resumed["log_file"],
+        Value::Null,
+        "premise: dropped: {resumed}"
+    );
+    assert!(
+        common::wait_until(common::load_scaled(Duration::from_secs(10)), || {
+            common::agent_records_on(&decks.live.attach_socket).is_empty()
+        }),
+        "the blank agy is stopped"
+    );
+    assert!(decks.inbox(None).is_empty(), "nothing was sent to it");
+    let failed = journal::wait_for(&decks.state, "the failed restore", |lines| {
+        journal::find(lines, "restore_failed", |line| {
+            line["attempt"] == attempt.as_str()
+        })
+        .cloned()
+    });
+    assert_eq!(failed["failure"], "timed_out", "{failed}");
+    assert_eq!(failed["shim"], "resumed", "{failed}");
+    let witnessed = std::fs::read_to_string(&own).unwrap();
+    assert!(
+        !witnessed.contains("Resuming conversation"),
+        "the earlier run's line was cleared: {witnessed:?}"
+    );
+    assert_eq!(decks.item_for(&attempt)["id"], id, "the item stays listed");
+}
+
+/// Scenario: Start a scripted Antigravity through a launcher script and restart the daemon with the automatic restore on. With its conversation stored, the new daemon brings it back by itself, confirmed from its debug log, and it receives only the Restore-only note; without it, the blank agy is stopped before any message reaches it, is not started over, and the item stays listed with Start over offered.
+#[spec("journal/restore/133")]
+#[test]
+fn journal_restore_133_an_automatic_agy_restore_goes_by_its_debug_log() {
+    for stored in [true, false] {
+        let mut decks = Decks::start();
+        decks.install_agy("");
+        let attempt = decks.start_agy("restore-agy-133");
+        if !stored {
+            std::fs::remove_file(decks.root.join("agy-conversations").join(SESSION)).unwrap();
+        }
+        decks.restart_auto(&[]);
+        let status = decks.auto_status("settled");
+        let outcome = &status["outcomes"][0];
+        let resumed = decks.restored_start("restore-agy-133");
+        if stored {
+            assert_eq!(outcome["outcome"], "restored", "{status}");
+            assert_eq!(resumed["session"], SESSION, "{resumed}");
+            decks.assert_first_message(&resumed, "restart note", ONLY_NOTE);
+            assert!(decks.list()["items"].as_array().unwrap().is_empty());
+            continue;
+        }
+        assert_eq!(outcome["outcome"], "not_restored", "{status}");
+        assert_eq!(outcome["reason"], "not-resumed", "{status}");
+        assert_eq!(resumed["session"], Value::Null, "premise: blank: {resumed}");
+        assert!(common::agent_records_on(&decks.live.attach_socket).is_empty());
+        assert!(decks.inbox(None).is_empty(), "nothing was sent to it");
+        let item = decks.item_for(&attempt);
+        assert_eq!(
+            item["agents"][0]["restore"],
+            json!({"kind":"start_over", "reason":"not-resumed"}),
+            "{item}"
+        );
+    }
+}

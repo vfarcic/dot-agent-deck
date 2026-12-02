@@ -224,12 +224,26 @@ fn journal_restore_070_pi_and_opencode_resume_by_their_own_session_id() {
     );
 }
 
-/// Scenario: List interrupted agents that cannot resume, a default shell among them, and list a team's roles and multi-attempt units. Fresh starts are offered for the unsupported single agents; team roles and units outside the single-agent scope say orchestration-later.
+/// Scenario: List interrupted agents that cannot resume, a default shell among them, and list a team's roles and multi-attempt units. Fresh starts are offered for the unsupported single agents, and an interrupted Antigravity is offered a resume; team roles and units outside the single-agent scope say orchestration-later.
 #[spec("journal/restore/002")]
 #[test]
 fn journal_restore_002_gaps_start_over_and_teams_wait_for_orchestration_restore() {
     use crate::event::AgentType;
-    for agent_type in [AgentType::Devin, AgentType::Antigravity, AgentType::None] {
+    // #2629: Antigravity resumes, confirmed from its debug log.
+    {
+        let mut j = Journal::default();
+        let (w, a) = pane(&mut j, 1);
+        restore_session(&mut j, &w, &a, AgentType::Antigravity, RESTORE_SESSION);
+        j.ended(&w, &a, EndHow::Interrupted);
+        let mut r = restore_record(&w, &a, AgentType::Antigravity);
+        r.command = Some("agy".to_string());
+        let list = derive_in(&j, vec![r], &[]);
+        assert_eq!(
+            restore_verdict(&list.items[0].agents[0]),
+            serde_json::json!({"kind": "resume"})
+        );
+    }
+    for agent_type in [AgentType::Devin, AgentType::None] {
         let mut j = Journal::default();
         let (w, a) = pane(&mut j, 1);
         restore_session(&mut j, &w, &a, agent_type.clone(), RESTORE_SESSION);

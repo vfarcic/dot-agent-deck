@@ -120,8 +120,10 @@ impl Manager {
     }
 }
 
-/// The top-level `.rwx/` entries, as repo-relative paths, sorted.
+/// The files directly in `.rwx/`, as repo-relative paths, sorted.
 fn rwx_files() -> Vec<String> {
+    // Files only: the `rwx` CLI keeps its sandbox sessions in a
+    // `.rwx/sandboxes/` directory of a checkout that ran one.
     let mut rels: Vec<String> = fs::read_dir(repo_root().join(".rwx"))
         .expect("read .rwx/")
         .map(|e| e.expect("an entry"))

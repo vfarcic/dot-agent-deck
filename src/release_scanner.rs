@@ -27,11 +27,13 @@
 //! move whole rows without changing their cells; switching screens shows rows
 //! that were checked when they were printed. So every change to a row's cells
 //! is followed by a check of that row while the cursor is on it, and a row
-//! blanked whole cannot match. A recogniser also names the one row every
-//! measured launch draws its header on: a row moved there whole (a scroll, an
-//! inserted line) is not checked again, so a header-like text drawn on
-//! another row and moved is missed rather than read, and the header itself is
-//! read when it is drawn, on its row.
+//! blanked whole cannot match. A recogniser also names the row its header is
+//! read on ([`HeaderRow`]): for Codex and Claude Code the one row every
+//! measured launch draws it on, so a header-like text drawn on another row and
+//! moved there whole (a scroll, an inserted line) is missed rather than read,
+//! since a moved row is not checked again; for Antigravity, which draws its
+//! start-up screen from wherever the cursor is, also any row that has its logo
+//! where it draws it. Either way the header itself is read when it is drawn.
 //! The scanner works to a budget ([`SCANNER_WORK_PER_PUSH`],
 //! [`SCANNER_WORK_TOTAL`]) counted in [`crate::vt_work`]'s units before each
 //! byte is parsed, so a pane that prints whole-grid operations without pause
@@ -82,9 +84,8 @@ pub enum VersionEnd {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HeaderRecogniser {
     pub agent: AgentType,
-    /// The row the header is drawn on. Every measured launch draws it on the
-    /// same row, so a header-like text elsewhere is not one.
-    pub row: u16,
+    /// The row the header is drawn on ([`HeaderRow`]).
+    pub row: HeaderRow,
     /// The cell column of `text`'s first character.
     pub col: u16,
     /// Everything from the anchor to the version, blanks included.
@@ -92,12 +93,37 @@ pub struct HeaderRecogniser {
     pub end: VersionEnd,
 }
 
+/// Which rows a header is read on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeaderRow {
+    /// This row only: every measured launch of the agent draws its header
+    /// there, so a header-like text elsewhere is not one.
+    At(u16),
+    /// Any row whose logo is where the agent draws it: `glyph` at `col`, `up`
+    /// rows above the header. For an agent that draws its start-up screen from
+    /// wherever the cursor is, so that what a launcher printed first moves its
+    /// header down (issue #2642). The same words without that glyph, as in a
+    /// file or a reply that quotes a version, are not the header.
+    BesideLogo { up: u16, col: u16, glyph: char },
+}
+
+impl HeaderRow {
+    fn admits(self, screen: &vt100::Screen, row: u16) -> bool {
+        match self {
+            HeaderRow::At(at) => at == row,
+            HeaderRow::BesideLogo { up, col, glyph } => row
+                .checked_sub(up)
+                .is_some_and(|logo| cell_char(screen, logo, col) == Some(glyph)),
+        }
+    }
+}
+
 /// Codex's header, measured on 0.160.0 and 0.164.0 at 50 × 200 and 24 × 80,
 /// and through the deck's wrapper and `devbox run codex-big`:
 /// `  >_ OpenAI Codex (v0.164.0)`, `OpenAI` at row 1, column 5.
 pub const CODEX_HEADER: HeaderRecogniser = HeaderRecogniser {
     agent: AgentType::Codex,
-    row: 1,
+    row: HeaderRow::At(1),
     col: 5,
     text: "OpenAI Codex (v",
     end: VersionEnd::Char(')'),
@@ -108,7 +134,7 @@ pub const CODEX_HEADER: HeaderRecogniser = HeaderRecogniser {
 /// by a carriage return.
 pub const CLAUDE_HEADER: HeaderRecogniser = HeaderRecogniser {
     agent: AgentType::ClaudeCode,
-    row: 1,
+    row: HeaderRow::At(1),
     col: 11,
     text: "Claude Code v",
     end: VersionEnd::BlankPassed,
@@ -128,14 +154,58 @@ pub const VERSION_CHARS_MAX: usize = 64;
 /// left with a bare line feed (`agy` runs its terminal raw).
 pub const ANTIGRAVITY_HEADER: HeaderRecogniser = HeaderRecogniser {
     agent: AgentType::Antigravity,
-    row: 1,
+    row: HeaderRow::At(1),
     col: 18,
     text: "Antigravity CLI ",
     end: VersionEnd::BlankPassed,
 };
 
+/// The same header on another row (issue #2642): `agy` draws its start-up
+/// screen from the cursor (`CR ESC[J LF`), so it lands on row 1 only when
+/// nothing was printed before it. Measured on 1.5.21 on 2026-12-02: under
+/// `devbox run agy-neon`, which prints its `Info:` line first, the header sits
+/// on row 2, beside its logo's first row, a `▄` from column 6.
+pub const ANTIGRAVITY_LAUNCHED_HEADER: HeaderRecogniser = HeaderRecogniser {
+    agent: AgentType::Antigravity,
+    row: HeaderRow::BesideLogo {
+        up: 0,
+        col: 6,
+        glyph: '▄',
+    },
+    col: 18,
+    text: "Antigravity CLI ",
+    end: VersionEnd::BlankPassed,
+};
+
+/// Antigravity's header under its logo (issue #2642), measured on `agy`
+/// 1.5.21 on 2026-12-02: with a folder too long to sit beside the logo it
+/// draws the logo's five rows, the last a `▄` from column 2, then a blank row,
+/// then `Antigravity CLI 1.5.21` from column 2, ended by `CR LF`. Seen with a
+/// 122-character folder at 120 columns and a 52-character one at 65.
+pub const ANTIGRAVITY_STACKED_HEADER: HeaderRecogniser = HeaderRecogniser {
+    agent: AgentType::Antigravity,
+    row: HeaderRow::BesideLogo {
+        up: 2,
+        col: 2,
+        glyph: '▄',
+    },
+    col: 2,
+    text: "Antigravity CLI ",
+    end: VersionEnd::BlankPassed,
+};
+
 /// Every header the deck recognises.
-pub const HEADER_RECOGNISERS: &[HeaderRecogniser] =
+pub const HEADER_RECOGNISERS: &[HeaderRecogniser] = &[
+    CODEX_HEADER,
+    CLAUDE_HEADER,
+    ANTIGRAVITY_HEADER,
+    ANTIGRAVITY_LAUNCHED_HEADER,
+    ANTIGRAVITY_STACKED_HEADER,
+];
+
+/// The headers read in a shell pane's output between hooks, which holds
+/// whatever the shell printed: each on its one row.
+pub const SHELL_HEADER_RECOGNISERS: &[HeaderRecogniser] =
     &[CODEX_HEADER, CLAUDE_HEADER, ANTIGRAVITY_HEADER];
 
 /// A cell's text, with an untouched cell read as a blank.
@@ -155,7 +225,7 @@ fn cell_char(screen: &vt100::Screen, row: u16, col: u16) -> Option<char> {
 impl HeaderRecogniser {
     /// The release this header shows on `row`, if the whole pattern is there.
     pub fn read(&self, screen: &vt100::Screen, row: u16) -> Option<Version> {
-        if row != self.row {
+        if !self.row.admits(screen, row) {
             return None;
         }
         let mut text = self.text.chars();
@@ -742,11 +812,86 @@ mod antigravity_tests {
         );
     }
 
-    /// The same words anywhere else on the screen are not the header.
+    /// The same words in a column neither layout draws them in, or off row 1
+    /// with no logo, are not the header.
     #[test]
-    fn antigravity_words_off_the_header_row_latch_nothing() {
-        let mut scanner = ReleaseScanner::new(48, 175, &[ANTIGRAVITY_HEADER]).unwrap();
+    fn antigravity_words_that_are_not_the_header_latch_nothing() {
+        let mut scanner = ReleaseScanner::new(48, 175, HEADER_RECOGNISERS).unwrap();
         scanner.feed(b"\r\n\r\n\r\n      Antigravity CLI 1.5.9\r\n");
+        scanner.feed(b"\x1b[H Antigravity CLI 1.5.9\r\n");
+        scanner.feed(b"\x1b[9;20HAntigravity CLI 1.5.9\r\n");
+        // In each layout's column, but with no logo: quoted text.
+        scanner.feed(b"\x1b[12;19HAntigravity CLI 1.5.9\r\n");
+        scanner.feed(b"\x1b[14;3HAntigravity CLI 1.5.9\r\n");
         assert_eq!(scanner.latch(), &ScanLatch::Pending);
+    }
+
+    fn latched_release(scanner: &ReleaseScanner) -> Option<Version> {
+        match scanner.latch() {
+            ScanLatch::Latched {
+                agent: AgentType::Antigravity,
+                release,
+                ..
+            } => Some(release.clone()),
+            _ => None,
+        }
+    }
+
+    /// Issue #2642: `agy` 1.5.21 started by `devbox run agy-neon`, measured
+    /// at 153 × 38 on 2026-12-02. Devbox prints its `Info:` line first, and
+    /// `agy` draws its header inline from the cursor, so the header sits
+    /// beside the logo on row 2, not row 1. These are the captured bytes, its
+    /// sign-in screen on the alternate screen shortened to a clear.
+    #[test]
+    fn a_header_a_launcher_pushed_down_latches_its_release() {
+        let mut scanner = ReleaseScanner::new(38, 153, HEADER_RECOGNISERS).unwrap();
+        scanner.feed(
+            b"\x1b[33mInfo: \x1b[0mRunning script \"agy-neon\" on /home/user/project\r\n\
+              \x1b[>c\x1b[>q\x1b[c\x1b[?2026$p\x1b[?2027$p\x1b]11;?\x07\x1b[>4m\
+              \x1b[?1049h\x1b[H\x1b[2J\x1b[?1049l\x1b[>4;2m\x1b[>5u\x1b[?u\x1b[0 q\
+              \x1b]7501;state=idle:app=antigravity\x07\r\x1b[J\n\x1b[6C\
+              \x1b[38;5;179m\xe2\x96\x84\x1b[38;5;208;48;5;208m\xe2\x96\x80\
+              \x1b[38;5;203;48;5;209m\xe2\x96\x80\x1b[49m\xe2\x96\x84\x1b[m        \
+              \x1b[94;1mAntigravity CLI 1.5.21\x1b[m\n",
+        );
+        assert_eq!(
+            latched_release(&scanner),
+            Some(Version::new(1, 5, 21)),
+            "{:?}",
+            scanner.latch()
+        );
+    }
+
+    /// Issue #2642: `agy` 1.5.21 draws its header under its logo, from
+    /// column 2 on row 7, when the folder line does not fit beside the logo,
+    /// measured at 120 × 40 with a 122-character folder on 2026-12-02. These
+    /// are the captured bytes up to the header's end.
+    #[test]
+    fn the_header_under_the_logo_latches_its_release() {
+        let mut scanner = ReleaseScanner::new(40, 120, HEADER_RECOGNISERS).unwrap();
+        scanner.feed(
+            b"\x1b[>c\x1b[>q\x1b[c\x1b[?2026$p\x1b[?2027$p\x1b]11;?\x07\x1b[?5W\x1b[?2004h\
+              \x1b[>4;2m\x1b[>5u\x1b[?u\x1b[0 q\x1b]7501;state=idle:app=antigravity\x07\
+              \r\x1b[J\n\x1b[6C\x1b[38;5;179m\xe2\x96\x84\x1b[38;5;208;48;5;208m\xe2\x96\x80\
+              \x1b[38;5;203;48;5;209m\xe2\x96\x80\x1b[49m\xe2\x96\x84\x1b[m\n\x1b[5D\
+              \x1b[38;5;149;48;5;113m\xe2\x96\x80\x1b[38;5;143;48;5;107m\xe2\x96\x80\
+              \x1b[38;5;173;48;5;173m\xe2\x96\x80\x1b[38;5;209;48;5;209m\xe2\x96\x80\
+              \x1b[38;5;203;48;5;167m\xe2\x96\x80\xe2\x96\x80\x1b[m\n\x1b[7D\
+              \x1b[38;5;107;48;5;113m\xe2\x96\x80\x1b[38;5;71;48;5;72m\xe2\x96\x80\
+              \x1b[38;5;72;48;5;68m\xe2\x96\x80\x1b[38;5;67;49m\xe2\x96\x80\x1b[38;5;103m\xe2\x96\x80\
+              \x1b[38;5;98;48;5;68m\xe2\x96\x80\x1b[38;5;97;48;5;62m\xe2\x96\x80\
+              \x1b[38;5;132;48;5;97m\xe2\x96\x80\x1b[m\n\x1b[9D\x1b[38;5;78m\xe2\x96\x84\
+              \x1b[48;5;74m\xe2\x96\x80\x1b[38;5;73m\xe2\x96\x80\x1b[m    \
+              \x1b[38;5;68;48;5;69m\xe2\x96\x80\xe2\x96\x80\x1b[49m\xe2\x96\x84\x1b[m\r\n  \
+              \x1b[38;5;75m\xe2\x96\x84\x1b[38;5;79;48;5;75m\xe2\x96\x80\x1b[38;5;75;49m\xe2\x96\x80\
+              \x1b[m      \x1b[38;5;69m\xe2\x96\x80\x1b[48;5;69m\xe2\x96\x80\x1b[49m\xe2\x96\x84\
+              \x1b[m\r\n\n  \x1b[94;1mAntigravity CLI 1.5.21\x1b[m\r\n",
+        );
+        assert_eq!(
+            latched_release(&scanner),
+            Some(Version::new(1, 5, 21)),
+            "{:?}",
+            scanner.latch()
+        );
     }
 }

@@ -20,6 +20,40 @@ if "--version" in sys.argv:
     print("Antigravity CLI 1.5.9")
     sys.exit(0)
 root = Path.cwd()
+
+
+def resumed_conversation(args):
+    """The id `--conversation`, `-r` or `--resume` names, spelled as agy's Go
+    flag parser takes them (one dash or two, the value attached with `=` or
+    the next argument); `None` for a fresh start. A stand-in's reading: it
+    does not skip other options' values."""
+    for at, arg in enumerate(args):
+        if arg == "--":
+            break
+        name, attached, value = arg.lstrip("-").partition("=") if arg.startswith("-") else ("", "", "")
+        if name in ("conversation", "r", "resume"):
+            return value if attached else (args[at + 1] if at + 1 < len(args) else None)
+    return None
+
+
+# #2629: what this launch was given, for a test of the launch path (the
+# deck's shim in front of it, a launcher script). Real agy 1.5.21 resumed
+# with `--conversation <id>` reports nothing until its first prompt and then
+# no SessionStart: its PreInvocation onwards name that id, so every replayed
+# hook here names it too unless the action's own payload says otherwise.
+conversation = resumed_conversation(sys.argv[1:])
+(root / "launch.json").write_text(json.dumps({
+    "argv": sys.argv[1:],
+    "conversation": conversation,
+    "shimmed": os.environ.get("DOT_AGENT_DECK_TELEMETRY_SHIMMED", ""),
+    "resume_request": [
+        os.environ.get(key, "") for key in (
+            "DOT_AGENT_DECK_RESUME_AGENT",
+            "DOT_AGENT_DECK_RESUME_SESSION",
+            "DOT_AGENT_DECK_RESUME_TOKEN",
+        )
+    ],
+}))
 sequences = json.loads((root / "osc7501-sequences.json").read_text())["sequences"]
 (root / "replay-ready").touch()
 tty.setraw(0, termios.TCSANOW)
@@ -39,6 +73,37 @@ answer_hook = None
 misrender_next_echo = False
 misrendering_echo = False
 output_text = ""
+# Issue #2642: `AGY_STANDIN_LAUNCHER_LINE` starts the stand-in as a launcher
+# does (`devbox run agy-neon` prints `Info: Running script …` first), and as
+# real `agy` 1.5.21 draws: its header inline from wherever the cursor is, so
+# beside the logo on the row under the launcher's line, not on row 1. Its
+# later redraws leave those rows alone, as real agy's relative redraws do;
+# only a resize clears the screen and redraws the header from the top.
+launcher_line = os.environ.get("AGY_STANDIN_LAUNCHER_LINE")
+release = "1.5.21" if launcher_line else "1.5.9"
+inline_top = None
+
+
+# A terminal's replies to `terminal_queries`, which real agy reads as such and
+# never as typing: kept apart from what the stand-in counts as input.
+REPLIES = re.compile(rb"\x1b\[[>?][0-9;]*(?:c|\$y)|\x1b\]11;rgb:[0-9a-f/]+(?:\x07|\x1b\\)")
+# The start of one, at the end of a read: a PTY read may split a reply.
+PARTIAL_REPLY = re.compile(rb"\x1b(?:\[(?:[>?][0-9;]*\$?)?|\][0-9a-z:;/]*\x1b?)?$")
+replies_expected = False
+partial_reply = b""
+
+
+def inline_start():
+    """The measured 1.5.21 start under a launcher: the launcher's line, then
+    agy's header drawn from the cursor (`CR ESC[J LF`, the logo's first row,
+    then `Antigravity CLI 1.5.21` at column 18 left with a bare LF)."""
+    global inline_top
+    sys.stdout.write(launcher_line + "\r\n"
+                     + "\r\033[J\n\033[6C▄▀▀▄        "
+                     + f"\033[94;1mAntigravity CLI {release}\033[m\n"
+                     + "\r                  Gemini 4 Neon (High)\r\n")
+    # The launcher's line, the blank row agy leaves, the header, the model.
+    inline_top = 4
 
 
 def redraw():
@@ -103,8 +168,13 @@ def redraw():
         composer = "\033[90m" + composer + "\033[0m"
     # Real agy leaves its offset header with LF alone. The scanner must see
     # that row depart, rather than relying on a CR or a top-left stand-in.
-    sys.stdout.write("\033[2J\033[3J\033[H\033[2;19HAntigravity CLI 1.5.9\n"
-                     + "\r                  Gemini 3.8 Flash (Low)\r\n"
+    if inline_top is None:
+        top = (f"\033[2J\033[3J\033[H\033[2;19HAntigravity CLI {release}\n"
+               + "\r                  Gemini 3.8 Flash (Low)\r\n")
+    else:
+        # Issue #2642: redraw below the inline header, leaving it in place.
+        top = f"\033[{inline_top + 1}H\033[J"
+    sys.stdout.write(top
                      + (output_text.replace("\n", "\r\n") + "\r\n" if output_text else "")
                      + ((root / "delivered.txt").read_text().replace("\n", "\r\n") + "\r\n" if (root / "delivered.txt").exists() else "")
                      + "─" * width + "\r\n> " + composer + "\r\n"
@@ -118,13 +188,15 @@ def redraw():
 
 
 def replay(action):
-    global state, permission_menu, permission_prompt, misrender_next_echo, output_text, trust_dialog, trust_selected, history_prompt, answer_hook
+    global state, permission_menu, permission_prompt, misrender_next_echo, output_text, trust_dialog, trust_selected, history_prompt, answer_hook, replies_expected
     if "hook" in action:
         payload = json.loads((root / action["hook"]).read_text())
         # The capture's workspace is sanitized; retain its measured event shape
         # but point it at this test's real isolated workspace.
         payload["cwd"] = str(root)
         payload["workspacePaths"] = [str(root)]
+        if conversation:
+            payload["conversationId"] = conversation
         payload.update(action.get("payload", {}))
         agent = action.get("agent", "antigravity")
         if agent == "claude-code":
@@ -174,6 +246,12 @@ def replay(action):
         state = "blocked"
     elif "misrender_echo_once" in action:
         misrender_next_echo = True
+    elif "terminal_queries" in action:
+        replies_expected = True
+        # What real agy 1.5.21 asks its terminal as it starts (issue #2642).
+        # The first, `CSI > c`, was asked in some environments only.
+        sys.stdout.write("\033[>c\033[>q\033[c\033[?2026$p\033[?2027$p\033]11;?\007")
+        sys.stdout.flush()
     elif "trust_dialog" in action:
         trust_dialog = True
         trust_selected = 0
@@ -232,7 +310,17 @@ def submitted(value):
             }))
 
 
-signal.signal(signal.SIGWINCH, lambda _signal, _frame: redraw())
+def resized(_signal, _frame):
+    # A resize makes real agy 1.5.21 clear the screen and redraw its header
+    # from the top, on row 1 (measured 2026-12-02, issue #2642).
+    global inline_top
+    inline_top = None
+    redraw()
+
+
+signal.signal(signal.SIGWINCH, resized)
+if launcher_line:
+    inline_start()
 redraw()
 step = 0
 while True:
@@ -240,6 +328,17 @@ while True:
         chunk = os.read(0, 4096)
         if not chunk:
             break
+        if replies_expected:
+            chunk = partial_reply + chunk
+            partial = PARTIAL_REPLY.search(REPLIES.sub(b"", chunk))
+            partial_reply = partial[0] if partial else b""
+            if partial_reply:
+                chunk = chunk[: -len(partial_reply)]
+        with (root / "replies.bytes").open("ab") as replies:
+            replies.write(b"".join(REPLIES.findall(chunk)))
+        chunk = REPLIES.sub(b"", chunk)
+        if not chunk:
+            continue
         capture.write(chunk)
         with (root / "input-history.jsonl").open("a") as history:
             history.write(json.dumps({"state": state, "bytes": list(chunk)}) + "\n")

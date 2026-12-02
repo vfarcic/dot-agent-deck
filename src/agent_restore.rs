@@ -2157,8 +2157,8 @@ async fn start(
         return refuse(RestoreRefusal::NoteRefused);
     }
     // Audit B3: the program a start over's fresh-start request is for, by
-    // the agent's type. An agent the shim does not stand in front of (the
-    // default shell, Antigravity) has none, and is started unchecked.
+    // the agent's type. An agent with no `FreshSpec` (the default shell,
+    // Antigravity) has none, and is started unchecked.
     let fresh_spec = match want {
         Want::StartOver => target
             .agent_type
@@ -3205,13 +3205,14 @@ struct Unconfirmed {
 /// acknowledgement only says the shim gave the arguments; the session the
 /// agent attests is what confirms.
 ///
-/// #2492: for an agent with a store `witness` (Codex, which reports
-/// nothing before its first prompt), a line the agent appends to the
-/// conversation's own file after the shim applied the resume confirms too
-/// ([`crate::resume_witness`]): the file and its length at the agent's
-/// start are the ones the applied acknowledgement names. An attested
-/// session that comes first still decides, a different one failing as
-/// before.
+/// #2492: for an agent with a store `witness` (Codex and Antigravity,
+/// which report nothing before their first prompt), a line the agent
+/// appends to the witness file after the shim applied the resume confirms
+/// too ([`crate::resume_witness`]): the file and its length at the agent's
+/// start are the ones the applied acknowledgement names. #2629: a line there
+/// saying the agent does not have the conversation gives up at once
+/// ([`RestoreFailure::ConversationNotFound`]). An attested session that
+/// comes first still decides, a different one failing as before.
 #[cfg(unix)]
 async fn confirm(
     registry: &AgentPtyRegistry,
@@ -3276,7 +3277,7 @@ async fn confirm(
                             tracing::info!(
                                 requested = %session,
                                 file = %shown,
-                                mark,
+                                mark = mark.len,
                                 "restore: the conversation file the shim named cannot be read for the resume; only a hook can confirm it"
                             );
                         }
@@ -3290,15 +3291,18 @@ async fn confirm(
             {
                 let id = session.to_string();
                 let polled = tokio::task::spawn_blocking(move || {
-                    let named = reading.poll(witness, &id);
-                    (reading, named)
+                    let said = reading.poll(witness, &id);
+                    (reading, said)
                 })
                 .await;
-                if let Ok((reading, named)) = polled {
-                    if named {
-                        return Ok(());
+                if let Ok((reading, said)) = polled {
+                    match said {
+                        crate::resume_witness::Witnessed::Opened => return Ok(()),
+                        crate::resume_witness::Witnessed::Lacks => {
+                            return Err(give_up(RestoreFailure::ConversationNotFound, None));
+                        }
+                        crate::resume_witness::Witnessed::Nothing => *slot = Some(reading),
                     }
-                    *slot = Some(reading);
                 }
             }
         }
