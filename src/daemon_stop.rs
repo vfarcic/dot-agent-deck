@@ -252,7 +252,7 @@ pub async fn run_daemon_stop(
     } else {
         match ask_stop_guard(endpoint).await? {
             StopGuard::NoDaemon => return Ok(StopOutcome::NoDaemonRunning),
-            StopGuard::Guarded => return stop_over_local_wire(endpoint).await,
+            StopGuard::Guarded { pid } => return stop_over_local_wire(endpoint, pid).await,
             StopGuard::Older { pid } => Some(pid),
         }
     };
@@ -374,8 +374,8 @@ async fn connect_daemon(path: &std::path::Path) -> Result<Option<IpcStream>, Sto
 /// What an unforced stop learned from the daemon before it decides how to stop
 /// it ([`run_daemon_stop`]).
 enum StopGuard {
-    /// It advertises [`CAP_STOP_DAEMON`].
-    Guarded,
+    /// It advertises [`CAP_STOP_DAEMON`], this process.
+    Guarded { pid: u32 },
     /// It answered and does not: an older daemon, this process.
     Older { pid: u32 },
     /// None is running.
@@ -414,7 +414,7 @@ async fn ask_stop_guard(endpoint: &LocalEndpoint) -> Result<StopGuard, StopError
         return Err(unchecked(resp.error.unwrap_or_default()));
     }
     Ok(if supports_wire_stop(resp.capabilities.as_deref()) {
-        StopGuard::Guarded
+        StopGuard::Guarded { pid }
     } else {
         StopGuard::Older { pid }
     })
@@ -425,11 +425,21 @@ async fn ask_stop_guard(endpoint: &LocalEndpoint) -> Result<StopGuard, StopError
 /// daemon to go. The daemon decides and stops in one step; one of this build
 /// holds new agents off meanwhile (review N6). A refusal is answered as
 /// the pid path's, its agents named where the daemon knows their names.
-async fn stop_over_local_wire(endpoint: &LocalEndpoint) -> Result<StopOutcome, StopError> {
+/// `probed` is the process that said it guards its stop; another one that
+/// answers now is sent nothing.
+async fn stop_over_local_wire(
+    endpoint: &LocalEndpoint,
+    probed: u32,
+) -> Result<StopOutcome, StopError> {
     let Some(stream) = connect_daemon(endpoint.path()).await? else {
         return Ok(StopOutcome::NoDaemonRunning);
     };
     let pid = peer_pid(&stream).map_err(StopError::PeerPid)?;
+    if pid != probed {
+        return Err(unchecked(
+            "another daemon took over while the stop was being decided".into(),
+        ));
+    }
     match request_wire_stop(stream, false, WIRE_STOP_REQUEST_TIMEOUT).await {
         Ok(()) => {}
         Err(StopError::Refused(refusal)) => return Err(local_refusal(endpoint, *refusal).await),
@@ -2013,6 +2023,23 @@ mod local_stop_tests {
             "{stopped:?}"
         );
         assert_eq!(*daemon.asked.lock().unwrap(), ["hello", "stop-daemon"]);
+    }
+
+    /// PR #2646 review Q6: the daemon that answers after the capability query
+    /// is not the one that was asked, so it is sent nothing.
+    #[tokio::test]
+    async fn a_daemon_that_took_over_after_the_probe_is_not_stopped() {
+        let daemon = daemon(|op| match op {
+            "stop-daemon" => Some(AttachResponse::ok()),
+            _ => None,
+        });
+        let probed = std::process::id() + 1;
+        let stopped = stop_over_local_wire(&daemon.endpoint, probed).await;
+        assert!(
+            matches!(stopped, Err(StopError::Unchecked(_))),
+            "{stopped:?}"
+        );
+        assert!(daemon.asked.lock().unwrap().is_empty(), "nothing was sent");
     }
 
     #[tokio::test]
