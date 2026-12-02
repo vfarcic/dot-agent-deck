@@ -782,11 +782,13 @@ async fn read_facts(
         // its generated next-prompt suggestion there, dim, in an empty box.
         // Where the composer probe can read the box itself, its answer
         // decides: empty once a probe read it so with nothing entered since,
-        // and until then the press waits for the check the driver asks for.
-        // Only where no probe can check the box does the screen decide, and
-        // text there holds the press.
+        // while the box still shows what it showed when that probe was
+        // admitted (a draft the agent restored into it since, with no input,
+        // shows something else), and until then the press waits for the
+        // check the driver asks for. Only where no probe can check the box
+        // does the screen decide, and text there holds the press.
         Some(screen) if screen.shows_text => {
-            if registry.composer_read_empty(agent_id) {
+            if screen.probe_read_empty {
                 if screen.ready {
                     (ComposerReading::ProvenEmpty, ComposerSource::Probe)
                 } else {

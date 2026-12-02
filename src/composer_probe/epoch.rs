@@ -162,6 +162,12 @@ pub struct InputEpoch {
     /// that also make a box untouched infer emptiness from what the agent
     /// reported, they do not read the box.
     read_empty_at: Option<u64>,
+    /// Issue #2620: what the screen's composer showed on the frame the probe
+    /// behind `read_empty_at` was admitted on ([`Self::bind_read_empty`]),
+    /// `None` when no view was bound to it. The read proves the box empty
+    /// only while the screen still shows exactly that
+    /// ([`Self::read_empty_showing`]).
+    read_empty_shown: Option<crate::doorbell_screen::ComposerShown>,
 }
 
 /// What a probe saw, for [`InputEpoch::apply`] (R3 §3.4).
@@ -225,8 +231,18 @@ impl InputEpoch {
         if applies {
             self.observed = self.epoch;
             self.read_empty_at = Some(self.epoch);
+            self.read_empty_shown = None;
         }
         applies
+    }
+
+    /// Issue #2620: bind the empty read [`Self::apply`] just applied to what
+    /// the screen's composer showed on the frame its probe was admitted on.
+    /// Ignored unless that read still stands ([`Self::read_empty`]).
+    pub fn bind_read_empty(&mut self, shown: Option<crate::doorbell_screen::ComposerShown>) {
+        if self.read_empty() {
+            self.read_empty_shown = shown;
+        }
     }
 
     /// Issue #2620: whether a probe read the box empty and nothing has entered
@@ -238,6 +254,20 @@ impl InputEpoch {
     /// without a measured style.
     pub fn read_empty(&self) -> bool {
         !self.exhausted && self.observed == self.epoch && self.read_empty_at == Some(self.epoch)
+    }
+
+    /// Issue #2620: [`Self::read_empty`], on a screen whose composer shows
+    /// `shown`: the read stands and was bound to exactly that view
+    /// ([`Self::bind_read_empty`]). The input epoch alone cannot say the box
+    /// is still what the probe read: an agent can put text into its own box
+    /// (a restored draft) with no input, and its screen then shows something
+    /// else. A read bound to no view proves nothing on a screen that shows
+    /// text; a suggestion that changes to another needs a fresh probe.
+    pub fn read_empty_showing(
+        &self,
+        shown: Option<&crate::doorbell_screen::ComposerShown>,
+    ) -> bool {
+        self.read_empty() && shown.is_some() && self.read_empty_shown.as_ref() == shown
     }
 
     /// PRD #211 (PR #2370 review, Greptile P1): the agent's own report says
@@ -631,7 +661,7 @@ impl std::fmt::Debug for Recheck {
 
 /// Q35-21 (A-20d-1a): an `Armed` empty read's settlement, decided under R6
 /// and waiting for a keymap read taken after it ([`Live::parked`]).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Parked {
     ticket: u64,
     probe: Probe,
@@ -654,11 +684,15 @@ struct Credit {
     drained: Option<Instant>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Probe {
     number: u64,
     job: DeckJobId,
     e0: Option<u64>,
+    /// Issue #2620: what the screen's composer showed on the frame the probe
+    /// was admitted on ([`GenerationInput::segment_shown`]), bound to its
+    /// empty read when that applies.
+    shown: Option<crate::doorbell_screen::ComposerShown>,
 }
 
 /// What a probe's settlement did to the schedule and the epoch (Q35-20).
@@ -994,12 +1028,16 @@ impl Live {
     /// empty.
     fn apply_empty(&mut self, epoch: &mut InputEpoch, probe: Probe) {
         let applied = probe.e0.map(|e0| {
-            epoch.apply(&Observation {
+            let applied = epoch.apply(&Observation {
                 probe: probe.job,
                 admitted_at: e0,
                 read_empty: true,
                 retired: false,
-            })
+            });
+            if applied {
+                epoch.bind_read_empty(probe.shown.clone());
+            }
+            applied
         });
         tracing::debug!(
             target: "composer_probe",
@@ -1784,6 +1822,29 @@ impl GenerationInput {
         self.state.lock_recovering().epoch.read_empty()
     }
 
+    /// Issue #2620: [`InputEpoch::read_empty_showing`] now.
+    pub fn read_empty_showing(
+        &self,
+        shown: Option<&crate::doorbell_screen::ComposerShown>,
+    ) -> bool {
+        self.state.lock_recovering().epoch.read_empty_showing(shown)
+    }
+
+    /// Issue #2620: what the screen's composer showed on the frame probe
+    /// `number` was admitted on, which its empty read is bound to when it
+    /// applies ([`InputEpoch::bind_read_empty`]). Set before the probe is
+    /// queued; a probe no longer open is left alone.
+    pub fn segment_shown(&self, number: u64, shown: Option<crate::doorbell_screen::ComposerShown>) {
+        let mut state = self.state.lock_recovering();
+        if let Some(probe) = state
+            .live
+            .as_mut()
+            .and_then(|live| live.probes.iter_mut().find(|p| p.number == number))
+        {
+            probe.shown = shown;
+        }
+    }
+
     /// PRD #1666 part 3 (Q35-20): attach the generation's segments, which
     /// wait for `agent`'s return path, beside its records. Once, after the
     /// records, and never after retirement.
@@ -1880,7 +1941,8 @@ impl GenerationInput {
         let (due, waiting): (Vec<Parked>, Vec<Parked>) =
             live.parked.drain(..).partition(|p| p.ticket <= through);
         live.parked = waiting;
-        for parked in &due {
+        let settled = due.len();
+        for parked in due {
             let probe = parked.probe;
             tracing::debug!(
                 target: "composer_probe",
@@ -1895,7 +1957,7 @@ impl GenerationInput {
                 Err(_) => live.schedule.failed(now),
             }
         }
-        due.len()
+        settled
     }
 
     /// Whether the generation has segments attached (and hasn't retired).
@@ -2204,6 +2266,7 @@ impl GenerationInput {
             number,
             job,
             e0: None,
+            shown: None,
         });
         // A superseded lapsed probe's ending.
         for ended in live.segments.take_ended() {
@@ -3307,6 +3370,7 @@ mod tests {
             owner: None,
             exhausted: false,
             read_empty_at: None,
+            read_empty_shown: None,
         };
         assert_eq!(e.record(Some(probe)), u64::MAX);
         assert!(!e.exhausted);
@@ -3355,6 +3419,54 @@ mod tests {
         assert!(
             e.touched() && !e.read_empty(),
             "the probe read it non-empty"
+        );
+    }
+
+    /// Scenario: Settle a probe that read the box empty while the screen's composer showed a dim suggestion, then ask whether the read stands for screens that show the same suggestion, a restored draft in the box, another suggestion, or no composer. Only the view the probe was admitted on keeps the read; a read bound to no view proves nothing about a screen that shows text.
+    #[spec("fleet-view/typed/021")]
+    #[test]
+    fn typed_021_an_empty_read_stands_only_for_the_view_it_was_bound_to() {
+        use crate::doorbell_screen::ComposerShown;
+        let suggestion = ComposerShown::for_test("Delete the file", true, false);
+        let draft = ComposerShown::for_test("USER-RESTORED-DRAFT", false, false);
+        let same_text_not_dim = ComposerShown::for_test("Delete the file", false, false);
+        let other = ComposerShown::for_test("Run the tests", true, false);
+        let mut e = InputEpoch::default();
+        let probe = DeckJobId(1);
+        let at = e.epoch();
+        e.record(Some(probe));
+        assert!(e.apply(&Observation {
+            probe,
+            admitted_at: at,
+            read_empty: true,
+            retired: false,
+        }));
+        assert!(
+            e.read_empty() && !e.read_empty_showing(Some(&suggestion)),
+            "a read bound to no view proves nothing about a screen that shows text"
+        );
+        e.bind_read_empty(Some(suggestion.clone()));
+        assert!(e.read_empty_showing(Some(&suggestion)), "the same view");
+        for (shown, why) in [
+            (Some(&draft), "a restored draft"),
+            (Some(&same_text_not_dim), "the same text, no longer dim"),
+            (Some(&other), "another suggestion"),
+            (None, "no composer"),
+        ] {
+            assert!(
+                e.read_empty() && !e.read_empty_showing(shown),
+                "{why}: the input epoch still says untouched, the view does not"
+            );
+        }
+        e.record(None);
+        assert!(
+            !e.read_empty_showing(Some(&suggestion)),
+            "a key entered since"
+        );
+        e.bind_read_empty(Some(suggestion.clone()));
+        assert!(
+            !e.read_empty_showing(Some(&suggestion)),
+            "a bind with no standing read binds nothing"
         );
     }
 
@@ -3503,6 +3615,7 @@ mod tests {
                     number: 0,
                     job: DeckJobId(0),
                     e0: None,
+                    shown: None,
                 },
             });
         }
@@ -3660,6 +3773,7 @@ mod tests {
                 number,
                 job: DeckJobId(number),
                 e0: None,
+                shown: None,
             });
             live.reads.push_back((key, BoxRead::Empty));
             live.settle_probe(epoch, records, (number, key, Some(Decision::Armed)), now);

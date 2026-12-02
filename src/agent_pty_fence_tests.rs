@@ -1010,6 +1010,7 @@ async fn typed_delivery_a_contended_paste_retry_rechecks_human_input_before_the_
         let first_byte = paste.then_some(BeforeFirstByte {
             ledger: &ledger,
             watermark,
+            composer: None,
         });
         let job = registry
             .typed_job(

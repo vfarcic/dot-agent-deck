@@ -1814,6 +1814,42 @@ pub fn profile_for_agent(
     }
 }
 
+/// Issue #2620: what an agent's composer shows on a screen, read through the
+/// profile measured for its type ([`profile_for_agent`]): its text, whether
+/// all of it is drawn dim, and whether its region holds something the text
+/// does not show. A composer probe's empty read is bound to the one its byte
+/// was admitted on: the read proves the box empty only while the screen
+/// still shows exactly that, since an agent can put text into its own box
+/// (a restored draft) with no input the deck would see.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComposerShown {
+    text: String,
+    dim: bool,
+    hidden: bool,
+}
+
+impl ComposerShown {
+    /// What `grid`'s composer shows for an agent of type `agent`; `None`
+    /// with no profile for the type, or no composer on the screen.
+    pub fn of(agent: Option<&crate::event::AgentType>, grid: &Grid) -> Option<Self> {
+        let composer = (profile_for_agent(agent)?.composer)(grid)?;
+        Some(Self {
+            text: composer.text,
+            dim: composer.dim,
+            hidden: composer.hidden,
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn for_test(text: &str, dim: bool, hidden: bool) -> Self {
+        Self {
+            text: text.to_string(),
+            dim,
+            hidden,
+        }
+    }
+}
+
 #[cfg(test)]
 mod claude_tests {
     use super::*;

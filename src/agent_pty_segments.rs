@@ -1341,6 +1341,17 @@ impl AgentPtyRegistry {
                 return ProbeOutcome::Refused(format!("{refusal:?}"));
             }
         };
+        // Issue #2620: the probe's empty read is bound to what the composer
+        // shows on this frame, which the writer arms it on only while it
+        // still stands (`screen_fresh`): the read proves the box empty only
+        // while the screen still shows that.
+        input.segment_shown(
+            number,
+            frame
+                .as_ref()
+                .filter(|_| surface)
+                .and_then(|grid| crate::doorbell_screen::ComposerShown::of(h.agent.as_ref(), grid)),
+        );
         let claim = Arc::new(crate::doorbell_txn::JobClaim::default());
         let section = {
             let observer = Arc::clone(&h.observer);
@@ -1503,17 +1514,21 @@ pub(crate) fn tick_probe(
 /// text in: an untouched box is checked too, since what the screen draws
 /// there may not be input (Claude Code's dim next-prompt suggestion), and
 /// only a read of the box itself can say. A box a probe already read empty
-/// with nothing entered since ([`GenerationInput::read_empty`]) needs no
-/// further check.
+/// with nothing entered since, whose composer still shows `shown`, what it
+/// showed when that probe was admitted
+/// ([`GenerationInput::read_empty_showing`]), needs no further check; one
+/// that shows anything else (a draft the agent restored, another
+/// suggestion) is checked again.
 ///
-/// [`GenerationInput::read_empty`]: crate::composer_probe::epoch::GenerationInput::read_empty
+/// [`GenerationInput::read_empty_showing`]: crate::composer_probe::epoch::GenerationInput::read_empty_showing
 #[cfg(target_os = "linux")]
 pub(crate) fn typed_check_probe(
     input: &crate::composer_probe::epoch::GenerationInput,
+    shown: Option<&crate::doorbell_screen::ComposerShown>,
     status: crate::composer_probe::gate::Status,
     now: Instant,
 ) -> TickProbe {
-    if input.read_empty() {
+    if input.read_empty_showing(shown) {
         return TickProbe::NotDue;
     }
     probe_decision(input, status, now, true)
@@ -1572,21 +1587,6 @@ impl AgentPtyRegistry {
                 .map(|agent| Arc::clone(agent.bus.input()))
         };
         input.is_some_and(|input| input.has_segments() && input.probe_failing())
-    }
-
-    /// Issue #2620: whether a probe read generation `agent_id`'s box empty
-    /// and nothing has entered it since
-    /// ([`crate::composer_probe::epoch::InputEpoch::read_empty`]); `false`
-    /// with no such agent.
-    pub(crate) fn composer_read_empty(&self, agent_id: &str) -> bool {
-        let input = {
-            let inner = self.inner.lock();
-            inner
-                .agents
-                .get(agent_id)
-                .map(|agent| Arc::clone(agent.bus.input()))
-        };
-        input.is_some_and(|input| input.read_empty())
     }
 
     /// The revcxact review's MEDIUM-2: generation `agent_id`'s pane width
@@ -1682,7 +1682,10 @@ impl AgentPtyRegistry {
             }
             let status = h.gate.gate.status();
             let decision = if typed_check {
-                typed_check_probe(input, status, Instant::now())
+                let shown = h.bus.clean_frame().and_then(|grid| {
+                    crate::doorbell_screen::ComposerShown::of(h.agent.as_ref(), &grid)
+                });
+                typed_check_probe(input, shown.as_ref(), status, Instant::now())
             } else {
                 tick_probe(input, status, Instant::now())
             };

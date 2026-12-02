@@ -233,8 +233,11 @@ struct AdmissionReads {
     marks: crate::ingress_ledger::LedgerMarks,
     frame: txn::Frame,
     /// Issue #2620: the frame's grid is its profile's ready screen with no
-    /// dialog ([`frame_and_ready`]), whatever its composer shows.
+    /// dialog ([`frame_ready_shown`]), whatever its composer shows.
     ready: bool,
+    /// Issue #2620: what the frame's composer shows, read from the same grid
+    /// ([`crate::doorbell_screen::ComposerShown`]).
+    shown: Option<crate::doorbell_screen::ComposerShown>,
     mode: Result<(), &'static str>,
     anchor: Option<u64>,
     nudge_in_flight: bool,
@@ -493,23 +496,26 @@ impl AgentPtyRegistry {
         let state = generation.bus.state.try_lock().ok()?;
         let store = generation.mode.try_lock().ok()?;
         let epoch = generation.bus.input().epoch();
-        let (frame, ready) = match &typing {
+        let (frame, ready, shown) = match &typing {
             Ok(typing) => {
-                let (frame, ready) = frame_and_ready(&state, typing.profile);
+                let (frame, ready, shown) =
+                    frame_ready_shown(&state, typing.profile, generation.agent.as_ref());
                 (
                     txn::Frame {
                         touched: epoch.touched(),
                         ..frame
                     },
                     ready,
+                    shown,
                 )
             }
-            Err(_) => (txn::Frame::default(), false),
+            Err(_) => (txn::Frame::default(), false, None),
         };
         let reads = AdmissionReads {
             marks: ledger.marks(),
             frame,
             ready,
+            shown,
             mode: generation.mode_now(&store),
             anchor: store.anchor(),
             nudge_in_flight: false,
@@ -835,6 +841,7 @@ impl AgentPtyRegistry {
             nudge_in_flight,
             epoch: admitted_epoch,
             ready: _,
+            shown: _,
         } = reads;
         // Idle is one snapshot with `W0` and `J0`: a human ticket outstanding
         // in it refuses the ring, and one admitted after it moves the
@@ -1596,6 +1603,11 @@ pub(super) enum TypedJob {
     /// check made with the ledger held right before the paste was queued
     /// (review R11: on a contended retry too).
     HumanInput,
+    /// None of it written: the composer no longer shows what the probe's
+    /// empty read that admitted the press was bound to ([`BoundComposer`]),
+    /// when the paste was queued (issue #2620): the agent put something into
+    /// its box with no input, a restored draft.
+    BoxChanged,
     /// A failed or unfinished write that may have put some of it in.
     Partial,
 }
@@ -1666,6 +1678,11 @@ struct TypedWritesFacts<'a> {
     /// input ([`crate::composer_probe::epoch::InputEpoch::read_empty`]), if
     /// it showed any: the paste's echo has to differ from it.
     shown_at_admission: Option<String>,
+    /// What the composer showed at admission when a probe's empty read,
+    /// bound to that view, admitted the press
+    /// ([`crate::composer_probe::epoch::InputEpoch::read_empty_showing`]):
+    /// the paste's first byte needs the screen to show it still.
+    bound: Option<crate::doorbell_screen::ComposerShown>,
     /// Where the writes record how far they may have gone.
     progress: &'a TypedProgress,
 }
@@ -1710,12 +1727,37 @@ where
 
 /// Issue #2620 (audit A2, review R11): the pre-first-byte rule a press's
 /// paste is queued under: no person's operation admitted since the
-/// admission's reads (`watermark`), and none outstanding. Not applied to the
-/// Enter: a person's input admitted after the paste waits behind it.
+/// admission's reads (`watermark`), and none outstanding; and, for a press a
+/// probe's empty read admitted while the screen showed text in the box,
+/// that the composer still shows what the read was bound to (`composer`),
+/// checked when the paste is queued and again on the writer thread right
+/// before its first byte. Not applied to the Enter: a person's input
+/// admitted after the paste waits behind it, and the paste itself changes
+/// what the box shows.
 #[derive(Clone, Copy)]
 pub(super) struct BeforeFirstByte<'g> {
     pub(super) ledger: &'g crate::ingress_ledger::IngressLedger,
     pub(super) watermark: u64,
+    pub(super) composer: Option<BoundComposer<'g>>,
+}
+
+/// Issue #2620: the view a probe's empty read was bound to, and where to
+/// read the screen it has to still be on
+/// ([`crate::composer_probe::epoch::InputEpoch::read_empty_showing`]).
+#[derive(Clone, Copy)]
+pub(super) struct BoundComposer<'g> {
+    pub(super) bus: &'g Arc<AgentBus>,
+    pub(super) agent: Option<&'g AgentType>,
+    pub(super) shown: &'g crate::doorbell_screen::ComposerShown,
+}
+
+impl BoundComposer<'_> {
+    /// Whether the composer shows the bound view now; `None` when the bus
+    /// state is locked at this instant (read by `try_lock`, never waited on).
+    fn holds(&self) -> Option<bool> {
+        let state = self.bus.state.try_lock().ok()?;
+        Some(composer_shown_now(&state, self.agent).as_ref() == Some(self.shown))
+    }
 }
 
 /// `text` as the one bracketed paste a press types: line breaks as LF
@@ -1745,13 +1787,20 @@ fn shows_text(frame: &txn::Frame) -> bool {
         .is_some_and(|c| !c.placeholder && (c.hidden || !c.text.is_empty()))
 }
 
-/// [`frame_of`], and whether its clean grid is `profile`'s ready screen at a
+/// [`frame_of`], whether its clean grid is `profile`'s ready screen at a
 /// width the profile reads, with no dialog: the structural reading the empty
-/// composer's readiness takes, here for a composer that shows text.
-fn frame_and_ready(
+/// composer's readiness takes, here for a composer that shows text; and what
+/// that grid's composer shows for an agent of type `agent`, which a probe's
+/// empty read is bound to ([`crate::doorbell_screen::ComposerShown`]).
+fn frame_ready_shown(
     state: &AgentBusState,
     profile: &crate::doorbell_screen::ScreenProfile,
-) -> (txn::Frame, bool) {
+    agent: Option<&crate::event::AgentType>,
+) -> (
+    txn::Frame,
+    bool,
+    Option<crate::doorbell_screen::ComposerShown>,
+) {
     let epoch = state.evidence.layout_epoch();
     match state.evidence.clean_frame() {
         Some(grid) => {
@@ -1761,6 +1810,7 @@ fn frame_and_ready(
             (
                 crate::doorbell_screen::frame(profile, &grid, epoch, true, None),
                 ready,
+                crate::doorbell_screen::ComposerShown::of(agent, &grid),
             )
         }
         None => (
@@ -1770,8 +1820,19 @@ fn frame_and_ready(
                 ..txn::Frame::default()
             },
             false,
+            None,
         ),
     }
+}
+
+/// What the composer of `agent`'s clean frame shows now
+/// ([`crate::doorbell_screen::ComposerShown`]), `None` with no clean frame.
+fn composer_shown_now(
+    state: &AgentBusState,
+    agent: Option<&crate::event::AgentType>,
+) -> Option<crate::doorbell_screen::ComposerShown> {
+    let grid = state.evidence.clean_frame()?;
+    crate::doorbell_screen::ComposerShown::of(agent, &grid)
 }
 
 /// What the screen of a generation shows of its input box, through the
@@ -1790,6 +1851,11 @@ pub struct TypedScreen {
     /// ([`crate::composer_probe::epoch::InputEpoch::read_empty`]) also needs
     /// before a press is typed into it while the screen shows text there.
     pub ready: bool,
+    /// Issue #2620: a probe read the box empty with nothing entered since,
+    /// and its composer shows exactly what it showed on the frame that probe
+    /// was admitted on
+    /// ([`crate::composer_probe::epoch::InputEpoch::read_empty_showing`]).
+    pub probe_read_empty: bool,
 }
 
 impl AgentPtyRegistry {
@@ -1806,7 +1872,11 @@ impl AgentPtyRegistry {
     ) -> Option<TypedScreen> {
         let generation = self.doorbell_generation(pane_id, agent_id)?;
         let typing = self.doorbell_typing(&generation, hook_route).ok()?;
-        let (frame, ready) = frame_and_ready(&generation.bus.state.lock().unwrap(), typing.profile);
+        let (frame, ready, shown) = frame_ready_shown(
+            &generation.bus.state.lock().unwrap(),
+            typing.profile,
+            generation.agent.as_ref(),
+        );
         if !frame.clean {
             return None;
         }
@@ -1815,6 +1885,7 @@ impl AgentPtyRegistry {
             shows_text: shows_text(&frame),
             dialog: frame.dialog.is_some(),
             ready: ready && frame.composer.is_some() && frame.dialog.is_none(),
+            probe_read_empty: generation.bus.input().read_empty_showing(shown.as_ref()),
         })
     }
 
@@ -1933,6 +2004,7 @@ impl AgentPtyRegistry {
             marks,
             frame,
             ready,
+            shown,
             mode,
             anchor,
             epoch: admitted_epoch,
@@ -1954,11 +2026,18 @@ impl AgentPtyRegistry {
         // What the composer showed when the press was admitted, when that was
         // text a probe proved is not input (Claude Code's dim next-prompt
         // suggestion): the paste's echo is the box showing something else.
+        // The probe's read proves that only while the composer shows exactly
+        // what it showed on the frame the probe was admitted on: an agent can
+        // restore a draft into its own box with no input, which moves no
+        // epoch but changes what the box shows. The same view is asked again
+        // right before the paste's first byte (`BeforeFirstByte::composer`).
         let mut shown_at_admission = None;
+        let mut bound = None;
         if !frame.empty_and_ready() {
             let text = shows_text(&frame);
-            if text && ready && admitted_epoch.read_empty() {
+            if text && ready && admitted_epoch.read_empty_showing(shown.as_ref()) {
                 shown_at_admission = frame.composer.as_ref().map(|c| c.text.clone());
+                bound = shown;
             } else {
                 return TypeOutcome::NotTyped(if frame.touched || text {
                     WaitReason::InputNotEmpty
@@ -2034,6 +2113,7 @@ impl AgentPtyRegistry {
                 deadline,
                 TypedWritesFacts {
                     shown_at_admission,
+                    bound,
                     progress: &progress,
                 },
             )
@@ -2142,12 +2222,51 @@ impl AgentPtyRegistry {
                 if marks.watermark != rule.watermark || marks.outstanding != 0 {
                     return TypedJob::HumanInput;
                 }
+                match rule.composer.map(|composer| composer.holds()) {
+                    None | Some(Some(true)) => {}
+                    Some(None) => return TypedJob::Contended,
+                    Some(Some(false)) => {
+                        tracing::debug!(
+                            target: "doorbell",
+                            "typed press paste not queued: the box no longer shows what the empty read was bound to"
+                        );
+                        return TypedJob::BoxChanged;
+                    }
+                }
                 Some(hold)
             }
             None => None,
         };
+        // Issue #2620: the writer thread asks the bound view again right
+        // before the paste's first byte, with the press's admission; a box
+        // that changed since reads as the admission lost, and nothing is
+        // written.
+        let admitted: TypedAdmissionCheck = match first_byte.and_then(|rule| rule.composer) {
+            Some(composer) => {
+                let inner = Arc::clone(admitted);
+                let bus = Arc::clone(composer.bus);
+                let agent = composer.agent.cloned();
+                let shown = composer.shown.clone();
+                Arc::new(move || match inner() {
+                    TypedAdmission::Holds => {
+                        let bound = BoundComposer {
+                            bus: &bus,
+                            agent: agent.as_ref(),
+                            shown: &shown,
+                        };
+                        match bound.holds() {
+                            Some(true) => TypedAdmission::Holds,
+                            Some(false) => TypedAdmission::Lapsed,
+                            None => TypedAdmission::Contended,
+                        }
+                    }
+                    other => other,
+                })
+            }
+            None => Arc::clone(admitted),
+        };
         let claim = Arc::new(txn::JobClaim::default());
-        let queued = guard.queue_typed_job(bytes, Arc::clone(&claim), ring, Arc::clone(admitted));
+        let queued = guard.queue_typed_job(bytes, Arc::clone(&claim), ring, admitted);
         drop(hold);
         let Some(mut job) = queued else {
             tracing::debug!(target: "doorbell", "typed press job not queued");
@@ -2219,6 +2338,7 @@ impl AgentPtyRegistry {
         deadline: Instant,
         TypedWritesFacts {
             shown_at_admission,
+            bound,
             progress,
         }: TypedWritesFacts<'_>,
     ) -> TypeOutcome {
@@ -2245,6 +2365,11 @@ impl AgentPtyRegistry {
         let first_byte = BeforeFirstByte {
             ledger: &generation.ledger,
             watermark,
+            composer: bound.as_ref().map(|shown| BoundComposer {
+                bus: &generation.bus,
+                agent: generation.agent.as_ref(),
+                shown,
+            }),
         };
         progress.may_have_written(TypedStage::Paste);
         let paste = self
@@ -2255,7 +2380,9 @@ impl AgentPtyRegistry {
         }
         match paste {
             TypedJob::Written => {}
-            TypedJob::HumanInput => return TypeOutcome::NotTyped(WaitReason::InputNotEmpty),
+            TypedJob::HumanInput | TypedJob::BoxChanged => {
+                return TypeOutcome::NotTyped(WaitReason::InputNotEmpty);
+            }
             TypedJob::NotWritten => return TypeOutcome::NotTyped(WaitReason::AgentBusy),
             TypedJob::AdmissionLost | TypedJob::Contended => return TypeOutcome::AdmissionLost,
             TypedJob::Partial => return TypeOutcome::LeftInInput,
