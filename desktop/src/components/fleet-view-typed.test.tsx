@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentOverview } from "./AgentOverview";
@@ -6,6 +8,7 @@ import { useFleetView } from "../hooks/useFleetView";
 import { FleetControlUnanswered } from "../lib/bridge";
 import { clearDashboardFilter, setDashboardFilter } from "../lib/dashboardFilter";
 import { FLEET_UPDATED_VIEW_LINE } from "../lib/typedDelivery";
+import { VOICE_ACTIONS } from "../lib/voiceActions";
 import { CONTROL_TEXT, DECK, PANE, SENT_AT, fleetRuntime, fleetViews, type FleetViews } from "../test/fleetView";
 
 /*
@@ -379,5 +382,89 @@ describe("desktop/fleet-view — a restart after a press was last seen waiting (
     expect(within(press).queryByRole("button", { name: /Press again/ })).toBeNull();
     expect(within(press).getByRole("button", { name: "Dismiss" })).toBeTruthy();
     expect(runtime.sendFleetControl).not.toHaveBeenCalled();
+  });
+});
+
+describe("desktop/fleet-view — Send again and Press again by voice (issue #2620, PR #2639 review)", () => {
+  const commands = readFileSync(resolve("src-tauri/src/voice/commands.toml"), "utf8");
+  const registry = VOICE_ACTIONS as unknown as Record<string, { voice: boolean; run: (context: Record<string, unknown>, target?: Record<string, unknown>) => unknown }>;
+
+  /// Scenario: each new spoken row, "send my message again" and "press <text> again", names an entry of the action registry that voice can run, and running that entry calls the Fleet view's own handler with the dispatcher or the words heard, as the buttons do.
+  it("the two rows reach the registry entries the buttons dispatch through", async () => {
+    for (const [id, invoke] of [["send_fleet_message_again", "sendFleetMessageAgain"], ["press_fleet_control_again", "pressFleetControlAgain"]]) {
+      expect(commands, id).toMatch(new RegExp(`id\\s*=\\s*"${id}"[\\s\\S]*?invoke\\s*=\\s*"${invoke}"`));
+      expect(registry[invoke]?.voice, invoke).toBe(true);
+    }
+    const sendAgain = vi.fn(async () => undefined);
+    await registry.sendFleetMessageAgain.run({ sendFleetMessageAgain: sendAgain }, { fleetDispatcher: { agentId: "a", deckId: DECK } });
+    expect(sendAgain).toHaveBeenCalledWith({ agentId: "a", deckId: DECK });
+    const pressAgain = vi.fn(async () => undefined);
+    const reportRefused = vi.fn();
+    await registry.pressFleetControlAgain.run({ pressFleetControlAgain: pressAgain, reportRefused }, { text: CONTROL_TEXT });
+    expect(pressAgain).toHaveBeenCalledWith(CONTROL_TEXT);
+    await registry.pressFleetControlAgain.run({ pressFleetControlAgain: pressAgain, reportRefused }, {});
+    expect(pressAgain).toHaveBeenCalledTimes(1);
+    expect(reportRefused).toHaveBeenCalledWith(expect.stringMatching(/Say the text/));
+  });
+
+  /// Scenario: a typed message's answer is lost and Check again finds the deck has no record of it, so the field offers Send again. Saying "send my message again" sends the same text as a new message with a new request id, as the button does, and its warning goes; said again, nothing is sent and the app says there is nothing to send again.
+  it("voice: send my message again resends the message the deck could not account for", async () => {
+    const views = fleetViews();
+    const runtime = Object.assign(fleetRuntime(views), { sendFleetViewMessage: vi.fn(async (_request: { requestId: string; text: string }) => ({ messageId: "t-message" })) });
+    runtime.sendFleetViewMessage.mockRejectedValueOnce(new FleetControlUnanswered("lost", true));
+    runtime.typedPressStatus.mockResolvedValueOnce({ outcome: "unknown" });
+    const rendered = renderHook(() => useFleetView({ runtime: runtime as never, shown: true, open: true }));
+    const row = views.dispatchers[0] as never;
+    let said: string | undefined;
+    await act(async () => { said = await rendered.result.current.voice.sendFleetMessageAgain!(); });
+    expect(said, "nothing to send again yet").toMatch(/nothing was sent/);
+    await act(async () => { await rendered.result.current.controlsFor(DECK).message!.send(row, "Lost message"); });
+    await act(async () => { said = await rendered.result.current.voice.checkFleetMessageAgain!(); });
+    expect(said).toBe(fleetForgottenWords("unknown", "message"));
+    expect(runtime.sendFleetViewMessage).toHaveBeenCalledTimes(1);
+    await act(async () => { said = await rendered.result.current.voice.sendFleetMessageAgain!(); });
+    expect(said).toBeUndefined();
+    expect(runtime.sendFleetViewMessage).toHaveBeenCalledTimes(2);
+    const [[first], [again]] = runtime.sendFleetViewMessage.mock.calls;
+    expect(again.text).toBe("Lost message");
+    expect(again.requestId, "a new message").not.toBe(first.requestId);
+    await act(async () => { said = await rendered.result.current.voice.sendFleetMessageAgain!(); });
+    expect(said).toMatch(/nothing was sent/);
+    expect(runtime.sendFleetViewMessage).toHaveBeenCalledTimes(2);
+  });
+
+  /// Scenario: a button's press and a message wait to be typed, and the deck's next listing comes from a restarted daemon. Saying "press" and the press's text "again" presses the button of the view now shown with that text as a new press, and its warning goes; saying "send my message again" sends the message's text as a new message, and its warning goes. Before either, nothing is sent.
+  it("voice: press again and send my message again resend what was last seen waiting before a restart", async () => {
+    const before = withDeliveries([
+      pressed({ route: "typed", typedState: "waiting", waitReason: "agent_busy" }),
+      { requestId: "fleet-m", sourceComponentId: FLEET_MESSAGE_SOURCE_ID, text: "Message waiting at the restart", sentAt: SENT_AT, state: "queued", messageId: "t-m", revision: 7, route: "typed", typedState: "waiting", waitReason: "behind_earlier" },
+    ]);
+    Object.assign(before, { incarnation: "daemon-1" });
+    const after = fleetViews();
+    Object.assign(after, { incarnation: "daemon-2" });
+    const runtime = Object.assign(fleetRuntime(before), { sendFleetViewMessage: vi.fn(async (_request: { requestId: string; text: string }) => ({ messageId: "t-message" })) });
+    const rendered = renderHook(({ views }) => useFleetView({ runtime: { ...runtime, fleetViews: { [DECK]: views } } as never, shown: true, open: true }), { initialProps: { views: before } });
+    rendered.rerender({ views: after });
+    await waitFor(() => expect(rendered.result.current.controlsFor(DECK).restartLost?.()).toHaveLength(2));
+    expect(runtime.sendFleetControl).not.toHaveBeenCalled();
+    let said: string | undefined;
+    await act(async () => { said = await rendered.result.current.voice.pressFleetControlAgain!(CONTROL_TEXT); });
+    expect(said).toBeUndefined();
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
+    const [[sent]] = runtime.sendFleetControl.mock.calls;
+    expect(sent.text).toBe(CONTROL_TEXT);
+    expect(sent.requestId, "a new press").not.toBe("fleet-1");
+    await waitFor(() => expect(rendered.result.current.controlsFor(DECK).restartLost?.()).toHaveLength(1));
+    expect(runtime.sendFleetViewMessage).not.toHaveBeenCalled();
+    await act(async () => { said = await rendered.result.current.voice.sendFleetMessageAgain!(); });
+    expect(said).toBeUndefined();
+    expect(runtime.sendFleetViewMessage).toHaveBeenCalledTimes(1);
+    const [[again]] = runtime.sendFleetViewMessage.mock.calls;
+    expect(again.text).toBe("Message waiting at the restart");
+    expect(again.requestId, "a new message").not.toBe("fleet-m");
+    await waitFor(() => expect(rendered.result.current.controlsFor(DECK).restartLost?.()).toHaveLength(0));
+    await act(async () => { said = await rendered.result.current.voice.pressFleetControlAgain!(CONTROL_TEXT); });
+    expect(said, "no restart warning and no unconfirmed press: nothing is sent").toMatch(/Nothing was sent/);
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
   });
 });

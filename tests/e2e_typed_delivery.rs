@@ -574,6 +574,40 @@ fn typed_007_filled_agent_commands_are_refused_at_press_time() {
     assert!(turns(&f).is_empty());
 }
 
+/// Scenario: Publish a Fleet view whose button text starts with a text field's value, type `/cost`, `!ls` or `#tag` into that field and press the button. The view passed validation, since the value is typed later, but each press is refused as text_invalid with a reason that names the field and says to start its text with a word; nothing is typed and no turn is submitted. A value that starts with a word is then delivered.
+#[test]
+#[spec("fleet-view/typed/007")]
+fn typed_007_a_field_value_that_starts_a_button_is_refused_naming_the_field() {
+    let f = fixture();
+    let entry = publish_view(&f, "{/note} please");
+    for (n, typed) in ["/cost", "!ls", "#tag"].iter().enumerate() {
+        let text = format!("{typed} please");
+        let r = request(
+            &f,
+            control(&entry, &text, json!({"/note":typed})),
+            &format!("typed-field-leader-{n}"),
+        );
+        assert_eq!(r["ok"], true, "typed press must be supported: {r}");
+        assert_eq!(r["typed_press"]["outcome"], "refused", "{r}");
+        assert_eq!(r["typed_press"]["code"], "text_invalid", "{r}");
+        let why = r["typed_press"]["message"].as_str().unwrap_or_default();
+        assert!(
+            why.contains("`note`") && why.contains("start the text in `note` with a word"),
+            "the refusal names the field to change: {r}"
+        );
+        assert!(why.ends_with("nothing was sent"), "{r}");
+    }
+    f.stable(b"");
+    assert!(turns(&f).is_empty());
+    let shown = "cost please";
+    accepted(&request(
+        &f,
+        control(&entry, shown, json!({"/note":"cost"})),
+        "typed-field-word",
+    ));
+    assert_turns(&f, &[format!("{shown}\n{UPDATE}")]);
+}
+
 /// Scenario: Queue a Fleet button while the dispatcher is busy, cancel it, and then make the agent idle. The delivery reads cancelled and its text never reaches the composer.
 #[test]
 #[spec("fleet-view/typed/009")]
@@ -817,6 +851,71 @@ fn typed_021_an_earlier_empty_read_does_not_admit_a_press_into_a_restored_draft(
     assert!(
         !before.windows(6).any(|w| w == b"\x1b[200~"),
         "nothing pasted after the draft: {before:?}"
+    );
+    assert!(!before.contains(&b'\r'), "no Enter written: {before:?}");
+    assert!(turns(&f).is_empty(), "nothing submitted: {:?}", turns(&f));
+    assert!(
+        f.screen().contains(draft),
+        "the draft stays: {}",
+        f.screen()
+    );
+    wait_state(&f, id, "waiting", Some("input_not_empty"));
+    let mut human = f.connect();
+    human.write("\x15");
+    assert_turns(&f, &[format!("{shown}\n{UPDATE}")]);
+    wait_state(&f, id, "delivered", None);
+}
+
+/// Scenario: Press a Fleet button while an idle dispatcher's box is empty on screen, hold the deck right after it admitted the press on that empty box, and have the dispatcher restore a draft into the box with no keys typed before anything is written. The press was admitted on a view of the box the screen no longer shows: nothing is pasted, no Enter is written, the deck checks the box again, the draft stays and the press waits as input_not_empty; clearing the box releases the exact button text as its own turn.
+#[test]
+#[spec("fleet-view/typed/021")]
+fn typed_021_a_draft_restored_after_an_empty_admission_is_not_joined_by_the_paste() {
+    let mut env = ENV.to_vec();
+    env.push(("DOT_AGENT_DECK_TEST_DOORBELL_PAUSE_PANE", PANE));
+    env.push(("DOT_AGENT_DECK_TEST_DOORBELL_PAUSE_DIR", "ring-barriers"));
+    let f = Fixture::dispatcher("claude", &env);
+    f.hook_event("session_start");
+    f.hook_event("idle");
+    f.wait_open();
+    let controls = f.daemon.home.join("ring-barriers");
+    fs::write(controls.join("typed-admitted.armed"), "").unwrap();
+    let shown = "After a draft restored past an empty admission";
+    let entry = publish_view(&f, shown);
+    let result = accepted(&request(
+        &f,
+        control(&entry, shown, json!({})),
+        "typed-draft-after-empty-admission",
+    ));
+    let id = result["delivery_id"].as_str().unwrap();
+    assert!(
+        common::wait_until(WAIT, || controls.join("typed-admitted.reached").exists()),
+        "the deck must admit the press on the empty box"
+    );
+    let admitted = f.input();
+    assert!(
+        !admitted.windows(6).any(|w| w == b"\x1b[200~"),
+        "nothing pasted before the seam: {admitted:?}"
+    );
+    let draft = "DRAFT-RESTORED-AFTER-EMPTY-ADMISSION-2620";
+    f.setting("restore-draft", draft);
+    assert!(
+        common::wait_until(WAIT, || f.screen().contains(draft)),
+        "the restored draft must be on screen before the deck goes on: {}",
+        f.screen()
+    );
+    fs::write(controls.join("typed-admitted.release"), "").unwrap();
+    assert!(
+        common::wait_until(WAIT, || f.input().contains(&0x07)),
+        "the deck must check the box again rather than paste: {:?}",
+        f.input()
+    );
+    f.wait_open();
+    wait_state(&f, id, "waiting", Some("input_not_empty"));
+    let before = f.input();
+    f.stable(&before);
+    assert!(
+        !before.windows(6).any(|w| w == b"\x1b[200~"),
+        "nothing pasted into the restored draft: {before:?}"
     );
     assert!(!before.contains(&b'\r'), "no Enter written: {before:?}");
     assert!(turns(&f).is_empty(), "nothing submitted: {:?}", turns(&f));

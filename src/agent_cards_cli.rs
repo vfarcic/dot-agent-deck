@@ -601,87 +601,84 @@ pub fn inbox_reason_words(reason: crate::typed_delivery::InboxReason) -> Option<
     })
 }
 
-/// Issue #2620: what `card act` prints for the typed verb's answer. A press
-/// the deck posted to the agent's inbox (an agent it types into by no
-/// route) prints as the inbox verb's answer did; a typed one says it will
-/// be typed into the agent's input box, and its state; a refusal carries the
-/// card path's own code where it has one.
+/// Issue #2620: what `card act` prints for the typed verb's answer.
+///
+/// PR #2639 review (Greptile): stdout keeps the inbox verb's contract on
+/// every route, so a script that read `card act` before reads it the same
+/// way. Plain output's line is `Sent to <name>: message <id> (queued).` and
+/// `--json` carries the inbox verb's keys (`request_id`, `outcome: "sent"`,
+/// `message_id`, `message`, `entry_revision`) through
+/// [`crate::typed_delivery::typed_card_result`], the answer the desktop reads
+/// too. On the typed and the native route `--json` adds what only the typed
+/// verb knows as new keys (`delivery_id`, `route`, `state`, `wait_reason`,
+/// `fail_reason`, `typed_text`); a press posted to the inbox prints exactly
+/// the inbox verb's answer. Plain output says on stderr which way the press
+/// went. On the typed and the native route the id is the
+/// delivery's (`t-…`), which the card's delivery history lists the press
+/// under, not an inbox message's: such a press is not in the agent's inbox.
+/// A refusal carries the card path's own code where it has one.
 pub fn typed_act_output(result: &crate::typed_delivery::TypedPressResult, json: bool) -> CliOutput {
-    use crate::typed_delivery::{CODE_CARD_REFUSED, OUTCOME_REFUSED, Route};
+    use crate::typed_delivery::{OUTCOME_REFUSED, Route};
+    let card = crate::typed_delivery::typed_card_result(result);
     if result.outcome == OUTCOME_REFUSED {
-        let message = result.message.as_deref().unwrap_or("refused");
-        let (code, message) = match result.code.as_deref() {
-            Some(CODE_CARD_REFUSED) => message
-                .split_once(": ")
-                .unwrap_or((CODE_CARD_REFUSED, message)),
-            Some(code) => (code, message),
-            None => ("refused", message),
-        };
-        if json {
-            let body = serde_json::to_string(result).unwrap_or_default();
-            return CliOutput {
-                stdout: format!("{body}\n"),
-                stderr: format!("Error: {message} [{code}]\n"),
-                code: EXIT_REFUSED,
-            };
-        }
-        return error(message, code, EXIT_REFUSED);
+        return act_output(&card, json);
     }
-    if !matches!(result.route, Some(Route::Typed | Route::Native)) {
-        // Posted as the inbox verb posts it: the same answer it gave.
-        let card = crate::agent_cards::CardActionResult {
-            request_id: result.request_id.clone(),
-            outcome: "sent".into(),
-            message_id: result.delivery_id.clone(),
-            kept_worktree: None,
-            code: None,
-            message: result.message.clone(),
-            entry_revision: result.entry_revision,
-        };
-        let mut out = act_output(&card, json);
-        // Ruling 1: say why it went to the inbox, as the desktop does. On
-        // stderr, so stdout stays the inbox verb's one line, which scripts
-        // read the message id from.
-        if !json && let Some(why) = result.inbox_reason.and_then(inbox_reason_words) {
-            out.stderr
-                .push_str(&format!("It went to its inbox: {why}.\n"));
-        }
-        return out;
+    let typed_route = matches!(result.route, Some(Route::Typed | Route::Native));
+    if json && !typed_route {
+        return act_output(&card, true);
     }
     if json {
-        return ok(format!(
-            "{}\n",
-            serde_json::to_string(result).unwrap_or_default()
-        ));
+        let mut body = serde_json::to_value(&card).unwrap_or_default();
+        if let (Some(body), Ok(serde_json::Value::Object(typed))) =
+            (body.as_object_mut(), serde_json::to_value(result))
+        {
+            for key in [
+                "delivery_id",
+                "route",
+                "state",
+                "wait_reason",
+                "fail_reason",
+                "typed_text",
+            ] {
+                if let Some(value) = typed.get(key) {
+                    body.insert(key.to_string(), value.clone());
+                }
+            }
+        }
+        return ok(format!("{body}\n"));
     }
+    let mut out = act_output(&card, false);
     let name = result.message.as_deref().unwrap_or("the agent");
+    let word = |value: Option<serde_json::Value>| {
+        value
+            .and_then(|v| v.as_str().map(str::to_string))
+            .unwrap_or_default()
+    };
     let state = match (result.state, result.wait_reason) {
         (Some(state), Some(reason)) => format!(
             "{}: {}",
-            serde_json::to_value(state)
-                .ok()
-                .and_then(|v| v.as_str().map(str::to_string))
-                .unwrap_or_default(),
-            serde_json::to_value(reason)
-                .ok()
-                .and_then(|v| v.as_str().map(str::to_string))
-                .unwrap_or_default()
+            word(serde_json::to_value(state).ok()),
+            word(serde_json::to_value(reason).ok())
         ),
-        (Some(state), None) => serde_json::to_value(state)
-            .ok()
-            .and_then(|v| v.as_str().map(str::to_string))
-            .unwrap_or_default(),
+        (Some(state), None) => word(serde_json::to_value(state).ok()),
         _ => "waiting".into(),
     };
-    let how = if result.route == Some(Route::Native) {
-        format!("Sending to {name} as your message once it is idle")
-    } else {
-        format!("Typing into {name}'s input box once it is idle and empty")
-    };
-    ok(format!(
-        "{how}: delivery {} ({state}).\n",
-        result.delivery_id.as_deref().unwrap_or("?")
-    ))
+    match result.route {
+        Some(Route::Typed) => out.stderr.push_str(&format!(
+            "It will be typed into {name}'s input box once it is idle and empty ({state}).\n"
+        )),
+        Some(Route::Native) => out.stderr.push_str(&format!(
+            "It will be sent to {name} as your message once it is idle ({state}).\n"
+        )),
+        // Ruling 1: say why it went to the inbox, as the desktop does.
+        _ => {
+            if let Some(why) = result.inbox_reason.and_then(inbox_reason_words) {
+                out.stderr
+                    .push_str(&format!("It went to its inbox: {why}.\n"));
+            }
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -820,6 +817,99 @@ mod tests {
             typed_act_output(&unknown, false).stdout,
             "Sent to coder: message m-1 (queued).\n"
         );
+    }
+
+    /// Scenario: `card act` presses an action the deck types into the agent's input box, then one it hands to the agent's integration as the user's message, then one it posts to the agent's inbox. Standard output is the line it always printed, `Sent to <name>: message <id> (queued).`, for each, and standard error says which way the press went; the JSON output keeps the inbox verb's keys and values (`outcome: "sent"`, `message_id`) and, on the typed and native routes, adds `delivery_id`, `route` and `state` (PR #2639 review). A refusal prints the inbox verb's refusal.
+    #[test]
+    fn typed_delivery_card_act_keeps_its_stdout_on_every_route() {
+        use crate::typed_delivery::{
+            InboxReason, OUTCOME_ACCEPTED, Route, TypedPressResult, TypedState, WaitReason,
+        };
+        let typed = TypedPressResult {
+            request_id: "r".into(),
+            outcome: OUTCOME_ACCEPTED.into(),
+            delivery_id: Some("t-1".into()),
+            route: Some(Route::Typed),
+            state: Some(TypedState::Waiting),
+            wait_reason: Some(WaitReason::AgentBusy),
+            typed_text: Some("Merge it".into()),
+            message: Some("coder".into()),
+            entry_revision: Some(4),
+            ..TypedPressResult::default()
+        };
+        let native = TypedPressResult {
+            route: Some(Route::Native),
+            wait_reason: None,
+            ..typed.clone()
+        };
+        let inbox = TypedPressResult {
+            delivery_id: Some("m-1".into()),
+            route: Some(Route::Inbox),
+            state: None,
+            wait_reason: None,
+            typed_text: None,
+            inbox_reason: Some(InboxReason::NoInputSignal),
+            ..typed.clone()
+        };
+        for (result, id, said) in [
+            (
+                &typed,
+                "t-1",
+                "It will be typed into coder's input box once it is idle and empty (waiting: agent_busy).\n",
+            ),
+            (
+                &native,
+                "t-1",
+                "It will be sent to coder as your message once it is idle (waiting).\n",
+            ),
+            (
+                &inbox,
+                "m-1",
+                "It went to its inbox: the deck can't see whether this agent's input box is empty, so it can't type into it.\n",
+            ),
+        ] {
+            let plain = typed_act_output(result, false);
+            assert_eq!(plain.code, 0, "{plain:?}");
+            assert_eq!(
+                plain.stdout,
+                format!("Sent to coder: message {id} (queued).\n")
+            );
+            assert_eq!(plain.stderr, said);
+            let json = typed_act_output(result, true);
+            assert_eq!(json.code, 0, "{json:?}");
+            assert!(json.stderr.is_empty(), "{json:?}");
+            let body: serde_json::Value = serde_json::from_str(&json.stdout).unwrap();
+            assert_eq!(body["request_id"], "r", "{body}");
+            assert_eq!(body["outcome"], "sent", "{body}");
+            assert_eq!(body["message_id"], id, "{body}");
+            assert_eq!(body["message"], "coder", "{body}");
+            assert_eq!(body["entry_revision"], 4, "{body}");
+            if result.route == Some(Route::Inbox) {
+                let legacy =
+                    serde_json::to_value(crate::typed_delivery::typed_card_result(result)).unwrap();
+                assert_eq!(body, legacy, "the inbox verb's answer, exactly");
+            } else {
+                assert_eq!(body["delivery_id"], "t-1", "{body}");
+                assert_eq!(body["route"], serde_json::to_value(result.route).unwrap());
+                assert_eq!(body["state"], "waiting", "{body}");
+                assert_eq!(body["typed_text"], "Merge it", "{body}");
+            }
+        }
+        let refused = TypedPressResult {
+            request_id: "r".into(),
+            outcome: crate::typed_delivery::OUTCOME_REFUSED.into(),
+            code: Some(crate::typed_delivery::CODE_CARD_REFUSED.into()),
+            message: Some("stale_entry: the card changed".into()),
+            ..TypedPressResult::default()
+        };
+        let plain = typed_act_output(&refused, false);
+        assert_eq!(plain.code, EXIT_REFUSED);
+        assert!(plain.stdout.is_empty(), "{plain:?}");
+        assert!(plain.stderr.contains("[stale_entry]"), "{plain:?}");
+        let json = typed_act_output(&refused, true);
+        let body: serde_json::Value = serde_json::from_str(&json.stdout).unwrap();
+        assert_eq!(body["outcome"], "refused", "{body}");
+        assert_eq!(body["code"], "stale_entry", "{body}");
     }
 
     #[test]

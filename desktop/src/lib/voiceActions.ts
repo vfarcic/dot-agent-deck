@@ -795,6 +795,22 @@ export type VoiceActionContext = {
    */
   checkFleetMessageAgain: (dispatcher?: FleetDispatcherTarget) => string | undefined | Promise<string | undefined>;
   /**
+   * Issue #2620 (PR #2639 review) — Send again on the message field of the
+   * dispatcher the user named (`dispatcher`), or of the one dispatcher with a
+   * message to send again when they named none: the message the field says
+   * the deck could not account for, or one last seen waiting before the
+   * deck restarted, goes as a new message, so it may arrive twice.
+   */
+  sendFleetMessageAgain: (dispatcher?: FleetDispatcherTarget) => string | undefined | Promise<string | undefined>;
+  /**
+   * Issue #2620 (PR #2639 review) — Press again on the press last seen
+   * waiting before the deck restarted whose text the words are: the button
+   * of the view now shown with exactly that text, as a new press. Words that
+   * name a button's ordinary unconfirmed press instead check it again
+   * ({@link VoiceActionContext.sendFleetControlAgain}), sending nothing twice.
+   */
+  pressFleetControlAgain: (text: string) => string | undefined | Promise<string | undefined>;
+  /**
    * Issue #2620 — Cancel on a card's press that still waits to be typed:
    * nothing of it is sent. By voice, the one waiting press of the card of
    * the agent the user named (`target`), refused when that card has none or
@@ -998,6 +1014,7 @@ const CARD_MODE_UNHEARD_WITH_FLEET = "Say whether you want the table, the cards 
 /** PRD #2557 — what pressing a Fleet control by voice says when no words for its text were heard. */
 const FLEET_CONTROL_UNHEARD = "Say the text of the button to press.";
 const FLEET_CONTROL_AGAIN_UNHEARD = "Say the text of the button to check again.";
+const FLEET_PRESS_AGAIN_UNHEARD = "Say the text of the press to press again.";
 /** Issue #2620 — what Cancel by voice says when no words were heard. */
 const FLEET_CANCEL_UNHEARD = "Say the text of the waiting press to cancel, such as “cancel” and its text.";
 const FLEET_DISMISS_UNHEARD = "Say the text of the button whose unconfirmed press you checked, such as “I checked” and its text.";
@@ -1894,6 +1911,26 @@ export const VOICE_ACTIONS = {
     needs: ["cancelCardPress"],
     run: async (context: Pick<VoiceActionContext, "cancelCardPress"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Partial<AgentCardRef>) => {
       const refused = await context.cancelCardPress(target?.deckId !== undefined && target.agentId !== undefined && target.agentId !== "" ? cardRefOf(target as AgentCardRef) : undefined);
+      if (typeof refused === "string") context.reportRefused?.(refused);
+    },
+  },
+  /* Issue #2620 (PR #2639 review) — Send again: a message the deck could not account for, or one last seen waiting before a restart, sent as a new message, the user's deliberate choice. */
+  sendFleetMessageAgain: {
+    label: "Send again a dispatcher message the deck could not account for",
+    voice: true,
+    needs: ["sendFleetMessageAgain"],
+    run: async (context: Pick<VoiceActionContext, "sendFleetMessageAgain"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "fleetDispatcher">) => {
+      const refused = await context.sendFleetMessageAgain(target?.fleetDispatcher);
+      if (typeof refused === "string") context.reportRefused?.(refused);
+    },
+  },
+  /* Issue #2620 (PR #2639 review) — Press again on a press last seen waiting before a restart, a new press the user chose; an ordinary unconfirmed press is only checked again. */
+  pressFleetControlAgain: {
+    label: "Press again a Fleet press the deck last saw waiting before it restarted",
+    voice: true,
+    needs: ["pressFleetControlAgain"],
+    run: async (context: Pick<VoiceActionContext, "pressFleetControlAgain"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "text">) => {
+      const refused = target?.text ? await context.pressFleetControlAgain(target.text) : FLEET_PRESS_AGAIN_UNHEARD;
       if (typeof refused === "string") context.reportRefused?.(refused);
     },
   },
@@ -3092,7 +3129,7 @@ export type PullRequestContext = Pick<VoiceActionContext, "openPullRequest" | "o
 export type VoiceOverviewContext = Pick<VoiceActionContext, "openNewAgent" | "closeNewAgent" | "openDirectory" | "goToParentDirectory" | "useThisDirectory" | "filterDirectories" | "clearDirectoryFilter" | NewAgentFormMember | "confirmStopAgent" | "confirmCloseOrchestration" | "confirmGenerateConfig" | "scrollDashboard" | "revealAgent" | "showHostMetrics" | "closeHostMetrics" | "showDashboardCounters" | "closeDashboardCounters" | "showInterruptedWork" | "hideInterruptedWork" | "interruptedDialog" | AgentCardMember>;
 
 /** PRD #2374 — the agent cards' members, served by the overview. */
-type AgentCardMember = "setOverviewMode" | "refreshFleetView" | "pressFleetControl" | "sendFleetControlAgain" | "dismissFleetUncertain" | "pickFleetChoice" | "unpickFleetChoice" | "clearFleetChoice" | "messageFleetDispatcher" | "restoreFleetMessage" | "dismissFleetMessageWarning" | "cancelFleetPress" | "checkFleetMessageAgain" | "cancelCardPress" | "openFleetReference" | "toggleFleetItem" | "showAgentCard" | "stepAgentCard" | "setNeedsYouFilter" | "closeCardReview" | "runCardAction" | "confirmCardAction" | "toggleOverviewRowMenu" | "setCardTree" | "openCardReference" | "runCardActionBatch" | "clearCardSelection" | "toggleCardSelected" | "runSelectionBatch" | "sendCardBatch" | "closeCardBatch" | CardActionsEditorMember;
+type AgentCardMember = "setOverviewMode" | "refreshFleetView" | "pressFleetControl" | "sendFleetControlAgain" | "dismissFleetUncertain" | "pickFleetChoice" | "unpickFleetChoice" | "clearFleetChoice" | "messageFleetDispatcher" | "restoreFleetMessage" | "dismissFleetMessageWarning" | "cancelFleetPress" | "checkFleetMessageAgain" | "sendFleetMessageAgain" | "pressFleetControlAgain" | "cancelCardPress" | "openFleetReference" | "toggleFleetItem" | "showAgentCard" | "stepAgentCard" | "setNeedsYouFilter" | "closeCardReview" | "runCardAction" | "confirmCardAction" | "toggleOverviewRowMenu" | "setCardTree" | "openCardReference" | "runCardActionBatch" | "clearCardSelection" | "toggleCardSelected" | "runSelectionBatch" | "sendCardBatch" | "closeCardBatch" | CardActionsEditorMember;
 
 /** PRD #2374 decision 2026-11-24 — the card actions editor's members, served by the overview. */
 /** PR #2491 decision 2026-11-25 — "open card actions" with several daemons and none named: the sentence, and the daemons to choose from. */

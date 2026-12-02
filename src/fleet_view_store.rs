@@ -1396,7 +1396,7 @@ pub async fn control(
             };
         }
     }
-    let agent_id = validate_control(registry, state, deadline, &request)
+    let agent_id = validate_control(registry, state, deadline, &request, false)
         .await
         .map_err(|(_, why)| why)?;
     let pane_id = request.dispatcher_pane_id.as_str();
@@ -1442,11 +1442,14 @@ pub async fn control(
 /// names, the pane's live dispatcher, and the control and values against
 /// that view. The dispatcher's agent id, or the typed refusal code and the
 /// sentence `fleet-control` answers. The caller holds the store's turn.
+/// With `typed`, also what only a typed press refuses
+/// ([`crate::fleet_view::ValidatedView::typed_control_refusal`]).
 pub(crate) async fn validate_control(
     registry: &Arc<AgentPtyRegistry>,
     state: &crate::state::SharedState,
     deadline: tokio::time::Instant,
     request: &FleetControlRequest,
+    typed: bool,
 ) -> Result<String, (&'static str, String)> {
     use crate::typed_delivery::{
         CODE_CONTROL_INVALID, CODE_NOT_DISPATCHER, CODE_REQUEST_INVALID, CODE_STALE_VIEW,
@@ -1511,6 +1514,11 @@ pub(crate) async fn validate_control(
     }
     view.check_control(&request.source_component_id, &request.text, &request.values)
         .map_err(|why| (CODE_CONTROL_INVALID, format!("{why}; nothing was sent")))?;
+    if typed
+        && let Some(why) = view.typed_control_refusal(&request.source_component_id, &request.text)
+    {
+        return Err((CODE_TEXT_INVALID, format!("{why}; nothing was sent")));
+    }
     Ok(agent_id)
 }
 

@@ -2935,15 +2935,42 @@ id          = "send_fleet_control_again"
 description = """Check again on one button of a dispatcher's view on the agent dashboard's Fleet view whose last
 press was not confirmed and which says it may have been sent: the deck is asked about that same press, so
 the dispatcher never gets the text twice. Use only when the user says "check <the button's text> again",
-"send <text> again", "press <text> again" or "resend <text>" while the Fleet view is shown. Set `text` to
-the words of the button's text exactly as the user said them, without punctuation such as `#`. A first
-press of a button, "press <text>" or "send <text>", is `press_fleet_control`."""
+"send <text> again" or "resend <text>" while the Fleet view is shown. Set `text` to the words of the
+button's text exactly as the user said them, without punctuation such as `#`. A first press of a button,
+"press <text>" or "send <text>", is `press_fleet_control`; "press <text> again" is
+`press_fleet_control_again`."""
 invoke      = "sendFleetControlAgain"
 screens     = ["overview"]
 unavailable_hint = "a Fleet view's buttons are checked again on the agent dashboard's Fleet view"
 report      = "Checked {text} again."
 asks_to     = "check again on a Fleet view button's unconfirmed press"
 try_saying  = "check {text} again"
+
+  [[commands.params]]
+  name = "text"
+  kind = "card_action"
+
+# Issue #2620 (PR #2639 review) — Press again on a Fleet press the deck last
+# saw waiting before its daemon restarted: the button of the view now shown
+# with exactly that text is pressed as a new press, the user's deliberate
+# choice, so the dispatcher may get it twice. Words that name a button's
+# ordinary unconfirmed press instead check that press again, as
+# `send_fleet_control_again` does, and send nothing twice.
+[[commands]]
+id          = "press_fleet_control_again"
+description = """Press again on a press the agent dashboard's Fleet view says the deck last saw waiting before it
+restarted ("Not confirmed: the deck restarted after this press was last seen waiting"), as that warning's
+Press again button does: the button of the view now shown with exactly that text is pressed as a new press,
+so the dispatcher may get it twice. Use when the user says "press <text> again" while the Fleet view is
+shown. Set `text` to the words of the press's text exactly as the user said them, without punctuation such
+as `#`. When no such warning has those words but a button's own unconfirmed press does, that press is
+checked again and nothing is sent twice. A first press of a button is `press_fleet_control`."""
+invoke      = "pressFleetControlAgain"
+screens     = ["overview"]
+unavailable_hint = "a Fleet press is pressed again on the agent dashboard's Fleet view"
+report      = "Pressed {text} again."
+asks_to     = "press again a Fleet press the deck last saw waiting before it restarted"
+try_saying  = "press {text} again"
 
   [[commands.params]]
   name = "text"
@@ -3164,6 +3191,32 @@ unavailable_hint = "a Fleet message is checked again on the agent dashboard's Fl
 report      = "Checked your message again."
 asks_to     = "check again on a Fleet message that was not confirmed"
 try_saying  = "check my message again"
+
+  [[commands.params]]
+  name = "agent"
+  kind = "agent_ref"
+  optional = true
+
+# Issue #2620 (PR #2639 review) — Send again on a "Message the dispatcher"
+# message the deck could not account for, or one it last saw waiting before
+# its daemon restarted: its text goes to that dispatcher as a new message,
+# the user's deliberate choice, so the dispatcher may get it twice.
+[[commands]]
+id          = "send_fleet_message_again"
+description = """Send again a message from a dispatcher's "Message the dispatcher" field on the agent dashboard's
+Fleet view that the field says the deck could not account for, or that the Fleet view says the deck last
+saw waiting before it restarted, as that warning's Send again button does: the same text goes to that
+dispatcher as a new message, so it may get it twice. Use when the user says "send my message again" or
+"resend my message" while the Fleet view is shown. When the Fleet view shows several dispatchers and the
+user names one ("send my message to the release dispatcher again"), set `agent` to that dispatcher the way
+`open_agent` does; leave `agent` empty when they name none. Asking the deck about a message without sending
+it is `check_fleet_message_again`; a new message is `message_fleet_dispatcher`."""
+invoke      = "sendFleetMessageAgain"
+screens     = ["overview"]
+unavailable_hint = "a Fleet message is sent again on the agent dashboard's Fleet view"
+report      = "Sent your message again."
+asks_to     = "send again a Fleet message the deck could not account for"
+try_saying  = "send my message again"
 
   [[commands.params]]
   name = "agent"

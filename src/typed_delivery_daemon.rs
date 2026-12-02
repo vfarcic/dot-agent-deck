@@ -249,14 +249,13 @@ async fn fleet_control(
         Ok(turn) => turn,
         Err((code, why)) => return refused(&rid, code, why),
     };
-    let agent_id = match crate::fleet_view_store::validate_control(
-        registry, state, deadline, &control,
-    )
-    .await
-    {
-        Ok(agent_id) => agent_id,
-        Err((code, why)) => return refused(&rid, code, why),
-    };
+    let agent_id =
+        match crate::fleet_view_store::validate_control(registry, state, deadline, &control, true)
+            .await
+        {
+            Ok(agent_id) => agent_id,
+            Err((code, why)) => return refused(&rid, code, why),
+        };
     // The whole body the press sends, on every route (audit A1).
     let body = crate::typed_delivery::typed_text(press, &control.text);
     if let Some(why) = press_text_refusal(TextAuthor::Agent, &body) {

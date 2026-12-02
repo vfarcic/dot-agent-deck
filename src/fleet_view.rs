@@ -1073,6 +1073,39 @@ impl ValidatedView {
             shown_value(component_id)
         ))
     }
+
+    /// PR #2639 review (Qodo): why a typed press of PromptButton
+    /// `component_id` sending `text` may not be typed because a TextField's
+    /// value begins it with `/`, `!` or `#`, naming that field; `None` when
+    /// it may, or when what begins the text is not a TextField (the view's
+    /// validation already refuses a template or a ChoicePicker option that
+    /// begins one so). A view cannot refuse such a value when it is composed,
+    /// since the user types it later, so the press refuses it, saying which
+    /// field to change: a press is typed into the agent's input box, where
+    /// that leader runs a command instead of sending a message (issue #2620,
+    /// decision 4). Only for a typed or native press: a press posted to the
+    /// agent's inbox is framed as a message, where no leader runs anything.
+    pub fn typed_control_refusal(&self, component_id: &str, text: &str) -> Option<String> {
+        let button = self.prompt_button(component_id)?;
+        let leader = crate::typed_delivery::leading_command(text)?;
+        let segments = template_segments(&button.text);
+        let first = segments.iter().find(|segment| match segment {
+            Segment::Literal(literal) => !literal.trim().is_empty(),
+            Segment::Placeholder(_) => true,
+        })?;
+        let Segment::Placeholder(path) = first else {
+            return None;
+        };
+        let input = self.inputs.get(path.as_str())?;
+        if !matches!(input.kind, InputKind::Text { .. }) {
+            return None;
+        }
+        Some(format!(
+            "the text typed in `{}` starts with `{leader}`, and it begins what control `{component_id}` types into the dispatcher's input box, where a leading `/`, `!` or `#` runs a command instead of sending a message; start the text in `{}` with a word",
+            shown_value(&input.component_id),
+            shown_value(&input.component_id)
+        ))
+    }
 }
 
 /// One reason a view was refused.
@@ -3180,6 +3213,45 @@ mod tests {
             serde_json::to_string(text).unwrap()
         ));
         validate_view(json.as_bytes()).unwrap_or_else(|r| panic!("{r:?}"))
+    }
+
+    /// PR #2639 review (Qodo): a TextField's value that begins a button's
+    /// text with `/`, `!` or `#` passes the view's validation, since the user
+    /// types it after the view is composed, and the control check, which the
+    /// inbox verb shares; a typed press of it is refused naming the field to
+    /// change. Text a template or a picker begins, or a leader later in the
+    /// text, is not this refusal's to make.
+    #[test]
+    fn a_field_value_that_starts_a_typed_press_with_a_command_is_refused_naming_the_field() {
+        let view = control_view("{/note} please");
+        for leader in ["/", "!", "#", "  /"] {
+            let typed = format!("{leader}cost");
+            let text = format!("{typed} please");
+            assert_eq!(
+                view.check_control("go", &text, &values(&[("/note", one(&typed))])),
+                Ok(()),
+                "the control itself is what the view shows: {typed:?}"
+            );
+            let why = view
+                .typed_control_refusal("go", &text)
+                .unwrap_or_else(|| panic!("a typed press of {typed:?} is refused"));
+            assert!(why.contains("`note`"), "names the field: {why}");
+            assert!(
+                why.contains("start the text in `note` with a word"),
+                "{why}"
+            );
+        }
+        assert_eq!(view.typed_control_refusal("go", "cost please"), None);
+        assert_eq!(view.typed_control_refusal("go", "cost /please"), None);
+        assert_eq!(
+            view.typed_control_refusal("note", "/cost"),
+            None,
+            "a TextField's own send is the user's text, typed as it is"
+        );
+        let picked = control_view("{/how} {/note}");
+        assert_eq!(picked.typed_control_refusal("go", "/x hold"), None);
+        let literal = control_view("Run {/note}");
+        assert_eq!(literal.typed_control_refusal("go", "Run /cost"), None);
     }
 
     #[test]

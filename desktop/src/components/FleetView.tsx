@@ -5,7 +5,7 @@ import { GitMergeIcon, IssueClosedIcon, IssueOpenedIcon, QuestionIcon, type Icon
 import { cardStatusClass, cardStatusLabel, exactTextString } from "../lib/agentCards";
 import { checkedRefLabels, isCommitUrl, openableReference, referenceView } from "../lib/agentCardsTree";
 import { DISPLAY_LIMITS, clampAfter, clampText, codePointPrefix, displayText, displayTitle, domIdentity, sanitizeText } from "../lib/displayText";
-import { FLEET_LIMITS, FLEET_PREPROCESS_MARGIN, FLEET_TOO_LONG, fleetProse, fleetTypedProblem } from "../lib/fleetLimits";
+import { FLEET_LIMITS, FLEET_PREPROCESS_MARGIN, FLEET_TOO_LONG, fleetLeadingCommandProblem, fleetProse, fleetTypedProblem } from "../lib/fleetLimits";
 import type { FleetForgotten, FleetLostPress } from "../lib/fleetPresses";
 import { FLEET_UPDATED_VIEW_LINE, typedRouteWords, typedStatus } from "../lib/typedDelivery";
 import { VOICE_ACTIONS } from "../lib/voiceActions";
@@ -535,7 +535,7 @@ function fillTemplate(template: string, values: ReadonlyMap<string, unknown>, em
  */
 export function fleetPromptProblem(template: string, values: ReadonlyMap<string, unknown>): string | undefined {
   const { text, tooLong } = fillTemplate(template, values, "");
-  return tooLong ? FLEET_TOO_LONG : fleetTypedProblem(text, true);
+  return tooLong ? FLEET_TOO_LONG : fleetTypedProblem(text, true) ?? fleetLeadingCommandProblem(text);
 }
 
 /**
@@ -545,7 +545,7 @@ export function fleetPromptProblem(template: string, values: ReadonlyMap<string,
  */
 export function fleetPromptText(template: string, values: ReadonlyMap<string, unknown>): string | undefined {
   const { text, tooLong, missing } = fillTemplate(template, values, "");
-  return missing || tooLong || fleetTypedProblem(text, true) !== undefined ? undefined : text;
+  return missing || tooLong || fleetTypedProblem(text, true) !== undefined || fleetLeadingCommandProblem(text) !== undefined ? undefined : text;
 }
 
 /** The value at each of a PromptButton's placeholder paths, as the deck checks the text against them. */
@@ -1812,7 +1812,7 @@ function MessageField({ dispatcher, controls }: { dispatcher: FleetDispatcher; c
               className="button secondary compact fleet-press-again"
               disabled={state?.sending === true}
               title="Sends this message to the dispatcher as a new message. The deck could not say whether the first one was sent, so the dispatcher may get it twice."
-              onClick={() => VOICE_ACTIONS.messageFleetDispatcher.run({ messageFleetDispatcher: () => message.sendAgain!(dispatcher) }, { text: forgotten.text })}
+              onClick={() => VOICE_ACTIONS.sendFleetMessageAgain.run({ sendFleetMessageAgain: () => message.sendAgain!(dispatcher) })}
             >{FLEET_MESSAGE_AGAIN}</button>
           )}
           {(unconfirmedInbox || forgotten !== undefined) && message?.dismissWarning !== undefined && (
@@ -1887,7 +1887,7 @@ function RestartLostLine({ entry, dispatcher, values, controls }: { entry: Fleet
           className="button secondary compact fleet-press-again"
           aria-label={`${FLEET_PRESS_AGAIN}: ${exactTextString(shown).replace(/\s+/g, " ").trim()}`}
           title="Sends this text to the dispatcher as a new press, with the button of the view now shown. The deck restarted after it was last seen waiting, so the dispatcher may get it twice."
-          onClick={() => VOICE_ACTIONS.pressFleetControl.run({ pressFleetControl: () => controls.pressRestartLost!(dispatcher, entry.requestId, target.sourceComponentId, target.text!, target.values), reportRefused: setWhy }, { text: entry.text })}
+          onClick={() => VOICE_ACTIONS.pressFleetControlAgain.run({ pressFleetControlAgain: () => controls.pressRestartLost!(dispatcher, entry.requestId, target.sourceComponentId, target.text!, target.values), reportRefused: setWhy }, { text: entry.text })}
         >{FLEET_PRESS_AGAIN}</button>
       )}
       {dispatcher !== undefined && entry.message && controls.sendRestartLost !== undefined && (
@@ -1895,7 +1895,7 @@ function RestartLostLine({ entry, dispatcher, values, controls }: { entry: Fleet
           type="button"
           className="button secondary compact fleet-press-again"
           title="Sends this message to the dispatcher as a new message. The deck restarted after it was last seen waiting, so the dispatcher may get it twice."
-          onClick={() => VOICE_ACTIONS.messageFleetDispatcher.run({ messageFleetDispatcher: () => controls.sendRestartLost!(dispatcher, entry.requestId), reportRefused: setWhy }, { text: entry.text })}
+          onClick={() => VOICE_ACTIONS.sendFleetMessageAgain.run({ sendFleetMessageAgain: () => controls.sendRestartLost!(dispatcher, entry.requestId), reportRefused: setWhy })}
         >{FLEET_MESSAGE_AGAIN}</button>
       )}
       {controls.dismissRestartLost !== undefined && (

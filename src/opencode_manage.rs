@@ -271,7 +271,7 @@ fn existing_plugin_artifacts() -> Vec<PathBuf> {
 /// file at its pin, so it writes its own template. Only a daemon built with
 /// this check keeps from downgrading: one built before it writes its own
 /// template as it always did.
-const PLUGIN_TEMPLATE_REVISION: u32 = 9;
+const PLUGIN_TEMPLATE_REVISION: u32 = 10;
 
 /// Render the plugin JavaScript with `BINARY_PATH` pinned to `binary_path`.
 ///
@@ -2814,6 +2814,44 @@ const inboxJoin = (messages) => {
 const inboxIdsOf = (receiver, text, sessionID, key) => [
   ...new Set([...inboxIdsIn(text), ...(receiver?.verbatimIds?.(text, sessionID, key) ?? [])]),
 ];
+// Issue #2620 (PR #2639 review): the first message whose text matches a
+// handed verbatim press binds it for good (`verbatimIds`), so only a part of a
+// USER message may be offered: an assistant echoing the press's text while it
+// is handed over must not take the binding the user message needs. A part
+// event names its message, not the message's role, so `role` learns each role
+// from `message.updated`, a text part whose message's role is not known yet
+// is kept until it is, and a part of any other role than `user` is dropped.
+// `bind` is called with each user text part, at once or when its role is
+// learned. Both records stay bounded (INBOX_MAX_TRACKED).
+const inboxUserParts = () => {
+  const roles = new Map();
+  const parked = new Map();
+  return {
+    role: (info, bind) => {
+      if (!info?.id || typeof info.role !== "string") return;
+      inboxRemember(roles, info.id, info.role);
+      const parts = parked.get(info.id);
+      parked.delete(info.id);
+      if (info.role === "user") for (const part of parts?.values() ?? []) bind(part);
+    },
+    part: (part, bind) => {
+      if (part?.type !== "text" || !part.messageID) return;
+      const role = roles.get(part.messageID);
+      if (role === "user") {
+        bind(part);
+        return;
+      }
+      if (role !== undefined) return;
+      const parts = parked.get(part.messageID) ?? new Map();
+      parts.set(part.id ?? "", part);
+      inboxRemember(parked, part.messageID, parts);
+    },
+    removed: (messageID) => {
+      roles.delete(messageID);
+      parked.delete(messageID);
+    },
+  };
+};
 "#;
 
 /// PRD #1666 S8: what both plugins share after the receiver: the call that
@@ -2931,6 +2969,8 @@ let miniQueue = Promise.resolve();
 const intercepted = new Map();
 // Every mode: the user messages this process saw (`inboxObserveUsers`).
 const inboxUsers = new Map();
+// Every mode: the text parts that may bind a verbatim press (`inboxUserParts`).
+const inboxParts = inboxUserParts();
 
 const inboxGeneration = () => globalThis[INBOX_GENERATION] ?? 0;
 const serverReceiver = () => globalThis[INBOX_RECEIVER];
@@ -3040,6 +3080,17 @@ const inboxAck = (assistant) => {
   }
 };
 
+// A user message's text part: the deck messages it is the hand-over of
+// wait for that message's answer.
+const inboxBindPart = (part) => {
+  const receiver = serverReceiver();
+  if (!receiver) return;
+  const ids = inboxIdsOf(receiver, part.text, part.sessionID, part.messageID).filter((id) => receiver.of(id).length > 0);
+  if (ids.length) {
+    inboxRemember(miniPending, part.messageID, [...new Set([...(miniPending.get(part.messageID) ?? []), ...ids])]);
+  }
+};
+
 const observeInbox = (event) => {
   try {
     const receiver = serverReceiver();
@@ -3053,18 +3104,15 @@ const observeInbox = (event) => {
       }
       for (const ref of intercepted.get(properties.messageID) ?? []) receiver.lost(ref);
     }
+    if (type === "message.removed" && properties?.messageID) inboxParts.removed(properties.messageID);
     inboxObserveUsers(inboxUsers, event, intercepted, miniPending);
     if (type === "session.created") {
       const info = properties?.info;
       if (info?.id && !info.parentID) bindMiniTarget(info.id);
     } else if (type === "message.part.updated") {
-      const part = properties?.part;
-      if (part?.type !== "text" || !part.messageID || !receiver) return;
-      const ids = inboxIdsOf(receiver, part.text, part.sessionID, part.messageID).filter((id) => receiver.of(id).length > 0);
-      if (ids.length) {
-        inboxRemember(miniPending, part.messageID, [...new Set([...(miniPending.get(part.messageID) ?? []), ...ids])]);
-      }
+      inboxParts.part(properties?.part, inboxBindPart);
     } else if (type === "message.updated") {
+      inboxParts.role(properties?.info, inboxBindPart);
       if (properties?.info?.role === "assistant") inboxAck(properties.info);
     } else if (type === "session.idle" || (type === "session.status" && properties?.status?.type === "idle")) {
       const sessionID = properties?.sessionID;
@@ -3568,6 +3616,13 @@ const tui = async (api) => {
     // Which OpenCode user message carries which deck message ids.
     const pending = new Map();
     const users = new Map();
+    const parts = inboxUserParts();
+    const bindPart = (part) => {
+      const ids = inboxIdsOf(receiver, part.text, part.sessionID, part.messageID).filter((id) => receiver.of(id).length > 0);
+      if (ids.length) {
+        inboxRemember(pending, part.messageID, [...new Set([...(pending.get(part.messageID) ?? []), ...ids])]);
+      }
+    };
 
     const sessionOf = (id) => {
       try {
@@ -3681,6 +3736,7 @@ const tui = async (api) => {
     api.event.on("message.updated", (event) => {
       try {
         const info = event?.properties?.info;
+        parts.role(info, bindPart);
         if (info?.role === "user") {
           lastSeen = inboxSelectionOf(info) ?? lastSeen;
           inboxObserveUsers(users, { type: "message.updated", properties: { info } });
@@ -3702,6 +3758,7 @@ const tui = async (api) => {
           for (const ref of receiver.of(id)) receiver.lost(ref);
         }
         inboxObserveUsers(users, event, pending);
+        if (event?.properties?.messageID) parts.removed(event.properties.messageID);
       } catch (_) {}
     });
     for (const type of ["session.status", "session.idle"]) {
@@ -3718,12 +3775,7 @@ const tui = async (api) => {
     }
     api.event.on("message.part.updated", (event) => {
       try {
-        const part = event?.properties?.part;
-        if (part?.type !== "text" || !part.messageID) return;
-        const ids = inboxIdsOf(receiver, part.text, part.sessionID, part.messageID).filter((id) => receiver.of(id).length > 0);
-        if (ids.length) {
-          inboxRemember(pending, part.messageID, [...new Set([...(pending.get(part.messageID) ?? []), ...ids])]);
-        }
+        parts.part(event?.properties?.part, bindPart);
       } catch (_) {}
     });
     api.lifecycle?.onDispose?.(() => {
@@ -9025,6 +9077,86 @@ check(inboxReceiver({ agent: "opencode", active: () => true }).verbatimIds(press
         );
     }
 
+    /// PR #2639 review (Qodo): while a verbatim press is handed over, the
+    /// assistant can emit the press's own text. Only a USER message's text
+    /// part may bind the press, since the first message to match binds it
+    /// for good: an assistant part, whether its role was known before the
+    /// part or learned after it, binds nothing, and the real user message,
+    /// whose part may also arrive before its role, still confirms the press.
+    #[cfg(unix)]
+    #[test]
+    fn opencode_an_assistant_echoing_a_press_does_not_take_its_confirmation() {
+        if std::process::Command::new("node")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            eprintln!("SKIP: node is not available");
+            return;
+        }
+        let script = format!(
+            "{}\n{}",
+            inbox_js(""),
+            r#"
+const check = (actual, expected, what) => {
+  if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+    console.error(what + ": " + JSON.stringify(actual) + " != " + JSON.stringify(expected));
+    process.exit(1);
+  }
+};
+const A = "m-k3xzq2ab-0000000000000001";
+const press = { id: A, a: 1, e: 1, text: "Review the PR", verbatim: true };
+const receiver = inboxReceiver({ agent: "opencode", active: () => true });
+receiver.take([press]);
+receiver.calling(press);
+receiver.session(press, "s-1");
+const parts = inboxUserParts();
+const bound = [];
+const bind = (part) => {
+  const ids = inboxIdsOf(receiver, part.text, part.sessionID, part.messageID);
+  if (ids.length) bound.push([part.messageID, ids]);
+};
+const text = (messageID, id) => ({ id, type: "text", messageID, sessionID: "s-1", text: press.text });
+
+parts.role({ id: "a-1", sessionID: "s-1", role: "assistant" }, bind);
+parts.part(text("a-1", "p-1"), bind);
+check(bound, [], "an assistant part whose role was known binds the press");
+parts.part(text("a-2", "p-2"), bind);
+parts.role({ id: "a-2", sessionID: "s-1", role: "assistant" }, bind);
+check(bound, [], "an assistant part whose role came after it binds the press");
+parts.part({ id: "p-3", type: "reasoning", messageID: "u-0", sessionID: "s-1", text: press.text }, bind);
+parts.role({ id: "u-0", sessionID: "s-1", role: "user" }, bind);
+check(bound, [], "a part that is not text binds the press");
+
+parts.part(text("u-1", "p-4"), bind);
+check(bound, [], "a part whose role is not known yet binds at once");
+parts.role({ id: "u-1", sessionID: "s-1", role: "user" }, bind);
+check(bound, [["u-1", [A]]], "the user message does not confirm the press once its role is known");
+parts.part(text("u-1", "p-4"), bind);
+check(bound, [["u-1", [A]], ["u-1", [A]]], "a later update of the user's part stays its hand-over");
+
+const later = inboxUserParts();
+const removed = [];
+later.part(text("u-9", "p-9"), (part) => removed.push(part.messageID));
+later.removed("u-9");
+later.role({ id: "u-9", sessionID: "s-1", role: "user" }, (part) => removed.push(part.messageID));
+check(removed, [], "a part of a removed message is still bound");
+for (let i = 0; i < 4 * INBOX_MAX_TRACKED; i++) later.part(text("x" + i, "p"), () => {});
+for (let i = 0; i < 4 * INBOX_MAX_TRACKED; i++) later.role({ id: "y" + i, role: "assistant" }, () => {});
+"#
+        );
+        let output = std::process::Command::new("node")
+            .arg("-e")
+            .arg(&script)
+            .output()
+            .expect("run node");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
     /// Run `body` under Node against the generated plugin, its binary pinned to
     /// a recorder, and answer the payloads the plugin sent — or `None` (after a
     /// `SKIP:`) when Node is not available. `node_args` go before the driver.
@@ -11159,8 +11291,8 @@ await wait(1500);
     fn the_template_revision_is_bumped_with_the_template() {
         use sha2::Digest;
         const RECORDED: (u32, &str) = (
-            9,
-            "a5d0facdb79a4893ba2d82ef2160cce740af9075e25c6d3eec99c0445e69fd69",
+            10,
+            "eb6e1bb6f9033c61d6fc0a016c9d28db7ceb58cf7a16d63ad0f62b3adb440717",
         );
         let digest = sha2::Sha256::digest(plugin_template("/opt/dot-agent-deck").as_bytes());
         let digest: String = digest.iter().map(|b| format!("{b:02x}")).collect();

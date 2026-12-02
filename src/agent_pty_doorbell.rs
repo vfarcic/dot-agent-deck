@@ -1678,8 +1678,8 @@ struct TypedWritesFacts<'a> {
     /// input ([`crate::composer_probe::epoch::InputEpoch::read_empty`]), if
     /// it showed any: the paste's echo has to differ from it.
     shown_at_admission: Option<String>,
-    /// What the composer showed at admission when a probe's empty read,
-    /// bound to that view, admitted the press
+    /// What the composer showed at admission, when the screen showed it
+    /// empty or a probe's empty read, bound to that view, admitted the press
     /// ([`crate::composer_probe::epoch::InputEpoch::read_empty_showing`]):
     /// the paste's first byte needs the screen to show it still.
     bound: Option<crate::doorbell_screen::ComposerShown>,
@@ -1727,9 +1727,9 @@ where
 
 /// Issue #2620 (audit A2, review R11): the pre-first-byte rule a press's
 /// paste is queued under: no person's operation admitted since the
-/// admission's reads (`watermark`), and none outstanding; and, for a press a
-/// probe's empty read admitted while the screen showed text in the box,
-/// that the composer still shows what the read was bound to (`composer`),
+/// admission's reads (`watermark`), and none outstanding; and that the
+/// composer still shows what it showed when the press was admitted
+/// (`composer`): the empty box, or the text a probe's empty read was bound to,
 /// checked when the paste is queued and again on the writer thread right
 /// before its first byte. Not applied to the Enter: a person's input
 /// admitted after the paste waits behind it, and the paste itself changes
@@ -2031,9 +2031,18 @@ impl AgentPtyRegistry {
         // restore a draft into its own box with no input, which moves no
         // epoch but changes what the box shows. The same view is asked again
         // right before the paste's first byte (`BeforeFirstByte::composer`).
+        //
+        // PR #2639 review (Greptile): a box the screen showed empty at
+        // admission is bound to that view too. An agent can restore a draft
+        // into an empty box after this read and before the paste, with no
+        // input the deck would see; without the binding the paste would join
+        // the draft, and the Enter check, which asks only for a box that
+        // shows text, would submit both.
         let mut shown_at_admission = None;
-        let mut bound = None;
-        if !frame.empty_and_ready() {
+        let bound;
+        if frame.empty_and_ready() {
+            bound = shown;
+        } else {
             let text = shows_text(&frame);
             if text && ready && admitted_epoch.read_empty_showing(shown.as_ref()) {
                 shown_at_admission = frame.composer.as_ref().map(|c| c.text.clone());
@@ -2094,6 +2103,11 @@ impl AgentPtyRegistry {
             profile = typing.profile.id,
             "typed press: admitted"
         );
+        // E2E interleave seam (`fleet-view/typed/021`): admitted on the
+        // screen's view of the box, the writer held, nothing written, so a
+        // test can change what the box shows before the paste.
+        #[cfg(feature = "e2e")]
+        crate::doorbell::pause_rering_for_test(&pane, "typed-admitted").await;
         self.doorbell_txn_begin(&agent);
         // Ends the transaction however `typed_writes` ends, a panic included,
         // before the writer is released.
@@ -2228,7 +2242,7 @@ impl AgentPtyRegistry {
                     Some(Some(false)) => {
                         tracing::debug!(
                             target: "doorbell",
-                            "typed press paste not queued: the box no longer shows what the empty read was bound to"
+                            "typed press paste not queued: the box no longer shows what it showed when the press was admitted"
                         );
                         return TypedJob::BoxChanged;
                     }

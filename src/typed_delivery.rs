@@ -1587,22 +1587,43 @@ impl TypedDeliveryStore {
     /// `agent_id`: a typed delivery to it whose text that is, typing or
     /// unconfirmed, is delivered. Whether one was. A native press's evidence
     /// is its integration's report instead, read from the inbox.
+    ///
+    /// Issue #2620 (PR #2639 review): two deliveries can carry equal text, a
+    /// deliberate Press again after "Not confirmed" being the usual way. The
+    /// one settled is the press in flight (`Typing`), newest first, and only
+    /// when none is typing the newest unconfirmed one, so an older
+    /// unconfirmed press never takes the evidence of the one being typed.
     pub fn note_prompt(&self, agent_id: &str, prompt: &str) -> bool {
         let mut inner = self.lock();
-        let mut hit = false;
-        for d in inner.deliveries.values_mut() {
-            if d.agent_id == agent_id
+        let matching = |d: &Delivery, state: TypedState| {
+            d.agent_id == agent_id
                 && d.route == Route::Typed
-                && matches!(d.state, TypedState::Typing | TypedState::Unconfirmed)
+                && d.state == state
                 && crate::submitted_prompt::prompt_submission_matches(&d.text, prompt)
-            {
-                d.state = TypedState::Delivered;
-                d.fail_reason = None;
-                hit = true;
-                break;
-            }
-        }
-        hit
+        };
+        let newest = |state: TypedState| {
+            inner
+                .order
+                .iter()
+                .rev()
+                .find(|id| {
+                    inner
+                        .deliveries
+                        .get(*id)
+                        .is_some_and(|d| matching(d, state))
+                })
+                .cloned()
+        };
+        let Some(id) = newest(TypedState::Typing).or_else(|| newest(TypedState::Unconfirmed))
+        else {
+            return false;
+        };
+        let Some(d) = inner.deliveries.get_mut(&id) else {
+            return false;
+        };
+        d.state = TypedState::Delivered;
+        d.fail_reason = None;
+        true
     }
 }
 
@@ -1985,6 +2006,33 @@ mod tests {
         assert!(!store.note_prompt("1", "something else"));
         assert!(store.note_prompt("1", "Merge it\nthen report"));
         assert_eq!(store.get(&d.id).unwrap().state, TypedState::Delivered);
+    }
+
+    /// PR #2639 review: a deliberate Press again types the same text as an
+    /// earlier press that ended unconfirmed. The prompt hook for the new
+    /// submission settles the press being typed, not the older one, and the
+    /// older one is settled by a later equal report only once nothing is
+    /// typing.
+    #[test]
+    fn the_prompt_hook_settles_the_press_in_flight_before_an_older_equal_one() {
+        let store = TypedDeliveryStore::default();
+        let old = store.enqueue("p", "1", "Ship it".into(), None).unwrap();
+        assert!(store.start_typing(&old.id));
+        store.finish(&old.id, TypedState::Unconfirmed, None);
+        let again = store.enqueue("p", "1", "Ship it".into(), None).unwrap();
+        assert!(store.start_typing(&again.id));
+
+        assert!(store.note_prompt("1", "Ship it"));
+        assert_eq!(store.get(&again.id).unwrap().state, TypedState::Delivered);
+        assert_eq!(store.get(&old.id).unwrap().state, TypedState::Unconfirmed);
+
+        // With nothing typing, the newest unconfirmed equal press is next.
+        let third = store.enqueue("p", "1", "Ship it".into(), None).unwrap();
+        assert!(store.start_typing(&third.id));
+        store.finish(&third.id, TypedState::Unconfirmed, None);
+        assert!(store.note_prompt("1", "Ship it"));
+        assert_eq!(store.get(&third.id).unwrap().state, TypedState::Delivered);
+        assert_eq!(store.get(&old.id).unwrap().state, TypedState::Unconfirmed);
     }
 
     fn answer(delivery: &str) -> TypedPressResult {

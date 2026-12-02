@@ -193,3 +193,33 @@ describe("desktop/fleet-view — a fill is bounded before it is built (round 9 o
     expect(fleetPromptProblem("{/x}{/x}!", held)).toBe(limits.FLEET_TOO_LONG);
   });
 });
+
+describe("desktop/fleet-view — a field cannot start a button's text with a command (issue #2620, decision 4; PR #2639 review)", () => {
+  /// Scenario: a view's button text starts with a TextField's value (`{/x} please`). The user types `/cost`, then `  !ls`, then `#tag` into the field: each time the button is disabled, says it would start with that character, which the dispatcher's input box runs as a command, and nothing is sent on a click. Typing `cost` makes it sendable again; a `/` later in the text is fine.
+  it("disables the button and says why while the field's value starts it with /, ! or #", () => {
+    const views = fleetViews(messagesWith([
+      { id: "x", component: "TextField", path: "/x", label: "Paste" },
+      { id: "go", component: "PromptButton", agent: "dispatcher", text: "{/x} please" },
+    ], { "/x": "start" }));
+    const runtime = fleetRuntime(views);
+    render(<AgentOverview runtime={runtime} onNavigate={() => undefined} />);
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    const view = () => screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
+    const button = () => view().querySelector<HTMLButtonElement>(".fleet-prompt-button");
+    for (const [typed, leader] of [["/cost", "/"], ["  !ls", "!"], ["#tag", "#"]]) {
+      fireEvent.change(within(view()).getByLabelText("Paste"), { target: { value: typed } });
+      const why = limits.fleetLeadingCommandProblem(`${typed} please`);
+      expect(why, typed).toContain(`start with ${leader}`);
+      expect(button()?.disabled, typed).toBe(true);
+      expect(button()?.title, typed).toBe(why);
+      expect(within(view()).getByTestId("fleet-view-unsendable-go").textContent, typed).toBe(why);
+      fireEvent.click(button()!);
+      expect(runtime.sendFleetControl, typed).not.toHaveBeenCalled();
+      expect(fleetPromptText("{/x} please", new Map([["/x", typed]])), typed).toBeUndefined();
+    }
+    fireEvent.change(within(view()).getByLabelText("Paste"), { target: { value: "cost /now" } });
+    expect(button()?.disabled).toBe(false);
+    expect(within(view()).queryByTestId("fleet-view-unsendable-go")).toBeNull();
+    expect(fleetPromptProblem("{/x} please", new Map([["/x", "cost /now"]]))).toBeUndefined();
+  });
+});
