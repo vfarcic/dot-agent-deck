@@ -1299,7 +1299,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L2 headless daemon and human CLI, lane 1 (`tests/e2e_agent_restore.rs`); desktop action registry (`desktop/src/lib/autoRestore.test.ts`) and Playwright fixture (`desktop/e2e/interrupted-work.spec.ts`).
 - **Agent:** synthetic Devin-typed unit; the fixture asserts a fresh start and no ResumeSpec.
-- **Asserts:** a fresh agent starts in its saved worktree, gets no task or note, leaves the saved task file untouched and closes the item; Send saved task posts once and refuses replay; the desktop control and spoken action share the registry.
+- **Asserts:** a fresh agent starts in its saved worktree, gets no task or note, leaves the saved task file untouched and closes the item; Send saved task posts once and refuses replay; after a successor exits, sending refuses, its task stops being offered and Interrupted work can start it over with the saved task; the desktop control and spoken action share the registry.
 - **Does not assert:** real Devin; a failed resume's fallback (`105`).
 - **Platform coverage:** mac+linux.
 
@@ -1355,7 +1355,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L1 TestBackend and insta (`tests/render_interrupted_work.rs`); desktop vitest (`desktop/src/components/InterruptedWork.test.tsx`, `desktop/src/components/UpgradeDialog.test.tsx`, `desktop/src/lib/autoRestore.test.ts`) and Playwright fixture (`desktop/e2e/interrupted-work.spec.ts`).
 - **Agent:** none; injected daemon outcomes and forecasts.
-- **Asserts:** restored, started-over and refused outcomes render by name; running and held states explain what happened; the work-list control remains available; the TUI build-mismatch prompt, quit dialog and desktop restart dialogs describe all three forecast kinds; shared words match Rust constants.
+- **Asserts:** restored, started-over and refused outcomes render by name; running and held states explain what happened; a forty-agent automatic notice on an 80×14 terminal scrolls to its last outcome while retaining the close hint; the work-list control remains available; the TUI build-mismatch prompt, quit dialog and desktop restart dialogs describe all three forecast kinds; shared words match Rust constants.
 - **Does not assert:** fetching a forecast from a live daemon; daemon planning (`100`–`110`).
 - **Platform coverage:** mac+linux.
 
@@ -1371,7 +1371,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L2 headless daemon and human CLI, lane 1 (`tests/e2e_agent_restore.rs`).
 - **Agent:** synthetic Claude and a shell stand-in.
-- **Asserts:** the restart stop set and daemon forecast --json each say the conversation returns and the shell does not; neither query stops the daemon.
+- **Asserts:** the restart stop set and daemon forecast --json each say the conversation returns and the shell does not; neither query stops the daemon; an unsafe or missing saved folder forecasts no return with its reason and refuses an unforced Stop, leaving the agent running.
 - **Does not assert:** remote SSH upgrade transport; teams.
 - **Platform coverage:** mac+linux.
 
@@ -3864,14 +3864,14 @@ Measured while writing these, against Claude Code 2.1.289 through this path, and
 ##### prompt/quit/007 — The quit dialog's restart forecast reads in full at any terminal size, and its buttons stay inside the border (PRD #1790).
 - **Layer:** L1.
 - **Agent:** none.
-- **Asserts:** with three agents' forecasts, at 140×30 each forecast sentence sits whole on one row; at 80×30 and 44×30 a sentence wider than the dialog wraps over rows and still reads whole; at 80×18 the forecast ends in `…`; the side borders are intact, buttons and hint occupy the last two rows inside the border, and the full `Up/Down: navigate  Enter: confirm  Esc: cancel` hint reads at 80 columns and above.
+- **Asserts:** with three agents' forecasts, at 140×30 each forecast sentence sits whole on one row; at 80×30 and 44×30 a sentence wider than the dialog wraps over rows and still reads whole; at 80×18 the forecast ends in `…`; the side borders are intact, buttons and hint occupy the last two rows inside the border, and the full `Up/Down: navigate  Enter: confirm  Esc: cancel` hint reads at 80 columns and above; an arriving forecast on an 80×14 terminal cannot put Stop or Cancel under the previous Detach mouse target.
 - **Does not assert:** the dialog without a forecast (`mouse/modal/002`, the `dashboard` modal snapshots), or the exact wording of the forecast (`journal/restore/111`).
 - **Platform coverage:** mac+linux.
 
 ##### prompt/quit/008 — A refused Stop names the agents that would not come back and how to stop anyway (PRD #1790 review R10).
 - **Layer:** L1.
 - **Agent:** none.
-- **Asserts:** the Stop dialog's refusal view, at 140×30 and 80×24, shows the daemon's one-line refusal whole on one row, `<name> — will not come back` for the refused agent named from the daemon's names, the `dot-agent-deck daemon stop --force` hint and its `OK` choice, with the side borders intact.
+- **Asserts:** the Stop dialog's refusal view, at 140×30 and 80×24, shows the daemon's one-line refusal whole on one row, `<name> — will not come back` for the refused agent named from the daemon's names, the `dot-agent-deck daemon stop --force` hint and its `OK` choice, with the side borders intact; with thirty refused agents at 80×18, OK and the Enter/Escape hint remain visible.
 - **Does not assert:** that the TUI reaches this view from Stop against a real daemon (`journal/restore/128`), or the desktop's wording of the same refusal.
 - **Platform coverage:** mac+linux.
 

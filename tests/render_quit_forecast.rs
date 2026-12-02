@@ -176,7 +176,8 @@ fn quit_007_forecast_reads_in_full_and_buttons_stay_inside_the_border() {
 /// after the restart. The Stop dialog, drawn on 140×30 and 80×24 terminals,
 /// shows the daemon's refusal on one row, names the agent with `will not come
 /// back`, shows how to stop anyway with `--force`, and keeps its border
-/// intact.
+/// intact. With thirty refused agents on an 80×18 terminal, OK and the
+/// Enter/Escape hint stay visible below the list.
 #[spec("prompt/quit/008")]
 #[test]
 fn quit_008_a_refused_stop_names_the_agent_and_the_force_route() {
@@ -213,5 +214,58 @@ fn quit_008_a_refused_stop_names_the_agent_and_the_force_route() {
                 rows.join("\n")
             );
         }
+    }
+
+    let mut many = refusal;
+    many.summary = "daemon has 30 managed agent(s) running; pass --force to terminate them".into();
+    many.message = format!("{}\n", many.summary);
+    many.agent_ids = (1..=30).map(|i| i.to_string()).collect();
+    let names = many
+        .agent_ids
+        .iter()
+        .map(|id| (id.clone(), format!("cannot-return-{id}")))
+        .collect();
+    let view = StopRefusalView::from_parts(&many, None, &names);
+    let rows = popup_rows(&render_stop_refusal_to_buffer(&view, 80, 18));
+    let inside = squeezed_inside(&rows);
+    assert!(
+        inside.contains(&squeezed("> OK"))
+            && inside.contains(&squeezed(
+                "Enter / Esc returns to the deck; nothing was stopped"
+            )),
+        "thirty refused agents must leave OK and its hint visible on a short terminal:\n{}",
+        rows.join("\n")
+    );
+}
+
+/// Scenario: Open Quit on an 80×14 terminal before its restart forecast arrives, then render the forecast. Neither Stop nor Cancel may occupy a cell of the Detach button the person was aiming at before the dialog widened.
+#[spec("prompt/quit/007")]
+#[test]
+fn quit_007_an_arriving_forecast_cannot_put_stop_under_the_detach_target() {
+    let before = render_quit_confirm_forecast_to_buffer(0, &[], 80, 14);
+    let after = render_quit_confirm_forecast_to_buffer(0, &forecast(), 80, 14);
+    let locate = |buffer: &ratatui::buffer::Buffer, needle: &str| {
+        (0..buffer.area().height)
+            .find_map(|y| {
+                let row: String = (0..buffer.area().width)
+                    .map(|x| buffer[(x, y)].symbol())
+                    .collect();
+                row.find(needle)
+                    .map(|offset| (row[..offset].chars().count() as u16, y))
+            })
+            .unwrap_or_else(|| panic!("missing {needle:?}"))
+    };
+    let aimed = locate(&before, "[Detach]");
+    for other in ["[Stop]", "[Cancel]"] {
+        let now = locate(&after, other);
+        let overlap = aimed.1 == now.1
+            && aimed.0 < now.0 + other.len() as u16
+            && now.0 < aimed.0 + "[Detach]".len() as u16;
+        assert!(
+            !overlap,
+            "a click aimed at Detach at {aimed:?} can hit {other} at {now:?} after the forecast arrives; before:\n{}\nafter:\n{}",
+            popup_rows(&before).join("\n"),
+            popup_rows(&after).join("\n")
+        );
     }
 }

@@ -401,6 +401,88 @@ fn journal_restore_104_start_over_holds_the_saved_task_until_a_person_sends_it()
     assert_eq!(decks.inbox(None).len(), 1);
 }
 
+/// Scenario: A dispatched unit starts over automatically, exits before its held task is sent, and a person invokes Send saved task. The command refuses, stops offering that dead agent's task, and Interrupted work still lets the person start over with the saved task.
+#[spec("journal/restore/104")]
+#[test]
+fn journal_restore_104_an_exited_successors_task_stays_recoverable_without_an_offer() {
+    let mut decks = Decks::start();
+    let attempt = dispatched_unit(&decks, "exited-saved-task");
+    let original = decks.starts().into_iter().next().unwrap();
+    let work = string(&decks.attempt(&string(&original, "agent")), "work");
+    cannot_resume(&decks, &attempt);
+    decks.restart_auto(&[]);
+    let status = decks.auto_status("settled");
+    let fresh = decks
+        .starts()
+        .into_iter()
+        .find(|s| s["pane"] != original["pane"])
+        .unwrap();
+    let fresh = decks.wait_start(&string(&fresh, "pane"));
+    let agent = string(&fresh, "agent");
+    assert!(
+        status["outcomes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|o| o["successor_agent"] == agent && o["saved_task_held"] == true),
+        "premise: saved task is offered: {status}"
+    );
+    // SAFETY: this fixture owns the exact synthetic agent pid in its start record.
+    assert_eq!(
+        unsafe { libc::kill(fresh["pid"].as_u64().unwrap() as libc::pid_t, libc::SIGTERM) },
+        0
+    );
+    assert!(
+        common::wait_until(common::child_boot_budget(), || {
+            !common::agent_records_on(&decks.live.attach_socket)
+                .iter()
+                .any(|a| a.id == agent)
+        }),
+        "the synthetic successor must exit"
+    );
+    let refused = decks.person(&["send-saved-task", &agent]);
+    assert!(
+        !refused.status.success(),
+        "sending to an exited agent must refuse: {}",
+        text(&refused)
+    );
+    let after = decks.auto_status("settled");
+    let list = decks.list();
+    assert!(
+        !after["outcomes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|o| o["successor_agent"] == agent && o["saved_task_held"] == true)
+            && list["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["id"] == work),
+        "an exited successor must stop offering Send saved task and keep its saved unit reachable through Interrupted work; status: {after}; list: {list}"
+    );
+    let item = decks.item_for(&attempt);
+    let recovered = decks.person(&[
+        "interrupted",
+        "start-over",
+        &string(&item, "id"),
+        "--agent",
+        &attempt,
+        "--yes",
+    ]);
+    exit(&recovered, 0);
+    assert!(common::wait_until(common::child_boot_budget(), || decks
+        .starts()
+        .len()
+        == 3));
+    let recovered = decks
+        .starts()
+        .into_iter()
+        .find(|s| s["pane"] != original["pane"] && s["pane"] != fresh["pane"])
+        .unwrap();
+    decks.assert_first_message(&recovered, "saved task", TASK);
+}
+
 /// Scenario: An automatic resume reports a different conversation. The blank process is stopped, the interrupted work offers Start over, and the daemon does not automatically start it fresh.
 #[spec("journal/restore/105")]
 #[test]
@@ -680,6 +762,68 @@ fn journal_restore_113_restart_stop_set_and_local_forecast_agree() {
     assert!(
         decks.live.is_alive_public(),
         "forecast does not stop the daemon"
+    );
+}
+
+/// Scenario: Make a live resumable agent's saved folder writable by other accounts, then ask for its forecast and an unforced Stop. The forecast says it will not come back because the folder is unsafe, and Stop refuses while leaving the agent running.
+#[spec("journal/restore/113")]
+#[test]
+fn journal_restore_113_an_unsafe_folder_refuses_stop_and_forecasts_no_return() {
+    folder_refuses_stop(false);
+}
+
+/// Scenario: Delete a live resumable agent's saved folder, then ask for its forecast and an unforced Stop. The forecast says it will not come back because the folder is missing, and Stop refuses while leaving the agent running.
+#[spec("journal/restore/113")]
+#[test]
+fn journal_restore_113_a_missing_folder_refuses_stop_and_forecasts_no_return() {
+    folder_refuses_stop(true);
+}
+
+fn folder_refuses_stop(missing: bool) {
+    let mut decks = Decks::start();
+    decks.restart_auto(&[]);
+    decks.auto_status("settled");
+    let folder = decks.folder("forecast-folder-safety");
+    let original = decks.start_pane_with("folder-safety", &folder, &decks.command());
+    let forecast = || {
+        let out = decks.person(&["daemon", "forecast", "--json"]);
+        exit(&out, 0);
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    let safe = forecast();
+    assert_eq!(
+        safe["agents"][0]["comes_back"]["kind"], "conversation",
+        "safe folder control: {safe}"
+    );
+    if missing {
+        std::fs::remove_dir_all(&folder).unwrap();
+    } else {
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o777)).unwrap();
+    }
+    let forecast = forecast();
+    let stop = inbox::attach(&decks.live, json!({"op":"stop-daemon", "force":false}));
+    assert!(
+        forecast["agents"][0]["comes_back"]["kind"] == "none" && stop["ok"] == false,
+        "a saved folder that is {} must forecast no return and refuse unforced Stop; forecast: {forecast}; stop: {stop}",
+        if missing { "missing" } else { "unsafe" }
+    );
+    let reason = if missing {
+        "folder-missing"
+    } else {
+        "folder-unsafe"
+    };
+    assert_eq!(
+        forecast["agents"][0]["comes_back"]["reason"], reason,
+        "{forecast}"
+    );
+    assert!(
+        decks.live.is_alive_public(),
+        "refused Stop leaves the daemon running"
+    );
+    assert!(
+        common::agent_records_on(&decks.live.attach_socket)
+            .iter()
+            .any(|a| a.id == original["agent"])
     );
 }
 

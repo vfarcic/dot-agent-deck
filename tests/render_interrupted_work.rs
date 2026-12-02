@@ -150,6 +150,44 @@ fn only(item: InterruptedItem) -> InterruptedList {
     }
 }
 
+/// Scenario: Open the automatic restart notice on a short terminal with forty restored agents, then scroll to its end. The final agent's outcome and the close hint remain readable inside the notice.
+#[spec("journal/restore/111")]
+#[test]
+fn journal_restore_111_a_long_automatic_notice_scrolls_to_its_last_outcome() {
+    let outcomes: Vec<_> = (1..=40)
+        .map(|i| {
+            serde_json::json!({
+                "attempt":format!("long-notice/{i}"),
+                "name":format!("restored-agent-{i:02}"),
+                "outcome":"restored", "successor_agent":i.to_string()
+            })
+        })
+        .collect();
+    let mut wire = serde_json::to_value(three()).unwrap();
+    wire["auto_restore"] = serde_json::json!({
+        "process":INTERRUPTED_SEAM_FIRST_DAEMON,
+        "phase":"settled", "claimed":[], "outcomes":outcomes
+    });
+    let list: InterruptedList = serde_json::from_value(wire).unwrap();
+    let keys: Vec<_> = std::iter::repeat_with(|| ch('j')).take(100).collect();
+    let frames =
+        render_interrupted_work_to_buffers(&list, &[], UiMode::RestartNotice, &keys, 80, 14);
+    let opened = text(&frames[0]);
+    assert!(
+        !popup_text(&opened).contains("restored-agent-40"),
+        "fixture must require scrolling:\n{opened}"
+    );
+    let end = text(frames.last().unwrap());
+    assert!(
+        popup_text(&end).contains("restored-agent-40"),
+        "scrolling must reach the last automatic outcome inside the notice:\n{end}"
+    );
+    assert!(
+        end.contains("Esc to close"),
+        "scrolling lost the close hint:\n{end}"
+    );
+}
+
 fn frames(list: &InterruptedList, steps: &[InterruptedSeamStep]) -> Vec<String> {
     render_interrupted_work_to_buffers(list, &[], UiMode::Normal, steps, WIDTH, HEIGHT)
         .iter()
