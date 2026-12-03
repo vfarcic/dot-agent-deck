@@ -3970,6 +3970,10 @@ fn seed_hydrated_card(st: &mut crate::state::AppState, h: &HydratedPane) {
     if st.hydrated_agent_replaced(&h.pane_id, &h.agent_id, &h.incarnation) {
         return;
     }
+    // PRD #1790 PR C (journal/restore/167): or newer than one the stream drew
+    // there, whose successor's start has not been applied; the listed agent
+    // replaces that card.
+    st.retire_cards_replaced_by_listing(&h.pane_id, &h.agent_id, &h.incarnation);
     st.seed_hydrated_session_learned(
         h.pane_id.clone(),
         h.cwd.clone(),

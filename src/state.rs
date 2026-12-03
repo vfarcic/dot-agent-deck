@@ -7723,6 +7723,22 @@ fn is_card_state_entry(event: &AgentEvent) -> bool {
     card_inbox_of(event).is_some() || restore_warning_of(event).is_some()
 }
 
+/// PRD #1790 PR C (journal/restore/167): whether the daemon spawned agent
+/// `newer` after agent `older`, both registry ids from one daemon process.
+///
+/// The registry mints every id from one counter that only increments
+/// (`AgentPtyRegistry`'s `next_id`), as a decimal string with no leading
+/// zero, and refuses a spawn on a pane that still has a live occupant. So of
+/// two agents one process ran in a pane, the later is the one with the larger
+/// number, which for such strings is the longer one or, at equal length, the
+/// greater. The order does not depend on when a client heard of either agent,
+/// which is why a listing and a stream applied in either order agree on it.
+/// Ids of another shape — none comes from the registry — are compared by the
+/// same rule, which orders them but means nothing about when they started.
+pub(crate) fn agent_spawned_after(newer: &str, older: &str) -> bool {
+    (newer.len(), newer) > (older.len(), older)
+}
+
 /// PRD #1790 PR C: the restore warning `event` holds, when it is a card's
 /// restore-warning entry.
 fn restore_warning_of(event: &AgentEvent) -> Option<&str> {
@@ -9860,9 +9876,11 @@ impl AppState {
     /// `agent_id` on `pane_id`, learned from daemon process `incarnation`, on
     /// the cards it seeded — unless that daemon has since told this client a
     /// decision of its own ([`Self::restore_warning_decisions`]), which is
-    /// newer than the listing and stands. A decision that daemon made for
-    /// another agent on `pane_id` means that agent replaced `agent_id` there
-    /// after the listing, so the listing's warning is stale and none is shown.
+    /// newer than the listing and stands. A decision that daemon made for an
+    /// agent it spawned on `pane_id` after `agent_id` ([`agent_spawned_after`])
+    /// means that agent replaced `agent_id` there after the listing, so the
+    /// listing's warning is stale and none is shown; one for an agent spawned
+    /// before `agent_id` is the replaced agent's, and the listing's stands.
     pub(crate) fn seed_hydrated_restore_warning(
         &mut self,
         pane_id: &str,
@@ -9880,10 +9898,15 @@ impl AppState {
                     && (from.same_process(incarnation)
                         || (from.is_unnamed() && incarnation.is_unnamed()))
             })
-            .map(|((_, decided_for), (_, warning))| {
+            .and_then(|((_, decided_for), (_, warning))| {
                 if decided_for == agent_id {
-                    warning.clone()
+                    Some(warning.clone())
+                } else if agent_spawned_after(decided_for, agent_id) {
+                    Some(None)
                 } else {
+                    // An older agent's decision (journal/restore/167): the
+                    // listed agent replaced it, and the listing's warning is
+                    // the newer word on the pane.
                     None
                 }
             });
@@ -9893,16 +9916,19 @@ impl AppState {
         }
     }
 
-    /// PRD #1790 PR C (journal/restore/159): whether startup hydration's
+    /// PRD #1790 PR C (journal/restore/159, 167): whether startup hydration's
     /// listing of agent `agent_id` on `pane_id`, learned from daemon process
     /// `incarnation`, is older than another agent that process has since
     /// started in the pane, so that seeding it would bring back a card for an
-    /// agent the pane no longer runs. A pane runs one agent at a time, and
-    /// the event stream opens before the listing is taken, so either of these
-    /// from the same process names the pane's newer agent while the listed
-    /// one has no card there: a launch decision for another agent on the pane
-    /// ([`Self::restore_warning_decisions`]), or a card the stream drew for
-    /// another agent on it (not a hydration placeholder).
+    /// agent the pane no longer runs. Either of these from the same process,
+    /// while the listed agent has no card there, names such an agent: a launch
+    /// decision for an agent on the pane ([`Self::restore_warning_decisions`]),
+    /// or a card the stream drew for one (not a hydration placeholder) — when
+    /// that agent was spawned after the listed one ([`agent_spawned_after`]).
+    /// Which of the two the client heard of first says nothing: the listing
+    /// and the stream are separate reads whose application this client does
+    /// not order, so a streamed agent can be the pane's older one (167) as
+    /// well as its newer one (159).
     pub(crate) fn hydrated_agent_replaced(
         &self,
         pane_id: &str,
@@ -9920,23 +9946,56 @@ impl AppState {
         {
             return false;
         }
-        let decided_for_another =
+        let newer = |other: &str| agent_spawned_after(other, agent_id);
+        let decided_for_newer =
             self.restore_warning_decisions
                 .iter()
                 .any(|((pane, decided_for), (from, _))| {
-                    pane == pane_id && decided_for != agent_id && same_process(&from.incarnation)
+                    pane == pane_id && newer(decided_for) && same_process(&from.incarnation)
                 });
         let placeholder = placeholder_session_id(pane_id);
-        decided_for_another
+        decided_for_newer
             || self.sessions.iter().any(|(id, card)| {
                 *id != placeholder
                     && on_pane(card)
                     && same_process(&card.incarnation)
+                    && card.agent_id.as_deref().is_some_and(newer)
+            })
+    }
+
+    /// PRD #1790 PR C (journal/restore/167): remove the cards on `pane_id`,
+    /// learned from daemon process `process`, of agents that process spawned
+    /// there before `agent_id` ([`agent_spawned_after`]), once a listing from
+    /// that process names `agent_id` on the pane. A pane runs one agent at a
+    /// time, so such a card is a replaced agent's, whose successor's start
+    /// this client did not apply: delayed behind its stream, or lost with a
+    /// dropped one. Answers how many it removed.
+    pub(crate) fn retire_cards_replaced_by_listing(
+        &mut self,
+        pane_id: &str,
+        agent_id: &str,
+        process: &Incarnation,
+    ) -> usize {
+        let replaced: Vec<String> = self
+            .sessions
+            .iter()
+            .filter(|(_, card)| {
+                card.pane_id.as_deref() == Some(pane_id)
+                    && (card.incarnation.same_process(process)
+                        || (card.incarnation.is_unnamed() && process.is_unnamed()))
                     && card
                         .agent_id
                         .as_deref()
-                        .is_some_and(|other| other != agent_id)
+                        .is_some_and(|older| agent_spawned_after(agent_id, older))
             })
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in &replaced {
+            self.sessions.remove(id);
+            self.forget_unproven_journal_count(id);
+            self.retire_removed_card_background(id);
+        }
+        replaced.len()
     }
 
     /// PRD #1790 PR C: `warning` (a record's restore warning) on the cards of
@@ -9988,6 +10047,10 @@ impl AppState {
             let Some(pane_id) = record.pane_id_env.as_deref() else {
                 continue;
             };
+            // PRD #1790 PR C (journal/restore/167): a card of an agent the
+            // listing's replaced on the pane does not card the pane.
+            let stream = self.stream_incarnation.clone();
+            self.retire_cards_replaced_by_listing(pane_id, &record.id, &stream);
             let carded = self
                 .sessions
                 .values()
@@ -10896,6 +10959,12 @@ impl AppState {
             if !self.managed_pane_ids.contains(pane_id) {
                 continue;
             }
+            // PRD #1790 PR C (journal/restore/167): the reply lists this agent
+            // on the pane, so a card of an agent the same process spawned
+            // there before it is a replaced agent's; [`Self::card_unseen_agents`]
+            // then gives the listed agent its card.
+            let stream = self.stream_incarnation.clone();
+            self.retire_cards_replaced_by_listing(pane_id, &record.id, &stream);
             // PRD #1790 PR C: the reply's decision is newer than a startup
             // listing still to be applied.
             self.note_restore_warning_decision(
