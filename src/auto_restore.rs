@@ -1576,6 +1576,8 @@ fn plan(
                     .push(left_for(agent, RestoreReason::CommandPrompt));
                 continue;
             }
+            // The forecast counts slots by the same checks
+            // (`takes_plan_slot`); change both together.
             if count >= MAX_AUTO_RESTORE {
                 status
                     .outcomes
@@ -2160,12 +2162,40 @@ pub fn forecast_batch(basis: &ForecastBasis<'_>, attempts: &[AttemptId]) -> Vec<
                 | crate::interrupted_work::ComesBackKind::StartOver
         )
     };
-    if forecasts.iter().filter(|f| back(f.kind)).count() > MAX_AUTO_RESTORE {
+    // The limit counts what the plan counts: an agent the plan takes a slot
+    // for but whose restore then refuses (an unknown old process, say) still
+    // pushes later ones past the limit.
+    let slots = forecasts
+        .iter()
+        .zip(attempts)
+        .filter(|(forecast, attempt)| {
+            back(forecast.kind)
+                || verdicts
+                    .get(attempt)
+                    .is_some_and(|agent| takes_plan_slot(agent, &launches.records))
+        })
+        .count();
+    if slots > MAX_AUTO_RESTORE {
         for one in forecasts.iter_mut().filter(|f| back(f.kind)) {
             *one = ComesBack::none(RestoreReason::AutoTooMany);
         }
     }
     forecasts
+}
+
+/// Whether the plan counts `agent` toward [`MAX_AUTO_RESTORE`]: the checks
+/// the planning loop makes before its `count += 1`, for a run it would plan
+/// from a complete read.
+fn takes_plan_slot(agent: &crate::interrupted_work::ItemAgent, launches: &[LaunchRecord]) -> bool {
+    if automatic_action(agent.restore, agent.agent_type.as_ref()).is_none() {
+        return false;
+    }
+    let Some(record) = launches.iter().find(|r| r.attempt == agent.attempt) else {
+        return false;
+    };
+    !agent.agent_type.as_ref().is_some_and(|agent_type| {
+        crate::agent_registry::command_prompts(agent_type, record.command.as_deref())
+    })
 }
 
 /// The daemon's forecast for each of its agents, by agent id. Blocking.
