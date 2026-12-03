@@ -5692,8 +5692,14 @@ impl DaemonClient {
         force: bool,
         legacy: bool,
     ) -> Result<crate::daemon_stop::CheckedStop, crate::daemon_stop::StopError> {
-        crate::daemon_stop::stop_daemon_checked(&self.socket_path, force, legacy, self.binding())
-            .await
+        crate::daemon_stop::stop_daemon_checked(
+            &self.socket_path,
+            self.presence,
+            force,
+            legacy,
+            self.binding(),
+        )
+        .await
     }
 
     /// Open an attach-stream connection. Returns once the daemon has

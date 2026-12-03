@@ -128,7 +128,7 @@ The next time that daemon starts, it brings back on its own the agents it can ([
 
 Press **OK** to close it. Then close those agents ([Dashboard → Closing agents and orchestrations](dashboard.md#closing-agents-and-orchestrations)) and press **Stop daemon** again, or, if you accept that they start over or stay listed, run that command in a terminal on the daemon's computer. The app has no button that stops anyway.
 
-When the daemon on this machine does not answer whether a stop is safe, the app stops nothing and shows `The deck could not check whether a stop is safe, so it stopped nothing.` with the same command, as the TUI's **Stop** does.
+When the daemon on this machine does not answer whether a stop is safe, the app stops nothing and shows `The deck could not check whether a stop is safe, so it stopped nothing.` with the same command, as the TUI's **Stop** does. A remote daemon of release 0.44.0 to 0.46.0 gets the same answer: the app stops nothing. Stop it from a terminal on its machine with `dot-agent-deck daemon stop`, or [upgrade it](#upgrade-a-remote-daemon).
 
 **Check it worked:** the section shows **Daemon disconnected**, with **Start daemon** to start it again ([Start a daemon from the app](#start-a-daemon-from-the-app)). A remote daemon that is still closing after a few seconds is reported as still shutting down; its section turns to **Daemon disconnected** once it has gone.
 

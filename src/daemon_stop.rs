@@ -1285,9 +1285,15 @@ pub enum CheckedStop {
 /// PR #2646 audit A7: stop the daemon at `address` after asking it whether
 /// it guards its own stop, with the question and the stop sent to that one
 /// daemon: on the connection its `Hello` was answered on, when it serves a
-/// follow-on request ([`crate::daemon_protocol::CAP_HELLO_FOLLOW_ON`]); else
-/// on a new connection only when its peer is the same process as the one
-/// that answered, and otherwise nothing is sent ([`StopError::Unchecked`]).
+/// follow-on request ([`crate::daemon_protocol::CAP_HELLO_FOLLOW_ON`]).
+/// A daemon that serves none takes one request per connection, so nothing
+/// but the kernel's peer pid ties a new connection to the process that
+/// answered (PR #2646 audit N4): only at a local address (`presence`), where
+/// a second connection's own `Hello` must name the process the first did
+/// and the connection that carries the stop must have the same peer as both.
+/// A remote one is sent nothing ([`StopError::Unchecked`]): over a forwarded
+/// socket the peer is the local `ssh` process, which says nothing of the
+/// daemon behind it ([`crate::platform::peercred`]).
 /// A daemon that guards its stop gets `StopDaemon { force }`; one that does
 /// not gets the unguarded shutdown frame when `legacy` asks for it, and
 /// nothing otherwise ([`CheckedStop::Unguarded`]). A daemon that does not
@@ -1295,15 +1301,17 @@ pub enum CheckedStop {
 ///
 /// `expected`, when given, is the daemon process the caller means
 /// ([`crate::daemon_client::Incarnation`]): a daemon whose `Hello` names
-/// another one, or none, is sent nothing.
+/// another one, or none, is sent nothing, whichever connection asked it.
 pub async fn stop_daemon_checked(
     address: &std::path::Path,
+    presence: crate::platform::ipc::EndpointPresence,
     force: bool,
     legacy: bool,
     expected: Option<&crate::daemon_client::Incarnation>,
 ) -> Result<CheckedStop, StopError> {
     stop_daemon_checked_with(
         address,
+        presence,
         force,
         legacy,
         expected,
@@ -1316,6 +1324,7 @@ pub async fn stop_daemon_checked(
 /// [`stop_daemon_checked`] with its two budgets spelled out.
 pub async fn stop_daemon_checked_with(
     address: &std::path::Path,
+    presence: crate::platform::ipc::EndpointPresence,
     force: bool,
     legacy: bool,
     expected: Option<&crate::daemon_client::Incarnation>,
@@ -1327,24 +1336,12 @@ pub async fn stop_daemon_checked_with(
     };
     let probed = peer_pid(&stream).ok();
     let (mut rd, mut wr) = stream.into_split();
-    let hello = AttachRequest::Hello {
-        client_version: crate::daemon_protocol::PROTOCOL_VERSION,
-        client_build_version: None,
-        follow_on: true,
-    };
-    let resp = tokio::time::timeout(request_timeout, issue_command(&mut rd, &mut wr, &hello))
-        .await
-        .map_err(|_| unchecked("the daemon did not answer the capability query".into()))?
-        .map_err(|e| unchecked(e.to_string()))?;
-    if !resp.ok {
-        return Err(unchecked(resp.error.unwrap_or_default()));
-    }
+    let resp = ask_hello(&mut rd, &mut wr, request_timeout).await?;
+    let named = crate::daemon_client::Incarnation::of_hello(&resp);
     if let Some(expected) = expected
-        && !expected.same_process(&crate::daemon_client::Incarnation::of_hello(&resp))
+        && !expected.same_process(&named)
     {
-        return Err(unchecked(
-            "another daemon took over while the stop was being decided".into(),
-        ));
+        return Err(unchecked(TOOK_OVER.into()));
     }
     let capabilities = resp.capabilities.as_deref();
     let guarded = supports_wire_stop(capabilities);
@@ -1357,19 +1354,34 @@ pub async fn stop_daemon_checked_with(
     });
     if !follow_on {
         // An older daemon closed this connection after its reply: the next
-        // one must reach the process that answered.
+        // one must reach the process that answered, which only a local peer
+        // pid can say (audit N4).
         drop((rd, wr));
-        let Some(stream) = connect_daemon(address).await? else {
+        if presence == crate::platform::ipc::EndpointPresence::Elsewhere {
+            return Err(unchecked(
+                "the remote daemon serves one request per connection, so the one that answered could not be told from one that replaced it".into(),
+            ));
+        }
+        let Some(probed) = probed else {
+            return Err(unchecked(TOOK_OVER.into()));
+        };
+        // Its own `Hello` first: it must name the process the first did.
+        let Some(stream) = connect_to(address, probed).await? else {
             return Ok(CheckedStop::Wire(WireStopOutcome::NoDaemonRunning));
         };
-        match (probed, peer_pid(&stream).ok()) {
-            (Some(probed), Some(now)) if probed == now => {}
-            _ => {
-                return Err(unchecked(
-                    "another daemon took over while the stop was being decided".into(),
-                ));
-            }
+        let (mut again_rd, mut again_wr) = stream.into_split();
+        let again = crate::daemon_client::Incarnation::of_hello(
+            &ask_hello(&mut again_rd, &mut again_wr, request_timeout).await?,
+        );
+        if again.as_deref() != named.as_deref()
+            || expected.is_some_and(|expected| !expected.same_process(&again))
+        {
+            return Err(unchecked(TOOK_OVER.into()));
         }
+        drop((again_rd, again_wr));
+        let Some(stream) = connect_to(address, probed).await? else {
+            return Ok(CheckedStop::Wire(WireStopOutcome::NoDaemonRunning));
+        };
         (rd, wr) = stream.into_split();
     }
     if !guarded {
@@ -1387,6 +1399,43 @@ pub async fn stop_daemon_checked_with(
             WireStopOutcome::AcceptedNotConfirmed
         },
     ))
+}
+
+/// Why a stop was not sent to a daemon that may not be the one asked.
+const TOOK_OVER: &str = "another daemon took over while the stop was being decided";
+
+/// Ask `Hello` (with `follow_on`) on a connection already split; a reply
+/// that does not come, or is not a good one, is [`StopError::Unchecked`].
+async fn ask_hello<R: tokio::io::AsyncRead + Unpin, W: tokio::io::AsyncWrite + Unpin>(
+    rd: &mut R,
+    wr: &mut W,
+    request_timeout: Duration,
+) -> Result<crate::daemon_protocol::AttachResponse, StopError> {
+    let hello = AttachRequest::Hello {
+        client_version: crate::daemon_protocol::PROTOCOL_VERSION,
+        client_build_version: None,
+        follow_on: true,
+    };
+    let resp = tokio::time::timeout(request_timeout, issue_command(rd, wr, &hello))
+        .await
+        .map_err(|_| unchecked("the daemon did not answer the capability query".into()))?
+        .map_err(|e| unchecked(e.to_string()))?;
+    if !resp.ok {
+        return Err(unchecked(resp.error.unwrap_or_default()));
+    }
+    Ok(resp)
+}
+
+/// A new connection to `address` whose peer is process `pid`: `None` when
+/// no daemon is there, [`StopError::Unchecked`] when another process is.
+async fn connect_to(address: &std::path::Path, pid: u32) -> Result<Option<IpcStream>, StopError> {
+    let Some(stream) = connect_daemon(address).await? else {
+        return Ok(None);
+    };
+    match peer_pid(&stream).ok() {
+        Some(now) if now == pid => Ok(Some(stream)),
+        _ => Err(unchecked(TOOK_OVER.into())),
+    }
 }
 
 /// Send `StopDaemon` on `stream`; `Ok` once the daemon accepted it.
@@ -2264,6 +2313,7 @@ mod checked_stop_tests {
         AttachResponse, CAP_HELLO_FOLLOW_ON, KIND_REQ, KIND_SHUTDOWN, KIND_SHUTDOWN_ACK,
         PROTOCOL_VERSION, read_frame, write_frame, write_resp,
     };
+    use crate::platform::ipc::EndpointPresence;
     use std::sync::{Arc, Mutex};
 
     struct Daemon {
@@ -2284,6 +2334,16 @@ mod checked_stop_tests {
     /// serving one more frame on the connection when it advertises the
     /// follow-on, and going away once it accepted a stop.
     fn daemon(capabilities: Vec<&'static str>, instance: Option<&'static str>) -> Daemon {
+        daemon_naming(capabilities, vec![instance])
+    }
+
+    /// [`daemon`], whose `Hello` on its `n`th connection names
+    /// `instances[n - 1]`, or the last of them past their end: one that
+    /// another daemon replaced at the same address, in the same process.
+    fn daemon_naming(
+        capabilities: Vec<&'static str>,
+        instances: Vec<Option<&'static str>>,
+    ) -> Daemon {
         let dir = crate::test_temp::tempdir().expect("scratch dir for the socket");
         let path = dir.path().join("checked.sock");
         let listener = tokio::net::UnixListener::bind(&path).expect("bind the scripted daemon");
@@ -2311,7 +2371,9 @@ mod checked_stop_tests {
                             let mut hello = AttachResponse::hello(PROTOCOL_VERSION);
                             hello.capabilities =
                                 Some(capabilities.iter().map(|c| c.to_string()).collect());
-                            hello.instance_id = instance.map(str::to_string);
+                            hello.instance_id = instances
+                                [(connection - 1).min(instances.len() - 1)]
+                            .map(str::to_string);
                             hello
                         }
                         _ => AttachResponse::ok(),
@@ -2339,8 +2401,18 @@ mod checked_stop_tests {
         legacy: bool,
         expected: Option<&Incarnation>,
     ) -> Result<CheckedStop, StopError> {
+        stop_at(daemon, EndpointPresence::LocalInode, legacy, expected).await
+    }
+
+    async fn stop_at(
+        daemon: &Daemon,
+        presence: EndpointPresence,
+        legacy: bool,
+        expected: Option<&Incarnation>,
+    ) -> Result<CheckedStop, StopError> {
         stop_daemon_checked_with(
             &daemon.path,
+            presence,
             false,
             legacy,
             expected,
@@ -2388,16 +2460,86 @@ mod checked_stop_tests {
         );
     }
 
-    /// Scenario: a daemon that serves no follow-on is stopped on a second
-    /// connection whose peer is the process that answered.
+    /// Scenario: a local daemon that serves no follow-on, naming its process
+    /// or not, is asked again on a second connection and stopped on a third,
+    /// each with the peer that answered first.
     #[tokio::test]
     async fn a_daemon_without_the_follow_on_is_stopped_from_the_same_process() {
-        let guarded = daemon(vec![CAP_STOP_DAEMON], None);
-        let stopped = stop(&guarded, true, None).await;
+        for instance in [None, Some("same")] {
+            let guarded = daemon(vec![CAP_STOP_DAEMON], instance);
+            let stopped = stop(&guarded, true, None).await;
+            assert!(
+                matches!(stopped, Ok(CheckedStop::Wire(_))),
+                "{instance:?}: {stopped:?}"
+            );
+            assert_eq!(
+                frames(&guarded),
+                [
+                    (1, "hello".to_string()),
+                    (2, "hello".to_string()),
+                    (3, "stop-daemon".to_string())
+                ],
+                "{instance:?}"
+            );
+        }
+        let expected = Incarnation::from(Some("same".to_string()));
+        let guarded = daemon(vec![CAP_STOP_DAEMON], Some("same"));
+        let stopped = stop(&guarded, true, Some(&expected)).await;
+        assert!(matches!(stopped, Ok(CheckedStop::Wire(_))), "{stopped:?}");
+    }
+
+    /// Scenario: PR #2646 audit N4. A daemon that serves no follow-on is
+    /// replaced, at the same address and behind the same peer, by one whose
+    /// `Hello` names another process: it is sent nothing, whether the first
+    /// named a process or none, and whether or not the caller named one.
+    #[tokio::test]
+    async fn a_replaced_daemon_naming_another_process_is_sent_nothing() {
+        let expected = Incarnation::from(Some("first".to_string()));
+        for (instances, expected) in [
+            (vec![Some("first"), Some("second")], None),
+            (vec![Some("first"), Some("second")], Some(&expected)),
+            (vec![None, Some("second")], None),
+            (vec![Some("first"), None], None),
+        ] {
+            for legacy in [false, true] {
+                let replaced = daemon_naming(vec![CAP_STOP_DAEMON], instances.clone());
+                let stopped = stop(&replaced, legacy, expected).await;
+                assert!(
+                    matches!(stopped, Err(StopError::Unchecked(_))),
+                    "{instances:?} {expected:?}: {stopped:?}"
+                );
+                assert_eq!(
+                    frames(&replaced),
+                    [(1, "hello".to_string()), (2, "hello".to_string())],
+                    "{instances:?} {expected:?}"
+                );
+            }
+        }
+    }
+
+    /// Scenario: PR #2646 audit N4. Over a forwarded socket the peer is the
+    /// local `ssh`, so a remote daemon that serves no follow-on, naming its
+    /// process or not, is sent nothing, guarded or not; one that serves the
+    /// follow-on is still stopped on the connection that answered.
+    #[tokio::test]
+    async fn a_remote_daemon_without_the_follow_on_is_sent_nothing() {
+        for capabilities in [vec![CAP_STOP_DAEMON], Vec::new()] {
+            for instance in [None, Some("remote")] {
+                let remote = daemon(capabilities.clone(), instance);
+                let stopped = stop_at(&remote, EndpointPresence::Elsewhere, true, None).await;
+                assert!(
+                    matches!(stopped, Err(StopError::Unchecked(_))),
+                    "{capabilities:?} {instance:?}: {stopped:?}"
+                );
+                assert_eq!(frames(&remote), [(1, "hello".to_string())]);
+            }
+        }
+        let remote = daemon(vec![CAP_STOP_DAEMON, CAP_HELLO_FOLLOW_ON], None);
+        let stopped = stop_at(&remote, EndpointPresence::Elsewhere, true, None).await;
         assert!(matches!(stopped, Ok(CheckedStop::Wire(_))), "{stopped:?}");
         assert_eq!(
-            frames(&guarded),
-            [(1, "hello".to_string()), (2, "stop-daemon".to_string())]
+            frames(&remote),
+            [(1, "hello".to_string()), (1, "stop-daemon".to_string())]
         );
     }
 
