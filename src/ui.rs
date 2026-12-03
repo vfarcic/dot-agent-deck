@@ -34995,7 +34995,7 @@ mod tests {
         }
     }
 
-    /// Scenario: A startup listing is captured before a streamed warning update, but seeds the card afterward, either with or without a card already present. The card keeps the newer streamed warning, including a cleared warning, even after another pane cycles through many agents; a fresh attach still reads the listing's warning.
+    /// Scenario: A startup listing is captured before a streamed warning update, but seeds the card afterward, either with or without a card already present. The card keeps the newer streamed warning, including a cleared warning, even after another pane cycles through many agents, and shows no listed warning once another agent replaced the listed one in its pane; a fresh attach still reads the listing's warning.
     #[spec("journal/restore/135")]
     #[test]
     fn journal_restore_135_delayed_hydration_keeps_the_newer_streamed_restore_warning() {
@@ -35094,6 +35094,49 @@ mod tests {
         assert_eq!(
             outcomes, expected,
             "startup hydration must neither erase a newer streamed warning nor resurrect a cleared one"
+        );
+
+        // The listing's agent was replaced in its pane on the same daemon
+        // before the listing seeded: the stream cleared A's warning, then B
+        // started on pane 1 with its own clean decision. A's older listing
+        // must not bring A's cleared warning back.
+        let mut st = AppState::default();
+        st.register_pane("1".into());
+        let mut h = hydrated("1", "a-1", None, None);
+        h.restore_warning = Some(OUTSIDE_LAUNCHER_REASON.to_string());
+        let start = |agent_id: &str, session_id: &str| {
+            serde_json::from_value(serde_json::json!({
+                "session_id": session_id, "agent_type": "claude_code",
+                "event_type": "session_start", "timestamp": "2026-12-03T00:00:00Z",
+                "pane_id": "1", "agent_id": agent_id,
+            }))
+            .unwrap()
+        };
+        st.apply_event(start("a-1", "a-conversation"));
+        st.apply_restore_warning(&RestoreWarningNotice {
+            pane_id: "1".into(),
+            agent_id: "a-1".into(),
+            restore_warning: None,
+            revision: 0,
+        });
+        st.apply_event(start("b-1", "b-conversation"));
+        st.apply_restore_warning(&RestoreWarningNotice {
+            pane_id: "1".into(),
+            agent_id: "b-1".into(),
+            restore_warning: None,
+            revision: 0,
+        });
+        seed_hydrated_card(&mut st, &h);
+        let mut replaced = st
+            .sessions
+            .values()
+            .filter(|card| card.pane_id.as_deref() == Some("1"))
+            .map(|card| (card.agent_id.clone(), card.restore_warning()))
+            .collect::<Vec<_>>();
+        replaced.sort();
+        assert!(
+            replaced.iter().all(|(_, warning)| warning.is_none()),
+            "a replaced agent's older listing must not resurrect its cleared warning: {replaced:?}"
         );
     }
 

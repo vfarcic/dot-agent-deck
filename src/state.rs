@@ -9810,7 +9810,9 @@ impl AppState {
     /// `agent_id` on `pane_id`, learned from daemon process `incarnation`, on
     /// the cards it seeded — unless that daemon has since told this client a
     /// decision of its own ([`Self::restore_warning_decisions`]), which is
-    /// newer than the listing and stands.
+    /// newer than the listing and stands. A decision that daemon made for
+    /// another agent on `pane_id` means that agent replaced `agent_id` there
+    /// after the listing, so the listing's warning is stale and none is shown.
     pub(crate) fn seed_hydrated_restore_warning(
         &mut self,
         pane_id: &str,
@@ -9818,14 +9820,23 @@ impl AppState {
         listed: Option<&str>,
         incarnation: &Incarnation,
     ) {
+        // The cache keeps at most one decision per pane.
         let streamed = self
             .restore_warning_decisions
-            .get(&(pane_id.to_string(), agent_id.to_string()))
-            .filter(|(from, _)| {
+            .iter()
+            .find(|((pane, _), (from, _))| {
                 let from = &from.incarnation;
-                from.same_process(incarnation) || (from.is_unnamed() && incarnation.is_unnamed())
+                pane == pane_id
+                    && (from.same_process(incarnation)
+                        || (from.is_unnamed() && incarnation.is_unnamed()))
             })
-            .map(|(_, warning)| warning.clone());
+            .map(|((_, decided_for), (_, warning))| {
+                if decided_for == agent_id {
+                    warning.clone()
+                } else {
+                    None
+                }
+            });
         match streamed {
             Some(warning) => self.seed_restore_warning(pane_id, agent_id, warning.as_deref()),
             None => self.seed_restore_warning(pane_id, agent_id, listed),
