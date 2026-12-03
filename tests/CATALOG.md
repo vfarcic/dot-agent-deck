@@ -1752,7 +1752,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** hook-socket transport, actual disconnected delivery, registry process spawning or desktop rendering.
 - **Platform coverage:** all.
 
-##### journal/restore/181 — Delayed startup hydration preserves a newer reporter's warning.
+##### journal/restore/182 — Delayed startup hydration preserves a newer reporter's warning.
 
 - **Layer:** L1 reconnect carding, startup hydration and TestBackend dashboard rendering (`src/ui.rs`), fast tier.
 - **Agent:** synthetic Devin snapshot and a strictly newer Pi Idle report in one untyped launcher pane, registry agent `7` and one named daemon incarnation; no process spawned.
@@ -1857,6 +1857,54 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Platform coverage:** in-process TestBackend (mac+linux).
 
 #### journal/compat
+
+##### journal/restore/176 — An unpublished same-session orphan remains refused without denying an outside person.
+
+- **Layer:** L1 registry publication pause and kernel socket-peer classification, fast tier (`src/agent_pty.rs`, test module).
+- **Agent:** synthetic Python PTY leader and same-session worker, no credential.
+- **Asserts:** the leader exits while successful publication is paused; its identity-free connecting worker is really reparented outside the daemon tree and must remain refused. The published session refuses the worker again, the fixture reaps its leader, and an outside person remains accepted during the publication gap (N1).
+- **Does not assert:** the person-only verb handlers, pre-fork timing, actual PID reuse or a worker deliberately calling setsid.
+- **Platform coverage:** Linux; an outside subreaper supervises the isolated registry test process and reaps its orphaned worker.
+
+##### journal/restore/177 — Closing a pane does not admit its reparented same-session worker.
+
+- **Layer:** L1 registry close pause and kernel socket-peer classification, fast tier (`src/agent_pty.rs`, test module).
+- **Agent:** synthetic Python PTY leader and same-session worker, no credential.
+- **Asserts:** after the leader exits and is reaped, its worker remains refused both with the card present and during close's missing-record window; an outside person remains accepted during close (N1).
+- **Does not assert:** the Dismiss handler or a leader's signal-trap timing.
+- **Platform coverage:** Linux; the worker is adopted and reaped by an outside supervisor, never the registry process.
+
+##### journal/restore/178 — Respawning a pane does not admit its reparented same-session worker.
+
+- **Layer:** L1 registry respawn pause and kernel socket-peer classification, fast tier (`src/agent_pty.rs`, test module).
+- **Agent:** synthetic Python PTY leader and same-session worker, replacement cat pane; no credential.
+- **Asserts:** the exited leader is reaped and the connected worker's SID is unchanged; during respawn's missing-record window that worker remains refused while an outside person is accepted (N1).
+- **Does not assert:** the Dismiss handler, interactive agent behavior or actual PID reuse.
+- **Platform coverage:** Linux; an outside supervisor adopts and reaps the worker.
+
+##### journal/restore/179 — A checked-out cleanup handle does not admit its reparented same-session worker.
+
+- **Layer:** L1 retained-child fixture, real close retry and kernel socket-peer classification, fast tier (`src/agent_pty.rs`, test module).
+- **Agent:** synthetic Python PTY leader and same-session worker, no credential.
+- **Asserts:** an exited, reaped leader's session refuses its worker while cleanup ownership is retained and while a real unconfirmed close retry checks out its handle; an outside person remains accepted during checkout (N1).
+- **Does not assert:** an actual OS reap failure; retained ownership is constructed as in 170.
+- **Platform coverage:** Linux; the orphan is adopted and reaped outside the registry/daemon process.
+
+##### journal/restore/180 — Missing an intermediate restart cannot hide or dismiss an unrelated stopped agent.
+
+- **Layer:** L1 TUI production restart-drop/key/render harness (`src/ui.rs`, test module) and desktop DOM render/dismiss vitest (`desktop/src/RestartNoticePerDeck.test.tsx`).
+- **Agent:** none; client observations B and D, with C deliberately never delivered.
+- **Asserts:** beta seen running on B remains visibly stopped beside D's automatic gamma-only result, including the TUI footer and opened notice; the first c or dismissal of gamma's desktop toast preserves beta. Desktop covers both the shown and after-dismissal checkpoints.
+- **Does not assert:** daemon persistence or planner decisions; C's off decision for B and gamma's start on C are the fixture premise, not snapshots secretly delivered to the client.
+- **Platform coverage:** TUI TestBackend (platform-independent), desktop jsdom.
+
+##### journal/restore/181 — Each automatic restore status names the daemon processes it took responsibility for.
+
+- **Layer:** L2 headless `daemon serve`, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic resumable agent, no credential.
+- **Asserts:** after a restart, the listing's `auto_restore.decided_runs` is exactly the replaced daemon process (the run of the interrupted attempt's id); after a second restart it is exactly the second process, not the first, which the earlier start had already decided. This is the coverage both clients match stopped agents against (audit B6).
+- **Does not assert:** a start deciding several runs at once (the clients' unit tests cover that meaning), or an older daemon without the field.
+- **Platform coverage:** mac+linux.
 
 ##### journal/compat/001 — Lines of a newer schema or an unknown kind are skipped and kept.
 - **Layer:** L2 headless `daemon serve`, lane 1 (`tests/e2e_work_journal.rs`), on a state directory planted before it starts.

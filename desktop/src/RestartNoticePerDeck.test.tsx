@@ -25,7 +25,7 @@ function deckOf(deckId: string, process: string, name: string): DeckSnapshot {
   };
 }
 
-function runtimeOf(decks: DeckSnapshot[], auto?: { deckId: string; instance: string; name: string; phase?: "running" | "settled" }): DeckRuntimeState {
+function runtimeOf(decks: DeckSnapshot[], auto?: { deckId: string; instance: string; name: string; phase?: "running" | "settled"; decided?: string[] }): DeckRuntimeState {
   const settings: DesktopSettingsDto = { ...structuredClone(DEFAULT_DESKTOP_SETTINGS), endpoints: { remote: [], selection: LOCAL_ENDPOINT_SELECTION } };
   return {
     mode: "live",
@@ -44,14 +44,15 @@ function runtimeOf(decks: DeckSnapshot[], auto?: { deckId: string; instance: str
     saveSettings: vi.fn(async (next: DesktopSettingsDto) => structuredClone(next)),
     snapshot: decks[0],
     fleet: decks,
-    ...(auto ? { interruptedWork: { decks: { [auto.deckId]: { instance: auto.instance, list: { items: [], auto_restore: { process: auto.instance, phase: auto.phase ?? "settled", claimed: [], outcomes: auto.phase === "running" ? [] : [{ attempt: "r/1", name: auto.name, outcome: "restored" }] } } } } } } : {}),
+    ...(auto ? { interruptedWork: { decks: { [auto.deckId]: { instance: auto.instance, list: { items: [], auto_restore: { process: auto.instance, phase: auto.phase ?? "settled", claimed: [], ...(auto.decided ? { decided_runs: auto.decided } : {}), outcomes: auto.phase === "running" ? [] : [{ attempt: "r/1", name: auto.name, outcome: "restored" }] } } } } } } : {}),
   } as unknown as DeckRuntimeState;
 }
 
 const before = [deckOf("deck-a", "a-1", "alpha"), deckOf("deck-b", "b-1", "bravo")];
 /** Both decks restarted; deck B's daemon brought its agent back, deck A's says nothing. */
 const after = [deckOf("deck-a", "a-2", "alpha-new"), deckOf("deck-b", "b-2", "bravo")];
-const autoB = { deckId: "deck-b", instance: "b-2", name: "bravo" };
+/** Deck B's daemon accounts for the agents of the process it replaced (audit B6's `decided_runs`). */
+const autoB = { deckId: "deck-b", instance: "b-2", name: "bravo", decided: ["b-1"] };
 const stoppedA = `${AGENTS_STOPPED_BY_RESTART}: alpha.`;
 const backB = `${AUTO_RESTORE_CONVERSATIONS}: bravo.`;
 const toasts = () => screen.queryAllByTestId("restart-toast").map((toast) => toast.textContent ?? "");
@@ -147,11 +148,50 @@ describe("the restart notice of several decks", () => {
     }
   });
 
+  /** Scenario: the client sees beta on B, disconnects while C stops beta with automatic restore off, and reconnects only to D with an automatic result for gamma started on C. Beta remains visibly stopped beside gamma's result and survives dismissal of that result; no C snapshot is delivered. */
+  it.each(["shown", "after-dismissal"] as const)("journal/restore/180 preserves beta across an unobserved intermediate restart (%s)", async (checkpoint) => {
+    const processB = deckOf("deck-b", "process-b", "beta");
+    const view = render(<DeckShell runtime={runtimeOf([processB])} initialView={{ kind: "overview" }} />);
+    expect(screen.getAllByText("beta").length).toBeGreaterThan(0);
+    const disconnected: DeckSnapshot = { ...processB, connection: { ...processB.connection, status: "disconnected" } };
+    await act(async () => { view.rerender(<DeckShell runtime={runtimeOf([disconnected])} initialView={{ kind: "overview" }} />); });
+    // C decides B's run with restore off, starts gamma, then restarts into
+    // D. This disconnected client never receives C's snapshot or listing.
+    const processD = deckOf("deck-b", "process-d", "gamma");
+    const reconnected = runtimeOf([processD], { deckId: "deck-b", instance: "process-d", name: "gamma" });
+    await act(async () => { view.rerender(<DeckShell runtime={reconnected} />); });
+    const gammaResult = `${AUTO_RESTORE_CONVERSATIONS}: gamma.`;
+    const stoppedBeta = `${AGENTS_STOPPED_BY_RESTART}: beta.`;
+    expect(toasts().join("\n")).toContain(gammaResult);
+    if (checkpoint === "after-dismissal") {
+      dismiss(gammaResult);
+      await act(async () => { view.rerender(<DeckShell runtime={reconnected} />); });
+      expect(toasts().join("\n")).not.toContain(gammaResult);
+    }
+    expect(toasts().join("\n"), `D's gamma-only result must preserve beta stopped by unseen C (${checkpoint})`).toContain(stoppedBeta);
+  });
+
+  /** Scenario: the app sees beta on B and misses C, and D's automatic restore decided both B's and C's runs. D's result accounts for beta, so beta is not called stopped beside it, and dismissing D's result leaves no notice. */
+  it("an automatic result covering several runs replaces each run's stopped agents", async () => {
+    const processB = deckOf("deck-b", "process-b", "beta");
+    const view = render(<DeckShell runtime={runtimeOf([processB])} initialView={{ kind: "overview" }} />);
+    const disconnected: DeckSnapshot = { ...processB, connection: { ...processB.connection, status: "disconnected" } };
+    await act(async () => { view.rerender(<DeckShell runtime={runtimeOf([disconnected])} initialView={{ kind: "overview" }} />); });
+    const reconnected = runtimeOf([deckOf("deck-b", "process-d", "gamma")], { deckId: "deck-b", instance: "process-d", name: "gamma", decided: ["process-b", "process-c"] });
+    await act(async () => { view.rerender(<DeckShell runtime={reconnected} />); });
+    const gammaResult = `${AUTO_RESTORE_CONVERSATIONS}: gamma.`;
+    expect(toasts()).toEqual([expect.stringContaining(gammaResult)]);
+    expect(toasts().join("\n")).not.toContain(AGENTS_STOPPED_BY_RESTART);
+    dismiss(gammaResult);
+    await act(async () => { view.rerender(<DeckShell runtime={reconnected} />); });
+    expect(toasts()).toHaveLength(0);
+  });
+
   /** Scenario: a replacement daemon reports a newer restart outcome for deck B before the person dismisses its previous result. Both process results remain independently dismissible, and dismissing either result never resurrects the stopped-agent notice those results superseded. */
   it.each(["older", "newer"] as const)("journal/restore/111 keeps both processes' outcomes when dismissing the %s first", async (first) => {
     const view = await restarted();
     dismiss(stoppedA);
-    const replacement = runtimeOf([after[0], deckOf("deck-b", "b-3", "bravo-next")], { ...autoB, instance: "b-3", name: "bravo-next" });
+    const replacement = runtimeOf([after[0], deckOf("deck-b", "b-3", "bravo-next")], { ...autoB, instance: "b-3", name: "bravo-next", decided: ["b-2"] });
     const newer = `${AUTO_RESTORE_CONVERSATIONS}: bravo-next.`;
     await act(async () => { view.rerender(<DeckShell runtime={replacement} />); });
     expect(toasts().join("\n")).toContain(backB);

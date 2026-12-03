@@ -1882,6 +1882,22 @@ pub struct AutoRestoreStatus {
     /// [`RestoreReason::AutoConfigUnreadable`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<RestoreReason>,
+    /// PRD #1790 (audit B6): the earlier daemon processes
+    /// ([`crate::daemon_protocol::daemon_instance_id`], which is also each
+    /// one's work-journal run) whose stopped agents this start took
+    /// responsibility for, once it has decided: the runs its plan decided
+    /// ([`crate::auto_restore::RunFile::decided_runs`]), whether it brought
+    /// their agents back, started them over, left them, held, or found the
+    /// automatic restore switched off. One start can decide several runs, and
+    /// covers every one: each of their interrupted agents is accounted for by
+    /// this notice or listed in Interrupted work. A client hides or dismisses
+    /// an agent it saw stopped by a restart, in favour of this notice, only
+    /// when the process the agent ran under is listed here. `None` while
+    /// planning, and from a daemon that predates the field: the client then
+    /// knows nothing of what the notice covers, and keeps every stopped agent
+    /// shown. Additive: no `PROTOCOL_VERSION` change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_runs: Option<Vec<String>>,
 }
 
 impl AutoRestoreStatus {

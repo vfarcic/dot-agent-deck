@@ -810,7 +810,9 @@ fn follow_auto_notice(ui: &mut UiState) {
     let Some(text) = auto_restore_notice(ui) else {
         return;
     };
-    let Some(process) = own_auto_status(&ui.interrupted).map(|auto| auto.process.clone()) else {
+    let Some((process, covers)) = own_auto_status(&ui.interrupted)
+        .map(|auto| (auto.process.clone(), auto.decided_runs.clone()))
+    else {
         return;
     };
     if !ui.interrupted.auto_notice_raised {
@@ -818,7 +820,7 @@ fn follow_auto_notice(ui: &mut UiState) {
         ui.restart_notice.get_or_insert_with(RestartNotice::default);
     }
     if let Some(notice) = ui.restart_notice.as_mut() {
-        notice.follow_auto(&process, text);
+        notice.follow_auto_covering(&process, covers, text);
     }
 }
 

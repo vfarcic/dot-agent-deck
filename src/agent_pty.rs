@@ -1584,64 +1584,44 @@ impl Drop for PtyGuard {
     }
 }
 
-/// PRD #1790 (audit B1): the pane children [`AgentPtyRegistry::spawn_agent`]
-/// forked and then refused before publishing them. A forked child that is
-/// still running descends from the daemon, which is how
-/// [`crate::request_origin`] tells it is no person; these are the ones
-/// killed with their process group and reaped, of which a process moved out
-/// of that group may survive, re-parented out of the daemon's tree but still
-/// carrying the pane's session.
+/// PRD #1790 (audit B1, round 4): every pane leader
+/// [`AgentPtyRegistry::spawn_agent`] forked, by pid and the start time it had
+/// when the fork returned, kept after its pane is published, closed,
+/// respawned or retried. A pane leader leads its pane's session, so its pid
+/// is the session's id, and a member of the session that the leader's exit
+/// re-parented out of the daemon's tree still carries it: this is what lets
+/// [`crate::request_origin`] recognise that member while no registry record
+/// names its leader (before publication, after a close or respawn removed
+/// the record, while an unconfirmed retry holds the leader's handle).
+///
+/// The controlling terminal cannot stand in: when a session leader exits,
+/// the kernel clears the controlling terminal of every member of its session
+/// (Linux `disassociate_ctty` → `session_clear_tty`), so the members this
+/// exists for no longer carry one.
+///
+/// An entry is kept while its pid can still only name this pane's session: a
+/// session's id stays out of reuse while any member of the session lives
+/// (Linux frees a pid only once no process, group or session uses it; XNU
+/// skips a pid that is a live group or session id). It is dropped once
+/// another process is seen holding the pid, or the pid is free and the
+/// session has no members left, after which nothing can carry the session.
 #[derive(Default)]
 struct PaneForks {
-    /// The pids of children refused after their fork. Each was killed with
-    /// its process group and reaped, but a process it had moved out of that
-    /// group still carries its session, so its pid stays a pane session
-    /// ([`crate::request_origin::PaneProcesses::ended`]). One per spawn
-    /// refused after its fork, which a shutdown or a fault causes.
-    abandoned: HashSet<u32>,
+    /// Leader pid → its start time as the fork returned
+    /// ([`crate::platform::proc::process_start_of`]), `None` where it could
+    /// not be read.
+    sessions: HashMap<u32, Option<u64>>,
 }
 
-/// One fork, from before it until the pane is published or the child is
-/// killed and reaped. Declared before the spawn's [`PtyGuard`], so on a
-/// refusal it drops after the guard has killed and reaped the child, and
-/// records the child in [`PaneForks::abandoned`].
-struct ForkMark<'a> {
-    forks: &'a Mutex<PaneForks>,
-    pid: Option<u32>,
-    published: bool,
-}
-
-impl<'a> ForkMark<'a> {
-    fn new(forks: &'a Mutex<PaneForks>) -> Self {
-        Self {
-            forks,
-            pid: None,
-            published: false,
-        }
-    }
-
-    /// The fork returned this child.
-    fn forked(&mut self, pid: Option<u32>) {
-        self.pid = pid;
-    }
-
-    /// The child's pane is in the registry's `agents`.
-    fn published(&mut self) {
-        self.published = true;
-    }
-}
-
-impl Drop for ForkMark<'_> {
-    fn drop(&mut self) {
-        if self.published {
-            return;
-        }
-        if let Some(pid) = self.pid {
-            self.forks
+impl PaneForks {
+    /// The fork returned this child, before anything can reap it.
+    fn record(forks: &Mutex<PaneForks>, pid: Option<u32>, started: Option<u64>) {
+        if let Some(pid) = pid {
+            forks
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .abandoned
-                .insert(pid);
+                .sessions
+                .insert(pid, started);
         }
     }
 }
@@ -16680,10 +16660,6 @@ impl AgentPtyRegistry {
             command: installed_command.as_deref().or(opts.command),
             ..opts
         };
-        // PRD #1790 (audit B1): until its pane is published the child is a
-        // pane to the person-only verbs because it descends from the daemon;
-        // this mark records it if the spawn is refused after its fork.
-        let mut fork_mark = ForkMark::new(&self.pane_forks);
         #[cfg(test)]
         {
             let pause = self.before_fork_pause.lock().unwrap().take();
@@ -16693,14 +16669,16 @@ impl AgentPtyRegistry {
             }
         }
         let guard = PtyGuard::new(spawn_with_dir(opts, dir)?);
-        fork_mark.forked(guard.pty.as_ref().and_then(|pty| pty.child.process_id()));
+        let child_pid = guard.pty.as_ref().and_then(|pty| pty.child.process_id());
         // PRD #1666 part 3, round 5-wake: before anything can reap the child,
         // so the pid is still its own, and outside the registry lock.
-        let child_started = guard
-            .pty
-            .as_ref()
-            .and_then(|pty| pty.child.process_id())
-            .and_then(crate::platform::proc::process_start_of);
+        let child_started = child_pid.and_then(crate::platform::proc::process_start_of);
+        // PRD #1790 (audit B1, round 4): the pane's session is recorded from
+        // here on, whatever happens to its record. Before this line the
+        // child cannot have been reaped, so a member of its session is
+        // recognised by its leader still being the daemon's child
+        // ([`crate::request_origin::classify_with`]).
+        PaneForks::record(&self.pane_forks, child_pid, child_started);
         #[cfg(test)]
         {
             let pause = self.publish_pause.lock().unwrap().take();
@@ -17181,7 +17159,6 @@ impl AgentPtyRegistry {
             self.auto_restore.publishing(pane, &id);
         }
         inner.agents.insert(id.clone(), agent);
-        fork_mark.published();
         self.held_display.notify_one();
         // PRD #1666 part 3, round 5-wake: a respawn's successor is published,
         // so the generation it lifted out was replaced, under the lock hold
@@ -20254,7 +20231,7 @@ impl AgentPtyRegistry {
     /// [`PaneProcesses::daemon`]: crate::request_origin::PaneProcesses::daemon
     pub fn pane_process_ids(&self) -> crate::request_origin::PaneProcesses {
         // (pid, started as spawned, whether the record says it exited)
-        let (records, abandoned) = {
+        let (records, forked) = {
             let inner = self.inner.lock();
             let records: Vec<(u32, Option<u64>, bool)> = inner
                 .agents
@@ -20268,15 +20245,15 @@ impl AgentPtyRegistry {
                     Some((pid, None, false))
                 }))
                 .collect();
-            let abandoned: Vec<u32> = self
+            let forked: Vec<(u32, Option<u64>)> = self
                 .pane_forks
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .abandoned
+                .sessions
                 .iter()
-                .copied()
+                .map(|(pid, started)| (*pid, *started))
                 .collect();
-            (records, abandoned)
+            (records, forked)
         };
         let mut panes = crate::request_origin::PaneProcesses {
             daemon: Some(std::process::id()),
@@ -20310,13 +20287,54 @@ impl AgentPtyRegistry {
                 }
             }
         }
-        for pid in abandoned {
-            // Killed and reaped: a process holding the pid now is another.
-            if matches!(
-                crate::platform::proc::probe_process(pid),
-                ProcessProbe::Absent | ProcessProbe::Unknown
-            ) {
-                panes.ended.insert(pid);
+        // PRD #1790 (audit B1, round 4): every pane leader this registry
+        // forked, published or not, its record removed or not ([`PaneForks`]).
+        // Matched as a session only: the session's members are what a
+        // missing record would otherwise hide.
+        let mut retired = Vec::new();
+        // One listing for every retained session whose leader is gone, read
+        // only when there is one.
+        let mut occupied: Option<Option<HashSet<u32>>> = None;
+        for (pid, started) in forked {
+            match (crate::platform::proc::probe_process_held(pid), started) {
+                // The leader itself, running or waiting to be reaped.
+                (ProcessProbe::Started(now), Some(then)) if now == then => {
+                    panes.ended.insert(pid);
+                }
+                // Another process holds the pid: the session emptied before
+                // it could be reissued, so no member is left to carry it.
+                (ProcessProbe::Started(_), Some(_)) => retired.push((pid, started)),
+                // Free: kept while the session has members, and while that
+                // cannot be read (fail closed).
+                (ProcessProbe::Absent, _) => {
+                    let occupied =
+                        occupied.get_or_insert_with(crate::platform::proc::sessions_with_members);
+                    if occupied
+                        .as_ref()
+                        .is_some_and(|sessions| !sessions.contains(&pid))
+                    {
+                        retired.push((pid, started));
+                    } else {
+                        panes.ended.insert(pid);
+                    }
+                }
+                // Cannot be told apart from a reissue: still matched as a
+                // session, which refuses at worst (fail closed).
+                (ProcessProbe::Started(_) | ProcessProbe::Exited | ProcessProbe::Unknown, _) => {
+                    panes.ended.insert(pid);
+                }
+            }
+        }
+        if !retired.is_empty() {
+            let mut forks = self
+                .pane_forks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // Only the entry probed: a pane forked since may hold the pid.
+            for (pid, started) in retired {
+                if forks.sessions.get(&pid) == Some(&started) {
+                    forks.sessions.remove(&pid);
+                }
             }
         }
         // A pid both running and ended is running.
@@ -38539,6 +38557,412 @@ mod spawn_tests {
             &registry.pane_process_ids(),
             &crate::request_origin::PLATFORM,
         )
+    }
+
+    // Run the registry in a child test process, below an OUTSIDE subreaper.
+    // A subreaper in the registry process would adopt the worker itself and
+    // conceal the missing-session bug behind positive daemon ancestry.
+    #[cfg(target_os = "linux")]
+    fn supervise_orphan_origin_test() -> bool {
+        const MARKER: &str = "DAD_TEST_ORPHAN_ORIGIN_INNER";
+        if std::env::var_os(MARKER).is_some() {
+            let mut subreaper: libc::c_int = -1;
+            // SAFETY: prctl writes one integer to the valid pointer.
+            assert_eq!(
+                unsafe { libc::prctl(libc::PR_GET_CHILD_SUBREAPER, &mut subreaper) },
+                0
+            );
+            assert_eq!(
+                subreaper, 0,
+                "the stand-in daemon must not adopt its orphaned workers"
+            );
+            return false;
+        }
+        let current = std::thread::current();
+        let name = current.name().expect("the test runner names this test");
+        let status = std::process::Command::new("python3")
+            .args([
+                "-c",
+                r#"
+import ctypes, os, subprocess, sys
+assert ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0) == 0
+result = subprocess.run([sys.argv[1], '--exact', sys.argv[2], '--nocapture'])
+# The worker is adopted here, outside the registry/daemon process. Its
+# socket closes or its bounded timeout fires even if the inner test panics.
+while True:
+    try:
+        os.waitpid(-1, 0)
+    except ChildProcessError:
+        break
+sys.exit(result.returncode)
+"#,
+            ])
+            .arg(std::env::current_exe().unwrap())
+            .arg(name)
+            .env(MARKER, "1")
+            .status()
+            .expect("run the isolated registry below an outside subreaper");
+        assert!(
+            status.success(),
+            "the isolated orphan-origin regression failed: {status}"
+        );
+        true
+    }
+
+    #[cfg(target_os = "linux")]
+    struct OrphanOriginProbe {
+        root: tempfile::TempDir,
+        runtime: tokio::runtime::Runtime,
+        listener: crate::platform::ipc::IpcListener,
+        connection: Option<crate::platform::ipc::IpcStream>,
+        leader: u32,
+        worker: u32,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl OrphanOriginProbe {
+        fn new() -> Self {
+            let root = crate::test_temp::tempdir().unwrap();
+            std::fs::write(
+                root.path().join("probe.py"),
+                r#"
+import os, pathlib, signal, socket, time
+root = pathlib.Path(os.environ['ORPHAN_ORIGIN_ROOT'])
+signal.signal(signal.SIGHUP, signal.SIG_IGN)
+leader = os.getpid()
+if os.fork():
+    deadline = time.monotonic() + 30
+    while not (root / 'exit-leader').exists() and time.monotonic() < deadline:
+        time.sleep(.01)
+    os._exit(0)
+# This worker never calls setsid: it keeps the pane leader's session, but
+# leaves its foreground process group so leader teardown cannot kill it.
+os.setpgid(0, 0)
+for key in ('DOT_AGENT_DECK_PANE_ID', 'DOT_AGENT_DECK_AGENT_ID', 'DOT_AGENT_DECK_PANE_CAPABILITY'):
+    os.environ.pop(key, None)
+(root / 'identity').write_text(f'{leader} {os.getpid()} {os.getsid(0)}')
+s = socket.socket(socket.AF_UNIX)
+s.settimeout(30)
+s.connect(str(root / 'origin.sock'))
+s.recv(1)
+"#,
+            )
+            .unwrap();
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .unwrap();
+            let listener = {
+                let _entered = runtime.enter();
+                crate::platform::ipc::IpcListener::bind(&root.path().join("origin.sock")).unwrap()
+            };
+            Self {
+                root,
+                runtime,
+                listener,
+                connection: None,
+                leader: 0,
+                worker: 0,
+            }
+        }
+
+        fn spawn(&self, registry: &Arc<AgentPtyRegistry>) -> String {
+            registry
+                .spawn_agent(SpawnOptions {
+                    command: Some("exec python3 probe.py"),
+                    cwd: self.root.path().to_str(),
+                    env: crate::test_isolation::pin_unreachable_endpoints(vec![
+                        (DOT_AGENT_DECK_PANE_ID.into(), "orphan-origin".into()),
+                        (
+                            "ORPHAN_ORIGIN_ROOT".into(),
+                            self.root.path().to_string_lossy().into_owned(),
+                        ),
+                    ]),
+                    ..SpawnOptions::default()
+                })
+                .expect("spawn the real pane leader")
+        }
+
+        fn connect(&mut self) {
+            self.connection = Some(self.runtime.block_on(async {
+                tokio::time::timeout(Duration::from_secs(30), self.listener.accept())
+                    .await
+                    .unwrap()
+                    .unwrap()
+            }));
+            let ids: Vec<u32> = std::fs::read_to_string(self.root.path().join("identity"))
+                .unwrap()
+                .split_whitespace()
+                .map(|id| id.parse().unwrap())
+                .collect();
+            self.leader = ids[0];
+            self.worker = ids[1];
+            assert_eq!(
+                ids[2], self.leader,
+                "control: the worker kept the pane leader's session"
+            );
+            assert_eq!(
+                crate::platform::peercred::peer_pid(self.connection.as_ref().unwrap()).unwrap(),
+                self.worker
+            );
+        }
+
+        fn orphan(&self) {
+            std::fs::write(self.root.path().join("exit-leader"), "exit").unwrap();
+            assert!(
+                holds_within(Duration::from_secs(30), || {
+                    crate::platform::proc::parent_pid_of(self.worker)
+                        .is_some_and(|parent| parent != self.leader)
+                }),
+                "the leader exited and the worker was really reparented"
+            );
+            assert_eq!(
+                crate::platform::proc::session_of(self.worker),
+                Some(self.leader),
+                "the worker never left the pane's session"
+            );
+            // The outside Python supervisor adopts W, never this test's
+            // registry process. Check the real ancestry, not a stand-in table.
+            let parent = crate::platform::proc::parent_pid_of(self.worker).unwrap();
+            assert_eq!(
+                parent,
+                crate::platform::proc::parent_pid_of(std::process::id()).unwrap(),
+                "the orphan must be outside the daemon tree"
+            );
+        }
+
+        fn origin(&self, registry: &AgentPtyRegistry) -> crate::request_origin::Origin {
+            crate::request_origin::of_stream(self.connection.as_ref().unwrap(), registry)
+        }
+
+        fn person_control(&self, registry: &AgentPtyRegistry) {
+            let outside = crate::platform::proc::parent_pid_of(std::process::id()).unwrap();
+            assert_eq!(
+                origin_of_probe(outside, registry),
+                crate::request_origin::Origin::Person,
+                "N1 control: an outside person remains accepted during this lifecycle window"
+            );
+        }
+
+        fn reap_leader(&self, registry: &AgentPtyRegistry, id: &str) {
+            assert!(
+                holds_within(Duration::from_secs(30), || {
+                    registry
+                        .inner
+                        .lock()
+                        .agents
+                        .get_mut(id)
+                        .unwrap()
+                        .child
+                        .try_wait()
+                        .unwrap()
+                        .is_some()
+                }),
+                "the fixture reaps its exited pane leader"
+            );
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Drop for OrphanOriginProbe {
+        fn drop(&mut self) {
+            // EOF releases the worker; the outside subreaper waits for it.
+            self.connection.take();
+            let _ = std::fs::write(self.root.path().join("exit-leader"), "exit");
+        }
+    }
+
+    /// Scenario: A real pane leader forks an identity-free connecting worker and exits while successful publication is paused. The reparented worker must remain refused without denying an outside person, and the fixture then publishes and reaps its leader.
+    #[spec("journal/restore/176")]
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn journal_restore_176_an_unpublished_orphan_is_not_a_person() {
+        if supervise_orphan_origin_test() {
+            return;
+        }
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let mut probe = OrphanOriginProbe::new();
+        let (reached, release) = registry.pause_next_publish_for_test();
+        let root = probe.root.path().to_path_buf();
+        let spawning = std::thread::spawn({
+            let registry = registry.clone();
+            move || {
+                registry.spawn_agent(SpawnOptions {
+                    command: Some("exec python3 probe.py"),
+                    cwd: root.to_str(),
+                    env: crate::test_isolation::pin_unreachable_endpoints(vec![(
+                        "ORPHAN_ORIGIN_ROOT".into(),
+                        root.to_string_lossy().into_owned(),
+                    )]),
+                    ..SpawnOptions::default()
+                })
+            }
+        });
+        reached.recv_timeout(Duration::from_secs(30)).unwrap();
+        probe.connect();
+        assert_eq!(
+            probe.origin(&registry),
+            crate::request_origin::Origin::Pane,
+            "control: the unpublished worker still has daemon ancestry"
+        );
+        probe.orphan();
+        probe.person_control(&registry);
+        let during = probe.origin(&registry);
+        release.send(()).unwrap();
+        let id = spawning
+            .join()
+            .unwrap()
+            .expect("the spawn succeeds after publication resumes");
+        probe.reap_leader(&registry, &id);
+        assert_eq!(
+            probe.origin(&registry),
+            crate::request_origin::Origin::Pane,
+            "control: publication remembers the exited leader's session"
+        );
+        registry.shutdown_all();
+        assert!(
+            !during.is_person(),
+            "a same-session orphan before successful pane publication must not pass the person-only guard; classified {during:?}"
+        );
+    }
+
+    /// Scenario: A pane leader exits and is reaped while its identity-free same-session worker stays connected outside the daemon tree. Closing the pane must keep that worker refused after the record is removed, while an outside person's request remains accepted.
+    #[spec("journal/restore/177")]
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn journal_restore_177_a_closing_orphan_is_not_a_person() {
+        if supervise_orphan_origin_test() {
+            return;
+        }
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let mut probe = OrphanOriginProbe::new();
+        let id = probe.spawn(&registry);
+        probe.connect();
+        probe.orphan();
+        probe.reap_leader(&registry, &id);
+        assert_eq!(
+            probe.origin(&registry),
+            crate::request_origin::Origin::Pane,
+            "control: the published orphan is refused"
+        );
+        let (reached, release) = registry.hold_close_before_reap_for_test(&id);
+        let closing = std::thread::spawn({
+            let registry = registry.clone();
+            move || registry.close_agent(&id)
+        });
+        reached.recv_timeout(Duration::from_secs(30)).unwrap();
+        probe.person_control(&registry);
+        let during = probe.origin(&registry);
+        release.send(()).unwrap();
+        closing.join().unwrap().unwrap();
+        registry.shutdown_all();
+        assert!(
+            !during.is_person(),
+            "a same-session orphan must not acquire person-only Dismiss permission after close removes its leader's record; classified {during:?}"
+        );
+    }
+
+    /// Scenario: A pane leader exits and is reaped while its identity-free same-session worker survives outside the daemon tree. During respawn's missing-record window the worker must remain refused, with an outside person still accepted.
+    #[spec("journal/restore/178")]
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn journal_restore_178_a_respawning_orphan_is_not_a_person() {
+        if supervise_orphan_origin_test() {
+            return;
+        }
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let mut probe = OrphanOriginProbe::new();
+        let id = probe.spawn(&registry);
+        probe.connect();
+        probe.orphan();
+        probe.reap_leader(&registry, &id);
+        assert_eq!(
+            probe.origin(&registry),
+            crate::request_origin::Origin::Pane,
+            "control: the published orphan is refused"
+        );
+        let (reached, release) = registry.pause_next_respawn_for_test();
+        let respawning = probe.runtime.spawn({
+            let registry = registry.clone();
+            async move {
+                registry
+                    .respawn_agent_for_pane("orphan-origin", "cat")
+                    .await
+            }
+        });
+        probe.runtime.block_on(async {
+            tokio::time::timeout(Duration::from_secs(30), reached)
+                .await
+                .unwrap()
+                .unwrap()
+        });
+        probe.person_control(&registry);
+        let during = probe.origin(&registry);
+        release.send(()).unwrap();
+        probe.runtime.block_on(respawning).unwrap().unwrap();
+        registry.shutdown_all();
+        assert!(
+            !during.is_person(),
+            "a same-session orphan must not acquire person-only Dismiss permission during respawn's missing-record window; classified {during:?}"
+        );
+    }
+
+    /// Scenario: An exited and reaped pane leader's cleanup handle is retained, then checked out by a real unconfirmed close retry. Its identity-free same-session worker must remain refused during that checkout without refusing an outside person.
+    #[spec("journal/restore/179")]
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn journal_restore_179_an_unconfirmed_retry_orphan_is_not_a_person() {
+        if supervise_orphan_origin_test() {
+            return;
+        }
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let mut probe = OrphanOriginProbe::new();
+        let id = probe.spawn(&registry);
+        probe.connect();
+        probe.orphan();
+        probe.reap_leader(&registry, &id);
+        // As in 170, construct retained cleanup ownership without requiring
+        // an actual OS reap failure; the retry and its checkout are real.
+        let _pty = {
+            let mut inner = registry.inner.lock();
+            let agent = inner.agents.remove(&id).unwrap();
+            inner.unconfirmed_agents.insert(
+                id.clone(),
+                UnconfirmedAgent {
+                    record: AgentPtyRegistry::cleanup_record(&id, &agent),
+                    root_dirs: agent.root_dirs.clone(),
+                    child: Some(UnconfirmedChild {
+                        child: agent.child,
+                        process_group: agent.process_group,
+                        removal: agent.removal,
+                    }),
+                    kill_reported_ok: false,
+                    pane_handed_over: false,
+                },
+            );
+            (agent.master, agent.writer)
+        };
+        assert_eq!(
+            probe.origin(&registry),
+            crate::request_origin::Origin::Pane,
+            "control: the retained leader's session refuses its orphan"
+        );
+        let (reached, release) = registry.hold_close_before_reap_for_test(&id);
+        let retrying = std::thread::spawn({
+            let registry = registry.clone();
+            move || registry.close_agent(&id)
+        });
+        reached.recv_timeout(Duration::from_secs(30)).unwrap();
+        probe.person_control(&registry);
+        let during = probe.origin(&registry);
+        release.send(()).unwrap();
+        retrying.join().unwrap().unwrap();
+        registry.shutdown_all();
+        assert!(
+            !during.is_person(),
+            "a same-session orphan must not acquire person-only Dismiss permission while an unconfirmed retry owns its leader's handle; classified {during:?}"
+        );
     }
 
     /// Scenario: A pane's close removes its card while its child is still alive before termination. The identity-free caller from that child must remain refused by the person-only guard, just as it was before close began.
