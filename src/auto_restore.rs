@@ -1621,11 +1621,17 @@ fn plan(
                 continue;
             }
             count += 1;
+            // PRD #1790 Stage 4, decision 5: a worker that starts fresh for
+            // each task comes back fresh while it is between tasks.
+            let resume =
+                resume && !crate::team_restore::idle_clear_worker(&snap.read.lines, record);
             agents.push(Planned {
                 attempt: agent.attempt.clone(),
                 name: agent.name.clone(),
                 resume,
-                unit: item.kind == ItemKind::Unit,
+                // A team's role is not a unit's agent waiting for its saved
+                // task.
+                unit: item.kind == ItemKind::Unit && !record.is_role(),
                 work: record.work.clone(),
                 cwd: record.cwd.clone(),
                 command: record.command.clone(),
@@ -2032,8 +2038,10 @@ pub fn forecast(
         (Some(_), Some(_)) => return ComesBack::none(RestoreReason::AmbiguousRecord),
         (Some(record), None) => record,
     };
-    if record.role.is_some() || record.orchestration.is_some() {
-        return ComesBack::none(RestoreReason::OrchestrationLater);
+    // PRD #1790 Stage 4: a role comes back in its seat, which a record from
+    // before it was kept does not name.
+    if record.is_role() && record.tab_membership().is_none() {
+        return ComesBack::none(RestoreReason::RoleSeatUnknown);
     }
     if record.cwd.is_none() {
         return ComesBack::none(if record.cwd_moved_from.is_some() {
@@ -2070,6 +2078,10 @@ pub fn forecast(
             // PRD #1790 PR C: the agent running now was started outside the
             // deck's launcher, which a restore needs: what its card says.
             Some(_) if record.outside_launcher => ComesBack::none(RestoreReason::OutsideLauncher),
+            // PRD #1790 Stage 4, decision 5: as the plan reads it.
+            Some(_) if crate::team_restore::idle_clear_worker(&read.lines, record) => {
+                ComesBack::start_over(RestoreReason::ClearWorker)
+            }
             Some(_) => ComesBack::conversation(),
         },
         // Audit A4: nor is one started over on its own without it.
@@ -2473,10 +2485,7 @@ pub fn not_coming_back_forecast(
     };
     let forecasts = forecast_agents(&journal, ids, &registry.work().launch_decisions(ids));
     ids.iter()
-        .filter(|id| {
-            forecasts.get(*id).map(|f| f.kind)
-                != Some(crate::interrupted_work::ComesBackKind::Conversation)
-        })
+        .filter(|id| !forecasts.get(*id).is_some_and(ComesBack::loses_nothing))
         .map(|id| (id.clone(), forecasts.get(id).copied()))
         .unzip()
 }
@@ -2497,10 +2506,10 @@ pub fn not_coming_back_in(forecast: Option<&LocalForecast>, ids: &[String]) -> V
     };
     ids.iter()
         .filter(|id| {
-            !forecast.agents.iter().any(|agent| {
-                agent.id == **id
-                    && agent.comes_back.kind == crate::interrupted_work::ComesBackKind::Conversation
-            })
+            !forecast
+                .agents
+                .iter()
+                .any(|agent| agent.id == **id && agent.comes_back.loses_nothing())
         })
         .cloned()
         .collect()
@@ -3069,6 +3078,7 @@ mod tests {
                     pid_start: Some(1),
                     launch_nonce: None,
                     outside_launcher: false,
+                    seat: None,
                 })
                 .collect(),
             ..LaunchRead::default()

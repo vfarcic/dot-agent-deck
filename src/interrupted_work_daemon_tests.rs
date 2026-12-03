@@ -1733,6 +1733,7 @@ fn a_dismissal_of_items_with_oversized_names_fits_its_reply() {
                     pid_start: None,
                     launch_nonce: None,
                     outside_launcher: false,
+                    seat: None,
                 },
             )
             .expect("write a launch record");

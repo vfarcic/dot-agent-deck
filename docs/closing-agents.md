@@ -71,7 +71,7 @@ dot-agent-deck close --all [--yes] [--dry-run] [--force] [--keep-worktree] [--js
 | Argument | What it closes |
 |---|---|
 | `<UNIT>...` | The dispatched units with these names: the name given to `dispatch`. A unit started as an orchestration is closed whole, orchestrator first. |
-| `--unit-id <ID>...` | The dispatched units with these unit ids, as `--all` or an `ambiguous` refusal printed them. A unit id names one unit and the daemon never reuses it while it runs, so it cannot reach a different unit that took the same name later. Unit ids do not survive a daemon restart, and an id from before a restart is very unlikely to match a unit of the new daemon. |
+| `--unit-id <ID>...` | The dispatched units with these unit ids, as `--all` or an `ambiguous` refusal printed them. A unit id names one unit and the daemon never reuses it while it runs, so it cannot reach a different unit that took the same name later. A unit the deck brings back after a daemon restart together with the dispatcher that started it keeps its id ([Interrupted Work → Teams after a restart](interrupted-work.md#teams-after-a-restart)). Any other unit's id does not survive the restart, and an id from before it is very unlikely to match a unit of the new daemon. |
 | `--pane <PANE_ID>` | The one agent in this pane. |
 | `--orchestration-of <PANE_ID>` | Every role of the orchestration this pane belongs to, orchestrator first. |
 | `--all` | Nothing: it lists every unit you may close. |
@@ -95,7 +95,7 @@ Without a terminal you cannot be shown a confirmation dialog, so `close` refuses
 | `not-your-unit` | An agent asked to close something it did not dispatch. | Close it yourself from a shell, or ask the dispatcher that started it. |
 | `own-pane` | An agent asked to close itself or its own team. | Close it from a shell or a client. |
 | `not-attested` / `superseded` | The request came from a pane the deck cannot confirm, or from an agent that has since been replaced in its pane. | Run `close` from the agent now in that pane, or from a shell. |
-| `unknown-unit` | No running unit has that name. Units are not remembered after the daemon restarts. | Check the name with `close --all`. After a restart, `dot-agent-deck interrupted list` shows the units the restart interrupted, and reclaims or dismisses them ([Interrupted Work](interrupted-work.md)). |
+| `unknown-unit` | No running unit has that name. After the daemon restarts, it knows only the units it brought back together with their dispatcher. | Check the name with `close --all`. After a restart, `dot-agent-deck interrupted list` shows the units the restart interrupted, and reclaims or dismisses them ([Interrupted Work](interrupted-work.md)). |
 | `already-ended` | The unit has already been closed or has ended. | Nothing to close. |
 | `ambiguous` | Units with that name are running in more than one repository. The refusal lists each one with its unit id, worktree and panes. | Close the one you mean with `--unit-id` and its id from that list. |
 | `unknown-pane` | No agent is in that pane. | Check the id with `daemon status`. |

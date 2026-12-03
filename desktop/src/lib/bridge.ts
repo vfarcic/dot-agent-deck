@@ -2956,14 +2956,13 @@ const FIXTURE_PASTED_PATH_REFUSAL = "enter an absolute directory path, without c
  * PRD #1790 — `forecast=1` on the `upgrade` preview: the restart question
  * says what becomes of each agent, as a daemon with automatic restore does.
  * An agent the deck can resume comes back with its conversation, one it
- * cannot starts over, and an orchestration's role or a pane with no agent
- * does not come back.
+ * cannot starts over, and a pane with no agent does not come back. A team
+ * member is forecast like any other agent.
  */
 const fixtureForecast = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("forecast") === "1";
 
-function fixtureComesBack(agent: Pick<AgentSession, "agentType" | "inOrchestration" | "tab" | "restoreWarning">): { kind: "conversation" | "start_over" | "none"; reason?: string } {
-  /* An orchestration's roles do not come back on their own yet. */
-  if (agent.inOrchestration || agent.tab.kind === "orchestration") return { kind: "none", reason: "orchestration-later" };
+function fixtureComesBack(agent: Pick<AgentSession, "agentType" | "restoreWarning">): { kind: "conversation" | "start_over" | "none"; reason?: string } {
+  /* PRD #1790 Stage 4: an orchestration's roles come back in their team like any other agent. */
   /* PRD #1790 PR C: an agent its tile warns about, for the same reason. */
   if (agent.restoreWarning) return { kind: "none", reason: "outside-launcher" };
   const agentType = agent.agentType;

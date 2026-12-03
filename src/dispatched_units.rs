@@ -25,7 +25,11 @@
 //! resolves to [`RefusalReason::UnknownUnit`], and a unit id minted by the
 //! previous daemon is recognised as such (its epoch differs) so the refusal can
 //! say why. A persisted record could never be matched to an agent caller anyway:
-//! it would name a dispatcher agent id the new daemon never minted.
+//! it would name a dispatcher agent id the new daemon never minted. The one
+//! exception is PRD #1790 Stage 4: a unit the automatic restore brought back
+//! together with its dispatcher is recorded again under its old id, from the
+//! work journal, with both restored agents' new ids
+//! ([`DispatchedUnits::carry_over`], [`crate::team_restore`]).
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
@@ -441,6 +445,33 @@ impl DispatchedUnits {
             existing_dir: unit.existing_dir,
         });
         id
+    }
+
+    /// PRD #1790 Stage 4: record a unit a daemon before a restart issued as
+    /// `id`, which the restore brought back with its dispatcher, under that
+    /// same id (outstanding unit ids carry over; none is minted again).
+    /// `false`, recording nothing, when `id` is already known to this
+    /// daemon.
+    pub fn carry_over(&mut self, id: &str, unit: NewUnit) -> bool {
+        if self.get(id).is_some() || self.tombstones.iter().any(|t| t.id == id) {
+            return false;
+        }
+        let slug = slug_of(&unit.name);
+        self.live.push(DispatchedUnit {
+            id: id.to_string(),
+            name: bounded(&unit.name),
+            slug,
+            worktree: unit.worktree,
+            branch: unit.branch,
+            clone_dir: unit.clone_dir,
+            dispatcher: unit.dispatcher,
+            kind: unit.kind,
+            dispatched_at_ms: unit.dispatched_at_ms,
+            completed_at_ms: None,
+            state: UnitState::Running,
+            existing_dir: unit.existing_dir,
+        });
+        true
     }
 
     pub fn get(&self, id: &str) -> Option<&DispatchedUnit> {

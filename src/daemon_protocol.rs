@@ -1433,6 +1433,16 @@ pub const CAP_AUTO_RESTORE: &str = "auto-restore";
 /// unless the daemon names it, so no [`PROTOCOL_VERSION`] bump. Unix only.
 pub const CAP_SEND_SAVED_TASK: &str = "send-saved-task";
 
+/// Capability string for PRD #1790 Stage 4: the daemon's restore, automatic
+/// or a person's, brings an orchestration's or a dispatched unit's agents
+/// back as a team ([`crate::team_restore`]): a role in its seat, a task or
+/// unit delegated before the restart owed by the restored agents, and a stop
+/// no longer refused for roles that come back with their conversation. No
+/// request depends on it and nothing in the daemon reads it; it tells a client
+/// which of the two it is talking to. Additive: no [`PROTOCOL_VERSION`]
+/// bump. Unix only, like [`CAP_AUTO_RESTORE`].
+pub const CAP_RESTORE_TEAMS: &str = "restore-teams";
+
 /// Capability string for [`AttachRequest::AddressedMessage`] (issue #1947):
 /// message an orchestration's orchestrator, or a folder's one standalone
 /// agent, by folder and/or orchestration name. Held by
@@ -1651,6 +1661,7 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_RESTORE_AGENTS,
     CAP_AUTO_RESTORE,
     CAP_SEND_SAVED_TASK,
+    CAP_RESTORE_TEAMS,
     CAP_REARM_ORCHESTRATOR,
     CAP_AGENT_OPENED,
     CAP_FLEET_VIEW,
@@ -7885,6 +7896,23 @@ async fn handle_connection(
                 })
                 .await
                 .unwrap_or((agent_ids, Vec::new()))
+            };
+            // PRD #1790 decision D5, Stage 4: a role whose agent comes back in
+            // its seat with its conversation is not orphaned by the stop, so
+            // it no longer holds it up (#770 is retired for it). A role whose
+            // agent would start over or not come back, or whose pane runs no
+            // agent this daemon can name, still does.
+            let roles: Vec<_> = if force {
+                roles
+            } else {
+                roles
+                    .into_iter()
+                    .filter(|role| {
+                        registry
+                            .pane_current_agent_id(&role.pane_id)
+                            .is_none_or(|agent| agent_ids.contains(&agent))
+                    })
+                    .collect()
             };
             if let Some(mut refusal) =
                 crate::daemon_stop::wire_stop_refusal(&roles, &agent_ids, force)

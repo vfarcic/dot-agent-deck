@@ -39,7 +39,7 @@ dot-agent-deck daemon stop
 DOT_AGENT_DECK_LOG=1 dot-agent-deck
 ```
 
-`daemon stop` refuses while orchestration roles, or agents that would not come back with their conversation, are live; see [Recycling the daemon](#recycling-the-daemon) before you add `--force`.
+`daemon stop` refuses while agents that would not come back with their conversation, orchestration roles among them, are live; see [Recycling the daemon](#recycling-the-daemon) before you add `--force`.
 
 Check that it worked: after the deck starts, `grep 'login-shell PATH' /tmp/dot-agent-deck.log` finds the line the daemon writes at startup (`applied login-shell PATH to the daemon environment`, or `no login-shell PATH captured`). If that line is missing, the daemon was started without the variable.
 
@@ -483,7 +483,7 @@ dot-agent-deck daemon stop     # or: dot-agent-deck daemon restart
 dot-agent-deck                 # starts a fresh daemon on the way in
 ```
 
-`daemon restart` is the same as `daemon stop`; the next `dot-agent-deck` starts the new daemon, which brings back on its own the agents it can ([Interrupted Work → What comes back on its own](interrupted-work.md#what-comes-back-on-its-own)). Both refuse while the daemon runs agents that would start over or not come back after the restart (`daemon has N managed agent(s) running; pass --force to terminate them`), naming them, or holds live orchestration roles (see [below](#an-orchestration-stops-being-able-to-delegate-the-daemon-holds-no-orchestration-role-for-pane-)). `--force` stops the daemon anyway: it terminates those agents, and escalates to `SIGKILL` if the daemon does not exit in time. Finish or stop the agents you care about first. In the desktop app, reconnect after the new daemon is up.
+`daemon restart` is the same as `daemon stop`; the next `dot-agent-deck` starts the new daemon, which brings back on its own the agents it can ([Interrupted Work → What comes back on its own](interrupted-work.md#what-comes-back-on-its-own)). Both refuse while the daemon runs agents that would start over or not come back after the restart (`daemon has N managed agent(s) running; pass --force to terminate them`), naming them, orchestration roles among them (see [below](#an-orchestration-stops-being-able-to-delegate-the-daemon-holds-no-orchestration-role-for-pane-)). A daemon from a deck version that does not bring teams back refuses while any orchestration role is live. `--force` stops the daemon anyway: it terminates those agents, and escalates to `SIGKILL` if the daemon does not exit in time. Finish or stop the agents you care about first. In the desktop app, reconnect after the new daemon is up.
 
 ### Delegate prompts silently no-op after staying on an older daemon
 
@@ -593,11 +593,11 @@ An orchestrator that has been delegating cannot any more. Its `dot-agent-deck de
 Error: delegate from pane sched-issue-work-17-r0 failed: the daemon holds no orchestration role for pane sched-issue-work-17-r0, so this action was routed nowhere. Only a pane spawned as part of an orchestration can delegate.
 ```
 
-The pane is still running and its card keeps updating. The daemon holds orchestration roles in memory only, so a daemon restart (`daemon stop --force`, a version restart, a crash) loses them. An agent that survives the restart keeps working and reporting status to the new daemon, but can no longer delegate or be delegated to.
+The pane is still running and its card keeps updating. The daemon holds orchestration roles in memory only, so a daemon restart (`daemon stop --force`, a version restart, a crash) loses them. An agent that survives the restart keeps working and reporting status to the new daemon, but can no longer delegate or be delegated to. A team the deck brings back after the restart is registered again and delegates as before ([Interrupted Work → Teams after a restart](interrupted-work.md#teams-after-a-restart)); this is about an agent that kept running through it.
 
 In the TUI, an affected card shows `orphaned` in its title and an `Orphaned — delegation unavailable` row, once the new daemon hears from that agent. The desktop app does not show this marker; use `dot-agent-deck daemon status`, where the pane has no orchestration role.
 
-There is no in-place recovery: close the orphaned panes and start the orchestration again (see [Orchestration](orchestration.md)). To avoid it, let an orchestration finish before restarting the daemon. `daemon stop` refuses while roles are live and lists them:
+There is no in-place recovery: close the orphaned panes and start the orchestration again (see [Orchestration](orchestration.md)). To avoid it, let an orchestration finish before restarting the daemon. `daemon stop` refuses while roles are live that would not come back with their conversation, and a daemon from a deck version that does not bring teams back refuses while any role is live, listing them:
 
 ```text
 daemon holds 2 live orchestration role(s):
@@ -625,7 +625,7 @@ Treat `--force` at that point as abandoning those runs.
 | `Error: nothing was reported: this unit already reported and then sent 20 updates to that report …` | A dispatched unit already sent the most updates to its report it may send. | Nothing new reaches the dispatcher from this unit; the earlier report and its updates stand. Put anything else in the unit's worktree or its pull request. |
 | `This unit already reported that it finished; this different report was NOT delivered …` | The deck daemon running the unit is older than the `dot-agent-deck` the agent ran, and takes no updates to a report. | Restart the deck daemon on this release ([Recycling the daemon](#recycling-the-daemon)) to send updates. |
 | `The report may have been accepted; its result is unconfirmed.` | The report was sent and no answer came back. | With `--task-id` or `--done`, run the same command again: a repeat is answered with the first result and is not reported twice. With neither, check with the orchestrator first: a repeat would be a second note. |
-| `Error: nothing was reported: the deck daemon hit an internal error and has stopped taking reports …` | See [The deck stopped taking reports or dispatches](#the-deck-stopped-taking-reports-or-dispatches). | Restart the deck daemon, after reading what a restart costs there: `daemon stop` refuses while orchestration roles are live. |
+| `Error: nothing was reported: the deck daemon hit an internal error and has stopped taking reports …` | See [The deck stopped taking reports or dispatches](#the-deck-stopped-taking-reports-or-dispatches). | Restart the deck daemon, after reading what a restart costs there: `daemon stop` refuses while orchestration roles that would not come back with their conversation are live. |
 
 A `work-done` without `--task-id` is not refused for want of one: it reaches the orchestrator as a note that completes no task, and the worker still owes the report for its task.
 

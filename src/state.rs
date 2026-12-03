@@ -6206,6 +6206,16 @@ fn delegate_respawns_worker(
     }
 }
 
+/// PRD #1790 Stage 4: whether role `role` of orchestration `orchestration`
+/// starts fresh for each task (`clear = true`), in the project config of
+/// `cwd` as it reads now, which is what the next delegate to it reads.
+/// `false` when no config, orchestration or role says so. Blocking.
+pub(crate) fn role_is_clear(cwd: &str, orchestration: &str, role: &str) -> bool {
+    let configs = ProjectConfigs::load_blocking([cwd]);
+    lookup_orchestration_role_indexed(&configs, cwd, orchestration, role)
+        .is_some_and(|(_, role_config)| role_config.clear)
+}
+
 /// Look up the role config for `role_name` inside the orchestration
 /// named `orchestration_name`, in the project config of `cwd` as `configs`
 /// read it, together with the role's INDEX within that orchestration.

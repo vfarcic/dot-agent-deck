@@ -1,0 +1,524 @@
+//! PRD #1790 Stage 4: teams after a restart.
+//!
+//! The daemon's role maps, its task ledger and its record of dispatched units
+//! live in memory only, so a restart loses them. The automatic restore
+//! ([`crate::auto_restore`]) brings each agent of an orchestration or a
+//! dispatched unit back on its own, the way it brings back a single agent
+//! ([`crate::agent_restore`]): a role comes back in its seat (its launch
+//! record keeps it, [`crate::launch_records::RoleSeat`]), and is registered in
+//! the role maps again once it is confirmed. This module puts back what joins
+//! the restored agents to each other, from the work journal:
+//!
+//! - **Outstanding task ids** ([`owed_tasks`]): a task delegated before the
+//!   restart and not reported is bound again, under its old id, to the
+//!   restored worker, with its report going to the restored orchestrator. Its
+//!   message is not posted again (decision D9).
+//! - **Outstanding unit ids**: a dispatched unit whose agent and dispatcher
+//!   both came back is recorded again under its old id, reporting to the
+//!   restored dispatcher.
+//! - **The `clear = true` rule** (decision 5 of 2026-12-01,
+//!   [`idle_clear_worker`]): a worker that starts fresh for each task comes
+//!   back with its conversation while it still owes a task, and fresh, started
+//!   over, while it is between tasks.
+//! - **Kept reports** (decision D8, [`kept_reports_for`]): reports a restored
+//!   orchestrator or dispatcher had not read are not delivered again; its
+//!   restart note gives their count, and they stay shown with the work.
+//!
+//! Nothing here sends anything to an agent, and no id is minted again: a task
+//! id or unit id is bound to the restored agents' new ids, never reused for
+//! new work. A reply to any other pre-restart message id is refused, as it
+//! was before (decision D9).
+
+use std::collections::{HashMap, HashSet};
+
+use crate::launch_records::LaunchRecord;
+use crate::retained_store::KeptReport;
+use crate::work_journal::{AttemptId, CloseHow, Destination, Event, Launch, Line, WorkId};
+
+/// A task the journal says is still owed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwedTask {
+    pub task_id: String,
+    pub role: Option<String>,
+    /// The delegation's work.
+    pub work: WorkId,
+    /// The orchestration's work it was delegated under.
+    pub orchestration: Option<WorkId>,
+    /// The worker generation that owes it: the last one the journal names
+    /// under the delegation.
+    pub worker: AttemptId,
+}
+
+/// Whether `how` settles a delegation's work. The closes a restore writes on
+/// every work of an item it brought back ([`CloseHow::Restored`],
+/// [`CloseHow::StartedOver`], [`CloseHow::Reopened`]) do not: the task is
+/// still owed, by the restored worker.
+fn settles(how: CloseHow) -> bool {
+    !matches!(
+        how,
+        CloseHow::Restored | CloseHow::StartedOver | CloseHow::Reopened
+    )
+}
+
+/// The tasks the journal `lines` say are still owed: for each worker pane,
+/// the latest delegation whose worker is in it (a newer task to the same
+/// worker supersedes an older one, which the journal does not record),
+/// unless it was reported or its work closed. Lines are in journal order.
+pub fn owed_tasks(lines: &[Line]) -> Vec<OwedTask> {
+    struct Delegated<'a> {
+        task_id: &'a str,
+        role: Option<&'a str>,
+        parent: Option<&'a WorkId>,
+        worker: Option<&'a AttemptId>,
+    }
+    let mut delegations: HashMap<&WorkId, Delegated<'_>> = HashMap::new();
+    let mut latest_of_pane: HashMap<&str, &WorkId> = HashMap::new();
+    let mut reported: HashSet<&str> = HashSet::new();
+    let mut settled: HashSet<&WorkId> = HashSet::new();
+    for line in lines {
+        match &line.event {
+            Event::Opened {
+                work,
+                launch: Launch::Delegation,
+                parent,
+                refs,
+                ..
+            } => {
+                if let Some(task_id) = refs.task_id.as_deref() {
+                    delegations.insert(
+                        work,
+                        Delegated {
+                            task_id,
+                            role: refs.role.as_deref(),
+                            parent: parent.as_ref(),
+                            worker: None,
+                        },
+                    );
+                }
+            }
+            Event::AttemptStarted {
+                work,
+                attempt,
+                pane,
+                ..
+            } => {
+                if let Some(delegated) = delegations.get_mut(work) {
+                    delegated.worker = Some(attempt);
+                    latest_of_pane.insert(pane.as_str(), work);
+                }
+            }
+            Event::Reported {
+                task_id: Some(task_id),
+                ..
+            } => {
+                reported.insert(task_id.as_str());
+            }
+            Event::Closed { work, how } if settles(*how) => {
+                settled.insert(work);
+            }
+            _ => {}
+        }
+    }
+    let mut owed: Vec<OwedTask> = latest_of_pane
+        .into_values()
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .filter(|work| !settled.contains(work))
+        .filter_map(|work| {
+            let delegated = delegations.get(work)?;
+            if reported.contains(delegated.task_id) {
+                return None;
+            }
+            Some(OwedTask {
+                task_id: delegated.task_id.to_string(),
+                role: delegated.role.map(str::to_string),
+                work: work.clone(),
+                orchestration: delegated.parent.cloned(),
+                worker: delegated.worker?.clone(),
+            })
+        })
+        .collect();
+    owed.sort_by(|a, b| a.task_id.cmp(&b.task_id));
+    owed
+}
+
+/// Whether the worker generation `attempt` still owes a task.
+pub fn owes_task(lines: &[Line], attempt: &AttemptId) -> bool {
+    owed_tasks(lines).iter().any(|task| task.worker == *attempt)
+}
+
+/// Decision 5 of 2026-12-01: `record`'s agent is a worker of a role that
+/// starts fresh for each task (`clear = true` in its project config as it
+/// reads now) and owes no task, so it comes back started over in its seat
+/// rather than with its conversation; a clear worker that still owes a task
+/// keeps its conversation. Blocking: reads the project config.
+pub fn idle_clear_worker(lines: &[Line], record: &LaunchRecord) -> bool {
+    let Some(crate::agent_pty::TabMembership::Orchestration {
+        name,
+        role_name,
+        is_start_role: false,
+        ..
+    }) = record.tab_membership()
+    else {
+        return false;
+    };
+    let Some(cwd) = record.cwd.as_deref() else {
+        return false;
+    };
+    crate::state::role_is_clear(cwd, &name, &role_name) && !owes_task(lines, &record.attempt)
+}
+
+/// Decision D8: how many reports addressed to the work `reader` served are
+/// kept rather than delivered: a `reported` line sent to it whose report the
+/// store holds unread and left for a caller that is gone, or set aside, as
+/// the interrupted-work list counts them ([`crate::interrupted_work`]).
+pub fn kept_reports_for(lines: &[Line], kept: &[KeptReport], reader: &WorkId) -> usize {
+    let mut counted: HashSet<&str> = HashSet::new();
+    for line in lines {
+        let Event::Reported {
+            report_id,
+            destination,
+            to: Some(to),
+            ..
+        } = &line.event
+        else {
+            continue;
+        };
+        if to != reader {
+            continue;
+        }
+        let is_kept = kept.iter().any(|report| {
+            report.report_id == *report_id
+                && !report.acknowledged()
+                && (report.left_for_gone_caller() || *destination == Destination::Recovery)
+        });
+        if is_kept {
+            counted.insert(report_id.as_str());
+        }
+    }
+    counted.len()
+}
+
+/// Whether `record`'s agent reads its team's or its units' reports: any
+/// agent that is not a role, and an orchestration's orchestrator. A worker
+/// shares its orchestration's work with the orchestrator, so the reports
+/// sent to that work are the orchestrator's.
+pub fn reads_reports(record: &LaunchRecord) -> bool {
+    !record.is_role() || record.seat.as_ref().is_some_and(|seat| seat.is_start_role)
+}
+
+/// The sentence a restored orchestrator or dispatcher's restart note ends
+/// with when `kept` reports were kept for it (decision D8); empty for none.
+pub fn kept_reports_sentence(kept: usize) -> String {
+    match kept {
+        0 => String::new(),
+        1 => " 1 report sent to you before the restart was kept and is not delivered to you again; \
+              it is listed with its work in Interrupted work, where `dot-agent-deck interrupted show` \
+              shows it."
+            .to_string(),
+        n => format!(
+            " {n} reports sent to you before the restart were kept and are not delivered to you \
+             again; they are listed with their work in Interrupted work, where \
+             `dot-agent-deck interrupted show` shows them."
+        ),
+    }
+}
+
+/// The agent number of `attempt`.
+fn agent_of(attempt: &AttemptId) -> Option<&str> {
+    attempt.as_str().rsplit_once('/').map(|(_, agent)| agent)
+}
+
+#[cfg(unix)]
+pub(crate) use relinking::relink;
+
+#[cfg(unix)]
+mod relinking {
+    use super::*;
+    use crate::agent_restore::Daemon;
+    use crate::work_journal::WorkJournal;
+
+    /// Where a restored agent runs now.
+    #[derive(Debug, Clone)]
+    struct Live {
+        agent: String,
+        pane: String,
+    }
+
+    /// PRD #1790 Stage 4: join the agents this run brought back to each
+    /// other again, from the work journal: bind every task still owed by a
+    /// restored worker to it, reporting to its restored orchestrator, and
+    /// record every unit whose agent and dispatcher were both brought back
+    /// under its old id. What is already bound in this run is left alone, so
+    /// this can run after each restore. Sends nothing.
+    pub(crate) async fn relink(daemon: &Daemon<'_>, journal: &WorkJournal) {
+        let read = {
+            let journal = journal.clone();
+            tokio::task::spawn_blocking(move || {
+                journal.flush();
+                let read = journal.read().ok()?;
+                let launches = journal
+                    .state_dir()
+                    .and_then(|dir| crate::launch_records::read_all_with_stats(dir).ok())?;
+                Some((read, launches.records))
+            })
+            .await
+            .ok()
+            .flatten()
+        };
+        let Some((read, launches)) = read else {
+            tracing::warn!("team restore: the journal or launch records could not be read");
+            return;
+        };
+        let own_run = journal.run().to_string();
+        let registry = daemon.registry;
+        // Each restored attempt's successor link, followed to the one that
+        // runs in this run.
+        let mut next: HashMap<&AttemptId, &AttemptId> = HashMap::new();
+        for line in &read.lines {
+            if let Event::AttemptRestored { from, to, .. } = &line.event {
+                next.insert(from, to);
+            }
+        }
+        let live = |attempt: &AttemptId| -> Option<Live> {
+            let mut at = attempt;
+            let mut hops = 0;
+            while let Some(to) = next.get(at) {
+                at = to;
+                hops += 1;
+                if hops > 64 {
+                    return None;
+                }
+            }
+            if hops == 0 || at.run() != own_run {
+                return None;
+            }
+            let agent = agent_of(at)?.to_string();
+            if !registry.agent_is_live(&agent) {
+                return None;
+            }
+            let pane = registry.agent_record_any(&agent)?.pane_id_env?;
+            Some(Live { agent, pane })
+        };
+        let record_of = |attempt: &AttemptId| launches.iter().find(|r| r.attempt == *attempt);
+
+        for task in owed_tasks(&read.lines) {
+            let Some(worker) = live(&task.worker) else {
+                continue;
+            };
+            let Some(worker_record) = record_of(&task.worker) else {
+                continue;
+            };
+            let Some(instance) = worker_record.orchestration_id.clone() else {
+                continue;
+            };
+            // The orchestrator: the start role of the same orchestration
+            // work, brought back too.
+            let orchestrator = launches
+                .iter()
+                .filter(|r| {
+                    Some(&r.work) == task.orchestration.as_ref()
+                        && r.orchestration_id.as_deref() == Some(instance.as_str())
+                        && r.seat.as_ref().is_some_and(|seat| seat.is_start_role)
+                })
+                .find_map(|r| live(&r.attempt));
+            let role = task
+                .role
+                .clone()
+                .or_else(|| worker_record.role.clone())
+                .unwrap_or_default();
+            let bound = registry.inbox().carry_over_task(
+                &task.task_id,
+                crate::report_recovery::TaskBinding {
+                    worker_pane: worker.pane.clone(),
+                    worker_agent: worker.agent.clone(),
+                    instance: Some(instance.clone()),
+                    role: role.clone(),
+                    orchestrator: orchestrator
+                        .map(|o| crate::inbox::Recipient::bound(o.pane, o.agent)),
+                    arm_id: None,
+                    seq: None,
+                },
+            );
+            if bound {
+                registry.work().task_carried_over(
+                    &task.task_id,
+                    &task.work,
+                    Some(&instance),
+                    &role,
+                    &worker.pane,
+                    &worker.agent,
+                );
+                tracing::info!(task = %task.task_id, worker = %worker.agent, "team restore: a task delegated before the restart is owed by its restored worker");
+            }
+        }
+
+        relink_units(daemon, &read.lines, &launches, &live).await;
+    }
+
+    /// Record every dispatched unit that has not reported, whose agent and
+    /// dispatcher both run again in this run, under its old id.
+    async fn relink_units(
+        daemon: &Daemon<'_>,
+        lines: &[Line],
+        launches: &[LaunchRecord],
+        live: &(dyn Fn(&AttemptId) -> Option<Live> + Sync),
+    ) {
+        let registry = daemon.registry;
+        let mut reported: HashSet<&str> = HashSet::new();
+        let mut ended: HashSet<&WorkId> = HashSet::new();
+        let mut attempts_of: HashMap<&WorkId, Vec<&AttemptId>> = HashMap::new();
+        for line in lines {
+            match &line.event {
+                Event::Reported {
+                    unit_id: Some(unit),
+                    ..
+                } => {
+                    reported.insert(unit.as_str());
+                }
+                Event::Closed { work, how } if settles(*how) => {
+                    ended.insert(work);
+                }
+                Event::AttemptStarted { work, attempt, .. } => {
+                    let list = attempts_of.entry(work).or_default();
+                    if !list.contains(&attempt) {
+                        list.push(attempt);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for line in lines {
+            let Event::Opened {
+                work,
+                launch: Launch::Dispatch,
+                parent: Some(caller_work),
+                refs,
+                ..
+            } = &line.event
+            else {
+                continue;
+            };
+            let Some(unit_id) = refs.unit_id.as_deref() else {
+                continue;
+            };
+            if reported.contains(unit_id)
+                || ended.contains(work)
+                || registry.dispatched_units().get(unit_id).is_some()
+            {
+                continue;
+            }
+            let Some(dispatcher) = attempts_of
+                .get(caller_work)
+                .into_iter()
+                .flatten()
+                .rev()
+                .find_map(|attempt| live(attempt))
+            else {
+                continue;
+            };
+            // The unit's terminal agent: its one agent, or its orchestrator.
+            let unit_attempts: Vec<&AttemptId> = attempts_of.get(work).cloned().unwrap_or_default();
+            let records: Vec<&LaunchRecord> = unit_attempts
+                .iter()
+                .filter_map(|attempt| launches.iter().find(|r| r.attempt == **attempt))
+                .collect();
+            let terminal = records.iter().find_map(|record| {
+                let membership = record.tab_membership();
+                let is_terminal = match &membership {
+                    Some(crate::agent_pty::TabMembership::Orchestration {
+                        is_start_role, ..
+                    }) => *is_start_role,
+                    _ => !record.is_role(),
+                };
+                if !is_terminal {
+                    return None;
+                }
+                Some((live(&record.attempt)?, *record, membership))
+            });
+            let Some((unit_agent, record, membership)) = terminal else {
+                continue;
+            };
+            let Some(worktree) = record.cwd.clone() else {
+                continue;
+            };
+            let name = record.name.clone().unwrap_or_else(|| {
+                refs.branch
+                    .as_deref()
+                    .and_then(|b| b.strip_prefix("agent/dispatch-"))
+                    .unwrap_or(unit_id)
+                    .to_string()
+            });
+            let kind = match membership {
+                Some(crate::agent_pty::TabMembership::Orchestration {
+                    name: orchestration,
+                    orchestration_id: Some(orchestration_id),
+                    ..
+                }) => crate::dispatched_units::UnitKind::Orchestration {
+                    orchestration_id,
+                    name: orchestration,
+                    terminal_pane_id: unit_agent.pane.clone(),
+                    terminal_agent_id: unit_agent.agent.clone(),
+                },
+                Some(_) => continue,
+                None => crate::dispatched_units::UnitKind::Single {
+                    pane_id: unit_agent.pane.clone(),
+                    agent_id: unit_agent.agent.clone(),
+                },
+            };
+            let folder = std::path::PathBuf::from(&worktree);
+            let (clone_dir, existing_dir) = {
+                let at = folder.clone();
+                tokio::task::spawn_blocking(move || {
+                    match crate::worktree_owner::main_worktree_if_linked(&at) {
+                        Some(main) => (main, false),
+                        None => (
+                            crate::worktree_owner::main_worktree_of(&at).unwrap_or(at),
+                            true,
+                        ),
+                    }
+                })
+                .await
+                .unwrap_or_else(|_| (folder.clone(), true))
+            };
+            let carried = registry.dispatched_units().carry_over(
+                unit_id,
+                crate::dispatched_units::NewUnit {
+                    name: name.clone(),
+                    worktree: folder,
+                    branch: refs.branch.clone().unwrap_or_default(),
+                    clone_dir,
+                    existing_dir,
+                    dispatcher: crate::dispatched_units::Dispatcher {
+                        pane_id: dispatcher.pane.clone(),
+                        agent_id: dispatcher.agent.clone(),
+                    },
+                    kind,
+                    dispatched_at_ms: i64::try_from(line.ts_ms).unwrap_or(i64::MAX),
+                },
+            );
+            if !carried {
+                continue;
+            }
+            registry
+                .work()
+                .unit_carried_over(unit_id, work, &dispatcher.agent);
+            registry.register_dispatch_return(
+                &unit_agent.pane,
+                &unit_agent.agent,
+                unit_id,
+                crate::dispatch_return::DispatchCaller {
+                    pane_id: dispatcher.pane.clone(),
+                    agent_id: dispatcher.agent.clone(),
+                    unit_name: name,
+                },
+                None,
+            );
+            tracing::info!(unit = %unit_id, dispatcher = %dispatcher.agent, "team restore: a unit dispatched before the restart reports to its restored dispatcher");
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "team_restore_tests.rs"]
+mod tests;

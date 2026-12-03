@@ -1906,6 +1906,12 @@ async fn restore_as(
             agent.recorded = recorded;
         }
     }
+    // PRD #1790 Stage 4: the restored agents' tasks and units are theirs
+    // again, with whichever of their team is already back.
+    #[cfg(unix)]
+    if !outcome.restored.is_empty() {
+        crate::team_restore::relink(&daemon, &journal).await;
+    }
     outcome
 }
 
@@ -2028,7 +2034,16 @@ async fn start_over_as(
             Err(reason) => return refused(RestoreRefused::new(None, reason), item_id),
         }
     };
-    match start(&daemon, &journal, &item.id, target, None, dry_run, auto).await {
+    // PRD #1790 Stage 4: a team's worker started over between tasks is not a
+    // unit waiting for its saved task.
+    let role = target.record.is_role();
+    let started = start(&daemon, &journal, &item.id, target, None, dry_run, auto).await;
+    // PRD #1790 Stage 4: as after a restore.
+    #[cfg(unix)]
+    if matches!(started, Started::Done(..)) {
+        crate::team_restore::relink(&daemon, &journal).await;
+    }
+    match started {
         Started::Would(_) => StartOverOutcome {
             dry_run,
             would_start: true,
@@ -2041,7 +2056,7 @@ async fn start_over_as(
         // it ([`send_saved_task`]): should its agent exit first, the unit is
         // listed again ([`crate::interrupted_work`]). The successor link
         // keeps it off the list meanwhile.
-        Started::Done(mut agent, _) if auto && item.kind == ItemKind::Unit => {
+        Started::Done(mut agent, _) if auto && item.kind == ItemKind::Unit && !role => {
             agent.recorded = true;
             StartOverOutcome {
                 dry_run,
@@ -2387,10 +2402,24 @@ async fn start(
     {
         return refuse(RestoreRefusal::TaskUnsafe);
     }
+    // PRD #1790 decision D8: reports a restored orchestrator or dispatcher
+    // had not read are not delivered again; its note gives their count.
+    let note = match mode {
+        Some(mode) if crate::team_restore::reads_reports(&target.record) => {
+            let kept = kept_reports_for(daemon, journal, &target.record.work).await;
+            Some(format!(
+                "{}{}",
+                mode.note(),
+                crate::team_restore::kept_reports_sentence(kept)
+            ))
+        }
+        Some(mode) => Some(mode.note().to_string()),
+        None => None,
+    };
     // Review R#4: the restart note is admitted before anything is started,
     // so an inbox that cannot take it costs no agent.
-    if let Some(mode) = mode
-        && crate::spawn::admit_seed(daemon.registry, RESTART_NOTE_REASON, mode.note()).is_err()
+    if let Some(note) = note.as_deref()
+        && crate::spawn::admit_seed(daemon.registry, RESTART_NOTE_REASON, note).is_err()
     {
         return refuse(RestoreRefusal::NoteRefused);
     }
@@ -2508,6 +2537,16 @@ async fn start(
     if target.session.is_some() || token.is_some() {
         daemon.registry.watch_restore_session(&pane_id);
     }
+    // PRD #1790 Stage 4: a role comes back in its seat, so its record, its
+    // token's seat and every client place it in its orchestration again.
+    let tab_membership = record.tab_membership();
+    let origin = tab_membership.as_ref().map(|_| {
+        if fresh_item.kind == crate::interrupted_work::ItemKind::Unit {
+            crate::hook_provenance::InstanceOrigin::Dispatched
+        } else {
+            crate::hook_provenance::InstanceOrigin::Direct
+        }
+    });
     let opts = SpawnOptions {
         command: record.command.as_deref(),
         cwd: record.cwd.as_deref(),
@@ -2515,9 +2554,9 @@ async fn start(
         rows: 24,
         cols: 80,
         env,
-        tab_membership: None,
+        tab_membership: tab_membership.clone(),
         agent_type: record.agent_type.clone(),
-        origin: None,
+        origin,
         // A fresh pane work: the agent comes back as a dashboard pane of its
         // own, which every client shows through the ordinary events.
         work_id: None,
@@ -2762,7 +2801,10 @@ async fn start(
             (
                 RestoredHow::Resumed,
                 CloseHow::Restored,
-                Some((RESTART_NOTE_REASON, mode.note().to_string())),
+                Some((
+                    RESTART_NOTE_REASON,
+                    note.clone().unwrap_or_else(|| mode.note().to_string()),
+                )),
                 Some(session.clone()),
             )
         }
@@ -2883,6 +2925,41 @@ async fn start(
     if let Some(placed) = placed.lock().unwrap_or_else(|e| e.into_inner()).take() {
         lift_marker(placed, state_dir, &target.attempt);
     }
+    // PRD #1790 Stage 4: the role is held again, so its orchestrator can
+    // delegate to it and its reports find their way, as a role a client
+    // starts is registered once its spawn is published.
+    if let Some(crate::agent_pty::TabMembership::Orchestration {
+        name,
+        role_name,
+        is_start_role,
+        orchestration_cwd,
+        display_title,
+        orchestration_id: Some(instance),
+        ..
+    }) = &tab_membership
+        && daemon.registry.agent_is_live(&agent_id)
+    {
+        let identity = crate::state::OrchestrationIdentity {
+            id: instance.clone(),
+            name: name.clone(),
+        };
+        let mut state = daemon.state.write().await;
+        state.record_orchestration_title(
+            &identity,
+            display_title.as_deref(),
+            orchestration_cwd
+                .as_deref()
+                .or(record.cwd.as_deref())
+                .unwrap_or_default(),
+        );
+        state.register_orchestration_role(
+            &pane_id,
+            role_name,
+            *is_start_role,
+            identity,
+            record.cwd.as_deref(),
+        );
+    }
     // Review (Qodo #5): the item's works are closed by the caller once every
     // agent the request selected was handled ([`settle_item`]): closing them
     // here would leave the next selected agent of the same item refused as
@@ -2901,6 +2978,28 @@ async fn start(
         },
         Closing { works, how: close },
     )
+}
+
+/// PRD #1790 decision D8: the reports kept for the agent that served
+/// `reader` ([`crate::team_restore::kept_reports_for`]); 0 when the journal
+/// or the store cannot be read.
+#[cfg(unix)]
+async fn kept_reports_for(daemon: &Daemon<'_>, journal: &WorkJournal, reader: &WorkId) -> usize {
+    let Some(store) = daemon.registry.inbox().retained_store() else {
+        return 0;
+    };
+    let journal = journal.clone();
+    let reader = reader.clone();
+    tokio::task::spawn_blocking(move || {
+        journal.flush();
+        let Ok(read) = journal.read() else {
+            return 0;
+        };
+        let kept = store.kept_reports();
+        crate::team_restore::kept_reports_for(&read.lines, &kept.reports, &reader)
+    })
+    .await
+    .unwrap_or(0)
 }
 
 /// What a start that succeeded leaves its caller to close: the item's works,
@@ -4462,6 +4561,7 @@ mod tests {
             pid_start,
             launch_nonce: None,
             outside_launcher: false,
+            seat: None,
         };
         assert!(Sessions::of(&read).in_use(&b, SESSION, &live, &[]));
         assert!(!Sessions::of(&read).in_use(&b, OTHER, &live, &[]));
@@ -4600,6 +4700,7 @@ mod tests {
             pid_start,
             launch_nonce: None,
             outside_launcher: false,
+            seat: None,
         };
         assert!(
             sessions.fenced(SESSION, None, &[]),
@@ -4672,6 +4773,7 @@ mod tests {
             pid_start: None,
             launch_nonce: None,
             outside_launcher: false,
+            seat: None,
         };
         let claude = Some(&AgentType::ClaudeCode);
         let claude_record = [record(Some(AgentType::ClaudeCode))];
@@ -4945,6 +5047,7 @@ mod tests {
             pid_start: start,
             launch_nonce: nonce.map(str::to_string),
             outside_launcher: false,
+            seat: None,
         }
     }
 
@@ -5363,6 +5466,7 @@ mod tests {
             pid_start: None,
             launch_nonce: None,
             outside_launcher: false,
+            seat: None,
         };
         let read = JournalRead {
             lines: vec![Line {

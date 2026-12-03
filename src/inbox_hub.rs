@@ -1105,6 +1105,36 @@ impl InboxHub {
         self.lock().retained.clone()
     }
 
+    /// PRD #1790 Stage 4: task `task_id`, delegated before a restart, is
+    /// owed by the worker generation the restore brought back, and its
+    /// report goes to the orchestrator generation `binding` names. Bound as a
+    /// delegate's post binds it, with its message not posted again (decision
+    /// D9: nothing is delivered twice): it reads as acknowledged, so its
+    /// worker's exit owes no undeliverable notice for it. `false` when the id
+    /// is already known to this run, or the report state is torn.
+    pub fn carry_over_task(
+        &self,
+        task_id: &str,
+        binding: crate::report_recovery::TaskBinding,
+    ) -> bool {
+        let mut st = self.lock();
+        match st.guarded_section(|_, reports| {
+            if reports.tasks.bind(task_id, binding).is_err() {
+                return false;
+            }
+            if let Some(task) = reports.tasks.open_task_mut(task_id) {
+                task.delivery = crate::report_recovery::TaskDelivery::Acknowledged;
+            }
+            true
+        }) {
+            Ok(bound) => bound,
+            Err(_) => {
+                st.log_torn_once("carry_over_task");
+                false
+            }
+        }
+    }
+
     /// PRD #1666 S3: broadcast every later state change to attached clients as
     /// [`BroadcastMsg::Inbox`].
     pub fn set_broadcast(&self, tx: broadcast::Sender<BroadcastMsg>) {

@@ -14788,10 +14788,141 @@ fn daemon_auto_restores() -> Option<bool> {
         .map(|caps| caps.supports(crate::daemon_protocol::CAP_AUTO_RESTORE))
 }
 
+/// PRD #1790 Stage 4: the attached daemon's interrupted work list, when it
+/// restores teams ([`crate::daemon_protocol::CAP_RESTORE_TEAMS`]) and answers
+/// within [`SAVED_RESTORE_LIST_TIMEOUT`]; `None` otherwise.
+fn daemon_listed_teams() -> Option<crate::interrupted_work::InterruptedList> {
+    let handle = tokio::runtime::Handle::try_current().ok()?;
+    let client = crate::daemon_client::DaemonClient::new(
+        crate::endpoint_resolve::client_attach_socket_path(),
+    )
+    .with_protocol_gate();
+    handle.block_on(async {
+        tokio::time::timeout(SAVED_RESTORE_LIST_TIMEOUT, async {
+            let caps = client.capabilities().await.ok()?;
+            if !caps.supports(crate::daemon_protocol::CAP_RESTORE_TEAMS) {
+                return None;
+            }
+            match client.list_interrupted_work(false, None).await.ok()? {
+                crate::daemon_client::GatedQuery::Answered(list) => Some(list),
+                crate::daemon_client::GatedQuery::Unsupported => None,
+            }
+        })
+        .await
+        .ok()
+        .flatten()
+    })
+}
+
+/// PRD #1790 Stage 4: whether the saved orchestration tab `snap`, saved from
+/// `dir`, is left to the daemon rather than started again from its saved
+/// layout with its prompt sent again. The daemon brought the team back when
+/// one of `tabs`, the open orchestration tabs' names and folders, is that
+/// orchestration in that folder, rebuilt from the daemon's panes; and a daemon that restores teams (`listed` is its list)
+/// still lists it in Interrupted work, from where it comes back with its
+/// conversation, unless none of its members can come back in its seat
+/// ([`RestoreReason::RoleSeatUnknown`]), which only the saved layout starts
+/// again.
+///
+/// [`RestoreReason::RoleSeatUnknown`]: crate::interrupted_work::RestoreReason::RoleSeatUnknown
+fn saved_orchestration_left_to_daemon<'a>(
+    snap: &config::OrchestrationSnapshot,
+    dir: &str,
+    mut tabs: impl Iterator<Item = (&'a str, &'a str)>,
+    listed: Option<&crate::interrupted_work::InterruptedList>,
+) -> bool {
+    use crate::interrupted_work::{ItemKind, RestoreReason, RestoreVerdict};
+    let rebuilt = tabs.any(|(name, cwd)| name == snap.config_name && cwd == dir);
+    rebuilt
+        || listed.is_some_and(|list| {
+            list.items.iter().any(|item| {
+                item.kind == ItemKind::Orchestration
+                    && item.name.as_deref() == Some(snap.config_name.as_str())
+                    && item.agents.iter().any(|agent| {
+                        agent.folder.as_deref() == Some(dir)
+                            && agent.restore
+                                != (RestoreVerdict::NotRestorable {
+                                    reason: RestoreReason::RoleSeatUnknown,
+                                })
+                    })
+            })
+        })
+}
+
 #[cfg(test)]
 mod saved_restore_tests {
     use super::*;
     use std::cell::Cell;
+
+    fn team_snapshot() -> config::OrchestrationSnapshot {
+        serde_json::from_value(serde_json::json!({
+            "config_name": "team", "project_path": "/work/team",
+        }))
+        .unwrap()
+    }
+
+    fn listed_team(reason: Option<&str>) -> crate::interrupted_work::InterruptedList {
+        let restore = match reason {
+            None => serde_json::json!({"kind": "resume"}),
+            Some(reason) => serde_json::json!({"kind": "none", "reason": reason}),
+        };
+        serde_json::from_value(serde_json::json!({
+            "items": [{
+                "id": "w-abcdefgh-0000000000000001", "kind": "orchestration", "name": "team",
+                "last_entry": {"kind": "attempt_ended", "ts_ms": 1},
+                "agents": [{"attempt": "run/1", "folder": "/work/team", "restore": restore}],
+            }],
+            "incomplete": false, "omitted": 0,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_saved_team_the_daemon_brought_back_or_lists_is_not_started_again() {
+        let snap = team_snapshot();
+        let none = std::iter::empty();
+        assert!(!saved_orchestration_left_to_daemon(
+            &snap,
+            "/work/team",
+            none,
+            None
+        ));
+        assert!(saved_orchestration_left_to_daemon(
+            &snap,
+            "/work/team",
+            [("team", "/work/team")].into_iter(),
+            None
+        ));
+        assert!(!saved_orchestration_left_to_daemon(
+            &snap,
+            "/work/team",
+            [("team", "/work/other"), ("other", "/work/team")].into_iter(),
+            None
+        ));
+        let listed = listed_team(None);
+        assert!(saved_orchestration_left_to_daemon(
+            &snap,
+            "/work/team",
+            std::iter::empty(),
+            Some(&listed)
+        ));
+        assert!(!saved_orchestration_left_to_daemon(
+            &snap,
+            "/work/elsewhere",
+            std::iter::empty(),
+            Some(&listed)
+        ));
+        let unseated = listed_team(Some("role-seat-unknown"));
+        assert!(
+            !saved_orchestration_left_to_daemon(
+                &snap,
+                "/work/team",
+                std::iter::empty(),
+                Some(&unseated)
+            ),
+            "a team that cannot come back in its seats is started from the saved layout"
+        );
+    }
 
     fn status(phase: &str, starting: &[&str]) -> SavedRestore {
         SavedRestore::Defer(
@@ -17027,6 +17158,15 @@ pub fn run_tui(
         let mut first_restored_orch_tab: Option<usize> = None;
         let missing_shells = matches!(restore_deferral, SavedRestore::MissingShells)
             .then(|| missing_saved_shells(&saved.panes, &hydrated_panes));
+        // PRD #1790 Stage 4: a daemon that restores teams brings saved
+        // orchestrations back itself, so their tabs are asked about first
+        // ([`saved_orchestration_left_to_daemon`]).
+        let listed_teams = saved
+            .panes
+            .iter()
+            .any(|pane| pane.orchestration.is_some())
+            .then(daemon_listed_teams)
+            .flatten();
         for (index, saved_pane) in saved.panes.iter().enumerate() {
             // PRD #1790 review F4: nothing else of the workspace.
             if missing_shells
@@ -17056,6 +17196,17 @@ pub fn run_tui(
             // path REPLAYS the saved `orchestrator_prompt` to the start role —
             // there is no live agent with the prompt already in scrollback.
             if let Some(ref orch_snap) = saved_pane.orchestration {
+                if saved_orchestration_left_to_daemon(
+                    orch_snap,
+                    &saved_pane.dir,
+                    tab_manager.tabs().iter().filter_map(|tab| match tab {
+                        Tab::Orchestration { name, cwd, .. } => Some((name.as_str(), cwd.as_str())),
+                        _ => None,
+                    }),
+                    listed_teams.as_ref(),
+                ) {
+                    continue;
+                }
                 match resolve_orchestration_for_restore(orch_snap, &saved_pane.dir) {
                     Ok((orch_config, saved_start_idx)) => {
                         let frame_area = terminal.get_frame().area();

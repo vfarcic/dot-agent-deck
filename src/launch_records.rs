@@ -172,9 +172,55 @@ pub struct LaunchRecord {
     /// (still schema v1: an older reader ignores it).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub outside_launcher: bool,
+    /// PRD #1790 Stage 4: for a role pane, the rest of its seat in its
+    /// orchestration, beside [`Self::role`], [`Self::orchestration`] and
+    /// [`Self::orchestration_id`], so a restart can bring the agent back in
+    /// that role ([`Self::tab_membership`]). Absent for every other launch,
+    /// and from every record written before it existed (still schema v1: an
+    /// older reader ignores it, and a team without it is not brought back).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seat: Option<RoleSeat>,
+}
+
+/// PRD #1790 Stage 4: what a role pane's launch record keeps of its
+/// [`crate::agent_pty::TabMembership::Orchestration`] beyond the role, the
+/// orchestration's name and its instance. A struct of its own rather than the
+/// membership enum, so a variant a newer build adds cannot make this build
+/// skip the record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoleSeat {
+    pub role_index: usize,
+    #[serde(default)]
+    pub is_start_role: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orchestration_cwd: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_title: Option<String>,
 }
 
 impl LaunchRecord {
+    /// PRD #1790 Stage 4: the membership a restore spawns this role's agent
+    /// with, the one it was launched with; `None` for an agent that is not a
+    /// role, and for a role whose record predates [`Self::seat`] or names no
+    /// instance.
+    pub fn tab_membership(&self) -> Option<crate::agent_pty::TabMembership> {
+        let seat = self.seat.as_ref()?;
+        Some(crate::agent_pty::TabMembership::Orchestration {
+            name: self.orchestration.clone()?,
+            role_index: seat.role_index,
+            role_name: self.role.clone()?,
+            is_start_role: seat.is_start_role,
+            orchestration_cwd: seat.orchestration_cwd.clone(),
+            display_title: seat.display_title.clone(),
+            orchestration_id: Some(self.orchestration_id.clone()?),
+        })
+    }
+
+    /// Whether this launch served an orchestration's role.
+    pub fn is_role(&self) -> bool {
+        self.role.is_some() || self.orchestration.is_some()
+    }
+
     /// The agent a restore of this launch would bring back, where
     /// `reported` is the agent its latest conversation report named: the
     /// one the spawn said, else the reported one, else the one its command
@@ -752,6 +798,7 @@ mod tests {
             pid_start: None,
             launch_nonce: None,
             outside_launcher: false,
+            seat: None,
         }
     }
 

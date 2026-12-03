@@ -1855,6 +1855,7 @@ fn launch_records_are_kept_while_the_read_skipped_an_unknown_kind() {
         pid_start: None,
         launch_nonce: None,
         outside_launcher: false,
+        seat: None,
     };
     crate::launch_records::write(state.path(), &record).unwrap();
     let planted = state
@@ -2582,6 +2583,7 @@ fn pending_cleanup_reads_real_held_free_and_missing_run_locks() {
             pid_start: None,
             launch_nonce: None,
             outside_launcher: false,
+            seat: None,
         },
     )
     .unwrap();
