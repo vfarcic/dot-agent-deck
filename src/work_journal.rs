@@ -1900,6 +1900,8 @@ struct Writer {
     rotate_sync_fault: Option<Arc<AtomicU64>>,
     #[cfg(test)]
     rotate_remove_fault: Option<Arc<AtomicU64>>,
+    #[cfg(test)]
+    write_fault: Option<Arc<AtomicU64>>,
     /// Session events queued under the quota ([`Store::queued_sessions`]).
     queued_sessions: Arc<AtomicUsize>,
     /// Released when the writer ends, after everything is written.
@@ -1954,6 +1956,14 @@ impl Writer {
     fn write(&mut self, event: Event, ts_ms: u64) -> Result<u64, RecordError> {
         if self.broken {
             return Err(RecordError::Broken);
+        }
+        #[cfg(test)]
+        if let Some(faults) = &self.write_fault
+            && faults
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1))
+                .is_ok()
+        {
+            return Err(RecordError::Io(io::Error::other("injected write failure")));
         }
         let line = Line {
             v: SCHEMA_VERSION,
@@ -2177,6 +2187,9 @@ pub(crate) struct TestHooks {
     /// While above zero, each removal of a new segment whose directory sync
     /// failed fails too and takes one off.
     pub(crate) rotate_remove_fault: Option<Arc<AtomicU64>>,
+    /// While above zero, each event the writer is given fails to be written,
+    /// as a full disk fails it, and takes one off.
+    pub(crate) write_fault: Option<Arc<AtomicU64>>,
     /// Holds each recovery attempt, with the lock not yet taken, until it is
     /// opened.
     pub(crate) recovery_gate: Option<Arc<WriterGate>>,
@@ -2196,6 +2209,7 @@ impl std::fmt::Debug for TestHooks {
             .field("chunk_probe_fault", &self.chunk_probe_fault)
             .field("rotate_sync_fault", &self.rotate_sync_fault)
             .field("rotate_remove_fault", &self.rotate_remove_fault)
+            .field("write_fault", &self.write_fault)
             .field("recovery_gate", &self.recovery_gate.is_some())
             .field("skipped_pending", &self.skipped_pending)
             .finish()
@@ -2444,6 +2458,8 @@ impl WorkJournal {
             rotate_sync_fault: options.hooks.rotate_sync_fault.clone(),
             #[cfg(test)]
             rotate_remove_fault: options.hooks.rotate_remove_fault.clone(),
+            #[cfg(test)]
+            write_fault: options.hooks.write_fault.clone(),
             queued_sessions: Arc::clone(&queued_sessions),
             _lock: lock,
             _done: done,
@@ -3713,7 +3729,9 @@ impl<'a> Index<'a> {
                 }
             }
             // PR #2646 audit N2: a reopened work is kept as an unclosed one
-            // is, even when a close of another kind came before it.
+            // is, even when a close of another kind came before it, and
+            // however many `started_over` closes did (re-check B1: the list
+            // withdraws every one of them); a later close closes it again.
             Event::Closed {
                 how: CloseHow::Reopened,
                 ..

@@ -1987,6 +1987,10 @@ pub const SAVED_TASK_FAILED: &str =
 /// Send saved task whose send could not be recorded first (PR #2646 audit
 /// N2): nothing was sent, so that a restart cannot send it a second time.
 pub const SAVED_TASK_NOT_RECORDED: &str = "Refused: the deck could not record that it is sending the saved task, so it did not send it. Give it to the agent yourself.";
+/// Send saved task that sent nothing and could not record that either (PR
+/// #2646 re-check B1): the agent's work stays unlisted after it stops until
+/// a later send succeeds or records that it failed.
+pub const SAVED_TASK_NOT_REOPENED: &str = "The deck could not send the saved task, and could not record that it was not sent, so if this agent stops, its work is not listed again. Send saved task again, or give the task to the agent yourself.";
 
 /// What a restart does to one running agent (PRD #1790, the forecast).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2788,17 +2792,18 @@ impl<'a> Index<'a> {
                     unit_id,
                     destination: *destination,
                 }),
-                // PR #2646 audit N2: a reopen withdraws the latest
-                // `started_over` close, the one a saved task's send wrote
-                // before a post that failed.
+                // PR #2646 audit N2: a reopen withdraws the `started_over`
+                // closes a saved task's sends wrote before posts that
+                // failed. Every one written before it, not only the latest
+                // (re-check B1): an earlier send whose reopen could not be
+                // written is repaired by a later one. A send whose post
+                // succeeded writes no reopen, so its close stays.
                 Event::Closed {
                     how: CloseHow::Reopened,
                     ..
                 } => {
                     if let Some(hows) = index.closes.get_mut(work) {
-                        if let Some(at) = hows.iter().rposition(|h| *h == CloseHow::StartedOver) {
-                            hows.remove(at);
-                        }
+                        hows.retain(|h| *h != CloseHow::StartedOver);
                         if hows.is_empty() {
                             index.closes.remove(work);
                         }

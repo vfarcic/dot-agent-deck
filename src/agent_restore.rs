@@ -2122,8 +2122,10 @@ pub(crate) async fn send_saved_task(
 /// second time. A record that fails posts nothing and answers
 /// [`crate::interrupted_work::SAVED_TASK_NOT_RECORDED`]; a post that fails
 /// after it writes [`CloseHow::Reopened`], which lists the unit again once no
-/// agent holds its task. A crash between the record and the post leaves the
-/// task not sent and the unit closed: its saved task file stays.
+/// agent holds its task. A reopen that cannot be written answers
+/// [`crate::interrupted_work::SAVED_TASK_NOT_REOPENED`]. A crash between the
+/// record and the post leaves the task not sent and the unit closed: its
+/// saved task file stays.
 #[cfg(unix)]
 async fn deliver_saved_task(
     journal: Option<&WorkJournal>,
@@ -2135,24 +2137,32 @@ async fn deliver_saved_task(
     };
     let works = unit_works(journal, item).await;
     let closed = record_each(journal, &works, CloseHow::StartedOver).await;
+    // Whether every close in `closed` was withdrawn.
     let reopen = |closed: Vec<WorkId>| async move {
-        if record_each(journal, &closed, CloseHow::Reopened)
+        let reopened = record_each(journal, &closed, CloseHow::Reopened)
             .await
             .len()
-            != closed.len()
-        {
-            // The unit stays closed with its task not sent; the person may
-            // still send it from this daemon, which holds it again.
+            == closed.len();
+        if !reopened {
+            // PR #2646 re-check B1: the unit stays closed with its task not
+            // sent until a later send's reopen, which withdraws every
+            // earlier close too, or its post succeeds. This daemon holds the
+            // task again, so the person may send it from here.
             tracing::warn!("saved task: the unit could not be reopened");
         }
+        reopened
     };
     if closed.len() != works.len() {
         tracing::warn!("saved task: the send could not be recorded; nothing was sent");
-        reopen(closed).await;
+        if !reopen(closed).await {
+            return Err(crate::interrupted_work::SAVED_TASK_NOT_REOPENED);
+        }
         return Err(crate::interrupted_work::SAVED_TASK_NOT_RECORDED);
     }
     if !post() {
-        reopen(closed).await;
+        if !reopen(closed).await {
+            return Err(crate::interrupted_work::SAVED_TASK_NOT_REOPENED);
+        }
         return Err(crate::interrupted_work::SAVED_TASK_FAILED);
     }
     Ok(())
@@ -5433,13 +5443,22 @@ mod tests {
     /// task not sent yet, and the unit's work.
     #[cfg(unix)]
     fn saved_task_journal(state: &Path) -> (WorkJournal, WorkId) {
+        saved_task_journal_with(state, crate::work_journal::JournalOptions::default())
+    }
+
+    /// [`saved_task_journal`], its journal opened with `options`.
+    #[cfg(unix)]
+    fn saved_task_journal_with(
+        state: &Path,
+        options: crate::work_journal::JournalOptions,
+    ) -> (WorkJournal, WorkId) {
         use crate::deck_identity::DeckId;
-        use crate::work_journal::{EndHow, JournalOptions, Launch, Refs, RestoredHow};
+        use crate::work_journal::{EndHow, Launch, Refs, RestoredHow};
         let journal = WorkJournal::try_open_with(
             state,
             "r-now",
             &DeckId::parse("abcdefgh").unwrap(),
-            JournalOptions::default(),
+            options,
         )
         .unwrap();
         let unit = journal.mint_work_id().unwrap();
@@ -5574,5 +5593,48 @@ mod tests {
         let sent = deliver_saved_task(Some(&journal), &unit, || false).await;
         assert_eq!(sent, Err(crate::interrupted_work::SAVED_TASK_FAILED));
         assert_eq!(listed_after_a_crash(&journal), vec![unit]);
+    }
+
+    /// PR #2646 re-check B1: a failed post whose reopen cannot be written
+    /// either says so, and a later send whose post fails too reopens the
+    /// unit, the first send's close included, so it is listed again although
+    /// no post ever succeeded.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_failed_reopen_is_said_and_repaired_by_a_later_one() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        let state = crate::test_temp::tempdir().unwrap();
+        let faults = Arc::new(AtomicU64::new(0));
+        let mut options = crate::work_journal::JournalOptions::default();
+        options.hooks.write_fault = Some(Arc::clone(&faults));
+        let (journal, unit) = saved_task_journal_with(state.path(), options);
+        // The first send: its close is written, its post fails, and the
+        // reopen's write fails as a full disk fails it.
+        let sent = deliver_saved_task(Some(&journal), &unit, || {
+            faults.store(1, Ordering::SeqCst);
+            false
+        })
+        .await;
+        assert_eq!(faults.load(Ordering::SeqCst), 0, "the reopen was tried");
+        assert_eq!(
+            sent,
+            Err(crate::interrupted_work::SAVED_TASK_NOT_REOPENED),
+            "the person is told the unit was not reopened"
+        );
+        let listed = listed_after_a_crash(&journal);
+        assert!(
+            !listed.contains(&unit),
+            "precondition: the unreopened close hides the unit: {listed:?}"
+        );
+        // A retry once the disk has room: its close and its reopen are
+        // written, and its post fails as well.
+        let sent = deliver_saved_task(Some(&journal), &unit, || false).await;
+        assert_eq!(sent, Err(crate::interrupted_work::SAVED_TASK_FAILED));
+        let listed = listed_after_a_crash(&journal);
+        assert!(
+            listed.contains(&unit),
+            "no post succeeded, so the unit is listed again: {listed:?}"
+        );
     }
 }
