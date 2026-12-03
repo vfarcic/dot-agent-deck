@@ -1,7 +1,6 @@
 //! Issue #1850: the OpenTelemetry spans `cargo xtask affected-checks --run`
 //! sends — one `affected_checks.run` per invocation and one
-//! `affected_checks.command` child per command it runs, saying where each
-//! command ran (`local`, or the runner `DAD_REMOTE_EXEC` names) and how long it
+//! `affected_checks.command` child per command it runs, saying how long each
 //! took. `docs/develop/gate-telemetry.md` lists the attributes.
 //!
 //! **Off unless the standard `OTEL_*` variables turn it on.** With no
@@ -304,16 +303,10 @@ pub(crate) struct Batch {
     pub(crate) spans: Vec<Span>,
 }
 
-/// What the run span says about the runner and the plan, known before the
-/// first command starts.
+/// What the run span says about the plan, known before the first command
+/// starts.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RunInfo {
-    /// What `DAD_REMOTE_EXEC` asked for, `local` when it is unset or empty.
-    pub(crate) requested: String,
-    /// `local`, or the runner's name.
-    pub(crate) used: &'static str,
-    /// Why a requested runner was not used, as reason codes joined by `,`.
-    pub(crate) fallback_reason: Option<String>,
     /// `full`, `text` or `none` (no change, so no command).
     pub(crate) plan: &'static str,
     pub(crate) commands: usize,
@@ -367,8 +360,8 @@ fn random_id<const N: usize>() -> [u8; N] {
     }
 }
 
-/// When a run began: the run span starts here, before the runner is probed,
-/// so a remote runner's probe counts towards the run's time.
+/// When a run began: the run span starts here, so computing the change counts
+/// towards the run's time.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Began {
     unix_nanos: u64,
@@ -399,21 +392,13 @@ impl RunTrace {
     }
 
     /// Records one command that started at `started` and has just finished.
-    /// `command` is the command as planned, without a runner's prefix.
-    pub(crate) fn command(
-        &mut self,
-        command: String,
-        runner: &'static str,
-        started: Instant,
-        result: CommandResult,
-    ) {
+    pub(crate) fn command(&mut self, command: String, started: Instant, result: CommandResult) {
         let end = Instant::now();
         let offset = |at: Instant| {
             self.start_unix_nanos + at.saturating_duration_since(self.started).as_nanos() as u64
         };
         let mut attributes = vec![
             ("gates.command", Value::Str(command.clone())),
-            ("gates.command.runner", Value::Str(runner.to_string())),
             (
                 "gates.command.outcome",
                 Value::Str(outcome(result.passed).to_string()),
@@ -452,14 +437,9 @@ impl RunTrace {
         let end = self.start_unix_nanos + self.started.elapsed().as_nanos() as u64;
         let info = self.info;
         let mut attributes = vec![
-            ("gates.runner.requested", Value::Str(info.requested)),
-            ("gates.runner.used", Value::Str(info.used.to_string())),
+            ("gates.plan", Value::Str(info.plan.to_string())),
+            ("gates.commands.count", Value::Int(info.commands as i64)),
         ];
-        if let Some(reason) = info.fallback_reason {
-            attributes.push(("gates.runner.fallback_reason", Value::Str(reason)));
-        }
-        attributes.push(("gates.plan", Value::Str(info.plan.to_string())));
-        attributes.push(("gates.commands.count", Value::Int(info.commands as i64)));
         attributes.push((
             "gates.outcome",
             Value::Str(outcome(!self.failed).to_string()),
@@ -1004,9 +984,6 @@ mod tests {
 
     fn info() -> RunInfo {
         RunInfo {
-            requested: "rwx".to_string(),
-            used: "rwx",
-            fallback_reason: None,
             plan: "full",
             commands: 3,
         }
@@ -1025,8 +1002,8 @@ mod tests {
             passed: false,
             files_reformatted: None,
         };
-        trace.command("cargo fmt --check".into(), "local", Instant::now(), passed);
-        trace.command("cargo test-fast".into(), "rwx", Instant::now(), failed);
+        trace.command("cargo fmt --check".into(), Instant::now(), passed);
+        trace.command("cargo test-fast".into(), Instant::now(), failed);
         let spans = trace.finish();
         let [run, fmt, tests] = spans.as_slice() else {
             panic!("{spans:?}")
@@ -1043,9 +1020,9 @@ mod tests {
             Some(&Value::Str("cargo test-fast".into()))
         );
         assert_eq!(run.attr("gates.commands.count"), Some(&Value::Int(3)));
-        for (child, command, runner, code) in [
-            (fmt, "cargo fmt --check", "local", 0),
-            (tests, "cargo test-fast", "rwx", 101),
+        for (child, command, code) in [
+            (fmt, "cargo fmt --check", 0),
+            (tests, "cargo test-fast", 101),
         ] {
             assert_eq!(child.name, SPAN_COMMAND);
             assert_eq!(child.trace_id, run.trace_id);
@@ -1054,10 +1031,6 @@ mod tests {
             assert_eq!(
                 child.attr("gates.command"),
                 Some(&Value::Str(command.into()))
-            );
-            assert_eq!(
-                child.attr("gates.command.runner"),
-                Some(&Value::Str(runner.into()))
             );
             assert_eq!(
                 child.attr("gates.command.exit_code"),
@@ -1092,7 +1065,7 @@ mod tests {
             passed: true,
             files_reformatted: None,
         };
-        trace.command("true".into(), "local", Instant::now(), result);
+        trace.command("true".into(), Instant::now(), result);
         let spans = trace.finish();
         assert_eq!(
             spans[0].attr("gates.outcome"),
@@ -1204,7 +1177,6 @@ mod tests {
         for files in [0, 2] {
             trace.command(
                 "cargo fmt -- -l".into(),
-                "local",
                 Instant::now(),
                 CommandResult {
                     exit_code: Some(0),
@@ -1229,7 +1201,6 @@ mod tests {
         let mut trace = RunTrace::start(Began::now(), info());
         trace.command(
             "cargo test-fast".into(),
-            "rwx",
             Instant::now(),
             CommandResult {
                 exit_code: Some(1),

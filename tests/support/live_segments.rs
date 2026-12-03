@@ -440,7 +440,7 @@ impl Fixture {
         // startup install ran that `codex app-server` and wrote trust into
         // `$HOME/.codex/config.toml` after the spawn's keymap identity, and
         // every check of a Codex pane was refused `Keymap(Changed)` there,
-        // while the same tests passed on GitHub Actions and RWX.
+        // while the same tests passed in CI.
         let daemon_bin = common::harness_tempdir().expect("daemon PATH dir");
         // A launcher history's daemon gets the fixture-only `/usr/bin:/bin`
         // (S-22), which this machine's agents are not in.

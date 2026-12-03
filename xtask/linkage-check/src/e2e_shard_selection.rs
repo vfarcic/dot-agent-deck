@@ -4,8 +4,7 @@
 //!
 //! ## What it is for
 //!
-//! Lane 1's shards (`scripts/e2e-shard.sh`, called by `ci.yml`'s `e2e` matrix
-//! and `.rwx/ci.yml`'s `e2e` task) run the `--features e2e` nextest archive,
+//! Lane 1's shards (`scripts/e2e-shard.sh`, called by `ci.yml`'s `e2e` matrix) run the `--features e2e` nextest archive,
 //! which holds every test binary in the workspace. The library and the non-e2e
 //! integration tests in it already run in the fast tier (`cargo test-fast`, the
 //! `test` job/task), so the shards select only

@@ -3,8 +3,7 @@
 # The release-profile library test tier (issue #2134): the deck's own unit
 # tests built with `--release`, so a test or a code path that holds only in a
 # debug build is found before a release ships it. CI runs it as the advisory
-# `release-lib` job (ci.yml) and the `RWX: release-lib` run
-# (.rwx/release-lib.yml); docs/develop/release-lib-tier.md has why it exists,
+# `release-lib` job (ci.yml); docs/develop/release-lib-tier.md has why it exists,
 # why it is advisory and which tests it leaves to the debug tiers.
 #
 # Usage: scripts/test-release-lib.sh [extra nextest args…]

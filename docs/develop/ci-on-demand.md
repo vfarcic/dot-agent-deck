@@ -6,42 +6,30 @@ Issue #896. `.github/workflows/ci.yml` carries a `workflow_dispatch:` trigger, s
 
 ## Which sweep to run (issue #2090)
 
-**A pre-PR sweep on GitHub's runners is the expensive way to get an answer the pull request will get anyway.** In the window issue #2090 measured (2026-10-30 21:15 → 2026-11-03 03:10 UTC), 63 dispatches of `ci.yml` from agent branches used 8,195 GitHub job-minutes, 1,336 of them macOS, which was 65 % of `ci.yml`'s GitHub job time: about 130 job-minutes and a p50 of 21.7 minutes of wall per sweep, and `build-macos` finished last in 51 of the 63. While `.github/ci-backend` says `rwx`, opening the pull request runs the same Linux jobs on RWX as `RWX: linux`, and a dispatch re-ran all of them on GitHub on top of that, because the backend switch applies to pull requests only.
+**A pre-PR sweep on GitHub's runners is the expensive way to get an answer the pull request will get anyway.** In the window issue #2090 measured (2026-10-30 21:15 → 2026-11-03 03:10 UTC), 63 dispatches of `ci.yml` from agent branches used 8,195 GitHub job-minutes, 1,336 of them macOS, which was 65 % of `ci.yml`'s GitHub job time: about 130 job-minutes and a p50 of 21.7 minutes of wall per sweep, and `build-macos` finished last in 51 of the 63. Opening the pull request runs the same Linux jobs, so a full dispatch buys those answers twice.
 
 So pick the sweep by what you are missing, not by habit:
 
 | your situation | the sweep | GitHub job-minutes |
 | --- | --- | --- |
-| `rwx` is installed and `rwx whoami` succeeds | `rwx run .rwx/ci.yml` for the Linux half (below) | none |
-| and the change needs macOS, which your gates did not run on | also `gh workflow run ci.yml --ref <branch> -f linux_jobs=false` | `changes` and `build-macos` with the two jobs it aggregates only |
-| no `rwx` CLI, your gates ran `cargo test-fast` on macOS (below) | `gh workflow run ci.yml --ref <branch> -f build_macos=false` | the Linux jobs |
-| no `rwx` CLI, your gates did not run on macOS | `gh workflow run ci.yml --ref <branch>`, the whole matrix | everything, as before #2090 |
+| you need `build-macos`, and the pull request's own Linux run is soon enough | `gh workflow run ci.yml --ref <branch> -f linux_jobs=false` | `changes` and `build-macos` with the two jobs it aggregates only |
+| you want the Linux jobs before opening the pull request, and your gates ran `cargo test-fast` on macOS (below) | `gh workflow run ci.yml --ref <branch> -f build_macos=false` | the Linux jobs |
+| you want both before opening the pull request | `gh workflow run ci.yml --ref <branch>`, the whole matrix | everything, as before #2090 |
 
-**Your gates ran `cargo test-fast` on macOS** only when you were on a Mac, `cargo xtask affected-checks --run` selected `cargo test-fast` (it does for any Rust, build input or unmapped path, and not for a change that is only mapped text, `.github/` included), and it ran locally: not with `DAD_REMOTE_EXEC=rwx` sending it to the Linux sandbox, unless the helper printed its note that it fell back to a local run. Anything else counts as your gates not having run on macOS. And keep `build-macos` whatever your gates did when the change touches that job itself or anything it runs (its steps in `ci.yml`, the toolchain or nextest pins it installs): no other run exercises it before the merge. A pull request does not run `build-macos`, so on such a machine a sweep is how that job runs before the merge, and dropping it moves a macOS-only defect's discovery to `main`'s push run (rule 8's post-merge watch). On a Mac running its gates locally, `cargo test-fast` has already run on macOS the `cargo nextest run --workspace` tier that `build-macos` runs. What the job still adds there is its bare `cargo clippy -- -D warnings`, which lints the `not(feature = "e2e")` arms in `src/` that the gate's clippy does not (CLAUDE.md rule 2): keep `build_macos` on for a change inside one of those arms. How much the job adds beyond that is not measured, which is #2090's open caveat.
+**Your gates ran `cargo test-fast` on macOS** only when you were on a Mac, `cargo xtask affected-checks --run` selected `cargo test-fast` (it does for any Rust, build input or unmapped path, and not for a change that is only mapped text, `.github/` included). Anything else counts as your gates not having run on macOS. And keep `build-macos` whatever your gates did when the change touches that job itself or anything it runs (its steps in `ci.yml`, the toolchain or nextest pins it installs): no other run exercises it before the merge. A pull request does not run `build-macos`, so on such a machine a sweep is how that job runs before the merge, and dropping it moves a macOS-only defect's discovery to `main`'s push run (rule 8's post-merge watch). On a Mac running its gates locally, `cargo test-fast` has already run on macOS the `cargo nextest run --workspace` tier that `build-macos` runs. What the job still adds there is its bare `cargo clippy -- -D warnings`, which lints the `not(feature = "e2e")` arms in `src/` that the gate's clippy does not (CLAUDE.md rule 2): keep `build_macos` on for a change inside one of those arms. How much the job adds beyond that is not measured, which is #2090's open caveat.
 
 **Not sweeping at all is an option too.** The sweep buys the answer earlier than opening the pull request; it adds no check the pull request would not run, apart from `build-macos`.
 
-### The RWX sweep: `rwx run .rwx/ci.yml`
+### Where `build-macos` runs
 
-`.rwx/ci.yml` has a `cli` trigger besides its `pull_request` one. On it, the `backend` task sets the run active whatever `.github/ci-backend` says and classifies with no file list, which `scripts/ci-changes.sh` answers with everything, so the run is the full DAG `RWX: linux` runs on a pull request: `fmt`, `clippy`, `build-release`, `linkage-check`, `test`, `e2e-build` and the `e2e` tier, the three desktop jobs, `windows-cross-check`, `security` (and its vendored-upstream audit), the vendored crossterm test, `nix`, `devbox` and the aarch64 cross-build. Its header says a run started this way tests local uncommitted changes on top of the pushed `HEAD`; push first anyway, so the run and the pull request see the same commit.
+**On `main`, not on pull requests.** On a pull request it was the slowest required check (5 to 18 minutes) for a 3% rate of macOS-only failures (545 runs, 2026-10-06 to 10-21). A macOS-only defect therefore surfaces on `main`: whoever merged watches that run and owns a red (the `merge-pr` skill), `notify-main-red` sends a Telegram message, and `tag-release.yml` refuses to release a `main` whose run is not green. **A `build-macos` red can also be GitHub not giving a job a runner**: on 2026-11-16 the hosted macOS arm64 pool ran short and four runs had `build-macos-*` jobs cancelled after 15 minutes in the queue with "The job was not acquired by Runner of type hosted even after multiple attempts". `rerun-unacquired.yml` reruns a `main` push or dispatched run whose only failures are such jobs (and the aggregates over them), once, and `notify-main-red` holds its alert for that first attempt only; `scripts/ci-unacquired-runners.sh` decides, and any other failure leaves the run red for a person.
 
-```bash
-rwx whoami                         # fails without a login: use the GitHub rows of the table instead
-git push -u origin <branch>
-rwx run .rwx/ci.yml                # prints the run's URL; its last segment is the run id
-rwx results <run-id>               # the outcome, per task
-rwx logs <task-attempt-id>         # one task's log, for a red
-scripts/rwx-junit.sh <run-id>      # every test task's JUnit file (rwx.md, "Per-test results")
-```
-
-What it does not run: `cross-version` (RWX cannot, see [rwx.md](rwx.md); the pull request runs it on GitHub), `build-macos` (RWX has no macOS runners), and the advisory `release-lib`, which is its own run definition (`rwx run .rwx/release-lib.yml`). It spends RWX credits instead of GitHub minutes. The flags of `rwx run` (whether it can wait for the run, for one) are not written down here because this change was made on a machine without the CLI: read `rwx run --help`.
-
-### The GitHub sweep's two inputs
+### The dispatch's two inputs
 
 `ci.yml`'s `workflow_dispatch` takes two boolean inputs, both defaulting to `true`, so a dispatch with no `-f` runs what it ran before #2090:
 
 - `build_macos=false` skips `build-macos` and the two jobs it aggregates, `build-macos-clippy` and the two partitions of `build-macos-tests` (issue #2098), the only macOS jobs.
-- `linux_jobs=false` skips every Linux job but `changes`, `cross-version` included, by setting the `changes` job's `linux_backend` output to `rwx`, the value under which those jobs already skip for an RWX-owned pull request. What runs is `changes` and, unless you also pass `build_macos=false`, `build-macos`.
+- `linux_jobs=false` skips every Linux job but `changes`, `cross-version` included, by setting the `changes` job's `linux_jobs` output to `false`, which each of those jobs' `if:` reads. What runs is `changes` and, unless you also pass `build_macos=false`, `build-macos`.
 
 ## The commands
 

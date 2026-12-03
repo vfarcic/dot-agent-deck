@@ -24,8 +24,7 @@
 //! allow-listed filesystem, the test prints `SKIP: [e2e]` and passes, and
 //! fails instead under `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1`. The test never
 //! pulls the image, and this repo's CI gives it no Docker `ubuntu:24.04`
-//! image to start (RWX's tasks run on an Ubuntu 24.04 base, which is not
-//! that), so a PASS in CI is that skip.
+//! image to start, so a PASS in CI is that skip.
 
 dot_agent_deck_test_harness::link!();
 
