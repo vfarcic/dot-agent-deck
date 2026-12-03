@@ -2559,11 +2559,21 @@ struct RestartNotice {
     agents: Vec<(StoppedIdentity, crate::daemon_client::StoppedAgent)>,
     /// The first line of the list the overlay shows.
     scroll: usize,
-    /// PRD #1790 (§3.3): the notice built from the attached daemon's
-    /// automatic restore ([`crate::interrupted_work::auto_restore_notice`]),
-    /// which replaces "these agents were stopped" when the daemon brought
-    /// agents back on its own.
-    auto: Option<String>,
+    /// PRD #1790 (§3.3): the notice built from each attached daemon
+    /// process's automatic restore
+    /// ([`crate::interrupted_work::auto_restore_notice`]), which replaces
+    /// "these agents were stopped" when the daemon brought agents back on its
+    /// own. PR #2646 review (Greptile P2, rule 22): one entry per daemon
+    /// process, in the order they were raised, so a replacement daemon's
+    /// notice does not overwrite an earlier one the person has not read.
+    auto: Vec<AutoNotice>,
+}
+
+/// One daemon process's automatic restore notice in a [`RestartNotice`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AutoNotice {
+    process: String,
+    text: String,
 }
 
 impl RestartNotice {
@@ -2576,9 +2586,34 @@ impl RestartNotice {
     /// What the footer shows: the first names, and how many more there are;
     /// or the automatic restore's notice (PRD #1790).
     fn summary(&self) -> String {
-        match &self.auto {
-            Some(auto) => auto.clone(),
-            None => crate::daemon_client::agents_stopped_by_restart_summary(&self.agent_names()),
+        if self.auto.is_empty() {
+            crate::daemon_client::agents_stopped_by_restart_summary(&self.agent_names())
+        } else {
+            self.auto_texts().join(" ")
+        }
+    }
+
+    fn auto_texts(&self) -> Vec<&str> {
+        self.auto
+            .iter()
+            .map(|notice| notice.text.as_str())
+            .collect()
+    }
+
+    /// PRD #1790: show `text` as daemon process `process`'s automatic restore
+    /// notice: in place of the words it showed before, or after the others
+    /// when the process has none yet.
+    fn follow_auto(&mut self, process: &str, text: String) {
+        match self
+            .auto
+            .iter_mut()
+            .find(|notice| notice.process == process)
+        {
+            Some(notice) => notice.text = text,
+            None => self.auto.push(AutoNotice {
+                process: process.to_string(),
+                text,
+            }),
         }
     }
 
@@ -25160,7 +25195,7 @@ fn render_restart_notice_overlay(
     // are what the overlay lists, and no stopped agent is. PR #2646 review
     // G3: they scroll, since forty agents' outcomes are longer than a short
     // terminal.
-    let entries: Vec<String> = if notice.auto.is_some() {
+    let entries: Vec<String> = if !notice.auto.is_empty() {
         Vec::new()
     } else {
         notice
@@ -25188,21 +25223,22 @@ fn render_restart_notice_overlay(
     // Each visual row of the list, with the index of the agent it belongs to
     // (of the automatic notice, its row).
     let mut rows: Vec<(usize, String)> = Vec::new();
-    let opening = match &notice.auto {
-        Some(auto) => {
-            let wrapped = crate::upgrade_dialog::wrap(auto, opening_width);
-            rows.extend(
-                wrapped
-                    .into_iter()
-                    .enumerate()
-                    .map(|(n, row)| (n, format!("  {row}"))),
-            );
-            Vec::new()
-        }
-        None => crate::upgrade_dialog::wrap(
+    let opening = if notice.auto.is_empty() {
+        crate::upgrade_dialog::wrap(
             &format!("{}:", crate::daemon_client::AGENTS_STOPPED_BY_RESTART),
             opening_width,
-        ),
+        )
+    } else {
+        // Each daemon process's notice, a blank row between two.
+        for (at, auto) in notice.auto_texts().into_iter().enumerate() {
+            if at > 0 {
+                rows.push((rows.len(), String::new()));
+            }
+            for row in crate::upgrade_dialog::wrap(auto, opening_width) {
+                rows.push((rows.len(), format!("  {row}")));
+            }
+        }
+        Vec::new()
     };
     // The opening words and the blank row under them.
     let opening_rows = if opening.is_empty() {
@@ -25210,7 +25246,7 @@ fn render_restart_notice_overlay(
     } else {
         opening.len() + 1
     };
-    let (listed, row_style) = if notice.auto.is_some() {
+    let (listed, row_style) = if !notice.auto.is_empty() {
         (rows.len(), Style::default().fg(Color::Yellow))
     } else {
         (notice.agents.len(), text_primary())
