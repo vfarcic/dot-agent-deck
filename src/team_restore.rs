@@ -341,6 +341,8 @@ mod relinking {
                 },
             );
             if bound {
+                #[cfg(test)]
+                registry.pause_point("restore-task-bound").await;
                 registry.work().task_carried_over(
                     &task.task_id,
                     &task.work,

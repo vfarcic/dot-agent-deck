@@ -14852,7 +14852,57 @@ fn saved_orchestration_left_to_daemon<'a>(
 #[cfg(test)]
 mod saved_restore_tests {
     use super::*;
+    use spec::spec;
     use std::cell::Cell;
+
+    /// Scenario: A saved team has no live tab and the daemon's listing fails or times out. The restore decision must hold the team back rather than replaying its saved prompt without a person's Resume.
+    #[spec("journal/restore/195")]
+    #[test]
+    fn journal_restore_195_an_unavailable_team_list_does_not_authorize_replay() {
+        assert!(
+            saved_orchestration_left_to_daemon(
+                &team_snapshot(),
+                "/work/team",
+                std::iter::empty(),
+                None,
+            ),
+            "a failed or timed-out daemon list must hold saved work back, not replay its prompt"
+        );
+    }
+
+    /// Scenario: A saved orchestration is still listed by the daemon as a dispatched unit. Its saved prompt must remain held just as it would for a directly launched orchestration.
+    #[spec("journal/restore/195")]
+    #[test]
+    fn journal_restore_195_a_listed_team_unit_is_not_replayed() {
+        let mut list = listed_team(None);
+        list.items[0].kind = crate::interrupted_work::ItemKind::Unit;
+        assert!(
+            saved_orchestration_left_to_daemon(
+                &team_snapshot(),
+                "/work/team",
+                std::iter::empty(),
+                Some(&list),
+            ),
+            "a listed dispatched team must not be replayed from its saved layout"
+        );
+    }
+
+    /// Scenario: A restored team tab uses the person's display title instead of its configuration name. Matching that live title and folder must suppress saved-team replay even after its old interrupted row is gone.
+    #[spec("journal/restore/199")]
+    #[test]
+    fn journal_restore_199_a_live_display_title_prevents_saved_team_replay() {
+        let mut snap = team_snapshot();
+        snap.display_title = Some("Release review".into());
+        assert!(
+            saved_orchestration_left_to_daemon(
+                &snap,
+                "/work/team",
+                [("Release review", "/work/team")].into_iter(),
+                Some(&crate::interrupted_work::InterruptedList::default()),
+            ),
+            "the hydrated tab's display title must identify the already restored team"
+        );
+    }
 
     fn team_snapshot() -> config::OrchestrationSnapshot {
         serde_json::from_value(serde_json::json!({

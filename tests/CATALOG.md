@@ -1744,6 +1744,94 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** other agent types, a clear-on-delegate worker, or a dispatched team.
 - **Platform coverage:** Linux verified by the recorded local run; macOS intended.
 
+##### journal/restore/190 — A role's restored unit retains its original dispatcher.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic resumable Claude roles and unit; no credentials.
+- **Asserts:** the unit report reaches the orchestrator that dispatched it, never its coder; the coder cannot close it and the original dispatcher can.
+- **Does not assert:** real-agent work or disk tampering.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/191 — A dispatched orchestration retains its terminal return route.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic resumable Claude dispatcher and orchestration; no credentials.
+- **Asserts:** the restored terminal role can finish its unit, its report reaches its dispatcher, and the original unit id can close it.
+- **Does not assert:** real conversation memory.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/192 — Supersession survives carrying a task and restarting again.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic resumable Claude team; no credentials.
+- **Asserts:** after carrying T1, superseding it with T2 and restarting again, T1 is refused while T2 reaches its orchestrator.
+- **Does not assert:** clear-on-delegate workers.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/193 — Worker-first manual restoration reconnects its report.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic resumable Claude team; no credentials.
+- **Asserts:** restoring one member at a time, worker before orchestrator, reconnects the original task's report to its now-live recipient.
+- **Does not assert:** an orchestrator that never comes back.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/194 — A report accepted during task relinking remains complete after restart.
+
+- **Layer:** L1 real report transaction, retained store and fresh-registry restart (`src/agent_pty_report_tests.rs`); a `#[cfg(test)]` pause in `src/team_restore.rs` controls the publication window.
+- **Agent:** synthetic cat roles; no credentials.
+- **Asserts:** a report accepted between task binding and carry-over bookkeeping cannot be accepted again by a fresh registry reconstructed from the durable journal.
+- **Does not assert:** OS process restart or real-agent timing.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/195 — An uncertain list or listed unit cannot authorize saved-team replay.
+
+- **Layer:** L1 actual saved-orchestration restore decision (`src/ui.rs`, `saved_restore_tests`).
+- **Agent:** none.
+- **Asserts:** an unavailable list and a listed dispatched orchestration both hold the saved team's prompt back.
+- **Does not assert:** transport error classification; the current decision receives the same unavailable result for failure and timeout.
+- **Platform coverage:** all.
+
+##### journal/restore/196 — An orphaned restored single unit retains its terminal report.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic resumable Claude unit; no credentials.
+- **Asserts:** work-done --done succeeds without its dispatcher, keeping the report listed and readable on demand.
+- **Does not assert:** later delivery when the dispatcher returns.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/197 — A restored unit keeps its original close-by-name identity.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic resumable Claude dispatcher and unit; no credentials.
+- **Asserts:** close resolves the original dispatch name after restart despite the dispatch-prefixed card label.
+- **Does not assert:** duplicate dispatch names.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/198 — An idle clear worker's restart notice agrees with its forecast.
+
+- **Layer:** L2 sandbox daemon and client JSON, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic resumable Claude team; no credentials.
+- **Asserts:** the after-restart outcome preserves the clear-worker reason from the forecast, supplying the correct explanation to both clients.
+- **Does not assert:** client-specific rendering of the shared reason sentence.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/199 — A hydrated team's display title suppresses saved replay.
+
+- **Layer:** L1 actual saved-orchestration restore decision (`src/ui.rs`, `saved_restore_tests`).
+- **Agent:** none.
+- **Asserts:** a live tab with a custom display title and matching folder prevents replay after its interrupted row disappears.
+- **Does not assert:** duplicate display titles in different folders.
+- **Platform coverage:** all.
+
+##### journal/restore/200 — A second restart still counts an orchestrator's kept reports.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic resumable Claude team; no credentials.
+- **Asserts:** an unread report stays counted in the second restart's note and readable on demand without automatic body replay.
+- **Does not assert:** report acknowledgement or retention expiry.
+- **Platform coverage:** mac+linux (Unix).
+
 ##### journal/restore/158 — Interrupted agents of other runs count toward the startup limit.
 
 - **Layer:** L1 in-process forecast, fast tier (`tests/restore_forecast.rs`).

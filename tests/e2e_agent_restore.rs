@@ -756,6 +756,390 @@ impl Decks {
     }
 }
 
+impl Decks {
+    fn restore_member(&self, original: &Value, attempt: &str) -> Value {
+        let item = self.item_for(attempt);
+        let restored = self.person(&[
+            "interrupted",
+            "restore",
+            &string(&item, "id"),
+            "--agent",
+            attempt,
+            "--only",
+            "--yes",
+        ]);
+        exit(&restored, 0);
+        self.relationship_successor(original)
+    }
+
+    /// Select only the currently registered generation, including after two restarts.
+    fn current_relationship_successor(&self, original: &Value) -> Value {
+        let records = common::agent_records_on(&self.live.attach_socket);
+        let starts = self.starts();
+        let successor = starts
+            .iter()
+            .find(|s| {
+                s["session"] == original["session"]
+                    && records.iter().any(|r| {
+                        s["agent"] == r.id && s["pane"] == r.pane_id_env.as_deref().unwrap_or("")
+                    })
+            })
+            .unwrap_or_else(|| panic!("no current successor for {original}: {starts:?}"));
+        self.wait_start(&string(successor, "pane"))
+    }
+}
+
+/// Scenario: An orchestrator dispatches a single unit while its coder also runs, then all three return after a restart. The unit reports to its original orchestrator, the coder cannot close it, and the orchestrator can close it under its original id.
+#[spec("journal/restore/190")]
+#[test]
+fn journal_restore_190_a_roles_unit_keeps_its_original_dispatcher() {
+    let mut decks = Decks::start();
+    let (orchestrator, coder) = decks.start_team(false);
+    let (unit, unit_id) = decks.dispatch_from(&orchestrator, "owner-190");
+    decks.restart_auto(&[]);
+    decks.auto_status("settled");
+    let orchestrator = decks.relationship_successor(&orchestrator);
+    let coder = decks.relationship_successor(&coder);
+    let unit = decks.relationship_successor(&unit);
+    exit(
+        &decks.actor(&unit, &["work-done", "--done", "--task", "UNIT-OWNER-190"]),
+        0,
+    );
+    let received = decks.actor(&orchestrator, &["inbox", "fetch"]);
+    let wrong = decks.actor(&coder, &["inbox", "fetch"]);
+    let refused = decks.actor(&coder, &["close", "--unit-id", &unit_id, "--dry-run"]);
+    let allowed = decks.actor(
+        &orchestrator,
+        &["close", "--unit-id", &unit_id, "--dry-run"],
+    );
+    assert!(
+        text(&received).contains("UNIT-OWNER-190")
+            && !text(&wrong).contains("UNIT-OWNER-190")
+            && !refused.status.success()
+            && allowed.status.success(),
+        "unit report and close authority must belong to its original orchestrator, never its coder; orchestrator: {}; coder: {}; coder close: {}; orchestrator close: {}",
+        text(&received),
+        text(&wrong),
+        text(&refused),
+        text(&allowed)
+    );
+    exit(
+        &decks.actor(&orchestrator, &["close", "--unit-id", &unit_id]),
+        0,
+    );
+}
+
+/// Scenario: A standalone dispatcher starts an orchestration unit and both roles and dispatcher return after restart. The terminal role's completion reaches the dispatcher, and closing the original unit id still succeeds.
+#[spec("journal/restore/191")]
+#[test]
+fn journal_restore_191_a_dispatched_team_keeps_its_return_route() {
+    let mut decks = Decks::start();
+    // Install the same resumable team config used by the direct-role fixture.
+    let _ = decks.start_team(false);
+    let dispatcher = decks.start_pane("dispatcher-191");
+    exit(
+        &decks.actor(
+            &dispatcher,
+            &[
+                "dispatch",
+                "team-191",
+                "--orchestration",
+                "restore-team",
+                "--task",
+                "TEAM-UNIT-191",
+            ],
+        ),
+        0,
+    );
+    let terminal = RefCell::new(Value::Null);
+    assert!(
+        common::wait_until(common::child_boot_budget(), || {
+            *terminal.borrow_mut() = decks
+                .starts()
+                .into_iter()
+                .find(|s| s["cwd"] != json!(decks.repo) && s["cwd"] != dispatcher["cwd"])
+                .unwrap_or(Value::Null);
+            !terminal.borrow().is_null()
+        }),
+        "dispatched team terminal must start"
+    );
+    let terminal = decks.wait_start(&string(&terminal.into_inner(), "pane"));
+    decks.wait_journaled(&string(&terminal, "agent"), &terminal);
+    let opened = journal::wait_for(&decks.state, "the team unit id", |lines| {
+        journal::find(lines, "opened", |o| o["refs"]["unit_id"].is_string()).cloned()
+    });
+    let unit_id = string(&opened["refs"], "unit_id");
+    decks.restart_auto(&[]);
+    decks.auto_status("settled");
+    let dispatcher = decks.relationship_successor(&dispatcher);
+    let terminal = decks.relationship_successor(&terminal);
+    let reported = decks.actor(
+        &terminal,
+        &["work-done", "--done", "--task", "TEAM-UNIT-REPORT-191"],
+    );
+    assert!(
+        reported.status.success(),
+        "restored dispatched team's terminal report must be accepted: {}",
+        text(&reported)
+    );
+    let received = decks.actor(&dispatcher, &["inbox", "fetch"]);
+    assert!(
+        text(&received).contains("TEAM-UNIT-REPORT-191"),
+        "team unit report must reach its dispatcher: {}",
+        text(&received)
+    );
+    exit(
+        &decks.actor(&dispatcher, &["close", "--unit-id", &unit_id]),
+        0,
+    );
+}
+
+/// Scenario: Carry task T1 to a restored worker, supersede it with T2, then restart again. A late report naming T1 is refused while the same worker can finish T2 and reach its restored orchestrator.
+#[spec("journal/restore/192")]
+#[test]
+fn journal_restore_192_a_superseded_carried_task_stays_settled() {
+    let mut decks = Decks::start();
+    let (orchestrator, _) = decks.start_team(false);
+    let (first, _) = decks.delegate_task(&orchestrator, "FIRST-TASK-192");
+    decks.restart_auto(&[]);
+    decks.auto_status("settled");
+    let orchestrator = decks.current_relationship_successor(&orchestrator);
+    let (second, worker) = decks.delegate_task(&orchestrator, "SECOND-TASK-192");
+    assert_ne!(first, second);
+    let before_restart = decks.actor(
+        &worker,
+        &[
+            "work-done",
+            "--task-id",
+            &first,
+            "--task",
+            "SUPERSEDED-CONTROL-192",
+        ],
+    );
+    assert!(
+        !before_restart.status.success(),
+        "control: T1 is already superseded before the second restart: {}",
+        text(&before_restart)
+    );
+    decks.restart_auto(&[]);
+    decks.auto_status("settled");
+    let worker = decks.current_relationship_successor(&worker);
+    let orchestrator = decks.current_relationship_successor(&orchestrator);
+    let late = decks.actor(
+        &worker,
+        &[
+            "work-done",
+            "--task-id",
+            &first,
+            "--task",
+            "LATE-SUPERSEDED-192",
+        ],
+    );
+    let current = decks.actor(
+        &worker,
+        &["work-done", "--task-id", &second, "--task", "CURRENT-192"],
+    );
+    let received = decks.actor(&orchestrator, &["inbox", "fetch"]);
+    assert!(
+        !late.status.success()
+            && current.status.success()
+            && text(&received).contains("CURRENT-192")
+            && !text(&received).contains("LATE-SUPERSEDED-192"),
+        "superseded T1 must stay refused and T2 must reach its orchestrator; T1: {}; T2: {}; inbox: {}",
+        text(&late),
+        text(&current),
+        text(&received)
+    );
+}
+
+/// Scenario: A person restores only a worker by CLI, then restores its orchestrator separately. The worker's original-task report is delivered to the now-live orchestrator rather than remaining in recovery.
+#[spec("journal/restore/193")]
+#[test]
+fn journal_restore_193_worker_first_manual_restore_reconnects_its_report() {
+    let mut decks = Decks::start();
+    let (orchestrator, _) = decks.start_team(false);
+    let (task, worker) = decks.delegate_task(&orchestrator, "WORKER-FIRST-193");
+    let orch_attempt = string(&decks.attempt(&string(&orchestrator, "agent")), "attempt");
+    let worker_attempt = string(&decks.attempt(&string(&worker, "agent")), "attempt");
+    decks.restart();
+    let original_item = decks.item_for(&orch_attempt);
+    eprintln!("team before worker-only restore: {original_item}");
+    let worker = decks.restore_member(&worker, &worker_attempt);
+    let restored = decks.person(&[
+        "interrupted",
+        "restore",
+        &string(&original_item, "id"),
+        "--agent",
+        &orch_attempt,
+        "--only",
+        "--yes",
+    ]);
+    assert!(
+        restored.status.success(),
+        "the orchestrator must remain restorable by CLI after restoring only its worker: {}; interrupted: {}",
+        text(&restored),
+        decks.list()
+    );
+    let orchestrator = decks.relationship_successor(&orchestrator);
+    let reported = decks.actor(
+        &worker,
+        &[
+            "work-done",
+            "--task-id",
+            &task,
+            "--task",
+            "WORKER-FIRST-REPORT-193",
+        ],
+    );
+    exit(&reported, 0);
+    let received = decks.actor(&orchestrator, &["inbox", "fetch"]);
+    assert!(
+        text(&received).contains("WORKER-FIRST-REPORT-193"),
+        "a worker restored first must report to the orchestrator restored later; report: {}; inbox: {}",
+        text(&reported),
+        text(&received)
+    );
+}
+
+/// Scenario: Restore a single dispatched worker while its dispatcher stays interrupted, then finish the unit. Its completion is accepted and remains readable in Interrupted work without a live recipient.
+#[spec("journal/restore/196")]
+#[test]
+fn journal_restore_196_an_orphaned_unit_keeps_its_terminal_report() {
+    let mut decks = Decks::start();
+    let dispatcher = decks.start_pane("dispatcher-196");
+    let (unit, _) = decks.dispatch_from(&dispatcher, "orphan-196");
+    let attempt = string(&decks.attempt(&string(&unit, "agent")), "attempt");
+    decks.restart();
+    let item = decks.item_for(&attempt);
+    let unit = decks.restore_member(&unit, &attempt);
+    let reported = decks.actor(
+        &unit,
+        &["work-done", "--done", "--task", "ORPHAN-REPORT-196"],
+    );
+    assert!(
+        reported.status.success(),
+        "a unit whose dispatcher did not return must keep its terminal report: {}",
+        text(&reported)
+    );
+    let listed = decks.list();
+    assert!(
+        listed["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["id"] == item["id"]),
+        "orphan report must stay listed: {listed}"
+    );
+    let shown = decks.person(&["interrupted", "show", &string(&item, "id")]);
+    assert!(
+        text(&shown).contains("ORPHAN-REPORT-196"),
+        "orphan report must stay readable: {}",
+        text(&shown)
+    );
+}
+
+/// Scenario: Dispatch a unit named foo and restore it with its dispatcher after restarting. The dispatcher can still close foo by the original dispatch name, even though its card is labelled dispatch-foo.
+#[spec("journal/restore/197")]
+#[test]
+fn journal_restore_197_a_unit_keeps_its_original_close_name() {
+    let mut decks = Decks::start();
+    let dispatcher = decks.start_pane("dispatcher-197");
+    let (_, unit_id) = decks.dispatch_from(&dispatcher, "foo-197");
+    decks.restart_auto(&[]);
+    decks.auto_status("settled");
+    let dispatcher = decks.relationship_successor(&dispatcher);
+    exit(
+        &decks.actor(
+            &dispatcher,
+            &["close", "--unit-id", &unit_id, "--dry-run", "--force"],
+        ),
+        0,
+    );
+    let closed = decks.actor(&dispatcher, &["close", "foo-197", "--dry-run", "--force"]);
+    assert!(
+        closed.status.success(),
+        "original dispatch name must still resolve after restart (unit {unit_id}): {}",
+        text(&closed)
+    );
+}
+
+/// Scenario: Finish a clear-on-delegate worker's task and restart while it is idle. Its after-restart outcome explains that it starts fresh between tasks, matching the forecast instead of saying the resumable agent cannot resume.
+#[spec("journal/restore/198")]
+#[test]
+fn journal_restore_198_an_idle_clear_worker_notice_matches_its_forecast() {
+    let mut decks = Decks::start();
+    let (orchestrator, _) = decks.start_team(true);
+    let (task, worker) = decks.delegate_task(&orchestrator, "CLEAR-NOTICE-198");
+    exit(
+        &decks.actor(
+            &worker,
+            &["work-done", "--task-id", &task, "--task", "CLEAR-DONE-198"],
+        ),
+        0,
+    );
+    let attempt = string(&decks.attempt(&string(&worker, "agent")), "attempt");
+    let forecast = decks.person(&["daemon", "forecast", "--json"]);
+    exit(&forecast, 0);
+    let forecast: Value = serde_json::from_slice(&forecast.stdout).unwrap();
+    assert!(
+        forecast.to_string().contains("clear-worker"),
+        "forecast must explain the idle clear worker: {forecast}"
+    );
+    decks.restart_auto(&[]);
+    let status = decks.auto_status("settled");
+    let outcome = status["outcomes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|o| o["attempt"] == attempt)
+        .unwrap();
+    let notice = dot_agent_deck::interrupted_work::auto_restore_notice(
+        &serde_json::from_value(status.clone()).unwrap(),
+    )
+    .unwrap();
+    assert!(
+        outcome["reason"] == "clear-worker"
+            && notice.contains("This worker starts fresh for each task and was between tasks"),
+        "after-restart reason and wording must match the forecast in both clients: {outcome}; notice: {notice}"
+    );
+}
+
+/// Scenario: Keep an unread worker report for its orchestrator across two daemon restarts. On the second return the waiting note still counts that report, and its body stays readable on demand without being replayed.
+#[spec("journal/restore/200")]
+#[test]
+fn journal_restore_200_a_second_restart_still_counts_kept_reports() {
+    let mut decks = Decks::start();
+    let (orchestrator, _) = decks.start_team(false);
+    let (task, worker) = decks.delegate_task(&orchestrator, "KEPT-TWICE-200");
+    exit(
+        &decks.actor(
+            &worker,
+            &["work-done", "--task-id", &task, "--task", "KEPT-REPORT-200"],
+        ),
+        0,
+    );
+    let work = string(&decks.attempt(&string(&orchestrator, "agent")), "work");
+    decks.restart_auto(&[]);
+    decks.auto_status("settled");
+    let orchestrator = decks.current_relationship_successor(&orchestrator);
+    assert!(decks.only_restart_note(&orchestrator).contains("1 report"));
+    decks.restart_auto(&[]);
+    decks.auto_status("settled");
+    let orchestrator = decks.current_relationship_successor(&orchestrator);
+    let note = decks.only_restart_note(&orchestrator);
+    assert!(
+        note.contains("1 report"),
+        "second restart must still count the unread report: {note}"
+    );
+    assert!(!note.contains("KEPT-REPORT-200"));
+    let shown = decks.person(&["interrupted", "show", &work]);
+    assert!(
+        text(&shown).contains("KEPT-REPORT-200"),
+        "report remains readable: {}",
+        text(&shown)
+    );
+}
+
 fn automatic_daemon(state: &Path, path: &str, extra: &[(&str, &str)]) -> common::DaemonProc {
     let mut env = vec![
         ("DOT_AGENT_DECK_STATE_DIR", state.to_str().unwrap()),
