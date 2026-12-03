@@ -1364,6 +1364,59 @@ fn inbox_notice_card(notices: serde_json::Value) -> String {
     buffer_to_text(&buffer)
 }
 
+/// Scenario: Attach to a running agent whose daemon record says it bypassed the launcher, then to the same agent without that warning. The first card explains why it will not come back after a restart, and the second card has no warning.
+#[spec("journal/restore/135")]
+#[test]
+fn journal_restore_135_running_card_shows_the_launch_warning_from_its_record() {
+    let reason = "it was started outside the deck's launcher.";
+    let mut frames = Vec::new();
+    for warning in [None, Some(reason)] {
+        let session = card_stats_session("/home/dev/api-svc");
+        // Use the additive wire field, so the RED is missing visible words,
+        // rather than a compile error before the coder adds the field.
+        let record: dot_agent_deck::agent_pty::AgentRecord =
+            serde_json::from_value(serde_json::json!({
+                "id": "agent-card-stats", "pane_id_env": "pane-card-stats",
+                "live": session.live_snapshot(), "restore_warning": warning
+            }))
+            .unwrap();
+        let mut state = AppState::default();
+        state.register_pane("pane-card-stats".to_string());
+        state.sessions.insert(session.session_id.clone(), session);
+        state.resync_after_event_gap(&[record]);
+        let session = state.sessions.remove("sess-card-stats").unwrap();
+        frames.push(buffer_to_text(&render_card_to_buffer(
+            &session,
+            Some("api-svc"),
+            Some(1),
+            CardDensityKind::Normal,
+            0,
+            render_now(),
+            false,
+            120,
+            CardDensityKind::Normal.rendered_height(),
+        )));
+    }
+    // Leave the new snapshot pending for implementation/review. Running with
+    // INSTA_FORCE_PASS=1 also reaches the semantic assertion below, without
+    // accepting the snapshot or hiding the missing-warning regression.
+    insta::assert_snapshot!(
+        "running_card_launcher_warning",
+        frames.join("\nwith warning:\n")
+    );
+    assert!(
+        !frames[0].contains("Won't come back after a restart:"),
+        "an ordinary card must have no warning:\n{}",
+        frames[0]
+    );
+    let expected = format!("Won't come back after a restart: {reason}");
+    assert!(
+        frames[1].contains(&expected),
+        "the running card must show {expected:?}:\n{}",
+        frames[1]
+    );
+}
+
 fn attention_item(id: &str, kind: &str) -> serde_json::Value {
     serde_json::json!({"message_id": id, "revision": 4, "kind": kind,
         "from_label": "the orchestrator", "subject": "review the fixture"})

@@ -2515,6 +2515,103 @@ fn restore_tui(decks: &Decks, snapshot: &str) -> common::TuiDeck {
         .launch_with_fixture("minimal")
 }
 
+const LAUNCH_WARNING: &str =
+    "Won't come back after a restart: it was started outside the deck's launcher.";
+
+fn card_has_launch_warning(grid: &str, name: &str) -> bool {
+    let Some(edge) = common::role_pane_left_edge(grid, name) else {
+        return false;
+    };
+    // The narrow sidebar wraps the sentence. Exclude the adjacent terminal
+    // before joining rows so its output cannot interrupt or supply the words.
+    let sidebar: String = grid
+        .lines()
+        .flat_map(|line| line.chars().take(edge))
+        .collect();
+    common::search_key(&sidebar).contains(&common::search_key(LAUNCH_WARNING))
+}
+
+fn launch_warning_card(command: impl FnOnce(&Decks) -> String, warned: bool) {
+    let decks = Decks::start();
+    let name = "launcher-warning-134";
+    decks.start_pane_with(name, &decks.repo, &command(&decks));
+    let attached = restore_tui(&decks, "launcher-warning-134.toml");
+    attached.wait_until_grid("the running agent's named card", |grid| {
+        common::label_in_box_top_border(grid, name)
+    });
+    if warned {
+        assert!(
+            attached.wait_for_grid_predicate_within(common::child_boot_budget(), |grid| {
+                card_has_launch_warning(grid, name)
+            }),
+            "a running agent started outside the launcher must explain it will not come back:\n{}",
+            attached.snapshot_grid()
+        );
+    } else {
+        // The fixture has reported SessionStart and the attached card is live;
+        // every observed redraw must stay free of the bypass warning.
+        assert!(
+            !attached.wait_for_grid_predicate_within(Duration::from_secs(2), |grid| {
+                card_has_launch_warning(grid, name)
+            }),
+            "a launch through the shim must not be warned:\n{}",
+            attached.snapshot_grid()
+        );
+    }
+}
+
+/// Scenario: Start a scripted Claude by its absolute path and attach the TUI. Its running card says it will not come back after a restart because it was started outside the deck's launcher.
+#[spec("journal/restore/134")]
+#[test]
+fn journal_restore_134_absolute_agent_path_warns_on_the_attached_card() {
+    launch_warning_card(
+        |decks| {
+            common::capability_export_command(&format!(
+                "exec '{}' --model restore-synthetic",
+                decks.bin.join("claude").display()
+            ))
+        },
+        true,
+    );
+}
+
+/// Scenario: Start a scripted Claude by name after a wrapper replaces PATH with a path that skips the shim, then attach the TUI. Its running card shows the same launcher warning as an absolute-path launch.
+#[spec("journal/restore/134")]
+#[test]
+fn journal_restore_134_replaced_path_warns_on_the_attached_card() {
+    launch_warning_card(
+        |decks| {
+            common::capability_export_command(&format!(
+                "export PATH='{}'; exec claude --model restore-synthetic",
+                decks.path
+            ))
+        },
+        true,
+    );
+}
+
+/// Scenario: Start a scripted Claude by name after a wrapper puts its real program's directory ahead of the shim, then attach the TUI. The running card explains that this agent will not come back after a restart.
+#[spec("journal/restore/134")]
+#[test]
+fn journal_restore_134_real_program_ahead_of_shim_warns_on_the_attached_card() {
+    launch_warning_card(
+        |decks| {
+            common::capability_export_command(&format!(
+                "export PATH='{}':\"$PATH\"; exec claude --model restore-synthetic",
+                decks.bin.display()
+            ))
+        },
+        true,
+    );
+}
+
+/// Scenario: Start the same scripted Claude by its bare name and attach the TUI with telemetry disabled by the test harness. Its running card has no launcher warning, since turning off telemetry must not disable restore's launch shim.
+#[spec("journal/restore/134")]
+#[test]
+fn journal_restore_134_bare_agent_name_has_no_warning_on_the_attached_card() {
+    launch_warning_card(Decks::command, false);
+}
+
 /// Scenario: Observe a scripted Claude's named pane under an attached TUI, restart its daemon, and attach a fresh TUI to the replacement daemon. Open Interrupted work with I, press s to see the two restore choices without starting anything, then o to bring back the named pane with exactly the Restore-only note as its first inbox message.
 #[spec("journal/restore/015")]
 #[test]

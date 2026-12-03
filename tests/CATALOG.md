@@ -1576,6 +1576,38 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** a real `agy` (`081`), or a log that confirms nothing until the bound (`084`).
 - **Platform coverage:** mac+linux (Unix).
 
+##### journal/restore/134 — A running agent warns when its launch bypassed the shim.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic Claude, using the existing restore fixture.
+- **Asserts:** an absolute program path, replaced PATH, or real program directory ahead of the shim shows `Won't come back after a restart: it was started outside the deck's launcher.` on the running card; the bare-name control has no warning, including with telemetry off.
+- **Does not assert:** wrappers dropping arguments or changing HOME/config, agents without a hook, Windows, or a subsequent restart.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/135 — The running TUI card renders the daemon's launch warning.
+
+- **Layer:** L1 widget (`tests/render_dashboard.rs`).
+- **Agent:** synthetic Claude snapshot.
+- **Asserts:** the additive optional `AgentRecord.restore_warning` reason reaches the attached card in the exact shared sentence; an absent reason produces no warning. Captures both cards with insta.
+- **Does not assert:** detection of a bypass or a real process launch.
+- **Platform coverage:** all.
+
+##### journal/restore/136 — The desktop tile uses the same launch warning sentence.
+
+- **Layer:** desktop vitest (`desktop/src/components/AgentTileRestoreWarning.test.tsx`).
+- **Agent:** fixture agent record.
+- **Asserts:** a tile with `AgentSession.restoreWarning` (the desktop projection of `restore_warning`) shows the same sentence as the TUI; absent/removed warnings show no sentence.
+- **Does not assert:** wire-to-desktop state conversion, bypass detection, or native rendering.
+- **Platform coverage:** all.
+
+##### journal/restore/137 — Real Haiku's running card warns for an absolute-path launch.
+
+- **Layer:** L2 PTY-attached TUI, lane 2 (`tests/e2e_agent_restore_live.rs`), developer machine only.
+- **Agent:** real interactive Claude on Haiku, isolated HOME and worktree.
+- **Asserts:** after the real agent writes a uniquely named sentinel requested with an absolute file path, its running TUI card shows the exact shared launcher warning.
+- **Does not assert:** a subsequent restore, other agents, wrappers changing HOME/config, or Windows.
+- **Platform coverage:** mac+linux (Unix), with Claude credentials.
+
 #### journal/compat
 
 ##### journal/compat/001 — Lines of a newer schema or an unknown kind are skipped and kept.
