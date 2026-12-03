@@ -126,6 +126,27 @@ describe("the restart notice of several decks", () => {
     expect(toasts()[0]).toContain(stoppedA);
   });
 
+  /** Scenario: an automatic restart brings bravo back and its notice stays unread while beta starts in that process. A later restart with automatic restore off must show beta as stopped beside the old result, and dismissing the old automatic result must preserve beta's stopped notice. */
+  it.each(["shown", "after-dismissal"] as const)("journal/restore/164 preserves a later non-automatic restart's stopped agents (%s)", async (checkpoint) => {
+    const view = await restarted();
+    dismiss(stoppedA);
+    const withBeta = { ...after[1], agents: [...after[1].agents, { ...after[1].agents[0], id: "2", paneId: "beta-pane", displayName: "beta" }] };
+    const runningBeta = runtimeOf([after[0], withBeta], autoB);
+    await act(async () => { view.rerender(<DeckShell runtime={runningBeta} />); });
+    const switchedOff = runtimeOf([after[0], deckOf("deck-b", "b-3", "new-shell")]);
+    switchedOff.interruptedWork = { ...runningBeta.interruptedWork!, decks: { "deck-b": { instance: "b-3", list: { items: [], auto_restore: { process: "b-3", phase: "off", claimed: [], outcomes: [] } } } } };
+    await act(async () => { view.rerender(<DeckShell runtime={switchedOff} />); });
+    const stoppedBeta = `${AGENTS_STOPPED_BY_RESTART}: bravo, beta.`;
+    if (checkpoint === "shown") {
+      expect(toasts().join("\n")).toContain(backB);
+      expect(toasts().join("\n"), "an old automatic outcome must not hide a later restart's stopped beta").toContain(stoppedBeta);
+    } else {
+      dismiss(backB);
+      expect(toasts().join("\n"), "dismissing the older automatic outcome must not erase the later stopped beta").toContain(stoppedBeta);
+      expect(toasts().join("\n")).not.toContain(backB);
+    }
+  });
+
   /** Scenario: a replacement daemon reports a newer restart outcome for deck B before the person dismisses its previous result. Both process results remain independently dismissible, and dismissing either result never resurrects the stopped-agent notice those results superseded. */
   it.each(["older", "newer"] as const)("journal/restore/111 keeps both processes' outcomes when dismissing the %s first", async (first) => {
     const view = await restarted();

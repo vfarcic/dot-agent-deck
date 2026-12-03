@@ -1592,6 +1592,54 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** which agents automatic startup selects or actually restores; the reboot rule; real agent execution, daemon startup or client rendering.
 - **Platform coverage:** mac+linux (Unix).
 
+##### journal/restore/160 — A pane cannot dismiss interrupted work by stripping its identity.
+
+- **Layer:** L2 managed stand-in PTY and real CLI, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic Claude Code, no credential.
+- **Asserts:** an outside person's dismissal succeeds; a registered pane's valid-caller and stripped-caller requests are refused with a person-only sentence, leaving the interrupted unit listed and its worktree intact.
+- **Does not assert:** the pre-publication spawn window or deliberate session-and-ancestry escape.
+- **Platform coverage:** mac+linux.
+
+##### journal/restore/161 — A pane cannot reclaim interrupted work by stripping its identity.
+
+- **Layer:** L2 managed stand-in PTY and real CLI, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic Claude Code, no credential.
+- **Asserts:** an outside person's reclaim removes an eligible worktree and its listing; a registered pane's valid-caller and stripped-caller requests are refused with a person-only sentence, leaving the interrupted unit listed and its worktree intact.
+- **Does not assert:** the pre-publication spawn window or deliberate session-and-ancestry escape.
+- **Platform coverage:** mac+linux.
+
+##### journal/restore/162 — An undecided crashed restore holds the restart forecast.
+
+- **Layer:** L1 in-process forecast, fast tier (`tests/restore_forecast.rs`).
+- **Agent:** none; persisted conversation reports and injected run files.
+- **Asserts:** a prior undecided run with started agents, unstable state and no graceful stop makes the current resumable agent forecast `auto-held`; stable and gracefully stopped controls forecast a conversation return.
+- **Does not assert:** the live daemon's Stop handler or actual next-start execution.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/163 — An exited pane's recycled pid does not refuse a person.
+
+- **Layer:** L1 registry and injected process-table classifier, fast tier (`tests/request_origin.rs`).
+- **Agent:** short-lived shell, no credential.
+- **Asserts:** after the real pane exits while its registry card remains, an unrelated client reusing its numeric pid, directly or as a parent, is classified as a person; an empty registry provides the readable-ancestry control.
+- **Does not assert:** real OS pid reuse or living descendants of an exited session leader.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/164 — An unread automatic result preserves a later non-automatic restart's stopped notice.
+
+- **Layer:** L1 desktop render and dismiss controls (`desktop/src/RestartNoticePerDeck.test.tsx`), TUI production restart-drop/key/render unit harness (`src/ui.rs`, test module).
+- **Agent:** none; injected fleet snapshots and automatic-restore status.
+- **Asserts:** an unread automatic outcome from process B stays visible when process C starts with automatic restore off; beta, which ran under B, is also named as stopped, and dismissing B's automatic outcome preserves beta's stopped notice. The TUI footer and opened notice name beta, and the dismiss key preserves its later stopped notice.
+- **Does not assert:** daemon persistence or actual agent restarts.
+- **Platform coverage:** desktop DOM (platform-independent), TUI in-process TestBackend (mac+linux).
+
+##### journal/restore/165 — A child executing before pane publication cannot pass the person guard.
+
+- **Layer:** L1 registry publication pause and kernel socket-peer classification, fast tier (`src/request_origin.rs`, test module).
+- **Agent:** synthetic Python PTY child, no credential.
+- **Asserts:** while the existing post-fork/pre-publication hook pauses the registry, the actual pane child connects without caller identity and is refused as a person-only caller; after publication it is classified as a pane, and an external client's connection is classified as a person.
+- **Does not assert:** the Restore, Start over or Send saved task handlers, or deliberate session-and-ancestry escape.
+- **Platform coverage:** mac+linux (Unix).
+
 #### journal/compat
 
 ##### journal/compat/001 — Lines of a newer schema or an unknown kind are skipped and kept.

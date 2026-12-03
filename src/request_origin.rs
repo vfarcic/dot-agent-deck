@@ -140,6 +140,71 @@ pub fn of_stream(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use spec::spec;
+
+    /// Scenario: A pane connects to the attach endpoint after its child starts but while publication is deliberately paused. Removing its caller identity must not classify it as a person; after publication the same connection remains refused, while an external client's connection is accepted.
+    #[spec("journal/restore/165")]
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn journal_restore_165_an_unpublished_pane_is_not_a_person() {
+        use crate::agent_pty::{AgentPtyRegistry, SpawnOptions};
+        use crate::platform::ipc::{IpcListener, IpcStream};
+        use std::sync::Arc;
+        use std::time::Duration;
+
+        let root = crate::test_temp::tempdir().unwrap();
+        let endpoint = root.path().join("origin.sock");
+        let listener = IpcListener::bind(&endpoint).unwrap();
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let (reached, release) = registry.pause_next_publish_for_test();
+        let spawning = {
+            let registry = Arc::clone(&registry);
+            let endpoint = endpoint.clone();
+            let cwd = root.path().to_path_buf();
+            std::thread::spawn(move || {
+                registry.spawn_agent(SpawnOptions {
+                    // This is the actual PTY child, with an independent bound
+                    // even if the test fails before registry cleanup.
+                    command: Some("python3 -c 'import os,socket; [os.environ.pop(k,None) for k in (\"DOT_AGENT_DECK_PANE_ID\",\"DOT_AGENT_DECK_AGENT_ID\",\"DOT_AGENT_DECK_PANE_CAPABILITY\")]; s=socket.socket(socket.AF_UNIX); s.settimeout(30); s.connect(os.environ[\"ORIGIN_PROBE_SOCKET\"]); s.recv(1)'"),
+                    cwd: cwd.to_str(),
+                    env: crate::test_isolation::pin_unreachable_endpoints(vec![(
+                        "ORIGIN_PROBE_SOCKET".into(), endpoint.to_string_lossy().into_owned(),
+                    )]),
+                    ..SpawnOptions::default()
+                })
+            })
+        };
+        reached
+            .recv_timeout(Duration::from_secs(30))
+            .expect("the child forked and publication is paused");
+        let pane = tokio::time::timeout(Duration::from_secs(15), listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let before = of_stream(&pane, &registry);
+        release.send(()).unwrap();
+        spawning.join().unwrap().expect("publish the spawned pane");
+        let after = of_stream(&pane, &registry);
+        let external = IpcStream::connect(&endpoint).await.unwrap();
+        let external_peer = listener.accept().await.unwrap();
+        let person = of_stream(&external_peer, &registry);
+        drop(external);
+        registry.shutdown_all();
+        assert_eq!(
+            person,
+            Origin::Person,
+            "control: a connection outside this registry's pane is accepted"
+        );
+        assert_eq!(
+            after,
+            Origin::Pane,
+            "control: the published pane's connection is refused"
+        );
+        assert!(
+            !before.is_person(),
+            "a running pane before registry publication must not pass the person-only guard; classified {before:?}"
+        );
+    }
 
     // A stand-in process table: pid → (parent, session).
     //

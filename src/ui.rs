@@ -50098,6 +50098,54 @@ mod tests {
         KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE)
     }
 
+    /// Scenario: Process B's automatic restore of alpha remains unread while beta runs, then a restart with automatic restore off stops beta under process C. The footer and opened notice must name beta beside alpha's earlier result, and dismissing the older result must leave the later stopped-agent notice readable.
+    #[spec("journal/restore/164")]
+    #[test]
+    fn journal_restore_164_an_old_automatic_notice_preserves_later_stopped_agents() {
+        use crate::daemon_client::Incarnation;
+        use tokio::sync::RwLock;
+
+        let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+        let pc: Arc<dyn PaneController> = Arc::new(CapturingPaneController::new());
+        let mut tab_manager = TabManager::new(pc.clone());
+        let mut ui = default_ui();
+        let mut notice = RestartNotice::default();
+        notice.follow_auto(
+            "process-b",
+            format!(
+                "{}: alpha.",
+                crate::interrupted_work::AUTO_RESTORE_CONVERSATIONS
+            ),
+        );
+        ui.restart_notice = Some(notice);
+        let initial = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        assert!(
+            initial.contains("alpha"),
+            "control: the earlier automatic result is unread:\n{initial}"
+        );
+        {
+            let mut st = state.blocking_write();
+            st.learn_stream_incarnation(Incarnation::from(Some("process-b".into())));
+            st.sessions.insert(
+                "beta-card".into(),
+                restart_card("beta-card", None, "beta", "process-b"),
+            );
+            st.learn_stream_incarnation(Incarnation::from(Some("process-c".into())));
+        }
+        // C supplies no automatic result (restore is off), so the genuine
+        // restart-drop path adds beta beside the retained automatic result.
+        process_restart_drops(&state, &*pc, &mut tab_manager, &mut ui);
+        let footer = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        restart_press(plain('a'), &mut ui, &*pc, &state, &mut tab_manager);
+        let overlay = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        restart_press(plain('c'), &mut ui, &*pc, &state, &mut tab_manager);
+        let dismissed = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        assert!(
+            footer.contains("beta") && overlay.contains("beta") && dismissed.contains("beta"),
+            "an unread automatic result must not hide a later restart's stopped beta or erase it when dismissed; footer:\n{footer}\nopened notice:\n{overlay}\nafter dismissing the old result:\n{dismissed}"
+        );
+    }
+
     /// Scenario: a deck restart is noticed in two frames — first one pane's reattach, then the event stream — and another status message is shown between them. The second frame's agents join the notice the first frame raised, so one notice names both, in a footer row of its own beside the other message. A notice the user dismissed with its key (`c`) is not extended: the second frame raises a new one naming only its agents (control).
     #[spec("lifecycle/handshake/013")]
     #[test]

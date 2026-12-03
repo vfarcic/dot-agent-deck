@@ -237,3 +237,57 @@ fn journal_restore_158_interrupted_agents_of_other_runs_count_toward_the_startup
         "a run that stays live through the restart is not planned from"
     );
 }
+
+/// Scenario: An earlier undecided run restored an agent and crashed before becoming stable, while the current deck has one resumable conversation. The restart forecast must say the current conversation will not return because startup will hold the batch; marking the earlier run stable or gracefully stopped must restore the conversation forecast.
+#[spec("journal/restore/162")]
+#[test]
+fn journal_restore_162_an_undecided_crashed_restore_holds_the_restart_forecast() {
+    let root = test_temp::tempdir().unwrap();
+    record_claude_agents(root.path(), "earlier-crashed-restore", 1);
+    let (attempts, read) = record_claude_agents(root.path(), "currently-live-deck", 1);
+    let launches = launch_records::read_all_with_stats(root.path()).unwrap();
+    let basis = ForecastBasis {
+        read: Some(&read),
+        launches: Some(&launches),
+        switch: Switch::On,
+        store_complete: true,
+        reports_complete: true,
+    };
+    let earlier: auto_restore::RunFile = serde_json::from_value(serde_json::json!({
+        "v":1, "run":"earlier-crashed-restore", "phase":"settled",
+        "started":1, "started_ms":1, "stable":false, "stopped":null
+    }))
+    .unwrap();
+    let predict = |file: auto_restore::RunFile| {
+        auto_restore::forecast_batch_planned(
+            &basis,
+            Some(&auto_restore::NextStart {
+                store: &[file],
+                stays_live: &|_| false,
+            }),
+            &attempts,
+        )
+    };
+    let mut stable = earlier.clone();
+    stable.stable = true;
+    assert_eq!(
+        predict(stable),
+        vec![ComesBack::conversation()],
+        "control: a stable earlier restore does not hold startup"
+    );
+    let mut stopped = earlier.clone();
+    stopped.stopped = Some(auto_restore::Stopped {
+        how: "stop".into(),
+        ms: 2,
+    });
+    assert_eq!(
+        predict(stopped),
+        vec![ComesBack::conversation()],
+        "control: a gracefully stopped earlier restore does not hold startup"
+    );
+    assert_eq!(
+        predict(earlier),
+        vec![ComesBack::none(RestoreReason::AutoHeld)],
+        "an undecided restore that crashed before becoming stable holds the next start, so an unforced Stop must not rely on this conversation returning"
+    );
+}

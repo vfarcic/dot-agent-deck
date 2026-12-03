@@ -2481,6 +2481,67 @@ fn assert_person_only_from_pane(verb: &str) {
     }
 }
 
+fn assert_interrupted_housekeeping_is_person_only(verb: &str) {
+    // Run the outside-person control first, so even a RED forgery run proves
+    // the same operation was otherwise eligible and accepted.
+    for outside_person in [true, false] {
+        let mut decks = Decks::start();
+        let attempt = dispatched_unit(&decks, &format!("person-housekeeping-{verb}"));
+        let started = decks.starts().into_iter().next().unwrap();
+        let worktree = PathBuf::from(string(&started, "cwd"));
+        decks.restart();
+        let id = string(&decks.item_for(&attempt), "id");
+        let args = ["interrupted", verb, &id];
+        if outside_person {
+            let reply = decks.person(&args);
+            exit(&reply, 0);
+            decks.assert_gone_from_list(&id);
+            assert_eq!(worktree.exists(), verb == "dismiss", "{}", text(&reply));
+            eprintln!("GREEN person control: {verb}: {}", text(&reply));
+            continue;
+        }
+        let caller = decks.start_pane_with(
+            "housekeeping-caller",
+            &decks.folder("housekeeping-caller"),
+            &decks.command(),
+        );
+        let pane = string(&caller, "pane");
+        for strip_identity in [false, true] {
+            let reply = decks.pane_cli(&pane, &args, strip_identity);
+            let after = decks.list();
+            assert!(
+                reply["code"] != 0
+                    && reply["stderr"].as_str().is_some_and(|s| {
+                        s.to_lowercase().contains("refused") && s.contains("person")
+                    })
+                    && worktree.is_dir()
+                    && after["items"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|item| item["id"] == id),
+                "{verb} from a registered pane must be refused and leave the worktree and interrupted item intact (strip_identity={strip_identity}); CLI: {reply}; list: {after}; worktree exists: {}",
+                worktree.is_dir(),
+            );
+            eprintln!("GREEN pane control: {verb}, strip_identity={strip_identity}: {reply}");
+        }
+    }
+}
+
+/// Scenario: A person outside any pane dismisses an interrupted unit successfully. A registered stand-in then tries the same verb for another interrupted unit, with and without its three pane identity variables; both pane requests must be refused and leave the unit listed and its worktree intact.
+#[spec("journal/restore/160")]
+#[test]
+fn journal_restore_160_a_pane_cannot_dismiss_by_removing_its_identity() {
+    assert_interrupted_housekeeping_is_person_only("dismiss");
+}
+
+/// Scenario: A person outside any pane reclaims a clean interrupted unit successfully. A registered stand-in then tries the same verb for another interrupted unit, with and without its three pane identity variables; both pane requests must be refused and leave the unit listed and its worktree intact.
+#[spec("journal/restore/161")]
+#[test]
+fn journal_restore_161_a_pane_cannot_reclaim_by_removing_its_identity() {
+    assert_interrupted_housekeeping_is_person_only("reclaim");
+}
+
 /// Scenario: A managed stand-in runs Restore and continue for an interrupted unit, first with its valid pane caller and then with all three identity variables unset. Both requests are refused with a sentence, restore nothing, send no message and leave the interrupted item available to a person.
 #[spec("journal/restore/011")]
 #[test]
