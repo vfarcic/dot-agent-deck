@@ -2531,6 +2531,10 @@ fn restore_tui(decks: &Decks, snapshot: &str) -> common::TuiDeck {
             decks.live.hook_socket.to_string_lossy().to_string(),
         )
         .with_env(
+            "DOT_AGENT_DECK_STATE_DIR",
+            decks.state.to_string_lossy().to_string(),
+        )
+        .with_env(
             "DOT_AGENT_DECK_SESSION",
             decks.root.join(snapshot).to_string_lossy().to_string(),
         )
