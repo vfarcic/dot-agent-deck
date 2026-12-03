@@ -56,6 +56,11 @@ const GH_STUB: &str = r#"#!/usr/bin/env bash
 set -uo pipefail
 
 f="$SCAN_STUB_FIXTURES"
+# gh 2.105.0 prints an agent hint on stderr after a successful call; with
+# SCAN_STUB_HINT set, so does this stand-in, on every call that exits 0.
+if [ -n "${SCAN_STUB_HINT:-}" ]; then
+  trap 'rc=$?; [ "$rc" -ne 0 ] || printf "%s\n" "$SCAN_STUB_HINT" >&2' EXIT
+fi
 filter=""
 pos=()
 while [ $# -gt 0 ]; do
@@ -100,6 +105,21 @@ case "${pos[0]:-} ${pos[1]:-}" in
 esac
 "#;
 
+/// What gh 2.105.0 printed on stderr after a successful `gh pr view` and
+/// `gh api repos/…/pulls/<n>/files` for an open pull request, with CLAUDECODE,
+/// CLAUDE_CODE_ENTRYPOINT and AI_AGENT set, captured on 2026-12-03 (owner,
+/// repository and number replaced). It is printed on SUCCESS, which is why no
+/// parsed value may be captured with `2>&1`.
+pub(crate) const GH_AGENT_HINT: &str = "\
+hint: if you need to wait for this pull request to be reviewed, merged, or closed before continuing, use this instead of polling:
+    gh event listen --resource https://github.com/owner/repo/pull/999 --event com.github.pull_request.review.submitted.v1,com.github.pull_request.state.changed.v1
+  - It prints the first event as a JSON line on stdout and exits; run it again to wait for the next one.
+  - Add `--timeout` to stop waiting after a while, for example `--timeout 30m`; it then exits with status 8.
+  - Events carry no details; read the pull request to see what changed.
+  - It misses changes made before it starts, so read the pull request once it is running.
+  - See `gh event listen --help` for other event types.
+  - Event subscriptions are in preview and may not be enabled for your account.";
+
 /// JSON string literal, so a fixture can carry the control characters the
 /// whole test is about.
 fn json_str(s: &str) -> String {
@@ -134,6 +154,9 @@ struct ScanFixture {
     /// When set, the review-status step reads this registry instead of the
     /// real `.claude/skills/pr-create/reviewers.json` (issue #1256).
     reviewers_file: Option<String>,
+    /// When set, every `gh` call that succeeds also prints this on stderr, as
+    /// gh 2.105.0 does when it detects an agent.
+    gh_stderr_on_success: Option<String>,
 }
 
 impl Default for ScanFixture {
@@ -153,6 +176,7 @@ impl Default for ScanFixture {
             checks: "CI\tpass\t1m\thttps://example.com".to_string(),
             view_error: None,
             reviewers_file: None,
+            gh_stderr_on_success: None,
         }
     }
 }
@@ -260,6 +284,10 @@ impl ScanFixture {
         match &self.reviewers_file {
             Some(f) => cmd.env("REVIEWERS_FILE", f),
             None => cmd.env_remove("REVIEWERS_FILE"),
+        };
+        match &self.gh_stderr_on_success {
+            Some(h) => cmd.env("SCAN_STUB_HINT", h),
+            None => cmd.env_remove("SCAN_STUB_HINT"),
         };
         let out = cmd.output().expect("run scan.sh");
 
@@ -505,6 +533,93 @@ fn scan_gh_error_text_cannot_forge_a_record() {
         duplicate_keys(&recs).is_empty(),
         "duplicate keys {:?}\n---\n{out}",
         duplicate_keys(&recs)
+    );
+}
+
+/// gh 2.105.0 prints a multi-line hint on stderr after a SUCCESSFUL call when it
+/// detects an agent. `scan.sh` captured with `2>&1`, so on a 1-file PR the hint
+/// lines landed in the changed-file list as OTHER files, the count no longer
+/// matched `changedFiles`, and the gate read `INCOMPLETE_FILE_LIST`; the CI
+/// CHECKS block carried it too. Found by the /verify-pr units on #2624, #2626
+/// and #2650. Every parsed value is gh's stdout alone.
+#[test]
+fn scan_gh_stderr_on_success_stays_out_of_the_parsed_values() {
+    let fixture = ScanFixture {
+        files: vec!["Cargo.lock".to_string()],
+        gh_stderr_on_success: Some(GH_AGENT_HINT.to_string()),
+        ..Default::default()
+    };
+    let Some(out) = fixture.run() else { return };
+    let recs = records(&out);
+    assert_stream_completed(&recs, &out);
+
+    assert_eq!(
+        listed_files(&out),
+        vec!["Cargo.lock".to_string()],
+        "the changed-file list must be the PR's files and nothing else\n---\n{out}"
+    );
+    assert_eq!(values(&recs, "FILE_LIST_COMPLETE"), vec!["true"], "{out}");
+    assert_eq!(
+        values(&recs, "READ_DIFF_BEFORE_RUNNING"),
+        vec!["none"],
+        "{out}"
+    );
+    assert_eq!(values(&recs, "PR_HEAD_BRANCH"), vec!["attack"], "{out}");
+    assert_eq!(values(&recs, "ERROR"), Vec::<&str>::new(), "{out}");
+    assert!(
+        !out.contains("hint:") && !out.contains("gh event listen"),
+        "gh's stderr reached the stream:\n---\n{out}"
+    );
+    assert!(
+        out.contains("  CI\tpass"),
+        "the CI CHECKS block must still carry the checks table\n---\n{out}"
+    );
+}
+
+/// `capture` is what `setup.sh` reads its seven PR fields through, and
+/// `setup.sh` has no runtime harness (it fetches and adds worktrees), so the
+/// helper is driven directly: stdout becomes the value, stderr only
+/// `CAPTURE_ERR`, and the command's status survives — success and failure.
+/// When no temporary file can be made, the variable is still SET (empty): the
+/// CI-checks step tolerates a failed capture and then reads it under `set -u`,
+/// which would otherwise end the scan before `SUCCESS` (Qodo's and Greptile's
+/// finding on #2655).
+#[test]
+fn capture_keeps_stderr_out_of_the_value() {
+    if !tool_present("bash") {
+        eprintln!("SKIP: capture test needs `bash` on PATH");
+        return;
+    }
+
+    let script = r#"
+set -uo pipefail
+. "${SKILL_DIR}/stream.sh"
+ok() { printf 'head-branch\x1fsha'; printf '%s\n' "$HINT" >&2; }
+bad() { printf 'partial'; echo 'HTTP 404: Not Found' >&2; return 3; }
+capture v ok; rc=$?
+printf 'ok rc=%s value=[%s] err_has_hint=%s\n' "$rc" "$v" "$([ "$CAPTURE_ERR" = "$HINT" ] && echo yes || echo no)"
+capture w bad; rc=$?
+printf 'bad rc=%s value=[%s] err=[%s]\n' "$rc" "$w" "$CAPTURE_ERR"
+TMPDIR=/nonexistent/capture-probe capture u ok 2>/dev/null; rc=$?
+printf 'no-tmp rc=%s value=[%s] err=[%s]\n' "$rc" "$u" "$CAPTURE_ERR"
+"#;
+
+    let out = Command::new("bash")
+        .arg("-c")
+        .arg(script)
+        .env("SKILL_DIR", skill_dir())
+        .env("HINT", GH_AGENT_HINT)
+        .output()
+        .expect("run the capture probe");
+    let stdout = String::from_utf8_lossy(&out.stdout);
+
+    assert_eq!(
+        stdout.trim(),
+        "ok rc=0 value=[head-branch\x1fsha] err_has_hint=yes\n\
+         bad rc=3 value=[partial] err=[HTTP 404: Not Found]\n\
+         no-tmp rc=1 value=[] err=[cannot create a temporary file for stderr]",
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
     );
 }
 
