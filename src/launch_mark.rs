@@ -30,14 +30,15 @@
 //!    pane's tag; one started around the shim does not. The hook adds the
 //!    key only in a deck pane (it holds a token) and only for an agent the
 //!    deck can resume; an older hook binary adds none.
-//! 3. **The daemon decides once per spawn** ([`LaunchCheck`]), on the first
-//!    report of the agent the spawn was started as, attested to that spawn's
-//!    token. It expects a mark only of an ordinary spawn whose `PATH` it put
-//!    the installed shim first on ([`LaunchCheck::for_spawn`]); a restore or
-//!    a Start over (whose own confirmation is the check), an agent adopted
-//!    by a restarted daemon (which kept no expectation), Windows and a
-//!    daemon whose shim install failed expect nothing, and so warn of
-//!    nothing. A report with no key (an older hook binary) decides nothing
+//! 3. **The daemon decides each agent launch in a spawn** ([`LaunchCheck`]),
+//!    on the first report of the agent the spawn was started as, attested to
+//!    that spawn's token — a report that arrives before the spawn's record is
+//!    published included. It expects a mark only of an ordinary spawn whose
+//!    `PATH` it put the installed shim first on ([`LaunchCheck::for_spawn`]);
+//!    a restore or a Start over (whose own confirmation is the check), an
+//!    agent that outlived the daemon that spawned it (the next daemon holds
+//!    no record of it), Windows and a daemon whose shim install failed expect
+//!    nothing, and so warn of nothing. A report with no key (an older hook binary) decides nothing
 //!    either: no warning is preferred to a wrong one.
 //!
 //! # What it cannot see
@@ -197,11 +198,20 @@ pub fn launch_from_line(line: &str) -> Option<bool> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LaunchBoundary {
     /// The agent process started: a `SessionStart` that is not the same
-    /// process's `/clear`. Its report decides the launch afresh.
+    /// process's `/clear`, nor a start the deck's wrapper sent for the card.
+    /// Its report decides the launch afresh.
     Started,
     /// The agent process ended: a `SessionEnd` that is not the same process's
     /// `/clear`. The launch's decision goes with it.
     Ended,
+    /// A report naming the conversation it belongs to
+    /// ([`crate::event::agent_session`]), as Pi's and OpenCode's do, standing
+    /// for that id's digest. These agents report no start or end of their
+    /// own process — Pi reports its start and its shutdown as `finished`,
+    /// like a turn end — so a conversation other than the one the launch was
+    /// decided under is the next launch. Within one process the evidence is
+    /// that process's own, so a new conversation there decides the same.
+    Conversation(u64),
     /// Any other report, a conversation reset by `/clear` among them: within
     /// the launch.
     Within,
@@ -211,7 +221,10 @@ impl LaunchBoundary {
     /// The boundary `event` marks. A subagent's report never marks one, nor
     /// does Claude Code's `/clear`, which ends a conversation and starts the
     /// next in the same process ([`crate::event::CLEAR_SESSION_START_METADATA_KEY`],
-    /// [`crate::event::CLEAR_SESSION_END_METADATA_KEY`]).
+    /// [`crate::event::CLEAR_SESSION_END_METADATA_KEY`]), nor the start the
+    /// deck's wrapper sends to surface the card
+    /// ([`crate::event::AgentEvent::is_wrapper_session_start`]), which can
+    /// arrive after the agent's own first report.
     pub fn of(event: &crate::event::AgentEvent) -> Self {
         use crate::event::{
             CLEAR_SESSION_END_METADATA_KEY, CLEAR_SESSION_START_METADATA_KEY,
@@ -224,11 +237,28 @@ impl LaunchBoundary {
             event.metadata.get(key).map(String::as_str) == Some(CLEAR_SESSION_START_METADATA_VALUE)
         };
         match event.event_type {
-            EventType::SessionStart if !cleared(CLEAR_SESSION_START_METADATA_KEY) => Self::Started,
+            EventType::SessionStart
+                if !cleared(CLEAR_SESSION_START_METADATA_KEY)
+                    && !event.is_wrapper_session_start() =>
+            {
+                Self::Started
+            }
             EventType::SessionEnd if !cleared(CLEAR_SESSION_END_METADATA_KEY) => Self::Ended,
-            _ => Self::Within,
+            EventType::SessionStart | EventType::SessionEnd => Self::Within,
+            _ => crate::event::agent_session(event)
+                .map(|id| Self::Conversation(conversation_digest(id)))
+                .unwrap_or(Self::Within),
         }
     }
+}
+
+/// The digest [`LaunchBoundary::Conversation`] carries for conversation `id`:
+/// held in the daemon's memory only, so any stable hash does.
+fn conversation_digest(id: &str) -> u64 {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    id.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// What the daemon expects of the agent launches in one spawn, and what it
@@ -242,9 +272,15 @@ pub enum LaunchCheck {
     /// An ordinary spawn with the shim first on its `PATH`, with no agent
     /// launch decided: the next report that carries evidence decides.
     Awaiting,
-    /// The current launch, decided: `Some` is the reason the agent will not
-    /// come back.
-    Decided(Option<String>),
+    /// The current launch, decided.
+    Decided {
+        /// The reason the agent will not come back; `None` for a launch the
+        /// shim saw.
+        warning: Option<String>,
+        /// The digest of the conversation the launch was decided under, once
+        /// a report named one ([`LaunchBoundary::Conversation`]).
+        conversation: Option<u64>,
+    },
 }
 
 impl LaunchCheck {
@@ -295,9 +331,10 @@ impl LaunchCheck {
     /// spawn was started as when it said: another agent it starts reports
     /// under the same pane. A launch is decided by its first report carrying
     /// evidence, again by its [`LaunchBoundary::Started`] report — a new
-    /// process in the same pane — and forgotten at its
-    /// [`LaunchBoundary::Ended`] one; a conversation reset in the same process
-    /// changes nothing.
+    /// process in the same pane — or by a report of another conversation than
+    /// the one it was decided under ([`LaunchBoundary::Conversation`]), and
+    /// forgotten at its [`LaunchBoundary::Ended`] one; a conversation reset in
+    /// the same process changes nothing.
     pub fn observe(
         &mut self,
         spawned_as: Option<&AgentType>,
@@ -312,27 +349,60 @@ impl LaunchCheck {
             return false;
         }
         let before = std::mem::replace(self, Self::Awaiting);
-        *self = match (boundary, before.clone(), shimmed) {
-            (LaunchBoundary::Ended, _, _) => Self::Awaiting,
-            (LaunchBoundary::Within, Self::Decided(decided), _) => Self::Decided(decided),
-            (_, _, None) => Self::Awaiting,
-            (_, _, Some(shimmed)) => {
-                Self::Decided((!shimmed).then(|| OUTSIDE_LAUNCHER_REASON.to_string()))
-            }
+        let (decided, conversation) = match &before {
+            Self::Decided {
+                warning,
+                conversation,
+            } => (Some(warning.clone()), *conversation),
+            _ => (None, None),
         };
-        match (&before, &*self) {
+        let reported_conversation = match boundary {
+            LaunchBoundary::Conversation(id) => Some(id),
+            _ => None,
+        };
+        // A report of another conversation than the decided one is the next
+        // launch; the first conversation named is adopted by the launch.
+        let next_launch = match boundary {
+            LaunchBoundary::Started => true,
+            LaunchBoundary::Conversation(id) => conversation.is_some_and(|c| c != id),
+            LaunchBoundary::Ended | LaunchBoundary::Within => false,
+        };
+        *self = match (boundary, decided, shimmed) {
+            (LaunchBoundary::Ended, _, _) => Self::Awaiting,
+            (_, Some(warning), _) if !next_launch => Self::Decided {
+                warning,
+                conversation: conversation.or(reported_conversation),
+            },
+            (_, _, None) => Self::Awaiting,
+            (_, _, Some(shimmed)) => Self::Decided {
+                warning: (!shimmed).then(|| OUTSIDE_LAUNCHER_REASON.to_string()),
+                conversation: reported_conversation,
+            },
+        };
+        match (before.shown(), self.shown()) {
             (before, after) if before == after => false,
-            (_, Self::Decided(_)) => true,
-            (before, _) => before.warning().is_some(),
+            (_, Some(_)) => true,
+            (before, None) => before.flatten().is_some(),
         }
+    }
+
+    /// What clients are told of the current launch: `None` while undecided,
+    /// else its warning.
+    fn shown(&self) -> Option<Option<&str>> {
+        match self {
+            Self::Decided { warning, .. } => Some(warning.as_deref()),
+            _ => None,
+        }
+    }
+
+    /// Whether the current launch is decided.
+    pub fn is_decided(&self) -> bool {
+        self.shown().is_some()
     }
 
     /// The reason the agent will not come back after a restart, if decided so.
     pub fn warning(&self) -> Option<&str> {
-        match self {
-            Self::Decided(warning) => warning.as_deref(),
-            _ => None,
-        }
+        self.shown().flatten()
     }
 }
 
@@ -530,7 +600,7 @@ mod tests {
         );
         assert_eq!(check, LaunchCheck::Awaiting);
         assert!(check.observe(None, &claude, Some(true), Started));
-        assert_eq!(check, LaunchCheck::Decided(None));
+        assert!(check.is_decided() && check.warning().is_none());
         assert!(
             !check.observe(None, &claude, Some(true), Ended),
             "an unwarned exit has nothing to clear"
@@ -548,7 +618,7 @@ mod tests {
             !check.observe(Some(&AgentType::Codex), &claude, Some(false), Ended),
             "another agent's end is not this launch's"
         );
-        assert_eq!(check, LaunchCheck::Decided(None));
+        assert!(check.is_decided() && check.warning().is_none());
     }
 
     /// Scenario: Claude Code's `/clear` sends an end and a start for a new conversation from the same process; neither is a launch boundary, so a warning survives it, while a plain end or start is one, and a subagent's report never is.
@@ -606,7 +676,10 @@ mod tests {
         );
 
         let claude = AgentType::ClaudeCode;
-        let mut check = LaunchCheck::Decided(Some(OUTSIDE_LAUNCHER_REASON.to_string()));
+        let mut check = LaunchCheck::Decided {
+            warning: Some(OUTSIDE_LAUNCHER_REASON.to_string()),
+            conversation: None,
+        };
         let end = of(
             EventType::SessionEnd,
             &[(CLEAR_SESSION_END_METADATA_KEY, "clear")],

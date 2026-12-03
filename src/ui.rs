@@ -3857,8 +3857,14 @@ fn seed_hydrated_card(st: &mut crate::state::AppState, h: &HydratedPane) {
         h.live.as_ref(),
         h.incarnation.clone(),
     );
-    // PRD #1790 PR C.
-    st.seed_restore_warning(&h.pane_id, &h.agent_id, h.restore_warning.as_deref());
+    // PRD #1790 PR C: the listing can be older than a decision the stream
+    // already delivered, which stands.
+    st.seed_hydrated_restore_warning(
+        &h.pane_id,
+        &h.agent_id,
+        h.restore_warning.as_deref(),
+        &h.incarnation,
+    );
 }
 
 /// PRD #76 M2.12: partition hydrated daemon panes into dashboard /

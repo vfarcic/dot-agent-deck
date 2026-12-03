@@ -288,7 +288,10 @@ pub fn installed_dir() -> Option<PathBuf> {
 /// ordinary launch runs the real `name` on its own, found on `PATH` past
 /// `dir`, past the script itself and past any deck's shim script (told by its
 /// second line, read with the shell's own `read`, as the fallback cannot count
-/// on any program but the shell), so it can never come back to a shim; it
+/// on any program but the shell), so it can never come back to a shim. `PATH`
+/// is split with a colon appended (held in a variable, as only an expansion is
+/// split), since field splitting drops a final empty entry, which names the
+/// current directory as a leading one does; it
 /// carries no launch mark, so the deck warns that the agent will not come
 /// back. A restore's or a Start over's request ([`RESUME_ENV_KEYS`],
 /// [`FRESH_ENV_KEYS`]) fails closed instead, as it would run the agent without
@@ -312,8 +315,8 @@ fn script(deck: &str, dir: &str, name: &str) -> String {
          \x20 case \"{requested}\" in ?*)\n\
          \x20   printf 'dot-agent-deck: %s: the deck executable %s is gone, so this restore cannot run\\n' {name} {deck} >&2; exit 127;;\n\
          \x20 esac\n\
-         \x20 set -f; IFS=:\n\
-         \x20 for d in $PATH; do\n\
+         \x20 set -f; IFS=:; p=\"$PATH:\"\n\
+         \x20 for d in $p; do\n\
          \x20   d=${{d:-.}}; c=\"$d/{name}\"\n\
          \x20   [ \"$d\" != {dir} ] && [ -f \"$c\" ] && [ -x \"$c\" ] && ! [ \"$c\" -ef \"$0\" ] || continue\n\
          \x20   l1=; l2=; {{ IFS= read -r l1 && [ \"$l1\" = '#!/bin/sh' ] && IFS= read -r l2; }} < \"$c\" 2>/dev/null\n\

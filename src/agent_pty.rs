@@ -5038,7 +5038,7 @@ pub struct AgentRecord {
     ///
     /// `None` for an agent the deck saw come through its launcher, one it
     /// has not decided about yet or cannot judge (a restore, a Start over, an
-    /// agent a restarted daemon adopted, an older hook binary, Windows, a
+    /// older hook binary, Windows, a
     /// failed shim install, an agent it cannot resume), and from a daemon
     /// predating the field. Additive and optional, so no `PROTOCOL_VERSION`
     /// bump: an older client ignores it.
@@ -11127,6 +11127,13 @@ struct RegistryInner {
     /// [`Self::pending_spawns`] attests with, by pre-allocated agent id, from
     /// the reservation that mints its token until its record carries them.
     pending_facts: HashMap<String, crate::hook_provenance::AttestFacts>,
+    /// PRD #1790 PR C: the launch check of every spawn in
+    /// [`Self::pending_spawns`] — what its spawn type is and what it expects
+    /// of the agent's launch — by pre-allocated agent id, from just before
+    /// its fork until its record carries it. A hook its token attests can
+    /// arrive before the record is published, and a launch decided by that
+    /// first report must not be lost at publication.
+    pending_launch_checks: HashMap<String, (Option<AgentType>, crate::launch_mark::LaunchCheck)>,
     /// PRD #1666 part 3, round 5 (plan D7): what each reserved respawn
     /// successor's reader waits on at its EOF, by its agent id. Taken by the
     /// reader; dropped with a reservation that is given up.
@@ -11322,6 +11329,7 @@ impl<'a> SpawnReservation<'a> {
             inner.pending_spawn_dirs.remove(&id);
             inner.pending_busy.remove(&id);
             inner.pending_facts.remove(&id);
+            inner.pending_launch_checks.remove(&id);
             inner.replacement_waits.remove(&id);
             if let Some(pane) = inner.pending_turned.remove(&id) {
                 inner.abandoned_turns.push((pane, id));
@@ -11987,6 +11995,7 @@ impl AgentPtyRegistry {
                 pending_busy: HashSet::new(),
                 pending_turned: HashMap::new(),
                 pending_facts: HashMap::new(),
+                pending_launch_checks: HashMap::new(),
                 replacement_waits: HashMap::new(),
                 abandoned_turns: Vec::new(),
                 turn_seq: 0,
@@ -16302,10 +16311,17 @@ impl AgentPtyRegistry {
         );
         // PRD #1790 PR C: whether this launch should pass the launch shim,
         // read from the environment the child gets.
+        // Held with the reservation from before the fork, so a first report
+        // that arrives before publication decides it (see
+        // [`RegistryInner::pending_launch_checks`]).
         let launch_check = crate::launch_mark::LaunchCheck::for_spawn(
             &opts.env,
             std::env::var("PATH").ok().as_deref(),
             crate::telemetry::shim::installed_dir().as_deref(),
+        );
+        self.inner.lock().pending_launch_checks.insert(
+            preallocated_id.clone(),
+            (spawn_agent_type.clone(), launch_check),
         );
         // Issue #1602: the configured command, before `spawn` wraps it.
         let spawn_command = opts
@@ -16660,6 +16676,13 @@ impl AgentPtyRegistry {
         let attest_facts = inner
             .pending_facts
             .remove(&preallocated_id)
+            .unwrap_or_default();
+        // PRD #1790 PR C: the launch check, with whatever a report attested
+        // before publication decided of it.
+        let launch_check = inner
+            .pending_launch_checks
+            .remove(&preallocated_id)
+            .map(|(_, check)| check)
             .unwrap_or_default();
         reservation.publish_locked(&mut inner);
         // Issue #424 H3: this agent is the pane's new occupant, so whatever the
@@ -21329,21 +21352,34 @@ impl AgentPtyRegistry {
         boundary: crate::launch_mark::LaunchBoundary,
     ) -> Option<crate::launch_mark::RestoreWarningNotice> {
         let mut inner = self.inner.lock();
-        let agent = inner.agents.get_mut(id)?;
-        if agent.exited.load(Ordering::SeqCst) {
-            return None;
-        }
-        let spawned_as = agent.spawn_agent_type.clone();
-        if !agent
-            .launch_check
-            .observe(spawned_as.as_ref(), reported, shimmed, boundary)
-        {
+        let inner = &mut *inner;
+        // A spawn not yet published keeps its check with its reservation
+        // ([`RegistryInner::pending_launch_checks`]); its token is accepted
+        // from the instant it is minted.
+        let (pane_id, spawned_as, check) = if let Some(agent) = inner.agents.get_mut(id) {
+            if agent.exited.load(Ordering::SeqCst) {
+                return None;
+            }
+            (
+                agent.pane_id_env.clone(),
+                agent.spawn_agent_type.clone(),
+                &mut agent.launch_check,
+            )
+        } else {
+            let (spawned_as, check) = inner.pending_launch_checks.get_mut(id)?;
+            (
+                inner.pending_spawns.get(id).cloned().flatten(),
+                spawned_as.clone(),
+                check,
+            )
+        };
+        if !check.observe(spawned_as.as_ref(), reported, shimmed, boundary) {
             return None;
         }
         Some(crate::launch_mark::RestoreWarningNotice {
-            pane_id: agent.pane_id_env.clone()?,
+            pane_id: pane_id?,
             agent_id: id.to_string(),
-            restore_warning: agent.launch_check.warning().map(str::to_string),
+            restore_warning: check.warning().map(str::to_string),
         })
     }
 
