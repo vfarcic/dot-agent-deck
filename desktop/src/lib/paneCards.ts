@@ -9,7 +9,10 @@ import type { EndedRole } from "../types";
  * answers and action icons, its reference badges, and the pane header's
  * previous, next and Next needing you.
  */
-export type PaneCardControls = Pick<VoiceActionContext, "runCardAction" | "openCardReference" | "stepAgentCard"> & Partial<Pick<VoiceActionContext, "reportRefused" | "openCardActionsEditor">>;
+export type PaneCardControls = Pick<VoiceActionContext, "runCardAction" | "openCardReference" | "stepAgentCard"> & Partial<Pick<VoiceActionContext, "reportRefused" | "openCardActionsEditor">> & {
+  /** Issue #2620 — cancel a press of the card's the deck has not typed yet, on its deck, by the delivery id the card lists. Answers why not, or `undefined`. */
+  cancelPress?: (deckId: string, deliveryId: string) => Promise<string | undefined>;
+};
 
 /**
  * PR #2491 decision 2026-11-25 — what the agent pane needs from the

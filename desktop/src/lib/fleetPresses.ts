@@ -1,4 +1,5 @@
 import type { FleetDelivery, FleetViews } from "../types";
+import { FLEET_MESSAGE_SOURCE_ID } from "../components/FleetView";
 import { FLEET_LIMITS } from "./fleetLimits";
 import { createFleetMessageStore, type FleetMessageStore } from "./fleetMessages";
 
@@ -34,6 +35,44 @@ interface FleetPress extends FleetControlIdentity {
    * listing the desktop keeps can show.
    */
   earlierRequestIds?: string[];
+  /**
+   * Issue #2620 — its unanswered send went the typed way: Check again asks
+   * the deck about it by its request id, and it offers no "I checked, clear
+   * this" while the deck can still answer for it.
+   */
+  typed?: boolean;
+  /** Issue #2620 (review D1) — the daemon process the press went to, when the listing named it: Check again asks that process only. */
+  incarnation?: string;
+  /**
+   * Issue #2620 (review D1) — Check again asked the deck and it could not
+   * say whether the press was sent: it no longer knows it (`unknown`), it
+   * restarted since (`restarted`), or it cannot be asked (`unsupported`).
+   * The press stays unconfirmed; only the user's Press again, a new press,
+   * sends its text.
+   */
+  forgotten?: FleetForgotten;
+}
+
+/** Issue #2620 (review D1) — why Check again could not say whether a press or message was sent. */
+export type FleetForgotten = "unknown" | "restarted" | "unsupported";
+
+/**
+ * Issue #2620 — a press or message the deck's last listing showed waiting to
+ * be typed, which the listing of the daemon process that replaced it does not
+ * show. It stays unconfirmed (review D6): the desktop saw it waiting, not
+ * that it was still waiting when that daemon exited, so it may have been
+ * typed in between and the new daemon cannot say. Kept until the user
+ * dismisses it, presses or sends it again, or the deck goes.
+ */
+export interface FleetLostPress {
+  deckId: string;
+  dispatcherPaneId: string;
+  requestId: string;
+  /** The control it pressed (or the message field's id): Press again prefers the control of the same id in the view now shown. */
+  sourceComponentId: string;
+  text: string;
+  /** A message from the "Message the dispatcher" field rather than a button's press. */
+  message: boolean;
 }
 
 /**
@@ -62,14 +101,18 @@ export interface FleetPressStore {
   ofControl: (control: FleetControlIdentity) => FleetPress[];
   /** Every press, oldest first. */
   all: () => FleetPress[];
-  /** A new press, `sending`. */
-  start: (control: FleetControlIdentity, requestId: string, text: string, values: Values) => FleetPress;
+  /**
+   * A new press, `sending`. Issue #2620 — Check again starts the unconfirmed
+   * press again under its own request id: it replaces that press, and keeps
+   * the request ids it stands for (`earlierRequestIds`).
+   */
+  start: (control: FleetControlIdentity, requestId: string, text: string, values: Values, earlierRequestIds?: readonly string[], incarnation?: string) => FleetPress;
   /** The deck sent it: it, and every earlier uncertain press of its control and text, are settled. */
   sent: (press: FleetPress) => void;
   /** The deck refused it: nothing was sent. */
   refused: (press: FleetPress) => void;
-  /** Its answer was not read: it may have been sent. */
-  unanswered: (press: FleetPress) => void;
+  /** Its answer was not read: it may have been sent. `typed` when the send went the typed way (issue #2620); `forgotten` when Check again could not tell (review D1). */
+  unanswered: (press: FleetPress, typed?: boolean, forgotten?: FleetForgotten) => void;
   /** The user checked and clears the control's uncertain presses; answers whether there were any. Sends nothing. */
   dismiss: (control: FleetControlIdentity) => boolean;
   /**
@@ -108,7 +151,18 @@ export interface FleetPressStore {
   lineStarted: (control: FleetControlIdentity, text: string) => number;
   /** A send answered: its line is shown only while it is still the control's latest send. */
   lineAnswered: (control: FleetControlIdentity, turn: number, line: string | undefined) => void;
+  /**
+   * Issue #2620 — the presses and messages last seen waiting before their
+   * deck's daemon restarted, unconfirmed ({@link FleetLostPress}), oldest
+   * first.
+   */
+  lost: () => readonly FleetLostPress[];
+  /** The user checked one, or pressed or sent it again: it goes. Sends nothing. */
+  dismissLost: (deckId: string, requestId: string) => void;
 }
+
+/** Issue #2620 — past this many presses last seen waiting before a restart, the oldest go first. */
+const LOST_KEPT = 32;
 
 /** The key of one control. */
 function fleetControlKey(control: FleetControlIdentity): string {
@@ -129,6 +183,9 @@ export function createFleetPressStore(): FleetPressStore {
     taken.set(key, { control: entry.control, requestIds: ids, failures: new Map([...entry.failures].filter(([id]) => ids.includes(id))) });
   };
   const messages = createFleetMessageStore();
+  /* Issue #2620 — per deck, the daemon process its last listing came from and what that listing showed waiting; and what was last seen waiting before a restart. */
+  const waiting = new Map<string, { incarnation: string; open: Map<string, FleetLostPress> }>();
+  let lostPresses: readonly FleetLostPress[] = [];
   const lines = new Map<string, { control: FleetControlIdentity; turn: number; text: string; line?: string }>();
   const listeners = new Set<() => void>();
   let changes = 0;
@@ -174,9 +231,9 @@ export function createFleetPressStore(): FleetPressStore {
     version: () => changes,
     ofControl,
     all: () => [...presses.values()].sort((a, b) => a.seq - b.seq),
-    start: (control, requestId, text, values) => {
+    start: (control, requestId, text, values, earlierRequestIds, incarnation) => {
       seq += 1;
-      const press: FleetPress = { deckId: control.deckId, pane: control.pane, agentId: control.agentId, viewId: control.viewId, revision: control.revision, sourceComponentId: control.sourceComponentId, requestId, text, values, state: "sending", seq };
+      const press: FleetPress = { deckId: control.deckId, pane: control.pane, agentId: control.agentId, viewId: control.viewId, revision: control.revision, sourceComponentId: control.sourceComponentId, requestId, text, values, state: "sending", seq, ...(earlierRequestIds !== undefined && earlierRequestIds.length > 0 ? { earlierRequestIds: [...earlierRequestIds] } : {}), ...(incarnation !== undefined ? { incarnation } : {}) };
       presses.set(requestId, press);
       changed();
       return press;
@@ -190,7 +247,7 @@ export function createFleetPressStore(): FleetPressStore {
     refused: (press) => {
       if (held(press) && presses.delete(press.requestId)) changed();
     },
-    unanswered: (press) => {
+    unanswered: (press, typed = false, forgotten) => {
       const now = held(press);
       if (!now || now.state === "uncertain") return;
       /* One unconfirmed press per control and text (round 16): the earlier
@@ -204,7 +261,7 @@ export function createFleetPressStore(): FleetPressStore {
         presses.delete(id);
       }
       const kept = [...earlier, ...(now.earlierRequestIds ?? [])].slice(-FLEET_LIMITS.deliveries);
-      presses.set(press.requestId, { ...now, state: "uncertain", ...(kept.length > 0 ? { earlierRequestIds: kept } : {}) });
+      presses.set(press.requestId, { ...now, state: "uncertain", ...(kept.length > 0 ? { earlierRequestIds: kept } : {}), ...(typed ? { typed: true } : {}), ...(forgotten !== undefined ? { forgotten } : {}) });
       changed();
     },
     dismiss: (control) => {
@@ -273,6 +330,35 @@ export function createFleetPressStore(): FleetPressStore {
           if (entry.line !== undefined) dirty = true;
         }
       }
+      /* Issue #2620 — what each deck's listing shows waiting to be typed, and, when the deck's daemon process changed, what it showed waiting before that the new one does not list: the restart may have dropped it, or it may have been typed after that listing (review D6), so it stays unconfirmed. */
+      if (decks !== undefined) {
+        for (const deckId of [...waiting.keys()]) if (!decks.has(deckId)) waiting.delete(deckId);
+        const kept = lostPresses.filter((entry) => decks.has(entry.deckId));
+        if (kept.length !== lostPresses.length) {
+          lostPresses = kept;
+          dirty = true;
+        }
+      }
+      for (const [deckId, views] of Object.entries(fleetViews ?? {})) {
+        if (views.incarnation === undefined) continue;
+        const listed = new Set(views.dispatchers.flatMap((row) => row.deliveries.map((delivery) => delivery.requestId)));
+        const before = waiting.get(deckId);
+        if (before !== undefined && before.incarnation !== views.incarnation) {
+          const dropped = [...before.open.values()].filter((entry) => !listed.has(entry.requestId) && !lostPresses.some((other) => other.deckId === deckId && other.requestId === entry.requestId));
+          if (dropped.length > 0) {
+            lostPresses = [...lostPresses, ...dropped].slice(-LOST_KEPT);
+            dirty = true;
+          }
+        }
+        const open = new Map<string, FleetLostPress>();
+        for (const row of views.dispatchers) {
+          for (const delivery of row.deliveries) {
+            if (delivery.typedState !== "waiting") continue;
+            open.set(delivery.requestId, { deckId, dispatcherPaneId: row.dispatcherPaneId, requestId: delivery.requestId, sourceComponentId: delivery.sourceComponentId, text: delivery.text, message: delivery.sourceComponentId === FLEET_MESSAGE_SOURCE_ID });
+          }
+        }
+        waiting.set(deckId, { incarnation: views.incarnation, open });
+      }
       if (dirty) changed();
       messages.reconcile(fleetViews, decks);
     },
@@ -293,6 +379,13 @@ export function createFleetPressStore(): FleetPressStore {
       const entry = lines.get(key);
       if (entry?.turn !== turn || entry.line === line) return;
       lines.set(key, { control, turn, text: entry.text, ...(line === undefined ? {} : { line }) });
+      changed();
+    },
+    lost: () => lostPresses,
+    dismissLost: (deckId, requestId) => {
+      const kept = lostPresses.filter((entry) => entry.deckId !== deckId || entry.requestId !== requestId);
+      if (kept.length === lostPresses.length) return;
+      lostPresses = kept;
       changed();
     },
   };

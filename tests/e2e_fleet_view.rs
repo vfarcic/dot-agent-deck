@@ -551,13 +551,25 @@ fn fleet_view_send_004_unowned_agents_exclude_dispatchers_and_units() {
     }
 }
 
-/// Scenario: Leave a dispatcher and its unit running without opening Fleet, polling only ListFleetViews for three seconds. Their inbox histories and captured input bytes stay unchanged and the daemon runs no additional gh lookups.
+/// Scenario: Wait for a dispatcher's start notice and fetch it before leaving the dispatcher and its unit running without opening Fleet. Polling only ListFleetViews for three seconds leaves their inbox histories and captured input bytes unchanged and runs no additional gh lookups.
 #[test]
 #[spec("fleet-view/cost/001")]
 fn fleet_view_cost_001_listing_without_opening_sends_nothing() {
     let mut test = FleetDeck::new(&[]);
     let dispatcher = test.dispatcher("fleet-dispatcher");
     let unit = test.unit(&dispatcher);
+    // The unit can become observable before dispatch posts its start notice.
+    // Settle that asynchronous setup mail before measuring Fleet's traffic.
+    assert!(
+        common::wait_until(common::load_scaled(WAIT), || {
+            messages(&test, &dispatcher)
+                .iter()
+                .any(|message| message["provenance"]["phase"] == "started")
+        }),
+        "dispatch must post its start notice before the observation window: {:?}",
+        messages(&test, &dispatcher)
+    );
+    inbox::fetch(&test.daemon, &dispatcher, true);
     let before_ids = [ids(&test, &dispatcher), ids(&test, &unit)];
     let initial = messages(&test, &dispatcher);
     assert_eq!(
@@ -961,12 +973,23 @@ fn fleet_view_request_003_unanswered_marker_clears_on_publication() {
     assert_eq!(ids(&test, &dispatcher), after_request);
 }
 
-/// Scenario: Press a PromptButton containing punctuation, Unicode and a newline, then retry the same request id. The dispatcher's inbox receives that unchanged text once with a final request to send an updated view after acting, while the fleet listing keeps only the shown text and tracks delivery through acknowledgement.
+/// Scenario: Against a daemon advertising typed presses, use the legacy fleet-control verb to press a PromptButton containing punctuation, Unicode and a newline, then retry its request id. The dispatcher's inbox receives that unchanged text once with a final updated-view request, while the listing tracks acknowledgement.
 #[test]
 #[spec("fleet-view/control/001")]
 fn fleet_view_control_001_exact_text_delivery_and_request_id_dedupe() {
     let test = FleetDeck::new(&[]);
     let dispatcher = test.dispatcher("fleet-dispatcher");
+    let hello = inbox::attach(
+        &test.daemon,
+        json!({"op":"hello", "client_version":dot_agent_deck::daemon_protocol::PROTOCOL_VERSION}),
+    );
+    assert!(
+        hello["capabilities"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("typed-presses")),
+        "new daemon: {hello}"
+    );
     let other = test.dispatcher("other-dispatcher");
     accepted(&test, &dispatcher, &view(), 1);
     let before = ids(&test, &dispatcher);
@@ -1039,7 +1062,7 @@ fn fleet_view_control_001_exact_text_delivery_and_request_id_dedupe() {
     );
 }
 
-/// Scenario: Send a message containing Unicode, punctuation and a newline to one dispatcher, then retry its request id. Its marked body asks for an updated view and reaches only that dispatcher once, acknowledgement updates the ledger, and blank messages are refused. Sending the message preserves the dispatcher's remembered catalog version.
+/// Scenario: Against a daemon advertising typed presses, send a message through the legacy send-fleet-view-message verb and retry its request id. Its marked body reaches only that dispatcher's inbox once and acknowledgement updates the ledger; blank messages are refused and sending preserves the remembered catalog version.
 #[test]
 #[spec("fleet-view/message/001")]
 fn fleet_view_message_001_exact_targeted_message_tracks_acknowledgement() {
@@ -1144,7 +1167,11 @@ fn fleet_view_message_001_exact_targeted_message_tracks_acknowledgement() {
         json!({"op":"hello", "client_version":dot_agent_deck::daemon_protocol::PROTOCOL_VERSION}),
     );
     assert_eq!(hello["ok"], true, "Hello: {hello}");
-    for capability in ["fleet-view-message", "fleet-view-catalog-versions"] {
+    for capability in [
+        "fleet-view-message",
+        "fleet-view-catalog-versions",
+        "typed-presses",
+    ] {
         assert!(
             hello["capabilities"]
                 .as_array()

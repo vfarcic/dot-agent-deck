@@ -2946,6 +2946,15 @@ pub struct FleetViewsDto {
     /// no process, whose messages are then refused.
     #[serde(skip_serializing_if = "Incarnation::is_unnamed")]
     pub incarnation: Incarnation,
+    /// Issue #2620 (PR #2639 review): whether this deck's daemon advertises
+    /// `typed-presses`, so a PromptButton press is typed into the
+    /// dispatcher's input box (or handed to its integration) rather than
+    /// posted to its inbox. Only then does the webview refuse a button whose
+    /// text would start with `/`, `!` or `#`; against an older daemon the
+    /// press goes the inbox way, framed as a message, as it did before.
+    /// Absent (false) from an older daemon.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub typed_presses: bool,
 }
 
 /// PRD #2557: one dispatcher's row of a [`FleetViewsDto`].
@@ -3001,6 +3010,101 @@ pub struct FleetDeliveryDto {
     /// which no component of a view may have, and the revision shown when it
     /// was sent.
     pub revision: u64,
+    /// Issue #2620: how the press reached the dispatcher (`typed`, `native`
+    /// or `inbox`); absent for a press made with an inbox verb.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route: Option<String>,
+    /// Issue #2620 (ruling 1): on the inbox route, why the press was not
+    /// typed or handed to the dispatcher's integration
+    /// (`integration_outdated`, `integration_not_connected`,
+    /// `no_input_signal`, `screen_not_recognised`), as the daemon spells it.
+    /// A word this build does not know reads `unknown`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inbox_reason: Option<String>,
+    /// Issue #2620: the typed or native route's state (`waiting`, `typing`,
+    /// `delivered`, `unconfirmed`, `failed`, `cancelled`), why it waits, and
+    /// why it failed, as the daemon spells them. A word this build does not
+    /// know reads `unknown`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub typed_state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wait_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fail_reason: Option<String>,
+    /// Issue #2620: exactly what is typed, or handed to the dispatcher's
+    /// integration: the shown text and the line asking for an updated view.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub typed_text: Option<String>,
+}
+
+/// Issue #2620: a typed-delivery word as the daemon spells it on the wire
+/// (`agent_busy`), or `unknown` for one an older build of this crate decoded
+/// as unknown.
+fn typed_word<T: Serialize>(value: &Option<T>) -> Option<String> {
+    value.as_ref().map(|value| {
+        serde_json::to_value(value)
+            .ok()
+            .and_then(|value| value.as_str().map(str::to_string))
+            .unwrap_or_else(|| "unknown".to_string())
+    })
+}
+
+/// Issue #2620 (review D1): [`TypedPressStatusDto::outcome`] when the deck
+/// took the press: Check again settles it as sent.
+pub const TYPED_STATUS_ACCEPTED: &str = "accepted";
+/// The deck refused the press: nothing was sent.
+pub const TYPED_STATUS_REFUSED: &str = "refused";
+/// The deck holds no answer for the press: it never took it, or it no
+/// longer remembers it, so whether it was sent cannot be told.
+pub const TYPED_STATUS_UNKNOWN: &str = "unknown";
+/// The deck restarted since the press: what it knew of it is gone.
+pub const TYPED_STATUS_RESTARTED: &str = "restarted";
+/// The deck's daemon cannot be asked about a press (it predates typed
+/// presses).
+pub const TYPED_STATUS_UNSUPPORTED: &str = "unsupported";
+
+/// Issue #2620 (review D1): what Check again learned about one press, by
+/// its request id, from a lookup that sends nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TypedPressStatusDto {
+    /// One of the `TYPED_STATUS_*` words.
+    pub outcome: String,
+    /// The deck's reason for a refusal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// The press's typed state now, as the daemon spells it, when the deck
+    /// still holds its delivery.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub typed_state: Option<String>,
+}
+
+impl TypedPressStatusDto {
+    /// An answer that is only its outcome.
+    pub fn outcome(outcome: &str) -> Self {
+        TypedPressStatusDto {
+            outcome: outcome.to_string(),
+            message: None,
+            typed_state: None,
+        }
+    }
+
+    /// The daemon's answer to `typed-press-status`.
+    pub fn from_result(result: &dot_agent_deck::typed_delivery::TypedPressResult) -> Self {
+        use dot_agent_deck::typed_delivery::{OUTCOME_ACCEPTED, OUTCOME_REFUSED};
+        let outcome = match result.outcome.as_str() {
+            OUTCOME_ACCEPTED => TYPED_STATUS_ACCEPTED,
+            OUTCOME_REFUSED => TYPED_STATUS_REFUSED,
+            _ => TYPED_STATUS_UNKNOWN,
+        };
+        TypedPressStatusDto {
+            outcome: outcome.to_string(),
+            message: (outcome == TYPED_STATUS_REFUSED)
+                .then(|| result.message.clone().map(safe_message))
+                .flatten(),
+            typed_state: typed_word(&result.state),
+        }
+    }
 }
 
 /// PRD #2557: the daemon's answer to `request_fleet_view`.
@@ -3348,9 +3452,11 @@ impl FleetViewsDto {
         endpoint: &Endpoint,
         list: dot_agent_deck::fleet_view_store::FleetViewList,
         incarnation: Incarnation,
+        typed_presses: bool,
     ) -> Self {
         Self {
             incarnation,
+            typed_presses,
             ..Self::admit(deck_wire_id(endpoint), list)
         }
     }
@@ -3381,6 +3487,7 @@ impl FleetViewsDto {
                 .take(FLEET_MAX_UNOWNED_AGENTS)
                 .collect(),
             incarnation: Incarnation::UNNAMED,
+            typed_presses: false,
         }
     }
 }
@@ -3470,6 +3577,16 @@ impl FleetDispatcherDto {
                         String::new()
                     },
                     revision: delivery.revision,
+                    route: typed_word(&delivery.typed.route),
+                    inbox_reason: typed_word(&delivery.typed.inbox_reason),
+                    typed_state: typed_word(&delivery.typed.typed_state),
+                    wait_reason: typed_word(&delivery.typed.wait_reason),
+                    fail_reason: typed_word(&delivery.typed.fail_reason),
+                    typed_text: delivery
+                        .typed
+                        .typed_text
+                        .as_deref()
+                        .map(|text| fleet_clamp(text, MAX_SENT_TEXT_CHARS + 200)),
                 })
                 .collect(),
         })
@@ -7219,6 +7336,19 @@ mod fleet_view_dto_tests {
         assert_eq!(row["deliveries"][0]["sourceComponentId"], "go");
         assert_eq!(row["deliveries"][0]["sentAt"], "2026-11-28T13:20:00Z");
         assert_eq!(wire["unownedAgents"], json!(["p9"]));
+        assert!(
+            wire.get("typedPresses").is_none(),
+            "a deck not known to advertise typed-presses names nothing"
+        );
+        let typed = FleetViewsDto {
+            typed_presses: true,
+            ..dto
+        };
+        assert_eq!(
+            serde_json::to_value(&typed).unwrap()["typedPresses"],
+            true,
+            "issue #2620: the webview refuses a leading /, ! or # only for such a deck"
+        );
     }
 
     /// A view with `components` and the data-model values `data`, as a
@@ -7397,6 +7527,55 @@ mod fleet_view_dto_tests {
     /// The catalog's own example view, which the deck's validator accepts.
     fn example_view() -> serde_json::Value {
         serde_json::from_str(dot_agent_deck::fleet_view::EXAMPLE_VIEW).unwrap()
+    }
+
+    /// Issue #2620: a press the deck typed carries its route, typed state,
+    /// wait and fail reasons and typed text to the webview in camelCase, a
+    /// word a newer daemon names reads `unknown`, and a press made with an
+    /// inbox verb carries none of them.
+    #[test]
+    fn a_typed_press_carries_its_route_and_state_to_the_webview() {
+        let list = listing(
+            serde_json::Value::Null,
+            json!([
+                {"request_id": "r1", "source_component_id": "go", "text": "Merge it",
+                 "sent_at": "2026-11-28T13:20:00Z", "state": "queued", "message_id": "t-1", "revision": 1,
+                 "route": "typed", "typed_state": "waiting", "wait_reason": "agent_busy",
+                 "typed_text": "Merge it\nAfter acting on this press, send an updated fleet view with dot-agent-deck fleet send."},
+                {"request_id": "r2", "source_component_id": "go", "text": "Hold it",
+                 "sent_at": "2026-11-28T13:21:00Z", "state": "not_delivered", "message_id": "t-2", "revision": 1,
+                 "route": "typed", "typed_state": "failed", "fail_reason": "a_reason_from_a_newer_deck"},
+                {"request_id": "r3", "source_component_id": "go", "text": "Old",
+                 "sent_at": "2026-11-28T13:22:00Z", "state": "queued", "message_id": "m-3", "revision": 1},
+                {"request_id": "r4", "source_component_id": "go", "text": "To the inbox",
+                 "sent_at": "2026-11-28T13:23:00Z", "state": "queued", "message_id": "m-4", "revision": 1,
+                 "route": "inbox", "inbox_reason": "integration_outdated"}
+            ]),
+        );
+        let (wire, _) = admitted(list);
+        let deliveries = wire["dispatchers"][0]["deliveries"].as_array().unwrap();
+        assert_eq!(deliveries[3]["route"], "inbox");
+        assert_eq!(deliveries[3]["inboxReason"], "integration_outdated");
+        assert!(deliveries[0].get("inboxReason").is_none());
+        assert_eq!(deliveries[0]["route"], "typed");
+        assert_eq!(deliveries[0]["typedState"], "waiting");
+        assert_eq!(deliveries[0]["waitReason"], "agent_busy");
+        assert!(
+            deliveries[0]["typedText"]
+                .as_str()
+                .unwrap()
+                .starts_with("Merge it\n")
+        );
+        assert_eq!(deliveries[1]["failReason"], "unknown");
+        for field in [
+            "route",
+            "typedState",
+            "waitReason",
+            "failReason",
+            "typedText",
+        ] {
+            assert!(deliveries[2].get(field).is_none(), "{field}");
+        }
     }
 
     /// One dispatcher's listing, with `view` and `deliveries` as given.

@@ -1,13 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
-import { FLEET_CONTROL_UNCERTAIN, FLEET_MESSAGE_UNCONFIRMED, comparableText, fleetDecisionOf, fleetDecisionTaken, fleetDecisionWaiting, fleetItemsOnScreen, fleetPressUncertain, comparableWords, cutRefusal, fitsCutText, fleetControlsOnScreen, fleetPickersOnScreen, fleetReferenceOf, fleetReferencesOnScreen, parseFleetView, parsedFleetView, partialMatchRefusal, resolveFleetPick, sameWords, symbolRefusal, voiceUnsaidSymbol, wholeWordsWithin, type FleetControlOnScreen, type FleetControlValues, type FleetDecisionState, type FleetDeckControls, type FleetItemOpen, type FleetPickerOnScreen, type FleetPressState } from "../components/FleetView";
-import { isFleetControlUnanswered, newFleetRequestId } from "../lib/bridge";
+import { FLEET_CONTROL_UNCERTAIN, FLEET_MESSAGE_UNCONFIRMED, comparableText, fleetMessageCheckable, fleetRestartPressTarget, fleetForgottenWords, fleetDecisionOf, fleetDecisionTaken, fleetDecisionWaiting, fleetItemsOnScreen, fleetPressUncertain, comparableWords, cutRefusal, fitsCutText, fleetControlsOnScreen, fleetPickersOnScreen, fleetReferenceOf, fleetReferencesOnScreen, parseFleetView, parsedFleetView, partialMatchRefusal, resolveFleetPick, sameWords, symbolRefusal, voiceUnsaidSymbol, wholeWordsWithin, type FleetControlOnScreen, type FleetControlValues, type FleetDecisionState, type FleetDeckControls, type FleetItemOpen, type FleetSentMessage, type FleetPickerOnScreen, type FleetPressState } from "../components/FleetView";
+import { isFleetControlUnanswered, isTypedUnanswered, newFleetRequestId } from "../lib/bridge";
 import { followAlso, fleetMessageKey, type FleetMessageEntry } from "../lib/fleetMessages";
-import { createFleetPressStore, type FleetControlIdentity } from "../lib/fleetPresses";
+import { createFleetPressStore, type FleetControlIdentity, type FleetForgotten } from "../lib/fleetPresses";
 import { DISPLAY_LIMITS, displayText } from "../lib/displayText";
 import type { FleetReferenceTarget } from "../lib/prBrowser";
 import type { FleetDispatcherTarget, VoiceActionContext } from "../lib/voiceActions";
-import type { DeckRuntimeState, FleetDispatcher, FleetViews } from "../types";
+import type { DeckRuntimeState, FleetDelivery, FleetDispatcher, FleetViews, TypedPressStatus } from "../types";
 
 /** What Fleet's voice members say where no Fleet is on screen. */
 const FLEET_NOT_OPEN = "Open the Fleet view first: its buttons are there.";
@@ -18,8 +18,18 @@ const NO_SENDING = "This window cannot send text to a dispatcher.";
 /** What a press of a button says while its last press still waits for the deck's answer: nothing is sent twice. */
 const STILL_SENDING = "Nothing was sent: this button's last press is still waiting for the deck's answer.";
 const nothingToSendAgain = (text: string) => (text === ""
-  ? "Nothing was sent: no press of this button is waiting to be confirmed, so there is nothing to send again."
-  : `Nothing was sent: no press of “${displayText(text, DISPLAY_LIMITS.name)}” is waiting to be confirmed, so there is nothing to send again. To press it, say “press ${displayText(text, DISPLAY_LIMITS.name)}”.`);
+  ? "Nothing was sent: no press of this button is waiting to be confirmed, so there is nothing to check again."
+  : `Nothing was sent: no press of “${displayText(text, DISPLAY_LIMITS.name)}” is waiting to be confirmed, so there is nothing to check again. To press it, say “press ${displayText(text, DISPLAY_LIMITS.name)}”.`);
+/** Issue #2620 — what clearing a typed press's warning says: Check again settles it, and sends nothing. */
+const checkInstead = (text: string) => `Nothing changed: the deck can answer for this press itself. Say “check ${displayText(text, DISPLAY_LIMITS.name)} again”: it asks the deck about that same press and sends nothing.`;
+/** Issue #2620 (review D1) — what Check again says when it could not ask the deck: the press may still have been sent, and nothing was sent now. */
+const notChecked = (why: string) => `Not checked: ${why}. Nothing was sent now, and the press may still have been sent before; Check again asks the deck once more.`;
+const NO_CHECKING = "This window cannot ask the deck about a press, so nothing was checked.";
+const NOTHING_TO_PRESS_AGAIN = "Nothing was sent: no press of this button is one the deck could not account for. Check again asks the deck about a press that was not confirmed.";
+/** Issue #2620 — what Cancel by voice says when no waiting press has those words. */
+const nothingToCancel = (text: string) => `Nothing was cancelled: no press waiting on the Fleet view says “${displayText(text, DISPLAY_LIMITS.name)}”.`;
+const ambiguousCancel = (text: string, count: number) => `Nothing was cancelled: ${count} waiting presses on the Fleet view say “${displayText(text, DISPLAY_LIMITS.name)}”. Press Cancel under the one you mean.`;
+const NO_CANCELLING = "This window cannot cancel a press.";
 /** What clearing an unconfirmed press says when none is waiting: nothing changed. */
 const nothingToDismiss = (text: string) => (text === ""
   ? "Nothing changed: no press of this button is waiting to be confirmed."
@@ -68,6 +78,24 @@ const NO_DISMISS_DECK = "Voice did not say which daemon that agent is on, so not
 const MESSAGE_BLANK = "Type a message first; nothing was sent.";
 const NO_MESSAGING = "This window cannot send a message to a dispatcher.";
 const MESSAGE_UNCONFIRMED = FLEET_MESSAGE_UNCONFIRMED;
+/** Issue #2620 — what Check again on a message says when the field has no typed message waiting to be confirmed. */
+const NOTHING_TO_CHECK = "Nothing was checked: no message from this field is waiting to be confirmed.";
+const FLEET_NOT_OPEN_CHECK = "Open the Fleet view first: each dispatcher's message field is there, so nothing was checked.";
+const NO_CHECK_DISPATCHER = "No dispatcher on the Fleet view composes a view, so nothing was checked.";
+const NOTHING_TO_CHECK_ANYWHERE = "No message field on the Fleet view has a message waiting to be confirmed, so nothing was checked.";
+const whichCheck = (count: number) => `${count} message fields on the Fleet view have a message waiting to be confirmed, so nothing was checked. Press Check again under the one you mean.`;
+/** Issue #2620 — clearing a typed message's warning: Check again settles it, and sends nothing. */
+const CHECK_MESSAGE_INSTEAD = "Nothing changed: the deck can answer for this message itself. Press Check again, or say “check my message again”: it asks the deck about that same message and sends nothing.";
+/** Issue #2620 (review D1) — Send again on a field with no message the deck could not account for. */
+const NOTHING_TO_SEND_AGAIN = "Nothing was sent: no message from this field is one the deck could not account for. Check again asks the deck about a message that was not confirmed.";
+/** Issue #2620 (PR #2639 review) — "send my message again" with no message the deck could not account for on the Fleet view. */
+const NOTHING_TO_SEND_AGAIN_ANYWHERE = "No message field on the Fleet view has a message the deck could not account for, so nothing was sent. “Check my message again” asks the deck about a message that was not confirmed.";
+const whichSendAgain = (count: number) => `${count} messages on the Fleet view can be sent again, so nothing was sent. Say which dispatcher, such as “send my message to” and its name “again”, or press Send again under the one you mean.`;
+/** Issue #2620 (PR #2639 review) — "press <text> again" on a press last seen waiting before a restart whose button the view now shown does not have (or has twice). */
+const restartTargetGone = (text: string) => `Nothing was sent: the view now shown has no one button that sends “${displayText(text, DISPLAY_LIMITS.name)}”, so it cannot be pressed again. Check the dispatcher's pane, then dismiss the warning.`;
+const ambiguousRestart = (text: string, count: number) => `${count} presses the deck last saw waiting before it restarted match “${displayText(text, DISPLAY_LIMITS.name)}”, so nothing was sent. Press Press again under the one you mean.`;
+/** Issue #2620 (review D6) — Press again or Send again on a press or message last seen waiting before a restart that is no longer listed as such. */
+const NOTHING_RESTART_AGAIN = "Nothing was sent: that warning is gone, so there is nothing to send again.";
 const noSuchReference = (text: string) => `Nothing on the Fleet view the deck checked is called “${displayText(text, DISPLAY_LIMITS.name)}”, so nothing was opened.`;
 const ambiguousReference = (text: string, count: number) => `${count} things on the Fleet view are called “${displayText(text, DISPLAY_LIMITS.name)}”, so nothing was opened. Click the one you mean.`;
 const noSuchItem = (text: string) => `No item on the Fleet view is called “${displayText(text, DISPLAY_LIMITS.name)}”, so nothing changed.`;
@@ -96,10 +124,10 @@ export interface FleetViewState {
   valuesFor: (deckId: string) => (dispatcherPaneId: string) => ReadonlyMap<string, unknown>;
   setValueFor: (deckId: string) => (dispatcherPaneId: string, path: string, value: unknown) => void;
   /** The members published to voice while Fleet is offered. */
-  voice: Partial<Pick<VoiceActionContext, "refreshFleetView" | "pressFleetControl" | "sendFleetControlAgain" | "dismissFleetUncertain" | "pickFleetChoice" | "unpickFleetChoice" | "clearFleetChoice" | "messageFleetDispatcher" | "restoreFleetMessage" | "dismissFleetMessageWarning" | "openFleetReference" | "toggleFleetItem">>;
+  voice: Partial<Pick<VoiceActionContext, "refreshFleetView" | "pressFleetControl" | "sendFleetControlAgain" | "dismissFleetUncertain" | "pickFleetChoice" | "unpickFleetChoice" | "clearFleetChoice" | "messageFleetDispatcher" | "restoreFleetMessage" | "dismissFleetMessageWarning" | "openFleetReference" | "toggleFleetItem" | "cancelFleetPress" | "checkFleetMessageAgain" | "sendFleetMessageAgain" | "pressFleetControlAgain">>;
 }
 
-type FleetRuntime = Pick<DeckRuntimeState, "fleetViews" | "listFleetViews" | "requestFleetView" | "sendFleetControl" | "sendFleetViewMessage" | "fleetViewOpen" | "desktopFeatures" | "fleetPresses"> & Partial<Pick<DeckRuntimeState, "fleet">>;
+type FleetRuntime = Pick<DeckRuntimeState, "fleetViews" | "listFleetViews" | "requestFleetView" | "sendFleetControl" | "sendFleetViewMessage" | "cancelTypedPress" | "typedPressStatus" | "fleetViewOpen" | "desktopFeatures" | "fleetPresses"> & Partial<Pick<DeckRuntimeState, "fleet">>;
 
 /** What the user picked or typed for one dispatcher, and the view (`viewId` and revision) it was done in. */
 interface Held {
@@ -281,18 +309,21 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
     return { pressed: self, held: !self, ...(pressed.length === 0 ? { waiting: true } : {}) };
   }, [controlUnsettled, controlTaken]);
 
+  /* Issue #2616 (audit round 2, N1) — the daemon process whose listing drew a dispatcher's row: the row's own, stamped by the bridge, else its deck's listing's. */
+  const incarnationOf = useCallback((deckId: string, dispatcher: FleetDispatcher): string | undefined => dispatcher.incarnation ?? latest.current.fleetViews?.[deckId]?.incarnation, []);
+
   /* One send of `text` and `values`, as a new press with a new request id. */
   const sendPress = useCallback(async (control: FleetControlIdentity, dispatcher: FleetDispatcher, text: string, values: FleetControlValues): Promise<string | undefined> => {
     const send = latest.current.runtime.sendFleetControl;
     if (!send) return NO_SENDING;
-    const entry = store.start(control, newFleetRequestId(), text, values);
+    const entry = store.start(control, newFleetRequestId(), text, values, undefined, incarnationOf(control.deckId, dispatcher));
     try {
       /* The view the press was made in (`viewId`), and the values its text was filled with: the deck sends only when they give exactly this text, in that view. */
       await send({ dispatcherPaneId: control.pane, revision: control.revision, viewId: control.viewId, sourceComponentId: control.sourceComponentId, text, values, requestId: entry.requestId }, ...deckArg(control.deckId, dispatcher.dispatcherPaneId));
     } catch (error) {
       /* An answer not read is not a refusal: the deck may have sent it, and it then shows as sent. */
       if (isFleetControlUnanswered(error)) {
-        store.unanswered(entry);
+        store.unanswered(entry, isTypedUnanswered(error));
         void latest.current.runtime.listFleetViews?.();
         return FLEET_CONTROL_UNCERTAIN;
       }
@@ -304,7 +335,41 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
     /* The delivery shows from the next listing; ask for it now rather than wait for the doorbell. */
     void latest.current.runtime.listFleetViews?.();
     return undefined;
-  }, [deckArg, store]);
+  }, [deckArg, incarnationOf, store]);
+
+  /* Issue #2620 (review D1) — Check again on an unconfirmed press: the deck is
+     asked what it answered that press's request id, and nothing is sent,
+     whatever it answers. Taken: settled as sent. Refused: not sent. When the
+     deck cannot say (it no longer knows the press, restarted since, or cannot
+     be asked), the press stays unconfirmed and is marked so: only the user's
+     Press again, a new press, sends its text. When the deck could not be
+     asked at all, the press keeps everything it had (reviews D2, D4). */
+  const checkPress = useCallback(async (control: FleetControlIdentity, last: ReturnType<typeof store.ofControl>[number]): Promise<string | undefined> => {
+    const lookup = latest.current.runtime.typedPressStatus;
+    if (!lookup) return NO_CHECKING;
+    const typed = last.typed === true;
+    const entry = store.start(control, last.requestId, last.text, last.values, last.earlierRequestIds, last.incarnation);
+    let answer: TypedPressStatus;
+    try {
+      answer = await lookup(last.requestId, control.deckId, last.incarnation);
+    } catch (error) {
+      store.unanswered(entry, typed, last.forgotten);
+      return notChecked(error instanceof Error ? error.message : String(error));
+    }
+    void latest.current.runtime.listFleetViews?.();
+    switch (answer.outcome) {
+      case "accepted":
+        store.sent(entry);
+        return undefined;
+      case "refused":
+        store.refused(entry);
+        return `Not sent: ${answer.message ?? "the deck refused it"}`;
+      default:
+        /* A listing that still shows it settles it as it arrives. */
+        store.unanswered(entry, typed, answer.outcome);
+        return fleetForgottenWords(answer.outcome, "press");
+    }
+  }, [store]);
 
   /* A press of a control by click or voice, or (`again`) its Send again.
      The control's line is only the deck's answer to an actual send (round
@@ -323,20 +388,33 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
     if (earlier.some((entry) => entry.state === "sending")) return STILL_SENDING;
     const uncertain = earlier.filter((entry) => entry.state === "uncertain");
     const last = uncertain[uncertain.length - 1];
-    if (!again && last) return fleetPressUncertain(last.text);
-    if (again && !last) return nothingToSendAgain(text);
+    if (again) {
+      if (!last) return nothingToSendAgain(text);
+      /* Issue #2620 (review D1) — Check again asks the deck about the press and sends nothing. */
+      const turn = store.lineStarted(control, last.text);
+      const why = await checkPress(control, last);
+      /* What the deck could not account for is said by the press's own warning, not again by the line. */
+      const after = store.ofControl(control).find((entry) => entry.requestId === last.requestId);
+      const saidByWarning = after?.state === "uncertain" && after.forgotten !== undefined && why === fleetForgottenWords(after.forgotten, "press");
+      store.lineAnswered(control, turn, saidByWarning ? undefined : why);
+      return why;
+    }
+    /* Issue #2620 (review D1) — the deck could not account for the last press, and the user presses afresh: their deliberate choice, a new press. */
+    if (last && uncertain.every((entry) => entry.forgotten !== undefined)) store.dismiss(control);
+    else if (last) return fleetPressUncertain(last.text);
     if (!latest.current.runtime.sendFleetControl) return NO_SENDING;
-    /* Send again sends exactly what the unconfirmed press sent, stored with it, never the inputs as they are now (round 15). */
-    const [sentText, sentValues] = last ? [last.text, last.values] : [text, values];
-    const turn = store.lineStarted(control, sentText);
-    const why = await sendPress(control, dispatcher, sentText, sentValues);
+    const turn = store.lineStarted(control, text);
+    const why = await sendPress(control, dispatcher, text, values);
     store.lineAnswered(control, turn, why === FLEET_CONTROL_UNCERTAIN ? undefined : why);
     return why;
-  }, [controlOf, decisionOf, sendPress, store]);
+  }, [checkPress, controlOf, decisionOf, sendPress, store]);
 
   /* "I checked, clear this": the control's unconfirmed presses go, and nothing is sent. */
   const dismissUncertain = useCallback((deckId: string, dispatcher: FleetDispatcher, sourceComponentId: string, text: string): string | undefined => {
     const control = controlOf(deckId, dispatcher, sourceComponentId);
+    /* Issue #2620 — a typed press's warning is settled by Check again, which the deck answers for that same press. */
+    const latestUncertain = control ? store.ofControl(control).filter((entry) => entry.state === "uncertain").at(-1) : undefined;
+    if (latestUncertain?.typed === true && latestUncertain.forgotten === undefined) return checkInstead(latestUncertain.text);
     return control && store.dismiss(control) ? undefined : nothingToDismiss(text);
   }, [controlOf, store]);
 
@@ -347,11 +425,9 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
     if (mine.length === 0) return undefined;
     const uncertain = mine.filter((entry) => entry.state === "uncertain");
     const last = uncertain[uncertain.length - 1];
-    return { sending: mine.some((entry) => entry.state === "sending"), uncertain: last !== undefined, ...(last ? { uncertainText: last.text } : {}) };
+    return { sending: mine.some((entry) => entry.state === "sending"), uncertain: last !== undefined, ...(last ? { uncertainText: last.text } : {}), ...(last?.typed === true ? { typed: true } : {}), ...(last?.forgotten !== undefined ? { forgotten: last.forgotten } : {}) };
   }, [controlOf, store]);
 
-  /* Issue #2616 (audit round 2, N1) — the daemon process whose listing drew a dispatcher's row: the row's own, stamped by the bridge, else its deck's listing's. */
-  const incarnationOf = useCallback((deckId: string, dispatcher: FleetDispatcher): string | undefined => dispatcher.incarnation ?? latest.current.fleetViews?.[deckId]?.incarnation, []);
   /* Issue #2616 — a dispatcher's message field is keyed by its deck, pane and agent, and by the daemon process that listed it (audit round 2, N1): a new agent in the pane, or a restarted daemon's dispatcher under the same pane and agent id, starts with an empty field and no Restore message. */
   const messageKey = useCallback((deckId: string, dispatcher: FleetDispatcher) => fleetMessageKey(deckId, dispatcher.dispatcherPaneId, dispatcher.agentId, incarnationOf(deckId, dispatcher)), [incarnationOf]);
   const updateMessage = useCallback((key: string, change: (entry: FleetMessageEntry) => FleetMessageEntry) => messageStore.update(key, change), [messageStore]);
@@ -371,9 +447,9 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
       await send({ dispatcherPaneId: dispatcher.dispatcherPaneId, expectedAgentId: dispatcher.agentId, ...(incarnation !== undefined ? { incarnation } : {}), text, requestId }, ...deckArg(deckId, dispatcher.dispatcherPaneId));
     } catch (error) {
       const line = isFleetControlUnanswered(error) ? MESSAGE_UNCONFIRMED : `Not sent: ${error instanceof Error ? error.message : String(error)}`;
-      /* An unanswered send's warning is drawn from its own followed request (review round 3, R3-B2), not from the field's one line. */
+      /* An unanswered send's warning is drawn from its own followed request (review round 3, R3-B2), not from the field's one line; a typed one is settled by Check again (issue #2620). */
       updateMessage(key, (entry) => (isFleetControlUnanswered(error)
-        ? { ...entry, sending: false, sent: followAlso(entry.sent, { requestId, revision, text, unconfirmed: true }) }
+        ? { ...entry, sending: false, sent: followAlso(entry.sent, { requestId, revision, text, unconfirmed: true, ...(isTypedUnanswered(error) ? { typed: true } : {}) }) }
         : { ...entry, sending: false, line }));
       if (isFleetControlUnanswered(error)) void latest.current.runtime.listFleetViews?.();
       return line;
@@ -398,12 +474,111 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
     return { ...rest, draft: recover };
   }), [updateMessage]);
 
-  /* Issue #2616 — "I checked, clear this": every Not confirmed warning of one field goes. Nothing is sent, and the draft and every followed message stay. */
+  /* Issue #2620 (review D1) — Check again: the deck is asked what it
+     answered the field's latest typed message whose answer was lost, by its
+     request id, and nothing is sent, whatever it answers. Taken: its warning
+     goes. Refused: Not sent and why. When the deck cannot say, the message
+     stays unconfirmed and is marked so, and only the user's Send again, a
+     new message, sends its text. When the deck could not be asked at all,
+     the message keeps its warning and everything it had (review D2). */
+  const checkMessageAgain = useCallback(async (deckId: string, dispatcher: FleetDispatcher): Promise<string | undefined> => {
+    const lookup = latest.current.runtime.typedPressStatus;
+    if (!lookup) return NO_CHECKING;
+    const key = messageKey(deckId, dispatcher);
+    const entry = messageStore.snapshot().get(key);
+    if (entry?.sending === true) return "Nothing was checked: the last message to this dispatcher is still waiting for the deck's answer.";
+    /* Review D7 — the latest message the field's Check again stands for: one the deck already could not account for is not asked about again. */
+    const last = entry?.sent?.filter(fleetMessageCheckable).at(-1);
+    if (last === undefined) return NOTHING_TO_CHECK;
+    const change = (alter: (one: FleetSentMessage) => FleetSentMessage) => (sent: readonly FleetSentMessage[] | undefined) => sent?.map((one) => (one.requestId === last.requestId ? alter(one) : one));
+    const settle = change((one) => {
+      const { unconfirmed: _, typed: _typed, forgotten: _forgotten, ...rest } = one;
+      return rest;
+    });
+    updateMessage(key, (now) => ({ ...now, sending: true, line: undefined }));
+    let answer: TypedPressStatus;
+    try {
+      answer = await lookup(last.requestId, deckId, incarnationOf(deckId, dispatcher));
+    } catch (error) {
+      /* Review D2: the deck could not be asked, which says nothing about the message: it keeps its warning, its typed mark and anything Check again learned before. */
+      const line = notChecked(error instanceof Error ? error.message : String(error));
+      updateMessage(key, (now) => ({ ...now, sending: false, line }));
+      return line;
+    }
+    void latest.current.runtime.listFleetViews?.();
+    switch (answer.outcome) {
+      case "accepted":
+        updateMessage(key, (now) => ({ ...now, sending: false, sent: settle(now.sent) }));
+        return undefined;
+      case "refused": {
+        const line = `Not sent: ${answer.message ?? "the deck refused it"}`;
+        updateMessage(key, (now) => ({ ...now, sending: false, line, sent: settle(now.sent) }));
+        return line;
+      }
+      default: {
+        const forgotten: FleetForgotten = answer.outcome;
+        updateMessage(key, (now) => ({ ...now, sending: false, sent: change((one) => ({ ...one, forgotten }))(now.sent) }));
+        return fleetForgottenWords(forgotten, "message");
+      }
+    }
+  }, [incarnationOf, messageKey, messageStore, updateMessage]);
+
+  /* Issue #2620 (review D1) — Send again: the latest message the deck could not account for is sent as a new message, with a new request id — the user's deliberate choice, since it may reach the dispatcher twice. Its old warning goes as the new message starts. */
+  const sendMessageAgain = useCallback(async (deckId: string, dispatcher: FleetDispatcher): Promise<string | undefined> => {
+    const key = messageKey(deckId, dispatcher);
+    const last = messageStore.snapshot().get(key)?.sent?.filter((sent) => sent.unconfirmed === true && sent.forgotten !== undefined).at(-1);
+    if (last === undefined) return NOTHING_TO_SEND_AGAIN;
+    if (messageStore.snapshot().get(key)?.sending === true) return "Nothing was sent: the last message to this dispatcher is still waiting for the deck's answer.";
+    updateMessage(key, (now) => ({ ...now, sent: now.sent?.map((one) => {
+      if (one.requestId !== last.requestId) return one;
+      const { unconfirmed: _, typed: _typed, forgotten: _forgotten, ...rest } = one;
+      return rest;
+    }) }));
+    return sendMessage(deckId, dispatcher, last.text);
+  }, [messageKey, messageStore, sendMessage, updateMessage]);
+
+  /* Issue #2620 (review D6) — Press again on a press last seen waiting before a restart: the button of the view now shown with exactly its text, as a new press, the user's deliberate choice. Its warning goes once the press leaves (sent, or its answer lost, which the button's own warning then carries); a refusal keeps it. */
+  const pressRestartLost = useCallback(async (deckId: string, dispatcher: FleetDispatcher, requestId: string, sourceComponentId: string, text: string, values: FleetControlValues): Promise<string | undefined> => {
+    const entry = store.lost().find((one) => one.deckId === deckId && one.requestId === requestId);
+    if (entry === undefined || entry.message || entry.text !== text) return NOTHING_RESTART_AGAIN;
+    const why = await press(deckId, dispatcher, sourceComponentId, text, values);
+    if (why === undefined || why === FLEET_CONTROL_UNCERTAIN) store.dismissLost(deckId, requestId);
+    return why;
+  }, [press, store]);
+
+  /* Issue #2620 (review D6) — Send again on a message last seen waiting before a restart: its text as a new message, the user's deliberate choice. Its warning goes once the message leaves; a refusal keeps it. */
+  const sendRestartLost = useCallback(async (deckId: string, dispatcher: FleetDispatcher, requestId: string): Promise<string | undefined> => {
+    const entry = store.lost().find((one) => one.deckId === deckId && one.requestId === requestId);
+    if (entry === undefined || !entry.message) return NOTHING_RESTART_AGAIN;
+    const why = await sendMessage(deckId, dispatcher, entry.text);
+    if (why === undefined || why === MESSAGE_UNCONFIRMED) store.dismissLost(deckId, requestId);
+    return why;
+  }, [sendMessage, store]);
+
+  /* Issue #2620 — Cancel: a press or message the deck has not typed yet is taken off its queue, and nothing of it is sent. */
+  const cancelPress = useCallback(async (deckId: string, delivery: FleetDelivery): Promise<string | undefined> => {
+    const cancel = latest.current.runtime.cancelTypedPress;
+    if (!cancel) return NO_CANCELLING;
+    if (!delivery.messageId) return "Nothing was cancelled: the deck did not name this press.";
+    try {
+      await cancel(delivery.messageId, deckId);
+    } catch (error) {
+      return `Not cancelled: ${error instanceof Error ? error.message : String(error)}`;
+    }
+    void latest.current.runtime.listFleetViews?.();
+    return undefined;
+  }, []);
+
+  /* Issue #2616 — "I checked, clear this": every Not confirmed warning of one field goes. Nothing is sent, and the draft and every followed message stay. Issue #2620 — a typed message's warning is Check again's to settle. */
   const dismissMessageWarning = useCallback((key: string): string | undefined => {
-    if (messageStore.snapshot().get(key)?.sent?.some((sent) => sent.unconfirmed === true) !== true) return NOTHING_TO_DISMISS;
+    const waiting = messageStore.snapshot().get(key)?.sent?.filter((sent) => sent.unconfirmed === true) ?? [];
+    if (waiting.length === 0) return NOTHING_TO_DISMISS;
+    /* Issue #2620 — a typed message's warning is Check again's to settle, unless the deck could not account for it (review D1). */
+    const clearable = (sent: FleetSentMessage) => sent.typed !== true || sent.forgotten !== undefined;
+    if (!waiting.some(clearable)) return CHECK_MESSAGE_INSTEAD;
     updateMessage(key, (entry) => ({ ...entry, sent: entry.sent?.map((sent) => {
-      if (sent.unconfirmed !== true) return sent;
-      const { unconfirmed: _, ...rest } = sent;
+      if (sent.unconfirmed !== true || !clearable(sent)) return sent;
+      const { unconfirmed: _, typed: _typed, forgotten: _forgotten, ...rest } = sent;
       return rest;
     }) }));
     return undefined;
@@ -442,6 +617,14 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
     refresh: (dispatcherPaneId) => refresh(deckId, dispatcherPaneId),
     press: (dispatcher, sourceComponentId, text, values) => press(deckId, dispatcher, sourceComponentId, text, values),
     sendAgain: (dispatcher, sourceComponentId) => press(deckId, dispatcher, sourceComponentId, "", {}, true),
+    /* Issue #2620 (review D1) — the text and values the press the deck could not account for sent, as a new press. */
+    pressAgain: (dispatcher, sourceComponentId) => {
+      const control = controlOf(deckId, dispatcher, sourceComponentId);
+      const last = control ? store.ofControl(control).filter((entry) => entry.state === "uncertain").at(-1) : undefined;
+      if (!last || last.forgotten === undefined) return Promise.resolve(NOTHING_TO_PRESS_AGAIN);
+      return press(deckId, dispatcher, sourceComponentId, last.text, last.values);
+    },
+    cancelPress: (delivery) => cancelPress(deckId, delivery),
     dismissUncertain: (dispatcher, sourceComponentId) => dismissUncertain(deckId, dispatcher, sourceComponentId, ""),
     noticeFor: (dispatcherPaneId) => notices.get(`${deckId}\u0000${dispatcherPaneId}`),
     dismissNotice: (dispatcherPaneId) => noticeAt(`${deckId}\u0000${dispatcherPaneId}`, undefined),
@@ -466,9 +649,15 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
       stateFor: (dispatcher) => messages.get(messageKey(deckId, dispatcher)),
       restore: (dispatcher) => restoreMessage(messageKey(deckId, dispatcher)),
       dismissWarning: (dispatcher) => dismissMessageWarning(messageKey(deckId, dispatcher)),
+      checkAgain: (dispatcher) => checkMessageAgain(deckId, dispatcher),
+      sendAgain: (dispatcher) => sendMessageAgain(deckId, dispatcher),
     },
+    restartLost: () => store.lost().filter((entry) => entry.deckId === deckId),
+    dismissRestartLost: (requestId) => store.dismissLost(deckId, requestId),
+    pressRestartLost: (dispatcher, requestId, sourceComponentId, text, values) => pressRestartLost(deckId, dispatcher, requestId, sourceComponentId, text, values),
+    sendRestartLost: (dispatcher, requestId) => sendRestartLost(deckId, dispatcher, requestId),
     /* `pressVersion` is read through the store: a press's change redraws its button. */
-  }), [controlOf, decisionOf, dismissMessageWarning, dismissUncertain, expanded, itemKey, messageKey, messages, noticeAt, notices, openReferenceOf, press, pressStateOf, refresh, restoreMessage, sendMessage, store, toggleItem, updateMessage, pressVersion]);
+  }), [cancelPress, checkMessageAgain, sendMessageAgain, pressRestartLost, sendRestartLost, controlOf, decisionOf, dismissMessageWarning, dismissUncertain, expanded, itemKey, messageKey, messages, noticeAt, notices, openReferenceOf, press, pressStateOf, refresh, restoreMessage, sendMessage, store, toggleItem, updateMessage, pressVersion]);
 
   /* The view a dispatcher shows now, as held input is keyed: its identity and revision. */
   const viewOf = useCallback((deckId: string, dispatcherPaneId: string): string => {
@@ -772,6 +961,80 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
       if (waiting.length > 1) return whichDismiss(waiting.length);
       return dismissMessageWarning(messageKey(waiting[0].deckId, waiting[0].dispatcher));
     },
+    /* Issue #2620 — "cancel <text>": the one press waiting on the Fleet view whose text those words are, taken off its queue before the deck types it. */
+    cancelFleetPress: async (text) => {
+      if (!latest.current.open) return FLEET_NOT_OPEN;
+      const heard = comparableText(text);
+      const waiting = dispatchersOnScreen(latest.current.fleetViews).flatMap(({ deckId, dispatcher }) => dispatcher.deliveries
+        .filter((delivery) => delivery.typedState === "waiting" && delivery.messageId !== undefined && delivery.messageId !== "")
+        .map((delivery) => ({ deckId, delivery })));
+      const found = heard.words === "" || heard.cut ? [] : waiting.filter(({ delivery }) => sameWords(heard.words, delivery.text));
+      if (found.length > 1) return ambiguousCancel(text, found.length);
+      const [match] = found;
+      return match ? cancelPress(match.deckId, match.delivery) : nothingToCancel(text);
+    },
+    /* Issue #2620 — "check my message again": the field of the dispatcher the user named, or the one field with a typed message waiting to be confirmed. */
+    checkFleetMessageAgain: async (named) => {
+      if (!latest.current.open) return FLEET_NOT_OPEN_CHECK;
+      const shownNow = dispatchersOnScreen(latest.current.fleetViews);
+      if (shownNow.length === 0) return NO_CHECK_DISPATCHER;
+      if (named !== undefined) {
+        const target = namedDispatcher(shownNow, named, incarnationOf, { noDeck: NO_DISMISS_DECK, notDispatcher: NOT_A_DISMISS_DISPATCHER, ambiguous: AMBIGUOUS_DISMISS_DISPATCHER, process: processChanged("checked"), sameName: sameNameDismiss });
+        if (typeof target === "string") return target;
+        return checkMessageAgain(target.deckId, target.dispatcher);
+      }
+      const typedWaiting = ({ deckId, dispatcher }: DispatcherOnScreen) => messageStore.snapshot().get(messageKey(deckId, dispatcher))?.sent?.some(fleetMessageCheckable) === true;
+      const waiting = shownNow.filter(typedWaiting);
+      if (waiting.length === 0) return NOTHING_TO_CHECK_ANYWHERE;
+      if (waiting.length > 1) return whichCheck(waiting.length);
+      return checkMessageAgain(waiting[0].deckId, waiting[0].dispatcher);
+    },
+    /* Issue #2620 (PR #2639 review) — "send my message again": the message
+       the field's Send again resends (the latest the deck could not account
+       for) or one last seen waiting before a restart, of the dispatcher the
+       user named, or the only one on the Fleet view when they named none;
+       exactly as that Send again does, so it may arrive twice. */
+    sendFleetMessageAgain: async (named) => {
+      if (!latest.current.open) return FLEET_NOT_OPEN_MESSAGE;
+      const shownNow = dispatchersOnScreen(latest.current.fleetViews);
+      if (shownNow.length === 0) return NO_MESSAGE_DISPATCHER;
+      let targets: DispatcherOnScreen[] = shownNow;
+      if (named !== undefined) {
+        const target = namedDispatcher(shownNow, named, incarnationOf, { noDeck: NO_TARGET_DECK, notDispatcher: NOT_A_FLEET_DISPATCHER, ambiguous: AMBIGUOUS_DISPATCHER, process: processChanged("sent"), sameName: sameNameDispatchers });
+        if (typeof target === "string") return target;
+        targets = [target];
+      }
+      const resends = targets.flatMap(({ deckId, dispatcher }) => [
+        ...(messageStore.snapshot().get(messageKey(deckId, dispatcher))?.sent?.some((sent) => sent.unconfirmed === true && sent.forgotten !== undefined) === true ? [() => sendMessageAgain(deckId, dispatcher)] : []),
+        ...store.lost()
+          .filter((entry) => entry.message && entry.deckId === deckId && entry.dispatcherPaneId === dispatcher.dispatcherPaneId)
+          .map((entry) => () => sendRestartLost(deckId, dispatcher, entry.requestId)),
+      ]);
+      if (resends.length === 0) return NOTHING_TO_SEND_AGAIN_ANYWHERE;
+      if (resends.length > 1) return whichSendAgain(resends.length);
+      return resends[0]();
+    },
+    /* Issue #2620 (PR #2639 review) — "press <text> again": the press last
+       seen waiting before a restart whose text the words are is pressed with
+       the button of the view now shown, as its Press again does. Words that
+       name no such press but a button's ordinary unconfirmed press check that
+       press again, as "check <text> again" does: nothing is sent twice. */
+    pressFleetControlAgain: async (text) => {
+      if (!latest.current.open) return FLEET_NOT_OPEN;
+      const heard = comparableText(text);
+      const lost = heard.words === "" || heard.cut ? [] : dispatchersOnScreen(latest.current.fleetViews).flatMap(({ deckId, dispatcher }) => store.lost()
+        .filter((entry) => !entry.message && entry.deckId === deckId && entry.dispatcherPaneId === dispatcher.dispatcherPaneId && sameWords(heard.words, entry.text))
+        .map((entry) => ({ deckId, dispatcher, entry })));
+      if (lost.length > 1) return ambiguousRestart(text, lost.length);
+      const [match] = lost;
+      if (match === undefined) {
+        const found = uncertainNamed(text, nothingToSendAgain, "sent");
+        return "refused" in found ? found.refused : press(found.deckId, found.dispatcher, found.sourceComponentId, found.text, {}, true);
+      }
+      const target = fleetRestartPressTarget(match.entry, match.dispatcher, valuesFor(match.deckId)(match.dispatcher.dispatcherPaneId));
+      if (target?.text === undefined) return restartTargetGone(match.entry.text);
+      return pressRestartLost(match.deckId, match.dispatcher, match.entry.requestId, target.sourceComponentId, target.text, target.values);
+    },
     /* Issue #2616 — "open <title>": the one checked reference on screen those words name. */
     openFleetReference: (text) => {
       if (!latest.current.open) return FLEET_NOT_OPEN_REFERENCE;
@@ -803,7 +1066,7 @@ export function useFleetView({ runtime, shown, open, openAgent, openReference }:
       if (!match.hasDetails) return noDetails(text);
       return toggleItem(match.deckId, match.dispatcher, match.itemId);
     },
-  } : {}), [chosenIn, clearPicker, controlNamed, dismissMessageWarning, dismissUncertain, drawnPickers, incarnationOf, itemOpenOf, messageKey, messageStore, openReferenceOf, press, refresh, restoreMessage, sendMessage, setValueFor, shown, toggleItem, uncertainNamed]);
+  } : {}), [cancelPress, checkMessageAgain, chosenIn, clearPicker, controlNamed, dismissMessageWarning, dismissUncertain, drawnPickers, incarnationOf, itemOpenOf, messageKey, messageStore, openReferenceOf, press, pressRestartLost, refresh, restoreMessage, sendMessage, sendMessageAgain, sendRestartLost, setValueFor, shown, store, toggleItem, uncertainNamed, valuesFor]);
 
   return {
     shown,

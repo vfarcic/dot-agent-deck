@@ -207,10 +207,12 @@ pub const OPEN_PR_ROW: &str = "open_pr";
 /// than the one the user asked for. One that resolves is named in a note of
 /// its own ("Agent: …."), the way [`OPEN_PR_ROW`]'s is, so a wrong one is
 /// audible.
-const FLEET_DISPATCHER_ROWS: [&str; 3] = [
+const FLEET_DISPATCHER_ROWS: [&str; 5] = [
     "message_fleet_dispatcher",
     "restore_fleet_message",
     "dismiss_fleet_message_warning",
+    "check_fleet_message_again",
+    "send_fleet_message_again",
 ];
 /// PR #1672 — the Host button's row: a daemon's Host figures, a read-only
 /// popover on the agent dashboard (PRD #1258).
@@ -2877,6 +2879,12 @@ fn shared_dispatcher_way(row: &str) -> &'static str {
         }
         "dismiss_fleet_message_warning" => {
             "nothing was cleared: choose \u{201c}I checked, clear this\u{201d} in the field under the dispatcher you mean, or type there"
+        }
+        "check_fleet_message_again" => {
+            "nothing was checked: press Check again in the field under the dispatcher you mean"
+        }
+        "send_fleet_message_again" => {
+            "nothing was sent: press Send again under the dispatcher you mean"
         }
         _ => "nothing was sent: type the message into the field under the dispatcher you mean",
     }

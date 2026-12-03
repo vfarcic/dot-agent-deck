@@ -109,10 +109,11 @@ pub struct Fixture {
     hosted: Option<Hosted>,
     /// A program the pane's command runs the native fixture through
     /// ([`Self::absent_through`]).
-    through: Option<&'static str>,
+    through: Option<String>,
     /// The pane's `CODEX_HOME`, under the daemon's HOME, which is also the
     /// pane's working directory ([`DEFAULT_CODEX_HOME`]).
     codex_home: &'static str,
+    dispatcher: bool,
 }
 
 /// The pane's Codex home: the working directory's own `.codex`, which Codex's
@@ -257,6 +258,37 @@ impl Fixture {
         Self::configured(kind, extra, true, None, None, None, DEFAULT_CODEX_HOME)
     }
 
+    /// A native composer with the same dispatcher identity a client seeds.
+    pub fn dispatcher(kind: &'static str, extra: &[(&str, &str)]) -> Self {
+        Self::seeded(
+            kind,
+            extra,
+            true,
+            None,
+            None,
+            None,
+            DEFAULT_CODEX_HOME,
+            &[],
+            true,
+        )
+    }
+
+    /// A declared dispatcher below a wrapper, with production probe rollout
+    /// and no editor-probe assumption or process-discovery seam.
+    pub fn dispatcher_through(kind: &'static str, program: &str, extra: &[(&str, &str)]) -> Self {
+        Self::seeded(
+            kind,
+            extra,
+            false,
+            None,
+            None,
+            Some(program),
+            DEFAULT_CODEX_HOME,
+            &[],
+            true,
+        )
+    }
+
     /// [`Self::with_env`] with the pane's `CODEX_HOME` at `codex_home` under
     /// the daemon's HOME, the pane's working directory.
     pub fn with_codex_home(
@@ -287,6 +319,7 @@ impl Fixture {
             None,
             DEFAULT_CODEX_HOME,
             files,
+            false,
         )
     }
 
@@ -370,6 +403,7 @@ impl Fixture {
             through,
             codex_home,
             &[],
+            false,
         )
     }
 
@@ -380,9 +414,10 @@ impl Fixture {
         assumed: bool,
         launcher: Option<Launcher>,
         hosted: Option<Hosted>,
-        through: Option<&'static str>,
+        through: Option<&str>,
         codex_home: &'static str,
         files: &[(&str, &str)],
+        dispatcher: bool,
     ) -> Self {
         let mut env = vec![("DOT_AGENT_DECK_DOORBELL_TICK_MS", "25")];
         // Claude Code's alone: Codex's classes are in the shipped rollout
@@ -640,8 +675,9 @@ impl Fixture {
             codex_pane: codex_pane_env,
             launcher,
             hosted,
-            through,
+            through: through.map(str::to_owned),
             codex_home,
+            dispatcher,
         };
         for (path, contents) in files {
             let path = f.daemon.home.join(path);
@@ -712,7 +748,7 @@ impl Fixture {
                 "{} --discovery-fixture",
                 quote(&self.exe.parent().unwrap().join("launcher"))
             )
-        } else if let Some(program) = self.through {
+        } else if let Some(program) = &self.through {
             format!("{program} {} --live-segments-fixture", quote(&self.exe))
         } else {
             format!("{} --live-segments-fixture", quote(&self.exe))
@@ -723,6 +759,9 @@ impl Fixture {
             "agent_type":if self.kind == "codex" {"codex"} else {"claude_code"},
             "env":env,
         });
+        if self.dispatcher {
+            request["client_seeded_kind"] = json!("dispatcher");
+        }
         if let Some(launcher) = self.launcher {
             if !launcher.declared {
                 request.as_object_mut().unwrap().remove("agent_type");

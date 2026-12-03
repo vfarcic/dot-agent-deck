@@ -906,6 +906,23 @@ function docsCard(agentId: string, name: string, overrides: Partial<AgentCardEnt
 
 const DOCS_REPORTED_AT = "2026-09-01T11:58:00Z";
 
+/**
+ * Issue #2620 — the `card-press=typed` docs scene: Contract review's card
+ * lists, under Sent from this card, the answer the user pressed while the
+ * agent was working, typed into its input box once it is idle, so it waits
+ * with its reason and a Cancel.
+ */
+function docsCardPressScene(): boolean {
+  return typeof window !== "undefined" && new URLSearchParams(window.location.search).get("card-press") === "typed";
+}
+
+/** Issue #2620 — the press the `card-press=typed` scene's Contract review card lists. */
+const DOCS_TYPED_CARD_PRESS = {
+  action_id: "question/flag/yes", label: "Yes, behind a flag", text: "Answer to your question \"Ship the change behind a version flag?\": Yes, behind a flag",
+  token: "docs-question/flag/yes", outcome: "sent", message_id: "t-docs-card-1", state: "queued" as const, detail: null, at: "2026-09-01T11:59:00Z",
+  route: "typed", typed_state: "waiting", wait_reason: "agent_busy",
+};
+
 /** PRD #2374 — the daemon's card list for the `docs` state, as the `agent-cards` docs scene shows it. */
 export function docsAgentCards(): AgentCardsSnapshot {
   const entries: AgentCardEntry[] = [
@@ -943,6 +960,7 @@ export function docsAgentCards(): AgentCardsSnapshot {
         ...docsDeckActions(),
       ],
       primary_action_id: "question/flag/yes",
+      ...(docsCardPressScene() ? { recent_deliveries: [DOCS_TYPED_CARD_PRESS] } : {}),
     }),
     docsCard("2", "Desktop implementation", {
       agent_type: "codex", status: "working", group: DOCS_CARDS_TEAM, parent: "docs-pane-1/1",

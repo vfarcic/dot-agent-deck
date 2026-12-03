@@ -350,6 +350,33 @@ fn check_string(
     Ok(())
 }
 
+/// Issue #2620: a prompt an agent writes into its card (a custom action's,
+/// a question option's suggestion) is typed into an agent's input box when
+/// the user presses it, so it must show as itself ([`check_visible`]) and
+/// may not start with a command leader
+/// ([`crate::typed_delivery::agent_text_refusal`]). A catalog action's
+/// prompt is the user's own configuration and is not checked here.
+fn check_agent_prompt(prompt: &str, what: &str) -> Result<(), ReportError> {
+    check_visible(prompt, what)?;
+    match crate::typed_delivery::agent_text_refusal(what, prompt) {
+        Some(reason) => Err(ReportError::invalid(reason)),
+        None => Ok(()),
+    }
+}
+
+/// Issue #2620 (audit A1): agent-written card text that a press sends as the
+/// user's turn, or that the deck quotes in one (a question's text and an
+/// option's label make the answer an option without its own prompt sends;
+/// an action's or option's label names what the user presses), must show as
+/// itself: no text-direction, invisible or control character
+/// ([`crate::typed_delivery::invisible_text_refusal`]).
+fn check_visible(value: &str, what: &str) -> Result<(), ReportError> {
+    match crate::typed_delivery::invisible_text_refusal(what, value) {
+        Some(reason) => Err(ReportError::invalid(reason)),
+        None => Ok(()),
+    }
+}
+
 fn quoted(name: &str) -> String {
     format!("{:?}", name.chars().take(48).collect::<String>())
 }
@@ -580,6 +607,7 @@ impl AgentReport {
                 true,
                 false,
             )?;
+            check_visible(&question.text, &format!("{what}'s text"))?;
             if question.options.is_empty() || question.options.len() > MAX_OPTIONS {
                 return Err(ReportError::invalid(format!(
                     "{what} needs 1 to {MAX_OPTIONS} options"
@@ -601,6 +629,7 @@ impl AgentReport {
                     false,
                     false,
                 )?;
+                check_visible(&option.label, &format!("{what}'s label"))?;
                 if let Some(prompt) = &option.prompt {
                     check_string(
                         prompt,
@@ -609,6 +638,7 @@ impl AgentReport {
                         true,
                         false,
                     )?;
+                    check_agent_prompt(prompt, &format!("{what}'s prompt"))?;
                 }
             }
         }
@@ -638,6 +668,14 @@ impl AgentReport {
                         "{what} cannot ask for confirmation; only the catalog decides that"
                     )));
                 }
+                // A prompt the report carries is the agent's own: a catalog
+                // action refuses one outright once the daemon resolves it.
+                if let Some(label) = &action.label {
+                    check_visible(label, &format!("{what}'s label"))?;
+                }
+                if let Some(prompt) = &action.prompt {
+                    check_agent_prompt(prompt, &format!("{what}'s prompt"))?;
+                }
                 continue;
             };
             if catalog.action(&action.name).is_some() {
@@ -654,13 +692,16 @@ impl AgentReport {
                         "{what} is not in the catalog, so it needs a label"
                     )));
                 }
-                Some(label) => check_string(
-                    label,
-                    &format!("{what}'s label"),
-                    MAX_REPORT_LABEL_CHARS,
-                    false,
-                    false,
-                )?,
+                Some(label) => {
+                    check_string(
+                        label,
+                        &format!("{what}'s label"),
+                        MAX_REPORT_LABEL_CHARS,
+                        false,
+                        false,
+                    )?;
+                    check_visible(label, &format!("{what}'s label"))?;
+                }
             }
             match &action.prompt {
                 None => {
@@ -668,13 +709,16 @@ impl AgentReport {
                         "{what} is not in the catalog, so it needs a prompt"
                     )));
                 }
-                Some(prompt) => check_string(
-                    prompt,
-                    &format!("{what}'s prompt"),
-                    MAX_PROMPT_CHARS,
-                    true,
-                    false,
-                )?,
+                Some(prompt) => {
+                    check_string(
+                        prompt,
+                        &format!("{what}'s prompt"),
+                        MAX_PROMPT_CHARS,
+                        true,
+                        false,
+                    )?;
+                    check_agent_prompt(prompt, &format!("{what}'s prompt"))?;
+                }
             }
             if action.confirm == Some(true) {
                 return Err(ReportError::invalid(format!(
@@ -788,6 +832,11 @@ pub struct CardDelivery {
     #[serde(default)]
     pub detail: Option<String>,
     pub at: DateTime<Utc>,
+    /// Issue #2620: the route the press took and, on the typed or native
+    /// route, its typed state; all absent for a press made with the inbox
+    /// verb.
+    #[serde(flatten)]
+    pub typed: crate::typed_delivery::TypedLedger,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -861,6 +910,11 @@ pub struct CardDeliveryRecord {
     #[serde(default)]
     pub detail: Option<String>,
     pub at: DateTime<Utc>,
+    /// Issue #2620: the route the press took and, on the typed or native
+    /// route, its typed state; all absent for a press made with the inbox
+    /// verb.
+    #[serde(flatten)]
+    pub typed: crate::typed_delivery::TypedLedger,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1627,23 +1681,28 @@ fn project_entry(
                          confirm: bool,
                          custom: bool,
                          source: &str,
-                         text_input: bool| CardAction {
-        last_delivery: None,
-        id,
-        label,
-        kind: "prompt".into(),
-        prompt_source: prompt.is_some().then(|| source.to_string()),
-        prompt,
-        text_input,
-        confirm,
-        confirm_detail: None,
-        icon,
-        placement: placement.into(),
-        custom,
-        source: source.into(),
-        enabled: prompt_enabled,
-        disabled_reason: (!prompt_enabled).then(|| REASON_AGENT_STOPPED.to_string()),
-        token: String::new(),
+                         text_input: bool| {
+        // Issue #2620 (audit S2C-2): the text a press types, settled here so
+        // what the card shows is what is typed.
+        let prompt = prompt.map(|p| crate::typed_delivery::settled_card_text(&p));
+        CardAction {
+            last_delivery: None,
+            id,
+            label,
+            kind: "prompt".into(),
+            prompt_source: prompt.is_some().then(|| source.to_string()),
+            prompt,
+            text_input,
+            confirm,
+            confirm_detail: None,
+            icon,
+            placement: placement.into(),
+            custom,
+            source: source.into(),
+            enabled: prompt_enabled,
+            disabled_reason: (!prompt_enabled).then(|| REASON_AGENT_STOPPED.to_string()),
+            token: String::new(),
+        }
     };
 
     let mut actions: Vec<CardAction> = Vec::new();
@@ -1817,6 +1876,7 @@ fn project_entry(
                 state: d.state.clone(),
                 detail: d.detail.clone(),
                 at: d.at,
+                typed: d.typed.clone(),
             });
     }
 
@@ -2535,6 +2595,11 @@ impl StoreInner {
                 if let Some((state, detail)) = states.get(&delivery.message_id) {
                     delivery.state = state.clone();
                     delivery.detail = detail.clone();
+                    // Issue #2620: a typed press's state rides in the same
+                    // map, its fields under the typed key.
+                    if let Some(typed) = typed_ledger_of(states, &delivery.message_id) {
+                        delivery.typed = typed;
+                    }
                 }
             }
         }
@@ -2839,6 +2904,30 @@ impl CardStore {
                 "the agent started working again; its report no longer needs the user"
             );
         }
+    }
+
+    /// Issue #2620: set the typed fields of the delivery recorded as
+    /// `message_id`; whether one was.
+    fn mark_delivery_typed(
+        &self,
+        message_id: &str,
+        typed: &crate::typed_delivery::TypedLedger,
+    ) -> bool {
+        let mut inner = self.lock();
+        inner.epoch += 1;
+        let epoch = inner.epoch;
+        for slot in inner.slots.values_mut() {
+            if let Some(delivery) = slot
+                .deliveries
+                .iter_mut()
+                .find(|d| d.message_id == message_id)
+            {
+                delivery.typed = typed.clone();
+                slot.epoch = epoch;
+                return true;
+            }
+        }
+        false
     }
 
     fn record_delivery(&self, key: &str, record: CardDeliveryRecord) {
@@ -3285,7 +3374,60 @@ fn delivery_states(registry: &Arc<AgentPtyRegistry>) -> HashMap<String, (String,
             .filter_map(|(k, _)| split_key(k).map(|(p, a)| (p.to_string(), a.to_string())))
             .collect()
     };
-    inbox_delivery_states(registry, &wanted)
+    let mut states = inbox_delivery_states(registry, &wanted);
+    // Issue #2620: a typed press's state, under its delivery id, and its
+    // typed fields under the same id behind [`TYPED_LEDGER_KEY`].
+    let typed_ids: Vec<String> = {
+        let inner = registry.agent_cards().lock();
+        inner
+            .slots
+            .values()
+            .flat_map(|s| s.deliveries.iter())
+            .filter(|d| {
+                matches!(
+                    d.typed.route,
+                    Some(
+                        crate::typed_delivery::Route::Typed | crate::typed_delivery::Route::Native
+                    )
+                )
+            })
+            .map(|d| d.message_id.clone())
+            .collect()
+    };
+    for id in typed_ids {
+        if let Some(delivery) = registry.typed_deliveries().get(&id) {
+            let fail = delivery.fail_reason.and_then(|r| {
+                serde_json::to_value(r)
+                    .ok()
+                    .and_then(|v| v.as_str().map(str::to_string))
+            });
+            states.insert(
+                id.clone(),
+                (
+                    crate::typed_delivery::legacy_state(delivery.state).to_string(),
+                    fail,
+                ),
+            );
+            if let Ok(json) = serde_json::to_string(&delivery.ledger()) {
+                states.insert(format!("{TYPED_LEDGER_KEY}{id}"), (json, None));
+            }
+        }
+    }
+    states
+}
+
+/// Issue #2620: the prefix under which [`delivery_states`] keeps a typed
+/// press's fields beside its state; no inbox message id starts with it.
+const TYPED_LEDGER_KEY: &str = "typed-ledger:";
+
+/// The typed fields [`delivery_states`] kept for `message_id`, if any.
+fn typed_ledger_of(
+    states: &HashMap<String, (String, Option<String>)>,
+    message_id: &str,
+) -> Option<crate::typed_delivery::TypedLedger> {
+    states
+        .get(&format!("{TYPED_LEDGER_KEY}{message_id}"))
+        .and_then(|(json, _)| serde_json::from_str(json).ok())
 }
 
 /// The inbox state of every message in the inboxes of the `(pane, agent)`
@@ -3556,7 +3698,7 @@ fn is_request_id(id: &str) -> bool {
 
 /// Refuse a request whose identifiers are malformed or oversized before
 /// anything about it is remembered (audit F4).
-fn check_request(request: &CardActionRequest) -> Result<(), Box<CardActionResult>> {
+pub(crate) fn check_request(request: &CardActionRequest) -> Result<(), Box<CardActionResult>> {
     if !is_request_id(&request.request_id) {
         return Err(Box::new(CardActionResult::refused(
             "",
@@ -4537,6 +4679,7 @@ where
                             state: DELIVERY_QUEUED.into(),
                             detail: None,
                             at: Utc::now(),
+                            typed: crate::typed_delivery::TypedLedger::default(),
                         },
                     );
                     let list = refresh_in_turn(registry, state).await;
@@ -4556,6 +4699,228 @@ where
                 }
                 Err(message) => CardActionResult::refused(rid, CODE_DELIVERY_REFUSED, message),
             }
+        }
+    }
+}
+
+/// Issue #2620: what a card press the deck may type sends, after every check
+/// a single press makes ([`invoke_once`]): the card, the action's text, and
+/// who wrote it.
+#[derive(Debug, Clone)]
+pub(crate) struct TypedCardPress {
+    pub key: String,
+    pub entry_name: String,
+    pub action_id: String,
+    pub label: String,
+    pub token: String,
+    /// Exactly what the press sends: the action's prompt, or the user's reply.
+    pub body: String,
+    /// The user typed it (a reply) or configured it (a catalog prompt):
+    /// delivered whatever it starts with.
+    pub user_text: bool,
+}
+
+/// Issue #2620: the checks [`invoke_once`] makes before it sends, for a press
+/// the deck types rather than posts: the request's identifiers, the daemon
+/// instance, the card and its generation, the action and the definition the
+/// user was shown, its confirmation, and its text. An action that sends no
+/// text (close, open) is refused: it keeps its own verb. The press to
+/// queue, or the card path's refusal.
+pub(crate) async fn typed_card_check(
+    registry: &Arc<AgentPtyRegistry>,
+    state: &crate::state::SharedState,
+    request: &CardActionRequest,
+) -> Result<TypedCardPress, Box<CardActionResult>> {
+    let rid = request.request_id.as_str();
+    if request.instance_id != own_instance_id() {
+        return Err(Box::new(daemon_replaced(rid)));
+    }
+    let key = entry_key(&request.pane_id, &request.agent_id);
+    let store = registry.agent_cards();
+    let _turn = store.serial.lock().await;
+    let list = refresh_in_turn(registry, state).await;
+    let Some(entry) = list.entries.iter().find(|e| e.key == key) else {
+        let pane_held = list.entries.iter().any(|e| e.pane_id == request.pane_id);
+        return Err(Box::new(no_such_card(
+            rid,
+            &key,
+            &request.pane_id,
+            pane_held,
+        )));
+    };
+    let Some(action) = entry.action(&request.action_id) else {
+        return Err(Box::new(unknown_action(rid, &key, &request.action_id)));
+    };
+    if request.action_token != action.token {
+        return Err(Box::new(stale_action(
+            rid,
+            &request.action_id,
+            &request.action_token,
+        )));
+    }
+    if matches!(
+        action.kind.as_str(),
+        "open" | "close" | "close_keep_worktree"
+    ) {
+        return Err(Box::new(CardActionResult::refused(
+            rid,
+            CODE_CLIENT_SIDE_ACTION,
+            format!(
+                "{} sends no text to the agent, so it is not typed; use invoke-card-action",
+                action.label
+            ),
+        )));
+    }
+    if !action.enabled {
+        let reason = match action.disabled_reason.as_deref() {
+            Some(REASON_AGENT_STOPPED) => "the agent is not running",
+            _ => "it is not available now",
+        };
+        return Err(Box::new(CardActionResult::refused(
+            rid,
+            CODE_ACTION_DISABLED,
+            format!("{} is disabled: {reason}", action.label),
+        )));
+    }
+    if action.confirm && !request.confirm {
+        return Err(Box::new(CardActionResult::refused(
+            rid,
+            CODE_CONFIRM_REQUIRED,
+            format!(
+                "{} asks for confirmation; repeat with --confirm",
+                action.label
+            ),
+        )));
+    }
+    let body = if action.text_input {
+        match request.text.as_deref() {
+            Some(text) if !text.trim().is_empty() => {
+                if text.len() > MAX_REPLY_TEXT_BYTES || has_disallowed_control(text, true) {
+                    return Err(Box::new(CardActionResult::refused(
+                        rid,
+                        CODE_TEXT_REQUIRED,
+                        format!(
+                            "reply text must be at most {MAX_REPLY_TEXT_BYTES} bytes without control characters"
+                        ),
+                    )));
+                }
+                text.to_string()
+            }
+            _ => {
+                return Err(Box::new(CardActionResult::refused(
+                    rid,
+                    CODE_TEXT_REQUIRED,
+                    "reply needs --text",
+                )));
+            }
+        }
+    } else {
+        match action.prompt.clone() {
+            Some(prompt) if !prompt.trim().is_empty() => prompt,
+            _ => {
+                return Err(Box::new(CardActionResult::refused(
+                    rid,
+                    CODE_ACTION_DISABLED,
+                    format!("{} is disabled: it has no prompt to send", action.label),
+                )));
+            }
+        }
+    };
+    let catalog = action.prompt_source.as_deref() == Some("catalog");
+    Ok(TypedCardPress {
+        key,
+        entry_name: entry.name.clone(),
+        action_id: action.id.clone(),
+        label: action.label.clone(),
+        token: action.token.clone(),
+        body,
+        user_text: action.text_input || catalog,
+    })
+}
+
+/// Issue #2620: record a typed (or native) press on its card, as a single
+/// press records what it sent, and answer the entry's revision after it.
+pub(crate) async fn record_typed_press(
+    registry: &Arc<AgentPtyRegistry>,
+    state: &crate::state::SharedState,
+    press: &TypedCardPress,
+    message_id: &str,
+    typed: crate::typed_delivery::TypedLedger,
+) -> Option<u64> {
+    let store = registry.agent_cards();
+    let _turn = store.serial.lock().await;
+    let legacy = typed
+        .typed_state
+        .map_or(DELIVERY_QUEUED, crate::typed_delivery::legacy_state);
+    store.record_delivery(
+        &press.key,
+        CardDeliveryRecord {
+            action_id: press.action_id.clone(),
+            label: press.label.clone(),
+            text: press.body.clone(),
+            token: press.token.clone(),
+            outcome: "sent".into(),
+            message_id: message_id.to_string(),
+            state: legacy.into(),
+            detail: None,
+            at: Utc::now(),
+            typed,
+        },
+    );
+    let list = refresh_in_turn(registry, state).await;
+    list.entries
+        .iter()
+        .find(|e| e.key == press.key)
+        .map(|e| e.revision)
+}
+
+/// Issue #2620 (ruling 1): a card press the typed verb posted to the
+/// agent's inbox as the card verb does: its delivery says so, and why
+/// (`typed`: [`crate::typed_delivery::TypedLedger::inbox`]), so the card can
+/// tell the user.
+pub(crate) async fn note_inbox_route(
+    registry: &Arc<AgentPtyRegistry>,
+    state: &crate::state::SharedState,
+    message_id: &str,
+    typed: crate::typed_delivery::TypedLedger,
+) {
+    let store = registry.agent_cards();
+    let _turn = store.serial.lock().await;
+    if store.mark_delivery_typed(message_id, &typed) {
+        refresh_in_turn(registry, state).await;
+    }
+}
+
+/// Issue #2620: the batch's distinct entries, each with the request id a
+/// single press of it runs under ([`batch_entry_request_id`]) and the press
+/// itself, confirmed by the batch's own confirmation.
+pub(crate) fn typed_batch_requests(
+    request_id: &str,
+    action_id: &str,
+    entries: &[CardBatchEntry],
+) -> Vec<(CardBatchEntry, CardActionRequest)> {
+    let distinct = distinct_batch_entries(entries);
+    let requests = batch_requests(request_id, action_id, &distinct);
+    distinct.into_iter().cloned().zip(requests).collect()
+}
+
+/// Issue #2620: one executed batch entry's outcome: [`BATCH_DELIVERED`] with
+/// the delivery's id when the press was taken, [`BATCH_FAILED`] with the
+/// code otherwise.
+pub(crate) fn typed_batch_outcome(
+    target: &CardBatchEntry,
+    name: Option<String>,
+    delivery_id: Result<(String, &'static str), (String, String)>,
+) -> CardBatchOutcome {
+    match delivery_id {
+        Ok((id, state)) => CardBatchOutcome {
+            name,
+            message_id: Some(id),
+            state: Some(state.to_string()),
+            ..CardBatchOutcome::of(target, BATCH_DELIVERED)
+        },
+        Err((code, message)) => {
+            CardBatchOutcome::of(target, BATCH_FAILED).with_reason(&code, message)
         }
     }
 }
@@ -4718,6 +5083,60 @@ mod tests {
             )
             .contains("confirmation")
         );
+    }
+
+    /// Scenario: Publish cards whose agent-written text hides characters (audit A1): a custom action's prompt or label, a question option's prompt or label, and a question's text carrying a bidi override, an isolate, Unicode tags spelling hidden words, or an invisible separator. The daemon's validator and `card publish`'s schema check both refuse each, naming the place and the character, while the same text without the hidden character is accepted (issue #2620).
+    #[test]
+    fn typed_delivery_card_text_that_hides_characters_is_refused_at_publish() {
+        let hiding = [
+            ("bidi override", "Merge \u{202E}1# RP\u{202C}"),
+            ("isolate", "Merge \u{2067}#1\u{2069}"),
+            (
+                "Unicode tags",
+                "Review only\u{E0001}\u{E004D}\u{E0065}\u{E0072}\u{E0067}\u{E0065}",
+            ),
+            ("invisible separator", "Review\u{2063}only"),
+            ("word joiner", "Review\u{2060}only"),
+            ("zero-width space", "Review\u{200B}only"),
+        ];
+        let action = |label: &str, prompt: &str| serde_json::json!({"actions": [{"name": "zap", "label": label, "prompt": prompt}]});
+        let option = |text: &str, label: &str, prompt: Option<&str>| {
+            let mut option = serde_json::json!({"id": "a", "label": label});
+            if let Some(prompt) = prompt {
+                option["prompt"] = prompt.into();
+            }
+            serde_json::json!({"questions": [{"id": "q", "text": text, "options": [option]}]})
+        };
+        let refused = |json: serde_json::Value, place: &str, what: &str| {
+            let r = report(&json.to_string());
+            for e in [
+                r.validate(&resolve(None)).unwrap_err(),
+                r.validate_schema().unwrap_err(),
+            ] {
+                assert_eq!(e.code, CODE_REPORT_INVALID, "{what}: {}", e.message);
+                assert!(e.message.contains(place), "{what}: {}", e.message);
+                assert!(e.message.contains("U+"), "{what}: {}", e.message);
+            }
+        };
+        for (what, text) in hiding {
+            refused(action("Zap", text), "action \"zap\"'s prompt", what);
+            refused(action(text, "Zap it"), "action \"zap\"'s label", what);
+            refused(
+                option("Which?", "A", Some(text)),
+                "option \"a\"'s prompt",
+                what,
+            );
+            refused(option("Which?", text, None), "option \"a\"'s label", what);
+            refused(option(text, "A", None), "question \"q\"'s text", what);
+        }
+        for json in [
+            action("Zap", "Review only"),
+            option("Which? 🏳️‍🌈", "A 👍🏽", Some("Pick A\nthen report")),
+        ] {
+            let r = report(&json.to_string());
+            assert_eq!(r.validate(&resolve(None)), Ok(()), "{json}");
+            assert_eq!(r.validate_schema(), Ok(()), "{json}");
+        }
     }
 
     #[test]
@@ -5737,6 +6156,51 @@ mod tests {
         assert!(e.fields.iter().any(|f| f.name == "progress"));
     }
 
+    /// Scenario: An agent publishes a card whose action prompt and question-option prompt end with a tab, spaces and a line break, and a question option with no prompt whose label ends with a space (audit S2C-2). The text the card shows for each, which the review, hover, batch quotation and delivery history read, is exactly what a press types between the paste markers; a prompt holding a line separator is refused at publish (issue #2620).
+    #[test]
+    fn typed_delivery_a_card_prompt_shows_exactly_the_text_a_press_types() {
+        let catalog = resolve(None);
+        let store = CardStore::default();
+        let published = report(
+            r#"{"questions": [{"id": "q", "text": "Which branch?", "options": [
+                    {"id": "main", "label": "Main", "prompt": "Merge into main.  \n"},
+                    {"id": "dev", "label": "Dev "}]}],
+                "actions": [{"name": "review", "label": "Review", "prompt": "Review A.\nThen do B.\t\n"}]}"#,
+        );
+        assert_eq!(published.validate(&catalog), Ok(()));
+        store.publish("p1", "1", published);
+        let entry = {
+            let inner = store.lock();
+            one(
+                &project_all(&[facts("1", "p1")], &inner.slots, &catalog, &[], "i"),
+                "p1/1",
+            )
+        };
+        for (id, shown) in [
+            ("review", "Review A.\nThen do B."),
+            ("question/q/main", "Merge into main."),
+            (
+                "question/q/dev",
+                "Answer to your question \"Which branch?\": Dev",
+            ),
+        ] {
+            let previewed = entry.action(id).unwrap().prompt.clone().unwrap();
+            assert_eq!(previewed, shown, "{id}");
+            let typed = crate::agent_pty::press_paste(&previewed).unwrap();
+            assert_eq!(
+                typed,
+                [b"\x1b[200~".as_slice(), previewed.as_bytes(), b"\x1b[201~"].concat(),
+                "{id}: the press types exactly the previewed text"
+            );
+        }
+        for json in [
+            r#"{"actions": [{"name": "review", "label": "Review", "prompt": "Review A.\u2028Then do B."}]}"#,
+            r#"{"questions": [{"id": "q", "text": "Which?", "options": [{"id": "a", "label": "A", "prompt": "Pick A.\u2029Then go."}]}]}"#,
+        ] {
+            assert!(report(json).validate(&catalog).is_err(), "{json}");
+        }
+    }
+
     /// Product decision (a) and review S1: what was sent stays on the card
     /// after a new report, newest first; an action shows as its last delivery
     /// only a delivery of its current definition.
@@ -5769,6 +6233,7 @@ mod tests {
                 state: "queued".into(),
                 detail: None,
                 at: Utc::now(),
+                typed: crate::typed_delivery::TypedLedger::default(),
             },
         );
         assert_eq!(
@@ -6086,6 +6551,7 @@ mod tests {
             state: "queued".into(),
             detail: None,
             at: Utc::now(),
+            typed: crate::typed_delivery::TypedLedger::default(),
         };
         for n in 0..100 {
             slot.push_delivery(record(n, "short".into()));

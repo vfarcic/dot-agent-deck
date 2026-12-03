@@ -659,7 +659,8 @@ pub const CATALOG_GUIDANCE: &str = "## Composing a useful view\n\n\
 - Name pull requests, issues, CI and agents with the deck-checked components rather than describing them yourself.\n\
 - When something can only be shown by the app (a terminal, a diff, a live log), say so in a sentence rather than imitating it with `Text`.\n\
 - After acting on a press of one of your controls, or on a message from the user in Fleet, send an updated fleet view, so the user sees the outcome and the pressed control is released.\n\
-- A message that starts with `Message from the user in Fleet:` is the user's own message, typed under your view. Treat it as an instruction or as feedback about the view according to what it says.\n\
+- A message the user types under your view reaches you as their own turn, exactly as they typed it. Where the deck cannot type into you, it arrives instead as a deck message that starts with `Message from the user in Fleet:`. Either way it is the user's own message: treat it as an instruction or as feedback about the view according to what it says.\n\
+- A button's text reaches you as the user's own turn when they press it, so it must not start with `/`, `!` or `#` (after any spaces, with its placeholders filled, including an option a placeholder can pick and a text box's starting text): in your input box those run a command. The deck refuses a view with such a button.\n\
 - When it is feedback about the view, act on it by sending a new view; there is nothing to save. If what they ask for is something only the app can change, say so and offer to file an issue for it, rather than faking it with `Text`.\n\n";
 
 /// The catalog as `dot-agent-deck fleet catalog` prints it without
@@ -1072,6 +1073,39 @@ impl ValidatedView {
             shown_value(component_id)
         ))
     }
+
+    /// PR #2639 review (Qodo): why a typed press of PromptButton
+    /// `component_id` sending `text` may not be typed because a TextField's
+    /// value begins it with `/`, `!` or `#`, naming that field; `None` when
+    /// it may, or when what begins the text is not a TextField (the view's
+    /// validation already refuses a template or a ChoicePicker option that
+    /// begins one so). A view cannot refuse such a value when it is composed,
+    /// since the user types it later, so the press refuses it, saying which
+    /// field to change: a press is typed into the agent's input box, where
+    /// that leader runs a command instead of sending a message (issue #2620,
+    /// decision 4). Only for a typed or native press: a press posted to the
+    /// agent's inbox is framed as a message, where no leader runs anything.
+    pub fn typed_control_refusal(&self, component_id: &str, text: &str) -> Option<String> {
+        let button = self.prompt_button(component_id)?;
+        let leader = crate::typed_delivery::leading_command(text)?;
+        let segments = template_segments(&button.text);
+        let first = segments.iter().find(|segment| match segment {
+            Segment::Literal(literal) => !literal.trim().is_empty(),
+            Segment::Placeholder(_) => true,
+        })?;
+        let Segment::Placeholder(path) = first else {
+            return None;
+        };
+        let input = self.inputs.get(path.as_str())?;
+        if !matches!(input.kind, InputKind::Text { .. }) {
+            return None;
+        }
+        Some(format!(
+            "the text typed in `{}` starts with `{leader}`, and it begins what control `{component_id}` types into the dispatcher's input box, where a leading `/`, `!` or `#` runs a command instead of sending a message; start the text in `{}` with a word",
+            shown_value(&input.component_id),
+            shown_value(&input.component_id)
+        ))
+    }
 }
 
 /// One reason a view was refused.
@@ -1318,6 +1352,18 @@ pub fn first_forbidden_char(text: &str) -> Option<char> {
 /// Why a text holding `c` is refused: the character named by its code point,
 /// since showing it would show nothing.
 pub fn forbidden_reason(c: char) -> String {
+    format!(
+        "{}; a view and a control send only text that shows as \
+         itself, so no control or text-direction character and no invisible one (a joiner is \
+         accepted only inside a word or an emoji sequence, a variation selector only after the \
+         emoji or symbol it styles)",
+        forbidden_char_named(c)
+    )
+}
+
+/// What [`forbidden_reason`] says of `c` before its rule: `contains`, the
+/// kind of character and its code point, and why it is refused where it is.
+pub fn forbidden_char_named(c: char) -> String {
     let kind = if c.is_control() {
         "a control character"
     } else if crate::untrusted_text::is_bidi_format_char(c) || matches!(c, '\u{2028}' | '\u{2029}')
@@ -1333,13 +1379,7 @@ pub fn forbidden_reason(c: char) -> String {
     } else {
         ""
     };
-    format!(
-        "contains {kind} (U+{:04X}{place}); a view and a control send only text that shows as \
-         itself, so no control or text-direction character and no invisible one (a joiner is \
-         accepted only inside a word or an emoji sequence, a variation selector only after the \
-         emoji or symbol it styles)",
-        c as u32
-    )
+    format!("contains {kind} (U+{:04X}{place})", c as u32)
 }
 
 fn check_text(value: &str, max: usize) -> Result<(), String> {
@@ -2118,6 +2158,9 @@ fn check_messages(
     // The starting text of each TextField path, in characters: what its
     // placeholders are first drawn with.
     let mut starting_chars: HashMap<&str, usize> = HashMap::new();
+    // The starting text itself, for the check of what a PromptButton's text
+    // can start with.
+    let mut starting_text: HashMap<&str, &str> = HashMap::new();
     for (at, path, value) in data {
         if path == COMPOSED_AT_PATH {
             match value.as_str().and_then(|s| DateTime::parse_from_rfc3339(s).ok()) {
@@ -2153,6 +2196,7 @@ fn check_messages(
             && let Value::String(s) = value
         {
             starting_chars.insert(path, s.chars().count());
+            starting_text.insert(path, s.as_str());
         }
         let result = match value {
             Value::String(s) => check(s),
@@ -2233,6 +2277,33 @@ fn check_messages(
                     "`text` could be {filled} characters once its placeholders are filled with the longest option or starting text bound to them; a control sends at most {MAX_SENT_TEXT_CHARS}, so name a placeholder fewer times or offer shorter values"
                 ),
             );
+        }
+        // Issue #2620: what the button's text can start with once filled.
+        // The press is typed into the agent's input box, where a leading
+        // `/`, `!` or `#` runs a command, so the template's first text, or
+        // every value its first placeholder can be filled with, must not.
+        let segments = template_segments(&button.text);
+        let starts: Vec<&str> = match segments.iter().find(|segment| match segment {
+            Segment::Literal(literal) => !literal.trim().is_empty(),
+            Segment::Placeholder(_) => true,
+        }) {
+            Some(Segment::Literal(literal)) => vec![literal.as_str()],
+            Some(Segment::Placeholder(path)) => match input_paths.get(path.as_str()) {
+                Some((_, Some(options), _)) => options.clone(),
+                Some((_, None, _)) => starting_text
+                    .get(path.as_str())
+                    .copied()
+                    .into_iter()
+                    .collect(),
+                None => Vec::new(),
+            },
+            None => Vec::new(),
+        };
+        if let Some(reason) = starts
+            .iter()
+            .find_map(|start| crate::typed_delivery::agent_text_refusal("`text`", start))
+        {
+            problems.component(&button.component_id, reason);
         }
     }
 
@@ -2397,7 +2468,9 @@ mod tests {
 
     /// Issue #2616: the catalog tells a dispatcher how to compose a view the
     /// user can act on, before the format, how to treat a message from the
-    /// user in Fleet, and to send an updated view after acting.
+    /// user in Fleet, and to send an updated view after acting. Issue #2620:
+    /// that a press and a message arrive as the user's own turn, and that a
+    /// button's text must not start with a command character.
     #[test]
     fn the_catalog_text_carries_the_composing_guidance() {
         let text = catalog_text();
@@ -2415,6 +2488,8 @@ mod tests {
             "feedback about the view",
             "file an issue",
             "Message from the user in Fleet:",
+            "as their own turn",
+            "must not start with `/`, `!` or `#`",
             "instruction",
             "send an updated fleet view",
         ] {
@@ -3138,6 +3213,45 @@ mod tests {
             serde_json::to_string(text).unwrap()
         ));
         validate_view(json.as_bytes()).unwrap_or_else(|r| panic!("{r:?}"))
+    }
+
+    /// PR #2639 review (Qodo): a TextField's value that begins a button's
+    /// text with `/`, `!` or `#` passes the view's validation, since the user
+    /// types it after the view is composed, and the control check, which the
+    /// inbox verb shares; a typed press of it is refused naming the field to
+    /// change. Text a template or a picker begins, or a leader later in the
+    /// text, is not this refusal's to make.
+    #[test]
+    fn a_field_value_that_starts_a_typed_press_with_a_command_is_refused_naming_the_field() {
+        let view = control_view("{/note} please");
+        for leader in ["/", "!", "#", "  /"] {
+            let typed = format!("{leader}cost");
+            let text = format!("{typed} please");
+            assert_eq!(
+                view.check_control("go", &text, &values(&[("/note", one(&typed))])),
+                Ok(()),
+                "the control itself is what the view shows: {typed:?}"
+            );
+            let why = view
+                .typed_control_refusal("go", &text)
+                .unwrap_or_else(|| panic!("a typed press of {typed:?} is refused"));
+            assert!(why.contains("`note`"), "names the field: {why}");
+            assert!(
+                why.contains("start the text in `note` with a word"),
+                "{why}"
+            );
+        }
+        assert_eq!(view.typed_control_refusal("go", "cost please"), None);
+        assert_eq!(view.typed_control_refusal("go", "cost /please"), None);
+        assert_eq!(
+            view.typed_control_refusal("note", "/cost"),
+            None,
+            "a TextField's own send is the user's text, typed as it is"
+        );
+        let picked = control_view("{/how} {/note}");
+        assert_eq!(picked.typed_control_refusal("go", "/x hold"), None);
+        let literal = control_view("Run {/note}");
+        assert_eq!(literal.typed_control_refusal("go", "Run /cost"), None);
     }
 
     #[test]

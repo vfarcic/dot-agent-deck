@@ -8,7 +8,8 @@
 //! generation's header later reports decides only whether the deck may arm
 //! it ([`super::permission`]). The rollout is [`INSTALL_ROLLOUT`]
 //! (`Direct(Claude)` since the Claude activation; `Direct(Codex)` and
-//! `Launcher(Codex)` since the Codex activation), plus, in the `e2e` build
+//! `Launcher(Codex)` since the Codex activation; `Launcher(Claude)` since
+//! typed delivery, issue #2620), plus, in the `e2e` build
 //! only, the classes of the agents the e2e assumption names
 //! ([`assumed_classes`], Claude Code's alone). That assumption is read
 //! once, at daemon start ([`capture_assumption`]), where an unknown entry
@@ -26,7 +27,9 @@
 //! user's own `CLAUDE_ENV_FILE` ([`env_file`]); and for a direct Codex,
 //! `-c shell_environment_policy.set.VISUAL=…` and `…EDITOR=…` appended to its
 //! command for the set values only, never an `exclude`, which would replace
-//! the user's own list ([`codex_policy_args`]). Shells are never installed.
+//! the user's own list ([`codex_policy_args`]). A shell is never installed
+//! as a shell: only one told to run something, in a pane whose agent is
+//! declared, is that agent's launcher ([`pane_class`]).
 //! Any failure to set the helper up is [`NotInstalled::HelperSetup`], and the
 //! pane spawns exactly as it would without installation.
 
@@ -118,10 +121,15 @@ pub const SHELLS: &[&str] = &["bash", "zsh", "fish", "sh", "dash", "nu", "pwsh"]
 
 /// The classes installation has rolled out to. The Claude activation
 /// (Q35-28) added `Direct(Claude)` only; the Codex activation (Q35-29) added
-/// `Direct(Codex)` and `Launcher(Codex)`. Q35-22 gave every class its
-/// binding (the shared discovery, [`super::discovery`]); `Launcher(Claude)`
-/// and `Wrapper` wait for their own rollout
-/// (`docs/develop/doorbell-admission.md`). A launched Codex gets the helper
+/// `Direct(Codex)` and `Launcher(Codex)`; typed delivery (issue #2620) added
+/// `Launcher(Claude)`, a declared Claude Code below a launcher or a shell
+/// told to run something, so a press reaches a dispatcher started through
+/// `devbox run` or a wrapper script once a person has typed into its box.
+/// Q35-22 gave every class its binding (the shared discovery,
+/// [`super::discovery`]), which attests the launched agent's executable
+/// against its pin before any check, and refuses one it can't; `Wrapper`
+/// (an undeclared command, whose agent isn't known) waits for its own
+/// rollout (`docs/develop/doorbell-admission.md`). A launched Codex gets the helper
 /// and the export directory's preparation ([`prepare_codex_export`]) but not
 /// the shell tool's policy arguments, which only a direct Codex's own argv
 /// can take, and its
@@ -133,6 +141,7 @@ pub const INSTALL_ROLLOUT: &[PaneClass] = &[
     PaneClass::Direct(ProbeAgent::Claude),
     PaneClass::Direct(ProbeAgent::Codex),
     PaneClass::Launcher(ProbeAgent::Codex),
+    PaneClass::Launcher(ProbeAgent::Claude),
 ];
 
 /// The class of a pane running `command`, its agent declared as `declared`.
@@ -148,11 +157,20 @@ pub fn pane_class(command: Option<&str>, declared: Option<&AgentType>) -> PaneCl
         .file_name()
         .and_then(|b| b.to_str())
         .unwrap_or_default();
+    let declared = declared.filter(|a| **a != AgentType::None);
     if SHELLS.contains(&basename) {
-        return PaneClass::Shell;
+        // Issue #2620: a shell told to run something (`sh -c …`, `sh
+        // script.sh`) in a pane whose agent is declared launches that
+        // agent, as any launcher does. A shell with nothing to run is the
+        // user's own shell, and an undeclared one names no agent to find
+        // below it: both stay shells, never installed.
+        let start = tokens.iter().position(|t| t == first).unwrap_or(0);
+        return match declared.and_then(ProbeAgent::of) {
+            Some(probe) if shell_runs_something(&tokens[start + 1..]) => PaneClass::Launcher(probe),
+            _ => PaneClass::Shell,
+        };
     }
     let agent = declared
-        .filter(|a| **a != AgentType::None)
         .cloned()
         .or_else(|| AgentType::from_command(Some(command)));
     let Some(agent) = agent.filter(|a| *a != AgentType::None) else {
@@ -171,6 +189,66 @@ pub fn pane_class(command: Option<&str>, declared: Option<&AgentType>) -> PaneCl
     }
 }
 
+/// Whether a shell started with `args` (the words after its own) is told to
+/// run something and leave: a command string (`-c`, also inside a cluster
+/// such as `-lc`; `--command`; PowerShell's `-Command` or `-File`) or a
+/// script operand (the first word that is no option and no option's value).
+/// A shell with only options (`zsh -l`, `bash --noprofile`, `bash -i`) is an
+/// interactive shell, and is not.
+fn shell_runs_something(args: &[String]) -> bool {
+    /// POSIX shells', fish's and nu's options whose value is the next word.
+    const VALUED: &[&str] = &[
+        "-o",
+        "+o",
+        "-O",
+        "+O",
+        "--rcfile",
+        "--init-file",
+        "-C",
+        "--init-command",
+        "--config",
+        "--env-config",
+        "--plugin-config",
+    ];
+    /// PowerShell's, compared without case.
+    const VALUED_PWSH: &[&str] = &[
+        "-executionpolicy",
+        "-ep",
+        "-workingdirectory",
+        "-wd",
+        "-configurationname",
+        "-settingsfile",
+        "-outputformat",
+        "-of",
+        "-inputformat",
+        "-if",
+        "-windowstyle",
+    ];
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        let lower = word.to_ascii_lowercase();
+        if word == "--command" || lower == "-command" || lower == "-file" {
+            return true;
+        }
+        if VALUED.contains(&word.as_str()) || VALUED_PWSH.contains(&lower.as_str()) {
+            words.next();
+            continue;
+        }
+        // A cluster of short options, `-c` among them, runs a command.
+        let short = word
+            .strip_prefix('-')
+            .filter(|f| (1..=4).contains(&f.len()) && f.bytes().all(|b| b.is_ascii_lowercase()));
+        if short.is_some_and(|flags| flags.contains('c')) {
+            return true;
+        }
+        if word.starts_with('-') || word.starts_with('+') {
+            continue;
+        }
+        return true;
+    }
+    false
+}
+
 /// Whether a shell runs `command` as one argv that ends where the command
 /// does, so arguments appended to it reach its program: no control operator,
 /// grouping, redirection, comment, substitution or newline.
@@ -180,9 +258,9 @@ fn plain_argv(command: &str) -> bool {
 }
 
 /// The classes the e2e assumption's agents roll out to: Claude Code's
-/// launcher and wrapper classes, which no activation has rolled out yet.
-/// Codex's are in [`INSTALL_ROLLOUT`] since the Codex activation, so the
-/// assumption names no Codex release and adds none.
+/// direct, launcher and wrapper classes, the last of which no activation has
+/// rolled out yet. Codex's are in [`INSTALL_ROLLOUT`] since the Codex
+/// activation, so the assumption names no Codex release and adds none.
 pub fn assumed_classes(assumed: &[(AgentType, Version, EditorProbe<'_>)]) -> Vec<PaneClass> {
     let mut classes = Vec::new();
     for (agent, _, _) in assumed {

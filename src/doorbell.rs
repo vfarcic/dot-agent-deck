@@ -1166,7 +1166,10 @@ async fn run_tick(
                 // Q35-21: a touched box no check can read is not typed
                 // into; an `Armable` one is still rung for, so the tick can
                 // ask its check first.
+                // Issue #2620: a press the user made goes first; the
+                // doorbell rings once the generation's typed queue is empty.
                 held: input.paste_open
+                    || registry.typed_deliveries().has_open(&pane, &agent)
                     || refused.is_some()
                     || input.unchecked.is_some()
                     || settling

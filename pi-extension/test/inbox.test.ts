@@ -7,7 +7,8 @@
 import assert from "node:assert/strict";
 import childProcess from "node:child_process";
 import { EventEmitter } from "node:events";
-import { registerHooks, syncBuiltinESMExports } from "node:module";
+import { existsSync, readFileSync } from "node:fs";
+import { registerHooks, stripTypeScriptTypes, syncBuiltinESMExports } from "node:module";
 import { afterEach, beforeEach, mock, test } from "node:test";
 
 // The generated receiver runs only an absolute path to an executable file.
@@ -101,7 +102,7 @@ afterEach(() => {
 });
 
 /** One extension instance on a stand-in Pi. */
-function instance() {
+function instance(load = extension) {
 	const handlers = new Map<string, Handler>();
 	const sends: { text: string; options: any }[] = [];
 	const execs: string[][] = [];
@@ -119,7 +120,7 @@ function instance() {
 			return undefined;
 		},
 	};
-	extension(pi);
+	load(pi);
 	const emit = async (name: string, event: any = {}) => handlers.get(name)?.(event, ctx);
 	/** Run the gate on the hand-over `i` sent, as Pi's `input` hooks would. */
 	const gate = (i = sends.length - 1) => emit("input", { text: sends[i].text, source: "extension" }) as Promise<any>;
@@ -177,16 +178,16 @@ async function started(reason = "startup") {
 test("pi_005 the watcher and the doorbell fetch declare the receipt integration", async (t) => {
 	t.mock.timers.enable({ apis: ["setTimeout"] });
 	const { pi, child } = await started();
-	assert.deepEqual(spawned[0].argv, ["inbox", "wait", "--agent", "pi", "--stream", "--adapter-integration", "2"]);
+	assert.deepEqual(spawned[0].argv, ["inbox", "wait", "--agent", "pi", "--stream", "--adapter-integration", "3"]);
 	assert.equal(spawned[0].options.stdio[0], "pipe", "EOF must end an orphaned watcher");
 	child.exit(1);
 	t.mock.timers.tick(1000);
-	assert.deepEqual(spawned[1].argv, ["inbox", "wait", "--agent", "pi", "--stream", "--adapter-integration", "2", "--resumed"]);
+	assert.deepEqual(spawned[1].argv, ["inbox", "wait", "--agent", "pi", "--stream", "--adapter-integration", "3", "--resumed"]);
 	watcher().register(9);
 	await settle();
 	pi.pi.exec = async (_bin: string, argv: string[]) => { pi.execs.push(argv); return { code: 0, stdout: JSON.stringify({ messages: [] }), stderr: "", killed: false }; };
 	await pi.emit("input", { text: `dot-agent-deck: message ${ID} waiting, run: dot-agent-deck inbox fetch`, source: "interactive" });
-	assert.deepEqual(pi.execs.find((argv) => argv[1] === "fetch"), ["inbox", "fetch", "--json", "--doorbell", ID, "--adapter-integration", "2", "--rx", "9"]);
+	assert.deepEqual(pi.execs.find((argv) => argv[1] === "fetch"), ["inbox", "fetch", "--json", "--doorbell", ID, "--adapter-integration", "3", "--rx", "9"]);
 });
 
 /// Scenario: The deck hands one attempt to Pi's receiver, then the same attempt again, then a marked repeat of it. Pi gets one follow-up for the attempt and one for the repeat, each behind the deck's approval.
@@ -205,6 +206,649 @@ test("pi_007 a repeated hand-out is sent once, and a marked repeat is its own at
 	child.hand(ref(ID, 1, 2));
 	await settle();
 	assert.equal(pi.sends.length, 2, "the marked repeat is its own attempt, sent once");
+});
+
+/// Scenario: The deck hands Pi's receiver a press marked verbatim (issue #2620): the user's text alone, starting with a slash. Pi gets exactly that text as a follow-up user message behind the hand-over tag, with no framing, and the gate passes it untagged. When Pi starts the user message carrying that text, the attempt is reported committed and nothing is left held.
+test("pi_037 a press marked verbatim is the user's text and commits when Pi starts it", async () => {
+	const { pi, child } = await started();
+	const text = "/review the PR\nand say what you found";
+	child.say({ messages: [{ ...ref(), d: 1, text, verbatim: true }] });
+	await settle();
+	assert.equal(pi.sends.length, 1, "handed to Pi once");
+	assert.deepEqual(pi.sends[0].options, { deliverAs: "followUp" });
+	assert.ok(pi.sends[0].text.endsWith(`]\n${text}`), "exactly the user's text after the hand-over tag");
+	assert.ok(!pi.sends[0].text.includes("dot-agent-deck message"), "no framing");
+	const passed = await pi.gate();
+	assert.deepEqual(passed, { action: "transform", text }, "the gate hands Pi the text alone");
+	await pi.emit("message_start", { message: { role: "user", content: [{ type: "text", text }] } });
+	assert.deepEqual(child.refs("committed"), [ref()], "the user message is the press's hand-over");
+	assert.deepEqual(child.sent("possess").at(-1).held, [], "nothing is left held");
+});
+
+/// Scenario: The deck hands Pi's receiver a press marked verbatim, and an assistant message with the same text, then a user message with other text, start. Neither commits the press: only a user message whose text is the press's does.
+test("pi_037 only a user message with the press's text commits it", async () => {
+	const { pi, child } = await started();
+	const text = "Keep the file";
+	child.say({ messages: [{ ...ref(), d: 1, text, verbatim: true }] });
+	await settle();
+	await pi.gate();
+	await pi.emit("message_start", { message: { role: "assistant", content: [{ type: "text", text }] } });
+	await pi.emit("message_start", { message: { role: "user", content: [{ type: "text", text: "Delete the file" }] } });
+	assert.deepEqual(child.refs("committed"), [], "neither is the press's hand-over");
+	await pi.emit("message_start", { message: { role: "user", content: [{ type: "text", text }] } });
+	assert.deepEqual(child.refs("committed"), [ref()]);
+});
+
+/// Scenario: A native press passes the deck's tagged gate and waits in another input handler. An independent equal-text human turn completes first; it must not report the still-paused press committed, including when that press is later consumed by the other handler.
+test("typed_015 an equal-text human turn after the tagged gate cannot commit the paused native press", async (t) => {
+	for (const nativeOutcome of ["handled", "start"] as const) {
+		await t.test(nativeOutcome, async () => {
+			const { pi, child } = await started();
+			const text = "Keep the file";
+			let release!: () => void;
+			const held = new Promise<void>((resolve) => { release = resolve; });
+			let pastGate!: () => void;
+			const atGate = new Promise<void>((resolve) => { pastGate = resolve; });
+			const startedTurns: string[] = [];
+			// Pi awaits input handlers independently for each concurrent prompt.
+			// This second handler holds only the native invocation, after the deck's gate.
+			const submit = async (input: string, source: string) => {
+				const answer: any = await pi.emit("input", { text: input, source });
+				if (answer?.action === "handled") return;
+				const prompt = answer?.action === "transform" ? answer.text : input;
+				if (source === "extension") {
+					assert.equal(prompt, text, "the tagged gate passed exactly the native text");
+					pastGate();
+					await held;
+					if (nativeOutcome === "handled") return;
+				}
+				startedTurns.push(source);
+				await pi.emit("before_agent_start", { prompt });
+				await pi.emit("agent_start");
+				await pi.emit("message_start", { message: { role: "user", content: [{ type: "text", text: prompt }] } });
+				await pi.emit("agent_settled");
+			};
+			child.say({ messages: [{ ...ref(), d: 1, text, verbatim: true }] });
+			await settle();
+			assert.equal(pi.sends.length, 1);
+			const native = submit(pi.sends[0].text, "extension");
+			await atGate;
+			try {
+				await submit(text, "interactive");
+				await settle();
+				assert.deepEqual(startedTurns, ["interactive"], "only the independent human turn started");
+				assert.deepEqual(child.refs("committed"), [], "an equal-text human turn after the tagged gate must not commit a native press still paused in another input handler");
+			} finally {
+				release();
+				await native;
+			}
+			if (nativeOutcome === "handled") assert.deepEqual(child.refs("committed"), [], "a consumed native submission never committed");
+			// Without a per-submission identity, leaving the native turn unconfirmed is valid.
+			else assert.ok(child.refs("committed").length <= 1, "its own start may commit it once");
+		});
+	}
+});
+
+/// Scenario: A process runs the actual pre-fix v5 extension and receiver from bb8bac93, and a native press passes its tagged gate. Reloading the current extension must replace that receiver, so a whitespace-distinct human message cannot acknowledge the held press.
+test("typed_015 reload replaces the actual pre-fix receiver before matching human text", async () => {
+	// Archive source rather than reading git at runtime: CI can use a shallow checkout.
+	const archived = new URL("./fixtures/inbox-v5/index.ts.txt", import.meta.url);
+	const source = readFileSync(archived, "utf8").replace(/from "\.\/([^\"]+)"/g, (_match, name: string) => {
+		const url = name === "inbox-receiver.js"
+			? new URL("./fixtures/inbox-v5/inbox-receiver.js", import.meta.url)
+			: new URL(`../src/${name}`, import.meta.url);
+		return `from ${JSON.stringify(url.href)}`;
+	});
+	const types = registerHooks({ resolve(specifier, context, next) {
+		if (specifier === "typebox") return { url: "data:text/javascript,export const Type = new Proxy({}, {get:()=> (...args)=>({args})});", shortCircuit: true };
+		return next(specifier, context);
+	} });
+	let previous: typeof extension;
+	try {
+		previous = (await import(`data:text/javascript;base64,${Buffer.from(stripTypeScriptTypes(source)).toString("base64")}`)).default;
+	} finally { types.deregister(); }
+	freshProcess();
+	const oldPi = instance(previous);
+	await oldPi.emit("session_start", { reason: "startup" });
+	const oldWatcher = watcher();
+	oldWatcher.register();
+	await settle();
+	const text = "Keep the file";
+	oldWatcher.say({ messages: [{ ...ref(), d: 1, text, verbatim: true }] });
+	await settle();
+	assert.deepEqual(await oldPi.gate(), { action: "transform", text });
+	const old = (globalThis as any)[PROCESS];
+	assert.deepEqual(old.receiver.verbatimIds(`  ${text}  `), [ID], "the actual old receiver still trims text");
+	await oldPi.emit("session_shutdown", { reason: "reload" });
+	const next = instance();
+	const start = next.emit("session_start", { reason: "reload" });
+	await settle();
+	// A replacement awaits the old watcher's drain; a same-version reload keeps it.
+	if (oldWatcher.ended) oldWatcher.exit(0);
+	await start;
+	const currentWatcher = watcher();
+	if (currentWatcher !== oldWatcher) {
+		currentWatcher.register(8, { resume: [ref()] });
+		await settle();
+	}
+	await next.emit("message_start", { message: { role: "user", content: [{ type: "text", text: `  ${text}  ` }] } });
+	assert.deepEqual(currentWatcher.refs("committed"), [], "reload must activate the exact-text matcher; whitespace-distinct human text cannot commit the native press");
+	assert.notEqual((globalThis as any)[PROCESS].receiver, old.receiver, "reload must replace the pre-fix receiver");
+	assert.equal(oldWatcher.ended, true, "the pre-fix watcher is drained");
+});
+
+/**
+ * Pi's `prompt` for one submission from this extension's `input` hook on: a
+ * later `input` handler may pause it (`hold`), then consume it (`later`
+ * returns `undefined`) or change its text, as another extension's handler or
+ * a prompt template does; otherwise its run starts and settles.
+ */
+async function piSubmit(
+	pi: ReturnType<typeof instance>,
+	input: string,
+	source: string,
+	{ hold, later }: { hold?: Promise<void>; later?: (text: string) => string | undefined } = {},
+): Promise<"handled" | "consumed" | "started"> {
+	const answer: any = await pi.emit("input", { text: input, source });
+	if (answer?.action === "handled") return "handled";
+	let prompt: string | undefined = answer?.action === "transform" ? answer.text : input;
+	if (hold) await hold;
+	if (later) prompt = later(prompt!);
+	if (prompt === undefined) return "consumed";
+	await pi.emit("before_agent_start", { prompt });
+	await pi.emit("agent_start");
+	await pi.emit("message_start", { message: { role: "user", content: [{ type: "text", text: prompt }] } });
+	await pi.emit("agent_settled");
+	return "started";
+}
+
+/** A pause a test releases: `held` resolves once `release` is called. */
+function pause() {
+	let release!: () => void;
+	const held = new Promise<void>((resolve) => { release = resolve; });
+	return { held, release };
+}
+
+/**
+ * Ruling 8's outcome for a press whose start cannot be proved: never reported
+ * committed (delivered), never reported not handed (which the deck answers by
+ * handing it out again), released from possession (the deck then holds it
+ * uncertain and repeats nothing), and submitted to Pi once.
+ */
+function unproven(child: Watcher, pi: ReturnType<typeof instance>, press = ref()) {
+	assert.deepEqual(child.refs("committed"), [], "no evidence that the press's own submission started, so it is not delivered");
+	assert.deepEqual(child.refs("not_handed"), [], "a press past its gate is never reported not handed, so the deck does not hand it out again");
+	const held = child.sent("possess").at(-1)?.held ?? [];
+	assert.ok(!held.some((h: Ref) => h.id === press.id && h.a === press.a && h.e === press.e), "released: uncertain at the deck, which never repeats a native press");
+	assert.equal(pi.sends.length, 1, "submitted to Pi once");
+}
+
+/// Scenario: A native press passes the deck's tagged gate and is paused in a later input handler. A person submits the same text, which starts and settles first; then the press's own submission starts. Neither user message commits the press, and it is released for the deck to hold uncertain, with no second submission (audit A5-1, ruling 8).
+test("typed_015 a rival's settle then the native start leaves the press unconfirmed, not repeated", async () => {
+	const { pi, child } = await started();
+	const text = "Keep the file";
+	child.say({ messages: [{ ...ref(), d: 1, text, verbatim: true }] });
+	await settle();
+	const gate = pause();
+	const native = piSubmit(pi, pi.sends[0].text, "extension", { hold: gate.held });
+	await settle();
+	assert.equal(await piSubmit(pi, text, "interactive"), "started");
+	await settle();
+	assert.deepEqual(child.refs("committed"), [], "the person's equal-text turn does not commit the press");
+	gate.release();
+	assert.equal(await native, "started");
+	await settle();
+	unproven(child, pi);
+});
+
+/// Scenario: A native press with text S passes its tagged gate and is paused in a later input handler. A person submits other text T, which a later handler turns into S, and that user message starts; the paused press is then consumed or starts. No user message commits the press, and it is released, never repeated (audit A5-2, ruling 8).
+test("typed_015 a later handler turning other text into the press's does not deliver it", async (t) => {
+	for (const nativeOutcome of ["consumed", "started"] as const) {
+		await t.test(nativeOutcome, async () => {
+			const { pi, child } = await started();
+			const text = "Keep the file";
+			child.say({ messages: [{ ...ref(), d: 1, text, verbatim: true }] });
+			await settle();
+			const gate = pause();
+			const native = piSubmit(pi, pi.sends[0].text, "extension", {
+				hold: gate.held,
+				later: (prompt) => (nativeOutcome === "consumed" ? undefined : prompt),
+			});
+			await settle();
+			assert.equal(await piSubmit(pi, "Do something else", "interactive", { later: () => text }), "started");
+			await settle();
+			assert.deepEqual(child.refs("committed"), [], "the transformed person's message is not the press's");
+			gate.release();
+			assert.equal(await native, nativeOutcome);
+			await settle();
+			unproven(child, pi);
+		});
+	}
+});
+
+/// Scenario: A person's input with the press's text reaches the deck's input hook and a later handler consumes it, so it never starts. A native press with that text then passes its gate and starts its own turn: it is not reported delivered, since the consumed input could still have been the message, and it is released, never repeated. After that run settles, a second press with nothing else in flight commits (audit A5-2, ruling 8).
+test("typed_015 a consumed human input in flight leaves the next press unconfirmed, and only that one", async () => {
+	const { pi, child } = await started();
+	const text = "Keep the file";
+	assert.equal(await piSubmit(pi, text, "interactive", { later: () => undefined }), "consumed");
+	child.say({ messages: [{ ...ref(), d: 1, text, verbatim: true }] });
+	await settle();
+	assert.equal(await piSubmit(pi, pi.sends[0].text, "extension"), "started");
+	await settle();
+	unproven(child, pi);
+	child.say({ messages: [{ ...ref(ID2), d: 2, text: "Second press", verbatim: true }] });
+	await settle();
+	assert.equal(pi.sends.length, 2);
+	assert.equal(await piSubmit(pi, pi.sends[1].text, "extension"), "started");
+	await settle();
+	assert.deepEqual(child.refs("committed"), [ref(ID2)], "with nothing else in flight, the press's own start is proof");
+});
+
+/// Scenario: A native press with text S passes its tagged gate and is paused. A person types a prompt-template command that Pi expands to S after the input hooks, and that user message starts first. The press is not reported delivered by it and is released, never repeated (audit A5-2, ruling 8).
+test("typed_015 a prompt template expanding to the press's text does not deliver it", async () => {
+	const { pi, child } = await started();
+	const text = "Review the open pull requests and summarise them";
+	child.say({ messages: [{ ...ref(), d: 1, text, verbatim: true }] });
+	await settle();
+	const gate = pause();
+	const native = piSubmit(pi, pi.sends[0].text, "extension", { hold: gate.held });
+	await settle();
+	assert.equal(await piSubmit(pi, "/prs", "interactive", { later: (typed) => (typed === "/prs" ? text : typed) }), "started");
+	await settle();
+	assert.deepEqual(child.refs("committed"), [], "the expanded template is not the press");
+	gate.release();
+	await native;
+	await settle();
+	unproven(child, pi);
+});
+
+/// Scenario: A process runs the actual v5 extension and receiver, a native press passes its tagged gate, and a person submits the same text, which has not started. The current extension reloads in its place and carries the press over; the person's message then starts and settles. It does not commit the carried press, whose provenance the old version did not track, and the press is released, never repeated (audit A5-3, ruling 8).
+test("typed_015 a press carried from the v5 receiver never commits by its text", async () => {
+	const archived = new URL("./fixtures/inbox-v5/index.ts.txt", import.meta.url);
+	const source = readFileSync(archived, "utf8").replace(/from "\.\/([^\"]+)"/g, (_match, name: string) => {
+		const url = name === "inbox-receiver.js"
+			? new URL("./fixtures/inbox-v5/inbox-receiver.js", import.meta.url)
+			: new URL(`../src/${name}`, import.meta.url);
+		return `from ${JSON.stringify(url.href)}`;
+	});
+	const types = registerHooks({ resolve(specifier, context, next) {
+		if (specifier === "typebox") return { url: "data:text/javascript,export const Type = new Proxy({}, {get:()=> (...args)=>({args})});", shortCircuit: true };
+		return next(specifier, context);
+	} });
+	let previous: typeof extension;
+	try {
+		previous = (await import(`data:text/javascript;base64,${Buffer.from(stripTypeScriptTypes(source)).toString("base64")}`)).default;
+	} finally { types.deregister(); }
+	freshProcess();
+	const oldPi = instance(previous);
+	await oldPi.emit("session_start", { reason: "startup" });
+	const oldWatcher = watcher();
+	oldWatcher.register();
+	await settle();
+	const text = "Keep the file";
+	oldWatcher.say({ messages: [{ ...ref(), d: 1, text, verbatim: true }] });
+	await settle();
+	assert.deepEqual(await oldPi.gate(), { action: "transform", text }, "the press passed the v5 gate");
+	await oldPi.emit("input", { text, source: "interactive" });
+	await oldPi.emit("session_shutdown", { reason: "reload" });
+	const next = instance();
+	const start = next.emit("session_start", { reason: "reload" });
+	await settle();
+	if (oldWatcher.ended) oldWatcher.exit(0);
+	await start;
+	const currentWatcher = watcher();
+	assert.notEqual(currentWatcher, oldWatcher, "the v5 receiver was replaced");
+	currentWatcher.register(8, { resume: [ref()] });
+	await settle();
+	await next.emit("before_agent_start", { prompt: text });
+	await next.emit("agent_start");
+	await next.emit("message_start", { message: { role: "user", content: [{ type: "text", text }] } });
+	await next.emit("agent_settled");
+	await settle();
+	unproven(currentWatcher, oldPi);
+	assert.equal(next.sends.length, 0, "the successor does not submit the carried press again");
+});
+
+/**
+ * The default export of an archived earlier version of `index.ts` under
+ * `fixtures/<dir>/`, loaded as Pi loads an extension. Its `./` imports resolve
+ * to that fixture's own copy where it has one, else to `../src/`, unchanged
+ * since that version.
+ */
+async function archivedExtension(dir: string): Promise<typeof extension> {
+	// Archive source rather than reading git at runtime: CI can use a shallow checkout.
+	const source = readFileSync(new URL(`./fixtures/${dir}/index.ts.txt`, import.meta.url), "utf8").replace(/from "\.\/([^\"]+)"/g, (_match, name: string) => {
+		const own = new URL(`./fixtures/${dir}/${name}`, import.meta.url);
+		const url = existsSync(own) ? own : new URL(`../src/${name}`, import.meta.url);
+		return `from ${JSON.stringify(url.href)}`;
+	});
+	const types = registerHooks({ resolve(specifier, context, next) {
+		if (specifier === "typebox") return { url: "data:text/javascript,export const Type = new Proxy({}, {get:()=> (...args)=>({args})});", shortCircuit: true };
+		return next(specifier, context);
+	} });
+	try {
+		return (await import(`data:text/javascript;base64,${Buffer.from(stripTypeScriptTypes(source)).toString("base64")}`)).default;
+	} finally { types.deregister(); }
+}
+
+/**
+ * Ruling 8's outcome for a press `press` with text `text` whose start cannot
+ * be proved, while other messages also went to Pi: no watcher in `watchers`
+ * reports it committed or not handed, and it was submitted to Pi once across
+ * the instances `pis`.
+ */
+function neverDelivered(watchers: Watcher[], pis: ReturnType<typeof instance>[], text: string, press = ref()) {
+	const same = (r: Ref) => r.id === press.id && r.a === press.a && r.e === press.e;
+	for (const w of watchers) {
+		assert.ok(!w.refs("committed").some(same), "no evidence that the press's own submission started, so it is not delivered");
+		assert.ok(!w.refs("not_handed").some(same), "a press past its gate is never reported not handed, so the deck does not hand it out again");
+	}
+	const submitted = pis.flatMap((pi) => pi.sends).filter((send) => send.text.endsWith(`]\n${text}`)).length;
+	assert.equal(submitted, 1, "submitted to Pi once, never again on its own");
+}
+
+/// Scenario: A process runs the actual v5 extension and receiver, a native press passes its tagged gate and waits in a later handler, and a person submits the same text. The current extension reloads in its place, and the person's message starts while the old watcher is still draining, before the successor's receiver exists. Neither that message nor the press's own later start reports the press delivered, and it is never submitted again (audit A6-1, ruling 8).
+test("typed_015 a rival starting while the actual v5 receiver drains does not deliver the carried press", async () => {
+	const previous = await archivedExtension("inbox-v5");
+	freshProcess();
+	const oldPi = instance(previous);
+	await oldPi.emit("session_start", { reason: "startup" });
+	const oldWatcher = watcher();
+	oldWatcher.register();
+	await settle();
+	const text = "Keep the file";
+	oldWatcher.say({ messages: [{ ...ref(), d: 1, text, verbatim: true }] });
+	await settle();
+	assert.deepEqual(await oldPi.gate(), { action: "transform", text }, "the press passed the v5 gate");
+	await oldPi.emit("input", { text, source: "interactive" });
+	await oldPi.emit("session_shutdown", { reason: "reload" });
+	const next = instance();
+	const start = next.emit("session_start", { reason: "reload" });
+	await settle();
+	assert.equal(oldWatcher.ended, true, "the v5 watcher is draining");
+	// The person's turn starts in the drain window: the successor witnesses it against the outgoing process.
+	await next.emit("agent_start");
+	await next.emit("message_start", { message: { role: "user", content: [{ type: "text", text }] } });
+	oldWatcher.exit(0);
+	await start;
+	const currentWatcher = watcher();
+	assert.notEqual(currentWatcher, oldWatcher, "the v5 receiver was replaced");
+	currentWatcher.register(8, { resume: [ref()] });
+	await settle();
+	await next.emit("agent_settled");
+	await settle();
+	neverDelivered([oldWatcher, currentWatcher], [oldPi, next], text);
+	// The press's own submission then starts: still not proof, since the person's could have been it.
+	await next.emit("before_agent_start", { prompt: text });
+	await next.emit("agent_start");
+	await next.emit("message_start", { message: { role: "user", content: [{ type: "text", text }] } });
+	await next.emit("agent_settled");
+	await settle();
+	unproven(currentWatcher, oldPi);
+	assert.deepEqual(oldWatcher.refs("committed"), [], "nothing was committed against the draining receiver");
+	assert.equal(next.sends.length, 0, "the successor does not submit the carried press again");
+});
+
+/// Scenario: A native press with text S passes its tagged gate and stalls in a later handler. An ordinary deck message pushed next waits until the deck's 30-second admission check reads Pi idle, then passes its own gate; a later handler rewrites it to S and it starts. The press, then consumed or started, is never reported delivered and never submitted again (audit A6-2, ruling 8).
+test("typed_015 an ordinary pushed message rewritten to the press's text does not deliver it", async (t) => {
+	for (const nativeOutcome of ["consumed", "started"] as const) {
+		await t.test(nativeOutcome, async (t) => {
+			t.mock.timers.enable({ apis: ["setTimeout"] });
+			const { pi, child } = await started();
+			const text = "Keep the file";
+			child.say({ messages: [{ ...ref(), d: 1, text, verbatim: true }] });
+			await settle();
+			const gate = pause();
+			const native = piSubmit(pi, pi.sends[0].text, "extension", {
+				hold: gate.held,
+				later: (prompt) => (nativeOutcome === "consumed" ? undefined : prompt),
+			});
+			await settle();
+			child.hand(ref(ID2));
+			await settle();
+			assert.equal(pi.sends.length, 1, "the ordinary message waits behind the press Pi has not started");
+			t.mock.timers.tick(INBOX_UNSEEN_RECHECK_MS);
+			await settle();
+			assert.equal(pi.sends.length, 2, "the admission check read Pi idle and handed the ordinary message over");
+			assert.equal(await piSubmit(pi, pi.sends[1].text, "extension", { later: () => text }), "started");
+			await settle();
+			neverDelivered([child], [pi], text);
+			gate.release();
+			assert.equal(await native, nativeOutcome);
+			await settle();
+			neverDelivered([child], [pi], text);
+		});
+	}
+});
+
+/// Scenario: A native press with text S passes its tagged gate and waits in a later handler. A person submits a doorbell line for an ordinary deck message, which is fetched and passes the gate in place; a later handler rewrites it to S and it starts. The press, then consumed or started, is never reported delivered and never submitted again (audit A6-2, ruling 8).
+test("typed_015 an ordinary doorbell-fetched message rewritten to the press's text does not deliver it", async (t) => {
+	for (const nativeOutcome of ["consumed", "started"] as const) {
+		await t.test(nativeOutcome, async () => {
+			const { pi, child } = await started();
+			const text = "Keep the file";
+			child.say({ messages: [{ ...ref(), d: 1, text, verbatim: true }] });
+			await settle();
+			const gate = pause();
+			const native = piSubmit(pi, pi.sends[0].text, "extension", {
+				hold: gate.held,
+				later: (prompt) => (nativeOutcome === "consumed" ? undefined : prompt),
+			});
+			await settle();
+			pi.pi.exec = async (_bin: string, argv: string[]) => {
+				pi.execs.push(argv);
+				const messages = argv[1] === "fetch" ? [{ ...ref(ID2), d: 2, text: block(ID2) }] : [];
+				return { code: 0, stdout: JSON.stringify({ messages }), stderr: "", killed: false };
+			};
+			const line = `dot-agent-deck: message ${ID2} waiting, run: dot-agent-deck inbox fetch`;
+			assert.equal(await piSubmit(pi, line, "interactive", { later: () => text }), "started");
+			assert.deepEqual(child.refs("handed").at(-1), ref(ID2), "the doorbell fetched the ordinary message and passed it in place");
+			await settle();
+			neverDelivered([child], [pi], text);
+			gate.release();
+			assert.equal(await native, nativeOutcome);
+			await settle();
+			neverDelivered([child], [pi], text);
+		});
+	}
+});
+
+/// Scenario: A native press with text S passes its tagged gate and waits in a later handler. A separate submission — a person's paste, or another extension's — carries a top-level deck opener naming the press's inbox id, and it starts while the press is paused; the press is then consumed or starts. That opener is not the press's start: the press is never reported delivered and never submitted again (audit A7-1, ruling 8).
+test("typed_015 a rival's block naming a paused native press is not its start", async (t) => {
+	for (const nativeOutcome of ["consumed", "started"] as const) {
+		await t.test(nativeOutcome, async () => {
+			const { pi, child } = await started();
+			const text = "Keep the file";
+			child.say({ messages: [{ ...ref(), d: 1, text, verbatim: true }] });
+			await settle();
+			const gate = pause();
+			const native = piSubmit(pi, pi.sends[0].text, "extension", {
+				hold: gate.held,
+				later: (prompt) => (nativeOutcome === "consumed" ? undefined : prompt),
+			});
+			await settle();
+			try {
+				assert.equal(await piSubmit(pi, block(), "interactive"), "started");
+				await settle();
+				assert.deepEqual(child.refs("committed"), [], "a block naming the press's id in another submission is not the press's start");
+			} finally {
+				gate.release();
+				assert.equal(await native, nativeOutcome);
+			}
+			await settle();
+			neverDelivered([child], [pi], text);
+		});
+	}
+});
+
+/// Scenario: A native press with text S is handed to Pi but has not reached the deck's tagged gate. A separate submission carrying a top-level deck opener naming the press's inbox id starts and settles first, while the press waits in Pi's queue. That opener does not report the press delivered; the press then reaches its gate, and is either consumed by a later handler (never delivered, never submitted again) or starts uncontested and is confirmed by its own start, once (audit A7-1, ruling 8).
+test("typed_015 a rival's block naming a native press before its gate is not its start", async (t) => {
+	for (const nativeOutcome of ["consumed", "started"] as const) {
+		await t.test(nativeOutcome, async () => {
+			const { pi, child } = await started();
+			const text = "Keep the file";
+			child.say({ messages: [{ ...ref(), d: 1, text, verbatim: true }] });
+			await settle();
+			assert.equal(pi.sends.length, 1, "the press is handed to Pi");
+			const { hasPendingMessages } = pi.ctx;
+			pi.ctx.hasPendingMessages = () => true;
+			try {
+				assert.equal(await piSubmit(pi, block(), "interactive"), "started");
+				await settle();
+			} finally {
+				pi.ctx.hasPendingMessages = hasPendingMessages;
+			}
+			assert.deepEqual(child.refs("committed"), [], "a block naming the press's id in another submission is not the press's start");
+			assert.deepEqual(child.refs("not_handed"), [], "the press is still on its way to Pi");
+			const outcome = await piSubmit(pi, pi.sends[0].text, "extension", {
+				later: (prompt) => (nativeOutcome === "consumed" ? undefined : prompt),
+			});
+			assert.equal(outcome, nativeOutcome);
+			await settle();
+			if (nativeOutcome === "consumed") {
+				neverDelivered([child], [pi], text);
+			} else {
+				assert.deepEqual(child.refs("committed"), [ref()], "the press's own uncontested start confirms it, once");
+				assert.equal(pi.sends.length, 1, "submitted to Pi once");
+			}
+		});
+	}
+});
+
+/// Scenario: A process runs the actual v5 extension and receiver, whose record of a press past its gate does not say the press is verbatim, and a native press passes its tagged gate. The current extension reloads in its place; a separate submission carrying a top-level deck opener naming the press's inbox id starts while the old watcher drains, or after the replacement. That opener does not report the carried press delivered, and the press is never submitted again (audit A7-1, ruling 8).
+test("typed_015 a rival's block naming a press carried from the v5 receiver is not its start", async (t) => {
+	const previous = await archivedExtension("inbox-v5");
+	for (const when of ["while the receiver drains", "after the replacement"] as const) {
+		await t.test(when, async () => {
+			freshProcess();
+			const oldPi = instance(previous);
+			await oldPi.emit("session_start", { reason: "startup" });
+			const oldWatcher = watcher();
+			oldWatcher.register();
+			await settle();
+			const text = "Keep the file";
+			oldWatcher.say({ messages: [{ ...ref(), d: 1, text, verbatim: true }] });
+			await settle();
+			assert.deepEqual(await oldPi.gate(), { action: "transform", text }, "the press passed the v5 gate");
+			await oldPi.emit("session_shutdown", { reason: "reload" });
+			const next = instance();
+			const start = next.emit("session_start", { reason: "reload" });
+			await settle();
+			assert.equal(oldWatcher.ended, true, "the v5 watcher is draining");
+			const rival = async () => {
+				await next.emit("agent_start");
+				await next.emit("message_start", { message: { role: "user", content: [{ type: "text", text: block() }] } });
+			};
+			if (when === "while the receiver drains") await rival();
+			oldWatcher.exit(0);
+			await start;
+			const currentWatcher = watcher();
+			assert.notEqual(currentWatcher, oldWatcher, "the v5 receiver was replaced");
+			currentWatcher.register(8, { resume: [ref()] });
+			await settle();
+			if (when === "after the replacement") await rival();
+			await next.emit("agent_settled");
+			await settle();
+			neverDelivered([oldWatcher, currentWatcher], [oldPi, next], text);
+			assert.equal(next.sends.length, 0, "the successor does not submit the carried press again");
+		});
+	}
+});
+
+/// Scenario: An ordinary (non-verbatim) deck message is handed to Pi, and the user message carrying its block starts, once after the message passed the deck's gate and once while it was still on its way to the gate. Either way that block acknowledges it: the message is reported committed, once, and submitted once (the control for audit A7-1).
+test("typed_015 an ordinary deck message is still acknowledged by its own block", async (t) => {
+	for (const when of ["past its gate", "before its gate"] as const) {
+		await t.test(when, async () => {
+			const { pi, child } = await started();
+			child.hand(ref());
+			await settle();
+			assert.equal(pi.sends.length, 1);
+			if (when === "past its gate") {
+				const passed = await pi.gate();
+				assert.equal(passed?.action, "transform", "the gate passes the ordinary message");
+			}
+			await pi.start(ID);
+			await settle();
+			assert.deepEqual(child.refs("committed"), [ref()], "its own block acknowledges an ordinary message");
+			assert.equal(pi.sends.length, 1, "submitted once");
+		});
+	}
+});
+
+/// Scenario: A process runs the actual v6 extension, and a person's input with text S reaches the deck's input hook (or reaches the reloading session while the old watcher drains) and waits in a later handler. The current extension reloads in its place with no run in between; a native press with text S then passes its gate and waits, and the person's message starts. The press, then consumed or started, is never reported delivered and never submitted again; once that run settles with nothing else in flight, a second press is confirmed delivered (audit A6-3, ruling 8).
+test("typed_015 a person's input carried across a v6 reload does not deliver a later press", async (t) => {
+	const previous = await archivedExtension("inbox-v6");
+	for (const when of ["before the reload", "while the receiver drains"] as const) {
+		for (const nativeOutcome of ["consumed", "started"] as const) {
+			await t.test(`${when}, ${nativeOutcome}`, async () => {
+				freshProcess();
+				const oldPi = instance(previous);
+				await oldPi.emit("session_start", { reason: "startup" });
+				const oldWatcher = watcher();
+				oldWatcher.register();
+				await settle();
+				const text = "Keep the file";
+				if (when === "before the reload") {
+					await oldPi.emit("input", { text, source: "interactive" });
+					assert.deepEqual((globalThis as any)[PROCESS].rivals, [text], "the v6 process remembers the person's input");
+				}
+				await oldPi.emit("session_shutdown", { reason: "reload" });
+				const next = instance();
+				const start = next.emit("session_start", { reason: "reload" });
+				await settle();
+				assert.equal(oldWatcher.ended, true, "the v6 watcher is draining");
+				if (when === "while the receiver drains") {
+					await next.emit("input", { text, source: "interactive" });
+				}
+				oldWatcher.exit(0);
+				await start;
+				const currentWatcher = watcher();
+				assert.notEqual(currentWatcher, oldWatcher, "the v6 receiver was replaced");
+				currentWatcher.register(8);
+				await settle();
+				currentWatcher.say({ messages: [{ ...ref(), d: 1, text, verbatim: true }] });
+				await settle();
+				assert.equal(next.sends.length, 1, "the press is handed to the successor");
+				const gate = pause();
+				const native = piSubmit(next, next.sends[0].text, "extension", {
+					hold: gate.held,
+					later: (prompt) => (nativeOutcome === "consumed" ? undefined : prompt),
+				});
+				await settle();
+				// The person's submission, in flight since before the press's gate, starts now.
+				await next.emit("before_agent_start", { prompt: text });
+				await next.emit("agent_start");
+				await next.emit("message_start", { message: { role: "user", content: [{ type: "text", text }] } });
+				await next.emit("agent_settled");
+				await settle();
+				neverDelivered([currentWatcher], [next], text);
+				gate.release();
+				assert.equal(await native, nativeOutcome);
+				await settle();
+				unproven(currentWatcher, next);
+				// Control: nothing is in flight any more, so the next press's own start is proof again.
+				currentWatcher.say({ messages: [{ ...ref(ID2), d: 2, text: "Second press", verbatim: true }] });
+				await settle();
+				assert.equal(next.sends.length, 2);
+				assert.equal(await piSubmit(next, next.sends[1].text, "extension"), "started");
+				await settle();
+				assert.deepEqual(currentWatcher.refs("committed"), [ref(ID2)], "with nothing else in flight, the press's own start is proof");
+			});
+		}
+	}
+});
+
+/// Scenario: Pi sits idle with nothing else submitted, and the deck hands it a native press. The press passes its tagged gate and starts its own turn, and it is reported delivered with nothing left held: the conservative rule leaves an uncontested press confirmed (ruling 8 control).
+test("typed_015 an uncontested press in an idle session is still confirmed delivered", async () => {
+	const { pi, child } = await started();
+	const text = "Keep the file";
+	child.say({ messages: [{ ...ref(), d: 1, text, verbatim: true }] });
+	await settle();
+	assert.equal(await piSubmit(pi, pi.sends[0].text, "extension"), "started");
+	await settle();
+	assert.deepEqual(child.refs("committed"), [ref()], "its own start, with nothing else in flight, is proof");
+	assert.deepEqual(child.sent("possess").at(-1).held, [], "nothing is left held");
+	assert.equal(pi.sends.length, 1, "submitted to Pi once");
 });
 
 /// Scenario: Pi starts on a deck message, and the deck then hands the same attempt out again and a marked repeat of it, as it does when the commit has not reached it. Pi runs the message once: neither is sent to Pi or asks for an approval, each is reported committed, and nothing is left held.

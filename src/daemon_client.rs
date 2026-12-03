@@ -4870,6 +4870,176 @@ impl DaemonClient {
             })
     }
 
+    /// Issue #2620: deliver what the user pressed or wrote by typing it into
+    /// the receiving agent's input box ([`AttachRequest::TypedPress`]). A
+    /// card action's press is bound to the daemon process that listed the
+    /// card, as [`Self::invoke_card_action`]'s is; bind a Fleet press with
+    /// [`Self::bound_to`] before the call. A refusal the daemon answered is
+    /// `Answered` with `outcome` `refused`; an `ok: false` answer is
+    /// [`ClientError::Server`], nothing queued; every failure from the
+    /// request's first byte on is [`ClientError::Unanswered`], and repeating
+    /// the call with the same `request_id` is then safe: the daemon answers
+    /// the first press's result and queues nothing again. **Withheld unless
+    /// the daemon's `Hello` on the same connection advertised
+    /// [`crate::daemon_protocol::CAP_TYPED_PRESSES`]**, answering
+    /// [`GatedQuery::Unsupported`] without sending anything; the caller then
+    /// uses the inbox verb the press replaces.
+    pub async fn typed_press(
+        &self,
+        request: &crate::typed_delivery::TypedPressRequest,
+    ) -> Result<GatedQuery<crate::typed_delivery::TypedPressResult>, ClientError> {
+        let attach = AttachRequest::TypedPress {
+            request_id: request.request_id.clone(),
+            press: request.press.clone(),
+        };
+        if let Some(error) = Self::unsendable(&attach) {
+            return Err(error);
+        }
+        let card_bound;
+        let client = match &request.press {
+            crate::typed_delivery::PressSource::CardAction { instance_id, .. } => {
+                card_bound = self.bound_to(Incarnation::from(Some(instance_id.clone())));
+                &card_bound
+            }
+            _ => self,
+        };
+        let Some((mut rd, mut wr, _)) = client
+            .follow_on_connection(crate::daemon_protocol::CAP_TYPED_PRESSES)
+            .await?
+        else {
+            return Ok(GatedQuery::Unsupported);
+        };
+        let resp = issue_command(&mut rd, &mut wr, &attach)
+            .await
+            .map_err(|error| ClientError::Unanswered(error.to_string()))?;
+        if !resp.ok {
+            return Err(ClientError::Server(
+                resp.error.unwrap_or_else(|| "typed-press failed".into()),
+            ));
+        }
+        resp.typed_press
+            .map(GatedQuery::Answered)
+            .ok_or_else(|| ClientError::Unanswered("typed-press answered no result".into()))
+    }
+
+    /// Issue #2620: [`Self::invoke_card_action_batch`], each executed entry
+    /// delivered as [`Self::typed_press`] delivers a card action
+    /// ([`AttachRequest::TypedCardActionBatch`]). Bound to `instance_id` the
+    /// same way. **Withheld unless the daemon's `Hello` on the same
+    /// connection advertised [`crate::daemon_protocol::CAP_TYPED_PRESSES`]**.
+    pub async fn typed_card_action_batch(
+        &self,
+        instance_id: &str,
+        mode: crate::agent_cards::CardBatchMode,
+        action_id: &str,
+        request_id: &str,
+        entries: Vec<crate::agent_cards::CardBatchEntry>,
+    ) -> Result<GatedQuery<crate::agent_cards::CardBatchResult>, ClientError> {
+        let request = AttachRequest::TypedCardActionBatch {
+            mode,
+            action_id: action_id.to_string(),
+            request_id: request_id.to_string(),
+            entries,
+        };
+        if let Some(error) = Self::unsendable(&request) {
+            return Err(error);
+        }
+        let bound = self.bound_to(Incarnation::from(Some(instance_id.to_string())));
+        let Some((mut rd, mut wr, _)) = bound
+            .follow_on_connection(crate::daemon_protocol::CAP_TYPED_PRESSES)
+            .await?
+        else {
+            return Ok(GatedQuery::Unsupported);
+        };
+        let resp = issue_command(&mut rd, &mut wr, &request)
+            .await
+            .map_err(|error| ClientError::Unanswered(error.to_string()))?;
+        if !resp.ok {
+            return Err(ClientError::Server(
+                resp.error
+                    .unwrap_or_else(|| "typed-card-action-batch failed".into()),
+            ));
+        }
+        resp.card_action_batch
+            .map(GatedQuery::Answered)
+            .ok_or_else(|| {
+                ClientError::Unanswered("typed-card-action-batch answered no result".into())
+            })
+    }
+
+    /// Issue #2620: cancel a typed delivery that still waits
+    /// ([`AttachRequest::CancelTypedPress`]). Withheld like
+    /// [`Self::typed_press`].
+    pub async fn cancel_typed_press(
+        &self,
+        delivery_id: &str,
+    ) -> Result<GatedQuery<crate::typed_delivery::TypedPressResult>, ClientError> {
+        let Some((mut rd, mut wr, _)) = self
+            .follow_on_connection(crate::daemon_protocol::CAP_TYPED_PRESSES)
+            .await?
+        else {
+            return Ok(GatedQuery::Unsupported);
+        };
+        let resp = issue_command(
+            &mut rd,
+            &mut wr,
+            &AttachRequest::CancelTypedPress {
+                delivery_id: delivery_id.to_string(),
+            },
+        )
+        .await
+        .map_err(|error| ClientError::Unanswered(error.to_string()))?;
+        if !resp.ok {
+            return Err(ClientError::Server(
+                resp.error
+                    .unwrap_or_else(|| "cancel-typed-press failed".into()),
+            ));
+        }
+        resp.typed_press
+            .map(GatedQuery::Answered)
+            .ok_or_else(|| ClientError::Unanswered("cancel-typed-press answered no result".into()))
+    }
+
+    /// Issue #2620 (review D1): what the deck answered the typed press
+    /// named `request_id`, with its state now
+    /// ([`AttachRequest::TypedPressStatus`]). A lookup only: the daemon
+    /// queues, types and posts nothing for it, so it is the safe way to ask
+    /// about a press whose answer was lost. An id the deck holds no answer
+    /// for is `Answered` with `outcome`
+    /// [`crate::typed_delivery::OUTCOME_UNKNOWN`]. Bind it with
+    /// [`Self::bound_to`] to the process the press went to, so a restarted
+    /// deck is [`ClientError::DaemonRestarted`] rather than a deck that never
+    /// heard of it. Withheld like [`Self::typed_press`].
+    pub async fn typed_press_status(
+        &self,
+        request_id: &str,
+    ) -> Result<GatedQuery<crate::typed_delivery::TypedPressResult>, ClientError> {
+        let request = AttachRequest::TypedPressStatus {
+            request_id: request_id.to_string(),
+        };
+        if let Some(error) = Self::unsendable(&request) {
+            return Err(error);
+        }
+        let Some((mut rd, mut wr, _)) = self
+            .follow_on_connection(crate::daemon_protocol::CAP_TYPED_PRESSES)
+            .await?
+        else {
+            return Ok(GatedQuery::Unsupported);
+        };
+        let resp = issue_command(&mut rd, &mut wr, &request)
+            .await
+            .map_err(|error| ClientError::Unanswered(error.to_string()))?;
+        if !resp.ok {
+            return Err(ClientError::Server(
+                resp.error
+                    .unwrap_or_else(|| "typed-press-status failed".into()),
+            ));
+        }
+        resp.typed_press
+            .map(GatedQuery::Answered)
+            .ok_or_else(|| ClientError::Unanswered("typed-press-status answered no result".into()))
+    }
+
     /// PRD #2374: the resolved agent-card catalog. Withheld like
     /// [`Self::list_agent_cards`].
     pub async fn agent_card_catalog(
@@ -7879,6 +8049,40 @@ mod tests {
         });
     }
 
+    /// Issue #2620 (review D1): the typed-press status lookup is sent only on
+    /// a connection whose `Hello` advertised `typed-presses` and
+    /// `hello-follow-on`; otherwise it answers `Unsupported` and nothing
+    /// follows the `Hello`.
+    #[cfg(unix)]
+    #[test]
+    fn typed_press_status_is_withheld_unless_advertised() {
+        use crate::daemon_protocol::{CAP_FLEET_VIEW, CAP_HELLO_FOLLOW_ON, CAP_TYPED_PRESSES};
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("build runtime");
+        runtime.block_on(async {
+            for advertised in [
+                None,
+                Some(&[CAP_TYPED_PRESSES][..]),
+                Some(&[CAP_FLEET_VIEW, CAP_HELLO_FOLLOW_ON][..]),
+            ] {
+                assert_eq!(
+                    agent_card_request_inner(advertised, 25).await,
+                    (false, 0),
+                    "{advertised:?}: the lookup is Unsupported, nothing after the Hello"
+                );
+            }
+            assert_eq!(
+                agent_card_request_inner(Some(&[CAP_TYPED_PRESSES, CAP_HELLO_FOLLOW_ON][..]), 25)
+                    .await,
+                (true, 1),
+                "the lookup rides the Hello's connection"
+            );
+        });
+    }
+
     /// Issue #2616: a message from Fleet is withheld unless the `Hello` advertised
     /// `fleet-view-message` (and `hello-follow-on`), and a request's
     /// `catalog_version` is sent only to a daemon advertising
@@ -8451,6 +8655,19 @@ mod tests {
                                 }),
                                 ..AttachResponse::ok()
                             },
+                            // Issue #2620 (review D1).
+                            "typed-press-status" => AttachResponse {
+                                typed_press: Some(crate::typed_delivery::TypedPressResult {
+                                    request_id: request
+                                        .get("request_id")
+                                        .and_then(|id| id.as_str())
+                                        .unwrap_or_default()
+                                        .to_string(),
+                                    outcome: crate::typed_delivery::OUTCOME_UNKNOWN.into(),
+                                    ..Default::default()
+                                }),
+                                ..AttachResponse::ok()
+                            },
                             _ => AttachResponse::err("malformed request"),
                         }
                     };
@@ -8513,6 +8730,11 @@ mod tests {
                     })
                     .await,
                 Ok(GatedQuery::Answered(r)) if r.message_id == "m-2"
+            ),
+            // Issue #2620 (review D1): the lookup, answered for its own id.
+            25 => matches!(
+                client.typed_press_status("fleet-r").await,
+                Ok(GatedQuery::Answered(r)) if r.request_id == "fleet-r"
             ),
             // Issue #2616: answered AND the request carried its version.
             24 => matches!(

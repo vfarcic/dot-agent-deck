@@ -634,7 +634,7 @@ impl Rig {
     fn recheck(&self) {
         if let Some(through) = self.input.keymap_recheck_due() {
             self.input
-                .settle_keymap_recheck(through, Ok(()), Instant::now());
+                .settle_keymap_recheck(through, Ok(()), None, Instant::now());
         }
     }
 

@@ -13,7 +13,7 @@
 //            FAKE_PI_TURN_MS;
 //   slow   — each starts and commits FAKE_PI_START_MS after its hand-over.
 import { execFile } from "node:child_process";
-import { appendFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, writeFileSync, existsSync, unlinkSync } from "node:fs";
 import { registerHooks } from "node:module";
 import { pathToFileURL } from "node:url";
 
@@ -76,6 +76,17 @@ let first = true;
 async function handOver(text) {
   const answer = await emit("input", { text, source: "extension" });
   if (answer?.action !== "transform") return;
+  if (mode === "native") {
+    log(`native-user ${JSON.stringify(answer.text)}`);
+    // Let the test observe the hand-over before Pi starts the user turn.
+    const timer = setInterval(() => {
+      if (!existsSync(`${base}.start`)) return;
+      unlinkSync(`${base}.start`);
+      clearInterval(timer);
+      void start(answer.text, false).then(() => log("native-committed"));
+    }, 20);
+    return;
+  }
   const repeat = answer.text.includes("This may repeat dot-agent-deck message");
   for (const id of ids(answer.text)) log(`handed ${repeat ? "repeat " : ""}${id}`);
   const isFirst = first;
@@ -116,6 +127,7 @@ async function settle() {
 }
 
 await emit("session_start", { reason: "startup" });
+if (mode === "native") log("native-ready");
 process.stdout.write("FAKE-PI-READY\r\n");
 // Pi's process lives until its terminal goes away.
 process.stdin.resume();
