@@ -2316,7 +2316,13 @@ pub fn not_coming_back_forecast(
 /// restart (decision D5): the ones a local `daemon stop` still refuses for.
 /// Every id when the forecast cannot be read. Blocking.
 pub fn not_coming_back_local(state_dir: &Path, ids: &[String]) -> Vec<String> {
-    let Ok(forecast) = local_forecast(state_dir) else {
+    not_coming_back_in(local_forecast(state_dir).ok().as_ref(), ids)
+}
+
+/// [`not_coming_back_local`] over a forecast already read; `None` (it could
+/// not be read) holds every agent.
+pub fn not_coming_back_in(forecast: Option<&LocalForecast>, ids: &[String]) -> Vec<String> {
+    let Some(forecast) = forecast else {
         return ids.to_vec();
     };
     ids.iter()
