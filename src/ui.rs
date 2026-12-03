@@ -50395,6 +50395,64 @@ mod tests {
         );
     }
 
+    /// Scenario: The client sees beta on B, disconnects through C's non-automatic restart, and reconnects only to D, whose automatic result describes gamma from C. Beta must remain named in the footer and opened notice and survive the first dismiss key because D's gamma result does not account for beta.
+    #[spec("journal/restore/180")]
+    #[test]
+    fn journal_restore_180_an_unobserved_restart_preserves_stopped_agents() {
+        use crate::daemon_client::Incarnation;
+        use tokio::sync::RwLock;
+
+        let named = |p: &str| Incarnation::from(Some(p.to_string()));
+        let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+        let pc: Arc<dyn PaneController> = Arc::new(CapturingPaneController::new());
+        let mut tab_manager = TabManager::new(pc.clone());
+        let mut ui = default_ui();
+        {
+            let mut st = state.blocking_write();
+            st.learn_stream_incarnation(named("process-b"));
+            st.sessions.insert(
+                "beta-card".into(),
+                restart_card("beta-card", None, "beta", "process-b"),
+            );
+        }
+        let before = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        assert!(
+            before.contains("beta"),
+            "control: beta was visible on B:\n{before}"
+        );
+        // No event from C reaches this client. C already decided B's run
+        // with automatic restore off; D restores only gamma, started on C.
+        state
+            .blocking_write()
+            .learn_stream_incarnation(named("process-d"));
+        process_restart_drops(&state, &*pc, &mut tab_manager, &mut ui);
+        let stopped = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        assert!(
+            stopped.contains("beta"),
+            "control: detecting B-to-D names stopped beta before the automatic result:\n{stopped}"
+        );
+        ui.restart_notice.as_mut().unwrap().follow_auto(
+            "process-d",
+            format!(
+                "{}: gamma.",
+                crate::interrupted_work::AUTO_RESTORE_CONVERSATIONS
+            ),
+        );
+        let footer = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        restart_press(plain('a'), &mut ui, &*pc, &state, &mut tab_manager);
+        let overlay = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        restart_press(plain('c'), &mut ui, &*pc, &state, &mut tab_manager);
+        let dismissed = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        assert!(
+            footer.contains("gamma") && overlay.contains("gamma"),
+            "control: D's automatic result names gamma:\n{footer}\n{overlay}"
+        );
+        assert!(
+            footer.contains("beta") && overlay.contains("beta") && dismissed.contains("beta"),
+            "missing C must not let D's gamma-only result hide beta or erase it on the first c; footer:\n{footer}\nopened notice:\n{overlay}\nafter first c:\n{dismissed}"
+        );
+    }
+
     /// Scenario: Process B's automatic restore of alpha remains unread while beta runs, then a restart with automatic restore off stops beta under process C. The footer and opened notice must name beta beside alpha's earlier result, and dismissing the older result must leave the later stopped-agent notice readable.
     #[spec("journal/restore/164")]
     #[test]

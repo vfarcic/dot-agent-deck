@@ -147,6 +147,29 @@ describe("the restart notice of several decks", () => {
     }
   });
 
+  /** Scenario: the client sees beta on B, disconnects while C stops beta with automatic restore off, and reconnects only to D with an automatic result for gamma started on C. Beta remains visibly stopped beside gamma's result and survives dismissal of that result; no C snapshot is delivered. */
+  it.each(["shown", "after-dismissal"] as const)("journal/restore/180 preserves beta across an unobserved intermediate restart (%s)", async (checkpoint) => {
+    const processB = deckOf("deck-b", "process-b", "beta");
+    const view = render(<DeckShell runtime={runtimeOf([processB])} initialView={{ kind: "overview" }} />);
+    expect(screen.getAllByText("beta").length).toBeGreaterThan(0);
+    const disconnected: DeckSnapshot = { ...processB, connection: { ...processB.connection, status: "disconnected" } };
+    await act(async () => { view.rerender(<DeckShell runtime={runtimeOf([disconnected])} initialView={{ kind: "overview" }} />); });
+    // C decides B's run with restore off, starts gamma, then restarts into
+    // D. This disconnected client never receives C's snapshot or listing.
+    const processD = deckOf("deck-b", "process-d", "gamma");
+    const reconnected = runtimeOf([processD], { deckId: "deck-b", instance: "process-d", name: "gamma" });
+    await act(async () => { view.rerender(<DeckShell runtime={reconnected} />); });
+    const gammaResult = `${AUTO_RESTORE_CONVERSATIONS}: gamma.`;
+    const stoppedBeta = `${AGENTS_STOPPED_BY_RESTART}: beta.`;
+    expect(toasts().join("\n")).toContain(gammaResult);
+    if (checkpoint === "after-dismissal") {
+      dismiss(gammaResult);
+      await act(async () => { view.rerender(<DeckShell runtime={reconnected} />); });
+      expect(toasts().join("\n")).not.toContain(gammaResult);
+    }
+    expect(toasts().join("\n"), `D's gamma-only result must preserve beta stopped by unseen C (${checkpoint})`).toContain(stoppedBeta);
+  });
+
   /** Scenario: a replacement daemon reports a newer restart outcome for deck B before the person dismisses its previous result. Both process results remain independently dismissible, and dismissing either result never resurrects the stopped-agent notice those results superseded. */
   it.each(["older", "newer"] as const)("journal/restore/111 keeps both processes' outcomes when dismissing the %s first", async (first) => {
     const view = await restarted();
