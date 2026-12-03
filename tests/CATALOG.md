@@ -1588,7 +1588,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L1 widget (`tests/render_dashboard.rs`), state-level startup hydration (`src/ui.rs`) and event ingestion (`src/state.rs`).
 - **Agent:** synthetic Claude snapshot.
-- **Asserts:** the additive optional `AgentRecord.restore_warning` reason reaches the attached card in the exact shared sentence; an absent reason produces no warning. Captures both cards with insta. A delayed startup listing cannot erase a newer streamed warning or resurrect a warning cleared by the stream; a fresh attach still takes the listing's warning. A generic producer event forwarded by an older daemon cannot author a card warning; a dedicated notice can, with bounded sanitized wording.
+- **Asserts:** the additive optional `AgentRecord.restore_warning` reason reaches the attached card in the exact shared sentence; an absent reason produces no warning. Captures both cards with insta. A delayed startup listing cannot erase a newer streamed warning or resurrect a warning cleared by the stream, including after another pane cycles through 1024 agent generations and when the target pane has no card yet; a fresh attach still takes the listing's warning. A generic producer event forwarded by an older daemon cannot author a card warning; a dedicated notice can, with bounded sanitized wording. Retained decisions bound warning and identifier bytes, both per notice and across many distinct-ID notices, including notices matching no card.
 - **Does not assert:** detection of a bypass or a real process launch.
 - **Platform coverage:** all.
 

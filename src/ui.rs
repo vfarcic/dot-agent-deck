@@ -34995,12 +34995,12 @@ mod tests {
         }
     }
 
-    /// Scenario: A startup listing is captured before a streamed warning update, but seeds the card afterward. The card keeps the newer streamed warning, including a cleared warning, while a fresh attach still reads the listing's warning.
+    /// Scenario: A startup listing is captured before a streamed warning update, but seeds the card afterward, either with or without a card already present. The card keeps the newer streamed warning, including a cleared warning, even after another pane cycles through many agents; a fresh attach still reads the listing's warning.
     #[spec("journal/restore/135")]
     #[test]
     fn journal_restore_135_delayed_hydration_keeps_the_newer_streamed_restore_warning() {
         use crate::launch_mark::{OUTSIDE_LAUNCHER_REASON, RestoreWarningNotice};
-        use crate::state::{AppState, SessionState};
+        use crate::state::{AppState, MAX_RESTORE_WARNING_DECISIONS, SessionState};
         let mut outcomes = Vec::new();
         let mut expected = Vec::new();
         for listed_warning in [None, Some(OUTSIDE_LAUNCHER_REASON)] {
@@ -35022,38 +35022,74 @@ mod tests {
                 "control: a fresh attach takes the listing's warning"
             );
 
-            // The subscriber surfaces this card before startup hydration has
-            // seeded it. A clear notice counts even when no warning had yet
-            // been shown on this subscriber-created card.
-            let mut streamed = AppState::default();
-            streamed.register_pane("1".into());
-            streamed.apply_event(
-                serde_json::from_value(serde_json::json!({
-                    "session_id": "streamed-conversation", "agent_type": "claude_code",
-                    "event_type": "session_start", "timestamp": "2026-12-03T00:00:00Z",
-                    "pane_id": "1", "agent_id": "a-1",
-                }))
-                .unwrap(),
-            );
-            let newer_warning = if listed_warning.is_some() {
-                None
-            } else {
-                Some(OUTSIDE_LAUNCHER_REASON)
-            };
-            streamed.apply_restore_warning(&RestoreWarningNotice {
-                pane_id: "1".into(),
-                agent_id: "a-1".into(),
-                restore_warning: newer_warning.map(str::to_string),
-                revision: 0,
-            });
-            assert_eq!(
-                warnings(&streamed),
-                vec![newer_warning.map(str::to_string)],
-                "premise: the stream applied the newer warning"
-            );
-            seed_hydrated_card(&mut streamed, &h);
-            outcomes.push(warnings(&streamed));
-            expected.push(vec![newer_warning.map(str::to_string)]);
+            for card_present in [true, false] {
+                for other_launches in [0, MAX_RESTORE_WARNING_DECISIONS] {
+                    // The subscriber can surface this card before startup hydration has
+                    // seeded it. A clear notice counts even when no warning had yet
+                    // been shown on this subscriber-created card.
+                    let mut streamed = AppState::default();
+                    streamed.register_pane("1".into());
+                    if card_present {
+                        streamed.apply_event(
+                            serde_json::from_value(serde_json::json!({
+                                "session_id": "streamed-conversation", "agent_type": "claude_code",
+                                "event_type": "session_start", "timestamp": "2026-12-03T00:00:00Z",
+                                "pane_id": "1", "agent_id": "a-1",
+                            }))
+                            .unwrap(),
+                        );
+                    }
+                    let newer_warning = if listed_warning.is_some() {
+                        None
+                    } else {
+                        Some(OUTSIDE_LAUNCHER_REASON)
+                    };
+                    streamed.apply_restore_warning(&RestoreWarningNotice {
+                        pane_id: "1".into(),
+                        agent_id: "a-1".into(),
+                        restore_warning: newer_warning.map(str::to_string),
+                        revision: 0,
+                    });
+                    assert_eq!(
+                        warnings(&streamed),
+                        if card_present {
+                            vec![newer_warning.map(str::to_string)]
+                        } else {
+                            vec![]
+                        },
+                        "premise: the stream applied the newer warning"
+                    );
+
+                    // Each new launch replaces Q's card, leaving one live agent there.
+                    // P is still waiting for the listing captured before its notice.
+                    streamed.register_pane("q".into());
+                    for generation in 0..other_launches {
+                        let agent_id = format!("q-agent-{generation}");
+                        seed_hydrated_card(&mut streamed, &hydrated("q", &agent_id, None, None));
+                        streamed.apply_restore_warning(&RestoreWarningNotice {
+                            pane_id: "q".into(),
+                            agent_id,
+                            restore_warning: None,
+                            revision: 0,
+                        });
+                    }
+                    assert_eq!(
+                        streamed
+                            .sessions
+                            .values()
+                            .filter(|card| card.pane_id.as_deref() == Some("q"))
+                            .count(),
+                        usize::from(other_launches > 0),
+                        "premise: retired Q generations leave only the current card"
+                    );
+                    seed_hydrated_card(&mut streamed, &h);
+                    let case = format!(
+                        "listed={listed_warning:?}, card_present={card_present}, other_launches={other_launches}"
+                    );
+                    outcomes.push((case.clone(), warnings(&streamed)));
+                    expected.push((case, vec![newer_warning.map(str::to_string)]));
+                }
+            }
         }
         assert_eq!(
             outcomes, expected,

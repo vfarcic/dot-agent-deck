@@ -17655,7 +17655,7 @@ mod tests {
         }
     }
 
-    /// Scenario: An older daemon forwards a producer's generic event carrying the client's restore-warning key. It cannot create a card warning; a dedicated daemon notice can, and its displayed reason remains bounded and free of control characters.
+    /// Scenario: An older daemon forwards a producer's generic event carrying the client's restore-warning key. It cannot create a card warning; a dedicated daemon notice can, with bounded sanitized wording. Oversized warnings and identifiers, including a flood for panes awaiting cards, leave bounded retained state.
     #[spec("journal/restore/135")]
     #[test]
     fn journal_restore_135_producer_warning_is_rejected_but_daemon_notice_is_bounded() {
@@ -17665,7 +17665,7 @@ mod tests {
         let mut forged = restore_frame("s", EventType::Unknown, 2);
         forged.metadata.insert(
             crate::launch_mark::RESTORE_WARNING_METADATA_KEY.to_string(),
-            format!("\x1b[2J\u{202e}{}", "x".repeat(4096)),
+            format!("\x1b[2J\u{202e}{}", "x".repeat(2 * 1024 * 1024)),
         );
         let raw_reason = forged.metadata[crate::launch_mark::RESTORE_WARNING_METADATA_KEY].clone();
         state.apply_event(forged);
@@ -17693,6 +17693,98 @@ mod tests {
                 "{warning:?}"
             );
         }
+
+        // Inspect what persists after the notice, rather than only the already
+        // sanitized card: hydration later reads the retained decisions too.
+        let warning_bound = crate::launch_mark::MAX_RESTORE_WARNING_BYTES;
+        let retained_warning_bytes = |state: &AppState| {
+            state
+                .restore_warning_decisions
+                .values()
+                .filter_map(|(_, warning)| warning.as_ref())
+                .map(String::len)
+                .sum::<usize>()
+        };
+        let mut violations = Vec::new();
+        let card_bytes = retained_warning_bytes(&state);
+        if card_bytes > warning_bound {
+            violations.push(format!(
+                "matching-card notice retains {card_bytes} warning bytes (limit {warning_bound})"
+            ));
+        }
+
+        let mut pending = AppState::default();
+        let reason = "x".repeat(64 * 1024);
+        for generation in 0..64 {
+            pending.apply_restore_warning(&crate::launch_mark::RestoreWarningNotice {
+                pane_id: format!("pending-pane-{generation}"),
+                agent_id: format!("pending-agent-{generation}"),
+                restore_warning: Some(reason.clone()),
+                revision: 0,
+            });
+        }
+        assert!(
+            pending.sessions.is_empty(),
+            "control: notices do not create cards"
+        );
+        let largest_warning = pending
+            .restore_warning_decisions
+            .values()
+            .filter_map(|(_, warning)| warning.as_ref())
+            .map(String::len)
+            .max()
+            .unwrap_or(0);
+        if largest_warning > warning_bound {
+            violations.push(format!(
+                "no-card notice retains a {largest_warning}-byte warning (limit {warning_bound})"
+            ));
+        }
+        let pending_bytes = retained_warning_bytes(&pending);
+        let total_warning_bound = MAX_RESTORE_WARNING_DECISIONS * warning_bound;
+        if pending_bytes > total_warning_bound {
+            violations.push(format!("distinct-ID notices retain {pending_bytes} warning bytes (limit {total_warning_bound})"));
+        }
+
+        // Give identifiers a generous 4 KiB allowance: rejection or bounded
+        // retention both satisfy it, without fixing their representation.
+        let id_bound = 4096;
+        let mut oversized_ids = AppState::default();
+        let padding = "x".repeat(1024 * 1024);
+        for generation in 0..16 {
+            oversized_ids.apply_restore_warning(&crate::launch_mark::RestoreWarningNotice {
+                pane_id: format!("pane-{generation}-{padding}"),
+                agent_id: format!("agent-{generation}-{padding}"),
+                restore_warning: None,
+                revision: 0,
+            });
+        }
+        let largest_id = oversized_ids
+            .restore_warning_decisions
+            .keys()
+            .flat_map(|(pane, agent)| [pane.len(), agent.len()])
+            .max()
+            .unwrap_or(0);
+        if largest_id > id_bound {
+            violations.push(format!(
+                "oversized-ID notice retains a {largest_id}-byte identifier (limit {id_bound})"
+            ));
+        }
+        let id_bytes: usize = oversized_ids
+            .restore_warning_decisions
+            .keys()
+            .map(|(pane, agent)| pane.len() + agent.len())
+            .sum();
+        let total_id_bound = MAX_RESTORE_WARNING_DECISIONS * 2 * id_bound;
+        if id_bytes > total_id_bound {
+            violations.push(format!(
+                "distinct-ID notices retain {id_bytes} identifier bytes (limit {total_id_bound})"
+            ));
+        }
+        assert!(
+            violations.is_empty(),
+            "restore-warning retention is unbounded:\n{}",
+            violations.join("\n")
+        );
     }
 
     /// Scenario: a warned card's agent clears its conversation — an end, then a start of a new conversation from the same agent — and the new conversation's card still carries the launch's restore warning; a warning the daemon then clears goes.
