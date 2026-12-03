@@ -35447,6 +35447,185 @@ mod tests {
         );
     }
 
+    /// Scenario: A warned Pi is followed by Devin in the same launcher pane, then sixty shell activity reports arrive with no agent type. The warning stays hidden if Devin last reported; if a TUI hydrated while Devin reported and Pi then returned, the warning stays shown through the same shell activity.
+    #[spec("journal/restore/174")]
+    #[test]
+    fn journal_restore_174_shell_activity_keeps_the_latest_reporters_warning_visibility() {
+        use crate::launch_mark::{OUTSIDE_LAUNCHER_REASON, RestoreWarningNotice};
+        use crate::state::AppState;
+        let report = |agent: &str, kind: &str, secs: i64| -> crate::event::AgentEvent {
+            serde_json::from_value(serde_json::json!({
+                "session_id": "launcher-pane", "agent_type": agent, "event_type": kind,
+                "timestamp": Utc::now() + chrono::TimeDelta::seconds(secs),
+                "pane_id": "1", "agent_id": "7", "cwd": "/fixture/launcher",
+            }))
+            .unwrap()
+        };
+        let frame =
+            |st: &AppState| glossary_frame_rows_at_width(st, &mut default_ui(), 240).join("\n");
+        let mut outcomes = Vec::new();
+        let mut expected = Vec::new();
+        let mut frames = Vec::new();
+        for pinned in [false, true] {
+            let mut view = AppState::default();
+            view.register_pane("1".into());
+            view.apply_event(report("pi", "idle", 1));
+            view.apply_restore_warning(&RestoreWarningNotice {
+                pane_id: "1".into(),
+                agent_id: "7".into(),
+                restore_warning: Some(OUTSIDE_LAUNCHER_REASON.into()),
+                revision: 0,
+            });
+            assert!(
+                frame(&view).contains("Won't come back"),
+                "control: Pi is warned"
+            );
+            view.apply_event(report("devin", "idle", 2));
+            assert!(
+                !frame(&view).contains("Won't come back"),
+                "control: Devin hides it"
+            );
+            if pinned {
+                let live = view.live_session_for("7", Some("1")).unwrap();
+                let live = serde_json::from_value(serde_json::to_value(live).unwrap()).unwrap();
+                view = AppState::default();
+                view.register_pane("1".into());
+                let mut h = hydrated("1", "7", Some("/fixture/launcher"), None);
+                h.live = Some(live);
+                h.restore_warning = Some(OUTSIDE_LAUNCHER_REASON.into());
+                seed_hydrated_card(&mut view, &h);
+                assert!(
+                    !frame(&view).contains("Won't come back"),
+                    "control: hydrated Devin hides it"
+                );
+                view.apply_event(report("pi", "idle", 3));
+            }
+            assert_eq!(
+                frame(&view).contains("Won't come back"),
+                pinned,
+                "before churn"
+            );
+            for n in 0..60 {
+                // Match the monitor's agent-less synthetic activity events.
+                view.apply_event(report(
+                    "none",
+                    if n % 2 == 0 {
+                        "shell_busy"
+                    } else {
+                        "shell_idle"
+                    },
+                    4 + n,
+                ));
+            }
+            let rendered = frame(&view);
+            assert!(
+                rendered.contains("launcher"),
+                "control: the card remains visible"
+            );
+            outcomes.push((pinned, rendered.contains("Won't come back")));
+            expected.push((pinned, pinned));
+            frames.push(format!("pinned={pinned}:\n{rendered}"));
+        }
+        assert_eq!(
+            outcomes,
+            expected,
+            "shell activity must preserve warning visibility for the latest real reporter; (pinned, warning visible)\n{}",
+            frames.join("\n")
+        );
+    }
+
+    /// Scenario: An outside or surviving agent reports on an unmanaged pane through a named daemon, then that daemon's registry starts agent 1 while the TUI is disconnected. Reconnecting with agent 1 listed must show its directory alone with its own warning, even when the outside agent's decimal or non-decimal id sorts higher and agent 1's start never arrives.
+    #[spec("journal/restore/175")]
+    #[test]
+    fn journal_restore_175_reconnect_lists_the_registry_agent_over_an_unattested_card() {
+        use crate::daemon_client::Incarnation;
+        use crate::hook_provenance::{self, Policy, Provenance};
+        use crate::launch_mark::{OUTSIDE_LAUNCHER_REASON, RestoreWarningNotice};
+        use crate::state::AppState;
+        let registry = crate::agent_pty::AgentPtyRegistry::new();
+        let incarnation = Incarnation::from(Some("named-daemon-D".to_string()));
+        let mut outcomes = Vec::new();
+        let mut expected = Vec::new();
+        let mut frames = Vec::new();
+        for outside_id in ["50", "zzzz"] {
+            for warning in [None, Some(OUTSIDE_LAUNCHER_REASON)] {
+                let mut st = AppState::default();
+                st.learn_stream_incarnation(incarnation.clone());
+                let mut outside: crate::event::AgentEvent =
+                    serde_json::from_value(serde_json::json!({
+                        "session_id": "outside-conversation", "agent_type": "claude_code",
+                        "event_type": "session_start", "timestamp": Utc::now(),
+                        "pane_id": "1", "agent_id": outside_id, "cwd": "/fixture/outside-card",
+                    }))
+                    .unwrap();
+                let provenance = hook_provenance::classify_event(
+                    outside.pane_id.as_deref(),
+                    outside.agent_id.as_deref(),
+                    None,
+                    &registry,
+                );
+                assert_eq!(provenance, Provenance::Unattested);
+                assert!(hook_provenance::admits(&provenance, Policy::Enforce).is_ok());
+                // The daemon relays this admission marker to the TUI.
+                outside.metadata.insert(
+                    crate::event::UNPROVEN_METADATA_KEY.into(),
+                    crate::event::UNPROVEN_METADATA_VALUE.into(),
+                );
+                outside.metadata.insert(
+                    crate::event::DAEMON_NO_LIVE_AGENT_METADATA_KEY.into(),
+                    crate::event::UNPROVEN_METADATA_VALUE.into(),
+                );
+                st.apply_event(outside);
+                st.apply_restore_warning(&RestoreWarningNotice {
+                    pane_id: "1".into(),
+                    agent_id: outside_id.into(),
+                    restore_warning: warning.is_none().then(|| OUTSIDE_LAUNCHER_REASON.into()),
+                    revision: 0,
+                });
+                let before = glossary_frame_rows_at_width(&st, &mut default_ui(), 240).join("\n");
+                assert!(
+                    before.contains("outside-card"),
+                    "control: outside report was admitted"
+                );
+                assert!(
+                    st.sessions
+                        .values()
+                        .next()
+                        .unwrap()
+                        .incarnation
+                        .same_process(&incarnation),
+                    "control: the card learned the relaying stream's incarnation"
+                );
+                let records: Vec<crate::agent_pty::AgentRecord> =
+                    serde_json::from_value(serde_json::json!([{
+                        "id": "1", "pane_id_env": "1", "cwd": "/fixture/registry-agent",
+                        "agent_type": "claude_code", "restore_warning": warning,
+                        "live": { "status": "WaitingForInput", "tool_count": 0 },
+                    }]))
+                    .unwrap();
+                st.learn_stream_incarnation(incarnation.clone());
+                st.resync_after_event_gap(&records);
+                st.card_unseen_agents(&records);
+                let frame = glossary_frame_rows_at_width(&st, &mut default_ui(), 240).join("\n");
+                let case = format!("outside_id={outside_id}, registry_warning={warning:?}");
+                outcomes.push((
+                    case.clone(),
+                    frame.contains("registry-agent"),
+                    frame.contains("outside-card"),
+                    frame.contains("Won't come back"),
+                ));
+                expected.push((case.clone(), true, false, warning.is_some()));
+                frames.push(format!("{case}:\n{frame}"));
+            }
+        }
+        assert_eq!(
+            outcomes,
+            expected,
+            "an unattested id must not obstruct the listed registry agent; (case, registry visible, outside visible, warning visible)\n{}",
+            frames.join("\n")
+        );
+    }
+
     /// Scenario: An untyped launcher pane runs Pi, which the daemon decided was started outside the deck's launcher, so its card shows the warning. Devin then reports in the same pane: the card shows no warning while Devin is the latest reporter, a TUI hydrating from the daemon's listing then shows none either, and the warning is back as soon as Pi reports again.
     #[spec("journal/restore/166")]
     #[test]

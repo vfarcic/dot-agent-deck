@@ -1736,6 +1736,22 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** daemon/listing/subscriber scheduling, actual frame loss, real agents or desktop rendering; test 159 covers listed A followed by streamed B.
 - **Platform coverage:** all.
 
+##### journal/restore/174 — Shell activity preserves the latest real reporter's warning visibility.
+
+- **Layer:** L1 TestBackend dashboard rendering (`src/ui.rs`) and desktop tile DTO (`desktop/src-tauri/src/agent_view.rs`), fast tier.
+- **Agent:** synthetic Pi and Devin reports followed by sixty agent-less ShellBusy/ShellIdle events; no process spawned.
+- **Asserts:** a warned Pi followed by Devin stays unwarned after journal churn without a pinned reporter; a TUI hydrated or desktop fetched while Devin last reported, followed by Pi, stays warned after the same churn. Pre-churn rendered/DTO controls pin the expected visibility.
+- **Does not assert:** live shell monitoring, actual nested-agent hook delivery or desktop webview rendering.
+- **Platform coverage:** all.
+
+##### journal/restore/175 — An unattested card cannot obstruct the reconnect listing's registry agent.
+
+- **Layer:** L1 provenance classification, stream admission and TestBackend dashboard rendering (`src/ui.rs`), fast tier.
+- **Agent:** synthetic outside Claude Code report with id `50` or `zzzz`, admitted as Unattested against an empty registry, and listed registry agent `1`; no process spawned.
+- **Asserts:** after the outside card learns the named relaying stream's incarnation, same-process gap recovery lists agent `1` without delivering its start and draws its directory alone with its own warning or none, opposite to the outside card's decision.
+- **Does not assert:** hook-socket transport, actual disconnected delivery, registry process spawning or desktop rendering.
+- **Platform coverage:** all.
+
 ##### journal/restore/160 — A pane cannot dismiss interrupted work by stripping its identity.
 
 - **Layer:** L2 managed stand-in PTY and real CLI, lane 1 (`tests/e2e_agent_restore.rs`).
