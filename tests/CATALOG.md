@@ -1752,6 +1752,14 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** hook-socket transport, actual disconnected delivery, registry process spawning or desktop rendering.
 - **Platform coverage:** all.
 
+##### journal/restore/181 — Delayed startup hydration preserves a newer reporter's warning.
+
+- **Layer:** L1 reconnect carding, startup hydration and TestBackend dashboard rendering (`src/ui.rs`), fast tier.
+- **Agent:** synthetic Devin snapshot and a strictly newer Pi Idle report in one untyped launcher pane, registry agent `7` and one named daemon incarnation; no process spawned.
+- **Asserts:** reconnect creates the card from the captured Devin snapshot with its stored Pi-launch warning hidden, a newer Pi report makes the warning visible, and applying the delayed startup snapshot keeps that warning visible. The same sequence without the delayed snapshot is the control, and the launcher card remains visible in both cases.
+- **Does not assert:** live subscriber/startup scheduling, hook transport, a different daemon incarnation or desktop webview rendering.
+- **Platform coverage:** all.
+
 ##### journal/restore/160 — A pane cannot dismiss interrupted work by stripping its identity.
 
 - **Layer:** L2 managed stand-in PTY and real CLI, lane 1 (`tests/e2e_agent_restore.rs`).

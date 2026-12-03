@@ -35589,6 +35589,81 @@ mod tests {
         );
     }
 
+    /// Scenario: Startup captures an untyped launcher pane while Devin reports, then reconnect cards the same agent before a newer Pi report makes its launch warning visible. Applying the delayed startup snapshot must keep Pi's warning on the dashboard; leaving that snapshot unapplied is the control.
+    #[spec("journal/restore/181")]
+    #[test]
+    fn journal_restore_181_delayed_hydration_preserves_the_newer_reporters_warning() {
+        use crate::daemon_client::Incarnation;
+        use crate::launch_mark::OUTSIDE_LAUNCHER_REASON;
+        use crate::state::AppState;
+
+        let captured_at = Utc::now();
+        let records: Vec<crate::agent_pty::AgentRecord> =
+            serde_json::from_value(serde_json::json!([{
+                "id": "7", "pane_id_env": "1", "cwd": "/fixture/launcher",
+                "restore_warning": OUTSIDE_LAUNCHER_REASON,
+                "live": {
+                    "status": "Idle", "tool_count": 0,
+                    "reporting_agent_type": "devin",
+                    "last_activity_ms": captured_at.timestamp_millis(),
+                },
+            }]))
+            .unwrap();
+        let incarnation = Incarnation::from(Some("same-daemon".to_string()));
+        let mut h = hydrated("1", "7", Some("/fixture/launcher"), None);
+        h.live = records[0].live.clone();
+        h.restore_warning = records[0].restore_warning.clone();
+        h.incarnation = incarnation.clone();
+        let frame =
+            |st: &AppState| glossary_frame_rows_at_width(st, &mut default_ui(), 240).join("\n");
+        let mut outcomes = Vec::new();
+        let mut frames = Vec::new();
+        for delayed_hydration in [false, true] {
+            let mut view = AppState::default();
+            view.learn_stream_incarnation(incarnation.clone());
+            view.card_unseen_agents(&records);
+            let before = frame(&view);
+            assert!(
+                before.contains("launcher"),
+                "reconnect cards the pane:\n{before}"
+            );
+            assert!(
+                !before.contains("Won't come back"),
+                "control: the captured Devin reporter hides the stored warning:\n{before}"
+            );
+            view.apply_event(
+                serde_json::from_value(serde_json::json!({
+                    "session_id": "launcher-pane", "agent_type": "pi",
+                    "event_type": "idle", "pane_id": "1", "agent_id": "7",
+                    "cwd": "/fixture/launcher",
+                    "timestamp": captured_at + chrono::TimeDelta::seconds(1),
+                }))
+                .unwrap(),
+            );
+            let before = frame(&view);
+            assert!(
+                before.contains("Won't come back"),
+                "control: the newer Pi report shows the warning before delayed hydration:\n{before}"
+            );
+            if delayed_hydration {
+                seed_hydrated_card(&mut view, &h);
+            }
+            let after = frame(&view);
+            assert!(
+                after.contains("launcher"),
+                "the card remains visible:\n{after}"
+            );
+            outcomes.push((delayed_hydration, after.contains("Won't come back")));
+            frames.push(format!("delayed_hydration={delayed_hydration}:\n{after}"));
+        }
+        assert_eq!(
+            outcomes,
+            vec![(false, true), (true, true)],
+            "delayed startup hydration must keep the newer Pi reporter's warning; (delayed hydration, warning visible)\n{}",
+            frames.join("\n")
+        );
+    }
+
     /// Scenario: An outside or surviving agent reports on an unmanaged pane through a named daemon, then that daemon's registry starts agent 1 while the TUI is disconnected. Reconnecting with agent 1 listed must show its directory alone with its own warning, even when the outside agent's decimal or non-decimal id sorts higher and agent 1's start never arrives.
     #[spec("journal/restore/175")]
     #[test]
