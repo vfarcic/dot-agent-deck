@@ -3396,8 +3396,7 @@ fn notify_orchestrator_of_quota_block(
 ///   only ever travel with the status it explains;
 /// * `restore_warning_card` (PRD #1790 PR C), the entry a client keeps for a
 ///   card's restore warning, is stripped from every producer frame: the
-///   warning comes from the daemon's launch decision alone; so is
-///   `reporting_agent_card`, the entry that can hide it;
+///   warning comes from the daemon's launch decision alone;
 /// * `pull_request` (PRD #1401), the daemon's report of a card's pull request,
 ///   is stripped from every producer frame, and the hook loop drops a
 ///   producer's `pull_request` event outright;
@@ -3481,14 +3480,10 @@ fn admit_producer_event(event: &mut AgentEvent) {
         }
     }
     // PRD #1790 PR C: a card's restore warning is the client's own entry,
-    // set from the daemon's launch decision; no producer sends it. Nor the
-    // entry naming the pane's last reporter, which hides it.
+    // set from the daemon's launch decision; no producer sends it.
     event
         .metadata
         .remove(crate::launch_mark::RESTORE_WARNING_METADATA_KEY);
-    event
-        .metadata
-        .remove(crate::launch_mark::REPORTING_AGENT_METADATA_KEY);
     // PRD #1401: the pull request a card's badge opens is the daemon's alone.
     event
         .metadata

@@ -29199,6 +29199,7 @@ pub fn render_orchestration_frame_to_buffer(
         state.sessions.insert(
             session_id.clone(),
             SessionState {
+                reporting_agent: None,
                 session_id: session_id.clone(),
                 agent_type: AgentType::ClaudeCode,
                 cwd: None,
@@ -29955,6 +29956,7 @@ impl CopyModeSeam {
     pub fn with_card(mut self) -> Self {
         let now = Utc::now();
         let session = SessionState {
+            reporting_agent: None,
             session_id: "copy-card".to_string(),
             agent_type: crate::event::AgentType::ClaudeCode,
             cwd: None,
@@ -30641,6 +30643,7 @@ pub fn observe_dashboard_geometry(width: u16, height: u16, card_count: usize) ->
         state.sessions.insert(
             session_id.clone(),
             SessionState {
+                reporting_agent: None,
                 session_id: session_id.clone(),
                 agent_type: AgentType::ClaudeCode,
                 cwd: None,
@@ -33658,6 +33661,7 @@ mod tests {
         state.sessions.insert(
             session_id.to_string(),
             SessionState {
+                reporting_agent: None,
                 session_id: session_id.to_string(),
                 agent_type: AgentType::ClaudeCode,
                 cwd: None,
@@ -37730,6 +37734,7 @@ mod tests {
         }
 
         let session = SessionState {
+            reporting_agent: None,
             session_id: "s1".to_string(),
             agent_type: AgentType::ClaudeCode,
             cwd: None,
@@ -41225,6 +41230,7 @@ mod tests {
 
         let now = chrono::Utc::now();
         let make = |sid: &str, pane: &str| SessionState {
+            reporting_agent: None,
             session_id: sid.to_string(),
             agent_type: AgentType::ClaudeCode,
             cwd: Some("/home/dev/x".to_string()),
@@ -42023,6 +42029,7 @@ mod tests {
 
     pub(super) fn make_session(status: SessionStatus) -> SessionState {
         SessionState {
+            reporting_agent: None,
             session_id: String::new(),
             agent_type: AgentType::ClaudeCode,
             cwd: None,
@@ -43383,6 +43390,7 @@ mod tests {
         }
 
         let session = SessionState {
+            reporting_agent: None,
             session_id: "s1".to_string(),
             agent_type: AgentType::ClaudeCode,
             cwd: None,
@@ -43428,6 +43436,7 @@ mod tests {
 
         // No prompt events in recent_events, but last_user_prompt is set
         let session = SessionState {
+            reporting_agent: None,
             session_id: "s1".to_string(),
             agent_type: AgentType::ClaudeCode,
             cwd: None,
@@ -43464,6 +43473,7 @@ mod tests {
         use std::collections::VecDeque;
 
         let session = SessionState {
+            reporting_agent: None,
             session_id: "s1".to_string(),
             agent_type: AgentType::ClaudeCode,
             cwd: None,
@@ -44892,6 +44902,7 @@ mod tests {
         };
         let mut sessions: HashMap<String, SessionState> = HashMap::new();
         let mut real = SessionState {
+            reporting_agent: None,
             pane_id: Some("orch-pane".to_string()),
             agent_type: AgentType::OpenCode,
             ..make_session(SessionStatus::Thinking)
@@ -44906,6 +44917,7 @@ mod tests {
             .push_back(event(EventType::Compacting, 30, true));
         sessions.insert("real".into(), real);
         let mut placeholder = SessionState {
+            reporting_agent: None,
             pane_id: Some("orch-pane".to_string()),
             agent_type: AgentType::None,
             ..make_session(SessionStatus::Thinking)
@@ -44945,6 +44957,7 @@ mod tests {
         sessions.insert(
             "placeholder".to_string(),
             SessionState {
+                reporting_agent: None,
                 pane_id: Some("orch-pane".to_string()),
                 agent_type: AgentType::None,
                 ..make_session(SessionStatus::Compacting)
@@ -44960,6 +44973,7 @@ mod tests {
         sessions.insert(
             "other-pane-session".to_string(),
             SessionState {
+                reporting_agent: None,
                 pane_id: Some("other-pane".to_string()),
                 agent_type: AgentType::Codex,
                 ..make_session(SessionStatus::Compacting)
@@ -44977,6 +44991,7 @@ mod tests {
         sessions.insert(
             "orch-pane-real".to_string(),
             SessionState {
+                reporting_agent: None,
                 pane_id: Some("orch-pane".to_string()),
                 agent_type: AgentType::Codex,
                 ..make_session(SessionStatus::Compacting)
@@ -45045,6 +45060,7 @@ mod tests {
         sessions.insert(
             "placeholder".to_string(),
             SessionState {
+                reporting_agent: None,
                 pane_id: Some("orch-pane".to_string()),
                 agent_type: AgentType::None,
                 recent_events: placeholder_events,
@@ -45064,6 +45080,7 @@ mod tests {
         sessions.insert(
             "other-pane-session".to_string(),
             SessionState {
+                reporting_agent: None,
                 pane_id: Some("other-pane".to_string()),
                 agent_type: AgentType::Codex,
                 recent_events: other_pane_events,
@@ -45086,6 +45103,7 @@ mod tests {
         sessions.insert(
             "orch-pane-real".to_string(),
             SessionState {
+                reporting_agent: None,
                 pane_id: Some("orch-pane".to_string()),
                 agent_type: AgentType::Codex,
                 recent_events: real_events.clone(),
@@ -45205,6 +45223,7 @@ mod tests {
         sessions.insert(
             "orch-pane-real-2".to_string(),
             SessionState {
+                reporting_agent: None,
                 pane_id: Some("orch-pane".to_string()),
                 agent_type: AgentType::ClaudeCode,
                 recent_events: second_events,

@@ -194,6 +194,7 @@ impl Deck {
     fn start_role(&self, status: SessionStatus, events: Vec<AgentEvent>) -> AppState {
         let mut snapshot = AppState::default();
         let mut session = SessionState {
+            reporting_agent: None,
             session_id: "orch".to_string(),
             pane_id: Some(self.start_pane.clone()),
             ..make_session(status)

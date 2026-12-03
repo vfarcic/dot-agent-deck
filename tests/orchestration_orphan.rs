@@ -113,6 +113,7 @@ fn render_now() -> chrono::DateTime<chrono::Utc> {
 fn card(orphaned: bool) -> SessionState {
     let now = render_now();
     SessionState {
+        reporting_agent: None,
         session_id: "sess-orphan".to_string(),
         agent_type: AgentType::ClaudeCode,
         cwd: Some("/home/dev/issue-work".to_string()),

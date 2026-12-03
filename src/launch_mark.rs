@@ -101,12 +101,6 @@ pub fn card_warning<'a>(reporting: Option<&AgentType>, stored: Option<&'a str>) 
 /// state rather than history, like the inbox entry.
 pub const RESTORE_WARNING_METADATA_KEY: &str = "restore_warning_card";
 
-/// The card-journal key a client holds, on an entry of its own that nobody
-/// sends, the agent that last reported in a card's pane as a listing or resync
-/// said ([`crate::state::SessionState::reporting_agent_type`]): what
-/// [`card_warning`] reads when no report of the agent's own is in the journal.
-pub const REPORTING_AGENT_METADATA_KEY: &str = "reporting_agent_card";
-
 /// The most bytes of a reason a client shows: today's is under a hundred.
 pub const MAX_RESTORE_WARNING_BYTES: usize = 256;
 

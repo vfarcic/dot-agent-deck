@@ -121,6 +121,7 @@ fn selected_card_fixture() -> SessionState {
     // 30s forward nudge #350 added only bounded the race.
     let now = render_now();
     SessionState {
+        reporting_agent: None,
         session_id: "mode-card".to_string(),
         agent_type: AgentType::ClaudeCode,
         cwd: Some("/work/mode-card".to_string()),

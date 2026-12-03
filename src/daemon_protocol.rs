@@ -15108,6 +15108,7 @@ mod tests {
         // anyone ever "helpfully" stamped this at snapshot time.
         let quiet_since = chrono::Utc::now() - chrono::Duration::hours(1);
         let session = SessionState {
+            reporting_agent: None,
             session_id: "sess-745".into(),
             agent_type: AgentType::ClaudeCode,
             cwd: None,

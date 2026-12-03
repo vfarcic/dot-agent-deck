@@ -393,6 +393,7 @@ fn make_session(
     last_activity: chrono::DateTime<Utc>,
 ) -> SessionState {
     SessionState {
+        reporting_agent: None,
         session_id: session_id.to_string(),
         agent_type: AgentType::ClaudeCode,
         cwd: None,
@@ -3281,6 +3282,7 @@ async fn live_007_list_agents_sanitizes_and_clamps_hostile_live_snapshot_inner()
     // the title text after it.
     let now = Utc::now();
     let session = SessionState {
+        reporting_agent: None,
         session_id: "pane-hostile".to_string(),
         agent_type: AgentType::ClaudeCode,
         cwd: None,
@@ -3403,6 +3405,7 @@ fn live_008_event_none_agent_type_falls_back_to_spawn_time() {
 
     // A live session that has emitted events but never resolved its agent type.
     let session = SessionState {
+        reporting_agent: None,
         session_id: format!("pane-{pane}"),
         agent_type: AgentType::None,
         cwd: None,

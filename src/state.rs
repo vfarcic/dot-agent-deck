@@ -1241,6 +1241,14 @@ pub struct SessionState {
     /// and for a card learned while no named stream was open — which a gated
     /// client sends nothing for.
     pub incarnation: Incarnation,
+    /// PRD #1790 PR C (journal/restore/138, 166, 174): the agent that last
+    /// reported in this card's pane ([`SessionState::reporting_agent_type`]).
+    /// Every accepted report naming an agent sets it ([`note_reporting_agent`])
+    /// and a snapshot's [`SessionSnapshot::reporting_agent_type`] overlays it
+    /// ([`set_card_reporting_agent`]). A field rather than a journal entry:
+    /// agent-less shell activity can push fifty entries through the bounded
+    /// `recent_events` without another report, and nothing evicts a field.
+    pub reporting_agent: Option<AgentType>,
 }
 
 /// Issue #1364: who raised a [`SessionStatus::WaitingForInput`] that came from
@@ -1492,24 +1500,14 @@ impl SessionState {
             .and_then(crate::launch_mark::display_reason)
     }
 
-    /// PRD #1790 PR C (journal/restore/138, 166): the agent that last reported
-    /// in this card's pane — the newest report in the journal that names an
-    /// agent, or the entry a listing or resync left
-    /// ([`crate::launch_mark::REPORTING_AGENT_METADATA_KEY`]), whichever came
-    /// later. `None` when neither is held. A shell's agents report onto one
-    /// card per spawn, so this can name another agent than
-    /// [`Self::agent_type`], which keeps the first one that reported.
+    /// PRD #1790 PR C (journal/restore/138, 166, 174): the agent that last
+    /// reported in this card's pane — the newest accepted report that named an
+    /// agent, or what a listing or resync said since
+    /// ([`Self::reporting_agent`]). `None` when neither is held. A shell's
+    /// agents report onto one card per spawn, so this can name another agent
+    /// than [`Self::agent_type`], which keeps the first one that reported.
     pub fn reporting_agent_type(&self) -> Option<AgentType> {
-        self.recent_events.iter().rev().find_map(|event| {
-            if let Some(agent) = reporting_agent_of(event) {
-                return Some(Some(agent));
-            }
-            let report = event.event_type != EventType::Unknown
-                && event.agent_type != AgentType::None
-                && !event.is_daemon_synthetic()
-                && !is_card_state_entry(event);
-            report.then(|| Some(event.agent_type.clone()))
-        })?
+        self.reporting_agent.clone()
     }
 
     /// PRD #1790 PR C: the restore warning this card shows — its launch's
@@ -7775,64 +7773,33 @@ fn pop_oldest_event(journal: &mut VecDeque<AgentEvent>) -> Option<AgentEvent> {
 }
 
 /// Whether `event` is one of the entries a card keeps as state rather than
-/// history: its inbox entry, its restore warning's, or the one naming its
-/// pane's last reporter.
+/// history: its inbox entry or its restore warning's.
 fn is_card_state_entry(event: &AgentEvent) -> bool {
-    card_inbox_of(event).is_some()
-        || restore_warning_of(event).is_some()
-        || reporting_agent_of(event).is_some()
+    card_inbox_of(event).is_some() || restore_warning_of(event).is_some()
 }
 
-/// PRD #1790 PR C: the agent `event` names as its pane's last reporter, when
-/// it is a card's reporting-agent entry
-/// ([`crate::launch_mark::REPORTING_AGENT_METADATA_KEY`]).
-fn reporting_agent_of(event: &AgentEvent) -> Option<AgentType> {
-    if event.event_type != EventType::Unknown {
-        return None;
+/// PRD #1790 PR C (journal/restore/174): record `event` as its card's pane's
+/// latest report when it is one an agent made — it names an agent, and is
+/// neither the daemon's own entry nor a card-state entry. Agent-less shell
+/// activity (`ShellBusy`/`ShellIdle` from the shell monitor) names none, so it
+/// leaves the reporter as it was however much of it arrives.
+fn note_reporting_agent(session: &mut SessionState, event: &AgentEvent) {
+    let report = event.event_type != EventType::Unknown
+        && event.agent_type != AgentType::None
+        && !event.is_daemon_synthetic()
+        && !is_card_state_entry(event);
+    if report {
+        session.reporting_agent = Some(event.agent_type.clone());
     }
-    let name = event
-        .metadata
-        .get(crate::launch_mark::REPORTING_AGENT_METADATA_KEY)?;
-    serde_json::from_value(serde_json::Value::String(name.clone())).ok()
 }
 
-/// PRD #1790 PR C: replace `session`'s reporting-agent entry with one naming
-/// `agent`, as a listing or resync said; stamped and shaped as the restore
-/// warning's entry ([`set_card_restore_warning`]). A report the agent makes
-/// later is newer in the journal and stands over it.
+/// PRD #1790 PR C: take `agent` as the agent that last reported in
+/// `session`'s pane, as a listing or resync said. A report the agent makes
+/// later replaces it ([`note_reporting_agent`]).
 pub(crate) fn set_card_reporting_agent(session: &mut SessionState, agent: &AgentType) {
-    let Ok(serde_json::Value::String(name)) = serde_json::to_value(agent) else {
-        return;
-    };
-    if *agent == AgentType::None || session.reporting_agent_type().as_ref() == Some(agent) {
-        return;
+    if *agent != AgentType::None {
+        session.reporting_agent = Some(agent.clone());
     }
-    let held = held_background(session);
-    session
-        .recent_events
-        .retain(|e| reporting_agent_of(e).is_none());
-    let metadata = HashMap::from([(
-        crate::launch_mark::REPORTING_AGENT_METADATA_KEY.to_string(),
-        name,
-    )]);
-    session.recent_events.push_back(AgentEvent {
-        session_id: session.session_id.clone(),
-        agent_type: AgentType::None,
-        event_type: EventType::Unknown,
-        tool_name: None,
-        tool_detail: None,
-        cwd: None,
-        timestamp: session.last_activity,
-        user_prompt: None,
-        metadata,
-        pane_id: session.pane_id.clone(),
-        agent_id: session.agent_id.clone(),
-        agent_version: None,
-        schema_version: None,
-        live_target: None,
-        background: held.and_then(|(background, _)| background),
-        background_revision: held.map(|(_, revision)| revision),
-    });
 }
 
 /// PRD #1790 PR C (journal/restore/167): whether the daemon spawned agent
@@ -10082,11 +10049,11 @@ impl AppState {
             from.same_process(incarnation) || (from.is_unnamed() && incarnation.is_unnamed())
         };
         let on_pane = |card: &SessionState| card.pane_id.as_deref() == Some(pane_id);
-        if self
-            .sessions
-            .values()
-            .any(|card| on_pane(card) && card.agent_id.as_deref() == Some(agent_id))
-        {
+        if self.sessions.iter().any(|(id, card)| {
+            self.is_proven_session(id)
+                && on_pane(card)
+                && card.agent_id.as_deref() == Some(agent_id)
+        }) {
             return false;
         }
         let newer = |other: &str| agent_spawned_after(other, agent_id);
@@ -10100,6 +10067,7 @@ impl AppState {
         decided_for_newer
             || self.sessions.iter().any(|(id, card)| {
                 *id != placeholder
+                    && self.is_proven_session(id)
                     && on_pane(card)
                     && same_process(&card.incarnation)
                     && card.agent_id.as_deref().is_some_and(newer)
@@ -10113,6 +10081,18 @@ impl AppState {
     /// time, so such a card is a replaced agent's, whose successor's start
     /// this client did not apply: delayed behind its stream, or lost with a
     /// dropped one. Answers how many it removed.
+    ///
+    /// Journal/restore/175: only a PROVEN card's id
+    /// ([`Self::is_proven_session`]) is ordered against the listing's, since
+    /// only such an id is that registry's. An unproven card on the pane — an
+    /// outside agent's, or a survivor of an earlier daemon reporting with that
+    /// daemon's token — was admitted on the daemon's verdict that no token it
+    /// issued attests the report ([`crate::event::UNPROVEN_METADATA_KEY`]), so
+    /// its id is whatever its sender chose. It is removed instead, whatever its
+    /// id: the listing says the daemon runs `agent_id` on the pane, so the
+    /// daemon has issued the pane a hook token, and from then on it attests
+    /// every report on the pane or refuses it. An unproven card there is
+    /// therefore older than the listed agent, never the pane's current one.
     pub(crate) fn retire_cards_replaced_by_listing(
         &mut self,
         pane_id: &str,
@@ -10122,10 +10102,15 @@ impl AppState {
         let replaced: Vec<String> = self
             .sessions
             .iter()
-            .filter(|(_, card)| {
-                card.pane_id.as_deref() == Some(pane_id)
-                    && (card.incarnation.same_process(process)
-                        || (card.incarnation.is_unnamed() && process.is_unnamed()))
+            .filter(|(id, card)| {
+                if card.pane_id.as_deref() != Some(pane_id) {
+                    return false;
+                }
+                if !self.is_proven_session(id) {
+                    return true;
+                }
+                (card.incarnation.same_process(process)
+                    || (card.incarnation.is_unnamed() && process.is_unnamed()))
                     && card
                         .agent_id
                         .as_deref()
@@ -10135,7 +10120,7 @@ impl AppState {
             .collect();
         for id in &replaced {
             self.sessions.remove(id);
-            self.forget_unproven_journal_count(id);
+            self.unproven_sessions.remove(id);
             self.retire_removed_card_background(id);
         }
         replaced.len()
@@ -10674,6 +10659,7 @@ impl AppState {
         self.sessions.insert(
             session_id.clone(),
             SessionState {
+                reporting_agent: None,
                 session_id: session_id.clone(),
                 agent_type: agent_type.unwrap_or(AgentType::None),
                 cwd,
@@ -14524,14 +14510,10 @@ impl AppState {
         self.applied_unproven = false;
         // PRD #1790 PR C: a card's restore warning is this client's own entry,
         // set only from the daemon's notice or record. An older daemon passes
-        // a producer's key on, so it is dropped here too, as is the entry
-        // naming the pane's last reporter, which can hide the warning.
+        // a producer's key on, so it is dropped here too.
         event
             .metadata
             .remove(crate::launch_mark::RESTORE_WARNING_METADATA_KEY);
-        event
-            .metadata
-            .remove(crate::launch_mark::REPORTING_AGENT_METADATA_KEY);
         let call_change = self.antigravity_call_change(&mut event, attested_agent);
         let pane_id = event.pane_id.clone();
         let doorbell_view_before = pane_id.as_deref().map(|pane| self.doorbell_view(pane));
@@ -16229,6 +16211,7 @@ impl AppState {
             .sessions
             .entry(event.session_id.clone())
             .or_insert_with(|| SessionState {
+                reporting_agent: None,
                 session_id: event.session_id.clone(),
                 agent_type: event.agent_type.clone(),
                 cwd: event.cwd.clone(),
@@ -16488,6 +16471,7 @@ impl AppState {
             .as_ref()
             .and_then(|entry| entry.journal_bytes)
             .map(|_| retained_event_bytes(&event));
+        note_reporting_agent(session, &event);
         session.recent_events.push_back(event);
         let mut popped = 0;
         while session.recent_events.len() > journal_cap {
@@ -17158,6 +17142,7 @@ impl AppState {
         // once the declaring event ages out of the bounded journal, as the
         // owner's path keeps it (PRD #20 blocker-2).
         event.live_target = session.live_target();
+        note_reporting_agent(session, &event);
         session.recent_events.push_back(event);
         while session.recent_events.len() > MAX_RECENT_EVENTS {
             pop_oldest_event(&mut session.recent_events);
@@ -22531,6 +22516,7 @@ mod tests {
         state.sessions.insert(
             "stale-sibling".to_string(),
             SessionState {
+                reporting_agent: None,
                 session_id: "stale-sibling".to_string(),
                 agent_type: AgentType::ClaudeCode,
                 cwd: None,
