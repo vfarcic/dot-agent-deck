@@ -1150,6 +1150,24 @@ pub(crate) fn effective_launch_dir(cmd: &CommandBuilder) -> Option<String> {
         .map(|path| path.to_string_lossy().into_owned())
 }
 
+/// PR #2646 audit A3: the folder a start asking for `cwd`, with the env
+/// overlay `env`, will run in, before it is built: [`effective_launch_dir`]
+/// over the command the spawn builds from them (the overlay applied over the
+/// daemon's own environment, as the spawn applies it). Blocking.
+pub(crate) fn effective_start_dir(cwd: Option<&str>, env: &[(String, String)]) -> Option<String> {
+    let mut cmd = CommandBuilder::new("true");
+    if let Some(cwd) = cwd {
+        cmd.cwd(cwd);
+    }
+    for (key, value) in env {
+        // A wrapper-choice override only, never the child's (see `spawn`).
+        if key != "SHELL" {
+            cmd.env(key, value);
+        }
+    }
+    effective_launch_dir(&cmd)
+}
+
 /// The `(device, inode)` of the directory `path` names (symlinks followed,
 /// as a `chdir` follows them), or `None` when it names no directory. Off
 /// Unix there is no identity to read, so always `None`.

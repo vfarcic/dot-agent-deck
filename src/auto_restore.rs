@@ -200,6 +200,9 @@ struct Guarded {
     cwd: String,
     canonical: Option<PathBuf>,
     command: Option<String>,
+    /// PR #2646 audit A3: a start whose folder is not known before it
+    /// spawns, held as in every folder.
+    anywhere: bool,
 }
 
 impl Guarded {
@@ -209,15 +212,45 @@ impl Guarded {
             canonical: std::fs::canonicalize(&cwd).ok(),
             cwd,
             command,
+            anywhere: false,
+        }
+    }
+
+    /// Audit A3: a client's start as it will run: `command` (the configured
+    /// one, for a start that runs its role's) in the folder the spawn will
+    /// start it in ([`crate::agent_pty::effective_start_dir`]: `cwd`, or
+    /// without one the child's `HOME`); in every folder when that cannot be
+    /// told before the spawn. Blocking.
+    fn of_start(command: Option<String>, cwd: Option<&str>, env: &[(String, String)]) -> Self {
+        match crate::agent_pty::effective_start_dir(cwd, env) {
+            Some(folder) => Guarded::of(command, folder),
+            None => Guarded {
+                cwd: String::new(),
+                canonical: None,
+                command,
+                anywhere: true,
+            },
         }
     }
 
     /// The same command in the same folder.
     fn same_start(&self, other: &Guarded) -> bool {
         self.command == other.command
-            && (self.cwd == other.cwd
+            && (self.anywhere
+                || other.anywhere
+                || self.cwd == other.cwd
                 || (self.canonical.is_some() && self.canonical == other.canonical))
     }
+}
+
+/// PR #2646 review: a client's start [`AutoRestore::admit`] let through.
+#[derive(Clone)]
+struct Admitting {
+    start: Guarded,
+    /// Audit A4: the agent it published, while the automatic restore has
+    /// not settled: a restore of the same agent finds it here, whether or
+    /// not its launch record reached the disk.
+    agent: Option<String>,
 }
 
 #[derive(Default)]
@@ -242,7 +275,7 @@ struct Inner {
     expected: HashSet<String>,
     /// PR #2646 review: the clients' starts being decided or spawned now
     /// ([`Admission`]), by admission.
-    admitting: HashMap<u64, Guarded>,
+    admitting: HashMap<u64, Admitting>,
     next_admission: u64,
 }
 
@@ -255,6 +288,24 @@ pub struct Admission {
     id: u64,
 }
 
+impl Admission {
+    /// Audit A4: the start published agent `agent_id`. Until the automatic
+    /// restore settles, it stays admitted as that agent, so the restore
+    /// brings back no agent of the same command and folder beside it while
+    /// it runs ([`AutoRestore::admissions_done`]): what the restore's folder
+    /// check reads is the launch record, which a failed write leaves out.
+    pub fn published(self, agent_id: &str) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if restoring(&inner)
+            && let Some(admitting) = inner.admitting.get_mut(&self.id)
+        {
+            admitting.agent = Some(agent_id.to_string());
+            drop(inner);
+            std::mem::forget(self);
+        }
+    }
+}
+
 impl Drop for Admission {
     fn drop(&mut self) {
         self.inner
@@ -263,6 +314,14 @@ impl Drop for Admission {
             .admitting
             .remove(&self.id);
     }
+}
+
+/// Whether the automatic restore may still bring an agent back.
+fn restoring(inner: &Inner) -> bool {
+    matches!(
+        inner.status.as_ref().map(|status| status.phase),
+        None | Some(AutoRestorePhase::Planning | AutoRestorePhase::Running)
+    )
 }
 
 /// The daemon's automatic restore: its status, the run file it keeps, the
@@ -387,31 +446,45 @@ impl AutoRestore {
     /// publishes what it brings back before it looks for such a start
     /// ([`Self::admissions_done`]), so either the check finds the planned
     /// agent, or the restore finds the start and waits for its agent.
-    /// `None` is a start with no folder, which matches no planned agent.
+    ///
+    /// Audit A3: `command` is the one the start runs (its role's configured
+    /// command, for a start that runs it), and the folder is the one it will
+    /// run in: `cwd`, or without one (or one that is no directory) the
+    /// child's `HOME` from `env` or the daemon's; where that cannot be told
+    /// before the spawn, the start is held as in every folder.
     pub async fn admit(
         &self,
         command: Option<&str>,
         cwd: Option<&str>,
+        env: &[(String, String)],
         from_snapshot: bool,
         live: impl Fn(&str) -> bool,
-    ) -> Result<Option<Admission>, &'static str> {
-        let Some(cwd) = cwd else {
-            return Ok(None);
-        };
-        let (command, cwd) = (command.map(str::to_string), cwd.to_string());
-        let start = blocking(move || Guarded::of(command, cwd)).await;
+    ) -> Result<Admission, &'static str> {
+        let (command, cwd, env) = (
+            command.map(str::to_string),
+            cwd.map(str::to_string),
+            env.to_vec(),
+        );
+        let start = blocking(move || Guarded::of_start(command, cwd.as_deref(), &env)).await;
         let admission = self.register(start.clone());
         match self.refusal(start, from_snapshot, live).await {
             Some(sentence) => Err(sentence),
-            None => Ok(Some(admission)),
+            None => Ok(admission),
         }
     }
 
     fn register(&self, start: Guarded) -> Admission {
         let mut inner = self.lock();
+        // Audit A4: a published start is kept only while the restore may
+        // still bring an agent back.
+        if !restoring(&inner) {
+            inner
+                .admitting
+                .retain(|_, admitting| admitting.agent.is_none());
+        }
         let id = inner.next_admission;
         inner.next_admission += 1;
-        inner.admitting.insert(id, start);
+        inner.admitting.insert(id, Admitting { start, agent: None });
         Admission {
             inner: Arc::clone(&self.inner),
             id,
@@ -420,21 +493,39 @@ impl AutoRestore {
 
     /// PR #2646 review: wait, at most `bound`, until no client's start of
     /// `agent`'s command in its folder is being decided or spawned. `false`
-    /// when one still is, and `agent` is not brought back.
-    async fn admissions_done(&self, agent: &Guarded, bound: Duration) -> bool {
+    /// when one still is, and `agent` is not brought back; `false` at once
+    /// when such a start published an agent that is still running (`live`),
+    /// whether or not its launch record was written (audit A4).
+    async fn admissions_done(
+        &self,
+        agent: &Guarded,
+        bound: Duration,
+        live: &(dyn Fn(&str) -> bool + Sync),
+    ) -> bool {
         let deadline = tokio::time::Instant::now() + bound;
-        while self
-            .lock()
-            .admitting
-            .values()
-            .any(|start| start.same_start(agent))
-        {
+        loop {
+            let matching: Vec<Admitting> = self
+                .lock()
+                .admitting
+                .values()
+                .filter(|admitting| admitting.start.same_start(agent))
+                .cloned()
+                .collect();
+            // Read off this lock: `live` takes the registry's.
+            if matching
+                .iter()
+                .any(|admitting| admitting.agent.as_deref().is_some_and(live))
+            {
+                return false;
+            }
+            if !matching.iter().any(|admitting| admitting.agent.is_none()) {
+                return true;
+            }
             if tokio::time::Instant::now() >= deadline {
                 return false;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        true
     }
 
     /// Why the client's start `start` must be refused because of the
@@ -1669,7 +1760,12 @@ async fn run(
         let mut ready = Vec::new();
         for agent in std::mem::take(&mut item.agents) {
             let free = match agent.guarded().await {
-                Some(target) => auto.admissions_done(&target, ADMISSION_WAIT).await,
+                Some(target) => {
+                    auto.admissions_done(&target, ADMISSION_WAIT, &|agent| {
+                        registry.agent_is_live(agent)
+                    })
+                    .await
+                }
                 None => true,
             };
             if free {
@@ -1950,10 +2046,15 @@ pub fn forecast(
 /// checks of the restore itself a running agent can already be seen to fail
 /// ([`crate::agent_restore::forecast_refusals`]), its folder above all.
 /// Blocking.
+///
+/// Audit A6: `staying` says which runs stay live through the restart and
+/// which agents it stops; a conversation an agent of a run that stays keeps
+/// is in use.
 fn forecast_on_disk(
     basis: &ForecastBasis<'_>,
     state_dir: Option<&Path>,
     attempts: &[AttemptId],
+    staying: &crate::agent_restore::Staying<'_>,
 ) -> Vec<ComesBack> {
     let mut forecasts = forecast_batch(basis, attempts);
     let (Some(read), Some(launches), Some(state_dir)) = (basis.read, basis.launches, state_dir)
@@ -1968,7 +2069,7 @@ fn forecast_on_disk(
         .map(|(at, (_, attempt))| (at, attempt))
         .collect();
     let refused =
-        crate::agent_restore::forecast_refusals(state_dir, read, &launches.records, &back);
+        crate::agent_restore::forecast_refusals(state_dir, read, &launches.records, &back, staying);
     for (at, reason) in refused {
         forecasts[at] = ComesBack::none(reason);
     }
@@ -2093,7 +2194,17 @@ pub fn forecast_agents(
     known
         .into_iter()
         .map(|(id, _)| id)
-        .zip(forecast_on_disk(&basis, state_dir, &attempts))
+        .zip(forecast_on_disk(
+            &basis,
+            state_dir,
+            &attempts,
+            &crate::agent_restore::Staying {
+                // Audit A6: this daemon's run stops with every agent in it;
+                // another live run keeps its agents.
+                live: &|run| run != journal.run() && journal.run_is_live(run),
+                going: &|attempt| attempt.run() == journal.run(),
+            },
+        ))
         .collect()
 }
 
@@ -2228,7 +2339,17 @@ pub fn local_forecast(state_dir: &Path) -> std::io::Result<LocalForecast> {
         reports_complete: !crate::retained_store::kept_reports_in(state_dir).incomplete,
     };
     let attempts: Vec<AttemptId> = running.iter().map(|(a, _)| (*a).clone()).collect();
-    let forecasts = forecast_on_disk(&basis, Some(state_dir), &attempts);
+    // Which daemon stops is not known here, so every running agent counts
+    // as stopping, as before audit A6.
+    let forecasts = forecast_on_disk(
+        &basis,
+        Some(state_dir),
+        &attempts,
+        &crate::agent_restore::Staying {
+            live: &|_| false,
+            going: &|_| true,
+        },
+    );
     let records: &[LaunchRecord] = launches.as_ref().map_or(&[], |l| l.records.as_slice());
     let agents = running
         .iter()
@@ -3251,6 +3372,72 @@ mod tests {
         assert_eq!(auto.status().unwrap().starting, vec!["2".to_string()]);
     }
 
+    /// PR #2646 audit A6: an agent this daemon stops comes back into its
+    /// conversation only while no agent of a run that stays live is in it;
+    /// an agent of the run being stopped does not count.
+    #[cfg(unix)]
+    #[test]
+    fn a_conversation_another_live_run_keeps_is_forecast_in_use() {
+        let state = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let mut read = journal_of(1..=2);
+        let other = AttemptId::new("r-other", 3).unwrap();
+        read.lines.push(crate::work_journal::Line {
+            v: 1,
+            seq: 3,
+            ts_ms: 3,
+            run: "r-other".into(),
+            event: Event::AttemptSession {
+                work: work(),
+                attempt: other.clone(),
+                session: SESSION.into(),
+                agent: AgentType::ClaudeCode,
+                own: true,
+            },
+        });
+        // Agent 2 is in the stop set and reports another conversation.
+        if let Event::AttemptSession { session, .. } = &mut read.lines[1].event {
+            *session = "0a1b2c3d-7654-4321-8fab-0123456789ab".into();
+        }
+        let mut launches = launches_of(1..=2);
+        for record in &mut launches.records {
+            record.cwd = Some(folder.path().to_string_lossy().into_owned());
+        }
+        let basis = ForecastBasis {
+            read: Some(&read),
+            launches: Some(&launches),
+            switch: Switch::On,
+            store_complete: true,
+            reports_complete: true,
+        };
+        let predict = |live: &dyn Fn(&str) -> bool| {
+            kinds(&forecast_on_disk(
+                &basis,
+                Some(state.path()),
+                &[attempt(1), attempt(2)],
+                &crate::agent_restore::Staying {
+                    live,
+                    going: &|attempt| attempt.run() == "r-live",
+                },
+            ))
+        };
+        let back = (crate::interrupted_work::ComesBackKind::Conversation, None);
+        // The other run is gone, or only the stopping run is live.
+        assert_eq!(predict(&|_| false), vec![back, back]);
+        assert_eq!(predict(&|run| run == "r-live"), vec![back, back]);
+        // The other run stays live in agent 1's conversation.
+        assert_eq!(
+            predict(&|run| run == "r-other" || run == "r-live"),
+            vec![
+                (
+                    crate::interrupted_work::ComesBackKind::None,
+                    Some(RestoreReason::SessionInUse)
+                ),
+                back
+            ]
+        );
+    }
+
     /// PR #2646 review G1: the plan starts no agent over whose launch record
     /// does not name its process, so neither does the forecast.
     #[test]
@@ -3287,17 +3474,27 @@ mod tests {
             let link = link.to_string_lossy().into_owned();
             let auto = &auto;
             async move {
-                auto.admit(Some(command), Some(&link), false, |_| false)
+                auto.admit(Some(command), Some(&link), &[], false, |_| false)
                     .await
             }
         };
         let moment = Duration::from_millis(20);
         // Let through: the daemon has not published a phase yet.
         let admission = start("claude").await.unwrap();
-        assert!(!auto.admissions_done(&agent("claude"), moment).await);
-        assert!(auto.admissions_done(&agent("codex"), moment).await);
+        assert!(
+            !auto
+                .admissions_done(&agent("claude"), moment, &|_| false)
+                .await
+        );
+        assert!(
+            auto.admissions_done(&agent("codex"), moment, &|_| false)
+                .await
+        );
         drop(admission);
-        assert!(auto.admissions_done(&agent("claude"), moment).await);
+        assert!(
+            auto.admissions_done(&agent("claude"), moment, &|_| false)
+                .await
+        );
         // Refused: the plan is published and names that agent.
         {
             let mut inner = auto.lock();
@@ -3313,6 +3510,75 @@ mod tests {
             });
         }
         assert_eq!(start("claude").await.err(), Some(AUTO_RESTORE_PENDING));
-        assert!(auto.admissions_done(&agent("claude"), moment).await);
+        assert!(
+            auto.admissions_done(&agent("claude"), moment, &|_| false)
+                .await
+        );
+    }
+
+    /// PR #2646 audit A3/A4: a start that names no folder is held in the one
+    /// its child's `HOME` names; one whose folder cannot be told is held in
+    /// every folder; and a start that published its agent keeps the restore
+    /// of the same agent away while that agent runs and the restore has not
+    /// settled, whatever its launch record says.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_effective_start_is_held_and_its_agent_kept_until_settled() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        let real = dir.path().to_string_lossy().into_owned();
+        let agent = Guarded::of(Some("claude".into()), real.clone());
+        let auto = AutoRestore::default();
+        let moment = Duration::from_millis(20);
+        let home = [("HOME".to_string(), real.clone())];
+        let missing = dir.path().join("missing").to_string_lossy().into_owned();
+        for cwd in [None, Some(missing.as_str())] {
+            let admission = auto
+                .admit(Some("claude"), cwd, &home, false, |_| false)
+                .await
+                .unwrap();
+            assert!(
+                !auto.admissions_done(&agent, moment, &|_| false).await,
+                "{cwd:?}"
+            );
+            drop(admission);
+        }
+        assert!(auto.admissions_done(&agent, moment, &|_| false).await);
+        // Published, running: refused at once rather than waited out.
+        auto.admit(Some("claude"), None, &home, false, |_| false)
+            .await
+            .unwrap()
+            .published("7");
+        let refused = tokio::time::timeout(
+            Duration::from_secs(5),
+            auto.admissions_done(&agent, Duration::from_secs(60), &|id| id == "7"),
+        )
+        .await;
+        assert_eq!(refused.ok(), Some(false));
+        // Its agent exited: free.
+        assert!(auto.admissions_done(&agent, moment, &|_| false).await);
+        // Settled: nothing is kept.
+        auto.lock().status = Some(AutoRestoreStatus {
+            process: "p".into(),
+            phase: AutoRestorePhase::Settled,
+            claimed: Vec::new(),
+            outcomes: Vec::new(),
+            starting: Vec::new(),
+            held: None,
+            reason: None,
+        });
+        auto.admit(Some("claude"), None, &home, false, |_| false)
+            .await
+            .unwrap()
+            .published("8");
+        assert!(auto.lock().admitting.is_empty());
+        // A folder unknown before the spawn matches the command anywhere.
+        let anywhere = Guarded {
+            cwd: String::new(),
+            canonical: None,
+            command: Some("claude".into()),
+            anywhere: true,
+        };
+        assert!(anywhere.same_start(&agent));
+        assert!(!anywhere.same_start(&Guarded::of(Some("codex".into()), real)));
     }
 }

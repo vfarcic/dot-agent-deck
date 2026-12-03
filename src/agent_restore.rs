@@ -961,11 +961,25 @@ impl<'a> Sessions<'a> {
         live: &dyn Fn(&str) -> bool,
         launches: &[LaunchRecord],
     ) -> bool {
+        self.in_use_beside(attempt, session, live, launches, &|_| false)
+    }
+
+    /// [`Self::in_use`], with the agents `going` stops before the restore
+    /// would run left out: a restart's forecast (PR #2646 audit A6), where
+    /// `live` names the runs that stay live through it.
+    fn in_use_beside(
+        &self,
+        attempt: &AttemptId,
+        session: &str,
+        live: &dyn Fn(&str) -> bool,
+        launches: &[LaunchRecord],
+        going: &dyn Fn(&AttemptId) -> bool,
+    ) -> bool {
         let running = |other: &AttemptId| {
-            other != attempt && !self.ended.contains(other) && live(other.run())
+            other != attempt && !self.ended.contains(other) && !going(other) && live(other.run())
         };
         let left_behind = |to: &AttemptId| {
-            if to == attempt {
+            if to == attempt || going(to) {
                 return false;
             }
             let mut records = launches.iter().filter(|r| r.attempt == *to);
@@ -1556,6 +1570,7 @@ pub(crate) fn forecast_refusals(
     read: &crate::work_journal::JournalRead,
     launches: &[LaunchRecord],
     back: &[(usize, &AttemptId)],
+    staying: &Staying<'_>,
 ) -> Vec<(usize, RestoreReason)> {
     let markers = claim::Markers::read(state_dir);
     let sessions = Sessions::of(read);
@@ -1585,6 +1600,8 @@ pub(crate) fn forecast_refusals(
             |marker: &claim::Marker| marker_names(marker, attempt) || marker_gone(marker, launches);
         let in_use = resumed(attempt).is_some_and(|(session, agent)| {
             agents_in.get(session).is_some_and(|n| *n > 1)
+                // Audit A6: an agent another live run keeps in it.
+                || sessions.in_use_beside(attempt, session, staying.live, launches, staying.going)
                 || (sessions.fences.iter().all(|(to, _, _)| to != attempt)
                     && sessions.fenced(session, Some(&agent), launches))
                 || markers.fenced(session, Some(&agent), &gone)
@@ -1601,6 +1618,14 @@ pub(crate) fn forecast_refusals(
         }
     }
     refused
+}
+
+/// PR #2646 audit A6: what a restart's forecast leaves running, for
+/// [`forecast_refusals`]: the runs that stay `live` through it, and the
+/// agents it stops (`going`), which hold no conversation once it ran.
+pub(crate) struct Staying<'a> {
+    pub live: &'a dyn Fn(&str) -> bool,
+    pub going: &'a dyn Fn(&AttemptId) -> bool,
 }
 
 #[cfg(unix)]

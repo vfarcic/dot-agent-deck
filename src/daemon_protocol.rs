@@ -7939,48 +7939,6 @@ async fn handle_connection(
                 .await?;
                 return Ok(());
             }
-            // PRD #1790 §1.5, review R7: while the daemon's automatic restore
-            // is bringing back an agent with this command in this folder, or
-            // runs one it brought back, a client's start of the same agent (a
-            // TUI replaying its saved workspace, say) would duplicate it, and
-            // during the restore make it refuse `directory-in-use`. Refused
-            // with a sentence instead; any other start goes through.
-            // Review N2: and whatever its phase, a saved workspace's start of
-            // an agent it lists as interrupted and did not bring back.
-            // PR #2646 review: `admission` is held until the spawn below is
-            // done, so a restore of the same agent waits for it.
-            let (admission, mut refused) = match registry
-                .auto_restore()
-                .admit(command.as_deref(), cwd.as_deref(), from_snapshot, |agent| {
-                    // Live only: an exited successor no longer blocks a start.
-                    registry
-                        .agent_records()
-                        .iter()
-                        .any(|record| record.id == agent)
-                })
-                .await
-            {
-                Ok(admission) => (admission, None),
-                Err(sentence) => (None, Some(sentence)),
-            };
-            if refused.is_none() && from_snapshot {
-                refused = crate::auto_restore::snapshot_refusal(
-                    &registry,
-                    command.as_deref(),
-                    agent_type.as_ref(),
-                    cwd.as_deref(),
-                )
-                .await;
-            }
-            if let Some(sentence) = refused {
-                info!(from_snapshot, "start-agent refused: {sentence}");
-                write_resp(
-                    &mut stream,
-                    &AttachResponse::err(format!("start-agent: {sentence}")),
-                )
-                .await?;
-                return Ok(());
-            }
             // Trust boundary: same OS user, same exec capability — see the
             // `AttachRequest::StartAgent` docs. We forward `command`/`cwd`/
             // `env` to the spawn path verbatim. The only check here is a
@@ -8217,6 +8175,57 @@ async fn handle_connection(
                 _ => (command, agent_type, display_name, seed),
             };
 
+            // PRD #1790 §1.5, review R7: while the daemon's automatic restore
+            // is bringing back an agent with this command in this folder, or
+            // runs one it brought back, a client's start of the same agent (a
+            // TUI replaying its saved workspace, say) would duplicate it, and
+            // during the restore make it refuse `directory-in-use`. Refused
+            // with a sentence instead; any other start goes through.
+            // Review N2: and whatever its phase, a saved workspace's start of
+            // an agent it lists as interrupted and did not bring back.
+            // PR #2646 review: `admission` is held until the spawn below is
+            // done, so a restore of the same agent waits for it. Audit A3:
+            // taken over the launch as it will run, so after a configured
+            // role's command replaced the request's, and in the folder the
+            // child will start in (its `HOME` when the request names none).
+            let (admission, mut refused) = match registry
+                .auto_restore()
+                .admit(
+                    command.as_deref(),
+                    cwd.as_deref(),
+                    &env,
+                    from_snapshot,
+                    |agent| {
+                        // Live only: an exited successor no longer blocks a start.
+                        registry
+                            .agent_records()
+                            .iter()
+                            .any(|record| record.id == agent)
+                    },
+                )
+                .await
+            {
+                Ok(admission) => (Some(admission), None),
+                Err(sentence) => (None, Some(sentence)),
+            };
+            if refused.is_none() && from_snapshot {
+                refused = crate::auto_restore::snapshot_refusal(
+                    &registry,
+                    command.as_deref(),
+                    agent_type.as_ref(),
+                    cwd.as_deref(),
+                )
+                .await;
+            }
+            if let Some(sentence) = refused {
+                info!(from_snapshot, "start-agent refused: {sentence}");
+                write_resp(
+                    &mut stream,
+                    &AttachResponse::err(format!("start-agent: {sentence}")),
+                )
+                .await?;
+                return Ok(());
+            }
             // PRD #93 round-5: capture the bits we need to populate the
             // daemon's `AppState` role map BEFORE the spawn (we'll need
             // the pane id from env and the orchestration metadata from
@@ -8427,8 +8436,13 @@ async fn handle_connection(
             };
             #[cfg(not(unix))]
             let spawned = registry.spawn_agent(opts);
-            // Published, with its launch record written, or failed.
-            drop(admission);
+            // Published or failed. Audit A4: a published agent stays admitted
+            // while the automatic restore may still bring one back, so the
+            // restore does not depend on its launch record having been
+            // written.
+            if let (Some(admission), Ok(id)) = (admission, spawned.as_ref()) {
+                admission.published(id);
+            }
             // The child has entered its directory (or the spawn failed), so the
             // held descriptor has done its job; it is `CLOEXEC` and never reached
             // the agent.
