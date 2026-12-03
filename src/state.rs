@@ -9893,6 +9893,52 @@ impl AppState {
         }
     }
 
+    /// PRD #1790 PR C (journal/restore/159): whether startup hydration's
+    /// listing of agent `agent_id` on `pane_id`, learned from daemon process
+    /// `incarnation`, is older than another agent that process has since
+    /// started in the pane, so that seeding it would bring back a card for an
+    /// agent the pane no longer runs. A pane runs one agent at a time, and
+    /// the event stream opens before the listing is taken, so either of these
+    /// from the same process names the pane's newer agent while the listed
+    /// one has no card there: a launch decision for another agent on the pane
+    /// ([`Self::restore_warning_decisions`]), or a card the stream drew for
+    /// another agent on it (not a hydration placeholder).
+    pub(crate) fn hydrated_agent_replaced(
+        &self,
+        pane_id: &str,
+        agent_id: &str,
+        incarnation: &Incarnation,
+    ) -> bool {
+        let same_process = |from: &Incarnation| {
+            from.same_process(incarnation) || (from.is_unnamed() && incarnation.is_unnamed())
+        };
+        let on_pane = |card: &SessionState| card.pane_id.as_deref() == Some(pane_id);
+        if self
+            .sessions
+            .values()
+            .any(|card| on_pane(card) && card.agent_id.as_deref() == Some(agent_id))
+        {
+            return false;
+        }
+        let decided_for_another =
+            self.restore_warning_decisions
+                .iter()
+                .any(|((pane, decided_for), (from, _))| {
+                    pane == pane_id && decided_for != agent_id && same_process(&from.incarnation)
+                });
+        let placeholder = placeholder_session_id(pane_id);
+        decided_for_another
+            || self.sessions.iter().any(|(id, card)| {
+                *id != placeholder
+                    && on_pane(card)
+                    && same_process(&card.incarnation)
+                    && card
+                        .agent_id
+                        .as_deref()
+                        .is_some_and(|other| other != agent_id)
+            })
+    }
+
     /// PRD #1790 PR C: `warning` (a record's restore warning) on the cards of
     /// agent `agent_id` on `pane_id` a hydration path just seeded.
     pub(crate) fn seed_restore_warning(

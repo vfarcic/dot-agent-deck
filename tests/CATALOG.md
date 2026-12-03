@@ -1712,6 +1712,14 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** the desktop's rendering or a person's manual restart of the shell.
 - **Platform coverage:** mac+linux (Unix).
 
+##### journal/restore/159 — Delayed startup hydration brings back no card for a replaced agent.
+
+- **Layer:** L1 state-level startup hydration, fast tier (`src/ui.rs`, `src/state.rs`).
+- **Agent:** synthetic Claude Code session starts and launch-warning notices; no process spawned.
+- **Asserts:** a startup listing naming a warned agent A on a pane, seeded after the same daemon streamed agent B starting there with B's own launch decision, leaves B's card alone on the pane with B's warning or none, and draws no card for A, whether or not the stream had shown A before B.
+- **Does not assert:** the desktop's fleet view, a reattach's resync path, or a listing from another daemon process.
+- **Platform coverage:** all.
+
 #### journal/compat
 
 ##### journal/compat/001 — Lines of a newer schema or an unknown kind are skipped and kept.

@@ -3884,6 +3884,11 @@ pub struct HydrationPartition {
 /// that accepted its attach
 /// ([`crate::state::AppState::seed_hydrated_session_learned`]).
 fn seed_hydrated_card(st: &mut crate::state::AppState, h: &HydratedPane) {
+    // PRD #1790 PR C (journal/restore/159): the listing can be older than
+    // another agent its daemon has since started in the pane, which stands.
+    if st.hydrated_agent_replaced(&h.pane_id, &h.agent_id, &h.incarnation) {
+        return;
+    }
     st.seed_hydrated_session_learned(
         h.pane_id.clone(),
         h.cwd.clone(),
@@ -35173,6 +35178,66 @@ mod tests {
         assert!(
             replaced.iter().all(|(_, warning)| warning.is_none()),
             "a replaced agent's older listing must not resurrect its cleared warning: {replaced:?}"
+        );
+    }
+
+    /// Scenario: A startup listing names agent A, warned, on pane 1, but before it seeds the dashboard the same daemon streams agent B starting in that pane, with B's own launch decision. The pane then shows B's card alone, with B's warning or none, and no card for the replaced agent A comes back from the older listing.
+    #[spec("journal/restore/159")]
+    #[test]
+    fn journal_restore_159_delayed_hydration_brings_back_no_card_for_a_replaced_agent() {
+        use crate::launch_mark::{OUTSIDE_LAUNCHER_REASON, RestoreWarningNotice};
+        use crate::state::AppState;
+        let start = |agent_id: &str, session_id: &str| {
+            serde_json::from_value(serde_json::json!({
+                "session_id": session_id, "agent_type": "claude_code",
+                "event_type": "session_start", "timestamp": "2026-12-03T00:00:00Z",
+                "pane_id": "1", "agent_id": agent_id,
+            }))
+            .unwrap()
+        };
+        let mut outcomes = Vec::new();
+        let mut expected = Vec::new();
+        for a_streamed in [false, true] {
+            for b_warning in [None, Some(OUTSIDE_LAUNCHER_REASON)] {
+                let mut st = AppState::default();
+                st.register_pane("1".into());
+                let mut h = hydrated("1", "a-1", None, None);
+                h.restore_warning = Some(OUTSIDE_LAUNCHER_REASON.to_string());
+                if a_streamed {
+                    st.apply_event(start("a-1", "a-conversation"));
+                    st.apply_restore_warning(&RestoreWarningNotice {
+                        pane_id: "1".into(),
+                        agent_id: "a-1".into(),
+                        restore_warning: Some(OUTSIDE_LAUNCHER_REASON.to_string()),
+                        revision: 0,
+                    });
+                }
+                st.apply_event(start("b-1", "b-conversation"));
+                st.apply_restore_warning(&RestoreWarningNotice {
+                    pane_id: "1".into(),
+                    agent_id: "b-1".into(),
+                    restore_warning: b_warning.map(str::to_string),
+                    revision: 0,
+                });
+                seed_hydrated_card(&mut st, &h);
+                let mut cards = st
+                    .sessions
+                    .values()
+                    .filter(|card| card.pane_id.as_deref() == Some("1"))
+                    .map(|card| (card.agent_id.clone(), card.restore_warning()))
+                    .collect::<Vec<_>>();
+                cards.sort();
+                let case = format!("a_streamed={a_streamed}, b_warning={b_warning:?}");
+                outcomes.push((case.clone(), cards));
+                expected.push((
+                    case,
+                    vec![(Some("b-1".to_string()), b_warning.map(str::to_string))],
+                ));
+            }
+        }
+        assert_eq!(
+            outcomes, expected,
+            "an older listing must not bring back the replaced agent's card or its warning"
         );
     }
 
