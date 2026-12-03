@@ -127,20 +127,9 @@ RENOVATE_APP_ID="${RENOVATE_APP_ID:-2740}"
 # fifth name a fork's CI must produce, and the ALLOW_NO_REQUIRED_CHECKS escape
 # hatch covers that case unchanged.
 #
-# COMMA-separated, because a context name can contain spaces: RWX posts its
-# status as `RWX: linux` (`.rwx/ci.yml`, docs/develop/rwx.md), which is the
-# Linux verdict of a pull request whose `.github/ci-backend` says `rwx` and a
-# seconds-long pass otherwise, so it is requirable either way. `build-macos`
+# COMMA-separated, because a context name can contain spaces. `build-macos`
 # stays listed although it no longer runs on pull requests: a job skipped by its
 # own `if:` satisfies a required check, and it gates a merge-queue run.
-#
-# Apply this only after `.rwx/ci.yml` is on `main`: a pull request whose branch
-# lacks it gets no RWX run, so `RWX: linux` never reports and it cannot merge
-# until it merges `main`.
-#
-# `RWX: linux` is left out of the default while `.github/ci-backend` says `gha`
-# (2026-12-01: RWX's credits were running out, docs/develop/rwx.md). Turning the
-# RWX backend back on means adding `,RWX: linux` here again and re-applying.
 REQUIRED_CHECKS="${REQUIRED_CHECKS-build,build-macos,build-windows,security,e2e-deterministic}"
 
 # Acknowledge that an empty REQUIRED_CHECKS is intended. Without this set to
@@ -233,15 +222,15 @@ required_status_checks_rule_json() {
     [ -n "$ctx" ] && trimmed+=("$ctx")
   done
   set -- ${trimmed[@]+"${trimmed[@]}"}
-  # The list was space-separated until `RWX: linux` (a name with a space) made
-  # it comma-separated. An old-style value, such as `build security`, would now
-  # be ONE required context that no job reports, which leaves every PR waiting
-  # forever. A context with a space in it carries a `:` here (`RWX: linux`), so
-  # one entry made of several colon-free words is that old style: refuse it.
+  # The list was space-separated once. An old-style value, such as
+  # `build security`, would now be ONE required context that no job reports,
+  # which leaves every PR waiting forever. A context with a space in it that
+  # carries a `:` (`service: check`) is accepted; one entry made of several
+  # colon-free words is that old style: refuse it.
   if [ "$#" -eq 1 ] && [[ "$1" == *[[:space:]]* ]] && [[ "$1" != *:* ]]; then
     echo >&2
     echo "error: REQUIRED_CHECKS='$1' reads as ONE context named '$1'." >&2
-    echo "The list is comma-separated (a context name can contain a space, e.g. 'RWX: linux')," >&2
+    echo "The list is comma-separated (a context name can contain a space, e.g. 'service: check')," >&2
     echo "so a space-separated list must be rewritten with commas, e.g.:" >&2
     echo "  REQUIRED_CHECKS='$(printf '%s' "$1" | tr -s '[:space:]' ',')' $0 apply" >&2
     return 1

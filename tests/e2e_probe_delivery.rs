@@ -1009,15 +1009,18 @@ fn probe_037_turned_off_claude_holds_with_cannot_type_until_a_prompt() {
     );
 }
 
-/// Scenario: Start Claude Code through a launcher (the pane runs it via `env`), so the deck installs no helper and can't check its box, with no native waiter. Type and delete text in its composer and queue mail: the daemon and attached TUI must show the needs-fetch hold, and further clearing must not authorize a check or a notice before a prompt fetches the message.
+/// Scenario: Start Claude Code through a launcher that replaces the file its command names with a copy before running it, as an update between the spawn and the agent's start would, so the deck, which since issue #2620 installs a launched Claude Code, refuses to bind an executable other than the one it pinned and can't check its box, with no native waiter. Type and delete text in its composer and queue mail: the daemon and attached TUI must show the needs-fetch hold, and further clearing must not authorize a check or a notice before a prompt fetches the message.
 #[spec("inbox/probe/037")]
 #[test]
 fn probe_037_launcher_claude_holds_with_needs_fetch_until_a_prompt() {
-    // Deliberately waiter-less, as the turned-off case above.
+    // Deliberately waiter-less, as the turned-off case above. The launcher
+    // is handed the fixture's path (`$0`), which the deck pins at spawn, and
+    // replaces that file with a copy, another inode at the same path, before
+    // it runs it.
     absent_holds(
         Fixture::absent_through(
             "claude",
-            "env",
+            r#"sh -c 'cp -p "$0" "$0.new" && mv -f "$0.new" "$0" && exec "$0" "$@"'"#,
             &[("DOT_AGENT_DECK_INBOX_WAKE_STALL_AFTER_MS", "100")],
         ),
         "needs_fetch",

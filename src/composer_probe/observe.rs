@@ -1501,6 +1501,10 @@ mod linux {
         }
     }
 
+    /// Issue #2620: a read of a generation's screen, while it is Clean
+    /// ([`Observer::read_screen_with`]).
+    pub type ScreenRead = Box<dyn Fn() -> Option<crate::doorbell_screen::Grid> + Send + Sync>;
+
     /// How an installed generation was spawned: what the observer needs of
     /// it.
     pub struct Spawned {
@@ -1549,6 +1553,12 @@ mod linux {
         /// Q35-20 (O-20.7b): the keymap evidence the permission settled
         /// `Armable` with, built from [`Self::keymap_baseline`].
         keymap: std::sync::OnceLock<KeymapEvidence>,
+        /// Issue #2620: reads the generation's screen, while it is Clean,
+        /// for the keymap re-read at settlement
+        /// ([`GenerationInput::settle_keymap_recheck`]); set once by
+        /// [`Self::read_screen_with`]. Unset, a read applied there binds no
+        /// composer view.
+        screen: std::sync::OnceLock<ScreenRead>,
         /// The key-binding sources as the spawn path read them before the
         /// child existed (A-20d-1b). `None` (an installation no spawn path
         /// read for) gives no evidence: the keymap holds as unmeasured.
@@ -2318,6 +2328,7 @@ mod linux {
                 bell: Arc::clone(&bell),
                 stopped: std::sync::atomic::AtomicBool::new(false),
                 keymap: std::sync::OnceLock::new(),
+                screen: std::sync::OnceLock::new(),
                 keymap_baseline,
                 export_hold,
                 pins,
@@ -2398,6 +2409,14 @@ mod linux {
                 (Kind::Learned, Some(kind)) => Kind::Agent(*kind),
                 (kind, _) => kind,
             }
+        }
+
+        /// Issue #2620: how the keymap re-read at settlement reads the
+        /// generation's screen ([`Self::screen`]). Once; a later call is
+        /// ignored. It is called with no lock held and must not take this
+        /// observer's.
+        pub fn read_screen_with(&self, read: ScreenRead) {
+            let _ = self.screen.set(read);
         }
 
         /// Q35-22: an undeclared wrapper's agent, as its own hooks first
@@ -3484,7 +3503,10 @@ mod linux {
             self.stamp_park
                 .at(crate::composer_probe::stamp_park::StampPoint::KeymapRecheck);
             let keymap = self.keymap();
-            input.settle_keymap_recheck(through, keymap, Instant::now());
+            // Issue #2620: the screen as it stands now, after the reads
+            // parked, which an empty read is bound against.
+            let frame = self.screen.get().and_then(|read| read());
+            input.settle_keymap_recheck(through, keymap, frame.as_ref(), Instant::now());
         }
 
         /// The child scan: this instance's helper copies among `A`'s

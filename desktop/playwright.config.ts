@@ -135,11 +135,11 @@ export default defineConfig({
   // narrowing to one test is never what the author meant.
   forbidOnly: !!process.env.CI,
   retries: 0,
-  // Four workers in CI: one per CPU of both CI runners (GitHub's
-  // `ubuntu-latest` and the RWX task in `.rwx/ci.yml`, 4 vCPU each). Pinned
+  // Four workers in CI: one per CPU of the CI runner (GitHub's
+  // `ubuntu-latest`, 4 vCPU). Pinned
   // rather than left to Playwright's default, which is half the cores. The job
   // ran on one worker until it had a run history (issue #2079: 0 failures in
-  // 320 RWX PR runs). Measured on 2026-11-10 on `ubuntu-latest`, four runs per
+  // 320 PR runs). Measured on 2026-11-10 on `ubuntu-latest`, four runs per
   // count, Playwright's own suite time for 442 tests: 1 worker 9.4–11.1 min,
   // 2 workers 6.7–8.3, 3 workers 6.3–8.3, 4 workers 5.7–7.0, with no failure
   // in any of the 16 runs. The specs share nothing a second worker could race

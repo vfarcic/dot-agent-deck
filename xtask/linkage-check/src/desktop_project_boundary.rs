@@ -481,6 +481,20 @@ const ALLOWED_ROOT_MODULES: &[&str] = &[
     // FORBIDDEN_SYMBOL or project-state literal, and contains no
     // `std::env::current_dir` — all zero for it.
     "system_browser",
+    // Issue #2620, argued rather than added quietly. The desktop sends a
+    // Fleet press, a Fleet message and a card action with the typed verbs
+    // and reads their answers, so it names the WIRE types here —
+    // `TypedPressRequest`, `PressSource`, `TypedPressResult` and the outcome
+    // words — and the shared readings of a typed card answer
+    // (`sends_no_text`, `typed_card_result`, `typed_batch_sends_no_text`),
+    // which `card act` uses too, so both clients fall back to the card verb
+    // on the same answers. A desktop-side copy would be a second definition
+    // of the daemon's wire. The module also holds the daemon's in-memory
+    // queue of presses and its admission policy, which the desktop does not
+    // call. Checked against this rule's lines: it resolves no project, reads
+    // no file, names no FORBIDDEN_SYMBOL or project-state literal, and
+    // contains no `std::env::current_dir` — all zero for it.
+    "typed_delivery",
     // PRD #741 M7, argued rather than added quietly.
     // `untrusted_text::strip_control_and_bidi` is the policy the connection
     // footer applies to a settings-supplied endpoint label: `dto::safe_message`

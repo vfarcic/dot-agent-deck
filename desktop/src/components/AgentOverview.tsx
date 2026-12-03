@@ -2180,6 +2180,16 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
      with the same members a table row's click uses, so the two cannot open
      different things. */
   const cardControls = useMemo(() => ({ ...cards.clickControls, navigate: voiceContext.navigate, revealAgent: voiceContext.revealAgent }), [cards.clickControls, voiceContext]);
+  /* Issue #2620 — Cancel on a card's press the deck has not typed yet. */
+  const cancelTyped = runtime.cancelTypedPress;
+  const cancelCardPress = useMemo(() => (cancelTyped === undefined ? undefined : async (deckId: string, deliveryId: string): Promise<string | undefined> => {
+    try {
+      await cancelTyped(deliveryId, deckId);
+      return undefined;
+    } catch (error) {
+      return `Not cancelled: ${error instanceof Error ? error.message : String(error)}`;
+    }
+  }), [cancelTyped]);
   /* PR #2491 decision 2026-11-25 — what the agent pane's Card tab draws,
      published for the pane beside this screen; withdrawn on unmount. */
   const paneCardsView = useMemo<PaneCardsView | undefined>(() => (cards.shown
@@ -2193,9 +2203,9 @@ export function AgentOverview({ runtime, settings, onNavigate, agentPaneOpen = f
       /* PR #2491 (the maintainer, 2026-11-25) — the panel's Edit, beside its
          Actions heading, opens the editor of the agent's daemon. */
       cardActionsFor: editorOfferedFor,
-      controls: { ...cards.clickControls, openCardActionsEditor },
+      controls: { ...cards.clickControls, openCardActionsEditor, ...(cancelCardPress !== undefined ? { cancelPress: cancelCardPress } : {}) },
     }
-    : undefined), [editorOfferedFor, openCardActionsEditor, cards.cardFor, cards.clickControls, cards.decksWithCards, cards.notice, cards.resultsFor, cards.shown, cards.treeFor, endedForCard]);
+    : undefined), [cancelCardPress, editorOfferedFor, openCardActionsEditor, cards.cardFor, cards.clickControls, cards.decksWithCards, cards.notice, cards.resultsFor, cards.shown, cards.treeFor, endedForCard]);
   useLayoutEffect(() => { paneCards?.set(paneCardsView); }, [paneCards, paneCardsView]);
   useEffect(() => () => { paneCards?.set(undefined); }, [paneCards]);
   /* Issue #2399 review — the batch dialog names each agent's daemon the way

@@ -1,17 +1,16 @@
 //! Issue #2052 follow-up: `scripts/latest-release-version.sh` is the one copy
-//! of the lookup that gives a tagless CI or sandbox build its `DAD_VERSION`
-//! (issue #326). It replaced three inline copies, in `.github/workflows/ci.yml`,
-//! `.rwx/ci.yml` and `.rwx/sandbox.yml`, which nothing kept in step: a fix to
-//! one (the version pattern, the pre-release rule) would have left the others
-//! choosing a different version for the same commit.
+//! of the lookup that gives a tagless CI build its `DAD_VERSION` (issue #326).
+//! It replaced inline copies that nothing kept in step: a fix to one (the
+//! version pattern, the pre-release rule) would have left the others choosing a
+//! different version for the same commit.
 //!
 //! These tests hold both halves: the script's choice, driven under `bash`
 //! against an offline `git` stand-in, so no test reads the network or runs
-//! git; and each caller running the script rather than carrying its own copy,
-//! read from the files themselves.
+//! git; and its caller, `.github/workflows/ci.yml`, running the script rather
+//! than carrying its own copy, read from the file itself.
 //!
 //! Unix-only, like `release_channel_vars`: the script needs a POSIX shell, and
-//! its callers run it on Linux.
+//! its caller runs it on Linux.
 
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
@@ -164,8 +163,7 @@ fn release_version_lookup_003_an_unreadable_remote_is_an_error() {
 }
 
 /// Whether a `run` body invokes the script on a line that is not a shell
-/// comment. A comment naming the script is not a call to it, and both RWX
-/// callers carry one (PR #2056 review).
+/// comment. A comment naming the script is not a call to it (PR #2056 review).
 fn runs_script(run: &str) -> bool {
     run.lines()
         .map(str::trim_start)
@@ -180,12 +178,12 @@ fn load_yaml(file: &str) -> Yaml {
         .remove(0)
 }
 
-/// The `run` body of the item in `items` whose `field` is `value`: an RWX
-/// task by its `key`, a GitHub Actions step by its `id`.
+/// The `run` body of the GitHub Actions step in `items` whose `field` is
+/// `value`.
 fn run_of<'a>(items: &'a Yaml, field: &str, value: &str, file: &str) -> &'a str {
     items
         .as_vec()
-        .unwrap_or_else(|| panic!("{file}: expected a list of tasks or steps"))
+        .unwrap_or_else(|| panic!("{file}: expected a list of steps"))
         .iter()
         .find(|i| i[field].as_str() == Some(value))
         .unwrap_or_else(|| panic!("{file} has no {field} `{value}`; update this test"))["run"]
@@ -207,42 +205,20 @@ fn release_version_lookup_004_a_comment_naming_the_script_is_not_a_call() {
 }
 
 #[test]
-fn release_version_lookup_005_every_caller_runs_the_script_and_keeps_no_copy() {
-    let ci = load_yaml(".github/workflows/ci.yml");
-    let rwx_ci = load_yaml(".rwx/ci.yml");
-    let sandbox = load_yaml(".rwx/sandbox.yml");
-    let callers = [
-        (
-            ".github/workflows/ci.yml",
-            run_of(&ci["jobs"]["changes"]["steps"], "id", "version", "ci.yml"),
-        ),
-        (
-            ".rwx/ci.yml",
-            run_of(&rwx_ci["tasks"], "key", "backend", ".rwx/ci.yml"),
-        ),
-        (
-            ".rwx/sandbox.yml",
-            run_of(&sandbox["tasks"], "key", "version", ".rwx/sandbox.yml"),
-        ),
-    ];
-    for (file, run) in callers {
-        assert!(
-            runs_script(run),
-            "{file}'s version lookup no longer runs {SCRIPT}, so its builds may get no version \
-             or a different one"
-        );
-    }
-    for file in [
-        ".github/workflows/ci.yml",
-        ".rwx/ci.yml",
-        ".rwx/sandbox.yml",
-    ] {
-        let text = fs::read_to_string(repo_root().join(file)).unwrap();
-        assert!(
-            !text.contains("ls-remote --tags"),
-            "{file} lists tags itself: run {SCRIPT} instead of keeping a second copy of the lookup"
-        );
-    }
+fn release_version_lookup_005_the_caller_runs_the_script_and_keeps_no_copy() {
+    let file = ".github/workflows/ci.yml";
+    let ci = load_yaml(file);
+    let run = run_of(&ci["jobs"]["changes"]["steps"], "id", "version", "ci.yml");
+    assert!(
+        runs_script(run),
+        "{file}'s version lookup no longer runs {SCRIPT}, so its builds may get no version \
+         or a different one"
+    );
+    let text = fs::read_to_string(repo_root().join(file)).unwrap();
+    assert!(
+        !text.contains("ls-remote --tags"),
+        "{file} lists tags itself: run {SCRIPT} instead of keeping a second copy of the lookup"
+    );
 }
 
 /// The `changes` job checks out only the files it names, so a script it runs

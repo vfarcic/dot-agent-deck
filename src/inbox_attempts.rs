@@ -337,6 +337,13 @@ pub struct Delivery {
     pub attempts: Vec<Attempt>,
     pub latch: bool,
     pub auto_repeats: u32,
+    /// Issue #2620 (ruling 8): a press on the native route, which the agent's
+    /// integration submits as the user's own message. One that may have
+    /// reached the agent is never repeated automatically: when it may have
+    /// been handed, nobody holds it and a spool check found no receipt, it
+    /// is `Uncertain`, for the user to check the agent and decide
+    /// ([`AttemptModel::no_auto_repeat`]).
+    pub no_auto_repeat: bool,
     pub issued: u32,
     pub requeues: u32,
     token: Option<RepeatToken>,
@@ -374,6 +381,7 @@ impl Delivery {
             attempts: Vec::new(),
             latch: false,
             auto_repeats: 0,
+            no_auto_repeat: false,
             issued: 0,
             requeues: 0,
             token: None,
@@ -749,6 +757,16 @@ impl AttemptModel {
         self.messages
             .entry(id.to_string())
             .or_insert_with(|| Delivery::new(offer, a));
+    }
+
+    /// Issue #2620 (ruling 8): message `id` is a press on the native route,
+    /// so an attempt of it that may have reached the agent is never followed
+    /// by an automatic repeat ([`Delivery::no_auto_repeat`]). A user's Retry
+    /// still hands it out again.
+    pub fn no_auto_repeat(&mut self, id: &str) {
+        if let Some(msg) = self.messages.get_mut(id) {
+            msg.no_auto_repeat = true;
+        }
     }
 
     pub fn delivery(&self, id: &str) -> Option<&Delivery> {
@@ -2258,6 +2276,8 @@ impl AttemptModel {
             // receiver takes its repeat — waits a bounded time and is then
             // `Uncertain`, for the user to decide. Once uncertain it stays
             // so: only the user, a receipt or regained possession moves it.
+            // Issue #2620 (ruling 8): a press on the native route takes no
+            // automatic repeat; cleared, it is `Uncertain` instead.
             msg.possessed_since = None;
             let waiting = *msg.waiting_since.get_or_insert(now);
             let waited = now >= waiting + limits.uncertain_after();
@@ -2277,7 +2297,7 @@ impl AttemptModel {
                 } else {
                     msg.set_state(MessageState::Attempting);
                 }
-            } else if msg.auto_repeats < limits.max_auto_repeats {
+            } else if msg.auto_repeats < limits.max_auto_repeats && !msg.no_auto_repeat {
                 msg.set_state(MessageState::Attempting);
                 msg.token = Some(RepeatToken {
                     a: msg.a,
@@ -2786,6 +2806,43 @@ mod tests {
         assert_eq!(
             m.state("c3"),
             Some(MessageState::Undeliverable(UndeliverableReason::Cancelled))
+        );
+    }
+
+    /// Scenario: A press on the native route is handed to a Pi receiver and
+    /// held, then its possession lapses with no receipt, as when the
+    /// extension releases a press it cannot prove started (issue #2620,
+    /// ruling 8). No marked repeat is scheduled or handed out: the message is
+    /// uncertain, for the user to decide. An ordinary message in the same
+    /// state is repeated, as before.
+    #[test]
+    fn typed_delivery_a_native_press_that_may_have_been_handed_is_uncertain_not_repeated() {
+        let (mut m, t) = model();
+        let rx = m.register(t, Slot::Pi, false).rx;
+        m.post("press", false);
+        m.no_auto_repeat("press");
+        m.post("mail", false);
+        let p = issue_held(&mut m, t, "press", rx, 1);
+        let _ = issue_held(&mut m, t, "mail", rx, 2);
+        assert_eq!(p.kind, IssueKind::First);
+        let t1 = past_ttl(t);
+        m.tick(t1);
+        m.finalize(t1, "press");
+        m.tick(t1);
+        let press = m.delivery("press").unwrap();
+        assert!(!press.repeat_scheduled(), "no repeat for a native press");
+        assert_eq!(
+            press.state,
+            MessageState::Uncertain(UncertainReason::Lapsed)
+        );
+        assert_eq!(press.auto_repeats, 0);
+        assert!(
+            m.issue(t1, "press", rx).is_err(),
+            "nothing handed out again"
+        );
+        assert!(
+            m.delivery("mail").unwrap().repeat_scheduled(),
+            "control: an ordinary message is repeated"
         );
     }
 

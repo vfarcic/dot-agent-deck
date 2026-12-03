@@ -137,6 +137,23 @@ function codePoint(char: string): string {
 export const FLEET_TOO_LONG = `This is longer than ${FLEET_LIMITS.sentText} characters, so it cannot be sent. Shorten it.`;
 
 /**
+ * Why a PromptButton whose text would start with `/`, `!` or `#` (after any
+ * leading spaces) cannot be sent, or `undefined` when it can (issue #2620,
+ * decision 4; PR #2639 review). A view cannot start a button's own text so,
+ * but a TextField's value that begins the button can: the press is typed into
+ * the dispatcher's input box, where that character runs a command instead of
+ * sending a message, so the deck refuses it and the button says why first.
+ * Applied only against a daemon that types its presses (`typed-presses`):
+ * an older one posts the press to the dispatcher's inbox, framed as a
+ * message, where no leader runs anything.
+ */
+export function fleetLeadingCommandProblem(text: string): string | undefined {
+  const leader = text.trimStart().charAt(0);
+  if (leader !== "/" && leader !== "!" && leader !== "#") return undefined;
+  return `This would start with ${leader}, which the dispatcher's input box runs as a command instead of a message, so it cannot be sent. Start it with a word.`;
+}
+
+/**
  * Why text typed into a Fleet TextField cannot be sent, or `undefined` when
  * it can (review of 2026-11-28, blocker 1): it is longer than a control may
  * send, it has a line break in a one-line field, or it has a character that

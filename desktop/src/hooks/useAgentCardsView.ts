@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { actionLabel, cardTarget, spokenLabelMatch, disabledReasonSentence, placeCards, placedCardKey, pruneCardResults, readOverviewMode, sendableUnread, stepCard, writeOverviewMode, type CardResults, type CardStep, type OverviewMode, type PlacedCard } from "../lib/agentCards";
+import { actionLabel, cardPressCancellable, cardTarget, spokenLabelMatch, disabledReasonSentence, placeCards, placedCardKey, pruneCardResults, readOverviewMode, sendableUnread, stepCard, writeOverviewMode, type CardResults, type CardStep, type OverviewMode, type PlacedCard } from "../lib/agentCards";
 import { boundOpenCards, cardTree, openableReference, pathTo, pruneOpenCards, readOpenCards, writeOpenCards } from "../lib/agentCardsTree";
 import { newCardRequestId } from "../lib/bridge";
 import type { CardReferenceTarget } from "../lib/prBrowser";
@@ -14,6 +14,8 @@ const CARDS_HIDDEN = "Agent cards are not available here.";
 const FLEET_HIDDEN = "The Fleet view is not available here.";
 /** …when the card it names is not on the dashboard any more. */
 const CARD_GONE = "That agent has no card on the dashboard any more, so nothing was done.";
+/** Issue #2620 — "cancel my press" with no agent named and no agent's pane open. */
+const CANCEL_CARD_UNNAMED = "Say whose press to cancel, such as “cancel my press to the coder”, so nothing was cancelled.";
 /** …when the single-action review is asked to close with none open. */
 const NO_REVIEW_OPEN = "No action is waiting for you to review it.";
 /** …when no agent needs the user. */
@@ -74,7 +76,7 @@ const CODE_BATCH_DAEMON_UNREACHABLE = "daemon_unreachable";
 export const ANOTHER_BATCH_SENDING = "A batch is still being sent; wait for its results before starting another.";
 
 /** The card members the overview serves, every one of them. */
-type AgentCardControls = Pick<VoiceActionContext, "setOverviewMode" | "showAgentCard" | "stepAgentCard" | "setNeedsYouFilter" | "closeCardReview" | "runCardAction" | "confirmCardAction" | "toggleOverviewRowMenu" | "setCardTree" | "openCardReference" | "runCardActionBatch" | "clearCardSelection" | "toggleCardSelected" | "runSelectionBatch" | "sendCardBatch" | "closeCardBatch">;
+type AgentCardControls = Pick<VoiceActionContext, "setOverviewMode" | "showAgentCard" | "stepAgentCard" | "setNeedsYouFilter" | "closeCardReview" | "runCardAction" | "cancelCardPress" | "confirmCardAction" | "toggleOverviewRowMenu" | "setCardTree" | "openCardReference" | "runCardActionBatch" | "clearCardSelection" | "toggleCardSelected" | "runSelectionBatch" | "sendCardBatch" | "closeCardBatch">;
 
 /**
  * Issue #2399 — an action a batch can send: its id and the label and icon its
@@ -280,7 +282,7 @@ function sameIncarnation(card: PlacedCard, incarnation: string | undefined): boo
  * pane (PR #2491 decision 2026-11-25), which `openAgent` opens.
  */
 export function useAgentCardsView({ runtime, decks, openAgent, pane, openReference, hiddenByFilter, fleetShown = false }: {
-  runtime: Pick<DeckRuntimeState, "agentCards" | "invokeCardAction" | "invokeCardActionBatch">;
+  runtime: Pick<DeckRuntimeState, "agentCards" | "invokeCardAction" | "invokeCardActionBatch"> & Partial<Pick<DeckRuntimeState, "cancelTypedPress">>;
   decks: readonly { deckId: string | undefined; connected: boolean }[];
   /** Open a card's agent's pane — on Terminal, or with `cardTab` on its Card tab (where the user asked for the card itself). */
   openAgent: (card: PlacedCard, options?: { cardTab?: boolean; cardSection?: CardTabSection }) => void;
@@ -323,6 +325,8 @@ export function useAgentCardsView({ runtime, decks, openAgent, pane, openReferen
      a new batch asked for before the next render is refused too. */
   const batchSending = useRef(false);
   /* The latest committed state, for members a dispatch calls after a render. */
+  /* Issue #2620 — Cancel on a card's waiting press, by voice. */
+  const cancelTyped = runtime.cancelTypedPress;
   const latest = useRef({ placed, review, pane, shown, treeFor, openReference, hiddenByFilter, openCards, selected, batch, batchFor, fleetShown });
   latest.current = { placed, review, pane, shown, treeFor, openReference, hiddenByFilter, openCards, selected, batch, batchFor, fleetShown };
   /* Every change to the open cards is remembered; one this window cannot
@@ -523,6 +527,24 @@ export function useAgentCardsView({ runtime, decks, openAgent, pane, openReferen
       if (!latest.current.review) return NO_REVIEW_OPEN;
       setReview(undefined);
       setNotice(undefined);
+      return undefined;
+    },
+    /* Issue #2620 — "cancel my press to <agent>": the one press of that agent's card still waiting to be typed is taken off its queue, and nothing of it is sent. */
+    cancelCardPress: async (ref) => {
+      if (!latest.current.shown) return CARDS_HIDDEN;
+      if (ref === undefined || ref.agentId === "") return CANCEL_CARD_UNNAMED;
+      const card = find(ref);
+      if (!card) return CARD_GONE;
+      if (!cancelTyped) return "This window cannot cancel a press, so nothing was cancelled.";
+      const name = displayText(card.entry.name, DISPLAY_LIMITS.name) || "that agent";
+      const waiting = (card.entry.recent_deliveries ?? []).filter(cardPressCancellable);
+      if (waiting.length === 0) return `Nothing was cancelled: no press to ${name} is waiting to be typed.`;
+      if (waiting.length > 1) return `Nothing was cancelled: ${waiting.length} presses to ${name} are waiting. Press Cancel beside the one you mean in ${name}'s Card tab.`;
+      try {
+        await cancelTyped(waiting[0].message_id, card.deckId);
+      } catch (error) {
+        return `Not cancelled: ${error instanceof Error ? error.message : String(error)}`;
+      }
       return undefined;
     },
     runCardAction: (ref, wanted) => {
@@ -744,7 +766,7 @@ export function useAgentCardsView({ runtime, decks, openAgent, pane, openReferen
       setNotice(undefined);
       return undefined;
     },
-  }), [changeOpenCards, find, invokeBatch, openAgent, remember, send, startBatch]);
+  }), [cancelTyped, changeOpenCards, find, invokeBatch, openAgent, remember, send, startBatch]);
 
   const reviewView = useMemo<CardReviewView | undefined>(() => {
     if (!review || !shown) return undefined;

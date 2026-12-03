@@ -29,7 +29,7 @@ const hookBinary = () => {
   const path = inboxBinaryOf();
   return inboxRunnable(path) ? path : undefined;
 };
-const INBOX_ADAPTER_INTEGRATION = 2;
+const INBOX_ADAPTER_INTEGRATION = 3;
 const INBOX_MAX_CALLED = 4096;
 const INBOX_GRANT_TIMEOUT_MS = 5000;
 // Keepalives from a stream's close to the deck retiring it with no successor
@@ -297,10 +297,17 @@ const inboxReceiver = ({ agent, doorbellOnly = false, active, deliver, exited, r
   };
   // An attempt a revoke already answered is not held again: a doorbell fetch
   // that issued it can return after the deck revoked it.
+  // Issue #2620: a hand-out marked `verbatim` (a press on the native route)
+  // carries the user's text alone, with no block naming its id, so its held
+  // entry keeps that text: once the receiver handed it over, `verbatimIds`
+  // recognises the agent's user message carrying exactly that text as this
+  // hand-over when the agent starts on it.
   const take = (entry) => {
     observe(entry.d);
     if (!held.has(inboxKey(entry)) && !revoked.has(inboxKey(entry))) {
-      held.set(inboxKey(entry), { id: entry.id, a: entry.a, e: entry.e, d: entry.d, stage: "queued" });
+      const kept = { id: entry.id, a: entry.a, e: entry.e, d: entry.d, stage: "queued" };
+      if (entry.verbatim === true && typeof entry.text === "string") kept.verbatim = entry.text;
+      held.set(inboxKey(entry), kept);
     }
     return held.get(inboxKey(entry));
   };
@@ -639,6 +646,35 @@ const inboxReceiver = ({ agent, doorbellOnly = false, active, deliver, exited, r
     },
     // The held attempts of deck message `id`.
     of: (id) => [...held.values()].filter((entry) => entry.id === id).map(inboxRef),
+    // Issue #2620: the deck messages a user message whose text is `text` may
+    // be the hand-over of. Only a verbatim hand-out this receiver has handed
+    // over (`calling`: the integration made, or is making, the native call)
+    // can be: one still waiting for its final approval is not, so a person's
+    // own turn with the same text before the hand-over does not acknowledge
+    // it. After the hand-over, text alone cannot tell the press from a
+    // person's equal-text turn; the caller narrows that: `sessionID`, when
+    // given, must be the session the attempt was handed to, and `key`, when
+    // given, names the agent's message: the first one that matches an
+    // attempt is that attempt's hand-over, and no other message is. The Pi
+    // extension has neither, so it commits a press by this match only when
+    // nothing else was in flight from the press's gate to its start, and
+    // otherwise leaves it unconfirmed (ruling 8). The text is compared
+    // exactly, with nothing trimmed.
+    verbatimIds: (text, sessionID, key) => {
+      if (typeof text !== "string" || !text) return [];
+      const ids = [];
+      for (const entry of held.values()) {
+        if (typeof entry.verbatim !== "string" || entry.verbatim !== text) continue;
+        if (entry.stage !== "handed") continue;
+        if (sessionID !== undefined && entry.sessionID !== sessionID) continue;
+        if (key !== undefined) {
+          if (entry.bound !== undefined && entry.bound !== key) continue;
+          entry.bound = key;
+        }
+        ids.push(entry.id);
+      }
+      return [...new Set(ids)];
+    },
     // The attempts handed to OpenCode in `sessionID` and not yet started on.
     inSession: (sessionID) =>
       [...held.values()].filter((entry) => entry.stage === "handed" && entry.sessionID === sessionID).map(inboxRef),

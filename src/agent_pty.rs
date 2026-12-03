@@ -6561,7 +6561,7 @@ impl PaneWriter {
         bytes: Vec<u8>,
         claim: Arc<crate::doorbell_txn::JobClaim>,
     ) -> Option<DeckJob> {
-        self.queue_deck_job_as(bytes, claim, ByteSource::Deck)
+        self.queue_deck_job_as(bytes, claim, ByteSource::Deck, None)
     }
 
     /// [`Self::queue_deck_job`] for ring transaction `ring`'s job: its bytes
@@ -6572,7 +6572,23 @@ impl PaneWriter {
         claim: Arc<crate::doorbell_txn::JobClaim>,
         ring: crate::composer_probe::epoch::DeckJobId,
     ) -> Option<DeckJob> {
-        self.queue_deck_job_as(bytes, claim, ByteSource::Ring(ring))
+        self.queue_deck_job_as(bytes, claim, ByteSource::Ring(ring), None)
+    }
+
+    /// Issue #2620 (review R4): [`Self::queue_ring_job`] for a typed press,
+    /// which starts only if `admitted` still says yes when the writer comes
+    /// to it, on the writer thread, in the same serialization as the write
+    /// it would make: a press whose agent turned busy, or whose Fleet view
+    /// was replaced, while the job waited for the writer writes nothing
+    /// ([`DeckLineRefusal::AdmissionLost`]).
+    pub(crate) fn queue_typed_job(
+        &self,
+        bytes: Vec<u8>,
+        claim: Arc<crate::doorbell_txn::JobClaim>,
+        ring: crate::composer_probe::epoch::DeckJobId,
+        admitted: TypedAdmissionCheck,
+    ) -> Option<DeckJob> {
+        self.queue_deck_job_as(bytes, claim, ByteSource::Ring(ring), Some(admitted))
     }
 
     fn queue_deck_job_as(
@@ -6580,6 +6596,7 @@ impl PaneWriter {
         bytes: Vec<u8>,
         claim: Arc<crate::doorbell_txn::JobClaim>,
         source: ByteSource,
+        admitted: Option<TypedAdmissionCheck>,
     ) -> Option<DeckJob> {
         let (tx, done) = oneshot::channel();
         let (refused_tx, refused) = oneshot::channel();
@@ -6596,7 +6613,12 @@ impl PaneWriter {
                     if gate.status().fenced {
                         return Err(DeckLineRefusal::Fenced);
                     }
-                    deck_line_starts(ctx)
+                    deck_line_starts(ctx)?;
+                    match admitted.as_ref().map(|admitted| admitted()) {
+                        Some(TypedAdmission::Lapsed) => Err(DeckLineRefusal::AdmissionLost),
+                        Some(TypedAdmission::Contended) => Err(DeckLineRefusal::AdmissionContended),
+                        Some(TypedAdmission::Holds) | None => Ok(()),
+                    }
                 },
                 refused_tx,
             )),
@@ -6608,6 +6630,13 @@ impl PaneWriter {
             refused,
             left: false,
         })
+    }
+
+    /// Issue #2620: whether a fence holds the pane's input now (a check of
+    /// the input box is running): a deck line queued now would be refused
+    /// at the writer ([`DeckLineRefusal::Fenced`]).
+    pub(crate) fn fenced(&self) -> bool {
+        self.gate.gate.status().fenced
     }
 
     /// PRD #1666 part 3 (Q35-16, core §12.1): where the bytes the PTY took
@@ -7100,7 +7129,35 @@ pub(crate) enum DeckLineRefusal {
     /// PRD #1666 part 3 (Q35-20, CX-H): a fence holds the pane's input
     /// while a check runs: the deck's own line is held back with a person's.
     Fenced,
+    /// Issue #2620 (review R4): a typed press's admission no longer holds
+    /// when the writer comes to its job ([`PaneWriter::queue_typed_job`]).
+    AdmissionLost,
+    /// Issue #2620 (review R8): the writer could not read a typed press's
+    /// admission without waiting on a lock, so it wrote nothing of the job;
+    /// the caller reads it again off the writer thread and may queue the job
+    /// again ([`TypedAdmission::Contended`]).
+    AdmissionContended,
 }
+
+/// Issue #2620 (review R8): what a typed press's admission check read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TypedAdmission {
+    /// The press is still admitted as it was when the driver admitted it.
+    Holds,
+    /// It is not: the agent moved on, or a Fleet view was replaced.
+    Lapsed,
+    /// What it reads was locked at that instant, so it could not tell; it
+    /// did not wait. A job is not started on it, and the caller asks again.
+    Contended,
+}
+
+/// Issue #2620 (reviews R4, R8): whether a typed press is still admitted,
+/// asked on the PTY writer thread right before each of its jobs (the paste,
+/// the Enter), and by the typing task before each. It never blocks: it reads
+/// with `try_` locks once and answers [`TypedAdmission::Contended`] when one
+/// is held, rather than waiting or retrying, so neither the writer thread nor
+/// a runtime worker is held by it. Retrying is the async caller's.
+pub(crate) type TypedAdmissionCheck = Arc<dyn Fn() -> TypedAdmission + Send + Sync>;
 
 /// The deck line's start condition (core §4.8): the written stream where a
 /// line may start, and the generation not retired.
@@ -9409,6 +9466,8 @@ pub struct AgentPtyRegistry {
     agent_cards: crate::agent_cards::CardStore,
     /// PRD #2557: the fleet views dispatchers composed.
     fleet_views: crate::fleet_view_store::FleetViewStore,
+    /// Issue #2620: the presses queued to be typed into agents' input boxes.
+    typed_deliveries: crate::typed_delivery::TypedDeliveryStore,
     /// Issue #424 (reviewer blocker 3 / auditor MEDIUM): where a daemon-side
     /// delivery failure is REPORTED, so the report is durable state on the
     /// pane's card rather than bytes typed into the agent's input buffer.
@@ -9636,7 +9695,7 @@ mod segment_driver;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "agent_pty_release_oracle_tests.rs"]
 mod release_oracle_tests;
-pub use doorbell_ring::{RingOutcome, RingReport};
+pub use doorbell_ring::{RingOutcome, RingReport, TypeOutcome, TypedScreen, press_paste};
 pub use segment_driver::watch_input_held;
 #[cfg(feature = "e2e")]
 pub(crate) use segment_driver::{ProbeAsk, ProbeOutcome};
@@ -12061,6 +12120,7 @@ impl AgentPtyRegistry {
             ),
             agent_cards: crate::agent_cards::CardStore::default(),
             fleet_views: crate::fleet_view_store::FleetViewStore::default(),
+            typed_deliveries: crate::typed_delivery::TypedDeliveryStore::default(),
             delivery_notice_sink: Mutex::new(None),
             status_signal_sink: Mutex::new(None),
             delegations: crate::lock_rank::RankedMutex::new(DelegationTracker::default()),
@@ -17209,6 +17269,10 @@ impl AgentPtyRegistry {
             );
             return;
         };
+        // Issue #2620: an empty read applied at the keymap re-read is bound
+        // against the screen as it stands then.
+        let weak = Arc::downgrade(&bus);
+        observer.read_screen_with(Box::new(move || weak.upgrade()?.clean_frame()));
         let mut inner = self.inner.lock();
         match inner.agents.get_mut(id) {
             Some(agent) => agent.composer = Some(observer),
@@ -22542,6 +22606,11 @@ impl AgentPtyRegistry {
     /// PRD #2557: the fleet views' store.
     pub fn fleet_views(&self) -> &crate::fleet_view_store::FleetViewStore {
         &self.fleet_views
+    }
+
+    /// Issue #2620: the presses queued to be typed into agents' input boxes.
+    pub fn typed_deliveries(&self) -> &crate::typed_delivery::TypedDeliveryStore {
+        &self.typed_deliveries
     }
 
     pub fn dispatched_units(

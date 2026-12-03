@@ -107,6 +107,18 @@ function fakeWatcher(name: string, lines: unknown[]): string {
 
 const REGISTERED = { registered: { rx: 7, slot: "pi", keepalive_ms: 1000 }, resume: [] };
 
+/// Scenario: A native press is held while its final hand-over approval is pending. A person independently submits the same text, including a whitespace variant; neither human turn can acknowledge the press before the integration calls or hands it over.
+test("typed_015 an equal-text human turn cannot acknowledge a pending native press", async (t) => {
+	for (const humanText of ["Merge #123", "  Merge #123\n", "\u2003Merge #123\u2003"]) {
+		await t.test(JSON.stringify(humanText), () => {
+			const receiver = inboxReceiver({ agent: "pi", active: () => true });
+			receiver.take([{ id: "m-pending-native", a: 1, e: 1, d: 1, text: "Merge #123", verbatim: true }]);
+			assert.deepEqual(receiver.verbatimIds("An unrelated human turn"), [], "unrelated text is a control");
+			assert.deepEqual(receiver.verbatimIds(humanText), [], "a pending native press must not be acknowledged by an independent human turn");
+		});
+	}
+});
+
 /// Scenario: The watcher hands out one message missing its text and one whole one. Only the whole one is held and delivered.
 test("pi_031 a hand-out missing its text is neither held nor delivered", { skip: process.platform === "win32" }, async () => {
 	const watcher = fakeWatcher("watcher", [

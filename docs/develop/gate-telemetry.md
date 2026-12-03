@@ -1,6 +1,6 @@
 # Gate telemetry: spans from `affected-checks --run`
 
-`cargo xtask affected-checks --run` (issue #1850) sends an OpenTelemetry trace for each run: one `affected_checks.run` span, and one `affected_checks.command` child per command it ran, saying where each command ran and how long it took. It exists to compare gate time with and without a remote runner, for example a batch of dispatched units with `DAD_REMOTE_EXEC` unset against a batch with it set to `rwx` ([rwx.md](rwx.md#sandboxed-runs-for-agents)). It is repository tooling: the deck, the TUI and the desktop app know nothing about it, and nothing a user of the app sees changes.
+`cargo xtask affected-checks --run` (issue #1850) sends an OpenTelemetry trace for each run: one `affected_checks.run` span, and one `affected_checks.command` child per command it ran, saying what each command was, how it ended and how long it took. Until issue #2647 the spans also said which runner each command used (`gates.runner.*`, `gates.command.runner`), because the gates could run in a remote sandbox; they run locally, and those attributes are gone. It is repository tooling: the deck, the TUI and the desktop app know nothing about it, and nothing a user of the app sees changes.
 
 The code is `xtask/linkage-check/src/gate_telemetry.rs`; `affected_checks.rs` records the spans.
 
@@ -19,17 +19,14 @@ The test aliases set `OTEL_SDK_DISABLED=true` for the tests only (`.cargo/config
 
 ## It never fails or stalls the gates
 
-The spans are sent once, after the last command and after the sandbox is stopped, in one request on a separate thread. The helper waits for that request at most 3 seconds (less when `OTEL_EXPORTER_OTLP_TIMEOUT` is lower) and then exits with the gates' own status whatever happened: an unreachable collector, an HTTP error or a timeout is dropped without output, and a panic in the exporter changes nothing but the stderr line Rust prints for any panicking thread. The module writes no output of its own, so with telemetry off the helper prints exactly what it printed before. A run interrupted before it finishes (Ctrl+C, a kill) sends nothing.
+The spans are sent once, after the last command, in one request on a separate thread. The helper waits for that request at most 3 seconds (less when `OTEL_EXPORTER_OTLP_TIMEOUT` is lower) and then exits with the gates' own status whatever happened: an unreachable collector, an HTTP error or a timeout is dropped without output, and a panic in the exporter changes nothing but the stderr line Rust prints for any panicking thread. The module writes no output of its own, so with telemetry off the helper prints exactly what it printed before. A run interrupted before it finishes (Ctrl+C, a kill) sends nothing.
 
 ## The spans
 
-`affected_checks.run`, one per `--run`, from the start of the invocation (so it includes computing the change and probing the runner) to its end (after the sandbox stop, when `DAD_REMOTE_EXEC_KEEP=0` asks for one). A `--run` that cannot compute the change still sends one, `failed` with plan `unknown` and no command span, without probing the runner:
+`affected_checks.run`, one per `--run`, from the start of the invocation (so it includes computing the change) to its end. A `--run` that cannot compute the change still sends one, `failed` with plan `unknown` and no command span:
 
 | Attribute | Value |
 | --- | --- |
-| `gates.runner.requested` | What `DAD_REMOTE_EXEC` asked for, trimmed: `rwx`, or whatever else it says. `local` when it is unset or empty. |
-| `gates.runner.used` | `local`, or the runner's name (`rwx`). |
-| `gates.runner.fallback_reason` | Only when a requested runner was not used: `cli_missing`, `not_logged_in`, `config_missing` or `unknown_runner`, several joined by `,` (for example `cli_missing,config_missing`). |
 | `gates.plan` | `full` (any path needs the full gates), `text` (every path is mapped text), `none` (no change, so no command) or `unknown` (the change could not be computed). |
 | `gates.commands.count` | How many commands the plan has. |
 | `gates.outcome` | `passed`, or `failed` when a command failed or could not start, or the change could not be computed. |
@@ -39,13 +36,12 @@ The spans are sent once, after the last command and after the sandbox is stopped
 
 | Attribute | Value |
 | --- | --- |
-| `gates.command` | The command as planned, without the runner's prefix: `cargo test-fast`, not `rwx sandbox exec -- cargo test-fast`. |
-| `gates.command.runner` | `local` or the runner's name. With `rwx`, `cargo fmt` stays `local`. |
+| `gates.command` | The command as planned, for example `cargo test-fast`. |
 | `gates.command.outcome` | `passed` or `failed`. |
 | `gates.command.exit_code` | The exit code, when the command exited with one; absent when it was killed by a signal or could not start. |
 | `gates.command.files_reformatted` | Only on the formatting step, `cargo fmt -- -l` (issue #2074): how many files it rewrote, `0` included. A run whose formatting step reports more than zero is one that `cargo fmt --check` would have failed before #2074. |
 
-A failed span also carries the OTLP error status. The span's duration is the command's wall time, which for a remote command includes syncing the worktree to the sandbox. A new runner adds a value to `gates.runner.used` and `gates.command.runner`, not a field.
+A failed span also carries the OTLP error status. The span's duration is the command's wall time.
 
 ## Why it encodes OTLP by hand
 

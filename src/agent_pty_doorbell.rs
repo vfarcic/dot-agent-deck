@@ -232,6 +232,12 @@ struct AdmissionReads {
     /// The ledger's counters and outstanding set, in one hold.
     marks: crate::ingress_ledger::LedgerMarks,
     frame: txn::Frame,
+    /// Issue #2620: the frame's grid is its profile's ready screen with no
+    /// dialog ([`frame_ready_shown`]), whatever its composer shows.
+    ready: bool,
+    /// Issue #2620: what the frame's composer shows, read from the same grid
+    /// ([`crate::doorbell_screen::ComposerShown`]).
+    shown: Option<crate::doorbell_screen::ComposerShown>,
     mode: Result<(), &'static str>,
     anchor: Option<u64>,
     nudge_in_flight: bool,
@@ -273,6 +279,29 @@ async fn real_sleep(duration: Duration) {
     let _ = real_time_alarm(duration).await;
 }
 
+/// Issue #2620 (review R8): how long the typing task keeps asking a typed
+/// press's admission that reads [`TypedAdmission::Contended`] before it takes
+/// the press as no longer admitted (nothing written: the driver queues it
+/// again). Asked off the writer thread, between async sleeps, so no worker
+/// or writer is held meanwhile.
+const ADMISSION_CONTENDED_WAIT: Duration = Duration::from_millis(100);
+
+/// Issue #2620 (review R8): whether a typed press is still admitted, read
+/// from the async typing task: a contended read is asked again after a
+/// short async sleep, for at most [`ADMISSION_CONTENDED_WAIT`], and still
+/// contended then reads as not admitted.
+pub(super) async fn admission_now(admitted: &TypedAdmissionCheck) -> bool {
+    let until = Instant::now() + ADMISSION_CONTENDED_WAIT;
+    loop {
+        match admitted() {
+            TypedAdmission::Holds => return true,
+            TypedAdmission::Lapsed => return false,
+            TypedAdmission::Contended if Instant::now() >= until => return false,
+            TypedAdmission::Contended => real_sleep(Duration::from_millis(1)).await,
+        }
+    }
+}
+
 impl AgentPtyRegistry {
     /// `agent_id`'s handles, when it still holds `pane_id`.
     pub(crate) fn doorbell_generation(&self, pane_id: &str, agent_id: &str) -> Option<Generation> {
@@ -298,6 +327,21 @@ impl AgentPtyRegistry {
                 .or_else(|| agent.agent_type.clone()),
             child_pid: agent.child.process_id(),
         })
+    }
+
+    /// Issue #2620: whether the start-up window in which `agent_id`'s
+    /// generation in `pane_id` could latch its release from its header has
+    /// closed (its first prompt, the byte limit, its exit, or the scanner
+    /// dropped), so a release it has not latched by now it never will.
+    /// `None` when the pane holds no such generation.
+    pub fn release_window_closed(&self, pane_id: &str, agent_id: &str) -> Option<bool> {
+        let generation = self.doorbell_generation(pane_id, agent_id)?;
+        let state = generation
+            .bus
+            .state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        Some(state.release.closed().is_some())
     }
 
     /// What the doorbell may type into `generation` under, or the clause
@@ -452,16 +496,26 @@ impl AgentPtyRegistry {
         let state = generation.bus.state.try_lock().ok()?;
         let store = generation.mode.try_lock().ok()?;
         let epoch = generation.bus.input().epoch();
-        let frame = match &typing {
-            Ok(typing) => txn::Frame {
-                touched: epoch.touched(),
-                ..frame_of(&state, typing.profile, None)
-            },
-            Err(_) => txn::Frame::default(),
+        let (frame, ready, shown) = match &typing {
+            Ok(typing) => {
+                let (frame, ready, shown) =
+                    frame_ready_shown(&state, typing.profile, generation.agent.as_ref());
+                (
+                    txn::Frame {
+                        touched: epoch.touched(),
+                        ..frame
+                    },
+                    ready,
+                    shown,
+                )
+            }
+            Err(_) => (txn::Frame::default(), false, None),
         };
         let reads = AdmissionReads {
             marks: ledger.marks(),
             frame,
+            ready,
+            shown,
             mode: generation.mode_now(&store),
             anchor: store.anchor(),
             nudge_in_flight: false,
@@ -786,6 +840,8 @@ impl AgentPtyRegistry {
             anchor,
             nudge_in_flight,
             epoch: admitted_epoch,
+            ready: _,
+            shown: _,
         } = reads;
         // Idle is one snapshot with `W0` and `J0`: a human ticket outstanding
         // in it refuses the ring, and one admitted after it moves the
@@ -1485,3 +1541,1022 @@ impl AgentPtyRegistry {
 /// One re-projection request: the pane, the generation, and who waits for
 /// it to have run.
 pub(crate) type Reprojection = (String, String, Option<oneshot::Sender<()>>);
+
+// ---------------------------------------------------------------------------
+// Issue #2620: typing a press the user made into the agent's input box
+// ---------------------------------------------------------------------------
+
+/// The longest a typed press holds the pane's writer: the paste, its echo,
+/// the Enter and the look for the box emptying after it. Human keys that
+/// arrive meanwhile wait behind it and are written after it, in order.
+pub(crate) const TYPE_MAX: Duration = Duration::from_secs(5);
+
+/// How long after the paste the deck waits for the input box to show it.
+const TYPE_ECHO_WAIT: Duration = Duration::from_millis(1500);
+
+/// How long after its Enter the deck looks for the box to read empty again.
+const TYPE_SUBMIT_WAIT: Duration = Duration::from_secs(2);
+
+/// What one typed press did ([`AgentPtyRegistry::type_press`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TypeOutcome {
+    /// Nothing was written; the press waits again, for this reason.
+    NotTyped(crate::typed_delivery::WaitReason),
+    /// The generation no longer holds the pane, or exited: nothing written.
+    Gone,
+    /// The text and one Enter were written, and the box read empty again
+    /// after the Enter with no dialog: the agent took the turn.
+    Submitted,
+    /// The text and one Enter were written, and the box did not read empty
+    /// again within the wait.
+    Unconfirmed,
+    /// The text was written and no Enter followed (a dialog opened, the box
+    /// never showed it, bytes other than the deck's reached it, or the
+    /// press's admission lapsed after the paste): it may still be in the
+    /// input box. The deck never presses Enter on text whose admission no
+    /// longer holds: an agent that turned busy, or a Fleet view replaced,
+    /// after the paste leaves the text in the box for the person to see.
+    LeftInInput,
+    /// Issue #2620 (review R4): the press's admission (the agent idle as it
+    /// was when the driver admitted it, the Fleet view it was pressed in)
+    /// no longer held before its first byte: nothing was written, and the
+    /// driver says why.
+    AdmissionLost,
+}
+
+/// How one typed press job ended ([`AgentPtyRegistry::typed_job`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TypedJob {
+    /// All of it written.
+    Written,
+    /// None of it written: refused at the writer, or taken back.
+    NotWritten,
+    /// None of it written: the press's admission no longer held when the
+    /// writer came to it (review R4).
+    AdmissionLost,
+    /// None of it written: the writer could not read the press's admission
+    /// without waiting on a lock (review R8); [`AgentPtyRegistry::typed_job`]
+    /// asks again and queues it once more.
+    Contended,
+    /// None of it written: a person's input was admitted since the press's
+    /// admission read (the watermark moved), or is still outstanding, at the
+    /// check made with the ledger held right before the paste was queued
+    /// (review R11: on a contended retry too).
+    HumanInput,
+    /// None of it written: the composer no longer shows what the probe's
+    /// empty read that admitted the press was bound to ([`BoundComposer`]),
+    /// when the paste was queued (issue #2620): the agent put something into
+    /// its box with no input, a restored draft.
+    BoxChanged,
+    /// A failed or unfinished write that may have put some of it in.
+    Partial,
+}
+
+impl TypedJob {
+    /// Whether none of the job was written.
+    fn wrote_nothing(self) -> bool {
+        !matches!(self, Self::Written | Self::Partial)
+    }
+}
+
+/// Issue #2620: how far one typed press's writes may have gone, kept outside
+/// the supervised task that makes them, so a task that ends without an
+/// answer (a panic) is still answered by what it may have written
+/// ([`TypedProgress::unanswered`]): never back to waiting, and so never
+/// typed again, once any byte of it may be in the box.
+#[derive(Debug, Default)]
+pub(crate) struct TypedProgress(std::sync::atomic::AtomicU8);
+
+/// The furthest write of a typed press that may have started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub(crate) enum TypedStage {
+    /// No job of the press is queued, or every one queued wrote nothing.
+    Nothing = 0,
+    /// The paste is queued or written: some of the text may be in the box.
+    Paste = 1,
+    /// The Enter is queued or written: the text may have been submitted.
+    Enter = 2,
+}
+
+impl TypedProgress {
+    /// Record `stage` as the furthest write that may have started: set before
+    /// a job is queued, and set back once that job is known to have written
+    /// nothing.
+    pub(crate) fn may_have_written(&self, stage: TypedStage) {
+        self.0.store(stage as u8, Ordering::SeqCst);
+    }
+
+    /// The furthest write that may have started.
+    pub(crate) fn stage(&self) -> TypedStage {
+        match self.0.load(Ordering::SeqCst) {
+            0 => TypedStage::Nothing,
+            1 => TypedStage::Paste,
+            _ => TypedStage::Enter,
+        }
+    }
+
+    /// The outcome of a press whose task ended without one: unconfirmed once
+    /// its Enter may have been written, left in the input once only its
+    /// paste may have been, and not typed (waiting again) only while nothing
+    /// may have been written.
+    pub(crate) fn unanswered(&self) -> TypeOutcome {
+        match self.stage() {
+            TypedStage::Enter => TypeOutcome::Unconfirmed,
+            TypedStage::Paste => TypeOutcome::LeftInInput,
+            TypedStage::Nothing => {
+                TypeOutcome::NotTyped(crate::typed_delivery::WaitReason::CannotType)
+            }
+        }
+    }
+}
+
+/// Issue #2620: what [`AgentPtyRegistry::typed_writes`] reads besides its
+/// writer and admission.
+struct TypedWritesFacts<'a> {
+    /// The text the composer showed at admission that a probe proved is not
+    /// input ([`crate::composer_probe::epoch::InputEpoch::read_empty`]), if
+    /// it showed any: the paste's echo has to differ from it.
+    shown_at_admission: Option<String>,
+    /// What the composer showed at admission, when the screen showed it
+    /// empty or a probe's empty read, bound to that view, admitted the press
+    /// ([`crate::composer_probe::epoch::InputEpoch::read_empty_showing`]):
+    /// the paste's first byte needs the screen to show it still.
+    bound: Option<crate::doorbell_screen::ComposerShown>,
+    /// Where the writes record how far they may have gone.
+    progress: &'a TypedProgress,
+    /// The press's delivery id, whose Enter is recorded in the typed
+    /// delivery store as it is queued.
+    delivery: &'a str,
+}
+
+/// Ends a typed press's doorbell transaction ([`AgentPtyRegistry::doorbell_txn_end`])
+/// when dropped, so one whose writes panicked still releases a nudge the
+/// transaction deferred.
+struct TypedTxnEnd {
+    registry: Arc<AgentPtyRegistry>,
+    agent: String,
+}
+
+impl Drop for TypedTxnEnd {
+    fn drop(&mut self) {
+        self.registry.doorbell_txn_end(&self.agent);
+    }
+}
+
+/// Issue #2620: run a typed press's transaction `run` as its own task, as a
+/// ring is supervised (the task owns the writer, so a dropped caller does not
+/// release it mid-transaction), and answer for a task that ends without an
+/// outcome by `progress` ([`TypedProgress::unanswered`]).
+pub(crate) async fn supervise_typed<F>(progress: Arc<TypedProgress>, run: F) -> TypeOutcome
+where
+    F: std::future::Future<Output = TypeOutcome> + Send + 'static,
+{
+    match tokio::spawn(run).await {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            let outcome = progress.unanswered();
+            tracing::warn!(
+                target: "doorbell",
+                stage = ?progress.stage(),
+                panicked = error.is_panic(),
+                ?outcome,
+                "typed press task ended without an outcome"
+            );
+            outcome
+        }
+    }
+}
+
+/// Issue #2620 (audit A2, review R11): the pre-first-byte rule a press's
+/// paste is queued under: no person's operation admitted since the
+/// admission's reads (`watermark`), and none outstanding; and that the
+/// composer still shows what it showed when the press was admitted
+/// (`composer`): the empty box, or the text a probe's empty read was bound to,
+/// checked when the paste is queued and again on the writer thread right
+/// before its first byte. Not applied to the Enter: a person's input
+/// admitted after the paste waits behind it, and the paste itself changes
+/// what the box shows.
+#[derive(Clone, Copy)]
+pub(super) struct BeforeFirstByte<'g> {
+    pub(super) ledger: &'g crate::ingress_ledger::IngressLedger,
+    pub(super) watermark: u64,
+    pub(super) composer: Option<BoundComposer<'g>>,
+}
+
+/// Issue #2620: the view a probe's empty read was bound to, and where to
+/// read the screen it has to still be on
+/// ([`crate::composer_probe::epoch::InputEpoch::read_empty_showing`]).
+#[derive(Clone, Copy)]
+pub(super) struct BoundComposer<'g> {
+    pub(super) bus: &'g Arc<AgentBus>,
+    pub(super) agent: Option<&'g AgentType>,
+    pub(super) shown: &'g crate::doorbell_screen::ComposerShown,
+}
+
+impl BoundComposer<'_> {
+    /// Whether the composer shows the bound view now; `None` when the bus
+    /// state is locked at this instant (read by `try_lock`, never waited on).
+    fn holds(&self) -> Option<bool> {
+        let state = self.bus.state.try_lock().ok()?;
+        Some(composer_shown_now(&state, self.agent).as_ref() == Some(self.shown))
+    }
+}
+
+/// `text` as the one bracketed paste a press types: line breaks as LF
+/// ([`crate::pane_input::normalize_line_breaks`]), trailing blanks trimmed as
+/// the pane input's encoder trims them, and always wrapped, so a single line
+/// that starts with a command character goes in as pasted text and not as
+/// keys. `None` when the text holds a paste marker or an escape byte.
+pub fn press_paste(text: &str) -> Option<Vec<u8>> {
+    let text = crate::pane_input::normalize_line_breaks(text);
+    let trimmed = crate::submitted_prompt::normalize_for_match(&text);
+    if trimmed.is_empty() || trimmed.contains('\x1b') {
+        return None;
+    }
+    let mut out = Vec::with_capacity(trimmed.len() + 12);
+    out.extend_from_slice(b"\x1b[200~");
+    out.extend_from_slice(trimmed.as_bytes());
+    out.extend_from_slice(b"\x1b[201~");
+    Some(out)
+}
+
+/// Whether `frame`'s composer shows text that is not the agent's measured
+/// empty placeholder, or holds something it does not show.
+fn shows_text(frame: &txn::Frame) -> bool {
+    frame
+        .composer
+        .as_ref()
+        .is_some_and(|c| !c.placeholder && (c.hidden || !c.text.is_empty()))
+}
+
+/// [`frame_of`], whether its clean grid is `profile`'s ready screen at a
+/// width the profile reads, with no dialog: the structural reading the empty
+/// composer's readiness takes, here for a composer that shows text; and what
+/// that grid's composer shows for an agent of type `agent`, which a probe's
+/// empty read is bound to ([`crate::doorbell_screen::ComposerShown`]).
+fn frame_ready_shown(
+    state: &AgentBusState,
+    profile: &crate::doorbell_screen::ScreenProfile,
+    agent: Option<&crate::event::AgentType>,
+) -> (
+    txn::Frame,
+    bool,
+    Option<crate::doorbell_screen::ComposerShown>,
+) {
+    let epoch = state.evidence.layout_epoch();
+    match state.evidence.clean_frame() {
+        Some(grid) => {
+            let ready = grid.cols >= profile.min_cols
+                && (profile.dialog)(&grid).is_none()
+                && (profile.ready)(&grid);
+            (
+                crate::doorbell_screen::frame(profile, &grid, epoch, true, None),
+                ready,
+                crate::doorbell_screen::ComposerShown::of(agent, &grid),
+            )
+        }
+        None => (
+            txn::Frame {
+                epoch,
+                clean: false,
+                ..txn::Frame::default()
+            },
+            false,
+            None,
+        ),
+    }
+}
+
+/// What the composer of `agent`'s clean frame shows now
+/// ([`crate::doorbell_screen::ComposerShown`]), `None` with no clean frame.
+fn composer_shown_now(
+    state: &AgentBusState,
+    agent: Option<&crate::event::AgentType>,
+) -> Option<crate::doorbell_screen::ComposerShown> {
+    let grid = state.evidence.clean_frame()?;
+    crate::doorbell_screen::ComposerShown::of(agent, &grid)
+}
+
+/// What the screen of a generation shows of its input box, through the
+/// profile the doorbell reads it with ([`AgentPtyRegistry::typed_screen`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TypedScreen {
+    /// A Clean frame of the empty ready input box with no dialog.
+    pub ready_empty: bool,
+    /// The input box shows text (a draft), or holds something it does not
+    /// show.
+    pub shows_text: bool,
+    /// A dialog is on screen.
+    pub dialog: bool,
+    /// Issue #2620: the agent's ready screen with its composer, whatever the
+    /// composer shows, and no dialog: what a box a probe read empty
+    /// ([`crate::composer_probe::epoch::InputEpoch::read_empty`]) also needs
+    /// before a press is typed into it while the screen shows text there.
+    pub ready: bool,
+    /// Issue #2620: a probe read the box empty with nothing entered since,
+    /// and its composer shows exactly what it showed on the frame that probe
+    /// was admitted on
+    /// ([`crate::composer_probe::epoch::InputEpoch::read_empty_showing`]).
+    pub probe_read_empty: bool,
+}
+
+impl AgentPtyRegistry {
+    /// Issue #2620: what `agent_id`'s screen in `pane_id` shows of its input
+    /// box now, read as the doorbell reads it; `None` when the deck cannot
+    /// read it (no profile for the agent, or the generation is gone). Whether
+    /// the box was touched since it was last proved empty is the input
+    /// hold's ([`AgentPtyRegistry::pane_input_hold`]), not this.
+    pub fn typed_screen(
+        &self,
+        pane_id: &str,
+        agent_id: &str,
+        hook_route: bool,
+    ) -> Option<TypedScreen> {
+        let generation = self.doorbell_generation(pane_id, agent_id)?;
+        let typing = self.doorbell_typing(&generation, hook_route).ok()?;
+        let (frame, ready, shown) = frame_ready_shown(
+            &generation.bus.state.lock().unwrap(),
+            typing.profile,
+            generation.agent.as_ref(),
+        );
+        if !frame.clean {
+            return None;
+        }
+        Some(TypedScreen {
+            ready_empty: frame.empty_and_ready(),
+            shows_text: shows_text(&frame),
+            dialog: frame.dialog.is_some(),
+            ready: ready && frame.composer.is_some() && frame.dialog.is_none(),
+            probe_read_empty: generation.bus.input().read_empty_showing(shown.as_ref()),
+        })
+    }
+
+    /// Issue #2620: type `text` into `agent_id`'s input box in `pane_id` as
+    /// one bracketed paste and press Enter once, the way a person would, so
+    /// the agent receives an ordinary user turn.
+    ///
+    /// It is the doorbell's ring on the real writer with a different
+    /// payload: the same wait for the pane's input to be at a line start, the
+    /// same hold of the writer for the whole transaction, the same admission
+    /// reads (activation, input mode, the ingress ledger, a Clean frame of the
+    /// empty ready composer that nothing touched since it was last proved
+    /// empty), the same ring jobs on the writer thread (counted as the deck's
+    /// own in the input epoch, with an attempt number from the generation's
+    /// doorbell counter), and the same reconcile that makes the box untouched
+    /// again once the agent took the turn. What differs is what proves the
+    /// text arrived: the box no longer shows the empty placeholder (an agent
+    /// may draw a long paste as a summary), and what proves the Enter took
+    /// it: the box reads empty again with no dialog.
+    ///
+    /// `admitted` is the press's admission, asked before each of its two
+    /// jobs (the paste, then the Enter): from this task, and again on the
+    /// writer thread itself right before the job's first byte
+    /// ([`PaneWriter::queue_typed_job`]). A job it says no to is not
+    /// started: no paste ([`TypeOutcome::AdmissionLost`]), or no Enter after
+    /// a paste ([`TypeOutcome::LeftInInput`]). A read it could not make
+    /// without waiting on a lock is asked again from this task and the job
+    /// queued again (review R8); the writer thread never waits for it.
+    pub async fn type_press(
+        self: &Arc<Self>,
+        pane_id: &str,
+        agent_id: &str,
+        delivery_id: &str,
+        text: &str,
+        hook_route: bool,
+        admitted: TypedAdmissionCheck,
+    ) -> TypeOutcome {
+        use crate::typed_delivery::WaitReason;
+        match self.writer_target_for_pane(pane_id) {
+            Some(target)
+                if target.agent_id == agent_id && !target.exited.load(Ordering::SeqCst) => {}
+            _ => return TypeOutcome::Gone,
+        }
+        let Some(generation) = self.doorbell_generation(pane_id, agent_id) else {
+            return TypeOutcome::Gone;
+        };
+        if generation.doorbell.suspended() {
+            return TypeOutcome::NotTyped(WaitReason::CannotType);
+        }
+        let Some(payload) = press_paste(text) else {
+            return TypeOutcome::NotTyped(WaitReason::CannotType);
+        };
+        let stall = self.pty_write_stall_bound();
+        if within_real_time(stall, generation.physical.until_line())
+            .await
+            .is_none()
+        {
+            return TypeOutcome::NotTyped(WaitReason::PasteOpen);
+        }
+        let Some(guard) =
+            within_real_time(stall, Arc::clone(&generation.writer).lock_owned()).await
+        else {
+            return TypeOutcome::NotTyped(WaitReason::AgentBusy);
+        };
+        if !guard.physical_boundary().line_may_start() {
+            return TypeOutcome::NotTyped(WaitReason::PasteOpen);
+        }
+        let registry = Arc::clone(self);
+        let text = text.to_string();
+        let delivery = delivery_id.to_string();
+        let progress = Arc::new(TypedProgress::default());
+        let run = {
+            let progress = Arc::clone(&progress);
+            async move {
+                registry
+                    .run_typed(
+                        generation, guard, payload, text, delivery, hook_route, admitted, progress,
+                    )
+                    .await
+            }
+        };
+        supervise_typed(progress, run).await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_typed(
+        self: Arc<Self>,
+        generation: Generation,
+        guard: tokio::sync::OwnedMutexGuard<PaneWriter>,
+        payload: Vec<u8>,
+        text: String,
+        delivery: String,
+        hook_route: bool,
+        admitted: TypedAdmissionCheck,
+        progress: Arc<TypedProgress>,
+    ) -> TypeOutcome {
+        use crate::typed_delivery::WaitReason;
+        let pane = generation.pane_id.clone();
+        let agent = generation.agent_id.clone();
+        let deadline = Instant::now() + TYPE_MAX;
+        let left = || deadline.saturating_duration_since(Instant::now());
+        if generation.doorbell.suspended() {
+            return TypeOutcome::NotTyped(WaitReason::CannotType);
+        }
+        let drained = within_real_time(Duration::from_millis(100).min(left()), guard.until_idle())
+            .await
+            .is_some();
+        let reads = loop {
+            if let Some(reads) = self.admission_reads(&generation, hook_route) {
+                break reads;
+            }
+            if left().is_zero() {
+                return TypeOutcome::NotTyped(WaitReason::AgentBusy);
+            }
+            real_sleep(txn::SEAM_RETRY.min(left())).await;
+        };
+        let AdmissionReads {
+            typing,
+            marks,
+            frame,
+            ready,
+            shown,
+            mode,
+            anchor,
+            epoch: admitted_epoch,
+            ..
+        } = reads;
+        let typing = match typing {
+            Ok(typing) => typing,
+            Err(_) => return TypeOutcome::NotTyped(WaitReason::CannotType),
+        };
+        if mode.is_err() {
+            return TypeOutcome::NotTyped(WaitReason::CannotType);
+        }
+        if !(drained && marks.outstanding == 0) {
+            return TypeOutcome::NotTyped(WaitReason::InputNotEmpty);
+        }
+        if !frame.clean || frame.dialog.is_some() {
+            return TypeOutcome::NotTyped(WaitReason::AgentNotReady);
+        }
+        // What the composer showed when the press was admitted, when that was
+        // text a probe proved is not input (Claude Code's dim next-prompt
+        // suggestion): the paste's echo is the box showing something else.
+        // The probe's read proves that only while the composer shows exactly
+        // what it showed on the frame the probe was admitted on: an agent can
+        // restore a draft into its own box with no input, which moves no
+        // epoch but changes what the box shows. The same view is asked again
+        // right before the paste's first byte (`BeforeFirstByte::composer`).
+        //
+        // PR #2639 review (Greptile): a box the screen showed empty at
+        // admission is bound to that view too. An agent can restore a draft
+        // into an empty box after this read and before the paste, with no
+        // input the deck would see; without the binding the paste would join
+        // the draft, and the Enter check, which asks only for a box that
+        // shows text, would submit both.
+        let mut shown_at_admission = None;
+        let bound;
+        if frame.empty_and_ready() {
+            bound = shown;
+        } else {
+            let text = shows_text(&frame);
+            if text && ready && admitted_epoch.read_empty_showing(shown.as_ref()) {
+                shown_at_admission = frame.composer.as_ref().map(|c| c.text.clone());
+                bound = shown;
+            } else {
+                return TypeOutcome::NotTyped(if frame.touched || text {
+                    WaitReason::InputNotEmpty
+                } else {
+                    WaitReason::AgentNotReady
+                });
+            }
+        }
+        let now_ns = crate::input_mode::monotonic_ns().unwrap_or(0);
+        if !generation.doorbell.wrapped() {
+            generation.doorbell.note_ready_frame(now_ns);
+        }
+        if generation.doorbell.settling(anchor, typing.settle, now_ns) {
+            return TypeOutcome::NotTyped(WaitReason::AgentNotReady);
+        }
+        // The paste is only a paste to an agent that turned bracketed paste
+        // on: otherwise each line break would be an Enter.
+        let paste_on = generation
+            .bus
+            .state
+            .try_lock()
+            .ok()
+            .map(|state| state.output_hook.paste_mode().on());
+        if paste_on != Some(true) {
+            return TypeOutcome::NotTyped(if paste_on.is_none() {
+                WaitReason::AgentBusy
+            } else {
+                WaitReason::CannotType
+            });
+        }
+        // Review R4: the press's admission, read again under the writer
+        // before anything is written (the writer thread asks once more right
+        // before the first byte). Review R8: a contended read is asked again
+        // here, asynchronously, not on the writer thread.
+        if !admission_now(&admitted).await {
+            return TypeOutcome::AdmissionLost;
+        }
+        // A check of the input box holds the pane's input: a line queued now
+        // would be refused at the writer, and its queueing would mark the
+        // box touched for nothing.
+        if guard.fenced() {
+            return TypeOutcome::NotTyped(WaitReason::InputNotEmpty);
+        }
+        let Some(attempt) = generation.doorbell.counter().allocate() else {
+            return TypeOutcome::NotTyped(WaitReason::CannotType);
+        };
+        let ring = crate::composer_probe::epoch::DeckJobId::ring(attempt);
+        tracing::info!(
+            target: "doorbell",
+            pane_id = %pane,
+            agent_id = %agent,
+            attempt,
+            bytes = payload.len(),
+            profile = typing.profile.id,
+            "typed press: admitted"
+        );
+        // E2E interleave seam (`fleet-view/typed/021`): admitted on the
+        // screen's view of the box, the writer held, nothing written, so a
+        // test can change what the box shows before the paste.
+        #[cfg(feature = "e2e")]
+        crate::doorbell::pause_rering_for_test(&pane, "typed-admitted").await;
+        self.doorbell_txn_begin(&agent);
+        // Ends the transaction however `typed_writes` ends, a panic included,
+        // before the writer is released.
+        let txn_end = TypedTxnEnd {
+            registry: Arc::clone(&self),
+            agent: agent.clone(),
+        };
+        let outcome = self
+            .typed_writes(
+                &generation,
+                &guard,
+                typing.profile,
+                payload,
+                ring,
+                (marks.watermark, marks.job_mark),
+                &admitted,
+                deadline,
+                TypedWritesFacts {
+                    shown_at_admission,
+                    bound,
+                    progress: &progress,
+                    delivery: &delivery,
+                },
+            )
+            .await;
+        // The deck's own verified submit leaves the box untouched again, as
+        // a ring's does. So does a job of this press that wrote nothing
+        // (refused at the writer, its admission lost, or taken back): its
+        // queueing moved the input epoch, and the box is still what it was
+        // when admission proved it empty. Either way only while this press's
+        // op is the last one and nothing foreign came since admission
+        // (`reconcile_ring`), with the ledger held so no person's op is
+        // admitted between the check and the update. Without it, a press
+        // that wrote nothing would leave the box to the composer probe,
+        // whose check fences the pane, which refuses the next attempt.
+        let wrote_nothing = matches!(
+            outcome,
+            TypeOutcome::NotTyped(_) | TypeOutcome::AdmissionLost
+        );
+        if (outcome == TypeOutcome::Submitted || wrote_nothing)
+            && let Some(ledger) = generation.ledger.try_hold()
+            && ledger.marks().job_mark == marks.job_mark
+        {
+            let reconciled = generation
+                .bus
+                .input()
+                .reconcile_ring(ring, admitted_epoch.epoch());
+            drop(ledger);
+            tracing::debug!(
+                target: "doorbell",
+                pane_id = %pane,
+                agent_id = %agent,
+                attempt,
+                reconciled,
+                "typed press resolved: input epoch"
+            );
+        }
+        tracing::info!(
+            target: "doorbell",
+            pane_id = %pane,
+            agent_id = %agent,
+            attempt,
+            ?outcome,
+            chars = text.chars().count(),
+            "typed press ended"
+        );
+        drop(txn_end);
+        drop(guard);
+        outcome
+    }
+
+    /// Write one typed press job and wait for the writer's answer, until
+    /// `deadline`. A job the writer refused because the press's admission
+    /// read contended there (review R8: the writer thread does not wait on
+    /// a lock) wrote nothing: it is queued again once the admission reads as
+    /// holding from here, and is [`TypedJob::AdmissionLost`] otherwise. With
+    /// `first_byte` (the paste), each queueing, a retry's included, is made
+    /// only while that rule holds (review R11).
+    pub(super) async fn typed_job(
+        &self,
+        guard: &tokio::sync::OwnedMutexGuard<PaneWriter>,
+        bytes: Vec<u8>,
+        ring: crate::composer_probe::epoch::DeckJobId,
+        admitted: &TypedAdmissionCheck,
+        first_byte: Option<BeforeFirstByte<'_>>,
+        deadline: Instant,
+    ) -> TypedJob {
+        loop {
+            match self
+                .typed_job_once(guard, bytes.clone(), ring, admitted, first_byte, deadline)
+                .await
+            {
+                TypedJob::Contended => {
+                    if Instant::now() >= deadline || !admission_now(admitted).await {
+                        return TypedJob::AdmissionLost;
+                    }
+                    tracing::debug!(
+                        target: "doorbell",
+                        "typed press job: admission read contended at the writer, queued again"
+                    );
+                }
+                done => return done,
+            }
+        }
+    }
+
+    /// One try of [`Self::typed_job`].
+    async fn typed_job_once(
+        &self,
+        guard: &tokio::sync::OwnedMutexGuard<PaneWriter>,
+        bytes: Vec<u8>,
+        ring: crate::composer_probe::epoch::DeckJobId,
+        admitted: &TypedAdmissionCheck,
+        first_byte: Option<BeforeFirstByte<'_>>,
+        deadline: Instant,
+    ) -> TypedJob {
+        // Review R11, the doorbell's final seam: the ledger is held from the
+        // check until the job is queued, so no person's operation is admitted
+        // between them. A ledger busy right now is asked again, as a
+        // contended admission read is.
+        let hold = match first_byte {
+            Some(rule) => {
+                let Some(hold) = rule.ledger.try_hold() else {
+                    return TypedJob::Contended;
+                };
+                let marks = hold.marks();
+                if marks.watermark != rule.watermark || marks.outstanding != 0 {
+                    return TypedJob::HumanInput;
+                }
+                match rule.composer.map(|composer| composer.holds()) {
+                    None | Some(Some(true)) => {}
+                    Some(None) => return TypedJob::Contended,
+                    Some(Some(false)) => {
+                        tracing::debug!(
+                            target: "doorbell",
+                            "typed press paste not queued: the box no longer shows what it showed when the press was admitted"
+                        );
+                        return TypedJob::BoxChanged;
+                    }
+                }
+                Some(hold)
+            }
+            None => None,
+        };
+        // Issue #2620: the writer thread asks the bound view again right
+        // before the paste's first byte, with the press's admission; a box
+        // that changed since reads as the admission lost, and nothing is
+        // written.
+        let admitted: TypedAdmissionCheck = match first_byte.and_then(|rule| rule.composer) {
+            Some(composer) => {
+                let inner = Arc::clone(admitted);
+                let bus = Arc::clone(composer.bus);
+                let agent = composer.agent.cloned();
+                let shown = composer.shown.clone();
+                Arc::new(move || match inner() {
+                    TypedAdmission::Holds => {
+                        let bound = BoundComposer {
+                            bus: &bus,
+                            agent: agent.as_ref(),
+                            shown: &shown,
+                        };
+                        match bound.holds() {
+                            Some(true) => TypedAdmission::Holds,
+                            Some(false) => TypedAdmission::Lapsed,
+                            None => TypedAdmission::Contended,
+                        }
+                    }
+                    other => other,
+                })
+            }
+            None => Arc::clone(admitted),
+        };
+        let claim = Arc::new(txn::JobClaim::default());
+        let queued = guard.queue_typed_job(bytes, Arc::clone(&claim), ring, admitted);
+        drop(hold);
+        let Some(mut job) = queued else {
+            tracing::debug!(target: "doorbell", "typed press job not queued");
+            return TypedJob::NotWritten;
+        };
+        let refusal = |job: &mut DeckJob| {
+            let why = job.refused()?;
+            tracing::debug!(target: "doorbell", ?why, "typed press job not started");
+            Some(match why {
+                DeckLineRefusal::AdmissionLost => TypedJob::AdmissionLost,
+                DeckLineRefusal::AdmissionContended => TypedJob::Contended,
+                _ => TypedJob::NotWritten,
+            })
+        };
+        loop {
+            if let Some(refused) = refusal(&mut job) {
+                return refused;
+            }
+            let now = Instant::now();
+            if now >= deadline {
+                if claim.withdraw() {
+                    job.reconcile_take_back();
+                    return TypedJob::NotWritten;
+                }
+                return match job.try_done() {
+                    Some((_, true)) => TypedJob::Written,
+                    _ => TypedJob::Partial,
+                };
+            }
+            tokio::select! {
+                biased;
+                done = job.done() => {
+                    return match done {
+                        Some((_, true)) => TypedJob::Written,
+                        Some(_) => TypedJob::Partial,
+                        // No answer: the writer refused the job at its start
+                        // check (a closed fence, input off a line start, the
+                        // admission lost) or it was taken back, and none of
+                        // it was written.
+                        None if matches!(
+                            claim.state(),
+                            txn::ClaimState::Refused | txn::ClaimState::Withdrawn
+                        ) => {
+                            let lost = refusal(&mut job);
+                            job.reconcile_take_back();
+                            lost.unwrap_or(TypedJob::NotWritten)
+                        }
+                        None => TypedJob::Partial,
+                    };
+                }
+                _ = real_sleep(STEP.min(deadline.saturating_duration_since(now))) => {}
+            }
+        }
+    }
+
+    /// The writes of one typed press, under the writer the caller holds:
+    /// the paste, its echo, one Enter after the submit delay and a re-check,
+    /// then the look for the box emptying.
+    #[allow(clippy::too_many_arguments)]
+    async fn typed_writes(
+        &self,
+        generation: &Generation,
+        guard: &tokio::sync::OwnedMutexGuard<PaneWriter>,
+        profile: &'static crate::doorbell_screen::ScreenProfile,
+        payload: Vec<u8>,
+        ring: crate::composer_probe::epoch::DeckJobId,
+        (watermark, job_mark): (u64, u64),
+        admitted: &TypedAdmissionCheck,
+        deadline: Instant,
+        TypedWritesFacts {
+            shown_at_admission,
+            bound,
+            progress,
+            delivery,
+        }: TypedWritesFacts<'_>,
+    ) -> TypeOutcome {
+        use crate::typed_delivery::WaitReason;
+        let frame_now = || {
+            generation
+                .bus
+                .state
+                .try_lock()
+                .ok()
+                .map(|state| frame_of(&state, profile, None))
+        };
+        // Audit A2, the doorbell's rule (`doorbell_txn`'s final seam): before
+        // the first byte, no person's operation may have been admitted since
+        // the admission's reads (the watermark); after it, none may have
+        // been written (the job mark). An operation admitted after the paste
+        // waits behind this hold of the writer and is written after the
+        // Enter, as its own input, rather than ending the press with the text
+        // left in the box for the person's keys to join.
+        if generation.ledger.marks().watermark != watermark {
+            return TypeOutcome::NotTyped(WaitReason::InputNotEmpty);
+        }
+        let written_since = || generation.ledger.marks().job_mark != job_mark;
+        let first_byte = BeforeFirstByte {
+            ledger: &generation.ledger,
+            watermark,
+            composer: bound.as_ref().map(|shown| BoundComposer {
+                bus: &generation.bus,
+                agent: generation.agent.as_ref(),
+                shown,
+            }),
+        };
+        progress.may_have_written(TypedStage::Paste);
+        let paste = self
+            .typed_job(guard, payload, ring, admitted, Some(first_byte), deadline)
+            .await;
+        if paste.wrote_nothing() {
+            progress.may_have_written(TypedStage::Nothing);
+        }
+        match paste {
+            TypedJob::Written => {}
+            TypedJob::HumanInput | TypedJob::BoxChanged => {
+                return TypeOutcome::NotTyped(WaitReason::InputNotEmpty);
+            }
+            TypedJob::NotWritten => return TypeOutcome::NotTyped(WaitReason::AgentBusy),
+            TypedJob::AdmissionLost | TypedJob::Contended => return TypeOutcome::AdmissionLost,
+            TypedJob::Partial => return TypeOutcome::LeftInInput,
+        }
+        // The echo: the box no longer shows its empty placeholder, nor the
+        // text a probe proved was not input when the press was admitted, and
+        // no dialog opened over it.
+        let echo_until = (Instant::now() + TYPE_ECHO_WAIT).min(deadline);
+        loop {
+            if !generation.open() {
+                return TypeOutcome::LeftInInput;
+            }
+            if let Some(frame) = frame_now()
+                && frame.clean
+            {
+                if frame.dialog.is_some() {
+                    return TypeOutcome::LeftInInput;
+                }
+                if shows_text(&frame)
+                    && shown_at_admission.as_deref().is_none_or(|shown| {
+                        frame
+                            .composer
+                            .as_ref()
+                            .is_some_and(|c| c.hidden || c.text != shown)
+                    })
+                {
+                    break;
+                }
+            }
+            if Instant::now() >= echo_until {
+                return TypeOutcome::LeftInInput;
+            }
+            real_sleep(STEP).await;
+        }
+        real_sleep(txn::SUBMIT_DELAY.min(deadline.saturating_duration_since(Instant::now()))).await;
+        // The re-check before the Enter: still admitted (review R4; review
+        // R8: a contended read is asked again here, not on the writer
+        // thread), then, synchronously, still open, no dialog, and nobody
+        // else's bytes went in after the text.
+        let still_admitted = admission_now(admitted).await;
+        let fit = still_admitted
+            && generation.open()
+            && !written_since()
+            && frame_now().is_some_and(|frame| {
+                frame.clean
+                    && frame.dialog.is_none()
+                    && frame
+                        .composer
+                        .as_ref()
+                        .is_some_and(|c| !c.placeholder && (c.hidden || !c.text.is_empty()))
+            });
+        if !fit {
+            return TypeOutcome::LeftInInput;
+        }
+        progress.may_have_written(TypedStage::Enter);
+        // PR #2639 review: from here a prompt hook may be this press's own;
+        // one read before this cannot be (`TypedDeliveryStore::note_prompt`).
+        self.typed_deliveries().enter_queued(delivery);
+        let enter = self
+            .typed_job(guard, b"\r".to_vec(), ring, admitted, None, deadline)
+            .await;
+        if enter.wrote_nothing() {
+            progress.may_have_written(TypedStage::Paste);
+            self.typed_deliveries().enter_withdrawn(delivery);
+        }
+        match enter {
+            TypedJob::Written => {}
+            // The Enter may have reached the agent: the text may have been
+            // submitted, so the press is not reported as left in the box.
+            TypedJob::Partial => return TypeOutcome::Unconfirmed,
+            _ => return TypeOutcome::LeftInInput,
+        }
+        let submit_until = (Instant::now() + TYPE_SUBMIT_WAIT).min(deadline);
+        loop {
+            if let Some(frame) = frame_now()
+                && frame.clean
+                && frame.dialog.is_none()
+                && frame.composer.as_ref().is_some_and(|c| {
+                    c.placeholder || (!c.hidden && c.text.is_empty() && c.cursor_at_end)
+                })
+            {
+                return TypeOutcome::Submitted;
+            }
+            if Instant::now() >= submit_until || !generation.open() {
+                return TypeOutcome::Unconfirmed;
+            }
+            real_sleep(STEP).await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod typed_supervision_tests {
+    use super::*;
+    use crate::typed_delivery::WaitReason;
+    use spec::spec;
+
+    /// A fault injected into a typed press's task.
+    fn injected() -> TypeOutcome {
+        panic!("injected fault in a typed press's task")
+    }
+
+    /// Run a task that records `stages` as its writes would, in order, and
+    /// then panics; what the supervisor answers for it.
+    async fn panics_after(stages: &[TypedStage]) -> TypeOutcome {
+        let progress = Arc::new(TypedProgress::default());
+        let stages = stages.to_vec();
+        let task = Arc::clone(&progress);
+        supervise_typed(progress, async move {
+            for stage in stages {
+                task.may_have_written(stage);
+            }
+            injected()
+        })
+        .await
+    }
+
+    /// Scenario: Run a typed press's supervised task that records its paste as written and then panics, and one that records its Enter as written and then panics. The first ends left in the input and the second unconfirmed: neither goes back to waiting, so neither can be typed again.
+    #[spec("fleet-view/typed/022")]
+    #[tokio::test]
+    async fn typed_022_a_task_that_fails_after_a_write_never_waits_again() {
+        assert_eq!(
+            panics_after(&[TypedStage::Paste]).await,
+            TypeOutcome::LeftInInput
+        );
+        assert_eq!(
+            panics_after(&[TypedStage::Paste, TypedStage::Enter]).await,
+            TypeOutcome::Unconfirmed
+        );
+        // An Enter the writer refused (nothing of it written) after a
+        // written paste: the text may still be in the box.
+        assert_eq!(
+            panics_after(&[TypedStage::Paste, TypedStage::Enter, TypedStage::Paste]).await,
+            TypeOutcome::LeftInInput
+        );
+    }
+
+    /// Scenario: Run a typed press's supervised task that panics before queueing anything, and one whose paste the writer refused (nothing written) before it panics. Both go back to waiting, since nothing of the press reached the box; a task that answers is answered as it said.
+    #[spec("fleet-view/typed/022")]
+    #[tokio::test]
+    async fn typed_022_a_task_that_fails_before_any_write_waits_again() {
+        let waits = TypeOutcome::NotTyped(WaitReason::CannotType);
+        assert_eq!(panics_after(&[]).await, waits);
+        assert_eq!(
+            panics_after(&[TypedStage::Paste, TypedStage::Nothing]).await,
+            waits
+        );
+        let progress = Arc::new(TypedProgress::default());
+        progress.may_have_written(TypedStage::Enter);
+        assert_eq!(
+            supervise_typed(progress, async { TypeOutcome::Submitted }).await,
+            TypeOutcome::Submitted
+        );
+    }
+}

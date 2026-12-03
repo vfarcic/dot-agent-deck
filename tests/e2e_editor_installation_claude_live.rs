@@ -295,31 +295,25 @@ fn probe_044_live_a_turned_off_claude_is_not_installed_and_never_checked() {
     );
 }
 
-/// Scenario: Start real interactive Claude Code through env, a launcher the activation does not install, with the person's VISUAL and EDITOR set. Claude Code runs with the person's own settings, not the deck's helper, and no tool environment file or generation from the deck.
+/// Scenario: Start real interactive Claude Code through env, a launcher, with the person's VISUAL and EDITOR set. Since typed delivery (issue #2620) a launched Claude Code is installed like a direct one: it runs with the deck's helper as its editor and the person's settings saved for it, and its Bash tool still sees the person's own VISUAL and EDITOR.
 #[spec("inbox/probe/044")]
 #[test]
-fn probe_044_live_a_launcher_is_not_installed() {
-    // Only the rollout matters: a launcher isn't installed at any release.
+fn probe_044_live_a_launcher_is_installed() {
+    // Only the rollout matters: a launcher is installed at any release.
     skip_unless!(installed::rollout_installs_claude());
-    let claude = Installed::launch(&format!("env T042_LAUNCHER=1 {CLAUDE}"), &Saved::Set.env());
+    let saved = Saved::Set;
+    let claude = Installed::launch(&format!("env T042_LAUNCHER=1 {CLAUDE}"), &saved.env());
     assert_eq!(claude.env("T042_LAUNCHER").as_deref(), Some("1"));
-    assert_eq!(
-        claude.env("VISUAL").as_deref(),
-        Some("t042-visual --wait"),
-        "a launcher's Claude Code keeps the person's VISUAL"
+    claude.assert_installed();
+    std::fs::write(claude.deck.workdir().join("envprobe.py"), ENVPROBE).unwrap();
+    let seen = tool_run(
+        &claude,
+        "Use the Bash tool to run exactly: python3 envprobe.py launcher-044 . Then reply DONE and end your turn.",
+        "envprobe-launcher-044.json",
     );
     assert_eq!(
-        claude.env("EDITOR").as_deref(),
-        Some("t042 editor's choice")
-    );
-    assert_eq!(
-        claude.env(dot_agent_deck::composer_probe::install::GENERATION_ENV),
-        None
-    );
-    assert_eq!(claude.env("CLAUDE_ENV_FILE"), None);
-    assert!(
-        !claude.log().contains("editor helper installed"),
-        "nothing was installed; {}",
-        claude.evidence()
+        seen,
+        saved.expected(),
+        "a launched Claude Code's Bash tool sees the person's own editor settings"
     );
 }

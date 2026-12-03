@@ -725,6 +725,21 @@ export interface FleetDelivery {
   detail?: string;
   messageId?: string;
   revision?: number;
+  /**
+   * Issue #2620 — how the press reached the dispatcher (`typed` into its
+   * input box, `native` as the user's own message through its integration,
+   * or `inbox`) and, on the first two, where it is now (`typedState`), why it
+   * waits and why it failed, as the daemon spells them. Absent for a press
+   * made with an inbox verb (an older daemon).
+   */
+  route?: string;
+  /** Issue #2620 — on the `inbox` route, why the press went there (`integration_outdated`, `integration_not_connected`, `no_input_signal`, `screen_not_recognised`). */
+  inboxReason?: string;
+  typedState?: string;
+  waitReason?: string;
+  failReason?: string;
+  /** Issue #2620 — exactly what is typed: the shown text and the line asking for an updated view. */
+  typedText?: string;
 }
 
 /** A dispatcher's latest view: its revision, when the deck took it, and its messages. */
@@ -762,6 +777,14 @@ export interface FleetDispatcher {
    * agent id starts with an empty field and is sent nothing.
    */
   incarnation?: string;
+  /**
+   * Issue #2620 (PR #2639 review) — whether this row's daemon advertises
+   * `typed-presses` ({@link FleetViews.typedPresses}), stamped on each row by
+   * the bridge: a press is then typed into the dispatcher's input box, so a
+   * button whose text would start with `/`, `!` or `#` cannot be pressed.
+   * Absent (an older daemon): the press is posted to its inbox, as before.
+   */
+  typedPresses?: boolean;
 }
 
 /** One deck's fleet views: its dispatchers, and the panes of the agents that belong to none. */
@@ -769,6 +792,8 @@ export interface FleetViews {
   deckId?: string;
   /** Issue #2616 (audit round 2, N1) — the daemon process that answered this listing. Absent from a daemon that names none. */
   incarnation?: string;
+  /** Issue #2620 (PR #2639 review) — the daemon advertises `typed-presses`: its Fleet presses are typed (or handed to the agent's integration), not posted to its inbox. Absent from an older daemon. */
+  typedPresses?: boolean;
   dispatchers: FleetDispatcher[];
   unownedAgents: string[];
   /** Set by the desktop, never by the deck: why the listing shown is not current — the last listing of this deck failed, so this is the one before it. Cleared by the next listing the deck answers. */
@@ -871,8 +896,22 @@ interface AgentCardQuestion {
   answered: { option_id: string; action_id: string; at: string } | null;
 }
 
-/** The latest delivery of one prompt action to the agent's inbox. */
-interface AgentCardDelivery {
+/**
+ * Issue #2620 — how a card's press reached its agent and where it is now,
+ * as the daemon spells them; every field absent for a press made with the
+ * inbox verb. `typed_text` is exactly what is typed.
+ */
+export interface CardTypedLedger {
+  route?: string;
+  inbox_reason?: string;
+  typed_state?: string;
+  wait_reason?: string;
+  fail_reason?: string;
+  typed_text?: string;
+}
+
+/** The latest delivery of one prompt action to its agent: its inbox state, and (issue #2620) its typed state. */
+interface AgentCardDelivery extends CardTypedLedger {
   message_id: string;
   state: "queued" | "delivered" | "uncertain" | "not_delivered";
   detail: string | null;
@@ -915,7 +954,7 @@ export interface AgentCardAction {
 }
 
 /** One action the user invoked on a card: what was sent, exactly, and what became of it. Kept after the report stops offering the action. */
-interface AgentCardDeliveryRecord {
+interface AgentCardDeliveryRecord extends CardTypedLedger {
   action_id: string;
   label: string;
   /** The exact text sent: the action's prompt, or the user's reply. */
@@ -2311,6 +2350,16 @@ export interface DeckRuntimeState {
   sendFleetControl?: (request: FleetControlRequest, deckId?: string) => Promise<{ messageId: string }>;
   /** Issue #2616 — send what the user typed in a dispatcher's "Message the dispatcher" field to that dispatcher; `deckId` as for `requestFleetView`. */
   sendFleetViewMessage?: (request: FleetViewMessageRequest, deckId?: string) => Promise<{ messageId: string }>;
+  /** Issue #2620 — cancel a press the deck has not typed yet, by the delivery id its listing shows, on deck `deckId`. Rejects with the deck's reason. */
+  cancelTypedPress?: (deliveryId: string, deckId: string) => Promise<void>;
+  /**
+   * Issue #2620 (review D1) — Check again: ask deck `deckId` what it
+   * answered the press or message `requestId`, bound to the daemon process
+   * it went to (`incarnation`, when known). A lookup only: nothing is sent,
+   * whatever it answers. Rejects when the deck could not be asked, which
+   * says nothing about the press.
+   */
+  typedPressStatus?: (requestId: string, deckId: string, incarnation?: string) => Promise<TypedPressStatus>;
   /**
    * PRD #2557 — the Fleet presses the deck has not confirmed, held here
    * rather than by the overview so that leaving the dashboard and coming back
@@ -2653,4 +2702,19 @@ export interface DeckRuntimeState {
  */
 export function desktopFeaturesOf(runtime: Pick<DeckRuntimeState, "desktopFeatures">): DesktopFeatures {
   return runtime.desktopFeatures ?? DEFAULT_DESKTOP_FEATURES;
+}
+
+/**
+ * Issue #2620 (review D1) — what Check again learned about one press from a
+ * lookup that sends nothing: the deck took it (`accepted`), refused it
+ * (`refused`, `message` says why), holds no answer for it (`unknown`: it
+ * never took it, or no longer remembers it), restarted since it
+ * (`restarted`), or cannot be asked (`unsupported`: its daemon predates
+ * typed presses). `typedState` is the press's state now when the deck still
+ * holds it.
+ */
+export interface TypedPressStatus {
+  outcome: "accepted" | "refused" | "unknown" | "restarted" | "unsupported";
+  message?: string;
+  typedState?: string;
 }

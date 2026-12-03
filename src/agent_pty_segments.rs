@@ -1341,6 +1341,19 @@ impl AgentPtyRegistry {
                 return ProbeOutcome::Refused(format!("{refusal:?}"));
             }
         };
+        // Issue #2620: the probe's empty read is bound to what the composer
+        // shows on this frame, which the writer arms it on only while it
+        // still stands (`screen_fresh`), and only if the frame its read
+        // applies on shows the same (`epoch::bound_view`): the read proves
+        // the box empty only while the screen still shows that.
+        input.segment_shown(
+            number,
+            frame
+                .as_ref()
+                .filter(|_| surface)
+                .and_then(|grid| crate::doorbell_screen::ComposerShown::of(h.agent.as_ref(), grid)),
+            h.agent.clone(),
+        );
         let claim = Arc::new(crate::doorbell_txn::JobClaim::default());
         let section = {
             let observer = Arc::clone(&h.observer);
@@ -1496,6 +1509,40 @@ pub(crate) fn tick_probe(
     status: crate::composer_probe::gate::Status,
     now: Instant,
 ) -> TickProbe {
+    probe_decision(input, status, now, false)
+}
+
+/// Issue #2620: [`tick_probe`] for a typed press whose box the screen shows
+/// text in: an untouched box is checked too, since what the screen draws
+/// there may not be input (Claude Code's dim next-prompt suggestion), and
+/// only a read of the box itself can say. A box a probe already read empty
+/// with nothing entered since, whose composer still shows `shown`, what it
+/// showed when that probe was admitted
+/// ([`GenerationInput::read_empty_showing`]), needs no further check; one
+/// that shows anything else (a draft the agent restored, another
+/// suggestion) is checked again.
+///
+/// [`GenerationInput::read_empty_showing`]: crate::composer_probe::epoch::GenerationInput::read_empty_showing
+#[cfg(target_os = "linux")]
+pub(crate) fn typed_check_probe(
+    input: &crate::composer_probe::epoch::GenerationInput,
+    shown: Option<&crate::doorbell_screen::ComposerShown>,
+    status: crate::composer_probe::gate::Status,
+    now: Instant,
+) -> TickProbe {
+    if input.read_empty_showing(shown) {
+        return TickProbe::NotDue;
+    }
+    probe_decision(input, status, now, true)
+}
+
+#[cfg(target_os = "linux")]
+fn probe_decision(
+    input: &crate::composer_probe::epoch::GenerationInput,
+    status: crate::composer_probe::gate::Status,
+    now: Instant,
+    untouched_too: bool,
+) -> TickProbe {
     let stranded = input.segments_stranded();
     // An empty read waiting for its keymap re-read (A-20d-1a) is a check
     // still outstanding.
@@ -1515,7 +1562,7 @@ pub(crate) fn tick_probe(
     }
     // Q35-21: an untouched box needs no check; with none outstanding the
     // tick rings as today.
-    if stranded || !input.touched() || !input.probe_due(now) {
+    if stranded || !(untouched_too || input.touched()) || !input.probe_due(now) {
         return TickProbe::NotDue;
     }
     // A due attempt after a failure is the schedule's retry.
@@ -1586,6 +1633,44 @@ impl AgentPtyRegistry {
     /// untouched box included). A refused retry of
     /// a lapsed probe counts as a failure, as a refused due attempt does.
     pub(crate) fn composer_probe_tick(self: &Arc<Self>, pane_id: &str, agent_id: &str) -> bool {
+        self.composer_probe_ask(pane_id, agent_id, false)
+    }
+
+    /// Issue #2620: the typed driver's check of `agent_id`'s box when its
+    /// screen shows text there, touched or not ([`typed_check_probe`]): as
+    /// [`Self::composer_probe_tick`] otherwise, on the same schedule.
+    pub(crate) fn composer_probe_typed_check(
+        self: &Arc<Self>,
+        pane_id: &str,
+        agent_id: &str,
+    ) -> bool {
+        self.composer_probe_ask(pane_id, agent_id, true)
+    }
+
+    /// Issue #2620: whether the deck can check `agent_id`'s box in `pane_id`
+    /// with the composer probe: the generation has segments and its observer
+    /// is `Armable`. A check may still be refused or fail when asked.
+    pub(crate) fn composer_probe_armable(&self, pane_id: &str, agent_id: &str) -> bool {
+        #[cfg(target_os = "linux")]
+        {
+            self.probe_handles(pane_id, agent_id).is_some_and(|h| {
+                h.bus.input().has_segments()
+                    && h.observer.permission() == crate::composer_probe::Permission::Armable
+            })
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = (pane_id, agent_id);
+            false
+        }
+    }
+
+    fn composer_probe_ask(
+        self: &Arc<Self>,
+        pane_id: &str,
+        agent_id: &str,
+        typed_check: bool,
+    ) -> bool {
         #[cfg(target_os = "linux")]
         {
             let Some(h) = self.probe_handles(pane_id, agent_id) else {
@@ -1597,7 +1682,16 @@ impl AgentPtyRegistry {
             {
                 return false;
             }
-            let ask = match tick_probe(input, h.gate.gate.status(), Instant::now()) {
+            let status = h.gate.gate.status();
+            let decision = if typed_check {
+                let shown = h.bus.clean_frame().and_then(|grid| {
+                    crate::doorbell_screen::ComposerShown::of(h.agent.as_ref(), &grid)
+                });
+                typed_check_probe(input, shown.as_ref(), status, Instant::now())
+            } else {
+                tick_probe(input, status, Instant::now())
+            };
+            let ask = match decision {
                 TickProbe::Outstanding => return true,
                 TickProbe::NotDue => return false,
                 TickProbe::Ask(ask) => ask,
@@ -1622,6 +1716,7 @@ impl AgentPtyRegistry {
                     pane_id = %pane,
                     agent_id = %agent,
                     ?outcome,
+                    typed_check,
                     "doorbell tick probe"
                 );
             });
@@ -1629,7 +1724,7 @@ impl AgentPtyRegistry {
         }
         #[cfg(not(target_os = "linux"))]
         {
-            let _ = (pane_id, agent_id);
+            let _ = (pane_id, agent_id, typed_check);
             false
         }
     }

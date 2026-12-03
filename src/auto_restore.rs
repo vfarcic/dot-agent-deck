@@ -1576,6 +1576,8 @@ fn plan(
                     .push(left_for(agent, RestoreReason::CommandPrompt));
                 continue;
             }
+            // The forecast counts slots by the same checks
+            // (`takes_plan_slot`); change both together.
             if count >= MAX_AUTO_RESTORE {
                 status
                     .outcomes
@@ -2141,6 +2143,21 @@ pub fn forecast_batch(basis: &ForecastBasis<'_>, attempts: &[AttemptId]) -> Vec<
         .iter()
         .flat_map(|item| item.agents.iter().map(|agent| (&agent.attempt, agent)))
         .collect();
+    let mut forecasts: Vec<ComesBack> = attempts
+        .iter()
+        .map(|attempt| {
+            let forecast = forecast(read, &launches.records, attempt, true);
+            match verdicts.get(attempt) {
+                Some(agent)
+                    if automatic_action(agent.restore, agent.agent_type.as_ref()).is_none()
+                        && forecast.kind != crate::interrupted_work::ComesBackKind::None =>
+                {
+                    ComesBack::none(agent.restore.reason().unwrap_or(RestoreReason::Unknown))
+                }
+                _ => forecast,
+            }
+        })
+        .collect();
     let back = |kind| {
         matches!(
             kind,
@@ -2148,39 +2165,41 @@ pub fn forecast_batch(basis: &ForecastBasis<'_>, attempts: &[AttemptId]) -> Vec<
                 | crate::interrupted_work::ComesBackKind::StartOver
         )
     };
-    // Each forecast, and whether the next start's plan spends one of its
-    // MAX_AUTO_RESTORE slots on the agent: every one coming back, and one
-    // started outside the launcher that the plan takes all the same, since
-    // the plan does not read that decision.
-    let (mut forecasts, slots): (Vec<ComesBack>, Vec<bool>) = attempts
+    // The limit counts what the plan counts: an agent the plan takes a slot
+    // for but whose restore then refuses (an unknown old process, or one
+    // started outside the launcher, which the plan does not read) still
+    // pushes later ones past the limit.
+    let slots = forecasts
         .iter()
-        .map(|attempt| {
-            let forecast = forecast(read, &launches.records, attempt, true);
-            let planned = verdicts
-                .get(attempt)
-                .map(|agent| automatic_action(agent.restore, agent.agent_type.as_ref()).is_some());
-            match (verdicts.get(attempt), planned) {
-                (Some(agent), Some(false))
-                    if forecast.kind != crate::interrupted_work::ComesBackKind::None =>
-                {
-                    let reason = agent.restore.reason().unwrap_or(RestoreReason::Unknown);
-                    (ComesBack::none(reason), false)
-                }
-                _ => {
-                    let slot = back(forecast.kind)
-                        || (planned == Some(true)
-                            && forecast.reason == Some(RestoreReason::OutsideLauncher));
-                    (forecast, slot)
-                }
-            }
+        .zip(attempts)
+        .filter(|(forecast, attempt)| {
+            back(forecast.kind)
+                || verdicts
+                    .get(attempt)
+                    .is_some_and(|agent| takes_plan_slot(agent, &launches.records))
         })
-        .unzip();
-    if slots.iter().filter(|slot| **slot).count() > MAX_AUTO_RESTORE {
+        .count();
+    if slots > MAX_AUTO_RESTORE {
         for one in forecasts.iter_mut().filter(|f| back(f.kind)) {
             *one = ComesBack::none(RestoreReason::AutoTooMany);
         }
     }
     forecasts
+}
+
+/// Whether the plan counts `agent` toward [`MAX_AUTO_RESTORE`]: the checks
+/// the planning loop makes before its `count += 1`, for a run it would plan
+/// from a complete read.
+fn takes_plan_slot(agent: &crate::interrupted_work::ItemAgent, launches: &[LaunchRecord]) -> bool {
+    if automatic_action(agent.restore, agent.agent_type.as_ref()).is_none() {
+        return false;
+    }
+    let Some(record) = launches.iter().find(|r| r.attempt == agent.attempt) else {
+        return false;
+    };
+    !agent.agent_type.as_ref().is_some_and(|agent_type| {
+        crate::agent_registry::command_prompts(agent_type, record.command.as_deref())
+    })
 }
 
 /// The daemon's forecast for each of its agents, by agent id. Blocking.

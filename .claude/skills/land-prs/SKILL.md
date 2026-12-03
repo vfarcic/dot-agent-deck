@@ -26,7 +26,7 @@ gh api repos/{owner}/{repo}/rules/branches/main \
   --jq '[.[] | select(.type == "required_status_checks") | .parameters.required_status_checks[].context]'
 ```
 
-At the time of writing that says: one approving review, `dismiss_stale_reviews_on_push: true`, `required_review_thread_resolution: true`, `strict_required_status_checks_policy: false`, and a list of required contexts. Take that list from the second command every run rather than from any copy of it in this repository: it changes (`RWX: linux` joined it with the RWX switch, docs/develop/rwx.md). Two consequences shape everything below:
+At the time of writing that says: one approving review, `dismiss_stale_reviews_on_push: true`, `required_review_thread_resolution: true`, `strict_required_status_checks_policy: false`, and a list of required contexts. Take that list from the second command every run rather than from any copy of it in this repository: it changes. Two consequences shape everything below:
 
 - **Branches do not need to be up to date with `main`.** Only a real conflict blocks a merge — not being behind. That is the ruleset; this skill adds the overlap check on top of it (Step 3), because a branch that is behind can still break `main` when `main` changed its files.
 - **Any push to a PR dismisses its approval.** Every conflict you resolve costs a re-review, so the order of merges matters (Step 3).

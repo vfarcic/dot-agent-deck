@@ -34,8 +34,6 @@ FALLBACK_REQUIRED_CONTEXTS = (
     "build-windows",
     "security",
     "e2e-deterministic",
-    # `RWX: linux` left out while `.github/ci-backend` says `gha` (2026-12-01,
-    # docs/develop/rwx.md); it matches scripts/apply-branch-protection.sh.
 )
 
 # Changes touching these need a human to READ them before they merge.
@@ -62,11 +60,10 @@ DENY_PATHS = (
     "MAINTAINERS.md",
     "CLAUDE.md",
     "src/daemon_protocol.rs",
-    # The required Linux verdict lives outside `.github/` too: `.rwx/` defines
-    # what `RWX: linux` runs, and `scripts/ci-changes.sh` decides which Linux
-    # jobs either CI system skips (docs/develop/rwx.md). A PR editing either
-    # could make every required Linux check pass having tested nothing.
-    ".rwx/",
+    # Part of the required Linux verdict lives outside `.github/`:
+    # `scripts/ci-changes.sh` decides which Linux jobs `ci.yml` skips, so a PR
+    # editing it could make every required Linux check pass having tested
+    # nothing.
     "scripts/ci-changes.sh",
 )
 
@@ -91,7 +88,6 @@ DENY_PRECEDENCE = (
     "MAINTAINERS.md",
     "greptile.json",
     ".pr_agent.toml",
-    ".rwx/",
     "scripts/ci-changes.sh",
     ".github/",
 )
@@ -391,10 +387,10 @@ _STATUS_CONCLUSION = {"success": "success", "failure": "failure", "error": "fail
 def statuses_as_runs(statuses):
     """Commit statuses in the shape of check runs, so one gate reads both. Pure.
 
-    Not every CI reports as a check run: RWX (docs/develop/rwx.md) posts a
-    commit STATUS, which `GET /commits/{sha}/check-runs` never returns. Read
-    from check runs alone, a required RWX context would look as if it never
-    reported and the reviewer would select nothing. `gh pr checks` lists both
+    Not every service reports as a check run: some post a commit STATUS, which
+    `GET /commits/{sha}/check-runs` never returns. Read from check runs alone, a
+    required status context would look as if it never reported and the reviewer
+    would select nothing. `gh pr checks` lists both
     kinds; this is the same merge for the reviewer. A status's context is its
     name, and `updated_at` orders repeats of one context the way `started_at`
     orders re-runs.

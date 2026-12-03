@@ -292,6 +292,8 @@ pub mod trust_cli;
 pub mod trust_prompt;
 pub mod trust_requests;
 pub mod turn_reply;
+pub mod typed_delivery;
+pub mod typed_delivery_daemon;
 pub mod ui;
 // Issue #2094: what the deck sets for an agent in a pane another agent drives.
 pub mod unattended_pane;

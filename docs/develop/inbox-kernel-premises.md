@@ -83,7 +83,7 @@ By amendment 5's decision rule, P-DRN stands: the semaphore's writers are reacha
 
   These are census durations from a direct call, not the latency of a requested frontier on the reader thread, and the samples are not a ceiling: the whole walk skips the production scan's per-process stat and its re-read of the stat and status after a failed read, and the process population changed between samples. Before requests go live, the requested-frontier path needs its own release-build measurement and a reader-stall budget (Q35-20a review U3s). No production generation requests a frontier before activation, since installation's rollout is empty (Q35-13), so no user can see this delay today. At activation, a pause of that size after each editor return is something a user could notice, and rule 19's fragment question reopens then.
 
-- **Throughput with no frontier requested.** The poll loop against the blocking loop it replaced (`src/agent_pty_frontier_throughput.rs`, release build, RWX sandbox, 16 cores, load 4.8, seven runs of each, 2026-10-30). These cover the extra `poll` per read only, not the census, since no frontier is requested:
+- **Throughput with no frontier requested.** The poll loop against the blocking loop it replaced (`src/agent_pty_frontier_throughput.rs`, release build, a cloud sandbox, 16 cores, load 4.8, seven runs of each, 2026-10-30). These cover the extra `poll` per read only, not the census, since no frontier is requested:
 
 | Reader | 256 MiB burst, median | MiB/s | one-byte round trip p50 | p99 | max |
 | --- | --- | --- | --- | --- | --- |

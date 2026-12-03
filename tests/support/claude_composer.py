@@ -13,6 +13,20 @@ Optional fixture knobs (unset by default):
     composer_external_edit.py beside this executable. See the companion
     composer-external-edit.md for controls and measured fidelity.
   DOT_AGENT_DECK_TEST_COMPOSER_RELEASE overrides argv[3] in the header.
+  base.suggestion (a file; issue #2620): while it exists and the input is
+    empty, its text is drawn dim in the composer in place of the placeholder,
+    as Claude Code draws a generated next-prompt suggestion that is not
+    input. A submitted turn removes it. Unmeasured stand-in: the real
+    suggestion's exact style and cursor were not recorded.
+  base.restore-draft (a file; issue #2620): its text becomes the input, as
+    when the agent itself puts text into its box with no keys typed, and
+    the file is removed.
+  base.clear-on-check (a file; issue #2620): the next Ctrl+G first clears
+    the input and draws the empty box, then hands the editor that empty
+    input, and the file is removed: the agent emptied its box itself just
+    before it read the check, which the deck cannot tell from a box emptied
+    just before the check's byte.
+
   DOT_AGENT_DECK_TEST_COMPOSER_REPORT=1 writes .spawn.json beside base:
     argv and the inherited VISUAL/EDITOR/CLAUDE_ENV_FILE (null means unset).
   DOT_AGENT_DECK_TEST_COMPOSER_BASH_TOOL=1 enables a Claude-style tool shell,
@@ -72,6 +86,29 @@ if os.environ.get("DOT_AGENT_DECK_TEST_COMPOSER_EXTERNAL_EDIT") == "1":
     external_edit = support["ExternalEdit"](base, 'claude', original_terminal)
 
 transcript = []
+suggestion = None
+
+
+def knobs():
+    """Issue #2620: the suggestion and restored-draft files."""
+    global suggestion
+    try:
+        with open(base + '.suggestion', 'rb') as f:
+            shown = f.read().strip() or None
+    except FileNotFoundError:
+        shown = None
+    changed = shown != suggestion
+    suggestion = shown
+    try:
+        with open(base + '.restore-draft', 'rb') as f:
+            restored = f.read()
+        os.remove(base + '.restore-draft')
+        composer[:] = restored
+        changed = True
+    except FileNotFoundError:
+        pass
+    if changed:
+        redraw()
 
 
 def bash_tool():
@@ -174,6 +211,8 @@ def redraw():
             out += ('\x1b[%d;1H  ' % (26 + i)).encode() + line.encode()
     elif composer:
         out += bytes(composer)
+    elif suggestion is not None:
+        out += b'\x1b[2m' + suggestion + b'\x1b[22m'
     else:
         out += b'\x1b[2mTry "fix the bug"\x1b[22m'
     below = len(lines) - 1
@@ -190,6 +229,7 @@ geometry = os.get_terminal_size(0)
 escape = bytearray()
 while True:
     bash_tool()
+    knobs()
     current = os.get_terminal_size(0)
     if current != geometry:
         geometry = current
@@ -202,6 +242,13 @@ while True:
     capture.write(chunk)
     for value in external_edit.tokens(chunk) if external_edit else chunk:
         if value is None:
+            try:
+                os.remove(base + '.clear-on-check')
+            except FileNotFoundError:
+                pass
+            else:
+                composer.clear()
+                redraw()
             drop_suffix = external_edit.invoke(composer)
             redraw()
             if drop_suffix:
@@ -223,6 +270,11 @@ while True:
             composer.clear()
             if not line:
                 continue
+            try:
+                os.remove(base + '.suggestion')
+            except FileNotFoundError:
+                pass
+            suggestion = None
             turns.write(json.dumps({'time': time.monotonic(), 'line': line.decode('utf-8', 'replace')}) + '\n')
             transcript.append(line)
             redraw()

@@ -5588,9 +5588,9 @@ const SHARED_DECK_DIR: &str = "dad-deck-under-test";
 /// each of them. With the build directory and the temp base on different
 /// filesystems, the hard link fails with `EXDEV`, and a copy per process wrote
 /// the whole binary (192 MB in a debug `e2e` build) once per test. That is the
-/// normal layout under `scripts/rwx-export-root.sh`, whose temp base sits on
-/// RWX's task-data XFS while `target/` stays on the task's overlay. Measured in
-/// the RWX sandbox on 2026-11-19, the first wave of 16 test processes of
+/// layout of a container whose temp base sits on a data volume (XFS) while
+/// `target/` stays on the overlay root. Measured in such a cloud sandbox on
+/// 2026-11-19, the first wave of 16 test processes of
 /// `tests/e2e_probe_delivery.rs` took dirty memory from 0.8 GB to 5.1 GB in
 /// half a second. That started writeback at once, pressure-stall `io full`
 /// held at about 100 %, and the fixture daemons sat in `fsync`
@@ -12020,7 +12020,7 @@ const HARNESS_UMASK: libc::mode_t = 0o022;
 /// per-test HOME. Under a developer's `umask 0002` those directories, the
 /// HOME included, were created `0775`, the path rule refused them, and 25
 /// lane-1 tests in `e2e_probe_delivery` and `e2e_live_segments` failed
-/// locally while passing on RWX for the same tree. Pinning the umask
+/// locally while passing in CI for the same tree. Pinning the umask
 /// covers the directories the harness makes and those its daemon's children
 /// (Python and Rust stand-ins) make, which a mode given at each of the
 /// harness's own calls would not reach.

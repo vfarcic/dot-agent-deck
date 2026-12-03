@@ -1,3 +1,4 @@
+import { cardTypedLedger, typedRouteWords, typedStatus, type CardTypedFields } from "./typedDelivery";
 import type { AgentCardAction, AgentCardEntry, AgentCardsSnapshot, AgentCardTarget, CardActionResult } from "../types";
 import { sanitizeText } from "./displayText";
 import { cardStatusWord, statusWordLabel } from "./statusWords";
@@ -178,10 +179,25 @@ export function deliveryStateWord(state: string): string {
   return DELIVERY_STATE[state] ?? state.replace(/_/g, " ");
 }
 
-export function deliverySentence(delivery: Pick<NonNullable<AgentCardAction["last_delivery"]>, "state" | "detail">): string {
+/**
+ * A delivery in words. Issue #2620 — a press the deck typed into the agent's
+ * input box (or handed to its integration) says where it is now in the
+ * typed words (waiting and why, typing, delivered, not confirmed, not sent
+ * and why, cancelled), and how it went; `who` is the agent, as the card names
+ * it. A press made with the inbox verb keeps the inbox's words.
+ */
+export function deliverySentence(delivery: Pick<NonNullable<AgentCardAction["last_delivery"]>, "state" | "detail"> & CardTypedFields, who = "the agent"): string {
+  const route = typedRouteWords(delivery.route, delivery.inbox_reason);
+  const typed = typedStatus(cardTypedLedger(delivery), who);
+  if (typed !== undefined) return route !== undefined ? `${typed.text} (${route})` : typed.text;
   const state = DELIVERY_STATE[delivery.state] ?? delivery.state;
-  if (!delivery.detail) return state;
-  return `${state} (${DELIVERY_DETAIL[delivery.detail] ?? delivery.detail.replace(/_/g, " ")})`;
+  const sentence = !delivery.detail ? state : `${state} (${DELIVERY_DETAIL[delivery.detail] ?? delivery.detail.replace(/_/g, " ")})`;
+  return route !== undefined ? `${sentence} (${route})` : sentence;
+}
+
+/** Issue #2620 — whether a card's press still waits to be typed, so it can be cancelled. */
+export function cardPressCancellable(delivery: CardTypedFields): boolean {
+  return typedStatus(cardTypedLedger(delivery), "")?.cancellable === true;
 }
 
 /** When a delivery happened, as a local clock time; `—` for a time that does not parse. */

@@ -8,6 +8,10 @@
 dot_agent_deck_test_harness::link!();
 #[path = "support/inbox_doorbell.rs"]
 mod inbox;
+#[path = "support/native_typed.rs"]
+mod native;
+#[path = "support/inbox_route.rs"]
+mod route;
 
 use common::TuiDeck;
 use inbox::*;
@@ -86,11 +90,13 @@ fn pi(deck: &TuiDeck, node: &Path, mode: &str, extra_env: &[(&str, &str)]) -> (P
     for (key, value) in extra_env {
         env.push(json!([key, value]));
     }
-    let reply = attach(
-        deck,
-        json!({"op":"start-agent", "command": common::capability_export_command(&command),
-            "cwd": deck.cwd(), "rows": 40, "cols": 140, "env": env, "display_name": "pi-standin"}),
-    );
+    let mut start = json!({"op":"start-agent", "command": common::capability_export_command(&command),
+        "cwd": deck.cwd(), "rows": 40, "cols": 140, "env": env, "display_name": "pi-standin"});
+    if mode == "native" {
+        start["agent_type"] = json!("pi");
+        start["client_seeded_kind"] = json!("dispatcher");
+    }
+    let reply = attach(deck, start);
     assert_eq!(reply["ok"], true, "stand-in spawn: {reply}");
     let agent = reply["id"]
         .as_str()
@@ -263,4 +269,47 @@ fn pi_035_a_slow_start_shows_the_line_until_the_turn_starts() {
         .filter(|l| l.starts_with("handed"))
         .count();
     assert_eq!(handed, 1, "no repeat: {:?}", log(&path));
+}
+
+/// Scenario: Press a Fleet button while a Pi dispatcher running the real extension is busy. Once idle, Pi receives the exact shown text without inbox framing or its hand-over tag; Fleet stays typing until Pi starts that user message, then reads delivered.
+#[spec("fleet-view/typed/011")]
+#[test]
+fn typed_011_pi_native_press_waits_and_arrives_unframed() {
+    let node = node().expect("native Pi coverage requires Node 23.6 or newer");
+    let deck = deck(&[]);
+    let (pane, path) = pi(&deck, &node, "native", &[]);
+    wait_log(&path, "native-ready");
+    status(&deck, &pane, "thinking", "pi");
+    let shown = "Review Pi's native press ✓\nThen report";
+    let entry = native::publish(&deck, &pane, shown);
+    let result = native::press(&deck, &pane, &entry, shown, "native-pi", "native");
+    let id = result["delivery_id"].as_str().unwrap();
+    native::wait(&deck, &pane, id, "waiting", Some("agent_busy"));
+    assert!(
+        !common::wait_until(Duration::from_millis(400), || log(&path)
+            .iter()
+            .any(|line| line.starts_with("native-user "))),
+        "busy Pi receives no press: {:?}",
+        log(&path)
+    );
+    status(&deck, &pane, "idle", "pi");
+    let expected = format!(
+        "native-user {}",
+        json!(format!("{shown}\n{}", native::UPDATE))
+    );
+    wait_log(&path, &expected);
+    native::wait(&deck, &pane, id, "typing", None);
+    assert_eq!(native::cancel(&deck, id)["code"], "not_waiting");
+    std::fs::write(path.with_extension("start"), "").unwrap();
+    wait_log(&path, "native-committed");
+    native::wait(&deck, &pane, id, "delivered", None);
+    assert!(
+        !common::wait_until(Duration::from_millis(400), || log(&path)
+            .iter()
+            .filter(|line| line.starts_with("native-user "))
+            .count()
+            != 1),
+        "one native user turn: {:?}",
+        log(&path)
+    );
 }
