@@ -306,7 +306,27 @@ pub fn pin_at_spawn(class: PaneClass, command: Option<&str>, path: Option<&OsStr
             let pin = program.and_then(|word| pin_program(OsStr::new(&word), path));
             set(&mut pins, agent, pin);
         }
-        PaneClass::Launcher(agent) => set(&mut pins, agent, by_name(agent)),
+        // Issue #2620: a launcher whose own words name the agent's
+        // executable by path (`sh -c 'exec "$@"' w /opt/claude`, `launcher
+        // /opt/claude`) runs that file, so it is pinned; otherwise the agent
+        // is found by name on the PATH. Either way the native found below the
+        // launcher must be the pinned file, or it is refused.
+        PaneClass::Launcher(agent) => {
+            let named = command
+                .map(crate::event::tokenize_command)
+                .unwrap_or_default()
+                .into_iter()
+                .skip(1)
+                .filter(|word| word.contains('/'))
+                .filter(|word| {
+                    Path::new(word)
+                        .file_name()
+                        .and_then(|b| b.to_str())
+                        .is_some_and(|b| names_of(agent).contains(&b))
+                })
+                .find_map(|word| pin_program(OsStr::new(&word), path));
+            set(&mut pins, agent, named.or_else(|| by_name(agent)));
+        }
         PaneClass::Wrapper => {
             pins.claude = by_name(ProbeAgent::Claude);
             pins.codex = by_name(ProbeAgent::Codex);
@@ -1998,5 +2018,48 @@ mod tests {
             ),
             Pins::default()
         );
+    }
+    /// Scenario: A launcher pane whose command names its agent's executable by an absolute path (a shell's `exec "$@"` wrapper, a launcher script) pins that file, not the agent's name on the spawn PATH, which holds another copy; a command naming the agent only by a relative path, or naming another agent's path, pins by name on the PATH as before; a path that names nothing executable falls back to the PATH too (issue #2620).
+    #[spec("inbox/probe/035")]
+    #[test]
+    fn probe_035_a_launcher_pins_the_agent_its_command_names() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (bin, native) = (dir.path().join("bin"), dir.path().join("native"));
+        for d in [&bin, &native] {
+            std::fs::create_dir(d).unwrap();
+        }
+        std::fs::copy("/bin/sh", bin.join("claude")).unwrap();
+        std::fs::copy("/bin/sh", native.join("claude")).unwrap();
+        std::fs::copy("/bin/sh", native.join("codex")).unwrap();
+        let id = |p: &Path| {
+            let m = std::fs::metadata(p).unwrap();
+            FileId {
+                dev: m.dev(),
+                ino: m.ino(),
+            }
+        };
+        let path = bin.clone().into_os_string();
+        let claude = PaneClass::Launcher(ProbeAgent::Claude);
+        let pinned = |command: &str| {
+            pin_at_spawn(claude, Some(command), Some(&path))
+                .claude
+                .map(|p| p.exe)
+        };
+        let named = native.join("claude");
+        for command in [
+            format!("sh -c 'exec \"$@\"' wrapper '{}' --flag", named.display()),
+            format!("/opt/launcher {} --flag", named.display()),
+        ] {
+            assert_eq!(pinned(&command), Some(id(&named)), "{command}");
+        }
+        for command in [
+            "launcher ./native/claude".to_owned(),
+            format!("launcher {}", native.join("codex").display()),
+            format!("launcher {}", dir.path().join("missing/claude").display()),
+            "devbox run dispatcher".to_owned(),
+        ] {
+            assert_eq!(pinned(&command), Some(id(&bin.join("claude"))), "{command}");
+        }
     }
 }

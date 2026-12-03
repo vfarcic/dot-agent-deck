@@ -897,6 +897,10 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
         .install(event_tx.clone(), daemon.worktree_registry.clone());
     let agent_cards_watcher =
         crate::agent_cards::spawn_watcher(Arc::clone(&pty_registry), state.clone());
+    // Issue #2620: types each press the user made into its agent's input box
+    // once the agent is idle and the box is proved empty.
+    let typed_driver =
+        crate::typed_delivery_daemon::spawn_driver(Arc::clone(&pty_registry), state.clone());
     // PRD #1666 part 2 §2.7: what a card tells the user to run when an
     // agent's hooks run a dot-agent-deck too old for its messages, composed
     // from this deck's own install path.
@@ -1251,6 +1255,7 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
     scheduler_handle.abort();
     inbox_ticker.abort();
     agent_cards_watcher.abort();
+    typed_driver.abort();
     offer_assigner.abort();
     doorbell.abort();
     if let Some(publisher) = doorbell_publisher {
@@ -2026,6 +2031,18 @@ async fn ingest_hook_line(
         && let Some(owner) = attested_agent.as_deref()
     {
         registry.close_release_window(owner);
+    }
+    // Issue #2620: the generation's own prompt hook reporting a typed
+    // press's text as its submitted prompt delivers that press: one whose
+    // Enter was queued before this line was read (PR #2639 review).
+    if let (Some(prompt), Some(owner)) = (event.user_prompt.as_deref(), attested_agent.as_deref())
+        && !unproven
+        && registry
+            .typed_deliveries()
+            .note_prompt(owner, prompt, read_at)
+        && let Some(pane) = event.pane_id.as_deref()
+    {
+        crate::fleet_view_store::ring_state(registry, pane, owner);
     }
     // PRD #211 (PR #2370 review, Greptile P1; review P1; audit S2):
     // Antigravity has no editor probe to read its box empty again after a
@@ -7096,7 +7113,7 @@ fn handle_inbox_fetch(
     if let Some(rx) = req.rx {
         if req
             .adapter_integration
-            .is_none_or(|declared| declared < crate::inbox_hub::ADAPTER_INTEGRATION)
+            .is_none_or(|declared| declared < crate::inbox_hub::ADAPTER_INTEGRATION_FLOOR)
         {
             registry.inbox().refuse_old_adapter(&req.pane_id, agent_id);
             return crate::event::InboxWaitReply::refused(
@@ -8017,6 +8034,10 @@ async fn run_hook_loop_with_limits(
                                     }
                                     let arm = crate::inbox_hub::ReceiptArm {
                                         adapter_integration: req.adapter_integration,
+                                        verbatim: req.forwards_verbatim
+                                            && req.adapter_integration.is_some_and(|declared| {
+                                                declared >= crate::inbox_hub::VERBATIM_INTEGRATION
+                                            }),
                                         doorbell_only: req.doorbell_only,
                                         resumed: req.resumed,
                                         hook_integration: req.hook_integration,
@@ -15384,6 +15405,7 @@ mod hook_ingestion_tests {
             doorbell_only: false,
             resumed: false,
             hook_integration: None,
+            forwards_verbatim: false,
         };
         use crate::event::{InboxComponent::*, InboxWaitMode::*};
         for source in ["fork", "resume"] {

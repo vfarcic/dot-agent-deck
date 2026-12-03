@@ -3966,7 +3966,7 @@ pub struct InboxWaitRequest {
     /// PRD #1666 §11: the integration the hand-over component declares
     /// (`--adapter-integration`), forwarded by the watcher apart from its own
     /// version. A component the receipt policy covers is refused below
-    /// [`crate::inbox_hub::ADAPTER_INTEGRATION`].
+    /// [`crate::inbox_hub::ADAPTER_INTEGRATION_FLOOR`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adapter_integration: Option<u32>,
     /// PRD #1666 §4: this stream only carries the component's doorbell
@@ -3985,6 +3985,14 @@ pub struct InboxWaitRequest {
     /// without it, or below it, is refused before anything is issued to it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hook_integration: Option<u32>,
+    /// Issue #2620: this watcher forwards a hand-out's `verbatim` mark to its
+    /// component. Set by a watcher that knows the mark, for a stream whose
+    /// component declared [`crate::inbox_hub::VERBATIM_INTEGRATION`] or
+    /// above: an older watcher would drop the mark while re-sending the
+    /// line, so the deck marks nothing for a stream without it. An older
+    /// daemon ignores the unknown key (no `deny_unknown_fields` here).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub forwards_verbatim: bool,
 }
 
 /// PRD #1666 §2, §4: one attempt, by its identity. Every control on the
@@ -4416,6 +4424,14 @@ pub struct InboxDelivery {
     /// PRD #1666 §2: on a receipt stream, the attempt this hand-out is.
     #[serde(flatten, default, skip_serializing_if = "Option::is_none")]
     pub attempt: Option<InboxDeliveryAttempt>,
+    /// Issue #2620: a press on the native route, handed to a receiver that
+    /// honours the mark ([`crate::inbox_hub::VERBATIM_INTEGRATION`]): `text`
+    /// is the body alone, exactly what the user pressed, and the receiver
+    /// hands it to the agent as an ordinary user message, without the inbox
+    /// framing. Additive and optional: absent on every other hand-out, and
+    /// never sent to a receiver that did not declare the integration.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub verbatim: bool,
 }
 
 /// The line written for [`DaemonMessage::InboxWait`] and

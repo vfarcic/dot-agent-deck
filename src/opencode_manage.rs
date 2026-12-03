@@ -271,7 +271,7 @@ fn existing_plugin_artifacts() -> Vec<PathBuf> {
 /// file at its pin, so it writes its own template. Only a daemon built with
 /// this check keeps from downgrading: one built before it writes its own
 /// template as it always did.
-const PLUGIN_TEMPLATE_REVISION: u32 = 6;
+const PLUGIN_TEMPLATE_REVISION: u32 = 11;
 
 /// Render the plugin JavaScript with `BINARY_PATH` pinned to `binary_path`.
 ///
@@ -2208,10 +2208,10 @@ const v2Call = (call) => async () => {
   }
 };
 // Record which deck message ids an OpenCode inbox item carries.
-const v2NotePending = (inboxID, text) => {
+const v2NotePending = (inboxID, text, sessionID) => {
   const receiver = serverReceiver();
   if (!receiver || !inboxID) return;
-  const ids = inboxIdsIn(text).filter((id) => receiver.of(id).length > 0);
+  const ids = inboxIdsOf(receiver, text, sessionID, inboxID).filter((id) => receiver.of(id).length > 0);
   if (ids.length) {
     inboxRemember(miniPending, inboxID, [...new Set([...(miniPending.get(inboxID) ?? []), ...ids])]);
   }
@@ -2347,7 +2347,7 @@ const v2MiniDeliver = async (ctx, message, generation) => {
       sessionID,
       v2Call(async () => {
         const item = await ctx.session.prompt({ sessionID, text });
-        if (item?.id) v2NotePending(item.id, text);
+        if (item?.id) v2NotePending(item.id, text, sessionID);
         return item;
       }),
       () => generation === inboxGeneration() && miniTarget === sessionID,
@@ -2408,7 +2408,7 @@ const observeInboxV2 = (event) => {
     }
     if (!receiver) return;
     if (type === "session.inbox.enqueued") {
-      if (data.item?.type === "user") v2NotePending(data.inboxID, data.item.payload?.text);
+      if (data.item?.type === "user") v2NotePending(data.inboxID, data.item.payload?.text, data.sessionID);
     } else if (type === "session.inbox.delivered") {
       // OpenCode took the item into a turn: every attempt it carries is
       // committed.
@@ -2685,8 +2685,9 @@ fn inbox_js(chunk: &str) -> String {
 /// the receiver.
 const INBOX_SHARED_JS: &str = r#"// PRD #1666: dot-agent-deck's inbox. The deck hands its messages to a
 // watcher this plugin runs (`dot-agent-deck inbox wait --stream
-// --adapter-integration 2`), one JSON line each, as attempts: `{id, a, e, d}`
-// and the framed text. The plugin starts each as a prompt with OpenCode's own
+// --adapter-integration 3`), one JSON line each, as attempts: `{id, a, e, d}`
+// and the framed text (issue #2620: or, marked `verbatim`, a user's press as
+// it is, handed to OpenCode as an ordinary user message with no framing). The plugin starts each as a prompt with OpenCode's own
 // client and tells the deck where each attempt stands — still held, handed to
 // OpenCode, started on (its commit), or positively not handed — and the
 // watcher records the receipts the deck reads back. It never touches what the
@@ -2799,7 +2800,64 @@ const inboxLastSelection = (messages) => {
   }
   return undefined;
 };
-const inboxText = (message) => INBOX_FRAMING + "\n\n" + message.text;
+// What a hand-over gives OpenCode for one message: the framing and its
+// block, or, for a press marked `verbatim` (issue #2620), exactly its text.
+const inboxText = (message) =>
+  message?.verbatim === true ? message.text : INBOX_FRAMING + "\n\n" + message.text;
+// What a doorbell substitution gives OpenCode for `messages`: each verbatim
+// press as it is, then the framing and the other blocks, if any.
+const inboxJoin = (messages) => {
+  const plain = messages.filter((m) => m?.verbatim === true).map((m) => m.text);
+  const framed = messages.filter((m) => m?.verbatim !== true);
+  if (framed.length) plain.push(INBOX_FRAMING + framed.map((m) => "\n\n" + m.text).join(""));
+  return plain.join("\n\n");
+};
+// The deck message ids a prompt's `text` is the hand-over of: the blocks it
+// carries, and (issue #2620) the verbatim presses `receiver` handed to
+// `sessionID` whose text it is exactly, since such a press carries no block
+// naming its id. `key` is OpenCode's id for the message: the first message
+// that matches a press is its hand-over, and no later one is.
+const inboxIdsOf = (receiver, text, sessionID, key) => [
+  ...new Set([...inboxIdsIn(text), ...(receiver?.verbatimIds?.(text, sessionID, key) ?? [])]),
+];
+// Issue #2620 (PR #2639 review): the first message whose text matches a
+// handed verbatim press binds it for good (`verbatimIds`), so only a part of a
+// USER message may be offered: an assistant echoing the press's text while it
+// is handed over must not take the binding the user message needs. A part
+// event names its message, not the message's role, so `role` learns each role
+// from `message.updated`, a text part whose message's role is not known yet
+// is kept until it is, and a part of any other role than `user` is dropped.
+// `bind` is called with each user text part, at once or when its role is
+// learned. Both records stay bounded (INBOX_MAX_TRACKED).
+const inboxUserParts = () => {
+  const roles = new Map();
+  const parked = new Map();
+  return {
+    role: (info, bind) => {
+      if (!info?.id || typeof info.role !== "string") return;
+      inboxRemember(roles, info.id, info.role);
+      const parts = parked.get(info.id);
+      parked.delete(info.id);
+      if (info.role === "user") for (const part of parts?.values() ?? []) bind(part);
+    },
+    part: (part, bind) => {
+      if (part?.type !== "text" || !part.messageID) return;
+      const role = roles.get(part.messageID);
+      if (role === "user") {
+        bind(part);
+        return;
+      }
+      if (role !== undefined) return;
+      const parts = parked.get(part.messageID) ?? new Map();
+      parts.set(part.id ?? "", part);
+      inboxRemember(parked, part.messageID, parts);
+    },
+    removed: (messageID) => {
+      roles.delete(messageID);
+      parked.delete(messageID);
+    },
+  };
+};
 "#;
 
 /// PRD #1666 S8: what both plugins share after the receiver: the call that
@@ -2917,6 +2975,8 @@ let miniQueue = Promise.resolve();
 const intercepted = new Map();
 // Every mode: the user messages this process saw (`inboxObserveUsers`).
 const inboxUsers = new Map();
+// Every mode: the text parts that may bind a verbatim press (`inboxUserParts`).
+const inboxParts = inboxUserParts();
 
 const inboxGeneration = () => globalThis[INBOX_GENERATION] ?? 0;
 const serverReceiver = () => globalThis[INBOX_RECEIVER];
@@ -3026,6 +3086,17 @@ const inboxAck = (assistant) => {
   }
 };
 
+// A user message's text part: the deck messages it is the hand-over of
+// wait for that message's answer.
+const inboxBindPart = (part) => {
+  const receiver = serverReceiver();
+  if (!receiver) return;
+  const ids = inboxIdsOf(receiver, part.text, part.sessionID, part.messageID).filter((id) => receiver.of(id).length > 0);
+  if (ids.length) {
+    inboxRemember(miniPending, part.messageID, [...new Set([...(miniPending.get(part.messageID) ?? []), ...ids])]);
+  }
+};
+
 const observeInbox = (event) => {
   try {
     const receiver = serverReceiver();
@@ -3039,18 +3110,15 @@ const observeInbox = (event) => {
       }
       for (const ref of intercepted.get(properties.messageID) ?? []) receiver.lost(ref);
     }
+    if (type === "message.removed" && properties?.messageID) inboxParts.removed(properties.messageID);
     inboxObserveUsers(inboxUsers, event, intercepted, miniPending);
     if (type === "session.created") {
       const info = properties?.info;
       if (info?.id && !info.parentID) bindMiniTarget(info.id);
     } else if (type === "message.part.updated") {
-      const part = properties?.part;
-      if (part?.type !== "text" || !part.messageID || !receiver) return;
-      const ids = inboxIdsIn(part.text).filter((id) => receiver.of(id).length > 0);
-      if (ids.length) {
-        inboxRemember(miniPending, part.messageID, [...new Set([...(miniPending.get(part.messageID) ?? []), ...ids])]);
-      }
+      inboxParts.part(properties?.part, inboxBindPart);
     } else if (type === "message.updated") {
+      inboxParts.role(properties?.info, inboxBindPart);
       if (properties?.info?.role === "assistant") inboxAck(properties.info);
     } else if (type === "session.idle" || (type === "session.status" && properties?.status?.type === "idle")) {
       const sessionID = properties?.sessionID;
@@ -3123,7 +3191,7 @@ const interceptDoorbell = async (input, output, v2 = false) => {
         receiver.calling(ref);
         receiver.session(ref, input?.sessionID ?? output?.message?.sessionID);
       }
-      const content = INBOX_FRAMING + ready.map((m) => "\n\n" + m.text).join("");
+      const content = inboxJoin(ready);
       part.text = part.text.replace(match[0], () => content);
       const messageID = input?.messageID ?? output?.message?.id;
       if (messageID) inboxRemember(intercepted, messageID, refs);
@@ -3309,9 +3377,9 @@ const setup = async (api) => {
         await inboxSleep(20);
       }
     };
-    const notePending = (inboxID, text) => {
+    const notePending = (inboxID, text, sessionID) => {
       if (!inboxID) return;
-      const ids = inboxIdsIn(text).filter((id) => receiver.of(id).length > 0);
+      const ids = inboxIdsOf(receiver, text, sessionID, inboxID).filter((id) => receiver.of(id).length > 0);
       if (ids.length) inboxRemember(pending, inboxID, [...new Set([...(pending.get(inboxID) ?? []), ...ids])]);
     };
     let receiver;
@@ -3334,7 +3402,7 @@ const setup = async (api) => {
           async () => {
             try {
               const item = await api.client.session.prompt({ sessionID, text });
-              notePending(item?.id ?? item?.data?.id, text);
+              notePending(item?.id ?? item?.data?.id, text, sessionID);
               return item;
             } catch (error) {
               const status = error?.status ?? error?.response?.status ?? error?.cause?.status;
@@ -3367,7 +3435,7 @@ const setup = async (api) => {
       } catch (_) {}
     };
     on("session.inbox.enqueued", (data) => {
-      if (data.item?.type === "user") notePending(data.inboxID, data.item.payload?.text);
+      if (data.item?.type === "user") notePending(data.inboxID, data.item.payload?.text, data.sessionID);
     });
     on("session.inbox.delivered", (data) => {
       const refs = [];
@@ -3572,6 +3640,13 @@ const tui = async (api) => {
     // Which OpenCode user message carries which deck message ids.
     const pending = new Map();
     const users = new Map();
+    const parts = inboxUserParts();
+    const bindPart = (part) => {
+      const ids = inboxIdsOf(receiver, part.text, part.sessionID, part.messageID).filter((id) => receiver.of(id).length > 0);
+      if (ids.length) {
+        inboxRemember(pending, part.messageID, [...new Set([...(pending.get(part.messageID) ?? []), ...ids])]);
+      }
+    };
 
     const sessionOf = (id) => {
       try {
@@ -3685,6 +3760,7 @@ const tui = async (api) => {
     api.event.on("message.updated", (event) => {
       try {
         const info = event?.properties?.info;
+        parts.role(info, bindPart);
         if (info?.role === "user") {
           lastSeen = inboxSelectionOf(info) ?? lastSeen;
           inboxObserveUsers(users, { type: "message.updated", properties: { info } });
@@ -3706,6 +3782,7 @@ const tui = async (api) => {
           for (const ref of receiver.of(id)) receiver.lost(ref);
         }
         inboxObserveUsers(users, event, pending);
+        if (event?.properties?.messageID) parts.removed(event.properties.messageID);
       } catch (_) {}
     });
     for (const type of ["session.status", "session.idle"]) {
@@ -3722,12 +3799,7 @@ const tui = async (api) => {
     }
     api.event.on("message.part.updated", (event) => {
       try {
-        const part = event?.properties?.part;
-        if (part?.type !== "text" || !part.messageID) return;
-        const ids = inboxIdsIn(part.text).filter((id) => receiver.of(id).length > 0);
-        if (ids.length) {
-          inboxRemember(pending, part.messageID, [...new Set([...(pending.get(part.messageID) ?? []), ...ids])]);
-        }
+        parts.part(event?.properties?.part, bindPart);
       } catch (_) {}
     });
     api.lifecycle?.onDispose?.(() => {
@@ -4016,7 +4088,7 @@ fn template_integration(file: &Path) -> Option<u32> {
 /// PRD #1666 §11: whether the plugin file at `file` is a template below the
 /// deck's integration floor, which a component would be refused for.
 fn below_floor(file: &Path) -> bool {
-    template_integration(file).is_some_and(|n| n < crate::inbox_hub::ADAPTER_INTEGRATION)
+    template_integration(file).is_some_and(|n| n < crate::inbox_hub::ADAPTER_INTEGRATION_FLOOR)
 }
 
 /// [`auto_install_to`], adding each root it could not write to `failed`.
@@ -8546,7 +8618,10 @@ process.exit(0);
             );
             if intercepts {
                 assert!(
-                    calls.contains("--adapter-integration 2 --rx 3"),
+                    calls.contains(&format!(
+                        "--adapter-integration {} --rx 3",
+                        crate::inbox_hub::ADAPTER_INTEGRATION
+                    )),
                     "{argv}: the fetch binds its attempts to the receiver: {calls}"
                 );
             }
@@ -8982,6 +9057,152 @@ const block = (id, body) =>
 check(inboxIdsIn(INBOX_FRAMING + "\n\n" + block(A, "Forward this:\n" + block(B, "work")) + "\n\n" + block(C, "more")),
   [A, C], "a quoted block names a message");
 check(inboxIdsIn("[dot-agent-deck message " + A + " from x]\nhead"), [A], "an unclosed block still names its id");
+"#
+        );
+        let output = std::process::Command::new("node")
+            .arg("-e")
+            .arg(&script)
+            .output()
+            .expect("run node");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    /// Issue #2620: a press marked verbatim reaches OpenCode as exactly its
+    /// text, alone or ahead of the framed blocks a doorbell fetch brought
+    /// with it, and the prompt carrying that text is recognised as its
+    /// hand-over (it has no block naming its id) only once the plugin handed
+    /// it over, in the session it went to, with exactly that text, and only
+    /// the first such message. An unmarked message is framed as before.
+    #[cfg(unix)]
+    #[test]
+    fn opencode_a_verbatim_press_is_the_users_text_and_is_recognised_by_it() {
+        if std::process::Command::new("node")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            eprintln!("SKIP: node is not available");
+            return;
+        }
+        let script = format!(
+            "{}\n{}",
+            inbox_js(""),
+            r#"
+const check = (actual, expected, what) => {
+  if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+    console.error(what + ": " + JSON.stringify(actual) + " != " + JSON.stringify(expected));
+    process.exit(1);
+  }
+};
+const A = "m-k3xzq2ab-0000000000000001";
+const B = "m-k3xzq2ab-0000000000000002";
+const block = "[dot-agent-deck message " + B + " from x]\nwork\n[end of dot-agent-deck message " + B + "]";
+const press = { id: A, a: 1, e: 1, text: "/review the PR\nsecond line", verbatim: true };
+const inbox = { id: B, a: 1, e: 1, text: block };
+check(inboxText(press), press.text, "a verbatim press is its text");
+check(inboxText(inbox), INBOX_FRAMING + "\n\n" + block, "an inbox message is framed");
+check(inboxJoin([press]), press.text, "a doorbell fetch of a press alone");
+check(inboxJoin([inbox, press]), press.text + "\n\n" + INBOX_FRAMING + "\n\n" + block,
+  "the press first, then the framed blocks");
+const receiver = inboxReceiver({ agent: "opencode", active: () => true });
+receiver.take([press, inbox]);
+check(inboxIdsOf(receiver, press.text, "s-1", "msg-human"), [],
+  "a press not yet handed over is not acknowledged by a person's turn with its text");
+receiver.calling(press);
+receiver.session(press, "s-1");
+check(inboxIdsOf(receiver, press.text, "s-2", "msg-other"), [], "a message in another session is not its hand-over");
+check(inboxIdsOf(receiver, "  " + press.text + "\n", "s-1", "msg-space"), [], "text that differs in whitespace is not");
+check(inboxIdsOf(receiver, "/review the PR", "s-1", "msg-short"), [], "a different text is not");
+check(inboxIdsOf(receiver, press.text, "s-1", "msg-1"), [A], "the prompt carrying the press's text is its hand-over");
+check(inboxIdsOf(receiver, press.text, "s-1", "msg-1"), [A], "and stays it");
+check(inboxIdsOf(receiver, press.text, "s-1", "msg-2"), [], "a later message with the same text is not");
+check(inboxIdsOf(receiver, INBOX_FRAMING + "\n\n" + block), [B], "blocks still name their ids");
+check(inboxReceiver({ agent: "opencode", active: () => true }).verbatimIds(press.text), [],
+  "a receiver that holds no press recognises nothing");
+"#
+        );
+        let output = std::process::Command::new("node")
+            .arg("-e")
+            .arg(&script)
+            .output()
+            .expect("run node");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    /// PR #2639 review (Qodo): while a verbatim press is handed over, the
+    /// assistant can emit the press's own text. Only a USER message's text
+    /// part may bind the press, since the first message to match binds it
+    /// for good: an assistant part, whether its role was known before the
+    /// part or learned after it, binds nothing, and the real user message,
+    /// whose part may also arrive before its role, still confirms the press.
+    #[cfg(unix)]
+    #[test]
+    fn opencode_an_assistant_echoing_a_press_does_not_take_its_confirmation() {
+        if std::process::Command::new("node")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            eprintln!("SKIP: node is not available");
+            return;
+        }
+        let script = format!(
+            "{}\n{}",
+            inbox_js(""),
+            r#"
+const check = (actual, expected, what) => {
+  if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+    console.error(what + ": " + JSON.stringify(actual) + " != " + JSON.stringify(expected));
+    process.exit(1);
+  }
+};
+const A = "m-k3xzq2ab-0000000000000001";
+const press = { id: A, a: 1, e: 1, text: "Review the PR", verbatim: true };
+const receiver = inboxReceiver({ agent: "opencode", active: () => true });
+receiver.take([press]);
+receiver.calling(press);
+receiver.session(press, "s-1");
+const parts = inboxUserParts();
+const bound = [];
+const bind = (part) => {
+  const ids = inboxIdsOf(receiver, part.text, part.sessionID, part.messageID);
+  if (ids.length) bound.push([part.messageID, ids]);
+};
+const text = (messageID, id) => ({ id, type: "text", messageID, sessionID: "s-1", text: press.text });
+
+parts.role({ id: "a-1", sessionID: "s-1", role: "assistant" }, bind);
+parts.part(text("a-1", "p-1"), bind);
+check(bound, [], "an assistant part whose role was known binds the press");
+parts.part(text("a-2", "p-2"), bind);
+parts.role({ id: "a-2", sessionID: "s-1", role: "assistant" }, bind);
+check(bound, [], "an assistant part whose role came after it binds the press");
+parts.part({ id: "p-3", type: "reasoning", messageID: "u-0", sessionID: "s-1", text: press.text }, bind);
+parts.role({ id: "u-0", sessionID: "s-1", role: "user" }, bind);
+check(bound, [], "a part that is not text binds the press");
+
+parts.part(text("u-1", "p-4"), bind);
+check(bound, [], "a part whose role is not known yet binds at once");
+parts.role({ id: "u-1", sessionID: "s-1", role: "user" }, bind);
+check(bound, [["u-1", [A]]], "the user message does not confirm the press once its role is known");
+parts.part(text("u-1", "p-4"), bind);
+check(bound, [["u-1", [A]], ["u-1", [A]]], "a later update of the user's part stays its hand-over");
+
+const later = inboxUserParts();
+const removed = [];
+later.part(text("u-9", "p-9"), (part) => removed.push(part.messageID));
+later.removed("u-9");
+later.role({ id: "u-9", sessionID: "s-1", role: "user" }, (part) => removed.push(part.messageID));
+check(removed, [], "a part of a removed message is still bound");
+for (let i = 0; i < 4 * INBOX_MAX_TRACKED; i++) later.part(text("x" + i, "p"), () => {});
+for (let i = 0; i < 4 * INBOX_MAX_TRACKED; i++) later.role({ id: "y" + i, role: "assistant" }, () => {});
 "#
         );
         let output = std::process::Command::new("node")
@@ -11186,8 +11407,8 @@ await wait(1500);
     fn the_template_revision_is_bumped_with_the_template() {
         use sha2::Digest;
         const RECORDED: (u32, &str) = (
-            6,
-            "0373113e8894aab4813e12c940b2173ac5291b319310a818a4199c8ab5d82808",
+            11,
+            "e65f8c799eafa0f5cca3f70627108ad7da7cd0c756aa41ef06cb261decfffab4",
         );
         let digest = sha2::Sha256::digest(plugin_template("/opt/dot-agent-deck").as_bytes());
         let digest: String = digest.iter().map(|b| format!("{b:02x}")).collect();

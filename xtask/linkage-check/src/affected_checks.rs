@@ -329,7 +329,7 @@ fn shell_line(argv: &[String]) -> String {
         .join(" ")
 }
 
-/// [`plan`] as shell lines, the form the report prints for a local run.
+/// [`plan`] as shell lines, the form the report prints.
 #[cfg(test)]
 pub(crate) fn commands(paths: &[String]) -> Vec<String> {
     plan(paths).iter().map(|c| shell_line(c)).collect()
@@ -351,23 +351,10 @@ fn comment_text(text: &str) -> String {
         .collect()
 }
 
-/// The report for a local run: every changed path with its verdict as a `#`
-/// comment, then the commands, one per line — so the output is itself a shell
-/// script. `run` uses [`render_with`], which also covers a remote runner.
-#[cfg(test)]
-pub(crate) fn render(origin: &str, paths: &[String]) -> String {
-    render_with(origin, paths, &plan(paths), None)
-}
-
-/// [`render`] for a plan that may have been rewritten for a remote runner, with
-/// the note that says so. The commands printed are exactly the ones `--run`
-/// executes.
-pub(crate) fn render_with(
-    origin: &str,
-    paths: &[String],
-    plan: &[Vec<String>],
-    note: Option<&str>,
-) -> String {
+/// The report: every changed path with its verdict as a `#` comment, then the
+/// commands, one per line — so the output is itself a shell script. The
+/// commands printed are exactly the ones `--run` executes.
+pub(crate) fn render(origin: &str, paths: &[String], plan: &[Vec<String>]) -> String {
     let origin = comment_text(origin);
     let mut out = String::new();
     if paths.is_empty() {
@@ -404,9 +391,6 @@ pub(crate) fn render_with(
         );
     }
     out.push_str("# Plus the tests covering what you touched, any tier (CLAUDE.md rule 5).\n");
-    if let Some(note) = note {
-        out.push_str(&format!("# {}\n", comment_text(note)));
-    }
     for command in plan {
         out.push_str(&shell_line(command));
         out.push('\n');
@@ -507,8 +491,7 @@ const USAGE: &str = "usage: cargo xtask affected-checks [--run] [--base <ref>] [
 fn execute(root: &Path, plan: &[Vec<String>], trace: &mut gate_telemetry::RunTrace) -> ExitCode {
     for command in plan {
         eprintln!("affected-checks: running {}", shell_line(command));
-        let (runner, planned) = runner_of(command);
-        let writes_format = is_fmt_write(planned);
+        let writes_format = is_fmt_write(command);
         let started = Instant::now();
         let mut child = Command::new(&command[0]);
         child.args(&command[1..]).current_dir(root);
@@ -527,8 +510,7 @@ fn execute(root: &Path, plan: &[Vec<String>], trace: &mut gate_telemetry::RunTra
             (child.status(), None)
         };
         trace.command(
-            shell_line(planned),
-            runner.name(),
+            shell_line(command),
             started,
             gate_telemetry::CommandResult {
                 exit_code: status.as_ref().ok().and_then(|s| s.code()),
@@ -561,9 +543,9 @@ fn execute(root: &Path, plan: &[Vec<String>], trace: &mut gate_telemetry::RunTra
     ExitCode::SUCCESS
 }
 
-/// Whether a command, as planned (without a runner's prefix), is [`FMT_WRITE`].
-pub(crate) fn is_fmt_write(planned: &[String]) -> bool {
-    planned
+/// Whether a planned command is [`FMT_WRITE`].
+pub(crate) fn is_fmt_write(command: &[String]) -> bool {
+    command
         .iter()
         .map(String::as_str)
         .eq(FMT_WRITE.iter().copied())
@@ -633,148 +615,10 @@ pub(crate) fn fmt_report(files: &[String]) -> String {
     out
 }
 
-/// Opt-in for running the heavy commands in an RWX sandbox instead of locally.
-/// Unset or empty keeps everything local; `rwx` sends every `cargo` command but
-/// `cargo fmt` (clippy, the test tiers) to the sandbox, so the compiles happen
-/// there rather than on this machine. `cargo fmt` stays local: it compiles
-/// nothing, and a sandbox command pays a sync.
-pub(crate) const REMOTE_ENV: &str = "DAD_REMOTE_EXEC";
-
-/// `0` stops the sandbox when `--run` finishes. By default it is left running,
-/// and `.rwx/sandbox.yml`'s `--inactivity-timeout` stops it after five idle
-/// minutes: one unit's coder and tester share their worktree's sandbox, so a
-/// stop at the end of one agent's run killed the command the other was running
-/// in it (2026-10-31: "container does not exist", "cannot exec in a stopped
-/// container"), and every run after a stop started cold.
-pub(crate) const REMOTE_KEEP_ENV: &str = "DAD_REMOTE_EXEC_KEEP";
-
-/// The sandbox definition `rwx sandbox exec` uses, relative to the root.
-pub(crate) const SANDBOX_CONFIG: &str = ".rwx/sandbox.yml";
-
-/// Where the compiling commands of a plan run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Runner {
-    Local,
-    Rwx,
-}
-
-impl Runner {
-    /// The name the telemetry records (issue #1850): `local`, or the runner's
-    /// name as `DAD_REMOTE_EXEC` gives it.
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Runner::Local => "local",
-            Runner::Rwx => "rwx",
-        }
-    }
-}
-
-/// What the RWX runner needs, probed only when it was asked for.
-#[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct Readiness {
-    pub(crate) cli: bool,
-    pub(crate) logged_in: bool,
-    pub(crate) config: bool,
-}
-
-/// Why a runner `DAD_REMOTE_EXEC` asked for was not used.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Fallback {
-    CliMissing,
-    NotLoggedIn,
-    ConfigMissing,
-    UnknownRunner,
-}
-
-impl Fallback {
-    /// The reason as the telemetry records it.
-    pub(crate) fn code(self) -> &'static str {
-        match self {
-            Fallback::CliMissing => "cli_missing",
-            Fallback::NotLoggedIn => "not_logged_in",
-            Fallback::ConfigMissing => "config_missing",
-            Fallback::UnknownRunner => "unknown_runner",
-        }
-    }
-}
-
-/// Every reason the runner asked for cannot be used; empty when none was asked
-/// for or it is ready.
-pub(crate) fn fallbacks(opt_in: Option<&str>, ready: Readiness) -> Vec<Fallback> {
-    match opt_in.map(str::trim) {
-        None | Some("") => Vec::new(),
-        Some("rwx") => [
-            (!ready.cli).then_some(Fallback::CliMissing),
-            (ready.cli && !ready.logged_in).then_some(Fallback::NotLoggedIn),
-            (!ready.config).then_some(Fallback::ConfigMissing),
-        ]
-        .into_iter()
-        .flatten()
-        .collect(),
-        Some(_) => vec![Fallback::UnknownRunner],
-    }
-}
-
-/// Where the compiling commands run, and a note for the report whenever a remote
-/// runner was asked for — including when it could not be used and the run
-/// falls back to local, so the fallback is never silent.
-pub(crate) fn choose_runner(opt_in: Option<&str>, ready: Readiness) -> (Runner, Option<String>) {
-    match opt_in.map(str::trim) {
-        None | Some("") => (Runner::Local, None),
-        Some("rwx") => {
-            let missing: Vec<&str> = fallbacks(opt_in, ready)
-                .into_iter()
-                .map(|fallback| match fallback {
-                    Fallback::CliMissing => "the `rwx` CLI is not on PATH",
-                    Fallback::NotLoggedIn => "`rwx whoami` fails (not logged in)",
-                    Fallback::ConfigMissing => "`.rwx/sandbox.yml` does not exist",
-                    Fallback::UnknownRunner => unreachable!("`rwx` is a known runner"),
-                })
-                .collect();
-            if missing.is_empty() {
-                (
-                    Runner::Rwx,
-                    Some(format!(
-                        "{REMOTE_ENV}=rwx: every cargo command but `cargo fmt` runs in an RWX sandbox"
-                    )),
-                )
-            } else {
-                (
-                    Runner::Local,
-                    Some(format!(
-                        "{REMOTE_ENV}=rwx is set, but {}, so everything runs locally",
-                        missing.join(" and ")
-                    )),
-                )
-            }
-        }
-        Some(other) => (
-            Runner::Local,
-            Some(format!(
-                "{REMOTE_ENV}={other:?} names no known runner (the only one is `rwx`), so everything runs locally"
-            )),
-        ),
-    }
-}
-
-/// What the `affected_checks.run` span records about the runner and the plan
-/// (issue #1850), before any command runs.
-pub(crate) fn run_info(
-    opt_in: Option<&str>,
-    ready: Readiness,
-    runner: Runner,
-    paths: &[String],
-    commands: usize,
-) -> gate_telemetry::RunInfo {
-    let requested = opt_in.map(str::trim).filter(|v| !v.is_empty());
-    let reasons: Vec<&str> = fallbacks(opt_in, ready)
-        .into_iter()
-        .map(Fallback::code)
-        .collect();
+/// What the `affected_checks.run` span records about the plan (issue #1850),
+/// before any command runs.
+pub(crate) fn run_info(paths: &[String], commands: usize) -> gate_telemetry::RunInfo {
     gate_telemetry::RunInfo {
-        requested: requested.unwrap_or("local").to_string(),
-        used: runner.name(),
-        fallback_reason: (!reasons.is_empty()).then(|| reasons.join(",")),
         plan: if paths.is_empty() {
             "none"
         } else if paths
@@ -786,146 +630,6 @@ pub(crate) fn run_info(
             "text"
         },
         commands,
-    }
-}
-
-/// The prefix [`for_runner`] puts in front of a command it sends to RWX.
-const RWX_PREFIX: &[&str] = &["rwx", "sandbox", "exec", "--"];
-
-/// Which runner a command of an executed plan runs on, and the command as
-/// planned, without that runner's prefix.
-pub(crate) fn runner_of(command: &[String]) -> (Runner, &[String]) {
-    if command.len() > RWX_PREFIX.len() && command.iter().zip(RWX_PREFIX).all(|(a, b)| a == b) {
-        (Runner::Rwx, &command[RWX_PREFIX.len()..])
-    } else {
-        (Runner::Local, command)
-    }
-}
-
-/// A command that compiles: any `cargo` invocation except `cargo fmt`.
-fn runs_remotely(command: &[String]) -> bool {
-    matches!(command, [cargo, sub, ..] if cargo == "cargo" && sub != "fmt")
-}
-
-/// The plan as `runner` executes it: for RWX, each command that compiles is
-/// prefixed with `rwx sandbox exec --`; every other command is unchanged.
-pub(crate) fn for_runner(runner: Runner, plan: Vec<Vec<String>>) -> Vec<Vec<String>> {
-    match runner {
-        Runner::Local => plan,
-        Runner::Rwx => plan
-            .into_iter()
-            .map(|command| {
-                if runs_remotely(&command) {
-                    let mut wrapped = argv(RWX_PREFIX);
-                    wrapped.extend(command);
-                    wrapped
-                } else {
-                    command
-                }
-            })
-            .collect(),
-    }
-}
-
-fn rwx_succeeds(root: &Path, args: &[&str]) -> bool {
-    Command::new("rwx")
-        .args(args)
-        .current_dir(root)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .map(|status| status.success())
-        .unwrap_or(false)
-}
-
-fn probe(root: &Path) -> Readiness {
-    let cli = rwx_succeeds(root, &["--version"]);
-    Readiness {
-        cli,
-        logged_in: cli && rwx_succeeds(root, &["whoami"]),
-        config: root.join(SANDBOX_CONFIG).is_file(),
-    }
-}
-
-/// Whether `rwx sandbox list` shows this checkout's sandbox as still active.
-pub(crate) fn sandbox_listed_active(listing: &str, config: &str) -> bool {
-    listing
-        .lines()
-        .any(|line| line.split_whitespace().nth(1) == Some("active") && line.contains(config))
-}
-
-/// What `rwx sandbox list` says about this checkout's sandbox after a stop.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SandboxState {
-    Stopped,
-    Active,
-    /// The listing could not be read (the CLI failed to start or exited
-    /// non-zero), so nothing says the sandbox stopped. Treated like `Active`:
-    /// it may still be billing.
-    Unknown,
-}
-
-/// Reads one `rwx sandbox list` result: `None` when the command could not be
-/// run, else its exit status and stdout. Pure, so the failure paths are tested.
-pub(crate) fn sandbox_state(listing: Option<(bool, &str)>, config: &str) -> SandboxState {
-    match listing {
-        Some((true, stdout)) if sandbox_listed_active(stdout, config) => SandboxState::Active,
-        Some((true, _)) => SandboxState::Stopped,
-        _ => SandboxState::Unknown,
-    }
-}
-
-/// Whether `--run` stops the sandbox it used: only when `DAD_REMOTE_EXEC_KEEP`
-/// says `0` (see [`REMOTE_KEEP_ENV`]).
-pub(crate) fn stops_sandbox(used_sandbox: bool, keep: Option<&str>) -> bool {
-    used_sandbox && keep.is_some_and(|v| v.trim() == "0")
-}
-
-/// Stops this checkout's sandbox. `rwx sandbox stop` has been seen to time out
-/// and leave the sandbox running (2026-10-19), so the listing is checked and
-/// the stop repeated once; a sandbox that is still active after that, or whose
-/// state could not be read, is named, because it may keep billing.
-fn stop_sandbox(root: &Path) {
-    let config = root
-        .canonicalize()
-        .unwrap_or_else(|_| root.to_path_buf())
-        .join(SANDBOX_CONFIG)
-        .to_string_lossy()
-        .into_owned();
-    for attempt in 1..=2 {
-        eprintln!("affected-checks: stopping the RWX sandbox");
-        let _ = Command::new("rwx")
-            .args(["sandbox", "stop"])
-            .current_dir(root)
-            .status();
-        let listing = Command::new("rwx")
-            .args(["sandbox", "list"])
-            .current_dir(root)
-            .output()
-            .ok()
-            .map(|out| {
-                (
-                    out.status.success(),
-                    String::from_utf8_lossy(&out.stdout).into_owned(),
-                )
-            });
-        let state = sandbox_state(
-            listing.as_ref().map(|(ok, text)| (*ok, text.as_str())),
-            &config,
-        );
-        match (state, attempt) {
-            (SandboxState::Stopped, _) => return,
-            (SandboxState::Active, 2) => eprintln!(
-                "affected-checks: the RWX sandbox for {config} is still active; \
-                 stop it with `rwx sandbox stop` (it is billed while active)"
-            ),
-            (SandboxState::Unknown, 2) => eprintln!(
-                "affected-checks: could not read `rwx sandbox list`, so nothing confirms the \
-                 RWX sandbox for {config} stopped; check `rwx sandbox list` and stop it with \
-                 `rwx sandbox stop` if it is listed (it is billed while active)"
-            ),
-            _ => {}
-        }
     }
 }
 
@@ -990,19 +694,10 @@ pub(crate) fn run(root: &Path, args: &[String]) -> ExitCode {
                     return ExitCode::FAILURE;
                 }
                 // A `--run` that never got to its commands is still a run:
-                // failed, with no command. The runner is not probed for it.
-                let opt_in = std::env::var(REMOTE_ENV).ok();
+                // failed, with no command.
                 let mut trace = gate_telemetry::RunTrace::start(
                     began,
                     gate_telemetry::RunInfo {
-                        requested: opt_in
-                            .as_deref()
-                            .map(str::trim)
-                            .filter(|v| !v.is_empty())
-                            .unwrap_or("local")
-                            .to_string(),
-                        used: Runner::Local.name(),
-                        fallback_reason: None,
                         plan: "unknown",
                         commands: 0,
                     },
@@ -1016,28 +711,13 @@ pub(crate) fn run(root: &Path, args: &[String]) -> ExitCode {
         explicit.dedup();
         ("as given".to_string(), explicit)
     };
-    let opt_in = std::env::var(REMOTE_ENV).ok();
-    let ready = match opt_in.as_deref().map(str::trim) {
-        Some("rwx") => probe(root),
-        _ => Readiness::default(),
-    };
-    let (runner, note) = choose_runner(opt_in.as_deref(), ready);
-    let plan = for_runner(runner, plan(&paths));
-    print!("{}", render_with(&origin, &paths, &plan, note.as_deref()));
+    let plan = plan(&paths);
+    print!("{}", render(&origin, &paths, &plan));
     if execute_plan {
         use std::io::Write;
         let _ = std::io::stdout().flush();
-        let mut trace = gate_telemetry::RunTrace::start(
-            began,
-            run_info(opt_in.as_deref(), ready, runner, &paths, plan.len()),
-        );
+        let mut trace = gate_telemetry::RunTrace::start(began, run_info(&paths, plan.len()));
         let status = execute(root, &plan, &mut trace);
-        let used_sandbox = plan
-            .iter()
-            .any(|c| c.first().map(String::as_str) == Some("rwx"));
-        if stops_sandbox(used_sandbox, std::env::var(REMOTE_KEEP_ENV).ok().as_deref()) {
-            stop_sandbox(root);
-        }
         return send_trace(status, trace);
     }
     ExitCode::SUCCESS
@@ -1223,13 +903,13 @@ mod tests {
     #[test]
     fn no_change_runs_nothing() {
         assert!(commands(&[]).is_empty());
-        assert!(render("against origin/main", &[]).contains("nothing to run"));
+        assert!(render("against origin/main", &[], &[]).contains("nothing to run"));
     }
 
     #[test]
     fn the_report_is_a_shell_script_whose_commands_are_the_plan() {
         let changed = paths(&["CLAUDE.md", "docs/x.md"]);
-        let report = render("as given", &changed);
+        let report = render("as given", &changed, &plan(&changed));
         let lines: Vec<&str> = report.lines().filter(|l| !l.starts_with('#')).collect();
         assert_eq!(lines, commands(&changed));
         assert!(report.contains("#   CLAUDE.md"));
@@ -1275,7 +955,7 @@ mod tests {
         // A changed path, and a `--base` value, each carrying a newline and a
         // command: printed raw, `touch pwned` would be a line of the script.
         let changed = paths(&["docs/x.md\ntouch pwned\n#", "CLAUDE.md"]);
-        let report = render("against x\rtouch pwned2\n", &changed);
+        let report = render("against x\rtouch pwned2\n", &changed, &plan(&changed));
         let lines: Vec<&str> = report
             .split(['\n', '\r'])
             .filter(|l| !l.is_empty() && !l.starts_with('#'))
@@ -1813,242 +1493,12 @@ mod tests {
         }
     }
 
-    // --- the opt-in RWX runner ---------------------------------------------
-
-    fn ready() -> Readiness {
-        Readiness {
-            cli: true,
-            logged_in: true,
-            config: true,
-        }
-    }
-
-    #[test]
-    fn unset_or_empty_opt_in_runs_locally_without_a_note() {
-        for opt_in in [None, Some(""), Some("  ")] {
-            assert_eq!(
-                choose_runner(opt_in, ready()),
-                (Runner::Local, None),
-                "{opt_in:?}"
-            );
-        }
-    }
-
-    #[test]
-    fn rwx_opt_in_with_everything_ready_runs_in_the_sandbox_and_says_so() {
-        let (runner, note) = choose_runner(Some("rwx"), ready());
-        assert_eq!(runner, Runner::Rwx);
-        assert!(note.expect("a note").contains("RWX sandbox"));
-    }
-
-    #[test]
-    fn rwx_opt_in_falls_back_to_local_and_names_what_is_missing() {
-        for (readiness, missing) in [
-            (
-                Readiness {
-                    cli: false,
-                    ..ready()
-                },
-                "not on PATH",
-            ),
-            (
-                Readiness {
-                    logged_in: false,
-                    ..ready()
-                },
-                "not logged in",
-            ),
-            (
-                Readiness {
-                    config: false,
-                    ..ready()
-                },
-                "does not exist",
-            ),
-        ] {
-            let (runner, note) = choose_runner(Some("rwx"), readiness);
-            assert_eq!(runner, Runner::Local, "{missing}");
-            let note = note.expect("a fallback is never silent");
-            assert!(
-                note.contains(missing) && note.contains("runs locally"),
-                "{note}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_missing_cli_is_not_also_reported_as_a_failed_login() {
-        let (_, note) = choose_runner(Some("rwx"), Readiness::default());
-        let note = note.expect("a note");
-        assert!(note.contains("not on PATH"), "{note}");
-        assert!(!note.contains("not logged in"), "{note}");
-    }
-
-    #[test]
-    fn an_unknown_runner_runs_locally_and_says_so() {
-        let (runner, note) = choose_runner(Some("buildkite"), ready());
-        assert_eq!(runner, Runner::Local);
-        assert!(note.expect("a note").contains("names no known runner"));
-    }
-
-    #[test]
-    fn rwx_wraps_every_cargo_command_but_fmt() {
-        let full = for_runner(Runner::Rwx, FULL_GATES.iter().map(|c| argv(c)).collect());
-        let lines: Vec<String> = full.iter().map(|c| shell_line(c)).collect();
-        assert_eq!(lines[0], "cargo fmt -- -l");
-        assert_eq!(lines[1], "cargo fmt --check");
-        assert!(
-            lines[2].starts_with("rwx sandbox exec -- cargo clippy "),
-            "{}",
-            lines[2]
-        );
-        assert_eq!(lines[3], "rwx sandbox exec -- cargo test-fast");
-
-        let prefix = argv(&["rwx", "sandbox", "exec", "--"]);
-        let text = for_runner(Runner::Rwx, plan(&paths(&["docs/quick-start.md"])));
-        assert!(!text.is_empty());
-        for command in &text {
-            assert_eq!(command[..prefix.len()], prefix[..], "{command:?}");
-            assert_eq!(
-                command[prefix.len()..prefix.len() + 2],
-                argv(&["cargo", "nextest"])[..]
-            );
-        }
-    }
-
-    #[test]
-    fn the_sandbox_is_left_running_unless_keep_says_0() {
-        assert!(!stops_sandbox(true, None));
-        assert!(!stops_sandbox(true, Some("1")));
-        assert!(!stops_sandbox(true, Some("")));
-        assert!(stops_sandbox(true, Some("0")));
-        assert!(stops_sandbox(true, Some(" 0\n")));
-        assert!(!stops_sandbox(false, Some("0")));
-    }
-
-    #[test]
-    fn a_listing_that_cannot_be_read_is_not_a_stopped_sandbox() {
-        let config = "/w/.rwx/sandbox.yml";
-        let active = "RUN  STATUS  CONFIG  BRANCH\nabc  active  /w/.rwx/sandbox.yml  rwx\n";
-        assert_eq!(
-            sandbox_state(Some((true, active)), config),
-            SandboxState::Active
-        );
-        assert_eq!(
-            sandbox_state(Some((true, "No sandbox sessions found.\n")), config),
-            SandboxState::Stopped
-        );
-        assert_eq!(
-            sandbox_state(Some((false, "")), config),
-            SandboxState::Unknown
-        );
-        assert_eq!(
-            sandbox_state(Some((false, active)), config),
-            SandboxState::Unknown
-        );
-        assert_eq!(sandbox_state(None, config), SandboxState::Unknown);
-    }
-
-    #[test]
-    fn local_leaves_the_plan_unchanged() {
-        let local = plan(&paths(&["src/ui.rs"]));
-        assert_eq!(for_runner(Runner::Local, local.clone()), local);
-    }
-
-    /// Issue #1850: the run span's runner attributes, for `local`, `rwx` and
-    /// each way a requested runner falls back.
-    #[test]
-    fn the_run_span_says_which_runner_was_asked_for_and_which_ran() {
-        let code = paths(&["src/ui.rs"]);
-        let info = |opt_in: Option<&str>, ready: Readiness| {
-            let (runner, _) = choose_runner(opt_in, ready);
-            let info = run_info(opt_in, ready, runner, &code, 3);
-            (info.requested, info.used, info.fallback_reason)
-        };
-        /// `DAD_REMOTE_EXEC`, the readiness, and the expected requested, used
-        /// and fallback reason.
-        type Case<'a> = (
-            Option<&'a str>,
-            Readiness,
-            (&'a str, &'a str, Option<&'a str>),
-        );
-        let cases: &[Case] = &[
-            (None, Readiness::default(), ("local", "local", None)),
-            (Some("  "), Readiness::default(), ("local", "local", None)),
-            (Some("rwx"), ready(), ("rwx", "rwx", None)),
-            (
-                Some(" rwx "),
-                Readiness {
-                    cli: false,
-                    logged_in: false,
-                    config: false,
-                },
-                ("rwx", "local", Some("cli_missing,config_missing")),
-            ),
-            (
-                Some("rwx"),
-                Readiness {
-                    logged_in: false,
-                    ..ready()
-                },
-                ("rwx", "local", Some("not_logged_in")),
-            ),
-            (
-                Some("rwx"),
-                Readiness {
-                    config: false,
-                    ..ready()
-                },
-                ("rwx", "local", Some("config_missing")),
-            ),
-            (
-                Some("buildkite"),
-                ready(),
-                ("buildkite", "local", Some("unknown_runner")),
-            ),
-        ];
-        for (opt_in, ready, (requested, used, reason)) in cases {
-            let (got_requested, got_used, got_reason) = info(*opt_in, *ready);
-            assert_eq!(
-                (got_requested.as_str(), got_used, got_reason.as_deref()),
-                (*requested, *used, *reason),
-                "{opt_in:?} {ready:?}"
-            );
-        }
-    }
-
     #[test]
     fn the_run_span_says_which_plan_ran() {
-        let kind = |list: &[&str]| {
-            run_info(None, Readiness::default(), Runner::Local, &paths(list), 0).plan
-        };
+        let kind = |list: &[&str]| run_info(&paths(list), 0).plan;
         assert_eq!(kind(&[]), "none");
         assert_eq!(kind(&["docs/telemetry.md"]), "text");
         assert_eq!(kind(&["docs/telemetry.md", "src/ui.rs"]), "full");
-    }
-
-    #[test]
-    fn a_command_span_names_the_command_as_planned_and_where_it_ran() {
-        let planned = plan(&paths(&["src/ui.rs"]));
-        let executed = for_runner(Runner::Rwx, planned.clone());
-        let split: Vec<(Runner, &[String])> = executed.iter().map(|c| runner_of(c)).collect();
-        assert_eq!(
-            split[0],
-            (Runner::Local, planned[0].as_slice()),
-            "the formatting step stays local"
-        );
-        assert_eq!(
-            split[1],
-            (Runner::Local, planned[1].as_slice()),
-            "cargo fmt stays local"
-        );
-        assert_eq!(split[2], (Runner::Rwx, planned[2].as_slice()));
-        assert_eq!(split[3], (Runner::Rwx, planned[3].as_slice()));
-        assert_eq!(
-            runner_of(&argv(RWX_PREFIX)),
-            (Runner::Local, argv(RWX_PREFIX).as_slice()),
-            "a bare prefix wraps no command"
-        );
     }
 
     /// Issue #1850: `execute` records one span per command it runs, with the
@@ -2058,13 +1508,7 @@ mod tests {
     fn execute_records_a_span_per_command_it_runs() {
         let mut trace = gate_telemetry::RunTrace::start(
             gate_telemetry::Began::now(),
-            run_info(
-                None,
-                Readiness::default(),
-                Runner::Local,
-                &paths(&["src/ui.rs"]),
-                3,
-            ),
+            run_info(&paths(&["src/ui.rs"]), 3),
         );
         let plan = vec![argv(&["true"]), argv(&["false"]), argv(&["true"])];
         let root = std::env::temp_dir();
@@ -2094,11 +1538,10 @@ mod tests {
         );
     }
 
-    /// Issue #2074: the full plan formats before it checks, the formatting
-    /// step is recognised whichever runner the plan was rewritten for, and it
-    /// stays local, so the sandbox syncs the formatted tree.
+    /// Issue #2074: the full plan formats before it checks, and the formatting
+    /// step is recognised.
     #[test]
-    fn the_full_plan_formats_locally_before_it_checks_formatting() {
+    fn the_full_plan_formats_before_it_checks_formatting() {
         let planned = plan(&paths(&["src/ui.rs"]));
         assert!(is_fmt_write(&planned[0]));
         assert_eq!(shell_line(&planned[1]), "cargo fmt --check");
@@ -2107,10 +1550,6 @@ mod tests {
             1,
             "the formatting step runs once"
         );
-        let executed = for_runner(Runner::Rwx, planned);
-        let (runner, as_planned) = runner_of(&executed[0]);
-        assert_eq!(runner, Runner::Local);
-        assert!(is_fmt_write(as_planned));
         assert!(!is_fmt_write(&argv(&["cargo", "fmt", "--check"])));
         assert!(!is_fmt_write(&argv(&[
             "cargo", "fmt", "--", "-l", "--check"
@@ -2185,29 +1624,5 @@ mod tests {
              affected-checks:   src/ui.rs\n\
              affected-checks:   src/a\\nb.rs\n"
         );
-    }
-
-    #[test]
-    fn the_report_prints_the_note_and_exactly_the_commands_it_executes() {
-        let changed = paths(&["src/ui.rs"]);
-        let wrapped = for_runner(Runner::Rwx, plan(&changed));
-        let report = render_with("as given", &changed, &wrapped, Some("remote note"));
-        assert!(report.contains("# remote note\n"), "{report}");
-        let printed: Vec<&str> = report.lines().filter(|l| !l.starts_with('#')).collect();
-        let expected: Vec<String> = wrapped.iter().map(|c| shell_line(c)).collect();
-        assert_eq!(printed, expected);
-    }
-
-    #[test]
-    fn the_sandbox_listing_is_read_for_this_checkouts_config_only() {
-        let listing = "RUN      STATUS     CONFIG                    BRANCH\n\
-                       01a1     active     /w/a/.rwx/sandbox.yml rwx\n\
-                       01b2     stopped    /w/b/.rwx/sandbox.yml rwx\n";
-        assert!(sandbox_listed_active(listing, "/w/a/.rwx/sandbox.yml"));
-        assert!(!sandbox_listed_active(listing, "/w/b/.rwx/sandbox.yml"));
-        assert!(!sandbox_listed_active(
-            "No sandbox sessions found.\n",
-            "/w/a/.rwx/sandbox.yml"
-        ));
     }
 }

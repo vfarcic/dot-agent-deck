@@ -183,8 +183,7 @@ copying them. Add the tests covering what you touched, found via
 tests/CATALOG.md, the #[spec] annotations or `cargo xtask list-tests`, and NAMED in your report,
 including `cargo test-e2e-live <filter>` for any lane-2 test you change or whose covered code you
 change. There is NO full-tier obligation before the PR: do not run `cargo test-e2e` in full; CI's
-e2e-deterministic job (or, with .github/ci-backend at rwx, the RWX: linux status) runs lane 1 on
-every PR, so read that run rather than reproducing it. Run
+e2e-deterministic job runs lane 1 on every PR, so read that run rather than reproducing it. Run
 `cargo xtask linkage-check` when you touch anything under tests/ or a #[spec] test.
 
 A test or check that goes red while you work is in scope under CLAUDE.md rule 6, whoever caused it
@@ -290,7 +289,7 @@ The draw is weighted by file size, and skips every file an open PR or a running 
   .claude/skills/code-cleanup/find-targets.sh tests --file <src file> --re '<function>' -- -E '<the surviving tests>'
   ```
 
-  Each mutant costs an incremental build and a test run, so keep `--re` to the function the test covers, and pass `--lib` before `-E` when the tests are a `#[cfg(test)]` module: on 2026-10-22 one function of `src/osc52.rs` gave 39 mutants and each of the two runs took about 41 minutes on the dev box. Run it through the wrapper rather than calling `cargo mutants` yourself with `--jobs`: each job is a separate full rebuild and link, and on 2026-10-27 a unit's `cargo mutants -j 5` drove the shared box's load to 80, mostly disk wait. When `DAD_REMOTE_EXEC=rwx` is set, run the wrapper in the RWX sandbox, which installs the pinned cargo-mutants (`rwx sandbox exec -- .claude/skills/code-cleanup/find-targets.sh tests …`), and the other cargo commands this step runs as `rwx sandbox exec -- <command>` too, as [`docs/develop/rwx.md`](../../../docs/develop/rwx.md) says.
+  Each mutant costs an incremental build and a test run, so keep `--re` to the function the test covers, and pass `--lib` before `-E` when the tests are a `#[cfg(test)]` module: on 2026-10-22 one function of `src/osc52.rs` gave 39 mutants and each of the two runs took about 41 minutes on the dev box. Run it through the wrapper rather than calling `cargo mutants` yourself with `--jobs`: each job is a separate full rebuild and link, and on 2026-10-27 a unit's `cargo mutants -j 5` drove the shared box's load to 80, mostly disk wait.
 
   **On macOS, keep the nextest filter to the module's own tests, and read which test killed each mutant before trusting a `caught`.** Each mutant's rebuild writes fresh executables, and lib tests that launch them can time out on macOS's first-launch scan (#2183), so a run against the whole lib suite reports kills that are noise: in PR #2287, deleting a `DashboardConfig::get_field` arm read as caught by seven `hook_binary` and `opencode_manage` tests and by nothing in `config`. A filter such as `-E 'test(/^config::/)'` cannot hide a survivor, only overstate one, so check each survivor against the wider suite afterwards, with `--no-fail-fast` and the failing tests' names in its log. `--lib` after `--` narrows only the test run, not the build: each mutant still built every target, 6–10 minutes per mutant on the dev box, where a direct `cargo mutants … -C --lib` (still without `--jobs`) took about 70 s. `-C --lib` alone builds no integration test, so name each one the run needs with `-C --test=<name>`, as #2287's cross-check did.
 

@@ -1389,7 +1389,7 @@ pub static RECORDED_RELEASES: [RecordedRelease<'static>; 6] = [
     // <= 58.4 ms); six deletes leave no placeholder. All nineteen Q32
     // sequences match 2.1.312, and the nine menu size/palette sets read as
     // 2.1.317's do (63/63 screens in the fast replay). Real push replay, run
-    // in an RWX sandbox (16 cores, load average 6.52 at its start, from its
+    // in a cloud sandbox (16 cores, load average 6.52 at its start, from its
     // own build), so not comparable with 2.1.317's run: this release's traces
     // at most 87.5 us added hold and 3.39 ms scanner CPU per generation; over
     // the run's 144 recorded-trace rows the aggregate p99 66.1 us and at most

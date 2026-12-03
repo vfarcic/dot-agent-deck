@@ -63,7 +63,7 @@ on:
   # so `gh workflow run ci.yml --ref <branch>` with no `-f` still runs every
   # job. They exist so an agent's pre-PR sweep can drop the halves it already
   # has: `build_macos=false` when its gates ran on macOS, and
-  # `linux_jobs=false` when its Linux half ran on RWX (`rwx run .rwx/ci.yml`).
+  # `linux_jobs=false` for `build-macos` alone.
   # The inputs are read only on this event; every other event ignores them.
   workflow_dispatch:
     inputs:
@@ -72,7 +72,7 @@ on:
         type: boolean
         default: true
       linux_jobs:
-        description: Run the Linux jobs, cross-version included. false skips them, for a sweep whose Linux half ran with `rwx run .rwx/ci.yml`.
+        description: Run the Linux jobs, cross-version included. false skips them, for a sweep that needs only build-macos.
         type: boolean
         default: true
 
@@ -197,59 +197,14 @@ jobs:
       devbox_only: ${{ steps.detect.outputs.devbox_only }}
       flake_only: ${{ steps.detect.outputs.flake_only }}
       binary: ${{ steps.detect.outputs.binary }}
-      linux_backend: ${{ steps.backend.outputs.linux_backend }}
+      # Issue #2090: `false` only on a manual run with `linux_jobs=false`. Not
+      # `inputs.linux_jobs` alone, which is empty on every other event.
+      linux_jobs: ${{ github.event_name != 'workflow_dispatch' || inputs.linux_jobs }}
       dad_version: ${{ steps.version.outputs.dad_version }}
     steps:
-      # Which system runs the Linux jobs for a PULL REQUEST:
-      # `.github/ci-backend` says `rwx` or `gha`, read at the commit under
-      # test. Only pull requests move to RWX; a push to `main` always runs here,
-      # so post-merge verification does not depend on RWX credits or uptime.
-      # Anything other than `rwx` — a missing file, an API error, another word —
-      # means `gha`, the side that needs nothing outside this repository.
-      - id: backend
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          # The PR's HEAD, not `github.sha` (the merge commit): RWX reads the
-          # file at the head, and both sides must make the same choice. Read
-          # at the merge commit, a PR cut before `main` switched to `rwx`
-          # would make GHA skip its Linux jobs while RWX, reading `gha` at
-          # the head, skipped its own, and nothing would run.
-          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          # The base branch's copy as well (2026-12-01, PR #2633): a pull
-          # request runs on RWX only when BOTH its head and its base say
-          # `rwx`. Read at the head alone, a branch cut while `main` said `rwx`
-          # (or one that sets the file itself) would skip the required Linux
-          # jobs here once `RWX: linux` is no longer required, and merge with
-          # no Linux test run at all. Turning RWX on therefore takes effect
-          # from the pull request after the one that flips `main`.
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          EVENT: ${{ github.event_name }}
-          # Issue #2090: on a manual run, `linux_jobs=false` means the Linux
-          # half ran on RWX already, which is what `rwx` means here, so every
-          # job that skips for an RWX-owned pull request skips for it too.
-          # Empty on every other event. (Not `event == ... && inputs.x || ''`:
-          # a boolean `false` is falsy there and would come out empty.)
-          LINUX_JOBS: ${{ inputs.linux_jobs }}
-        run: |
-          backend=gha
-          if [ "$EVENT" = pull_request ]; then
-            file=$(gh api -H 'Accept: application/vnd.github.raw' \
-              "repos/$REPO/contents/.github/ci-backend?ref=$SHA" 2>/dev/null \
-              | tr -d '[:space:]' || true)
-            base=$(gh api -H 'Accept: application/vnd.github.raw' \
-              "repos/$REPO/contents/.github/ci-backend?ref=$BASE_SHA" 2>/dev/null \
-              | tr -d '[:space:]' || true)
-            [ "$file" = rwx ] && [ "$base" = rwx ] && backend=rwx
-          fi
-          if [ "$EVENT" = workflow_dispatch ] && [ "$LINUX_JOBS" = false ]; then
-            backend=rwx
-          fi
-          echo "linux_backend=$backend" | tee -a "$GITHUB_OUTPUT"
-      # The path classification lives in scripts/ci-changes.sh, which
-      # `.rwx/ci.yml` runs too, so the two CI systems skip the same jobs for the
-      # same change. Its header has the reasoning for each output. The
-      # `version` step below runs scripts/latest-release-version.sh.
+      # The path classification lives in scripts/ci-changes.sh, whose header
+      # has the reasoning for each output. The `version` step below runs
+      # scripts/latest-release-version.sh.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
@@ -272,8 +227,7 @@ jobs:
             # empty list, which it reads as "unknown" and answers with the
             # full matrix, rather than failing this job and with it every job
             # that `needs` it.
-            # A renamed file counts by its old path too (`previous_filename`),
-            # as `.rwx/ci.yml`'s `git diff --no-renames` list does.
+            # A renamed file counts by its old path too (`previous_filename`).
             files=$(gh api "repos/$REPO/pulls/$PR_NUMBER/files" --paginate --jq '.[] | .filename, (.previous_filename // empty)' || true)
           fi
           printf '%s' "$files" | scripts/ci-changes.sh "$EVENT" "${PR_AUTHOR:-}" | tee -a "$GITHUB_OUTPUT"
@@ -291,16 +245,11 @@ jobs:
       # would download. A failure fails this job, and with it the
       # run, rather than sending every build down the placeholder path. It
       # runs only when a job here will build (the same conditions those jobs
-      # carry), so an RWX-owned or lock-only PR cannot go red over a tag it
-      # would not use. `linux_backend` reads `rwx` on a pull request, where
-      # `build-macos` does not run, and on a manual run with
-      # `linux_jobs=false` (issue #2090), where `build-macos` runs only when
-      # `build_macos` is on: so under `rwx` the lookup runs for that one case.
-      # `.rwx/ci.yml`'s `backend`
-      # task runs the same script for RWX, and `.rwx/sandbox.yml`'s `version`
-      # task for the sandbox (issue #2052).
+      # carry), so a lock-only PR cannot go red over a tag it would not use. On
+      # a manual run with `linux_jobs=false` (issue #2090), `build-macos` runs
+      # only when `build_macos` is on.
       - id: version
-        if: steps.detect.outputs.devbox_only != 'true' && steps.detect.outputs.flake_only != 'true' && (steps.backend.outputs.linux_backend != 'rwx' || (github.event_name == 'workflow_dispatch' && inputs.build_macos))
+        if: steps.detect.outputs.devbox_only != 'true' && steps.detect.outputs.flake_only != 'true' && (github.event_name != 'workflow_dispatch' || inputs.linux_jobs || inputs.build_macos)
         env:
           REPO: ${{ github.repository }}
         run: |
@@ -318,7 +267,7 @@ jobs:
   # needs only Node + pnpm, so it starts (and fails) fast.
   desktop-web:
     needs: changes
-    if: needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && needs.changes.outputs.linux_backend != 'rwx'
+    if: needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && needs.changes.outputs.linux_jobs != 'false'
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -335,7 +284,7 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
           version: 12.9.0
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 26
           cache: pnpm
@@ -398,7 +347,7 @@ jobs:
   # touch the bundle this job builds.
   desktop-browser:
     needs: changes
-    if: needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && needs.changes.outputs.linux_backend != 'rwx'
+    if: needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && needs.changes.outputs.linux_jobs != 'false'
     runs-on: ubuntu-latest
     # NOT a measured runner wall clock — this job's own first run is the first
     # measurement, so this is derived rather than observed. Measured on a warm
@@ -430,7 +379,7 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
           version: 12.9.0
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 26
           cache: pnpm
@@ -533,10 +482,7 @@ jobs:
       # rather than rose), so it would most likely repeat it — issue #1934's
       # prefetch step below retries from the next mirror instead; Playwright's
       # container image, which would move the trust to that image and need
-      # another pin kept in lockstep with `@playwright/test`. `.rwx/ci.yml`'s
-      # copy of this job has no cache because it has not needed one: in the 57
-      # RWX runs of that task on those two days it took 407–441 s, and the two
-      # whose logs were read fetched its .debs (195 MB on that image) in 1–2 s.
+      # another pin kept in lockstep with `@playwright/test`.
       - name: Compute the .deb cache key
         id: debs-key
         run: |
@@ -643,8 +589,7 @@ jobs:
       # that makes it an error, and it is fast enough to run before the browsers
       # are launched.
       - run: pnpm test:browser:types
-      # 20, the bound RWX's `desktop-browser` task already has. It was 15 until
-      # 2026-12-01: the twelve latest green `main` runs (2026-11-30 and 12-01)
+      # It was 15 until 2026-12-01: the twelve latest green `main` runs (2026-11-30 and 12-01)
       # took 8.7–13.4 min for this step, and run 46749391616's first attempt
       # was still passing tests, at 729 of 761, when the 15 ran out: a slow
       # runner, not a hang. Re-measure before lowering it.
@@ -706,7 +651,7 @@ jobs:
   # point: the handshake it checks has two ends.
   desktop-driver:
     needs: changes
-    if: needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && needs.changes.outputs.linux_backend != 'rwx'
+    if: needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && needs.changes.outputs.linux_jobs != 'false'
     runs-on: ubuntu-latest
     # Measured once, on run 36231844544 (a workflow_dispatch of this job's own
     # branch, cold rust-cache): 6m55s end to end — the app's `tauri build`
@@ -741,7 +686,7 @@ jobs:
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6
         with:
           version: 12.9.0
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 26
           cache: pnpm
@@ -858,7 +803,7 @@ jobs:
   # aggregator, so the required context keeps its name and its meaning.
   fmt:
     needs: changes
-    if: needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && needs.changes.outputs.linux_backend != 'rwx'
+    if: needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && needs.changes.outputs.linux_jobs != 'false'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -872,7 +817,7 @@ jobs:
 
   clippy:
     needs: changes
-    if: needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && needs.changes.outputs.linux_backend != 'rwx'
+    if: needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && needs.changes.outputs.linux_jobs != 'false'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -955,7 +900,7 @@ jobs:
 
   build-release:
     needs: changes
-    if: needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && needs.changes.outputs.linux_backend != 'rwx'
+    if: needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && needs.changes.outputs.linux_jobs != 'false'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -986,7 +931,7 @@ jobs:
 
   test:
     needs: changes
-    if: needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && needs.changes.outputs.linux_backend != 'rwx'
+    if: needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && needs.changes.outputs.linux_jobs != 'false'
     runs-on: ubuntu-latest
     env:
       # Issue #326: see the `changes` job's `version` step.
@@ -1001,7 +946,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}  # see the cache note above `jobs:`
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
         with:
           tool: cargo-nextest@0.9.149
       # The Pi extension's Node suites run from the fast tier
@@ -1009,7 +954,7 @@ jobs:
       # in src/orchestrator_ext.rs) and need a Node that strips TypeScript types
       # (23.6+); with an older one they print `SKIP:` and pass. Same major as
       # the desktop jobs and devbox.json.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 26
       # Issue #1708 — the Pi extension's type gate, which until then ran
@@ -1108,13 +1053,11 @@ jobs:
   # stable; requiring it is a `REQUIRED_CHECKS` change made with
   # `scripts/apply-branch-protection.sh`, not something a PR does. On `main` a
   # red here still turns the run red, which `tag-release.yml` refuses to
-  # release, so `notify-main-red` lists it. With `.github/ci-backend` at `rwx` a
-  # pull request runs it as `.rwx/release-lib.yml` instead, a run of its own
-  # because a task in `.rwx/ci.yml` would be part of the required `RWX: linux`.
+  # release, so `notify-main-red` lists it.
   # docs/develop/release-lib-tier.md has the rest.
   release-lib:
     needs: changes
-    if: needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && needs.changes.outputs.linux_backend != 'rwx'
+    if: needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && needs.changes.outputs.linux_jobs != 'false'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     env:
@@ -1134,11 +1077,11 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: false
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
         with:
           tool: cargo-nextest@0.9.149
       # The Pi extension's Node suites in the lib tier, as in `test`.
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 26
       # The desktop crate's Linux build deps — the comment on `clippy`'s copy of
@@ -1162,9 +1105,7 @@ jobs:
   # counts as passing, exactly as it counted the single job before the split.
   build:
     needs: [changes, fmt, clippy, build-release, test]
-    # Skipped, which the ruleset counts as passing, when `.rwx/ci.yml` runs
-    # these jobs instead; RWX's own check is then the one that must pass.
-    if: always() && needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && needs.changes.outputs.linux_backend != 'rwx'
+    if: always() && needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && needs.changes.outputs.linux_jobs != 'false'
     runs-on: ubuntu-latest
     steps:
       - env:
@@ -1267,7 +1208,7 @@ jobs:
   # instead of ~20.
   e2e-build:
     needs: changes
-    if: needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && needs.changes.outputs.linux_backend != 'rwx'
+    if: needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && needs.changes.outputs.linux_jobs != 'false'
     runs-on: ubuntu-latest
     env:
       # NO debug info in the e2e build, unlike the `test` job's line tables.
@@ -1297,7 +1238,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}  # see the cache note above `jobs:`
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
         with:
           tool: cargo-nextest@0.9.149
       # The same Linux deps `clippy` installs, for the same reason: the archive
@@ -1332,7 +1273,7 @@ jobs:
 
   e2e:
     needs: [changes, e2e-build]
-    if: needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && needs.changes.outputs.linux_backend != 'rwx'
+    if: needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && needs.changes.outputs.linux_jobs != 'false'
     runs-on: ubuntu-latest
     # HOW THIS NUMBER WAS PICKED, and what it is not. It is NOT a measured
     # runner wall clock: nobody has ever run this tier on a GitHub runner, so
@@ -1370,7 +1311,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1
         with:
           toolchain: 1.99.1
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
         with:
           tool: cargo-nextest@0.9.149
       # The desktop crate's test binaries link these libraries at run time.
@@ -1388,7 +1329,7 @@ jobs:
       # other test and skips it. DAD_E2E_REQUIRE_PINNED_OPENCODE below turns a
       # missing binary into a failure rather than a skip.
       - if: matrix.shard != 'version'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 26
       - if: matrix.shard != 'version'
@@ -1436,7 +1377,7 @@ jobs:
       #
       # What each shard selects — the `tests/e2e_*.rs` binaries and the
       # `e2e_only…` modules, not the fast tier again — is in
-      # `scripts/e2e-shard.sh`, which `.rwx/ci.yml` calls too (issue #2091).
+      # `scripts/e2e-shard.sh` (issue #2091).
       - env:
           SHARD: ${{ matrix.shard }}
           # Issue #2051: see the OpenCode install step above.
@@ -1464,9 +1405,7 @@ jobs:
   # build and every shard are.
   e2e-deterministic:
     needs: [changes, e2e-build, e2e]
-    # Skipped, which the ruleset counts as passing, when `.rwx/ci.yml` runs
-    # these jobs instead; RWX's own check is then the one that must pass.
-    if: always() && needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && needs.changes.outputs.linux_backend != 'rwx'
+    if: always() && needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && needs.changes.outputs.linux_jobs != 'false'
     runs-on: ubuntu-latest
     steps:
       - env:
@@ -1496,13 +1435,9 @@ jobs:
   # with `scripts/apply-branch-protection.sh`, not something a PR can do.
   cross-version:
     needs: changes
-    # Stays on GitHub Actions whatever `.github/ci-backend` says: its harness
-    # contains the builds in unprivileged bubblewrap namespaces, and inside an
-    # RWX task bwrap cannot set up the network namespace (measured 2026-10-22:
-    # `bwrap: loopback: Failed RTM_NEWADDR: Operation not permitted`).
     # A manual run with `linux_jobs=false` skips it with the other Linux jobs
-    # (issue #2090): RWX cannot run it, and the pull request runs it anyway.
-    if: needs.changes.outputs.binary == 'true' && (github.event_name != 'workflow_dispatch' || inputs.linux_jobs)
+    # (issue #2090): the pull request runs it anyway.
+    if: needs.changes.outputs.binary == 'true' && needs.changes.outputs.linux_jobs != 'false'
     runs-on: ubuntu-latest
     # A cold build of one binary plus both directions' scenarios, each bounded
     # by the harness's own `--run-timeout-secs` (1200 by default).
@@ -1671,7 +1606,7 @@ jobs:
   # runner with CC and AR unset is enough (verified).
   windows-cross-check:
     needs: changes
-    if: needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && needs.changes.outputs.linux_backend != 'rwx'
+    if: needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && needs.changes.outputs.linux_jobs != 'false'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -1797,7 +1732,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           save-if: ${{ github.ref == 'refs/heads/main' }}  # see the cache note above `jobs:`
-      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
         with:
           tool: cargo-nextest@0.9.149
       - run: cargo build
@@ -1951,13 +1886,13 @@ jobs:
       # failure fails the job.
       - id: nextest
         continue-on-error: true
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
         with:
           tool: cargo-nextest@0.9.149
       - if: steps.nextest.outcome == 'failure'
         run: sleep 60
       - if: steps.nextest.outcome == 'failure'
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2
+        uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
         with:
           tool: cargo-nextest@0.9.149
       # `--workspace` (issue #489), for the reason spelled out on the
@@ -2032,7 +1967,7 @@ jobs:
   # `cargo audit` reads Cargo.lock, which a devbox-only PR cannot touch.
   security:
     needs: changes
-    if: needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && needs.changes.outputs.linux_backend != 'rwx'
+    if: needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.flake_only != 'true' && needs.changes.outputs.linux_jobs != 'false'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -2084,7 +2019,7 @@ jobs:
   # from-source release build of the whole crate.
   nix:
     needs: changes
-    if: needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.linux_backend != 'rwx'
+    if: needs.changes.outputs.devbox_only != 'true' && needs.changes.outputs.linux_jobs != 'false'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -2209,7 +2144,7 @@ jobs:
   # unvalidated; add a macos-latest leg if that gap starts to bite.
   devbox:
     needs: changes
-    if: needs.changes.outputs.linux_backend != 'rwx'
+    if: needs.changes.outputs.linux_jobs != 'false'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7

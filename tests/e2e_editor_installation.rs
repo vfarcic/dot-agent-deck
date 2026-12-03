@@ -56,7 +56,7 @@ fn probe_012_disabled_installation_preserves_spawn_environment_and_arguments() {
     }
 }
 
-/// Scenario: Start the real daemon with installation disabled, a runtime directory of its own, and stale helper variables in its own environment, then start synthetic OpenCode, Pi, wrapper, Claude launcher and shell commands (not a direct Claude or a direct Codex, which the shipped rollout installs). No instance directory appears under the state or runtime directory at startup or after the spawns, no command inherits a variable under the helper's reserved prefix, and each keeps its own editor values and argv.
+/// Scenario: Start the real daemon with installation disabled, a runtime directory of its own, and stale helper variables in its own environment, then start synthetic OpenCode, Pi, wrapper and shell commands (not a direct Claude, a direct Codex or a Claude launcher, which the shipped rollout installs; a Claude launcher since issue #2620). No instance directory appears under the state or runtime directory at startup or after the spawns, no command inherits a variable under the helper's reserved prefix, and each keeps its own editor values and argv.
 #[spec("inbox/probe/012")]
 #[test]
 fn probe_012_a_disabled_spawn_makes_no_files_and_inherits_no_helper_variable() {
@@ -82,7 +82,7 @@ fn probe_012_a_disabled_spawn_makes_no_files_and_inherits_no_helper_variable() {
     };
     no_instance("startup");
     let original = Some("user-editor --literal");
-    for kind in ["opencode", "pi", "wrapper", "launcher", "shell"] {
+    for kind in ["opencode", "pi", "wrapper", "shell"] {
         let spawned = spawn(&daemon, kind, kind, "2.1.310", original, None, false);
         for name in ["VISUAL", "EDITOR"] {
             assert_eq!(

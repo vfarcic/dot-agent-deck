@@ -258,7 +258,7 @@ describe("desktop/fleet-view — pressed decisions", () => {
     expect(runtime.sendFleetControl.mock.calls[1][0].requestId).not.toBe(runtime.sendFleetControl.mock.calls[0][0].requestId);
   });
 
-  /// Scenario: Start's answer is lost, so its current Not confirmed warning holds that button with explicit Send again and clear choices. Clearing sends nothing and makes it usable, without presenting the uncertain send as a confirmed press or work in progress.
+  /// Scenario: Start's answer is lost, so its current Not confirmed warning holds that button with explicit Check again and clear choices. Clearing sends nothing and makes it usable, without presenting the uncertain send as a confirmed press or work in progress.
   it("desktop/fleet-view/034: an unconfirmed press keeps explicit resend and clear handling", async () => {
     const { runtime } = draw();
     runtime.sendFleetControl.mockRejectedValueOnce(new FleetControlUnanswered("the deck's answer was lost"));
@@ -267,7 +267,7 @@ describe("desktop/fleet-view — pressed decisions", () => {
     expect(warning).toHaveTextContent(FLEET_CONTROL_UNCERTAIN);
     expect(button()).toBeDisabled();
     expect(button()).not.toHaveAttribute("aria-pressed", "true");
-    expect(within(warning).getByRole("button", { name: /Send again/ })).toBeEnabled();
+    expect(within(warning).getByRole("button", { name: /Check again/ })).toBeEnabled();
     expect(screen.getByTestId(`fleet-view-dispatcher-${PANE}`)).not.toHaveTextContent(/working on it/i);
     await act(async () => { fireEvent.click(within(warning).getByRole("button", { name: "I checked, clear this" })); });
     expect(button()).toBeEnabled();

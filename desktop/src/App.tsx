@@ -292,6 +292,8 @@ const RUN_SELECTION_BATCH_INVOKE: keyof typeof VOICE_ACTIONS = "runSelectionBatc
 const PRESS_FLEET_CONTROL_INVOKE: keyof typeof VOICE_ACTIONS = "pressFleetControl";
 /** PRD #2557 — a Fleet button's Send again, which takes its `card_action` param as the button's text. */
 const SEND_FLEET_CONTROL_AGAIN_INVOKE: keyof typeof VOICE_ACTIONS = "sendFleetControlAgain";
+/** Issue #2620 (PR #2639 review) — Press again on a press last seen waiting before a restart, by its words. */
+const PRESS_FLEET_CONTROL_AGAIN_INVOKE: keyof typeof VOICE_ACTIONS = "pressFleetControlAgain";
 /** PRD #2557 — clearing a Fleet button's unconfirmed press ("I checked …"), which takes its `card_action` param as the press's text. */
 const DISMISS_FLEET_UNCERTAIN_INVOKE: keyof typeof VOICE_ACTIONS = "dismissFleetUncertain";
 /** PRD #2557 — a Fleet ChoicePicker's pick, which takes its `card_action` param as the option's words. */
@@ -307,6 +309,11 @@ const TOGGLE_FLEET_ITEM_INVOKE: keyof typeof VOICE_ACTIONS = "toggleFleetItem";
 const MESSAGE_FLEET_DISPATCHER_INVOKE: keyof typeof VOICE_ACTIONS = "messageFleetDispatcher";
 const RESTORE_FLEET_MESSAGE_INVOKE: keyof typeof VOICE_ACTIONS = "restoreFleetMessage";
 const DISMISS_FLEET_MESSAGE_WARNING_INVOKE: keyof typeof VOICE_ACTIONS = "dismissFleetMessageWarning";
+/** Issue #2620 — a waiting Fleet press cancelled by its `card_action` words, and a message field's Check again by the dispatcher named. */
+const CANCEL_FLEET_PRESS_INVOKE: keyof typeof VOICE_ACTIONS = "cancelFleetPress";
+const CHECK_FLEET_MESSAGE_AGAIN_INVOKE: keyof typeof VOICE_ACTIONS = "checkFleetMessageAgain";
+/** Issue #2620 (PR #2639 review) — a message field's Send again, by the dispatcher named. */
+const SEND_FLEET_MESSAGE_AGAIN_INVOKE: keyof typeof VOICE_ACTIONS = "sendFleetMessageAgain";
 /* PRD #2374 decision 2026-11-24 — the card actions editor's rows that name an action by its label. */
 const CARD_ACTION_EDITOR_INVOKES: readonly (keyof typeof VOICE_ACTIONS)[] = ["editCardAction", "removeCardAction"];
 /*
@@ -336,6 +343,7 @@ const DASHBOARD_CARD_ROW_REFUSALS: Partial<Record<keyof typeof VOICE_ACTIONS, st
   nextNeedsYouCard: STEP_NOT_ON_DECK_PANE,
   showAgentCard: "An agent's card opens over a pane opened from the agent dashboard, not from the Daemons screen.",
   runCardAction: "A card's actions are pressed over a pane opened from the agent dashboard, not from the Daemons screen.",
+  cancelCardPress: "A card's waiting press is cancelled over a pane opened from the agent dashboard, not from the Daemons screen.",
 };
 /** The same rows said where the dashboard is on screen but no daemon on it shows cards. */
 const DASHBOARD_CARDS_NOT_SHOWN = "No daemon on the agent dashboard shows cards.";
@@ -1673,7 +1681,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
          transcript), and a reply's words (a `reply_text`: the transcript's
          own slice), each for its own row only. */
       /* PRD #2557 — a Fleet button's text as the user said it, held to the transcript like a card action's label. */
-      ...((outcome.invoke === PRESS_FLEET_CONTROL_INVOKE || outcome.invoke === SEND_FLEET_CONTROL_AGAIN_INVOKE || outcome.invoke === DISMISS_FLEET_UNCERTAIN_INVOKE) && namedCardAction ? { text: namedCardAction.value } : {}),
+      ...((outcome.invoke === PRESS_FLEET_CONTROL_INVOKE || outcome.invoke === SEND_FLEET_CONTROL_AGAIN_INVOKE || outcome.invoke === PRESS_FLEET_CONTROL_AGAIN_INVOKE || outcome.invoke === DISMISS_FLEET_UNCERTAIN_INVOKE || outcome.invoke === CANCEL_FLEET_PRESS_INVOKE) && namedCardAction ? { text: namedCardAction.value } : {}),
       /* PRD #2557 — the words of a Fleet picker's option(s), held to the transcript the same way. */
       ...((outcome.invoke === PICK_FLEET_CHOICE_INVOKE || outcome.invoke === UNPICK_FLEET_CHOICE_INVOKE || outcome.invoke === CLEAR_FLEET_CHOICE_INVOKE) && namedCardAction ? { text: namedCardAction.value } : {}),
       /* Issue #2616 — the words naming a Fleet view's reference or Item, held to the transcript the same way. */
@@ -1681,7 +1689,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
       /* Issue #2616 — a dictated message: the user's own words, exactly. */
       ...(outcome.invoke === MESSAGE_FLEET_DISPATCHER_INVOKE && (messageText ?? commandText) ? { text: (messageText ?? commandText)!.value } : {}),
       /* Issue #2616 (R3) — the dispatcher the message (or its restoration, or its warning's dismissal) names, when the user named one: its agent as Rust resolved it, bound to the deck the resolution named or else the one the utterance was resolved against (audit round 2, N2: never any deck), with what the user said (N3) and the daemon process it was bound to at the declaration (audit round 3, N6), which the Fleet row must still be listed by. */
-      ...((outcome.invoke === MESSAGE_FLEET_DISPATCHER_INVOKE || outcome.invoke === RESTORE_FLEET_MESSAGE_INVOKE || outcome.invoke === DISMISS_FLEET_MESSAGE_WARNING_INVOKE) && agent ? { fleetDispatcher: { agentId: agent.value, deckId: agent.deckId ?? selectedDeckId, transcript: outcome.transcript, ...(agent.incarnation !== undefined ? { incarnation: agent.incarnation } : {}) } } : {}),
+      ...((outcome.invoke === MESSAGE_FLEET_DISPATCHER_INVOKE || outcome.invoke === RESTORE_FLEET_MESSAGE_INVOKE || outcome.invoke === DISMISS_FLEET_MESSAGE_WARNING_INVOKE || outcome.invoke === CHECK_FLEET_MESSAGE_AGAIN_INVOKE || outcome.invoke === SEND_FLEET_MESSAGE_AGAIN_INVOKE) && agent ? { fleetDispatcher: { agentId: agent.value, deckId: agent.deckId ?? selectedDeckId, transcript: outcome.transcript, ...(agent.incarnation !== undefined ? { incarnation: agent.incarnation } : {}) } } : {}),
       ...((outcome.invoke === RUN_CARD_ACTION_INVOKE || outcome.invoke === RUN_CARD_ACTION_BATCH_INVOKE || outcome.invoke === RUN_SELECTION_BATCH_INVOKE || CARD_ACTION_EDITOR_INVOKES.includes(outcome.invoke as keyof typeof VOICE_ACTIONS)) && namedCardAction ? { cardActionLabel: namedCardAction.value } : {}),
     };
     let moved = false;

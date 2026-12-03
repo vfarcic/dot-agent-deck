@@ -27,6 +27,7 @@ import { fixtureInterruptedWork } from "../data/fixtureInterrupted";
 import fleetViewDispatcherMessages from "../data/fleet-view.dispatcher.json";
 import { isDismissOutcome, isInterruptedList, isInterruptedShow, isReclaimOutcome, isRestoreOutcome, isStartOverOutcome, normalizeInterruptedReply, type DismissOutcome, type InterruptedList, type InterruptedReply, type InterruptedShow, type InterruptedTarget, type ReclaimOutcome, type RestoreMode, type RestoreOutcome, type StartOverOutcome } from "./interruptedWork";
 import { NOTICE_THANKS, noticeStartFrom, type NoticeChoice, type NoticeStart } from "./antigravityNotice";
+import { FLEET_UPDATED_VIEW_LINE } from "./typedDelivery";
 import { DEFAULT_DESKTOP_FEATURES, UNREPORTED } from "../types";
 import type { HandoffEdge,
   AgentBackground,
@@ -54,6 +55,7 @@ import type { HandoffEdge,
   AgentCardEntry,
   AgentCardsSnapshot,
   FleetControlRequest,
+  FleetDelivery,
   FleetViewMessageRequest,
   FleetViewRequestAnswer,
   FleetViews,
@@ -81,6 +83,7 @@ import type { HandoffEdge,
   HoldDetail,
   InputHeldCause,
   TerminalChunk,
+  TypedPressStatus,
   WakeHold,
   WorkflowStage,
 } from "../types";
@@ -2672,6 +2675,20 @@ export interface DeckBridge {
    */
   sendFleetViewMessage?(request: FleetViewMessageRequest, deckId?: string): Promise<{ messageId: string }>;
   /**
+   * Issue #2620 — cancel a press the deck has not typed yet
+   * (`cancel_typed_press`): a Fleet press or message, or a card action, by
+   * the delivery id its listing shows. Rejects with the deck's reason when it
+   * was already typed or ended. With no `deckId`, the selected deck.
+   */
+  cancelTypedPress?(deliveryId: string, deckId?: string): Promise<void>;
+  /**
+   * Issue #2620 (review D1) — Check again's lookup (`typed_press_status`):
+   * what the deck answered press `requestId`, bound to the daemon process
+   * `incarnation` when given. Sends nothing. Rejects when the deck could not
+   * be asked.
+   */
+  typedPressStatus?(requestId: string, deckId?: string, incarnation?: string): Promise<TypedPressStatus>;
+  /**
    * PRD #2374 — invoke one action of one card (`agent_card_invoke`). The
    * daemon resolves, refuses and performs it; `actionToken` is the version of
    * the action the user was shown, and the daemon refuses a changed one
@@ -2754,12 +2771,59 @@ export const FLEET_VIEWS_UNSUPPORTED = "this deck's daemon does not support flee
  */
 export const FLEET_CONTROL_UNANSWERED = "fleet_control_unanswered";
 
-/** A control press whose answer was not read: it may still be sent. */
+/**
+ * Issue #2620 — what an unanswered press's detail starts with when it went
+ * the typed way (`FLEET_TYPED_UNANSWERED` in `desktop/src-tauri/src/lib.rs`):
+ * asking the deck again with the same request id answers the first press and
+ * never types it twice, so the press offers Check again and no "I checked,
+ * clear this".
+ */
+export const FLEET_TYPED_UNANSWERED = "(typed)";
+
+/** A control press whose answer was not read: it may still be sent. `typed` when it went the typed way (issue #2620). */
 export class FleetControlUnanswered extends Error {
-  constructor(message: string) {
+  readonly typed: boolean;
+  constructor(message: string, typed = false) {
     super(message);
     this.name = "FleetControlUnanswered";
+    this.typed = typed;
   }
+}
+
+/** Issue #2620 — the {@link FleetControlUnanswered} a backend error after {@link FLEET_CONTROL_UNANSWERED} stands for. */
+function fleetUnanswered(error: unknown): FleetControlUnanswered {
+  const rest = String(error instanceof Error ? error.message : error).slice(FLEET_CONTROL_UNANSWERED.length + 1).trim();
+  return rest.startsWith(FLEET_TYPED_UNANSWERED)
+    ? new FleetControlUnanswered(rest.slice(FLEET_TYPED_UNANSWERED.length).trim(), true)
+    : new FleetControlUnanswered(rest);
+}
+
+/**
+ * Issue #2620 — a press as the fixture's deck takes it: typed into the
+ * dispatcher's input box, waiting while it is busy and delivered at once
+ * while it is idle.
+ */
+function fixtureTyped(status: string, text: string): Pick<FleetDelivery, "state" | "route" | "typedState" | "waitReason" | "typedText"> {
+  const busy = status === "working" || status === "thinking" || status === "compacting";
+  return busy
+    ? { state: "queued", route: "typed", typedState: "waiting", waitReason: "agent_busy", typedText: `${text}\n${FLEET_UPDATED_VIEW_LINE}` }
+    : { state: "delivered", route: "typed", typedState: "delivered", typedText: `${text}\n${FLEET_UPDATED_VIEW_LINE}` };
+}
+
+/** Issue #2620 (review D1) — the backend's `TypedPressStatusDto`, checked: an outcome this build does not know reads `unknown`. */
+export function typedPressStatusOf(answer: unknown): TypedPressStatus {
+  const record = typeof answer === "object" && answer !== null ? answer as Record<string, unknown> : {};
+  const outcome = record.outcome === "accepted" || record.outcome === "refused" || record.outcome === "restarted" || record.outcome === "unsupported" ? record.outcome : "unknown";
+  return {
+    outcome,
+    ...(typeof record.message === "string" ? { message: record.message } : {}),
+    ...(typeof record.typedState === "string" ? { typedState: record.typedState } : {}),
+  };
+}
+
+/** Issue #2620 — whether an unanswered press went the typed way. */
+export function isTypedUnanswered(error: unknown): boolean {
+  return error instanceof FleetControlUnanswered && error.typed;
 }
 
 /** Whether a control press's error says the deck did not answer it, rather than refused it. */
@@ -2791,13 +2855,16 @@ export function normalizeFleetViews(value: unknown): FleetViews | null {
   if (!Array.isArray(record.dispatchers) || !Array.isArray(record.unownedAgents)) return null;
   /* Issue #2616 (audit round 2, N1) — the daemon process that answered this listing, stamped on every row it lists: a row's message field is keyed and sent by it. */
   const incarnation = typeof record.incarnation === "string" && record.incarnation !== "" ? record.incarnation : undefined;
+  /* Issue #2620 (PR #2639 review) — the daemon types its presses: stamped on every row, whose buttons then refuse a leading `/`, `!` or `#`. */
+  const typedPresses = record.typedPresses === true;
   const dispatchers = record.dispatchers.slice(0, FLEET_LIMITS.dispatchers).filter((row): row is FleetViews["dispatchers"][number] => {
     if (typeof row !== "object" || row === null) return false;
     const entry = row as Record<string, unknown>;
     return typeof entry.dispatcherPaneId === "string" && typeof entry.agentId === "string" && Array.isArray(entry.deliveries);
-  }).map(({ incarnation: _listed, ...row }) => ({
+  }).map(({ incarnation: _listed, typedPresses: _typed, ...row }) => ({
     ...row,
     ...(incarnation !== undefined ? { incarnation } : {}),
+    ...(typedPresses ? { typedPresses } : {}),
     view: row.view && Array.isArray(row.view.messages) ? { ...row.view, messages: row.view.messages.slice(0, FLEET_LIMITS.messages) } : null,
     refused: typeof row.refused === "string" ? row.refused : null,
     checkedRefs: typeof row.checkedRefs === "object" && row.checkedRefs !== null ? row.checkedRefs : {},
@@ -2808,6 +2875,7 @@ export function normalizeFleetViews(value: unknown): FleetViews | null {
   return {
     ...(typeof record.deckId === "string" ? { deckId: record.deckId } : {}),
     ...(incarnation !== undefined ? { incarnation } : {}),
+    ...(typedPresses ? { typedPresses } : {}),
     dispatchers,
     unownedAgents: record.unownedAgents.slice(0, FLEET_LIMITS.unownedAgents).filter((pane): pane is string => typeof pane === "string"),
   };
@@ -3748,12 +3816,33 @@ class FixtureDeckBridge implements DeckBridge {
     const repeat = row.deliveries.find((delivery) => delivery.requestId === request.requestId);
     if (repeat) return { messageId: repeat.messageId ?? "m-fixture-fleet" };
     this.fleetCalls.controls.push({ ...request });
-    const messageId = `m-fixture-fleet-${this.fleetCalls.controls.length}`;
+    const messageId = `t-fixture-fleet-${this.fleetCalls.controls.length}`;
     const next = structuredClone(views);
     const target = next.dispatchers.find((candidate) => candidate.dispatcherPaneId === request.dispatcherPaneId)!;
-    target.deliveries = [...target.deliveries, { requestId: request.requestId, sourceComponentId: request.sourceComponentId, text: request.text, sentAt: new Date().toISOString(), state: "queued", messageId, revision: request.revision }];
+    target.deliveries = [...target.deliveries, { requestId: request.requestId, sourceComponentId: request.sourceComponentId, text: request.text, sentAt: new Date().toISOString(), messageId, revision: request.revision, ...fixtureTyped(target.status, request.text) }];
     this.pushFleetViews(next);
     return { messageId };
+  }
+  /* Issue #2620 (review D1) — as the deck does: a lookup by request id that sends nothing; a press the scene's ledger does not list is unknown. */
+  async typedPressStatus(requestId: string): Promise<TypedPressStatus> {
+    const delivery = this.fleetViews()?.dispatchers.flatMap((row) => row.deliveries).find((candidate) => candidate.requestId === requestId);
+    return delivery === undefined ? { outcome: "unknown" } : { outcome: "accepted", ...(delivery.typedState !== undefined ? { typedState: delivery.typedState } : {}) };
+  }
+  /* Issue #2620 — as the deck does: only a press that still waits is cancelled, and nothing of it is sent. */
+  async cancelTypedPress(deliveryId: string): Promise<void> {
+    const views = this.fleetViews();
+    const row = views?.dispatchers.find((candidate) => candidate.deliveries.some((delivery) => delivery.messageId === deliveryId));
+    const delivery = row?.deliveries.find((candidate) => candidate.messageId === deliveryId);
+    if (!views || !row || !delivery) throw new Error("the deck holds no typed press with this id (the daemon may have restarted)");
+    if (delivery.typedState !== "waiting") throw new Error("the deck has already typed this press, or it ended; it can no longer be cancelled");
+    const next = structuredClone(views);
+    const target = next.dispatchers.find((candidate) => candidate.dispatcherPaneId === row.dispatcherPaneId)!;
+    target.deliveries = target.deliveries.map((candidate) => {
+      if (candidate.messageId !== deliveryId) return candidate;
+      const { waitReason: _reason, ...rest } = candidate;
+      return { ...rest, typedState: "cancelled", state: "not_delivered" as const };
+    });
+    this.pushFleetViews(next);
   }
   /* Issue #2616 — as the deck does: blank text is refused, and the message's delivery is listed under the deck's own source id. */
   async sendFleetViewMessage(request: FleetViewMessageRequest): Promise<{ messageId: string }> {
@@ -3766,10 +3855,10 @@ class FixtureDeckBridge implements DeckBridge {
     const repeat = row.deliveries.find((delivery) => delivery.requestId === request.requestId);
     if (repeat) return { messageId: repeat.messageId ?? "m-fixture-fleet-message" };
     this.fleetMessages.push({ ...request });
-    const messageId = `m-fixture-fleet-message-${this.fleetMessages.length}`;
+    const messageId = `t-fixture-fleet-message-${this.fleetMessages.length}`;
     const next = structuredClone(views);
     const target = next.dispatchers.find((candidate) => candidate.dispatcherPaneId === request.dispatcherPaneId)!;
-    target.deliveries = [...target.deliveries, { requestId: request.requestId, sourceComponentId: "fleet-view-message", text: request.text, sentAt: new Date().toISOString(), state: "queued", messageId, revision: target.view?.revision ?? 0 }];
+    target.deliveries = [...target.deliveries, { requestId: request.requestId, sourceComponentId: "fleet-view-message", text: request.text, sentAt: new Date().toISOString(), messageId, revision: target.view?.revision ?? 0, ...fixtureTyped(target.status, request.text) }];
     this.pushFleetViews(next);
     return { messageId };
   }
@@ -6938,7 +7027,7 @@ export class TauriDeckBridge implements DeckBridge {
       return { messageId };
     } catch (error) {
       /* Unanswered is not refused: say so with its own type, without the code in the words shown. */
-      if (isFleetControlUnanswered(error)) throw new FleetControlUnanswered(String(error instanceof Error ? error.message : error).slice(FLEET_CONTROL_UNANSWERED.length + 1).trim());
+      if (isFleetControlUnanswered(error)) throw fleetUnanswered(error);
       throw error;
     }
   }
@@ -6953,9 +7042,24 @@ export class TauriDeckBridge implements DeckBridge {
       return { messageId };
     } catch (error) {
       /* As a control's: an answer not read is not a refusal. */
-      if (isFleetControlUnanswered(error)) throw new FleetControlUnanswered(String(error instanceof Error ? error.message : error).slice(FLEET_CONTROL_UNANSWERED.length + 1).trim());
+      if (isFleetControlUnanswered(error)) throw fleetUnanswered(error);
       throw error;
     }
+  }
+
+  async cancelTypedPress(deliveryId: string, deckId?: string): Promise<void> {
+    const invoke = await this.getInvoke();
+    const target = deckId ?? this.selectedFleetDeck();
+    if (target === undefined) throw new Error("no daemon is selected to cancel the press on");
+    await invoke<null>("cancel_typed_press", { deckId: target, deliveryId });
+  }
+
+  async typedPressStatus(requestId: string, deckId?: string, incarnation?: string): Promise<TypedPressStatus> {
+    const invoke = await this.getInvoke();
+    const target = deckId ?? this.selectedFleetDeck();
+    if (target === undefined) throw new Error("no daemon is selected to ask about the press");
+    const answer = await invoke<unknown>("typed_press_status", { deckId: target, requestId, ...(incarnation !== undefined ? { incarnation } : {}) });
+    return typedPressStatusOf(answer);
   }
 
   async subscribeAgentCards(listener: (snapshot: AgentCardsSnapshot) => void): Promise<Unsubscribe> {

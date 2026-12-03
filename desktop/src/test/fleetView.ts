@@ -2,7 +2,7 @@ import { vi } from "vitest";
 import { createFixtureSnapshot, createFixtureStartedAgent, FIXTURE_DAEMON_ID } from "../data/fixture";
 import dispatcherMessages from "../data/fleet-view.dispatcher.json";
 import { createFleetPressStore } from "../lib/fleetPresses";
-import { DEFAULT_DESKTOP_FEATURES, type DeckRuntimeState } from "../types";
+import { DEFAULT_DESKTOP_FEATURES, type DeckRuntimeState, type TypedPressStatus } from "../types";
 
 /** Test-local contract until the desktop implements the fleet DTOs. No renderer/bridge behaviour lives here. */
 export interface FleetControlRequest {
@@ -81,6 +81,8 @@ export function fleetRuntime(views = fleetViews(), enabled = true, capable = tru
     listFleetViews: vi.fn(async () => views),
     requestFleetView: vi.fn(async (_pane: string, _force: boolean) => ({ asked: true, askedAt: ASKED_AT })),
     sendFleetControl: vi.fn(async (_request: FleetControlRequest) => ({ messageId: "m-fleet-control" })),
+    /* Issue #2620 (review D1) — Check again's lookup, which sends nothing: the deck took the press unless a test says otherwise. */
+    typedPressStatus: vi.fn(async (_requestId: string, _deckId: string, _incarnation?: string): Promise<TypedPressStatus> => ({ outcome: "accepted" })),
   };
   const runtime = {
     mode: "fixture", snapshot, fleet, terminalData: {},

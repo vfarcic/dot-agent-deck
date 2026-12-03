@@ -193,3 +193,69 @@ describe("desktop/fleet-view — a fill is bounded before it is built (round 9 o
     expect(fleetPromptProblem("{/x}{/x}!", held)).toBe(limits.FLEET_TOO_LONG);
   });
 });
+
+describe("desktop/fleet-view — a field cannot start a button's text with a command (issue #2620, decision 4; PR #2639 review)", () => {
+  /** The view the two cases draw: a button whose text starts with a TextField's value, from a daemon that types its presses (`typed`) or an older one. */
+  function leadingFieldViews(typed: boolean) {
+    const views = fleetViews(messagesWith([
+      { id: "x", component: "TextField", path: "/x", label: "Paste" },
+      { id: "go", component: "PromptButton", agent: "dispatcher", text: "{/x} please" },
+    ], { "/x": "start" }));
+    if (typed) views.dispatchers = views.dispatchers.map((row) => ({ ...row, typedPresses: true }));
+    return views;
+  }
+
+  /// Scenario: against a daemon that advertises typed presses, a view's button text starts with a TextField's value (`{/x} please`). The user types `/cost`, then `  !ls`, then `#tag` into the field: each time the button is disabled, says it would start with that character, which the dispatcher's input box runs as a command, and nothing is sent on a click. Typing `cost` makes it sendable again; a `/` later in the text is fine.
+  it("disables the button and says why while the field's value starts it with /, ! or #", () => {
+    const runtime = fleetRuntime(leadingFieldViews(true));
+    render(<AgentOverview runtime={runtime} onNavigate={() => undefined} />);
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    const view = () => screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
+    const button = () => view().querySelector<HTMLButtonElement>(".fleet-prompt-button");
+    for (const [typed, leader] of [["/cost", "/"], ["  !ls", "!"], ["#tag", "#"]]) {
+      fireEvent.change(within(view()).getByLabelText("Paste"), { target: { value: typed } });
+      const why = limits.fleetLeadingCommandProblem(`${typed} please`);
+      expect(why, typed).toContain(`start with ${leader}`);
+      expect(button()?.disabled, typed).toBe(true);
+      expect(button()?.title, typed).toBe(why);
+      expect(within(view()).getByTestId("fleet-view-unsendable-go").textContent, typed).toBe(why);
+      fireEvent.click(button()!);
+      expect(runtime.sendFleetControl, typed).not.toHaveBeenCalled();
+      expect(fleetPromptText("{/x} please", new Map([["/x", typed]]), true), typed).toBeUndefined();
+    }
+    fireEvent.change(within(view()).getByLabelText("Paste"), { target: { value: "cost /now" } });
+    expect(button()?.disabled).toBe(false);
+    expect(within(view()).queryByTestId("fleet-view-unsendable-go")).toBeNull();
+    expect(fleetPromptProblem("{/x} please", new Map([["/x", "cost /now"]]), true)).toBeUndefined();
+  });
+
+  /// Scenario: against an older daemon, which does not advertise typed presses and takes a Fleet press as an inbox message, the user types `/src/app` into the field that begins the button's text. The button stays enabled with no reason under it, and a click sends exactly `/src/app please` through the Fleet control verb, as it did before typed delivery.
+  it("leaves the button as it was against a daemon that does not type presses", async () => {
+    const runtime = fleetRuntime(leadingFieldViews(false));
+    render(<AgentOverview runtime={runtime} onNavigate={() => undefined} />);
+    fireEvent.click(screen.getByRole("radio", { name: "Fleet" }));
+    const view = () => screen.getByTestId(`fleet-view-dispatcher-${PANE}`);
+    const button = () => view().querySelector<HTMLButtonElement>(".fleet-prompt-button");
+    fireEvent.change(within(view()).getByLabelText("Paste"), { target: { value: "/src/app" } });
+    expect(button()?.disabled).toBe(false);
+    expect(within(view()).queryByTestId("fleet-view-unsendable-go")).toBeNull();
+    expect(fleetPromptText("{/x} please", new Map([["/x", "/src/app"]]))).toBe("/src/app please");
+    expect(fleetPromptProblem("{/x} please", new Map([["/x", "/src/app"]]))).toBeUndefined();
+    await act(async () => {
+      fireEvent.click(button()!);
+    });
+    expect(runtime.sendFleetControl).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(runtime.sendFleetControl).mock.calls[0][0]).toMatchObject({ sourceComponentId: "go", text: "/src/app please" });
+  });
+
+  /// Scenario: a listing from a daemon that advertises typed presses is read by the bridge: every dispatcher row carries the mark its buttons check; a listing without it marks no row.
+  it("stamps the typed-presses mark of a listing on each of its rows", () => {
+    const listing = { ...leadingFieldViews(false), typedPresses: true };
+    const typed = normalizeFleetViews(listing);
+    expect(typed?.typedPresses).toBe(true);
+    expect(typed?.dispatchers.every((row) => row.typedPresses === true)).toBe(true);
+    const older = normalizeFleetViews(leadingFieldViews(false));
+    expect(older?.typedPresses).toBeUndefined();
+    expect(older?.dispatchers.some((row) => row.typedPresses !== undefined)).toBe(false);
+  });
+});

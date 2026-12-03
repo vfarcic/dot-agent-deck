@@ -31,12 +31,11 @@
 # security.ubuntu.com, last in the list, serves only the security pocket, so
 # it is never the one left alone.
 #
-# A runner with no mirror list gets the same move another way. RWX's
-# ubuntu:24.04 image names one mirror, us-east-2.ec2.archive.ubuntu.com, in
-# /etc/apt/sources.list.d/ubuntu.sources. On 2026-11-19 RWX's `desktop-driver`
-# fetched from it at 58.8 kB/s for ten minutes and then got 503s (PR #2386's
-# run 01a1f3a3d831), with nowhere else to go. So when there is no mirror list
-# and that file points the archive at a regional *.archive.ubuntu.com mirror,
+# A runner with no mirror list gets the same move another way: an ubuntu:24.04
+# image can name one regional mirror, such as us-east-2.ec2.archive.ubuntu.com,
+# in /etc/apt/sources.list.d/ubuntu.sources. On 2026-11-19 such a mirror served
+# `desktop-driver` at 58.8 kB/s for ten minutes and then 503s (PR #2386), with
+# nowhere else to go. So when there is no mirror list and that file points the archive at a regional *.archive.ubuntu.com mirror,
 # a stalled attempt rewrites those URIs to archive.ubuntu.com. A
 # security.ubuntu.com stanza, and GitHub's `mirror+file:` URIs, do not match
 # and are left alone.

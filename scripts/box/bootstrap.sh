@@ -10,7 +10,6 @@
 #   bash bootstrap.sh --repo URL [--dir D]   # also clone URL (default dir ~/code/<name>), devbox install it and install its orphan-reaper timer
 #   bash bootstrap.sh --use-vals             # also export USE_VALS=true, so devbox loads .env.vals.yaml, and install google-cloud-cli
 #   bash bootstrap.sh --relay                # also run the local telemetry relay and the per-run resource collector, and point the environment at the relay
-#   bash bootstrap.sh --remote-exec          # also export DAD_REMOTE_EXEC=rwx, so the agents send their compiles to an RWX sandbox
 #   bash bootstrap.sh --desktop              # also install what the desktop app's browser and driver test tiers need to run (with --repo, Playwright's browsers too)
 #
 # Layers, each assuming the one before:
@@ -18,18 +17,17 @@
 #      with --use-vals google-cloud-cli (Google's repo), with --desktop xvfb and the driver tier's runtime packages
 #   2. system: sysctl tuning, 8 GB swap, linger, the mem-sampler timer, the dad-box-cleanup user timer
 #   3. nix + devbox, then `devbox global` from devbox-global.json
-#   4. PATH (and, with --use-vals, USE_VALS; with --relay, OTEL_EXPORTER_OTLP_ENDPOINT;
-#      with --remote-exec, DAD_REMOTE_EXEC)
+#   4. PATH (and, with --use-vals, USE_VALS; with --relay, OTEL_EXPORTER_OTLP_ENDPOINT)
 #      for non-interactive shells and systemd --user,
 #      so the deck daemon finds every agent and every agent inherits the same environment
-#   5. agents (claude, opencode 2.x, codex, pi, devin, agy; a pinned opencode 1.x off PATH for tests), sem, the rwx CLI,
+#   5. agents (claude, opencode 2.x, codex, pi, devin, agy; a pinned opencode 1.x off PATH for tests), sem,
 #      dot-agent-deck, `hooks install`
 #   6. with --relay: the relay container and the dot-agent-deck-collector user service
 #   7. the optional repo (with --desktop, Playwright's browsers for it)
 #   8. which agents and tools still need logging in
 #
 # No key is kept in this directory, and the script prints none. Logging the agents,
-# gh, rwx and gcloud in is left to the operator, and so is everything that needs
+# gh and gcloud in is left to the operator, and so is everything that needs
 # the operator's own accounts: how the box is reached (tailscale, if you use it,
 # with your tailnet), the relay's keys (below), and the repositories you work in
 # beyond the one --repo clones.
@@ -81,23 +79,6 @@
 # not stop the relay or the collector: `docker rm -f otelcol-hostmetrics` and
 # `systemctl --user disable --now dot-agent-deck-collector` do.
 #
-# --remote-exec is for a box whose agents should compile somewhere else (issue
-# #2097). It exports DAD_REMOTE_EXEC=rwx, which makes `cargo xtask
-# affected-checks --run` send every cargo command but `cargo fmt` to an RWX
-# sandbox, and tells the agents, through CLAUDE.md rule 5 and the role
-# templates, to run their other compiling commands as `rwx sandbox exec -- ...`
-# (docs/develop/rwx.md). The sandbox's compute is billed to the account the rwx
-# CLI is logged in as, which is why the flag is opt-in. Layer 5 installs the CLI
-# with or without it, and logging it in stays the operator's step; until it is
-# logged in, the helper runs locally and prints a note saying why. It also adds
-# dev.remote_exec=rwx to OTEL_RESOURCE_ATTRIBUTES, which the deck merges into
-# its agents' telemetry, so a query can tell where an agent's gates ran
-# (docs/develop/telemetry-analysis.md); a box without the flag has no such
-# attribute. It sticks,
-# reaches a running daemon and turns off exactly as --use-vals does, through its
-# own marked block, except that turning it off unsets the variable in the
-# running systemd --user manager only while its value there is still `rwx`.
-#
 # --desktop does not stick: give it on every run that should check those
 # packages.
 
@@ -108,7 +89,6 @@ REPO_URL=""
 REPO_DIR=""
 USE_VALS_FLAG=0
 RELAY_FLAG=0
-REMOTE_EXEC_FLAG=0
 DESKTOP_FLAG=0
 RELAY_ENDPOINT=http://127.0.0.1:4318
 # The relay (layer 6). The name, image, mounts and network are the ones the
@@ -128,7 +108,6 @@ while [ $# -gt 0 ]; do
     --dir)  REPO_DIR="${2:?}"; shift 2 ;;
     --use-vals) USE_VALS_FLAG=1; shift ;;
     --relay)    RELAY_FLAG=1; shift ;;
-    --remote-exec) REMOTE_EXEC_FLAG=1; shift ;;
     --desktop)  DESKTOP_FLAG=1; shift ;;
     -h|--help) sed -n '2,/^$/p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "bootstrap.sh: unknown argument: $1" >&2; exit 2 ;;
@@ -150,18 +129,12 @@ VALS_OPEN='# >>> dad-box USE_VALS (scripts/box/bootstrap.sh --use-vals) >>>'
 VALS_CLOSE='# <<< dad-box USE_VALS <<<'
 RELAY_OPEN='# >>> dad-box RELAY (scripts/box/bootstrap.sh --relay) >>>'
 RELAY_CLOSE='# <<< dad-box RELAY <<<'
-REXEC_OPEN='# >>> dad-box REMOTE_EXEC (scripts/box/bootstrap.sh --remote-exec) >>>'
-REXEC_CLOSE='# <<< dad-box REMOTE_EXEC <<<'
-# shellcheck disable=SC2016  # written literally into ~/.bashrc
-REXEC_LABEL='case ",${OTEL_RESOURCE_ATTRIBUTES:-}," in *,dev.remote_exec=rwx,*) ;; *) export OTEL_RESOURCE_ATTRIBUTES="${OTEL_RESOURCE_ATTRIBUTES:+$OTEL_RESOURCE_ATTRIBUTES,}dev.remote_exec=rwx" ;; esac'
-REXEC_ATTR=dev.remote_exec=rwx
-# --use-vals, --relay and --remote-exec stick while their block is there, so the layers
+# --use-vals and --relay stick while their block is there, so the layers
 # before 4 already act on them (layer 4 checks the markers before it writes).
 RELAY_GIVEN="$RELAY_FLAG"
 if [ -f "$HOME/.bashrc" ]; then
   grep -qxF "$VALS_OPEN" "$HOME/.bashrc" && USE_VALS_FLAG=1
   grep -qxF "$RELAY_OPEN" "$HOME/.bashrc" && RELAY_FLAG=1
-  grep -qxF "$REXEC_OPEN" "$HOME/.bashrc" && REMOTE_EXEC_FLAG=1
 fi
 
 # Has env file $1 a non-empty value for every name after it? Reads names only.
@@ -364,16 +337,14 @@ touch "$HOME/.bashrc"
 # another kind or a second PATH block stops the run here, because skipping to
 # the end of the file would drop whatever follows the marker. So does a line
 # that starts like a marker (in any case, with spaces or tabs around its `#` and
-# arrows) but is not exactly one of the eight markers at the top of this script, trailing whitespace or a CRLF
+# arrows) but is not exactly one of the six above, trailing whitespace or a CRLF
 # ending included, since the rewrite would read it as ordinary text.
 if ! awk -v file="$HOME/.bashrc" \
-    -v po="$PATH_OPEN" -v pc="$PATH_CLOSE" -v vo="$VALS_OPEN" -v vc="$VALS_CLOSE" -v ro="$RELAY_OPEN" -v rc="$RELAY_CLOSE" \
-    -v xo="$REXEC_OPEN" -v xc="$REXEC_CLOSE" '
+    -v po="$PATH_OPEN" -v pc="$PATH_CLOSE" -v vo="$VALS_OPEN" -v vc="$VALS_CLOSE" -v ro="$RELAY_OPEN" -v rc="$RELAY_CLOSE" '
   function fail(msg) { print "bootstrap.sh: " file ": " msg > "/dev/stderr"; bad = 1; exit 1 }
   BEGIN {
-    kind[po] = "PATH"; kind[vo] = "USE_VALS"; kind[ro] = "RELAY"; kind[xo] = "REMOTE_EXEC"
-    opens[po] = opens[vo] = opens[ro] = opens[xo] = 1
-    kind[pc] = "PATH"; kind[vc] = "USE_VALS"; kind[rc] = "RELAY"; kind[xc] = "REMOTE_EXEC"
+    kind[po] = "PATH"; kind[vo] = "USE_VALS"; kind[ro] = "RELAY"; opens[po] = opens[vo] = opens[ro] = 1
+    kind[pc] = "PATH"; kind[vc] = "USE_VALS"; kind[rc] = "RELAY"
   }
   tolower($0) ~ /^[ \t]*#[ \t]*(>>>|<<<)[ \t]*dad-box/ {
     if (!($0 in kind)) {
@@ -414,10 +385,8 @@ fi
 # it is set. So does OTEL_EXPORTER_OTLP_ENDPOINT with --relay: the init_hook
 # keeps an endpoint the shell already has, so a vals shell inherits the local
 # relay rather than the direct endpoint unless a later setting overrides it
-# (the repository's .env, or an export further down ~/.bashrc). So does
-# DAD_REMOTE_EXEC with --remote-exec, which the agents the daemon starts and
-# `cargo xtask affected-checks` read. Each sits in its own marked block right
-# after the PATH block, and they are rewritten in place.
+# (the repository's .env, or an export further down ~/.bashrc). Each sits in its
+# own marked block right after the PATH block, and they are rewritten in place.
 OPTION_BLOCKS=()
 if [ "$USE_VALS_FLAG" = 1 ] || grep -qxF "$VALS_OPEN" "$HOME/.bashrc"; then
   USE_VALS_FLAG=1
@@ -431,14 +400,6 @@ if [ "$RELAY_FLAG" = 1 ] || grep -qxF "$RELAY_OPEN" "$HOME/.bashrc"; then
 export OTEL_EXPORTER_OTLP_ENDPOINT=$RELAY_ENDPOINT
 $RELAY_CLOSE")
 fi
-if [ "$REMOTE_EXEC_FLAG" = 1 ]; then
-  # The label tags the box's telemetry with where its agents' gates run
-  # (docs/develop/telemetry-analysis.md); added once, so re-sourcing does not repeat it.
-  OPTION_BLOCKS+=("$REXEC_OPEN
-export DAD_REMOTE_EXEC=rwx
-$REXEC_LABEL
-$REXEC_CLOSE")
-fi
 if [ ${#OPTION_BLOCKS[@]} -gt 0 ]; then
   # Drops any earlier copy of the blocks and the blank lines around them, then
   # writes them back after the PATH block, so a re-run leaves the file unchanged.
@@ -448,10 +409,9 @@ if [ ${#OPTION_BLOCKS[@]} -gt 0 ]; then
   # and removes its partial copy; a PATH block this run added just above stays,
   # so the file is not always byte-identical.
   if ! awk -v block="$(printf '%s\n\n' "${OPTION_BLOCKS[@]}")" \
-      -v pc="$PATH_CLOSE" -v vo="$VALS_OPEN" -v vc="$VALS_CLOSE" -v ro="$RELAY_OPEN" -v rc="$RELAY_CLOSE" \
-      -v xo="$REXEC_OPEN" -v xc="$REXEC_CLOSE" '
-    $0 == vo || $0 == ro || $0 == xo { open = 1; next }
-    $0 == vc || $0 == rc || $0 == xc { open = 0; next }
+      -v pc="$PATH_CLOSE" -v vo="$VALS_OPEN" -v vc="$VALS_CLOSE" -v ro="$RELAY_OPEN" -v rc="$RELAY_CLOSE" '
+    $0 == vo || $0 == ro { open = 1; next }
+    $0 == vc || $0 == rc { open = 0; next }
     open { next }
     gap && /^$/ { next }
     gap { print ""; gap = 0 }
@@ -476,9 +436,6 @@ PATH=${HOME}/.local/bin:${HOME}/.opencode/bin:${HOME}/.local/share/devbox/global
 EOF
 [ "$USE_VALS_FLAG" = 1 ] && echo 'USE_VALS=true' >> "$HOME/.config/environment.d/999-dad-box.conf"
 [ "$RELAY_FLAG" = 1 ] && echo "OTEL_EXPORTER_OTLP_ENDPOINT=$RELAY_ENDPOINT" >> "$HOME/.config/environment.d/999-dad-box.conf"
-# The label is appended to whatever an earlier environment.d file set, not put in its place.
-# shellcheck disable=SC2016  # written literally, expanded by systemd's environment.d parser
-[ "$REMOTE_EXEC_FLAG" = 1 ] && printf 'DAD_REMOTE_EXEC=rwx\nOTEL_RESOURCE_ATTRIBUTES=${OTEL_RESOURCE_ATTRIBUTES:+${OTEL_RESOURCE_ATTRIBUTES},}%s\n' "$REXEC_ATTR" >> "$HOME/.config/environment.d/999-dad-box.conf"
 # The user manager reads environment.d only when it starts, and linger started
 # it before this file existed: apply the same PATH to the running manager too.
 systemctl --user set-environment "PATH=$HOME/.local/bin:$HOME/.opencode/bin:$HOME/.local/share/devbox/global/default/.devbox/nix/profile/default/bin:/nix/var/nix/profiles/default/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" || echo "  warning: could not update the running systemd --user manager (applies at next login)"
@@ -493,31 +450,6 @@ elif [ "$(systemctl --user show-environment 2>/dev/null | sed -n 's/^OTEL_EXPORT
   # Off: clear only the value this script writes, never an endpoint the
   # operator set in the manager some other way.
   systemctl --user unset-environment OTEL_EXPORTER_OTLP_ENDPOINT || true
-fi
-# An unreachable manager reads as no attributes, as the warnings around it do, rather than stopping the run.
-MANAGER_ATTRS="$({ systemctl --user show-environment 2>/dev/null || true; } | sed -n 's/^OTEL_RESOURCE_ATTRIBUTES=//p')"
-if [ "$REMOTE_EXEC_FLAG" = 1 ]; then
-  systemctl --user set-environment DAD_REMOTE_EXEC=rwx || echo "  warning: could not set DAD_REMOTE_EXEC in the running systemd --user manager (applies at next login)"
-  case ",$MANAGER_ATTRS," in
-    *",$REXEC_ATTR,"*) ;;
-    *) systemctl --user set-environment "OTEL_RESOURCE_ATTRIBUTES=${MANAGER_ATTRS:+$MANAGER_ATTRS,}$REXEC_ATTR" || echo "  warning: could not set OTEL_RESOURCE_ATTRIBUTES in the running systemd --user manager (applies at next login)" ;;
-  esac
-else
-  if [ "$(systemctl --user show-environment 2>/dev/null | sed -n 's/^DAD_REMOTE_EXEC=//p')" = rwx ]; then
-    # Off: clear only the value this script writes, as for the relay endpoint.
-    systemctl --user unset-environment DAD_REMOTE_EXEC || true
-  fi
-  # Likewise the label: remove only that pair, keeping any others.
-  case ",$MANAGER_ATTRS," in
-    *",$REXEC_ATTR,"*)
-      REST="$(printf '%s' "$MANAGER_ATTRS" | tr ',' '\n' | grep -vxF "$REXEC_ATTR" | paste -sd, - || true)"
-      if [ -n "$REST" ]; then
-        systemctl --user set-environment "OTEL_RESOURCE_ATTRIBUTES=$REST" || true
-      else
-        systemctl --user unset-environment OTEL_RESOURCE_ATTRIBUTES || true
-      fi
-      ;;
-  esac
 fi
 # shellcheck source=/dev/null
 eval "$(awk -v po="$PATH_OPEN" -v pc="$PATH_CLOSE" '$0 == po { on = 1 } on { print } $0 == pc { on = 0 }' "$HOME/.bashrc")"
@@ -657,20 +589,6 @@ if [ ! -e "$AGY_BIN" ]; then
   install_agy || { rm -f "$AGY_BIN.part"; echo "  warning: could not install the Antigravity CLI (agy); skipped (run this script again to retry)"; }
 fi
 have sem   || curl -fsSL https://storage.googleapis.com/sem-cli-releases/get.sh | bash
-# The rwx CLI, for this repo's RWX CI backend and remote sandbox
-# (docs/develop/rwx.md). Its release publishes no checksums; logging in
-# (`rwx login`) is the operator's step.
-if ! have rwx; then
-  case "$(uname -m)" in
-    x86_64|aarch64)
-      mkdir -p "$HOME/.local/bin"
-      curl -fsSL -o "$HOME/.local/bin/.rwx.part" \
-        "https://github.com/rwx-cloud/cli/releases/latest/download/rwx-linux-$(uname -m)"
-      chmod +x "$HOME/.local/bin/.rwx.part"
-      mv "$HOME/.local/bin/.rwx.part" "$HOME/.local/bin/rwx" ;;
-    *) echo "  warning: no rwx CLI release for $(uname -m); skipped" ;;
-  esac
-fi
 hash -r
 
 step "dot-agent-deck"
@@ -872,7 +790,7 @@ fi
 # -------- 8. what is left for the operator -----------------------------------
 
 step "versions"
-for c in dot-agent-deck claude opencode codex pi devin agy sem rwx docker node devbox git gh; do
+for c in dot-agent-deck claude opencode codex pi devin agy sem docker node devbox git gh; do
   v=MISSING
   if have "$c"; then
     case "$c" in sem|devbox) v="$("$c" version 2>/dev/null | head -n1)" ;; *) v="$("$c" --version 2>/dev/null | head -n1)" ;; esac
@@ -899,7 +817,6 @@ check devin    '[ -s ~/.local/share/devin/credentials.toml ]' 'devin   (follow i
 have agy && check agy '[ -s ~/.gemini/antigravity-cli/antigravity-oauth-token ] || { [ -n "${GEMINI_API_KEY:-}" ] && grep -Eq "\"modelProvider\"[[:space:]]*:[[:space:]]*\"gemini\"" ~/.gemini/antigravity-cli/settings.json; }' \
   'agy   (then sign in with a Google account) or, for use inside the deck, an API key: set {"modelProvider": "gemini"} in ~/.gemini/antigravity-cli/settings.json and export GEMINI_API_KEY'
 check gh       'gh auth status'                               'gh auth login && gh auth setup-git'
-have rwx && check rwx 'rwx whoami'                            'rwx login'
 if [ "$USE_VALS_FLAG" = 1 ]; then
   check gcloud '[ -s ~/.config/gcloud/application_default_credentials.json ]' 'gcloud auth login && gcloud auth application-default login'
 fi
@@ -909,12 +826,6 @@ if [ "$USE_VALS_FLAG" = 1 ] && pgrep -u "$ME" -f 'dot-agent-deck daemon serve' >
 fi
 if [ "$RELAY_FLAG" = 1 ] && pgrep -u "$ME" -f 'dot-agent-deck daemon serve' >/dev/null; then
   echo; echo "Note: a deck daemon is already running; its agents send through the relay only after it is stopped and started from a fresh login (an in-app restart keeps the old environment)."
-fi
-if [ "$REMOTE_EXEC_FLAG" = 1 ] && pgrep -u "$ME" -f 'dot-agent-deck daemon serve' >/dev/null; then
-  echo; echo "Note: a deck daemon is already running; its agents get DAD_REMOTE_EXEC only after it is stopped and started from a fresh login (an in-app restart keeps the old environment)."
-fi
-if [ "$REMOTE_EXEC_FLAG" = 1 ] && ! have rwx; then
-  echo; echo "Note: DAD_REMOTE_EXEC=rwx is set but there is no rwx CLI on PATH, so compiles stay on this box until one is installed and logged in (rwx login)."
 fi
 if [ "$RELAY_FLAG" = 1 ] && [ -f "$HOME/.config/dot-agent-deck/otel.env" ]; then
   echo; echo "Note: nothing this script sets up reads ~/.config/dot-agent-deck/otel.env; the RELAY block in ~/.bashrc is the route to the relay now. Remove that file and whatever sources it."

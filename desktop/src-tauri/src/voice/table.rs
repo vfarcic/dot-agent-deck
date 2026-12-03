@@ -1268,10 +1268,11 @@ pub fn table() -> &'static CommandTable {
 /// its checked references and its Items' details. While the Fleet view is hidden
 /// (`show_desktop_fleet_view()` off) [`table_for`] leaves them out, so neither
 /// the discovery overlay nor the Commands backend sees them.
-pub const FLEET_VIEW_ROWS: [&str; 12] = [
+pub const FLEET_VIEW_ROWS: [&str; 16] = [
     "refresh_fleet_view",
     "press_fleet_control",
     "send_fleet_control_again",
+    "press_fleet_control_again",
     "dismiss_fleet_uncertain",
     "pick_fleet_choice",
     "unpick_fleet_choice",
@@ -1279,6 +1280,9 @@ pub const FLEET_VIEW_ROWS: [&str; 12] = [
     "message_fleet_dispatcher",
     "restore_fleet_message",
     "dismiss_fleet_message_warning",
+    "cancel_fleet_press",
+    "check_fleet_message_again",
+    "send_fleet_message_again",
     "open_fleet_reference",
     "toggle_fleet_item",
 ];
@@ -1626,6 +1630,11 @@ mod tests {
                     vec!["overview"]
                 ),
                 (
+                    "press_fleet_control_again",
+                    "pressFleetControlAgain",
+                    vec!["overview"]
+                ),
+                (
                     "dismiss_fleet_uncertain",
                     "dismissFleetUncertain",
                     vec!["overview"]
@@ -1647,6 +1656,17 @@ mod tests {
                 (
                     "dismiss_fleet_message_warning",
                     "dismissFleetMessageWarning",
+                    vec!["overview"]
+                ),
+                ("cancel_fleet_press", "cancelFleetPress", vec!["overview"]),
+                (
+                    "check_fleet_message_again",
+                    "checkFleetMessageAgain",
+                    vec!["overview"]
+                ),
+                (
+                    "send_fleet_message_again",
+                    "sendFleetMessageAgain",
                     vec!["overview"]
                 ),
                 (
@@ -1685,6 +1705,11 @@ mod tests {
                 (
                     "run_card_action",
                     "runCardAction",
+                    vec!["overview", "agent"]
+                ),
+                (
+                    "cancel_card_press",
+                    "cancelCardPress",
                     vec!["overview", "agent"]
                 ),
                 (
@@ -2764,6 +2789,7 @@ mod tests {
                 "refresh_fleet_view",
                 "press_fleet_control",
                 "send_fleet_control_again",
+                "press_fleet_control_again",
                 "dismiss_fleet_uncertain",
                 "pick_fleet_choice",
                 "unpick_fleet_choice",
@@ -2771,6 +2797,9 @@ mod tests {
                 "message_fleet_dispatcher",
                 "restore_fleet_message",
                 "dismiss_fleet_message_warning",
+                "cancel_fleet_press",
+                "check_fleet_message_again",
+                "send_fleet_message_again",
                 "open_fleet_reference",
                 "toggle_fleet_item",
                 "show_agent_card",
@@ -2781,6 +2810,7 @@ mod tests {
                 "open_card_pull_request",
                 "open_card_issue",
                 "run_card_action",
+                "cancel_card_press",
                 "run_card_action_batch",
                 "select_agent_card",
                 "unselect_agent_card",
@@ -2848,6 +2878,7 @@ mod tests {
                 "show_card_tab",
                 "show_terminal_tab",
                 "run_card_action",
+                "cancel_card_press",
                 // PR #2491 review T1: the Card actions editor, which the Card
                 // panel's Edit opens over the pane, and its form's rows.
                 "open_card_actions_editor",

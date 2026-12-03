@@ -379,7 +379,27 @@ pub const SCENARIOS: &[Scenario] = &[
     },
     Scenario {
         name: "fleet-view-message-sent",
-        description: "The Message the dispatcher field under the Fleet view after a message was sent: the field empty and ready for another, and the receipt under it with the time it was sent and its delivery state (issue #2616).",
+        description: "The Message the dispatcher field under the Fleet view after a message was sent: the field empty and ready for another, the receipt under it with the time it was sent, that it was typed into the dispatcher's input box and that it was delivered, and the line the deck adds to every press (issues #2616, #2620).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "fleet-view-press-waiting",
+        description: "The Fleet view after Merge #412 was pressed while the dispatcher was working: the press waits, its line saying it is typed into the dispatcher's input box and waits because the dispatcher is busy, with a Cancel (issue #2620).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "fleet-view-press-delivered",
+        description: "The same press once the dispatcher was idle again and took it: its line reads Delivered, and Cancel is gone (issue #2620).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "agent-card-tab-press-waiting",
+        description: "Contract review's Card tab at Sent from this card: an answer pressed while the agent is working waits to be typed into its input box, with its reason and a Cancel (issue #2620).",
+        clients: &[Client::Desktop],
+    },
+    Scenario {
+        name: "agent-card-review-full-text",
+        description: "The review an answer the agent worded opens from its Card tab: the whole text it sends, nothing cut, with Send (issue #2620).",
         clients: &[Client::Desktop],
     },
     Scenario {

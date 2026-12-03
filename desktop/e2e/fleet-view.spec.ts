@@ -1,5 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import type { FleetControlRequest, FleetViews } from "../src/test/fleetView";
+import type { FleetDelivery } from "../src/types";
 
 interface FleetHook {
   snapshot(): FleetViews;
@@ -68,13 +69,22 @@ test("desktop/fleet-view/015 — open, refresh, unowned rows and not-answering a
   await expect(dispatcher.getByRole("button", { name: "Hold #2523", exact: true })).toBeEnabled();
 });
 
-/// Scenario: open Fleet and press the round-three Hold prompt. Exactly its displayed text, source id and revision reach the fixture dispatcher once; the queued delivery shows that same text and its time, and a pushed acknowledgement changes it to delivered.
+/// Scenario: open Fleet, make the fixture dispatcher busy and press the round-three Hold prompt. Exactly its displayed text, source id and revision reach the fixture dispatcher once; the receipt says it was typed into its input box and waits because the dispatcher is busy, with that same text, its time and a Cancel, and a pushed acknowledgement changes it to delivered.
 test("desktop/fleet-view/016 — a PromptButton sends its label exactly and shows delivery", async ({ page }) => {
   await dashboard(page, true);
   await page.getByRole("radio", { name: "Fleet", exact: true }).click();
   const button = page.getByRole("button", { name: "Hold #2523", exact: true });
   await expect(button).toBeVisible();
   const label = await button.textContent();
+  // The fixture deck types a press, as a daemon that advertises typed presses
+  // does: into an idle dispatcher at once, so make it busy first and the
+  // receipt shows the press waiting before a pushed acknowledgement.
+  await page.evaluate(() => {
+    const hook = (window as Window & { __dadFixtureFleetView: FleetHook }).__dadFixtureFleetView;
+    const next = hook.snapshot();
+    next.dispatchers[0].status = "working";
+    hook.push(next);
+  });
   const before = await page.evaluate(() => {
     const row = (window as Window & { __dadFixtureFleetView: FleetHook }).__dadFixtureFleetView.snapshot().dispatchers[0];
     return { pane: row.dispatcherPaneId, revision: row.view!.revision, viewId: row.view!.viewId };
@@ -85,17 +95,27 @@ test("desktop/fleet-view/016 — a PromptButton sends its label exactly and show
   expect(request).toEqual({ dispatcherPaneId: before.pane, revision: before.revision, viewId: before.viewId, sourceComponentId: "d-ren-2523-hold", text: label, values: {}, requestId: expect.any(String) });
   expect(request.requestId.length).toBeGreaterThan(0);
   const delivery = page.getByTestId("fleet-view-delivery-d-ren-2523-hold");
-  await expect(delivery).toContainText(/queued/i);
+  await expect(delivery).toHaveAttribute("data-typed-state", "waiting");
+  await expect(delivery).toContainText(/typed into its input box/i);
+  await expect(delivery).toContainText(/Waiting: the dispatcher is busy/);
   await expect(delivery).toContainText(label!);
   await expect(delivery).toContainText(/\d\d:\d\d/);
-  await page.evaluate(() => {
+  await expect(page.getByTestId("fleet-view-cancel-d-ren-2523-hold")).toBeVisible();
+  await page.evaluate((requestId) => {
     const hook = (window as Window & { __dadFixtureFleetView: FleetHook }).__dadFixtureFleetView;
     const next = hook.snapshot();
-    next.dispatchers[0].deliveries[0].state = "delivered";
+    // The listing as the deck sends it carries the typed ledger, which the test-local contract leaves out.
+    const pressed = next.dispatchers[0].deliveries.find((candidate) => candidate.requestId === requestId)! as FleetDelivery;
+    pressed.state = "delivered";
+    pressed.typedState = "delivered";
+    delete pressed.waitReason;
     hook.push(next);
-  });
-  await expect(delivery).toContainText(/delivered/i);
+  }, request.requestId);
+  await expect(delivery).toHaveAttribute("data-typed-state", "delivered");
+  await expect(delivery).toContainText(/typed into its input box · Delivered/);
+  await expect(delivery).not.toContainText(/Waiting/);
   await expect(delivery).toContainText(label!);
+  await expect(page.getByTestId("fleet-view-cancel-d-ren-2523-hold")).toHaveCount(0);
   expect((await calls(page)).controls).toHaveLength(1);
 });
 

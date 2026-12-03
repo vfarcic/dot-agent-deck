@@ -201,10 +201,10 @@ fn apt_prefetch_005_a_finished_first_attempt_changes_nothing() {
     assert_eq!(r.mirrors_left(), [EC2, ARCHIVE, SECURITY]);
 }
 
-/// RWX's `ubuntu:24.04` image as of 2026-11-19: no mirror list, one regional
+/// An `ubuntu:24.04` image as measured on 2026-11-19: no mirror list, one regional
 /// mirror in `ubuntu.sources`. A standard noble file's security stanza is
 /// added to show it is left alone.
-const RWX_SOURCES: &str = "Types: deb
+const REGIONAL_SOURCES: &str = "Types: deb
 URIs: http://us-east-2.ec2.archive.ubuntu.com/ubuntu/
 Suites: noble noble-updates noble-backports
 Components: main universe restricted multiverse
@@ -218,12 +218,12 @@ Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
 ";
 
 /// Scenario: no mirror list, and `ubuntu.sources` names a regional EC2
-/// mirror, as on RWX; the first attempt times out, the archive URIs are
+/// mirror; the first attempt times out, the archive URIs are
 /// switched to archive.ubuntu.com, the security stanza and the signing key
 /// stay, and the second attempt succeeds there.
 #[test]
 fn apt_prefetch_006_with_no_mirror_list_a_regional_source_is_switched() {
-    let r = run_with_sources(None, Some(RWX_SOURCES), "124 0");
+    let r = run_with_sources(None, Some(REGIONAL_SOURCES), "124 0");
     assert!(r.out.status.success(), "{}", r.stdout());
     assert_eq!(r.used(), [EC2, "http://archive.ubuntu.com/ubuntu/"]);
     let after = r.sources();
@@ -250,7 +250,7 @@ fn apt_prefetch_006_with_no_mirror_list_a_regional_source_is_switched() {
 /// mirror list, when there is one, is what moves.
 #[test]
 fn apt_prefetch_007_archive_and_mirror_file_sources_are_left_alone() {
-    let plain = RWX_SOURCES.replace(EC2, "http://archive.ubuntu.com/ubuntu/");
+    let plain = REGIONAL_SOURCES.replace(EC2, "http://archive.ubuntu.com/ubuntu/");
     let r = run_with_sources(None, Some(&plain), "124 0");
     assert!(r.out.status.success(), "{}", r.stdout());
     assert_eq!(r.sources(), plain);
@@ -267,7 +267,7 @@ fn apt_prefetch_007_archive_and_mirror_file_sources_are_left_alone() {
 /// replaced, the other stays, and the retry fetches from archive.ubuntu.com.
 #[test]
 fn apt_prefetch_008_a_regional_url_among_several_is_replaced() {
-    let two = RWX_SOURCES.replace(
+    let two = REGIONAL_SOURCES.replace(
         "URIs: http://us-east-2.ec2.archive.ubuntu.com/ubuntu/\n",
         "URIs: http://us-east-2.ec2.archive.ubuntu.com/ubuntu/ https://mirror.example/ubuntu/\n",
     );
