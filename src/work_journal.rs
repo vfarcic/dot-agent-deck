@@ -511,6 +511,15 @@ pub enum CloseHow {
     /// [`CloseHow::Dismissed`] is, once the new agent started, and read by an
     /// older daemon the same way.
     StartedOver,
+    /// PR #2646 audit N2: not a close. It withdraws the work's latest
+    /// [`CloseHow::StartedOver`]: Send saved task writes that close before it
+    /// posts a started-over unit's saved task, so a restart cannot send the
+    /// task twice, and this line after a post that failed, so the unit is
+    /// listed again once no agent holds its task. An older daemon cannot
+    /// decode this value and skips the line as unparsable (it does not stop
+    /// launch-record pruning, nor make its list incomplete); after a
+    /// downgrade it reads the unit as closed, so lists it no more.
+    Reopened,
 }
 
 /// PRD #1790 stage 3: how an [`Event::AttemptRestored`] brought an attempt
@@ -3703,6 +3712,12 @@ impl<'a> Index<'a> {
                     self.works[w as usize].parent = Some(p);
                 }
             }
+            // PR #2646 audit N2: a reopened work is kept as an unclosed one
+            // is, even when a close of another kind came before it.
+            Event::Closed {
+                how: CloseHow::Reopened,
+                ..
+            } => self.works[w as usize].closed = false,
             Event::Closed { .. } => self.works[w as usize].closed = true,
             Event::AttemptStarted { attempt, .. } => {
                 if self.live.contains(&line.run) {

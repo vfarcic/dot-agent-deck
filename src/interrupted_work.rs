@@ -1984,6 +1984,9 @@ pub const SAVED_TASK_UNSUPPORTED: &str =
 /// Send saved task that could not read or post the task.
 pub const SAVED_TASK_FAILED: &str =
     "The deck could not send the saved task. Give it to the agent yourself.";
+/// Send saved task whose send could not be recorded first (PR #2646 audit
+/// N2): nothing was sent, so that a restart cannot send it a second time.
+pub const SAVED_TASK_NOT_RECORDED: &str = "Refused: the deck could not record that it is sending the saved task, so it did not send it. Give it to the agent yourself.";
 
 /// What a restart does to one running agent (PRD #1790, the forecast).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -2785,6 +2788,22 @@ impl<'a> Index<'a> {
                     unit_id,
                     destination: *destination,
                 }),
+                // PR #2646 audit N2: a reopen withdraws the latest
+                // `started_over` close, the one a saved task's send wrote
+                // before a post that failed.
+                Event::Closed {
+                    how: CloseHow::Reopened,
+                    ..
+                } => {
+                    if let Some(hows) = index.closes.get_mut(work) {
+                        if let Some(at) = hows.iter().rposition(|h| *h == CloseHow::StartedOver) {
+                            hows.remove(at);
+                        }
+                        if hows.is_empty() {
+                            index.closes.remove(work);
+                        }
+                    }
+                }
                 Event::Closed { how, .. } => index.closes.entry(work).or_default().push(*how),
                 // Review R1: an automatic restore the launch shim refused
                 // before the agent ran (its command gives it a task) left the

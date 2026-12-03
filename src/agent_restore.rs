@@ -2091,36 +2091,110 @@ pub(crate) async fn send_saved_task(
     .await
     .ok()
     .flatten();
-    let posted = task.is_some_and(|task| {
-        crate::spawn::admit_seed(registry, SAVED_TASK_REASON, &task).is_ok()
-            && crate::spawn::post_seed(registry, &held.pane_id, agent_id, SAVED_TASK_REASON, &task)
-                .is_ok()
-    });
-    if posted {
-        registry.auto_restore().saved_task_sent(agent_id);
-        if let Some(journal) = registry.work().journal().cloned() {
-            let (reader, item) = (journal.clone(), held.item.clone());
-            let works = tokio::task::spawn_blocking(move || {
-                let read = reader.read().ok()?;
-                Some(crate::interrupted_work::works_under(&read, &item))
+    let delivered = match task {
+        Some(task) if crate::spawn::admit_seed(registry, SAVED_TASK_REASON, &task).is_ok() => {
+            let journal = registry.work().journal().cloned();
+            deliver_saved_task(journal.as_ref(), &held.item, || {
+                crate::spawn::post_seed(registry, &held.pane_id, agent_id, SAVED_TASK_REASON, &task)
+                    .is_ok()
             })
             .await
-            .ok()
-            .flatten()
-            .unwrap_or_else(|| vec![held.item.clone()]);
-            if !close_item(&journal, &works, CloseHow::StartedOver).await {
-                tracing::warn!(
-                    agent_id,
-                    "saved task: the unit's close could not be recorded"
-                );
-            }
         }
-        Ok(crate::interrupted_work::SAVED_TASK_SENT)
-    } else {
-        // Not sent: the person may try again.
-        registry.auto_restore().hold_saved_task(agent_id, held);
-        Err(crate::interrupted_work::SAVED_TASK_FAILED)
+        _ => Err(crate::interrupted_work::SAVED_TASK_FAILED),
+    };
+    match delivered {
+        Ok(()) => {
+            registry.auto_restore().saved_task_sent(agent_id);
+            Ok(crate::interrupted_work::SAVED_TASK_SENT)
+        }
+        Err(sentence) => {
+            // Not sent: the person may try again.
+            registry.auto_restore().hold_saved_task(agent_id, held);
+            Err(sentence)
+        }
     }
+}
+
+/// PR #2646 audit N2: post a started-over unit's saved task with `post`, at
+/// most once across crashes and restarts. The send is recorded first: the
+/// unit `item` is closed `started_over` in `journal`, durably, before
+/// anything is posted, so no restart lists it again to be sent its task a
+/// second time. A record that fails posts nothing and answers
+/// [`crate::interrupted_work::SAVED_TASK_NOT_RECORDED`]; a post that fails
+/// after it writes [`CloseHow::Reopened`], which lists the unit again once no
+/// agent holds its task. A crash between the record and the post leaves the
+/// task not sent and the unit closed: its saved task file stays.
+#[cfg(unix)]
+async fn deliver_saved_task(
+    journal: Option<&WorkJournal>,
+    item: &WorkId,
+    post: impl FnOnce() -> bool,
+) -> Result<(), &'static str> {
+    let Some(journal) = journal else {
+        return Err(crate::interrupted_work::SAVED_TASK_NOT_RECORDED);
+    };
+    let works = unit_works(journal, item).await;
+    let closed = record_each(journal, &works, CloseHow::StartedOver).await;
+    let reopen = |closed: Vec<WorkId>| async move {
+        if record_each(journal, &closed, CloseHow::Reopened)
+            .await
+            .len()
+            != closed.len()
+        {
+            // The unit stays closed with its task not sent; the person may
+            // still send it from this daemon, which holds it again.
+            tracing::warn!("saved task: the unit could not be reopened");
+        }
+    };
+    if closed.len() != works.len() {
+        tracing::warn!("saved task: the send could not be recorded; nothing was sent");
+        reopen(closed).await;
+        return Err(crate::interrupted_work::SAVED_TASK_NOT_RECORDED);
+    }
+    if !post() {
+        reopen(closed).await;
+        return Err(crate::interrupted_work::SAVED_TASK_FAILED);
+    }
+    Ok(())
+}
+
+/// Write `closed` with `how` on each of `works`, answering the ones written,
+/// in order. Blocking on the journal.
+#[cfg(unix)]
+async fn record_each(journal: &WorkJournal, works: &[WorkId], how: CloseHow) -> Vec<WorkId> {
+    let (journal, works) = (journal.clone(), works.to_vec());
+    tokio::task::spawn_blocking(move || {
+        works
+            .into_iter()
+            .filter(|work| {
+                journal
+                    .try_record(Event::Closed {
+                        work: work.clone(),
+                        how,
+                    })
+                    .map_err(|error| tracing::warn!(?error, "saved task: could not record"))
+                    .is_ok()
+            })
+            .collect()
+    })
+    .await
+    .unwrap_or_default()
+}
+
+/// The works a send of the saved task of the unit `item` closes
+/// ([`crate::interrupted_work::works_under`]); `item` alone when the
+/// journal cannot be read.
+#[cfg(unix)]
+async fn unit_works(journal: &WorkJournal, item: &WorkId) -> Vec<WorkId> {
+    let (reader, root) = (journal.clone(), item.clone());
+    tokio::task::spawn_blocking(move || {
+        let read = reader.read().ok()?;
+        Some(crate::interrupted_work::works_under(&read, &root))
+    })
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or_else(|| vec![item.clone()])
 }
 
 /// Off Unix nothing is started over automatically, so nothing is held.
@@ -5352,5 +5426,153 @@ mod tests {
     #[test]
     fn an_empty_session_has_nothing_left() {
         assert_eq!(old_session_left(i32::MAX as u32), Ok(()));
+    }
+
+    /// PR #2646 audit N2: a journal holding a dispatched unit the daemon
+    /// started over on its own (attempt `r-old/1` as `r-now/2`), its saved
+    /// task not sent yet, and the unit's work.
+    #[cfg(unix)]
+    fn saved_task_journal(state: &Path) -> (WorkJournal, WorkId) {
+        use crate::deck_identity::DeckId;
+        use crate::work_journal::{EndHow, JournalOptions, Launch, Refs, RestoredHow};
+        let journal = WorkJournal::try_open_with(
+            state,
+            "r-now",
+            &DeckId::parse("abcdefgh").unwrap(),
+            JournalOptions::default(),
+        )
+        .unwrap();
+        let unit = journal.mint_work_id().unwrap();
+        let successor = journal.mint_work_id().unwrap();
+        let (from, to) = (
+            AttemptId::new("r-old", 1).unwrap(),
+            AttemptId::new("r-now", 2).unwrap(),
+        );
+        let opened = |work: &WorkId, launch| Event::Opened {
+            work: work.clone(),
+            launch,
+            parent: None,
+            refs: Box::new(Refs::default()),
+            workspace: None,
+        };
+        for event in [
+            opened(&unit, Launch::Dispatch),
+            Event::AttemptStarted {
+                work: unit.clone(),
+                attempt: from.clone(),
+                pane: "3".into(),
+                agent: 1,
+                role: None,
+            },
+            Event::AttemptEnded {
+                work: unit.clone(),
+                attempt: from.clone(),
+                how: EndHow::Interrupted,
+                code: None,
+                cause: None,
+            },
+            opened(&successor, Launch::Pane),
+            Event::AttemptStarted {
+                work: successor.clone(),
+                attempt: to.clone(),
+                pane: "4".into(),
+                agent: 2,
+                role: None,
+            },
+            Event::AttemptRestored {
+                work: unit.clone(),
+                from,
+                to,
+                how: RestoredHow::StartedOver,
+                session: None,
+                auto: true,
+            },
+        ] {
+            journal.try_record(event).expect("written");
+        }
+        (journal, unit)
+    }
+
+    /// The works the interrupted work list shows from `journal` once no run
+    /// is live: what a person sees after the daemon crashed, its successor
+    /// agent with it.
+    #[cfg(unix)]
+    fn listed_after_a_crash(journal: &WorkJournal) -> Vec<WorkId> {
+        let read = journal.read().expect("read");
+        crate::interrupted_work::derive(
+            &read,
+            &crate::launch_records::LaunchRead::default(),
+            |_| false,
+            &[],
+        )
+        .items
+        .into_iter()
+        .map(|item| item.id)
+        .collect()
+    }
+
+    /// PR #2646 audit N2: a send whose record cannot be written posts
+    /// nothing, and says why.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_saved_task_whose_send_cannot_be_recorded_is_not_posted() {
+        use crate::deck_identity::DeckId;
+        let state = crate::test_temp::tempdir().unwrap();
+        let (_, unit) = saved_task_journal(state.path());
+        let broken = WorkJournal::disabled(
+            state.path(),
+            "r-now",
+            &DeckId::parse("abcdefgh").unwrap(),
+            "test: the writer is gone".into(),
+        );
+        let mut posted = false;
+        let sent = deliver_saved_task(Some(&broken), &unit, || {
+            posted = true;
+            true
+        })
+        .await;
+        assert!(!posted, "nothing is posted without the record");
+        assert_eq!(sent, Err(crate::interrupted_work::SAVED_TASK_NOT_RECORDED));
+    }
+
+    /// PR #2646 audit N2: the send is recorded before the task is posted, so
+    /// a daemon that crashes after posting it, before anything else is
+    /// written, does not list the unit again to be sent its task a second
+    /// time. Nor does a send that completed.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_saved_task_posted_before_a_crash_is_not_listed_again() {
+        let state = crate::test_temp::tempdir().unwrap();
+        let (journal, unit) = saved_task_journal(state.path());
+        assert_eq!(
+            listed_after_a_crash(&journal),
+            vec![unit.clone()],
+            "precondition: unsent, the unit is listed once no agent holds its task"
+        );
+        let mut at_post = None;
+        let sent = deliver_saved_task(Some(&journal), &unit, || {
+            at_post = Some(listed_after_a_crash(&journal));
+            true
+        })
+        .await;
+        assert_eq!(sent, Ok(()));
+        let at_post = at_post.expect("posted");
+        assert!(
+            !at_post.contains(&unit),
+            "a crash right after the post must not list the unit again: {at_post:?}"
+        );
+        assert!(!listed_after_a_crash(&journal).contains(&unit));
+    }
+
+    /// PR #2646 audit N2: a post that fails after the send was recorded
+    /// reopens the unit, so it is listed again once no agent holds its task.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_saved_task_whose_post_fails_is_listed_again() {
+        let state = crate::test_temp::tempdir().unwrap();
+        let (journal, unit) = saved_task_journal(state.path());
+        let sent = deliver_saved_task(Some(&journal), &unit, || false).await;
+        assert_eq!(sent, Err(crate::interrupted_work::SAVED_TASK_FAILED));
+        assert_eq!(listed_after_a_crash(&journal), vec![unit]);
     }
 }
