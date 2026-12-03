@@ -3377,6 +3377,9 @@ fn notify_orchestrator_of_quota_block(
 ///   scrubbed ([`normalize_quota_blocked_metadata`]);
 /// * every other event type loses every `quota_blocked_*` key, so a reason can
 ///   only ever travel with the status it explains;
+/// * `restore_warning_card` (PRD #1790 PR C), the entry a client keeps for a
+///   card's restore warning, is stripped from every producer frame: the
+///   warning comes from the daemon's launch decision alone;
 /// * `pull_request` (PRD #1401), the daemon's report of a card's pull request,
 ///   is stripped from every producer frame, and the hook loop drops a
 ///   producer's `pull_request` event outright;
@@ -3459,6 +3462,11 @@ fn admit_producer_event(event: &mut AgentEvent) {
             }
         }
     }
+    // PRD #1790 PR C: a card's restore warning is the client's own entry,
+    // set from the daemon's launch decision; no producer sends it.
+    event
+        .metadata
+        .remove(crate::launch_mark::RESTORE_WARNING_METADATA_KEY);
     // PRD #1401: the pull request a card's badge opens is the daemon's alone.
     event
         .metadata
@@ -10181,6 +10189,24 @@ mod quota_admission_tests {
                 "{at} not in {before}..={after}"
             );
         }
+    }
+
+    /// Scenario: a producer's frame carries the key a client keeps a card's restore warning under, with a reason of its own; admission strips it, so no producer can set or word the warning.
+    #[test]
+    fn admission_strips_a_producer_restore_warning() {
+        let mut forged = quota_frame(crate::event::EventType::Unknown);
+        forged.metadata.insert(
+            crate::launch_mark::RESTORE_WARNING_METADATA_KEY.to_string(),
+            "forged reason".to_string(),
+        );
+        admit_producer_event(&mut forged);
+        assert!(
+            !forged
+                .metadata
+                .contains_key(crate::launch_mark::RESTORE_WARNING_METADATA_KEY),
+            "{:?}",
+            forged.metadata
+        );
     }
 
     /// Scenario: Post a `quota_blocked` event on the hook socket as a producer

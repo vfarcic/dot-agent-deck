@@ -1463,13 +1463,15 @@ impl SessionState {
 
     /// PRD #1790 PR C: why this agent will not come back after a restart, as
     /// the daemon decided from its launch — the reason alone; the card puts
-    /// [`crate::launch_mark::RESTORE_WARNING_LEAD`] in front of it.
+    /// [`crate::launch_mark::RESTORE_WARNING_LEAD`] in front of it. Read
+    /// through [`crate::launch_mark::display_reason`] whatever wrote the
+    /// entry, so it is bounded and free of control characters.
     pub fn restore_warning(&self) -> Option<String> {
         self.recent_events
             .iter()
             .rev()
             .find_map(restore_warning_of)
-            .map(str::to_string)
+            .and_then(crate::launch_mark::display_reason)
     }
 
     /// PRD #1666 part 3 (Q35, core §7): the row saying the deck holds what
@@ -17543,6 +17545,32 @@ mod tests {
             live_target: None,
             background: None,
             background_revision: None,
+        }
+    }
+
+    /// Scenario: a frame carrying the client's restore-warning key with a long reason full of escape sequences reaches a card, as an older daemon would pass a producer's frame on; the card's warning reads bounded and free of control characters.
+    #[test]
+    fn a_restore_warning_entry_reads_bounded_whatever_wrote_it() {
+        let mut state = AppState::default();
+        state.register_pane("pane".to_string());
+        state.apply_event(restore_frame("s", EventType::SessionStart, 1));
+        let mut forged = restore_frame("s", EventType::Unknown, 2);
+        forged.metadata.insert(
+            crate::launch_mark::RESTORE_WARNING_METADATA_KEY.to_string(),
+            format!("\x1b[2J\u{202e}{}", "x".repeat(4096)),
+        );
+        state.apply_event(forged);
+        let warning = state.sessions["s"].restore_warning();
+        if let Some(warning) = warning {
+            assert!(
+                warning.len() <= crate::launch_mark::MAX_RESTORE_WARNING_BYTES,
+                "{} bytes",
+                warning.len()
+            );
+            assert!(
+                !warning.contains('\x1b') && !warning.contains('\u{202e}'),
+                "{warning:?}"
+            );
         }
     }
 
