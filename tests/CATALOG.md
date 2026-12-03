@@ -1584,7 +1584,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** which agents automatic startup selects or actually restores; real agent execution, daemon startup or client rendering.
 - **Platform coverage:** mac+linux (Unix).
 
-##### journal/restore/149 — Interrupted agents of other runs count toward the startup limit.
+##### journal/restore/158 — Interrupted agents of other runs count toward the startup limit.
 
 - **Layer:** L1 in-process forecast, fast tier (`tests/restore_forecast.rs`).
 - **Agent:** none; persisted standalone Claude Code launch records and conversation reports in two runs of one state folder.

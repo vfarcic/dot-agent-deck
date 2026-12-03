@@ -2374,14 +2374,20 @@ impl Decks {
     }
 
     fn assert_gone_from_list(&self, id: &str) {
-        let list = self.list();
+        // The TUI can show the new pane and its first message before the
+        // daemon has finished closing the interrupted work in the journal.
+        let list = RefCell::new(Value::Null);
         assert!(
-            !list["items"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|item| item["id"] == id),
-            "item must leave interrupted list: {list}"
+            common::wait_until(common::load_scaled(Duration::from_secs(10)), || {
+                *list.borrow_mut() = self.list();
+                !list.borrow()["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|item| item["id"] == id)
+            }),
+            "item must leave interrupted list: {}",
+            list.borrow()
         );
     }
 }
@@ -2734,7 +2740,7 @@ fn journal_restore_015_restore_only_from_the_tui_shows_the_named_pane_and_first_
     decks.assert_gone_from_list(&id);
 }
 
-/// Scenario: A person opens Interrupted work in the attached TUI for a non-resumable unit and confirms Start over with w. The named pane appears, receives its saved task once and leaves the interrupted list.
+/// Scenario: A person opens Interrupted work in the attached TUI for a non-resumable unit and confirms Start over with w. The named pane appears and receives its saved task once; wait for the interrupted item to leave the list as the daemon finishes the start-over request.
 #[spec("journal/restore/014")]
 #[test]
 fn journal_restore_014_a_person_can_start_over_from_the_attached_tui() {
@@ -5108,10 +5114,10 @@ known = os.path.join(root, 'agy-conversations')
 dropped = os.path.exists(os.path.join(root, 'drop-resume'))
 log_file = None if dropped else option(('log-file',))
 log = open(log_file, 'w') if log_file else None
+startup_log = []
 def glog(level, where, message):
     if log:
-        log.write(level + '1202 13:34:50.404219       1 ' + where + '] ' + message + '\n')
-        log.flush()
+        startup_log.append(level + '1202 13:34:50.404219       1 ' + where + '] ' + message + '\n')
 glog('I', 'resolver.go:111', 'Model resolved via default')
 asked = None if dropped else option(('conversation',))
 session = None
@@ -5135,6 +5141,11 @@ tmp = os.path.join(root, 'restore-argv-' + pane + '.json.tmp')
 with open(tmp, 'w') as f:
     json.dump(record, f)
 os.replace(tmp, os.path.join(root, 'restore-argv-' + pane + '.json'))
+# A missing-conversation line lets the daemon stop us immediately. Publish
+# the test's start record before that line can trigger the stop.
+if log:
+    log.writelines(startup_log)
+    log.flush()
 if fresh:
     payload = {'hookEventName':'SessionStart', 'conversationId':session,
                'cwd':os.getcwd(), 'workspacePaths':[os.getcwd()],

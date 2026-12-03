@@ -180,9 +180,9 @@ fn record_claude_agents(
 }
 
 /// Scenario: an earlier deck run that stopped left one resumable Claude Code agent listed in Interrupted work, and the running deck has 64 resumable agents of its own. Forecasting the running deck's 64 agents must not promise that they all come back, because the next start also spends a slot on the earlier run's agent; once that run was decided by an earlier start, or stays live through the restart, it no longer counts and all 64 are forecast back.
-#[spec("journal/restore/149")]
+#[spec("journal/restore/158")]
 #[test]
-fn journal_restore_149_interrupted_agents_of_other_runs_count_toward_the_startup_limit() {
+fn journal_restore_158_interrupted_agents_of_other_runs_count_toward_the_startup_limit() {
     let root = test_temp::tempdir().unwrap();
     record_claude_agents(root.path(), "forecast-earlier-run", 1);
     let (attempts, read) =
