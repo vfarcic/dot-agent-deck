@@ -681,6 +681,7 @@ fn pane_004_card_title_row() {
     // bound the race is gone with the race.
     let now = render_now();
     let session = SessionState {
+        reporting_agent: None,
         session_id: "sess-abc123".to_string(),
         agent_type: AgentType::ClaudeCode,
         cwd: Some("/home/dev/example-project".to_string()),
@@ -736,6 +737,7 @@ fn pane_004_card_title_row() {
 fn card_stats_session(cwd: &str) -> SessionState {
     let now = render_now();
     SessionState {
+        reporting_agent: None,
         session_id: "sess-card-stats".to_string(),
         agent_type: AgentType::ClaudeCode,
         cwd: Some(cwd.to_string()),
@@ -2297,6 +2299,7 @@ fn live_016_reconnected_card_reads_how_long_the_agent_has_been_quiet() {
     let quiet_for_an_hour = (now - chrono::Duration::hours(1)).timestamp_millis();
     let bottom_border_after_reconnect = |last_activity_ms: Option<i64>| {
         let snapshot = SessionSnapshot {
+            reporting_agent_type: None,
             output_set_status: false,
             subagent_wait: None,
             status: SessionStatus::Idle,
@@ -2636,6 +2639,7 @@ fn overlay_buffers() -> Vec<(&'static str, ratatui::buffer::Buffer)> {
 fn placeholder_card(selected: bool) -> ratatui::buffer::Buffer {
     let now = render_now();
     let placeholder = SessionState {
+        reporting_agent: None,
         session_id: String::new(),
         agent_type: AgentType::None,
         cwd: None,
@@ -2833,6 +2837,7 @@ fn pane_007_pi_card_shows_pi_identity() {
     // value small; this identity test does not assert its exact value.
     let now = render_now();
     let session = SessionState {
+        reporting_agent: None,
         session_id: "orch-01".to_string(),
         agent_type: AgentType::Pi,
         cwd: Some("/home/dev/workspace".to_string()),
@@ -2904,6 +2909,7 @@ fn pane_008_codex_card_shows_colored_identity_badge() {
     // assertions spend before the second renders.
     let now = render_now();
     let session = SessionState {
+        reporting_agent: None,
         session_id: "wrapped-01".to_string(),
         agent_type: AgentType::Codex,
         cwd: Some("/home/dev/workspace".to_string()),
@@ -3253,6 +3259,7 @@ fn pane_009_history_only_card_marks_and_dims_input_affordance() {
 fn palette_session(status: SessionStatus) -> SessionState {
     let now = render_now();
     SessionState {
+        reporting_agent: None,
         session_id: "sess-palette".to_string(),
         agent_type: AgentType::ClaudeCode,
         cwd: Some("/home/dev/example-project".to_string()),
@@ -4143,6 +4150,7 @@ fn pane_005_highlight_follows_selected_session_id() {
     // bottom border reads `Last: 0s` in the snapshot.
     let now = render_now();
     let make = |sid: &str, pane: &str, name: &str, cwd: &str| SessionState {
+        reporting_agent: None,
         session_id: sid.to_string(),
         agent_type: AgentType::ClaudeCode,
         cwd: Some(cwd.to_string()),
@@ -4358,6 +4366,7 @@ fn filled_session() -> SessionState {
         });
     }
     SessionState {
+        reporting_agent: None,
         session_id: "sess-fill".to_string(),
         agent_type: AgentType::ClaudeCode,
         cwd: Some("/home/dev/example-project".to_string()),
@@ -4474,6 +4483,7 @@ fn density_004_no_trailing_blank_rows() {
 /// used to `Clear` and paint over at Spacious density.
 fn filled_idle_session() -> SessionState {
     SessionState {
+        reporting_agent: None,
         status: SessionStatus::Idle,
         active_tool: None,
         last_activity: render_now() - chrono::Duration::hours(1),
@@ -5133,6 +5143,7 @@ fn pane_012_hostile_display_name_cannot_corrupt_the_card() {
 fn pane_013_declared_agent_fallback_yields_to_observed_agent() {
     let now = render_now();
     let mut session = SessionState {
+        reporting_agent: None,
         session_id: "declared-agent".to_string(),
         agent_type: AgentType::None,
         cwd: Some("/home/dev/workspace".to_string()),
@@ -5487,6 +5498,7 @@ const REPORTED_ROLES: [&str; 7] = [
 fn role_session(index: usize, role: &str) -> SessionState {
     let now = render_now();
     SessionState {
+        reporting_agent: None,
         session_id: format!("sess-role-{index:02}"),
         agent_type: AgentType::ClaudeCode,
         cwd: Some("/home/dev/dot-agent-deck".to_string()),

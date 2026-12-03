@@ -142,7 +142,7 @@ describe("automatic restore notice", () => {
   /** Scenario: a replacement daemon reports restored, started-over and refused agents. Its restart toast names those outcomes and still opens Interrupted work. */
   it("shows the daemon's outcomes instead of calling restored agents stopped", async () => {
     const status = {
-      process: "process-b", phase: "settled", claimed: ["auto/1", "auto/2", "auto/3"],
+      process: "process-b", phase: "settled", claimed: ["auto/1", "auto/2", "auto/3"], decided_runs: ["process-a"],
       outcomes: [
         { attempt: "auto/1", name: "restored-coder", outcome: "restored", successor_agent: "11" },
         { attempt: "auto/2", name: "fresh-worker", outcome: "started_over", reason: "agent-cannot-resume", successor_agent: "12" },
@@ -163,7 +163,7 @@ describe("automatic restore notice", () => {
   /** Scenario: the replacement daemon held a crash loop. The toast explains why agents stayed interrupted and offers the work list even when no agent returned. */
   it("renders the held notice and keeps the work list reachable", async () => {
     const { bridge } = recordingBridge({ list: { ...three(), auto_restore: {
-      process: "process-b", phase: "held", claimed: [], outcomes: [],
+      process: "process-b", phase: "held", claimed: [], outcomes: [], decided_runs: ["process-a"],
       held: { reason: "crash-after-restore", of_run: "crashed-daemon" },
     } } as InterruptedList });
     const view = render(<Shell bridge={bridge} deck={deckOf("process-a")} />);

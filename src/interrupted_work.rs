@@ -1882,6 +1882,22 @@ pub struct AutoRestoreStatus {
     /// [`RestoreReason::AutoConfigUnreadable`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<RestoreReason>,
+    /// PRD #1790 (audit B6): the earlier daemon processes
+    /// ([`crate::daemon_protocol::daemon_instance_id`], which is also each
+    /// one's work-journal run) whose stopped agents this start took
+    /// responsibility for, once it has decided: the runs its plan decided
+    /// ([`crate::auto_restore::RunFile::decided_runs`]), whether it brought
+    /// their agents back, started them over, left them, held, or found the
+    /// automatic restore switched off. One start can decide several runs, and
+    /// covers every one: each of their interrupted agents is accounted for by
+    /// this notice or listed in Interrupted work. A client hides or dismisses
+    /// an agent it saw stopped by a restart, in favour of this notice, only
+    /// when the process the agent ran under is listed here. `None` while
+    /// planning, and from a daemon that predates the field: the client then
+    /// knows nothing of what the notice covers, and keeps every stopped agent
+    /// shown. Additive: no `PROTOCOL_VERSION` change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decided_runs: Option<Vec<String>>,
 }
 
 impl AutoRestoreStatus {
@@ -3284,12 +3300,11 @@ impl<'a> Index<'a> {
             .sessions
             .get(attempt)
             .map(|report| (report.session, report.agent, report.own));
-        let agent_type = record
-            .and_then(|r| r.agent_type.clone())
-            .or_else(|| session.map(|(_, agent, _)| agent.clone()))
-            .or_else(|| {
-                record.and_then(|r| crate::event::AgentType::from_command(r.command.as_deref()))
-            });
+        let reported = session.map(|(_, agent, _)| agent);
+        let agent_type = match record {
+            Some(record) => record.restore_agent_type(reported),
+            None => reported.cloned(),
+        };
         let none = |reason| RestoreVerdict::NotRestorable { reason };
         let start_over = |reason| RestoreVerdict::StartOver { reason };
         let interrupted = matches!(
@@ -3319,9 +3334,10 @@ impl<'a> Index<'a> {
                 } else {
                     RestoreReason::FolderUnknown
                 })
-            } else if record.command.is_none()
-                && matches!(agent_type, None | Some(crate::event::AgentType::None))
+            } else if matches!(agent_type, None | Some(crate::event::AgentType::None))
+                && crate::auto_restore::plain_shell(record.command.as_deref())
             {
+                // As the forecast reads it ([`LaunchRecord::restore_agent_type`]).
                 start_over(RestoreReason::DefaultShell)
             } else if let Some(resume) = resume {
                 match session {

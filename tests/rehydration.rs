@@ -393,6 +393,7 @@ fn make_session(
     last_activity: chrono::DateTime<Utc>,
 ) -> SessionState {
     SessionState {
+        reporting_agent: None,
         session_id: session_id.to_string(),
         agent_type: AgentType::ClaudeCode,
         cwd: None,
@@ -2971,6 +2972,7 @@ fn live_005_post_reconnect_session_start_remaps_onto_seeded_card() {
 
     // The live snapshot the daemon would have attached on reconnect.
     let snap = SessionSnapshot {
+        reporting_agent_type: None,
         output_set_status: false,
         subagent_wait: None,
         status: SessionStatus::Working,
@@ -3123,6 +3125,7 @@ async fn run_hostile_live_list_server(listener: UnixListener) {
                     rows: 0,
                     cols: 0,
                     live: Some(SessionSnapshot {
+                        reporting_agent_type: None,
                         output_set_status: false,
                         subagent_wait: None,
                         status: SessionStatus::Working,
@@ -3279,6 +3282,7 @@ async fn live_007_list_agents_sanitizes_and_clamps_hostile_live_snapshot_inner()
     // the title text after it.
     let now = Utc::now();
     let session = SessionState {
+        reporting_agent: None,
         session_id: "pane-hostile".to_string(),
         agent_type: AgentType::ClaudeCode,
         cwd: None,
@@ -3401,6 +3405,7 @@ fn live_008_event_none_agent_type_falls_back_to_spawn_time() {
 
     // A live session that has emitted events but never resolved its agent type.
     let session = SessionState {
+        reporting_agent: None,
         session_id: format!("pane-{pane}"),
         agent_type: AgentType::None,
         cwd: None,

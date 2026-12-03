@@ -28,8 +28,9 @@ use dot_agent_deck::interrupted_work::{
 };
 use dot_agent_deck::keybindings::KeybindingConfig;
 use dot_agent_deck::ui::{
-    INTERRUPTED_SEAM_FIRST_DAEMON, InterruptedSeamKind, InterruptedSeamRequest,
-    InterruptedSeamStep, UiMode, render_interrupted_work_to_buffers, run_interrupted_work_seam,
+    INTERRUPTED_SEAM_FIRST_DAEMON, INTERRUPTED_SEAM_REPLACED_DAEMON, InterruptedSeamKind,
+    InterruptedSeamRequest, InterruptedSeamStep, UiMode, render_interrupted_work_to_buffers,
+    run_interrupted_work_seam,
 };
 use dot_agent_deck::work_journal::WorkId;
 use spec::spec;
@@ -188,6 +189,62 @@ fn journal_restore_111_a_long_automatic_notice_scrolls_to_its_last_outcome() {
     );
 }
 
+/// Scenario: the attached daemon brought "alpha-coder" back on its own and the restart notice is open; before the person dismisses it, a replacement daemon brings "bravo-coder" back. The notice shows both daemons' outcomes, keeps both when the replacement's list no longer reports its restore, and once closed with Esc and dismissed with `c` it is not raised again by the same daemon's list.
+#[spec("journal/restore/111")]
+#[test]
+fn journal_restore_111_the_notice_keeps_each_daemons_unread_outcomes() {
+    let with_auto = |process: &str, name: &str| -> InterruptedList {
+        let mut wire = serde_json::to_value(three()).unwrap();
+        wire["auto_restore"] = serde_json::json!({
+            "process":process, "phase":"settled", "claimed":[],
+            "outcomes":[{"attempt":format!("{process}/1"), "name":name,
+                         "outcome":"restored", "successor_agent":"1"}]
+        });
+        serde_json::from_value(wire).unwrap()
+    };
+    let first = with_auto(INTERRUPTED_SEAM_FIRST_DAEMON, "alpha-coder");
+    let replacement = "seam-daemon-2";
+    let steps = [
+        InterruptedSeamStep::Attach(replacement.to_string()),
+        InterruptedSeamStep::Listed(with_auto(replacement, "bravo-coder")),
+        InterruptedSeamStep::Listed(three()),
+        key(KeyCode::Esc),
+        ch('c'),
+        InterruptedSeamStep::Listed(with_auto(replacement, "bravo-coder")),
+    ];
+    let frames: Vec<String> =
+        render_interrupted_work_to_buffers(&first, &[], UiMode::RestartNotice, &steps, 110, 32)
+            .iter()
+            .map(text)
+            .collect();
+    assert!(
+        popup_text(&frames[0]).contains("alpha-coder"),
+        "{}",
+        frames[0]
+    );
+    for (frame, when) in [
+        (&frames[2], "after the replacement daemon's notice"),
+        (&frames[3], "after its list stopped reporting the restore"),
+    ] {
+        let popup = popup_text(frame);
+        assert!(
+            popup.contains("alpha-coder") && popup.contains("bravo-coder"),
+            "{when}, the notice must show both daemons' outcomes:\n{frame}"
+        );
+    }
+    assert!(
+        frames[4].contains("alpha-coder"),
+        "closing the overlay keeps the notice in the footer:\n{}",
+        frames[4]
+    );
+    for frame in &frames[5..] {
+        assert!(
+            !frame.contains("alpha-coder") && !frame.contains("bravo-coder"),
+            "a dismissed notice stays dismissed:\n{frame}"
+        );
+    }
+}
+
 fn frames(list: &InterruptedList, steps: &[InterruptedSeamStep]) -> Vec<String> {
     render_interrupted_work_to_buffers(list, &[], UiMode::Normal, steps, WIDTH, HEIGHT)
         .iter()
@@ -212,6 +269,8 @@ fn journal_restore_111_restart_notice_renders_automatic_outcomes_and_a_crash_hol
     let status = |phase: &str| {
         json!({
             "process":INTERRUPTED_SEAM_FIRST_DAEMON, "phase":phase,
+            // Audit B6: it accounts for the agents of the daemon it replaced.
+            "decided_runs":[INTERRUPTED_SEAM_REPLACED_DAEMON],
             "claimed":["auto-notice/1", "auto-notice/2", "auto-notice/3"],
             "outcomes":[
                 {"attempt":"auto-notice/1", "name":"restored-coder", "outcome":"restored", "successor_agent":"1"},

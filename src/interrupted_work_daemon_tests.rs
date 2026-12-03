@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use super::*;
 use crate::agent_pty::AgentPtyRegistry;
+use crate::daemon_protocol::CallerClaim;
 use crate::deck_identity::DeckId;
 use crate::interrupted_work::{
     DismissOutcome, InterruptedList, PrFact, ReclaimVerdict, RefusalReason,
@@ -223,7 +224,7 @@ fn dismiss_writes_closed_dismissed_on_every_work_of_the_item_and_hides_it() {
         let other = interrupted_work(&registry, 3, Launch::Pane, None, None, None);
         assert_eq!(listed(&registry).await.items.len(), 2);
 
-        let outcome = dismiss(&registry, vec![root.to_string()], false, None).await;
+        let outcome = dismiss(&registry, vec![root.to_string()], false, false).await;
         assert_eq!(outcome.refusal, None);
         assert!(outcome.refused.is_empty(), "{outcome:?}");
         assert_eq!(outcome.dismissed.len(), 1);
@@ -246,7 +247,7 @@ fn dismiss_writes_closed_dismissed_on_every_work_of_the_item_and_hides_it() {
             &registry,
             vec!["no-such-item".into(), other.to_string()],
             false,
-            None,
+            false,
         )
         .await;
         assert_eq!(outcome.dismissed.len(), 1);
@@ -266,15 +267,15 @@ fn dismiss_all_hides_every_item_and_a_bad_or_agent_request_writes_nothing() {
         interrupted_work(&registry, 3, Launch::Pane, None, None, None);
 
         let refused_whole = |outcome: &DismissOutcome| outcome.refusal.as_ref().map(|r| r.reason);
-        let agent = dismiss(&registry, Vec::new(), true, Some(&claim())).await;
+        let agent = dismiss(&registry, Vec::new(), true, true).await;
         assert_eq!(refused_whole(&agent), Some(RefusalReason::AgentCaller));
-        let neither = dismiss(&registry, Vec::new(), false, None).await;
+        let neither = dismiss(&registry, Vec::new(), false, false).await;
         assert_eq!(refused_whole(&neither), Some(RefusalReason::BadRequest));
-        let both = dismiss(&registry, vec!["x".into()], true, None).await;
+        let both = dismiss(&registry, vec!["x".into()], true, false).await;
         assert_eq!(refused_whole(&both), Some(RefusalReason::BadRequest));
         assert!(closes(&registry).is_empty());
 
-        let all = dismiss(&registry, Vec::new(), true, None).await;
+        let all = dismiss(&registry, Vec::new(), true, false).await;
         assert_eq!(all.refusal, None);
         assert_eq!(all.dismissed.len(), 2);
         assert!(listed(&registry).await.items.is_empty());
@@ -289,11 +290,11 @@ fn reclaim_refuses_an_agent_caller_a_plain_agent_and_an_unknown_id() {
         let pane = interrupted_work(&registry, 3, Launch::Pane, None, None, Some(state.path()));
         let reason = |o: &ReclaimOutcome| o.refusal.as_ref().map(|r| r.reason);
 
-        let agent = reclaim(&registry, pane.to_string(), false, Some(&claim())).await;
+        let agent = reclaim(&registry, pane.to_string(), false, true).await;
         assert_eq!(agent.verdict, ReclaimVerdict::Refused);
         assert_eq!(reason(&agent), Some(RefusalReason::AgentCaller));
 
-        let plain = reclaim(&registry, pane.to_string(), false, None).await;
+        let plain = reclaim(&registry, pane.to_string(), false, false).await;
         assert_eq!(reason(&plain), Some(RefusalReason::PlainAgent));
         assert_eq!(
             plain.message,
@@ -301,7 +302,7 @@ fn reclaim_refuses_an_agent_caller_a_plain_agent_and_an_unknown_id() {
             "the sentence comes from the one wording place"
         );
 
-        let unknown = reclaim(&registry, "nothing".into(), true, None).await;
+        let unknown = reclaim(&registry, "nothing".into(), true, false).await;
         assert_eq!(reason(&unknown), Some(RefusalReason::NotListed));
         assert!(closes(&registry).is_empty());
     });
@@ -324,7 +325,7 @@ fn reclaim_refuses_a_truncated_journal_read() {
         };
         let registry = registry_with_journal(state.path(), options);
         let (root, _) = unit(&registry, "agent/dispatch-x", Some(state.path()));
-        let outcome = reclaim(&registry, root.to_string(), false, None).await;
+        let outcome = reclaim(&registry, root.to_string(), false, false).await;
         assert_eq!(
             outcome.refusal.map(|r| r.reason),
             Some(RefusalReason::IncompleteRead)
@@ -355,11 +356,11 @@ fn dismiss_refuses_a_truncated_journal_read_and_writes_no_close() {
         let (root, _) = unit(&registry, "agent/dispatch-x", None);
         let whole = |o: &DismissOutcome| o.refusal.as_ref().map(|r| r.reason);
 
-        let one = dismiss(&registry, vec![root.to_string()], false, None).await;
+        let one = dismiss(&registry, vec![root.to_string()], false, false).await;
         assert_eq!(whole(&one), Some(RefusalReason::IncompleteRead), "{one:?}");
         assert!(one.dismissed.is_empty(), "{one:?}");
 
-        let all = dismiss(&registry, Vec::new(), true, None).await;
+        let all = dismiss(&registry, Vec::new(), true, false).await;
         assert_eq!(whole(&all), Some(RefusalReason::IncompleteRead), "{all:?}");
         assert!(all.dismissed.is_empty(), "{all:?}");
 
@@ -379,29 +380,29 @@ fn reclaim_refuses_a_worktree_without_the_owner_marker_or_on_another_branch() {
 
         // Not marked: the deck did not create it.
         let (unmarked, _) = unit(&registry, "agent/dispatch-x", Some(&wt));
-        let outcome = reclaim(&registry, unmarked.to_string(), false, None).await;
+        let outcome = reclaim(&registry, unmarked.to_string(), false, false).await;
         assert_eq!(
             reason(&outcome),
             Some(RefusalReason::NotOwned),
             "{outcome:?}"
         );
-        dismiss(&registry, vec![unmarked.to_string()], false, None).await;
+        dismiss(&registry, vec![unmarked.to_string()], false, false).await;
 
         // Marked, but the journal names another branch than the one checked
         // out.
         let (other_branch, _) = unit(&registry, "agent/dispatch-y", Some(&wt));
         mark_naming(&wt, &other_branch);
-        let outcome = reclaim(&registry, other_branch.to_string(), false, None).await;
+        let outcome = reclaim(&registry, other_branch.to_string(), false, false).await;
         assert_eq!(
             reason(&outcome),
             Some(RefusalReason::BranchMismatch),
             "{outcome:?}"
         );
-        dismiss(&registry, vec![other_branch.to_string()], false, None).await;
+        dismiss(&registry, vec![other_branch.to_string()], false, false).await;
 
         // The main checkout is not a linked worktree.
         let (main, _) = unit(&registry, "agent/dispatch-x", Some(&repo));
-        let outcome = reclaim(&registry, main.to_string(), false, None).await;
+        let outcome = reclaim(&registry, main.to_string(), false, false).await;
         assert_eq!(
             reason(&outcome),
             Some(RefusalReason::NotLinkedWorktree),
@@ -423,9 +424,9 @@ fn reclaim_keeps_a_dirty_worktree_and_leaves_the_item_listed() {
         let (root, _) = unit(&registry, "agent/dispatch-x", Some(&wt));
         mark_naming(&wt, &root);
 
-        let dry = reclaim(&registry, root.to_string(), true, None).await;
+        let dry = reclaim(&registry, root.to_string(), true, false).await;
         assert_eq!(dry.verdict, ReclaimVerdict::KeptDirty, "{dry:?}");
-        let outcome = reclaim(&registry, root.to_string(), false, None).await;
+        let outcome = reclaim(&registry, root.to_string(), false, false).await;
         assert_eq!(outcome.verdict, ReclaimVerdict::KeptDirty, "{outcome:?}");
         assert_eq!(outcome.message, crate::interrupted_work::RECLAIM_KEPT_DIRTY);
         assert!(!outcome.recorded);
@@ -462,13 +463,13 @@ fn reclaim_removes_a_clean_owned_worktree_keeps_its_branch_and_records_it() {
         assert_eq!(facts.unpushed_commits, Some(2), "{facts:?}");
         assert_eq!(facts.pr, PrFact::Unknown, "no remote, so no PR state");
 
-        let dry = reclaim(&registry, root.to_string(), true, None).await;
+        let dry = reclaim(&registry, root.to_string(), true, false).await;
         assert_eq!(dry.verdict, ReclaimVerdict::WouldRemove, "{dry:?}");
         assert!(wt.is_dir(), "a dry run removes nothing");
         assert!(closes(&registry).is_empty());
 
         // By branch, as a person would name it.
-        let outcome = reclaim(&registry, "agent/dispatch-x".into(), false, None).await;
+        let outcome = reclaim(&registry, "agent/dispatch-x".into(), false, false).await;
         assert_eq!(outcome.verdict, ReclaimVerdict::Removed, "{outcome:?}");
         assert_eq!(outcome.id.as_deref(), Some(root.as_str()));
         assert_eq!(outcome.unpushed_commits, Some(2));
@@ -512,7 +513,7 @@ fn reclaim_keeps_and_names_a_worktree_inside_the_items_worktree() {
         let (root, _) = unit(&registry, "agent/dispatch-x", Some(&wt));
         mark_naming(&wt, &root);
 
-        let outcome = reclaim(&registry, root.to_string(), false, None).await;
+        let outcome = reclaim(&registry, root.to_string(), false, false).await;
         assert_eq!(
             outcome.verdict,
             ReclaimVerdict::KeptHoldsWorktrees,
@@ -643,9 +644,9 @@ fn reclaim_of_an_older_item_keeps_the_worktree_a_newer_run_uses() {
         // refused, and the newer one is the one reclaim acts on.
         let (newer, _) = unit(registry, "agent/dispatch-x", Some(&fx.wt));
         mark_naming(&fx.wt, &newer);
-        let outcome = reclaim(registry, older.to_string(), true, None).await;
+        let outcome = reclaim(registry, older.to_string(), true, false).await;
         assert_eq!(reason_of(&outcome), Some(RefusalReason::NewerRun));
-        let outcome = reclaim(registry, newer.to_string(), true, None).await;
+        let outcome = reclaim(registry, newer.to_string(), true, false).await;
         assert_eq!(
             outcome.verdict,
             ReclaimVerdict::WouldRemove,
@@ -699,7 +700,7 @@ impl NewerRunFixture {
     /// nothing records a close of `older`.
     async fn assert_older_is_refused(&self, registry: &Arc<AgentPtyRegistry>, older: &WorkId) {
         for dry_run in [true, false] {
-            let outcome = reclaim(registry, older.to_string(), dry_run, None).await;
+            let outcome = reclaim(registry, older.to_string(), dry_run, false).await;
             assert_eq!(
                 reason_of(&outcome),
                 Some(RefusalReason::NewerRun),
@@ -1002,7 +1003,7 @@ fn reclaim_keeps_the_tree_when_a_newer_launch_marks_it_before_the_removal() {
             });
         }
 
-        let outcome = reclaim(registry, older.to_string(), false, None).await;
+        let outcome = reclaim(registry, older.to_string(), false, false).await;
         assert_eq!(outcome.verdict, ReclaimVerdict::KeptChanged, "{outcome:?}");
         assert!(
             fx.wt.join(".notes").is_file(),
@@ -1025,7 +1026,7 @@ fn reclaim_refuses_a_worktree_whose_marker_names_no_launch() {
         mark(&fx.wt);
 
         for dry_run in [true, false] {
-            let outcome = reclaim(registry, older.to_string(), dry_run, None).await;
+            let outcome = reclaim(registry, older.to_string(), dry_run, false).await;
             assert_eq!(outcome.verdict, ReclaimVerdict::Refused, "{outcome:?}");
             let wire = serde_json::to_value(&outcome).unwrap();
             assert_eq!(
@@ -1039,7 +1040,7 @@ fn reclaim_refuses_a_worktree_whose_marker_names_no_launch() {
             );
             assert!(fx.wt.join(".notes").is_file(), "the tree is kept");
         }
-        let dismissed = dismiss(registry, vec![older.to_string()], false, None).await;
+        let dismissed = dismiss(registry, vec![older.to_string()], false, false).await;
         assert_eq!(dismissed.dismissed.len(), 1, "{dismissed:?}");
         assert!(fx.wt.is_dir());
     });
@@ -1070,7 +1071,7 @@ fn reclaim_keeps_a_tree_whose_marker_is_a_symlink() {
         mark_through_symlink(&fx.wt, &fx.root_dir.join("saved-marker"), &older);
 
         for dry_run in [true, false] {
-            let outcome = reclaim(registry, older.to_string(), dry_run, None).await;
+            let outcome = reclaim(registry, older.to_string(), dry_run, false).await;
             assert_eq!(outcome.verdict, ReclaimVerdict::Refused, "{outcome:?}");
             assert_eq!(
                 reason_of(&outcome),
@@ -1104,7 +1105,7 @@ fn reclaim_keeps_the_tree_when_its_marker_becomes_a_symlink_before_the_removal()
             });
         }
 
-        let outcome = reclaim(registry, older.to_string(), false, None).await;
+        let outcome = reclaim(registry, older.to_string(), false, false).await;
         assert_eq!(outcome.verdict, ReclaimVerdict::KeptChanged, "{outcome:?}");
         assert!(fx.wt.join(".notes").is_file(), "the tree is kept");
         assert!(closes(registry).iter().all(|(work, _)| *work != older));
@@ -1137,7 +1138,7 @@ fn reclaim_keeps_the_tree_without_blocking_when_its_marker_becomes_a_fifo_before
 
         let bounded = tokio::time::timeout(
             std::time::Duration::from_secs(10),
-            reclaim(registry, older.to_string(), false, None),
+            reclaim(registry, older.to_string(), false, false),
         )
         .await;
         let Ok(outcome) = bounded else {
@@ -1189,7 +1190,7 @@ fn reclaim_refuses_while_a_pane_runs_in_the_worktree_through_a_symlink() {
                 ..crate::agent_pty::SpawnOptions::default()
             })
             .expect("spawn a pane through the alias");
-        let outcome = reclaim(&registry, root.to_string(), false, None).await;
+        let outcome = reclaim(&registry, root.to_string(), false, false).await;
         assert_eq!(
             reason_of(&outcome),
             Some(RefusalReason::StillInUse),
@@ -1213,7 +1214,7 @@ fn reclaim_refuses_while_a_pane_runs_in_the_worktree_through_a_symlink() {
             .expect("spawn a pane through the link");
         std::fs::remove_file(&later).unwrap();
         std::os::unix::fs::symlink(&wt, &later).unwrap();
-        let outcome = reclaim(&registry, root.to_string(), false, None).await;
+        let outcome = reclaim(&registry, root.to_string(), false, false).await;
         assert_eq!(
             reason_of(&outcome),
             Some(RefusalReason::StillInUse),
@@ -1222,7 +1223,7 @@ fn reclaim_refuses_while_a_pane_runs_in_the_worktree_through_a_symlink() {
         assert!(wt.is_dir());
         registry.close_agent(&repointed).unwrap();
 
-        let outcome = reclaim(&registry, root.to_string(), false, None).await;
+        let outcome = reclaim(&registry, root.to_string(), false, false).await;
         assert_eq!(outcome.verdict, ReclaimVerdict::Removed, "{outcome:?}");
         assert!(!wt.exists());
         registry.shutdown_all();
@@ -1246,7 +1247,7 @@ fn reclaim_refuses_when_a_rooted_directory_cannot_be_resolved() {
             .reserve_spawn_in_for_test(&unresolvable)
             .expect("reserve a start");
 
-        let outcome = reclaim(&registry, root.to_string(), false, None).await;
+        let outcome = reclaim(&registry, root.to_string(), false, false).await;
         assert_eq!(
             reason_of(&outcome),
             Some(RefusalReason::InUseUnknown),
@@ -1291,7 +1292,7 @@ fn reclaim_removes_nothing_when_the_worktree_is_replaced_before_removal() {
             });
         }
 
-        let outcome = reclaim(&registry, root.to_string(), false, None).await;
+        let outcome = reclaim(&registry, root.to_string(), false, false).await;
         assert_eq!(outcome.verdict, ReclaimVerdict::KeptChanged, "{outcome:?}");
         assert_eq!(
             outcome.message,
@@ -1326,7 +1327,7 @@ fn reclaim_removes_nothing_when_the_branch_is_switched_before_removal() {
             });
         }
 
-        let outcome = reclaim(&registry, root.to_string(), false, None).await;
+        let outcome = reclaim(&registry, root.to_string(), false, false).await;
         assert_eq!(outcome.verdict, ReclaimVerdict::KeptChanged, "{outcome:?}");
         assert!(wt.is_dir(), "nothing was removed");
         assert!(closes(&registry).is_empty());
@@ -1359,7 +1360,7 @@ fn a_removal_that_finishes_after_the_reply_bound_is_still_recorded() {
             &registry,
             root.to_string(),
             false,
-            None,
+            false,
             Duration::from_millis(300),
         )
         .await;
@@ -1398,7 +1399,7 @@ fn dismiss_refuses_an_oversized_selector_and_writes_nothing() {
             .map(|n| format!("{n:0>width$}", width = MAX_DISMISS_ID_BYTES))
             .collect();
         for ids in [many, long, bulky] {
-            let outcome = dismiss(&registry, ids, false, None).await;
+            let outcome = dismiss(&registry, ids, false, false).await;
             assert_eq!(refused_whole(&outcome), Some(RefusalReason::TooLarge));
             assert_eq!(
                 outcome.refusal.as_ref().unwrap().message,
@@ -1412,7 +1413,7 @@ fn dismiss_refuses_an_oversized_selector_and_writes_nothing() {
         // name.
         let mut at_limit: Vec<String> = (1..MAX_DISMISS_IDS).map(|n| format!("id-{n}")).collect();
         at_limit.push(root.to_string());
-        let outcome = dismiss(&registry, at_limit, false, None).await;
+        let outcome = dismiss(&registry, at_limit, false, false).await;
         assert_eq!(outcome.refusal, None);
         assert_eq!(outcome.dismissed.len(), 1);
         assert_eq!(
@@ -1436,7 +1437,7 @@ fn dismiss_all_over_many_roots_dismisses_each_and_caps_its_report() {
         assert_eq!(listed(&registry).await.items.len(), roots);
 
         let started = std::time::Instant::now();
-        let outcome = dismiss(&registry, Vec::new(), true, None).await;
+        let outcome = dismiss(&registry, Vec::new(), true, false).await;
         assert_eq!(outcome.refusal, None);
         assert!(outcome.refused.is_empty(), "{:?}", outcome.refused);
         assert_eq!(
@@ -1471,7 +1472,10 @@ fn the_agent_refusal_reads_the_optional_claim_as_its_contract() {
             token: String::new(),
         };
         for claim in [claim(), empty] {
-            let outcome = dismiss(&registry, vec![root.to_string()], false, Some(&claim)).await;
+            // The wire handler takes any claim, well formed or not, for an
+            // agent's request (`from_agent_or_pane`).
+            let from_agent = Some(&claim).is_some();
+            let outcome = dismiss(&registry, vec![root.to_string()], false, from_agent).await;
             assert_eq!(
                 outcome.refusal.as_ref().map(|r| r.reason),
                 Some(RefusalReason::AgentCaller)
@@ -1480,7 +1484,7 @@ fn the_agent_refusal_reads_the_optional_claim_as_its_contract() {
                 outcome.refusal.as_ref().unwrap().message,
                 crate::interrupted_work::REFUSED_AGENT_CALLER
             );
-            let reclaimed = reclaim(&registry, root.to_string(), true, Some(&claim)).await;
+            let reclaimed = reclaim(&registry, root.to_string(), true, from_agent).await;
             assert_eq!(reason_of(&reclaimed), Some(RefusalReason::AgentCaller));
         }
         assert!(closes(&registry).is_empty());
@@ -1515,7 +1519,7 @@ fn the_agent_refusal_reads_the_optional_claim_as_its_contract() {
         let AttachRequest::DismissInterrupted { ids, all, caller } = missing else {
             unreachable!()
         };
-        let outcome = dismiss(&registry, ids, all, caller.as_ref()).await;
+        let outcome = dismiss(&registry, ids, all, caller.is_some()).await;
         assert_eq!(outcome.refusal, None, "no claim is a person's request");
         assert_eq!(outcome.dismissed.len(), 1);
     });
@@ -1659,7 +1663,7 @@ fn a_stale_full_id_is_refused_rather_than_retargeted_to_another_item() {
         let (_repo, wt) = repo_with_worktree(&root_dir);
         let registry = registry_with_journal(&root_dir.join("state"), JournalOptions::default());
         let a = interrupted_work(&registry, 1, Launch::Pane, None, None, None);
-        let gone = dismiss(&registry, vec![a.to_string()], false, None).await;
+        let gone = dismiss(&registry, vec![a.to_string()], false, false).await;
         assert_eq!(gone.dismissed.len(), 1, "{gone:?}");
         let b = interrupted_unit_named(&registry, 2, a.as_str(), "agent/dispatch-x", Some(&wt));
         mark_naming(&wt, &b);
@@ -1669,7 +1673,7 @@ fn a_stale_full_id_is_refused_rather_than_retargeted_to_another_item() {
         assert_eq!(now.items[0].name.as_deref(), Some(a.as_str()));
         let closes_before = closes(&registry);
 
-        let dismissed = dismiss(&registry, vec![a.to_string()], false, None).await;
+        let dismissed = dismiss(&registry, vec![a.to_string()], false, false).await;
         assert!(dismissed.dismissed.is_empty(), "{dismissed:?}");
         assert_eq!(dismissed.refused.len(), 1, "{dismissed:?}");
         assert_eq!(
@@ -1677,7 +1681,7 @@ fn a_stale_full_id_is_refused_rather_than_retargeted_to_another_item() {
             RefusalReason::NotListed
         );
 
-        let reclaimed = reclaim(&registry, a.to_string(), false, None).await;
+        let reclaimed = reclaim(&registry, a.to_string(), false, false).await;
         assert_eq!(
             reason_of(&reclaimed),
             Some(RefusalReason::NotListed),
@@ -1688,7 +1692,7 @@ fn a_stale_full_id_is_refused_rather_than_retargeted_to_another_item() {
         assert_eq!(listed(&registry).await.items.len(), 1, "B is still listed");
 
         // B is still reached by its own id.
-        let dry = reclaim(&registry, b.to_string(), true, None).await;
+        let dry = reclaim(&registry, b.to_string(), true, false).await;
         assert_eq!(dry.verdict, ReclaimVerdict::WouldRemove, "{dry:?}");
     });
 }
@@ -1736,7 +1740,7 @@ fn a_dismissal_of_items_with_oversized_names_fits_its_reply() {
         let before = listed(&registry).await;
         assert_eq!(before.items.len() + before.omitted, items);
 
-        let outcome = dismiss(&registry, Vec::new(), true, None).await;
+        let outcome = dismiss(&registry, Vec::new(), true, false).await;
         assert_eq!(outcome.refusal, None);
         let size = json_len(&outcome);
         assert!(
@@ -1786,7 +1790,7 @@ fn reclaim_removes_nothing_when_the_worktree_is_swapped_after_the_first_identity
             });
         }
 
-        let outcome = reclaim(&registry, root.to_string(), false, None).await;
+        let outcome = reclaim(&registry, root.to_string(), false, false).await;
         assert_eq!(outcome.verdict, ReclaimVerdict::KeptChanged, "{outcome:?}");
         assert!(!outcome.recorded);
         assert!(aside.is_dir(), "the original worktree is kept");
@@ -1836,7 +1840,7 @@ fn reclaim_keeps_a_worktree_nested_inside_it_after_the_keep_check() {
             });
         }
 
-        let outcome = reclaim(&registry, root.to_string(), false, None).await;
+        let outcome = reclaim(&registry, root.to_string(), false, false).await;
         assert_eq!(
             outcome.verdict,
             ReclaimVerdict::KeptHoldsWorktrees,
@@ -1877,7 +1881,7 @@ fn reclaim_removes_nothing_when_the_repositorys_worktree_lock_cannot_be_taken() 
             &registry,
             root.to_string(),
             false,
-            None,
+            false,
             RECLAIM_TIMEOUT,
             Duration::from_millis(300),
         )
@@ -1888,7 +1892,7 @@ fn reclaim_removes_nothing_when_the_repositorys_worktree_lock_cannot_be_taken() 
         assert!(closes(&registry).is_empty());
 
         drop(held);
-        let outcome = reclaim(&registry, root.to_string(), false, None).await;
+        let outcome = reclaim(&registry, root.to_string(), false, false).await;
         assert_eq!(outcome.verdict, ReclaimVerdict::Removed, "{outcome:?}");
         assert!(!wt.exists());
     });
@@ -2050,7 +2054,7 @@ fn busy_reclaims_leave_no_lock_waiter_behind_in_the_blocking_pool() {
                     &registry,
                     root.to_string(),
                     false,
-                    None,
+                    false,
                     RECLAIM_TIMEOUT,
                     Duration::from_millis(100),
                 ),
@@ -2098,7 +2102,7 @@ fn a_lock_that_cannot_be_opened_is_not_reported_as_another_change() {
             &registry,
             root.to_string(),
             false,
-            None,
+            false,
             RECLAIM_TIMEOUT,
             Duration::from_secs(5),
         )
@@ -2251,7 +2255,7 @@ fn reclaim_keeps_a_worktree_holding_another_repositorys_worktree() {
         mark_naming(&wt, &root);
 
         for dry_run in [true, false] {
-            let outcome = reclaim(&registry, root.to_string(), dry_run, None).await;
+            let outcome = reclaim(&registry, root.to_string(), dry_run, false).await;
             assert_eq!(
                 outcome.verdict,
                 ReclaimVerdict::KeptHoldsWorktrees,
@@ -2298,7 +2302,7 @@ fn reclaim_keeps_a_worktree_another_repository_nests_in_after_the_keep_check() {
             });
         }
 
-        let outcome = reclaim(&registry, root.to_string(), false, None).await;
+        let outcome = reclaim(&registry, root.to_string(), false, false).await;
         assert_eq!(
             outcome.verdict,
             ReclaimVerdict::KeptHoldsWorktrees,
@@ -2341,7 +2345,7 @@ fn dismissing_more_items_than_one_request_admits_in_batches_dismisses_exactly_th
         );
         let mut dismissed = 0;
         for batch in batches {
-            let outcome = dismiss(&registry, batch, false, None).await;
+            let outcome = dismiss(&registry, batch, false, false).await;
             assert_eq!(outcome.refusal, None, "{outcome:?}");
             dismissed += outcome.dismissed_count();
         }
@@ -2436,7 +2440,7 @@ fn reclaim_keeps_the_tree_when_the_keep_checks_output_floods() {
             for dry_run in [true, false] {
                 let outcome = tokio::time::timeout(
                     Duration::from_secs(25),
-                    reclaim(&registry, root.to_string(), dry_run, None),
+                    reclaim(&registry, root.to_string(), dry_run, false),
                 )
                 .await
                 .expect("the reclaim answers");
@@ -2472,7 +2476,7 @@ fn reclaim_kills_and_reaps_a_stalled_keep_check_and_keeps_the_tree() {
             let started = std::time::Instant::now();
             let outcome = tokio::time::timeout(
                 Duration::from_secs(25),
-                reclaim(&registry, root.to_string(), dry_run, None),
+                reclaim(&registry, root.to_string(), dry_run, false),
             )
             .await
             .expect("the reclaim answers");

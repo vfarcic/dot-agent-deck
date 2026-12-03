@@ -2777,10 +2777,13 @@ pub(crate) fn map_agent(record: AgentRecord) -> DesktopAgent {
         answer_settlements,
         pull_request,
         project_config_exists: record.project_config_exists,
-        restore_warning: record
-            .restore_warning
-            .as_deref()
-            .and_then(dot_agent_deck::launch_mark::display_reason),
+        // PRD #1790 PR C (journal/restore/138, 166): none while an agent the
+        // deck cannot resume reports in the pane, as the TUI's card.
+        restore_warning: dot_agent_deck::launch_mark::card_warning(
+            live.and_then(|snapshot| snapshot.reporting_agent_type.as_ref()),
+            record.restore_warning.as_deref(),
+        )
+        .and_then(dot_agent_deck::launch_mark::display_reason),
         tab,
         // Stamped by the snapshot that lists this record, which knows which
         // daemon process answered (`daemon_bridge::connected_snapshot`).
@@ -5434,6 +5437,7 @@ mod tests {
             rows: 32,
             cols: 120,
             live: Some(SessionSnapshot {
+                reporting_agent_type: None,
                 output_set_status: false,
                 subagent_wait: None,
                 status: SessionStatus::Working,

@@ -2,7 +2,7 @@
 
 //! Lane-1 restore coverage: every agent here is a fixture executable, never
 //! a real agent. Non-resumable fixtures use Devin's registry capabilities.
-//! The CLI is run without a pane identity;
+//! The CLI is run both outside panes and by the managed stand-in itself;
 //! attach JSON and inbox bodies are the same public seams the clients use.
 //! Test 015 extends that fixture with a real PTY-attached TUI and vt100 grid.
 
@@ -151,6 +151,28 @@ while True:
                        input=json.dumps(payload).encode(), capture_output=True, check=True, timeout=8)
         record['session'] = session
         write_json(os.path.join(root, 'cleared-conversation.json'), record)
+    request_path = os.path.join(root, 'pane-cli-request-' + pane + '.json')
+    if os.path.isfile(request_path):
+        with open(request_path) as f:
+            request = json.load(f)
+        os.unlink(request_path)
+        cli_env = os.environ.copy()
+        identity_keys = ['DOT_AGENT_DECK_PANE_ID', 'DOT_AGENT_DECK_AGENT_ID',
+                         'DOT_AGENT_DECK_PANE_CAPABILITY']
+        assert all(cli_env.get(k) for k in identity_keys), 'fixture has no pane identity'
+        if request['strip_identity']:
+            for k in identity_keys:
+                cli_env.pop(k, None)
+        # A genuine child of the managed PTY process: sanitising the child's
+        # environment must not turn an agent into a person. Keep the daemon's
+        # socket addresses so this exercises authority, not socket discovery.
+        cli = subprocess.run([deck] + request['args'], env=cli_env,
+                             capture_output=True, timeout=60)
+        write_json(os.path.join(root, 'pane-cli-reply-' + pane + '.json'),
+                   {'code':cli.returncode,
+                    'stdout':cli.stdout.decode(errors='replace'),
+                    'stderr':cli.stderr.decode(errors='replace'),
+                    'has_identity':any(k in cli_env for k in identity_keys)})
     if select.select([0], [], [], 0.05)[0] and not os.read(0, 4096):
         break
 "#;
@@ -783,6 +805,34 @@ fn journal_restore_100_restart_restores_only_without_a_request() {
     });
     decks.assert_gone_from_list(&string(&attempt, "work"));
     assert_eq!(decks.starts().len(), 2);
+}
+
+/// Scenario: Restart a daemon that ran an agent with automatic restore on, then restart its successor too. Each start's automatic status names, as the runs it decided, the daemon process it replaced and that process alone, so a client can tell which stopped agents each notice accounts for.
+#[spec("journal/restore/181")]
+#[test]
+fn journal_restore_181_each_automatic_status_names_the_process_it_decided() {
+    let mut decks = Decks::start();
+    let original = decks.start_pane("coverage-181");
+    let attempt = string(&decks.attempt(&string(&original, "agent")), "attempt");
+    let first = attempt
+        .split_once('/')
+        .map(|(run, _)| run.to_string())
+        .expect("an attempt id names its daemon process's run");
+    decks.restart_auto(&[]);
+    decks.auto_successor(&original);
+    let status = decks.auto_status("settled");
+    assert_eq!(status["decided_runs"], json!([first]), "{status}");
+    let second = string(&status, "process");
+    assert_ne!(second, first, "{status}");
+    // The agent brought back runs under the second process, so its journal
+    // names that run when the third start plans.
+    decks.restart_auto(&[]);
+    let status = decks.auto_status("settled");
+    assert_eq!(
+        status["decided_runs"],
+        json!([second]),
+        "the first process was decided already; {status}"
+    );
 }
 
 /// Scenario: Kill a daemon soon after it automatically restores an agent. Its replacement holds the restore and lists the work; a further clean restart still leaves that held work for a person.
@@ -2808,6 +2858,32 @@ impl Decks {
             .unwrap()
     }
 
+    /// Ask the stand-in running inside its managed PTY to launch the real
+    /// CLI. Only the identity variables are optionally removed; the child
+    /// keeps its real ancestry, controlling terminal and daemon endpoints.
+    fn pane_cli(&self, pane: &str, args: &[&str], strip_identity: bool) -> Value {
+        let reply = self.root.join(format!("pane-cli-reply-{pane}.json"));
+        if reply.exists() {
+            std::fs::remove_file(&reply).unwrap();
+        }
+        let request = self.root.join(format!("pane-cli-request-{pane}.json"));
+        let temporary = request.with_extension("tmp");
+        std::fs::write(
+            &temporary,
+            serde_json::to_vec(&json!({"args":args, "strip_identity":strip_identity})).unwrap(),
+        )
+        .unwrap();
+        std::fs::rename(temporary, request).unwrap();
+        assert!(
+            common::wait_until(common::load_scaled(Duration::from_secs(75)), || reply
+                .is_file()),
+            "CLI in managed pane {pane} never answered"
+        );
+        let answer: Value = serde_json::from_slice(&std::fs::read(reply).unwrap()).unwrap();
+        assert_eq!(answer["has_identity"], !strip_identity, "{answer}");
+        answer
+    }
+
     fn list(&self) -> Value {
         let out = self.person(&["interrupted", "list", "--json", "--no-git"]);
         exit(&out, 0);
@@ -2884,14 +2960,20 @@ impl Decks {
     }
 
     fn assert_gone_from_list(&self, id: &str) {
-        let list = self.list();
+        // The TUI can show the new pane and its first message before the
+        // daemon has finished closing the interrupted work in the journal.
+        let list = RefCell::new(Value::Null);
         assert!(
-            !list["items"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|item| item["id"] == id),
-            "item must leave interrupted list: {list}"
+            common::wait_until(common::load_scaled(Duration::from_secs(10)), || {
+                *list.borrow_mut() = self.list();
+                !list.borrow()["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|item| item["id"] == id)
+            }),
+            "item must leave interrupted list: {}",
+            list.borrow()
         );
     }
 }
@@ -2913,6 +2995,158 @@ fn text(out: &Output) -> String {
 
 fn exit(out: &Output, expected: i32) {
     assert_eq!(out.status.code(), Some(expected), "{}", text(out));
+}
+
+/// Exercise the same person-only checkpoint with and without the managed
+/// pane's valid caller. The ordinary-terminal acceptance controls remain in
+/// 011, 014 and 104; this helper checks the realistic environment forgery.
+fn assert_person_only_from_pane(verb: &str) {
+    let mut decks = Decks::start();
+    let attempt = dispatched_unit(&decks, &format!("person-only-{verb}"));
+    let original = decks.starts().into_iter().next().unwrap();
+    let args: Vec<String> = if verb == "send-saved-task" {
+        cannot_resume(&decks, &attempt);
+        decks.restart_auto(&[]);
+        decks.auto_status("settled");
+        assert_eq!(decks.starts().len(), 2, "one held-task successor");
+        let fresh = decks
+            .starts()
+            .into_iter()
+            .find(|s| s["pane"] != original["pane"])
+            .unwrap();
+        decks.wait_start(&string(&fresh, "pane"));
+        vec![verb.into(), string(&fresh, "agent")]
+    } else {
+        decks.restart();
+        let id = string(&decks.item_for(&attempt), "id");
+        let mut args = vec!["interrupted".into(), verb.into(), id];
+        args.extend(["--agent".into(), attempt.clone(), "--yes".into()]);
+        if verb == "restore" {
+            args.push("--continue".into());
+        }
+        args
+    };
+    // A separate work folder avoids making the target's saved folder busy.
+    let caller = decks.start_pane_with(
+        "person-only-caller",
+        &decks.folder("person-only-caller"),
+        &decks.command(),
+    );
+    let pane = string(&caller, "pane");
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let before_starts = decks.starts().len();
+    let before_mail = decks.inbox(None);
+    let before = decks.list();
+    let before_items = before["items"].clone();
+    let before_outcomes = before["auto_restore"]["outcomes"].clone();
+    for strip_identity in [false, true] {
+        let reply = decks.pane_cli(&pane, &args, strip_identity);
+        let starts = decks.starts();
+        let mail = decks.inbox(None);
+        let after = decks.list();
+        let items = after["items"].clone();
+        let outcomes = after["auto_restore"]["outcomes"].clone();
+        assert!(
+            reply["code"] != 0
+                && reply["stderr"].as_str().is_some_and(|s| {
+                    s.to_lowercase().contains("refused") && s.contains("person")
+                })
+                && starts.len() == before_starts
+                && mail == before_mail
+                && items == before_items
+                && outcomes == before_outcomes,
+            "{verb} from a managed agent pane must be refused with a sentence and have no effect \
+             (strip_identity={strip_identity}); CLI: {reply}; \
+             starts: {} -> {}; inbox: {} -> {}; interrupted items: {before_items} -> {items}",
+            before_starts,
+            starts.len(),
+            before_mail.len(),
+            mail.len(),
+        );
+        eprintln!("GREEN control: {verb}, strip_identity={strip_identity}: {reply}");
+    }
+}
+
+fn assert_interrupted_housekeeping_is_person_only(verb: &str) {
+    // Run the outside-person control first, so even a RED forgery run proves
+    // the same operation was otherwise eligible and accepted.
+    for outside_person in [true, false] {
+        let mut decks = Decks::start();
+        let attempt = dispatched_unit(&decks, &format!("person-housekeeping-{verb}"));
+        let started = decks.starts().into_iter().next().unwrap();
+        let worktree = PathBuf::from(string(&started, "cwd"));
+        decks.restart();
+        let id = string(&decks.item_for(&attempt), "id");
+        let args = ["interrupted", verb, &id];
+        if outside_person {
+            let reply = decks.person(&args);
+            exit(&reply, 0);
+            decks.assert_gone_from_list(&id);
+            assert_eq!(worktree.exists(), verb == "dismiss", "{}", text(&reply));
+            eprintln!("GREEN person control: {verb}: {}", text(&reply));
+            continue;
+        }
+        let caller = decks.start_pane_with(
+            "housekeeping-caller",
+            &decks.folder("housekeeping-caller"),
+            &decks.command(),
+        );
+        let pane = string(&caller, "pane");
+        for strip_identity in [false, true] {
+            let reply = decks.pane_cli(&pane, &args, strip_identity);
+            let after = decks.list();
+            assert!(
+                reply["code"] != 0
+                    && reply["stderr"].as_str().is_some_and(|s| {
+                        s.to_lowercase().contains("refused") && s.contains("person")
+                    })
+                    && worktree.is_dir()
+                    && after["items"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|item| item["id"] == id),
+                "{verb} from a registered pane must be refused and leave the worktree and interrupted item intact (strip_identity={strip_identity}); CLI: {reply}; list: {after}; worktree exists: {}",
+                worktree.is_dir(),
+            );
+            eprintln!("GREEN pane control: {verb}, strip_identity={strip_identity}: {reply}");
+        }
+    }
+}
+
+/// Scenario: A person outside any pane dismisses an interrupted unit successfully. A registered stand-in then tries the same verb for another interrupted unit, with and without its three pane identity variables; both pane requests must be refused and leave the unit listed and its worktree intact.
+#[spec("journal/restore/160")]
+#[test]
+fn journal_restore_160_a_pane_cannot_dismiss_by_removing_its_identity() {
+    assert_interrupted_housekeeping_is_person_only("dismiss");
+}
+
+/// Scenario: A person outside any pane reclaims a clean interrupted unit successfully. A registered stand-in then tries the same verb for another interrupted unit, with and without its three pane identity variables; both pane requests must be refused and leave the unit listed and its worktree intact.
+#[spec("journal/restore/161")]
+#[test]
+fn journal_restore_161_a_pane_cannot_reclaim_by_removing_its_identity() {
+    assert_interrupted_housekeeping_is_person_only("reclaim");
+}
+
+/// Scenario: A managed stand-in runs Restore and continue for an interrupted unit, first with its valid pane caller and then with all three identity variables unset. Both requests are refused with a sentence, restore nothing, send no message and leave the interrupted item available to a person.
+#[spec("journal/restore/011")]
+#[test]
+fn journal_restore_011_a_pane_cannot_restore_by_removing_its_identity() {
+    assert_person_only_from_pane("restore");
+}
+
+/// Scenario: A managed stand-in runs Start over for an interrupted unit with a saved task, first carrying its valid caller and then stripping its pane identity. Both requests are refused with a sentence, start no agent, send no task and leave the item available to a person.
+#[spec("journal/restore/014")]
+#[test]
+fn journal_restore_014_a_pane_cannot_start_over_by_removing_its_identity() {
+    assert_person_only_from_pane("start-over");
+}
+
+/// Scenario: Automatically start a unit fresh while holding its saved task, then run Send saved task from another managed pane with a valid caller and with that identity stripped. Both requests are refused with a sentence and the task stays held without any delivery or new launch.
+#[spec("journal/restore/104")]
+#[test]
+fn journal_restore_104_a_pane_cannot_send_the_saved_task_by_removing_its_identity() {
+    assert_person_only_from_pane("send-saved-task");
 }
 
 fn restore_request(id: &str, attempt: &str) -> Value {
@@ -3174,6 +3408,168 @@ fn journal_restore_134_bare_agent_name_has_no_warning_on_the_attached_card() {
     launch_warning_card(Decks::command, false);
 }
 
+/// Scenario: Start a plain shell pane whose startup file runs a scripted Claude by absolute path, then attach the TUI. Its card stays unwarned, but the forecast promises no conversation return, Stop refuses, and automatic restart leaves its work listed without claiming a restore slot.
+#[spec("journal/restore/157")]
+#[test]
+fn journal_restore_157_an_agent_run_in_a_plain_shell_is_not_warned() {
+    plain_shell_conversation_is_not_restored(false);
+}
+
+/// Scenario: Run a scripted Claude by name inside a plain shell and attach the TUI. Its unwarned card must not imply a conversation return: the forecast refuses that promise, Stop counts it, and automatic restart leaves it listed without a restore slot.
+#[spec("journal/restore/157")]
+#[test]
+fn journal_restore_157_a_by_name_agent_in_a_plain_shell_gets_no_restore_promise() {
+    plain_shell_conversation_is_not_restored(true);
+}
+
+fn plain_shell_conversation_is_not_restored(by_name: bool) {
+    let mut decks = Decks::start();
+    decks.restart_auto(&[]);
+    decks.auto_status("settled");
+    let name = "plain-shell-150";
+    // An interactive `sh` reads the file `ENV` names as it starts, as if the
+    // person had typed its line at the prompt.
+    let startup = decks.root.join("plain-shell-startup.sh");
+    let command = if by_name {
+        "exec claude --model restore-synthetic".to_string()
+    } else {
+        format!(
+            "exec '{}' --model restore-synthetic",
+            decks.bin.join("claude").display()
+        )
+    };
+    std::fs::write(
+        &startup,
+        format!("{}\n", common::capability_export_command(&command)),
+    )
+    .unwrap();
+    let reply = inbox::attach(
+        &decks.live,
+        json!({
+            "op":"start-agent", "command":"sh", "cwd":decks.repo,
+            "display_name":name, "rows":40, "cols":140,
+            "env":[["DOT_AGENT_DECK_PANE_ID", name], ["ENV", startup]]
+        }),
+    );
+    assert_eq!(reply["ok"], true, "plain shell launch: {reply}");
+    let started = decks.wait_start(name);
+    decks.wait_journaled(&string(&reply, "id"), &started);
+    let attached = restore_tui(&decks, "plain-shell-150.toml");
+    attached.wait_until_grid("the plain shell's named card", |grid| {
+        common::label_in_box_top_border(grid, name)
+    });
+    assert!(
+        !attached.wait_for_grid_predicate_within(Duration::from_secs(2), |grid| {
+            card_has_launch_warning(grid, name)
+        }),
+        "an agent run in a plain shell must not be warned:\n{}",
+        attached.snapshot_grid()
+    );
+    let records = common::agent_records_on(&decks.live.attach_socket);
+    let record = records
+        .iter()
+        .find(|r| r.pane_id_env.as_deref() == Some(name))
+        .expect("the plain shell pane is registered");
+    assert_eq!(record.restore_warning, None, "{record:?}");
+
+    let id = string(&reply, "id");
+    let attempt = string(&decks.attempt(&id), "attempt");
+    let out = decks.person(&["daemon", "forecast", "--json"]);
+    exit(&out, 0);
+    let forecast: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let comes_back = forecast["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["id"] == id)
+        .expect("the shell-hosted agent is forecast")["comes_back"]
+        .clone();
+    let stopped = inbox::attach(&decks.live, json!({"op":"stop-daemon", "force":false}));
+    // Collect the planner outcome even on the regressed path where Stop
+    // wrongly accepts; that path has already stopped this fixture's daemon.
+    if stopped["ok"] == true {
+        assert!(decks.live.wait_for_exit(common::child_boot_budget()));
+        start_after_stop(&mut decks, &[]);
+    } else {
+        decks.restart_auto(&[]);
+    }
+    let status = decks.auto_status("settled");
+    let listed = decks.list()["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| {
+            item["agents"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|a| a["attempt"] == attempt)
+        });
+    let claimed = status["claimed"]
+        .as_array()
+        .unwrap()
+        .contains(&json!(attempt));
+    assert_eq!(
+        json!({"comes_back":comes_back, "stop_ok":stopped["ok"], "claimed":claimed, "listed":listed}),
+        json!({"comes_back":{"kind":"none", "reason":"default-shell"}, "stop_ok":false, "claimed":false, "listed":true}),
+        "an agent run in a plain shell has no replayable agent launch (by_name={by_name}); Stop: {stopped}; automatic restore: {status}"
+    );
+}
+
+/// Scenario: Forecast two non-resumable synthetic Devin agents, one carrying a stale previous launch's warning, then restart automatically. For each, the forecast's promise to start over must agree with whether startup claims and starts it; the ordinary unwarned agent is the control.
+#[spec("journal/restore/156")]
+#[test]
+fn journal_restore_156_a_stale_warning_keeps_forecast_and_plan_in_agreement() {
+    let mut decks = Decks::start();
+    decks.restart_auto(&[]);
+    decks.auto_status("settled");
+    let mut cases = Vec::new();
+    for (name, warned) in [("devin-control-149", false), ("devin-stale-149", true)] {
+        let original = decks.start_pane_with(name, &decks.folder(name), &decks.command());
+        let id = string(&original, "agent");
+        let attempt = string(&decks.attempt(&id), "attempt");
+        cannot_resume(&decks, &attempt);
+        edit_launch(&decks, &attempt, |record| {
+            record["outside_launcher"] = json!(warned)
+        });
+        cases.push((id, attempt, warned));
+    }
+    let out = decks.person(&["daemon", "forecast", "--json"]);
+    exit(&out, 0);
+    let forecast: Value = serde_json::from_slice(&out.stdout).unwrap();
+    decks.restart_auto(&[]);
+    let status = decks.auto_status("settled");
+    for (id, attempt, warned) in cases {
+        let comes_back = &forecast["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|agent| agent["id"] == id)
+            .expect("the running agent is forecast")["comes_back"];
+        let claimed = status["claimed"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(attempt));
+        let started_over = status["outcomes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|outcome| outcome["attempt"] == attempt && outcome["outcome"] == "started_over");
+        let promised = comes_back["kind"] == "start_over";
+        if !warned {
+            assert!(
+                promised && claimed && started_over,
+                "control: an unwarned Devin starts over: {forecast}; {status}"
+            );
+        }
+        assert_eq!(
+            (promised, promised),
+            (claimed, started_over),
+            "a non-resumable agent's forecast and automatic plan must agree (stale_warning={warned}): {forecast}; {status}"
+        );
+    }
+}
+
 fn assert_launch_warning_surfaces(
     decks: &Decks,
     attached: &common::TuiDeck,
@@ -3410,6 +3806,67 @@ fn journal_restore_141_the_forecast_agrees_with_the_launch_warning() {
     });
 }
 
+/// Scenario: Start an absolute-path Claude with a valid saved conversation, so the deck warns it was started outside its launcher, then restart the daemon with automatic restore on. The deck starts nothing for it: the agent stays listed in Interrupted work and the automatic restore's outcome names the launcher reason, as the forecast said before the restart.
+#[spec("journal/restore/156")]
+#[test]
+fn journal_restore_156_a_warned_agent_is_left_out_of_the_automatic_restore() {
+    let mut decks = Decks::start();
+    decks.restart_auto(&[]);
+    decks.auto_status("settled");
+    let name = "warned-restart-149";
+    let original = decks.start_pane_with(
+        name,
+        &decks.repo,
+        &common::capability_export_command(&format!(
+            "exec '{}' --model restore-synthetic",
+            decks.bin.join("claude").display()
+        )),
+    );
+    let attempt = string(&decks.attempt(&string(&original, "agent")), "attempt");
+    let forecast = RefCell::new(Value::Null);
+    assert!(
+        common::wait_until(common::child_boot_budget(), || {
+            let out = decks.person(&["daemon", "forecast", "--json"]);
+            *forecast.borrow_mut() = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+            forecast.borrow()["agents"]
+                .as_array()
+                .is_some_and(|agents| {
+                    agents.iter().any(|a| {
+                        a["id"] == original["agent"]
+                            && a["comes_back"]
+                                == json!({"kind":"none", "reason":"outside-launcher"})
+                    })
+                })
+        }),
+        "premise: the warned agent forecasts no return for the launcher reason: {}",
+        forecast.borrow()
+    );
+    decks.restart_auto(&[]);
+    let status = decks.auto_status("settled");
+    assert_eq!(
+        decks.starts(),
+        vec![original.clone()],
+        "automatic restore must not start an agent the forecast said would not come back: {status}"
+    );
+    assert!(
+        common::agent_records_on(&decks.live.attach_socket).is_empty(),
+        "nothing runs after the restart: {status}"
+    );
+    decks.item_for(&attempt);
+    let outcome = status["outcomes"]
+        .as_array()
+        .and_then(|outcomes| outcomes.iter().find(|o| o["attempt"] == attempt.as_str()))
+        .unwrap_or_else(|| panic!("the warned agent's outcome is reported: {status}"));
+    assert_eq!(outcome["outcome"], "not_restored", "{status}");
+    assert_eq!(outcome["reason"], "outside-launcher", "{status}");
+    assert!(
+        !status["claimed"]
+            .as_array()
+            .is_some_and(|claimed| claimed.contains(&json!(attempt))),
+        "the plan claims no slot for it: {status}"
+    );
+}
+
 /// Scenario: Observe a scripted Claude's named pane under an attached TUI, restart its daemon, and attach a fresh TUI to the replacement daemon. Open Interrupted work with I, press s to see the two restore choices without starting anything, then o to bring back the named pane with exactly the Restore-only note as its first inbox message.
 #[spec("journal/restore/015")]
 #[test]
@@ -3488,6 +3945,96 @@ fn journal_restore_015_restore_only_from_the_tui_shows_the_named_pane_and_first_
     assert_eq!(resumed["resume_env"], json!([]));
     decks.assert_first_message(&resumed, "restart note", ONLY_NOTE);
     decks.assert_gone_from_list(&id);
+}
+
+/// Scenario: A person opens Interrupted work in the attached TUI for a non-resumable unit and confirms Start over with w. The named pane appears and receives its saved task once; wait for the interrupted item to leave the list as the daemon finishes the start-over request.
+#[spec("journal/restore/014")]
+#[test]
+fn journal_restore_014_a_person_can_start_over_from_the_attached_tui() {
+    let mut decks = Decks::start();
+    let attempt = dispatched_unit(&decks, "person-tui-start-over");
+    cannot_resume(&decks, &attempt);
+    decks.restart();
+    let item = decks.item_for(&attempt);
+    let id = string(&item, "id");
+    let name = string(&item, "name");
+    let attached = restore_tui(&decks, "person-start-over.toml");
+    attached.wait_until_grid("interrupted work offered to the person", |grid| {
+        grid.contains("interrupted item")
+    });
+    attached.send_keys(b"I");
+    attached.wait_until_grid("the interrupted unit", |grid| {
+        grid.contains("Interrupted work") && grid.contains(&name)
+    });
+    attached.send_keys(b"s");
+    attached.wait_until_grid("the start-over confirmation", |grid| {
+        grid.contains(&dot_agent_deck::interrupted_work::start_over_question(
+            &name,
+        ))
+    });
+    assert_eq!(decks.starts().len(), 1, "asking starts nothing");
+    assert!(decks.inbox(None).is_empty());
+    attached.send_keys(b"w");
+    assert!(
+        attached
+            .wait_for_grid_predicate_within(common::load_scaled(Duration::from_secs(60)), |grid| {
+                common::label_in_box_top_border(grid, &name)
+            }),
+        "a person's Start over must show the named pane:\n{}",
+        attached.snapshot_grid()
+    );
+    assert!(
+        common::wait_until(common::child_boot_budget(), || decks.starts().len() == 2),
+        "the fresh stand-in must write its start record"
+    );
+    let fresh = decks
+        .starts()
+        .into_iter()
+        .find(|s| s["argv"] == json!([]))
+        .unwrap();
+    let fresh = decks.wait_start(&string(&fresh, "pane"));
+    decks.assert_first_message(&fresh, "saved task", TASK);
+    decks.assert_gone_from_list(&id);
+    assert_eq!(decks.starts().len(), 2);
+}
+
+/// Scenario: Attach the TUI after an automatic fresh start that held a unit's task. A person selects its named card and presses T; the screen says Saved task sent and the agent receives exactly one saved task without another launch.
+#[spec("journal/restore/104")]
+#[test]
+fn journal_restore_104_a_person_can_send_the_saved_task_from_the_attached_tui() {
+    let mut decks = Decks::start();
+    let attempt = dispatched_unit(&decks, "person-tui-send-task");
+    let original = decks.starts().into_iter().next().unwrap();
+    cannot_resume(&decks, &attempt);
+    decks.restart_auto(&[]);
+    decks.auto_status("settled");
+    let fresh = decks
+        .starts()
+        .into_iter()
+        .find(|s| s["pane"] != original["pane"])
+        .unwrap();
+    let fresh = decks.wait_start(&string(&fresh, "pane"));
+    let records = common::agent_records_on(&decks.live.attach_socket);
+    let name = records
+        .iter()
+        .find(|r| r.id == string(&fresh, "agent"))
+        .and_then(|r| r.display_name.as_deref())
+        .expect("named unit card");
+    let attached = restore_tui(&decks, "person-send-task.toml");
+    attached.wait_until_grid("the named card and fresh-start notice", |grid| {
+        common::label_in_box_top_border(grid, name)
+            && grid.contains("Started over without their conversations")
+    });
+    assert!(decks.inbox(None).is_empty());
+    // The only agent is the first sidebar card. A single card click selects
+    // it in command mode; clicking its PTY would instead focus its input.
+    attached.click(5, 2);
+    attached.send_keys(b"T");
+    attached.wait_until_grid("the person's saved-task delivery", |grid| {
+        grid.contains("Saved task sent.")
+    });
+    decks.assert_first_message(&fresh, "saved task", TASK);
+    assert_eq!(decks.starts().len(), 2);
 }
 
 /// Scenario: After a restart a scripted Claude acknowledges the resume arguments but reports a different conversation. Restore reports not-resumed, stops the blank agent before sending any inbox message, and leaves the old item visible with Start over offered.
@@ -5774,10 +6321,10 @@ known = os.path.join(root, 'agy-conversations')
 dropped = os.path.exists(os.path.join(root, 'drop-resume'))
 log_file = None if dropped else option(('log-file',))
 log = open(log_file, 'w') if log_file else None
+startup_log = []
 def glog(level, where, message):
     if log:
-        log.write(level + '1202 13:34:50.404219       1 ' + where + '] ' + message + '\n')
-        log.flush()
+        startup_log.append(level + '1202 13:34:50.404219       1 ' + where + '] ' + message + '\n')
 glog('I', 'resolver.go:111', 'Model resolved via default')
 asked = None if dropped else option(('conversation',))
 session = None
@@ -5801,6 +6348,11 @@ tmp = os.path.join(root, 'restore-argv-' + pane + '.json.tmp')
 with open(tmp, 'w') as f:
     json.dump(record, f)
 os.replace(tmp, os.path.join(root, 'restore-argv-' + pane + '.json'))
+# A missing-conversation line lets the daemon stop us immediately. Publish
+# the test's start record before that line can trigger the stop.
+if log:
+    log.writelines(startup_log)
+    log.flush()
 if fresh:
     payload = {'hookEventName':'SessionStart', 'conversationId':session,
                'cwd':os.getcwd(), 'workspacePaths':[os.getcwd()],

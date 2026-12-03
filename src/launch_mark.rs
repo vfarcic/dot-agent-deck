@@ -81,6 +81,21 @@ pub fn restore_warning_text(reason: &str) -> String {
     format!("{RESTORE_WARNING_LEAD} {reason}")
 }
 
+/// What an agent's card shows of its launch's restore warning `stored` (the
+/// daemon's decision, [`LaunchCheck::warning`]) while `reporting` is the agent
+/// that last reported in its pane (`None`: not known). Nothing while that
+/// agent is one the deck cannot resume: a warning is about a resumable
+/// agent's launch, and a pane where such an agent reports now runs another
+/// one, the next in a shell or a child of the warned agent, which the deck
+/// cannot tell apart (journal/restore/138, 166). The decision itself stays,
+/// so the warning is back as soon as the warned agent reports again.
+pub fn card_warning<'a>(reporting: Option<&AgentType>, stored: Option<&'a str>) -> Option<&'a str> {
+    match reporting {
+        Some(agent) if *agent != AgentType::None && resume_program(agent).is_none() => None,
+        _ => stored,
+    }
+}
+
 /// The card-journal key a client holds an agent's restore warning under, on
 /// an entry of its own that nobody sends ([`crate::state::SessionState::restore_warning`]):
 /// state rather than history, like the inbox entry.
@@ -322,6 +337,26 @@ impl LaunchCheck {
         }
     }
 
+    /// [`Self::for_spawn`] for a pane started as `agent_type` with
+    /// `command`: [`Self::Unchecked`] for a plain shell started without an
+    /// agent ([`crate::auto_restore::plain_shell`]), as the deck restores such
+    /// a pane as a shell and the docs say it is not warned, whatever is then
+    /// run in it.
+    pub fn for_pane(
+        agent_type: Option<&AgentType>,
+        command: Option<&str>,
+        env: &[(String, String)],
+        daemon_path: Option<&str>,
+        shim_dir: Option<&Path>,
+    ) -> Self {
+        if agent_type.is_none_or(|agent| *agent == AgentType::None)
+            && crate::auto_restore::plain_shell(command)
+        {
+            return Self::Unchecked;
+        }
+        Self::for_spawn(env, daemon_path, shim_dir)
+    }
+
     /// Take a report of the agent `reported`, from the spawn started as
     /// `spawned_as` (`None`: not said), carrying `shimmed` ([`launch_from_line`])
     /// and standing at `boundary` of its launch. Answers whether clients must
@@ -329,8 +364,11 @@ impl LaunchCheck {
     ///
     /// Only an agent the deck can resume moves the check, and only the one the
     /// spawn was started as when it said: another agent it starts reports
-    /// under the same pane. A launch is decided by its first report carrying
-    /// evidence, again by its [`LaunchBoundary::Started`] report — a new
+    /// under the same pane. A report of an agent the deck cannot resume leaves
+    /// the decision as it is, since nothing in it tells the next agent in the
+    /// pane from a child of the decided one ([`card_warning`] is what its card
+    /// shows). A launch is
+    /// decided by its first report carrying evidence, again by its [`LaunchBoundary::Started`] report — a new
     /// process in the same pane — or by a report of another conversation than
     /// the one it was decided under ([`LaunchBoundary::Conversation`]), and
     /// forgotten at its [`LaunchBoundary::Ended`] one; a conversation reset in
@@ -342,6 +380,11 @@ impl LaunchCheck {
         shimmed: Option<bool>,
         boundary: LaunchBoundary,
     ) -> bool {
+        // A report of an agent the deck cannot resume decides nothing and
+        // ends nothing (journal/restore/166): it reaches this as `Within`
+        // whether it is the next agent in the pane or a child of the agent
+        // the launch was decided for, which still runs. Its card hides the
+        // warning while it is the one reporting instead ([`card_warning`]).
         if *self == Self::Unchecked
             || resume_program(reported).is_none()
             || spawned_as.is_some_and(|s| s != reported)
@@ -558,6 +601,40 @@ mod tests {
                 "{key}"
             );
         }
+    }
+
+    /// Scenario: a pane started as a plain shell without an agent (no command, or only a shell's name) is not checked, so an agent later run in it by full path is never warned; a shell running a script, and a pane started as an agent, are checked as an ordinary spawn.
+    #[cfg(unix)]
+    #[test]
+    fn a_plain_shell_pane_is_not_checked() {
+        let shim = Path::new("/state/telemetry/bin");
+        let first = env(&[("PATH", "/state/telemetry/bin:/usr/bin")]);
+        let claude = AgentType::ClaudeCode;
+        let check = |agent: Option<&AgentType>, command: Option<&str>| {
+            LaunchCheck::for_pane(agent, command, &first, None, Some(shim))
+        };
+        for command in [None, Some(""), Some("bash"), Some("/bin/sh")] {
+            for agent in [None, Some(&AgentType::None)] {
+                let mut plain = check(agent, command);
+                assert_eq!(plain, LaunchCheck::Unchecked, "{agent:?} {command:?}");
+                assert!(
+                    !plain.observe(agent, &claude, Some(false), LaunchBoundary::Started),
+                    "an agent run in a plain shell decides nothing"
+                );
+                assert_eq!(plain.warning(), None);
+            }
+        }
+        assert_eq!(
+            check(None, Some("exec /bin/sh ./launch.sh")),
+            LaunchCheck::Awaiting,
+            "a shell running a script is an agent pane"
+        );
+        assert_eq!(check(Some(&claude), Some("claude")), LaunchCheck::Awaiting);
+        assert_eq!(
+            check(Some(&claude), None),
+            LaunchCheck::Awaiting,
+            "a pane started as an agent is checked whatever its command"
+        );
     }
 
     /// Scenario: an awaiting check is decided by the first report of the spawned agent that carries evidence: unshimmed warns, shimmed does not, and later reports of the same launch change neither. A report without the key, of another agent type, or of an agent the deck cannot resume decides nothing.

@@ -927,9 +927,9 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/011 — Restore and continue confirms the conversation before sending the first message.
 
-- **Layer:** L2 headless `daemon serve`, lane 1 (`tests/e2e_agent_restore.rs`); the real CLI outside a pane, no terminal on stdin; restart by SIGTERM to the owned daemon pid and a new daemon on the same state directory.
+- **Layer:** L2 `daemon serve` and managed stand-in PTY, lane 1 (`tests/e2e_agent_restore.rs`); the real CLI outside a pane and spawned by the managed agent; restart by SIGTERM to the owned daemon pid and a new daemon on the same state directory.
 - **Agent:** synthetic executable named `claude` on PATH, recording argv and reporting a real hook-protocol `SessionStart` through the deck's hook CLI. No agent credential.
-- **Asserts:** show names the agent and attempt and says `Can be restored with its conversation.`; without `--yes` a nonterminal restore and a nonterminal start-over each refuse and name `--yes`; every CLI call runs with `DOT_AGENT_DECK_EXPERIMENTAL=0`, since restore is not behind the flag (issue #2494); dry-run starts nothing and keeps the item. Restore and continue launches the original command once in its folder with separate `--resume`, UUID arguments, removes all three one-shot resume variables from the child, shows the same name on an independent dashboard pane, sends exactly the continue note as its first inbox message with deck reason `restart note`, and removes the interrupted item.
+- **Asserts:** show names the agent and attempt and says `Can be restored with its conversation.`; without `--yes` a nonterminal restore and a nonterminal start-over each refuse and name `--yes`; ordinary-terminal CLI calls run with `DOT_AGENT_DECK_EXPERIMENTAL=0`, since restore is not behind the flag (issue #2494); dry-run starts nothing and keeps the item. Restore and continue launches the original command once in its folder with separate `--resume`, UUID arguments, removes all three one-shot resume variables from the child, shows the same name on an independent dashboard pane, sends exactly the continue note as its first inbox message with deck reason `restart note`, and removes the interrupted item. The real CLI spawned inside a managed stand-in pane refuses Restore and continue with both its valid agent caller and its identity variables removed, with a sentence mentioning the person, no new launch or inbox message, and the interrupted items unchanged.
 - **Does not assert:** genuine agent conversation recall (lane 2, 016/017); TUI or desktop confirmation controls (007–010/015); Restore-only delivery (015); unsupported launch shapes.
 - **Platform coverage:** mac+linux.
 
@@ -951,9 +951,9 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/014 — Start over replays a safe saved task without a restart note.
 
-- **Layer:** L2 headless `daemon serve`, lane 1 (`tests/e2e_agent_restore.rs`); real `dispatch --single --command … --agent claude --task …`, restart, and real `interrupted start-over` CLI; public attach refusal and inbox history.
+- **Layer:** L2 `daemon serve`, managed stand-in PTY and attached TUI, lane 1 (`tests/e2e_agent_restore.rs`); real `dispatch --single --command … --agent claude --task …`, restart, and real `interrupted start-over` CLI; public attach refusal and inbox history. Desktop Rust bridge acceptance control in `desktop/src-tauri/src/interrupted_work_tests.rs`.
 - **Agent:** synthetic routing dispatcher and synthetic `claude` single unit.
-- **Asserts:** the actual dispatch saved the multiline sentinel task verbatim; replacing that task by a symlink refuses `task-unsafe`, starts nothing, posts nothing and keeps the item; restoring its original safe file then starting over with `--agent <attempt> --yes` runs the recorded command in the worktree without resume arguments, with `--session-id <new uuid>` in front (round 3, audit B3) and that new conversation reported, delivers exactly the saved task as the first inbox message under deck reason `saved task`, delivers neither restart note, and removes the item.
+- **Asserts:** the actual dispatch saved the multiline sentinel task verbatim; replacing that task by a symlink refuses `task-unsafe`, starts nothing, posts nothing and keeps the item; restoring its original safe file then starting over with `--agent <attempt> --yes` runs the recorded command in the worktree without resume arguments, with `--session-id <new uuid>` in front (round 3, audit B3) and that new conversation reported, delivers exactly the saved task as the first inbox message under deck reason `saved task`, delivers neither restart note, and removes the item. A managed stand-in's real CLI refuses Start over with both its valid caller and its identity stripped, explains that this is left to the person, and changes no launch, mail or interrupted item. A person's attached-TUI `I`, `s`, `w` starts the non-resumable unit once, reveals its named pane and sends its saved task once; the desktop bridge also returns a successful start unchanged.
 - **Does not assert:** other unsafe task file kinds or modes; plain-agent start-over without a saved task; orchestrations; a real agent spending a turn on the task.
 - **Platform coverage:** mac+linux.
 
@@ -1338,9 +1338,9 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/104 — Automatic start over holds a unit's saved task until a person sends it.
 
-- **Layer:** L2 headless daemon and human CLI, lane 1 (`tests/e2e_agent_restore.rs`); desktop action registry (`desktop/src/lib/autoRestore.test.ts`) and Playwright fixture (`desktop/e2e/interrupted-work.spec.ts`).
+- **Layer:** L2 daemon, managed stand-in PTY, human CLI and attached TUI, lane 1 (`tests/e2e_agent_restore.rs`); desktop Rust bridge (`desktop/src-tauri/src/interrupted_work_tests.rs`), action registry (`desktop/src/lib/autoRestore.test.ts`) and Playwright fixture (`desktop/e2e/interrupted-work.spec.ts`).
 - **Agent:** synthetic Devin-typed unit; the fixture asserts a fresh start and no ResumeSpec.
-- **Asserts:** a fresh agent starts in its saved worktree, gets no task or note and leaves the saved task file untouched; Send saved task posts once and refuses replay; after a successor naturally exits, sending refuses, its task stops being offered and Interrupted work can start it over with the saved task; a person's close keeps the unit closed. An unsent task survives a second clean restart, an interruption during the next restore's planning, and a crash without a successor end event, with exactly one recovery route, no duplicate successor item, and one delivery to one agent. The desktop control and spoken action share the registry.
+- **Asserts:** a fresh agent starts in its saved worktree, gets no task or note and leaves the saved task file untouched; Send saved task posts once and refuses replay; after a successor naturally exits, sending refuses, its task stops being offered and Interrupted work can start it over with the saved task; a person's close keeps the unit closed. An unsent task survives a second clean restart, an interruption during the next restore's planning, and a crash without a successor end event, with exactly one recovery route, no duplicate successor item, and one delivery to one agent. A managed stand-in's real CLI refuses Send saved task with both a valid agent caller and its identity stripped, with a sentence mentioning the person and no delivery or new launch; a person selects the named card in the attached TUI and presses `T`, sees `Saved task sent.` and delivers the saved task once. The desktop Rust bridge accepts a successful answer, and the desktop control and spoken action share the registry.
 - **Does not assert:** real Devin; a failed resume's fallback (`105`); interrupting a successor between confirmation and publication of its saved-task offer.
 - **Platform coverage:** mac+linux.
 
@@ -1394,9 +1394,9 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/111 — The restart notice names automatic outcomes and a crash-loop hold, and restart prompts explain the forecast.
 
-- **Layer:** L1 TestBackend and insta (`tests/render_interrupted_work.rs`); desktop vitest (`desktop/src/components/InterruptedWork.test.tsx`, `desktop/src/components/UpgradeDialog.test.tsx`, `desktop/src/lib/autoRestore.test.ts`) and Playwright fixture (`desktop/e2e/interrupted-work.spec.ts`).
+- **Layer:** L1 TestBackend and insta (`tests/render_interrupted_work.rs`); desktop vitest (`desktop/src/components/InterruptedWork.test.tsx`, `desktop/src/components/UpgradeDialog.test.tsx`, `desktop/src/lib/autoRestore.test.ts`, `desktop/src/RestartNoticePerDeck.test.tsx`) and Playwright fixture (`desktop/e2e/interrupted-work.spec.ts`).
 - **Agent:** none; injected daemon outcomes and forecasts.
-- **Asserts:** restored, started-over and refused outcomes render by name; running and held states explain what happened; a forty-agent automatic notice on an 80×14 terminal scrolls to its last outcome while retaining the close hint; the work-list control remains available; the TUI build-mismatch prompt, quit dialog and desktop restart dialogs describe all three forecast kinds; shared words match Rust constants.
+- **Asserts:** restored, started-over and refused outcomes render by name; running and held states explain what happened; desktop restart results remain until dismissed across disconnected or removed decks and empty, unavailable or unsupported listings; successive processes' unread results remain independently dismissible without reviving superseded stopped-agent notices; connected restore progress updates the notice; a forty-agent automatic notice on an 80×14 terminal scrolls to its last outcome while retaining the close hint; the work-list control remains available; the TUI build-mismatch prompt, quit dialog and desktop restart dialogs describe all three forecast kinds; shared words match Rust constants.
 - **Does not assert:** fetching a forecast from a live daemon; daemon planning (`100`–`110`).
 - **Platform coverage:** mac+linux.
 
@@ -1603,8 +1603,8 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 ##### journal/restore/138 — Each agent launch in a persistent shell gets its own warning decision.
 
 - **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`), plus fast-tier launch reducer (`tests/restore_warning.rs`).
-- **Agent:** synthetic Claude, twice in one shell pane, and Pi's actual finished/Idle lifecycle report shapes in the reducer.
-- **Asserts:** absolute-path then by-name clears the warning; by-name then absolute-path adds it. Checks the attached card, the ListAgents record used by fresh clients, and a fresh TUI after each Claude launch; checks the warning reason after successive Pi launches in both orders.
+- **Agent:** synthetic Claude, twice in one shell pane, and Pi's actual finished/Idle lifecycle report shapes with an intervening non-resumable Devin report in the reducer.
+- **Asserts:** absolute-path then by-name clears the warning; by-name then absolute-path adds it. Checks the attached card, the ListAgents record used by fresh clients, and a fresh TUI after each Claude launch; checks the warning reason after successive Pi launches in both orders, and that the card of Devin's intervening report shows no warning (`launch_mark::card_warning`), without needing a Pi SessionEnd.
 - **Does not assert:** real-agent exit behavior or old-generation hook rejection.
 - **Platform coverage:** mac+linux (Unix).
 
@@ -1664,12 +1664,12 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** thread scheduling, hook attestation or attached-client event ordering; it orders the two persistence calls deterministically.
 - **Platform coverage:** mac+linux (Unix).
 
-##### journal/restore/146 — A launcher-warned candidate still counts toward startup's restore limit.
+##### journal/restore/146 — A launcher's warning and forecast agree on startup slot use.
 
 - **Layer:** in-process state integration, fast tier (`tests/restore_forecast.rs`).
-- **Agent:** 65 synthetic journalled standalone Claude conversations; no process spawned.
-- **Asserts:** the batch forecast retains `auto-too-many` for the other 64 startup candidates after the first candidate is marked `outside-launcher`, matching the startup planner's slot accounting. An unwarned 65-candidate batch is the positive control.
-- **Does not assert:** which agents startup restores or any change to planner eligibility.
+- **Agent:** 65 synthetic journalled standalone candidates, with Claude conversations and a non-resumable Devin variant; no process spawned.
+- **Asserts:** once the first of 65 Claude startup candidates is marked `outside-launcher`, it forecasts no return for that reason and the other 64 forecast a conversation return. For a Devin carrying a previous launch's warning, its individual forecast determines whether the other 64 conversations fit: a promised start over consumes a slot, while a refusal leaves room. An unwarned 65-candidate batch, all `auto-too-many`, is the positive control.
+- **Does not assert:** which agents startup actually restores (`journal/restore/156` does).
 - **Platform coverage:** mac+linux (Unix).
 
 ##### journal/restore/147 — A captured launch clear cannot hide a newer warning on disk.
@@ -1744,7 +1744,223 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** other agent types, a clear-on-delegate worker, or a dispatched team.
 - **Platform coverage:** Linux verified by the recorded local run; macOS intended.
 
+##### journal/restore/158 — Interrupted agents of other runs count toward the startup limit.
+
+- **Layer:** L1 in-process forecast, fast tier (`tests/restore_forecast.rs`).
+- **Agent:** none; persisted standalone Claude Code launch records and conversation reports in two runs of one state folder.
+- **Asserts:** with one resumable agent of an earlier, undecided run listed and 64 of the running deck forecast, the forecast that counts what the next start counts says `auto-too-many` for all 64, while counting only the 64 says they come back; an earlier run named in a run file's `decided_runs`, or one that stays live through the restart, is not counted.
+- **Does not assert:** which agents automatic startup selects or actually restores; the reboot rule; real agent execution, daemon startup or client rendering.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/156 — Automatic restore agrees with the launch-warning forecast.
+
+- **Layer:** L2 headless `daemon serve` with the local forecast CLI, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic Claude launched by absolute path with a journalled valid conversation; synthetic Claude executable with Devin launch records for the non-resumable variant.
+- **Asserts:** after the forecast says `outside-launcher`, a restart with automatic restore on starts nothing for the agent, claims no plan slot for it, keeps it listed in Interrupted work, and reports a `not_restored` outcome with reason `outside-launcher`. A non-resumable agent carrying a previous launch's `outside_launcher` bit is claimed and started over exactly when its forecast promises a start over; an unwarned Devin is the control.
+- **Does not assert:** a person's manual Restore of the listed agent, the clients' rendering of the outcome or native Pi-to-Devin hook delivery; the stale persisted record is planted explicitly, while `journal/restore/138` covers the launch transition.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/157 — An agent run in a plain shell pane is not warned.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic Claude run by absolute path or by name from the startup file of a pane started as `sh` with no agent type.
+- **Asserts:** the agent reports its conversation, yet the attached card shows no launcher warning and the fresh-client agent record carries no `restore_warning`; the forecast says `default-shell`, non-forced Stop refuses, and automatic restart leaves the work listed without claiming a restore slot.
+- **Does not assert:** the desktop's rendering or a person's manual restart of the shell.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/159 — Delayed startup hydration brings back no card for a replaced agent.
+
+- **Layer:** L1 state-level startup hydration, fast tier (`src/ui.rs`, `src/state.rs`).
+- **Agent:** synthetic Claude Code session starts and launch-warning notices; no process spawned.
+- **Asserts:** a startup listing naming a warned agent A on a pane, seeded after the same daemon streamed agent B starting there with B's own launch decision, leaves B's card alone on the pane with B's warning or none, and draws no card for A, whether or not the stream had shown A before B.
+- **Does not assert:** the desktop's fleet view, a reattach's resync path, or a listing from another daemon process.
+- **Platform coverage:** all.
+
+##### journal/restore/166 — A nested non-resumable agent preserves its running parent's warning.
+
+- **Layer:** L1 public launch reducer, fast tier (`tests/restore_warning.rs`), plus L1 state and TestBackend dashboard rendering (`src/ui.rs`).
+- **Agent:** synthetic Pi or Claude reports followed by Devin in the same untyped launcher pane; no process spawned.
+- **Asserts:** an ordinary Devin Idle report or subagent-marked SessionStart keeps the still-running absolute-path parent's `outside-launcher` decision. Both map to the same reducer inputs as test 138's sequential Devin report, so the decision is kept for both and the card hides it instead: while Devin is the pane's latest reporter the dashboard card shows no launcher warning, including on a TUI hydrated from the daemon's listing (whose snapshot names Devin as the reporter), and the warning is back once Pi reports again.
+- **Does not assert:** real nested-agent hook delivery, the desktop tile (covered by `agent_view::tests::a_non_resumable_reporter_hides_the_launch_warning_on_the_tile`), or a way to attribute a nested agent's report to its parent, which the deck does not have.
+- **Platform coverage:** all.
+
+##### journal/restore/167 — Startup hydration shows the live replacement even without its streamed start.
+
+- **Layer:** L1 startup hydration and TestBackend dashboard rendering, fast tier (`src/ui.rs`).
+- **Agent:** synthetic Claude session starts, launch-warning notices and a listed replacement; no process spawned.
+- **Asserts:** after streamed A is replaced by listed B on the same daemon and pane, the dashboard immediately shows B's directory alone with B's own warning or none, opposite to A's decision. B remains visible when its start never arrives and gap recovery lists it again; eventual B delivery is the control.
+- **Does not assert:** daemon/listing/subscriber scheduling, actual frame loss, real agents or desktop rendering; test 159 covers listed A followed by streamed B.
+- **Platform coverage:** all.
+
+##### journal/restore/174 — Shell activity preserves the latest real reporter's warning visibility.
+
+- **Layer:** L1 TestBackend dashboard rendering (`src/ui.rs`) and desktop tile DTO (`desktop/src-tauri/src/agent_view.rs`), fast tier.
+- **Agent:** synthetic Pi and Devin reports followed by sixty agent-less ShellBusy/ShellIdle events; no process spawned.
+- **Asserts:** a warned Pi followed by Devin stays unwarned after journal churn without a pinned reporter; a TUI hydrated or desktop fetched while Devin last reported, followed by Pi, stays warned after the same churn. Pre-churn rendered/DTO controls pin the expected visibility.
+- **Does not assert:** live shell monitoring, actual nested-agent hook delivery or desktop webview rendering.
+- **Platform coverage:** all.
+
+##### journal/restore/175 — An unattested card cannot obstruct the reconnect listing's registry agent.
+
+- **Layer:** L1 provenance classification, stream admission and TestBackend dashboard rendering (`src/ui.rs`), fast tier.
+- **Agent:** synthetic outside Claude Code report with id `50` or `zzzz`, admitted as Unattested against an empty registry, and listed registry agent `1`; no process spawned.
+- **Asserts:** after the outside card learns the named relaying stream's incarnation, same-process gap recovery lists agent `1` without delivering its start and draws its directory alone with its own warning or none, opposite to the outside card's decision.
+- **Does not assert:** hook-socket transport, actual disconnected delivery, registry process spawning or desktop rendering.
+- **Platform coverage:** all.
+
+##### journal/restore/182 — Delayed startup hydration preserves a newer reporter's warning.
+
+- **Layer:** L1 reconnect carding, startup hydration and TestBackend dashboard rendering (`src/ui.rs`), fast tier.
+- **Agent:** synthetic Devin snapshot and a strictly newer Pi Idle report in one untyped launcher pane, registry agent `7` and one named daemon incarnation; no process spawned.
+- **Asserts:** reconnect creates the card from the captured Devin snapshot with its stored Pi-launch warning hidden, a newer Pi report makes the warning visible, and applying the delayed startup snapshot keeps that warning visible. The same sequence without the delayed snapshot is the control, and the launcher card remains visible in both cases.
+- **Does not assert:** live subscriber/startup scheduling, hook transport, a different daemon incarnation or desktop webview rendering.
+- **Platform coverage:** all.
+
+##### journal/restore/160 — A pane cannot dismiss interrupted work by stripping its identity.
+
+- **Layer:** L2 managed stand-in PTY and real CLI, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic Claude Code, no credential.
+- **Asserts:** an outside person's dismissal succeeds; a registered pane's valid-caller and stripped-caller requests are refused with a person-only sentence, leaving the interrupted unit listed and its worktree intact.
+- **Does not assert:** the pre-publication spawn window or deliberate session-and-ancestry escape.
+- **Platform coverage:** mac+linux.
+
+##### journal/restore/161 — A pane cannot reclaim interrupted work by stripping its identity.
+
+- **Layer:** L2 managed stand-in PTY and real CLI, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic Claude Code, no credential.
+- **Asserts:** an outside person's reclaim removes an eligible worktree and its listing; a registered pane's valid-caller and stripped-caller requests are refused with a person-only sentence, leaving the interrupted unit listed and its worktree intact.
+- **Does not assert:** the pre-publication spawn window or deliberate session-and-ancestry escape.
+- **Platform coverage:** mac+linux.
+
+##### journal/restore/162 — An undecided crashed restore holds the restart forecast.
+
+- **Layer:** L1 in-process forecast, fast tier (`tests/restore_forecast.rs`).
+- **Agent:** none; persisted conversation reports and injected run files.
+- **Asserts:** a prior undecided run with started agents, unstable state and no graceful stop makes the current resumable agent forecast `auto-held`; stable and gracefully stopped controls forecast a conversation return.
+- **Does not assert:** the live daemon's Stop handler or actual next-start execution.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/163 — An exited pane's recycled pid does not refuse a person.
+
+- **Layer:** L1 registry and injected process-table classifier, fast tier (`tests/request_origin.rs`).
+- **Agent:** short-lived shell, no credential.
+- **Asserts:** after the real pane exits while its registry card remains, an unrelated client reusing its numeric pid, directly or as a parent, is classified as a person; an empty registry provides the readable-ancestry control.
+- **Does not assert:** real OS pid reuse or living descendants of an exited session leader.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/164 — An unread automatic result preserves a later non-automatic restart's stopped notice.
+
+- **Layer:** L1 desktop render and dismiss controls (`desktop/src/RestartNoticePerDeck.test.tsx`), TUI production restart-drop/key/render unit harness (`src/ui.rs`, test module).
+- **Agent:** none; injected fleet snapshots and automatic-restore status.
+- **Asserts:** an unread automatic outcome from process B stays visible when process C starts with automatic restore off; beta, which ran under B, is also named as stopped, and dismissing B's automatic outcome preserves beta's stopped notice. The TUI footer and opened notice name beta, and the dismiss key preserves its later stopped notice.
+- **Does not assert:** daemon persistence or actual agent restarts.
+- **Platform coverage:** desktop DOM (platform-independent), TUI in-process TestBackend (mac+linux).
+
+##### journal/restore/165 — A child executing before pane publication cannot pass the person guard.
+
+- **Layer:** L1 registry publication pause and kernel socket-peer classification, fast tier (`src/request_origin.rs`, test module).
+- **Agent:** synthetic Python PTY child, no credential.
+- **Asserts:** while the existing post-fork/pre-publication hook pauses the registry, the actual pane child connects without caller identity and is refused as a person-only caller; after publication it is classified as a pane, and an external client's connection is classified as a person.
+- **Does not assert:** the Restore, Start over or Send saved task handlers, or deliberate session-and-ancestry escape.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/168 — A live closing pane remains refused by the person-only guard.
+
+- **Layer:** L1 registry close pause and real process-origin classifier, fast tier (`src/agent_pty.rs`, test module).
+- **Agent:** synthetic cat PTY child, no credential.
+- **Asserts:** the live child's identity-free origin is a pane both before close and after its record is removed but before termination; close then reaps the fixture.
+- **Does not assert:** the Dismiss handler itself or signal trap timing; the existing close pause deterministically holds the same live-child gap.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/169 — A live respawn predecessor remains refused by the person-only guard.
+
+- **Layer:** L1 registry respawn pause and real process-origin classifier, fast tier (`src/agent_pty.rs`, test module).
+- **Agent:** synthetic cat PTY generations, no credential.
+- **Asserts:** the old generation remains a pane after respawn removes its record and before it terminates that child, with the published generation as a refusal control.
+- **Does not assert:** the Dismiss handler itself or signal trap timing.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/170 — A checked-out unconfirmed child remains refused by the person-only guard.
+
+- **Layer:** L1 retained-child fixture, real close retry and process-origin classifier, fast tier (`src/agent_pty.rs`, test module).
+- **Agent:** synthetic cat PTY child, no credential.
+- **Asserts:** an unconfirmed live child is refused both while retained and while a real close retry has checked out its handle before termination.
+- **Does not assert:** an actual OS reap failure; the test constructs the retained record with a live child and holds its PTY open through the retry.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/171 — An unrelated pending spawn does not deny an outside person's request.
+
+- **Layer:** L1 registry pre-fork pause and real process-origin classifier, fast tier (`src/agent_pty.rs`, test module).
+- **Agent:** none; the real test runner's outside ancestry supplies the caller.
+- **Asserts:** an outside caller with readable ancestry stays accepted before, during and after a pane's start whose child pid is not yet known.
+- **Does not assert:** a stalled filesystem operation or socket transport; publication-window child refusal remains covered by 165.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/172 — Pane-first restart detection preserves later stopped agents beside an older automatic notice.
+
+- **Layer:** L1 TUI real pane controller, restart fixture, production restart-drop/key/render harness (`src/ui.rs`, test module).
+- **Agent:** synthetic pane fixture, no credential.
+- **Asserts:** an unread automatic result from A survives a restart into B with restore off, and beta started under B remains named when its pane detects C before the stream; the footer, opened notice, first dismiss key and later stream catch-up all preserve beta.
+- **Does not assert:** live-daemon persistence or desktop pane-loss ordering; the desktop derives stopped notices solely from fleet incarnation changes, with no independent terminal-loss input.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/173 — Queued restarts keep each stopped agent associated with its own restart.
+
+- **Layer:** L1 TUI queued stream drops and production restart-drop/key/render harness (`src/ui.rs`, test module).
+- **Agent:** none; injected cards and stream incarnations.
+- **Asserts:** beta stopped by B-to-C and gamma stopped by C-to-D are both named when processed together; D's automatic result for gamma leaves beta in the footer and opened notice and after the first dismiss key.
+- **Does not assert:** actual daemon restarts or agent restoration.
+- **Platform coverage:** in-process TestBackend (mac+linux).
+
 #### journal/compat
+
+##### journal/restore/176 — An unpublished same-session orphan remains refused without denying an outside person.
+
+- **Layer:** L1 registry publication pause and kernel socket-peer classification, fast tier (`src/agent_pty.rs`, test module).
+- **Agent:** synthetic Python PTY leader and same-session worker, no credential.
+- **Asserts:** the leader exits while successful publication is paused; its identity-free connecting worker is really reparented outside the daemon tree and must remain refused. The published session refuses the worker again, the fixture reaps its leader, and an outside person remains accepted during the publication gap (N1).
+- **Does not assert:** the person-only verb handlers, pre-fork timing, actual PID reuse or a worker deliberately calling setsid.
+- **Platform coverage:** Linux; an outside subreaper supervises the isolated registry test process and reaps its orphaned worker.
+
+##### journal/restore/177 — Closing a pane does not admit its reparented same-session worker.
+
+- **Layer:** L1 registry close pause and kernel socket-peer classification, fast tier (`src/agent_pty.rs`, test module).
+- **Agent:** synthetic Python PTY leader and same-session worker, no credential.
+- **Asserts:** after the leader exits and is reaped, its worker remains refused both with the card present and during close's missing-record window; an outside person remains accepted during close (N1).
+- **Does not assert:** the Dismiss handler or a leader's signal-trap timing.
+- **Platform coverage:** Linux; the worker is adopted and reaped by an outside supervisor, never the registry process.
+
+##### journal/restore/178 — Respawning a pane does not admit its reparented same-session worker.
+
+- **Layer:** L1 registry respawn pause and kernel socket-peer classification, fast tier (`src/agent_pty.rs`, test module).
+- **Agent:** synthetic Python PTY leader and same-session worker, replacement cat pane; no credential.
+- **Asserts:** the exited leader is reaped and the connected worker's SID is unchanged; during respawn's missing-record window that worker remains refused while an outside person is accepted (N1).
+- **Does not assert:** the Dismiss handler, interactive agent behavior or actual PID reuse.
+- **Platform coverage:** Linux; an outside supervisor adopts and reaps the worker.
+
+##### journal/restore/179 — A checked-out cleanup handle does not admit its reparented same-session worker.
+
+- **Layer:** L1 retained-child fixture, real close retry and kernel socket-peer classification, fast tier (`src/agent_pty.rs`, test module).
+- **Agent:** synthetic Python PTY leader and same-session worker, no credential.
+- **Asserts:** an exited, reaped leader's session refuses its worker while cleanup ownership is retained and while a real unconfirmed close retry checks out its handle; an outside person remains accepted during checkout (N1).
+- **Does not assert:** an actual OS reap failure; retained ownership is constructed as in 170.
+- **Platform coverage:** Linux; the orphan is adopted and reaped outside the registry/daemon process.
+
+##### journal/restore/180 — Missing an intermediate restart cannot hide or dismiss an unrelated stopped agent.
+
+- **Layer:** L1 TUI production restart-drop/key/render harness (`src/ui.rs`, test module) and desktop DOM render/dismiss vitest (`desktop/src/RestartNoticePerDeck.test.tsx`).
+- **Agent:** none; client observations B and D, with C deliberately never delivered.
+- **Asserts:** beta seen running on B remains visibly stopped beside D's automatic gamma-only result, including the TUI footer and opened notice; the first c or dismissal of gamma's desktop toast preserves beta. Desktop covers both the shown and after-dismissal checkpoints.
+- **Does not assert:** daemon persistence or planner decisions; C's off decision for B and gamma's start on C are the fixture premise, not snapshots secretly delivered to the client.
+- **Platform coverage:** TUI TestBackend (platform-independent), desktop jsdom.
+
+##### journal/restore/181 — Each automatic restore status names the daemon processes it took responsibility for.
+
+- **Layer:** L2 headless `daemon serve`, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic resumable agent, no credential.
+- **Asserts:** after a restart, the listing's `auto_restore.decided_runs` is exactly the replaced daemon process (the run of the interrupted attempt's id); after a second restart it is exactly the second process, not the first, which the earlier start had already decided. This is the coverage both clients match stopped agents against (audit B6).
+- **Does not assert:** a start deciding several runs at once (the clients' unit tests cover that meaning), or an older daemon without the field.
+- **Platform coverage:** mac+linux.
 
 ##### journal/compat/001 — Lines of a newer schema or an unknown kind are skipped and kept.
 - **Layer:** L2 headless `daemon serve`, lane 1 (`tests/e2e_work_journal.rs`), on a state directory planted before it starts.

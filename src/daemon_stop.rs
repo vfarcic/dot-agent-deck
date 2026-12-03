@@ -83,7 +83,18 @@ pub enum StopError {
     /// `ListAgents` round-trip failed (transport or daemon-level error).
     ListAgents(String),
     /// Daemon is hosting `ids` and `--force` was not passed.
-    LiveAgents { ids: Vec<String> },
+    ///
+    /// PR #2646 review (Qodo): `ids` are the daemon's raw agent ids, never
+    /// display strings, so a client's forecast still finds each agent by id;
+    /// [`named_agents`] names them only where they are shown.
+    LiveAgents {
+        ids: Vec<String>,
+        /// The name of each agent the daemon's listing named, by id.
+        names: std::collections::HashMap<String, String>,
+        /// The daemon's own restart forecast for each of `ids`, in order,
+        /// where its refusal carried one ([`StopDaemonRefusal::forecast`]).
+        forecast: Vec<Option<crate::interrupted_work::ComesBack>>,
+    },
     /// Issue #770: the daemon holds live orchestration ROLE registrations and
     /// `--force` was not passed. Distinct from [`Self::LiveAgents`] and checked
     /// first, because the consequence is different in kind: the agents guard is
@@ -164,7 +175,7 @@ impl std::fmt::Display for StopError {
             Self::ConnectFailed(e) => write!(f, "failed to connect to daemon: {e}"),
             Self::PeerPid(e) => write!(f, "failed to read daemon's peer PID: {e}"),
             Self::ListAgents(msg) => write!(f, "list-agents failed: {msg}"),
-            Self::LiveAgents { ids } => {
+            Self::LiveAgents { ids, .. } => {
                 write!(
                     f,
                     "daemon has {n} managed agent(s) running; pass --force to terminate them",
@@ -459,13 +470,14 @@ async fn local_refusal(endpoint: &LocalEndpoint, refusal: StopDaemonRefusal) -> 
         StopRefusalReason::LiveOrchestrations => StopError::LiveOrchestrations {
             roles: refusal.roles,
         },
-        StopRefusalReason::LiveAgents => {
-            let ids = match list_agents(endpoint).await {
-                Some(listing) => listing.named(&refusal.agent_ids),
-                None => refusal.agent_ids,
-            };
-            StopError::LiveAgents { ids }
-        }
+        StopRefusalReason::LiveAgents => StopError::LiveAgents {
+            names: list_agents(endpoint)
+                .await
+                .map(|listing| listing.names)
+                .unwrap_or_default(),
+            ids: refusal.agent_ids,
+            forecast: refusal.forecast,
+        },
         StopRefusalReason::Unknown => StopError::Refused(Box::new(refusal)),
     }
 }
@@ -523,20 +535,24 @@ impl Listing {
             roles,
         })
     }
+}
 
-    /// `ids` as a refusal names them: each id, with the agent's name after it
-    /// when the daemon knows one.
-    fn named(&self, ids: &[String]) -> Vec<String> {
-        ids.iter()
-            .map(|id| match self.names.get(id) {
-                Some(name) => format!(
-                    "{id} ({})",
-                    crate::untrusted_text::escape_control_and_bidi(name)
-                ),
-                None => id.clone(),
-            })
-            .collect()
-    }
+/// `ids` as a refusal names them: each id, with the agent's name after it when
+/// `names` holds one. For display only: a refusal keeps the raw ids
+/// ([`StopError::LiveAgents`]).
+pub fn named_agents(
+    ids: &[String],
+    names: &std::collections::HashMap<String, String>,
+) -> Vec<String> {
+    ids.iter()
+        .map(|id| match names.get(id) {
+            Some(name) => format!(
+                "{id} ({})",
+                crate::untrusted_text::escape_control_and_bidi(name)
+            ),
+            None => id.clone(),
+        })
+        .collect()
 }
 
 /// How often [`decide_stop`] lists the agents again before it gives up on an
@@ -557,18 +573,34 @@ async fn decide_stop(endpoint: &LocalEndpoint, listing: &mut Listing) -> Result<
         // conversation after the restart is not lost by the stop, so only the
         // others hold it up. Judged by this build, which is what starts next,
         // over the local state directory.
-        let holding = if listing.agent_ids.is_empty() {
-            Vec::new()
+        // PR #2646 review (Qodo): the forecast that decided it travels with
+        // the refusal, by raw agent id, so a client shows each agent's reason.
+        let (holding, forecast) = if listing.agent_ids.is_empty() {
+            (Vec::new(), Vec::new())
         } else {
             let state_dir = crate::config::state_dir();
             let ids = listing.agent_ids.clone();
             tokio::task::spawn_blocking(move || {
-                crate::auto_restore::not_coming_back_local(&state_dir, &ids)
+                holding_with_forecast(
+                    crate::auto_restore::local_forecast(&state_dir)
+                        .ok()
+                        .as_ref(),
+                    &ids,
+                )
             })
             .await
-            .unwrap_or_else(|_| listing.agent_ids.clone())
+            .unwrap_or_else(|_| (listing.agent_ids.clone(), Vec::new()))
         };
-        if let Some(refusal) = stop_refusal(&listing.roles, &listing.named(&holding), false) {
+        if let Some(mut refusal) = stop_refusal(&listing.roles, &holding, false) {
+            if let StopError::LiveAgents {
+                names,
+                forecast: said,
+                ..
+            } = &mut refusal
+            {
+                *names = listing.names.clone();
+                *said = forecast;
+            }
             return Err(refusal);
         }
         // Gone meanwhile: nothing left to lose, and the stop says so.
@@ -595,6 +627,25 @@ async fn decide_stop(endpoint: &LocalEndpoint, listing: &mut Listing) -> Result<
     Err(StopError::ListAgents(
         "its agents kept changing while the stop was being decided; try again".into(),
     ))
+}
+
+/// The agents of `ids` that hold an unforced stop up, by the local forecast
+/// (`None`: it could not be read, and every agent holds it up), each with what
+/// that forecast says would become of it, in the same order.
+fn holding_with_forecast(
+    local: Option<&crate::auto_restore::LocalForecast>,
+    ids: &[String],
+) -> (Vec<String>, Vec<Option<crate::interrupted_work::ComesBack>>) {
+    let holding = crate::auto_restore::not_coming_back_in(local, ids);
+    let forecast = holding
+        .iter()
+        .map(|id| {
+            local
+                .and_then(|f| f.agents.iter().find(|a| a.id == *id))
+                .map(|a| a.comes_back)
+        })
+        .collect();
+    (holding, forecast)
 }
 
 /// The data-loss policy, as a pure decision over what the daemon just reported.
@@ -628,6 +679,8 @@ pub fn stop_refusal(
     if !agent_ids.is_empty() {
         return Some(StopError::LiveAgents {
             ids: agent_ids.to_vec(),
+            names: std::collections::HashMap::new(),
+            forecast: Vec::new(),
         });
     }
     None
@@ -994,7 +1047,7 @@ pub fn wire_stop_refusal(
             StopRefusalReason::LiveOrchestrations,
             format_live_orchestrations_refusal(roles),
         ),
-        StopError::LiveAgents { ids } => (
+        StopError::LiveAgents { ids, .. } => (
             StopRefusalReason::LiveAgents,
             format_live_agents_refusal(ids),
         ),
@@ -1097,16 +1150,26 @@ impl StopRefusalView {
         forecast: Option<&crate::auto_restore::LocalForecast>,
         names: &std::collections::HashMap<String, String>,
     ) -> Option<Self> {
+        let mut names = names.clone();
         let refusal = match error {
             StopError::Refused(refusal) => (**refusal).clone(),
-            StopError::LiveAgents { ids } => StopDaemonRefusal {
-                reason: StopRefusalReason::LiveAgents,
-                roles: Vec::new(),
-                agent_ids: ids.clone(),
-                message: format_live_agents_refusal(ids),
-                summary: error.to_string(),
-                forecast: Vec::new(),
-            },
+            StopError::LiveAgents {
+                ids,
+                names: listed,
+                forecast,
+            } => {
+                for (id, name) in listed {
+                    names.entry(id.clone()).or_insert_with(|| name.clone());
+                }
+                StopDaemonRefusal {
+                    reason: StopRefusalReason::LiveAgents,
+                    roles: Vec::new(),
+                    agent_ids: ids.clone(),
+                    message: format_live_agents_refusal(&named_agents(ids, &names)),
+                    summary: error.to_string(),
+                    forecast: forecast.clone(),
+                }
+            }
             StopError::LiveOrchestrations { roles } => StopDaemonRefusal {
                 reason: StopRefusalReason::LiveOrchestrations,
                 roles: roles.clone(),
@@ -1117,7 +1180,7 @@ impl StopRefusalView {
             },
             _ => return None,
         };
-        Some(Self::from_parts(&refusal, forecast, names))
+        Some(Self::from_parts(&refusal, forecast, &names))
     }
 
     /// Every line the refusal is shown with, in order: the summary, each
@@ -1592,6 +1655,8 @@ mod tests {
         // run_daemon_stop_cli's eprintln; keep this in sync.
         let err = StopError::LiveAgents {
             ids: vec!["a".into(), "b".into()],
+            names: Default::default(),
+            forecast: Vec::new(),
         };
         let msg = err.to_string();
         assert!(
@@ -1957,6 +2022,8 @@ mod tests {
         let names = std::collections::HashMap::new();
         let error = StopError::LiveAgents {
             ids: vec!["9".into()],
+            names: Default::default(),
+            forecast: Vec::new(),
         };
         let view = StopRefusalView::from_error(&error, None, &names).expect("a refusal");
         assert_eq!(view.summary, error.to_string());
@@ -2220,6 +2287,108 @@ mod local_stop_tests {
         assert!(daemon.asked.lock().unwrap().is_empty(), "nothing was sent");
     }
 
+    /// Scenario (PR #2646 review, Qodo): a guarded daemon refuses a stop
+    /// with its own forecast for an agent it names; the refusal the CLI path
+    /// returns keeps the agent's raw id, so the Stop refusal both clients
+    /// show gives that agent's name and the reason it would not come back.
+    #[tokio::test]
+    async fn a_guarded_daemons_refusal_keeps_each_agents_forecast() {
+        use crate::interrupted_work::{
+            ComesBack, FORECAST_START_OVER, RestoreReason, restore_reason_sentence,
+        };
+        let held = daemon(|op| match op {
+            "hello" => Some(hello(true)),
+            "stop-daemon" => Some(refusing(wire_stop_refusal(&[], &["7".into()], false).map(
+                |mut refusal| {
+                    refusal.forecast = vec![Some(ComesBack::start_over(
+                        RestoreReason::AgentCannotResume,
+                    ))];
+                    refusal
+                },
+            ))),
+            "list-agents" => {
+                let record = serde_json::from_value(serde_json::json!({
+                    "id": "7", "display_name": "coder",
+                }))
+                .unwrap();
+                Some(AttachResponse::agent_records(vec![record]))
+            }
+            _ => None,
+        });
+        let error = run_daemon_stop(&held.endpoint, false)
+            .await
+            .expect_err("refused");
+        let view =
+            StopRefusalView::from_error(&error, None, &Default::default()).expect("a refusal");
+        assert_eq!(
+            view.agents,
+            vec![format!(
+                "coder — {FORECAST_START_OVER}. {}",
+                restore_reason_sentence(RestoreReason::AgentCannotResume)
+            )]
+        );
+    }
+
+    /// Scenario (PR #2646 review, Qodo): an older daemon's pid path refuses
+    /// because the local forecast says an agent would start over; the
+    /// refusal keeps that agent's raw id and the forecast that decided it,
+    /// so the Stop refusal shows its name and its reason, and a client's own
+    /// forecast still finds it by id.
+    #[test]
+    fn a_pid_path_refusal_keeps_each_agents_forecast() {
+        use crate::auto_restore::{LocalForecast, LocalForecastAgent};
+        use crate::interrupted_work::{
+            ComesBack, FORECAST_START_OVER, RestoreReason, restore_reason_sentence,
+        };
+        let local = LocalForecast {
+            enabled: true,
+            agents: vec![
+                LocalForecastAgent {
+                    id: "7".into(),
+                    label: None,
+                    comes_back: ComesBack::start_over(RestoreReason::AgentCannotResume),
+                },
+                LocalForecastAgent {
+                    id: "8".into(),
+                    label: None,
+                    comes_back: ComesBack::conversation(),
+                },
+            ],
+        };
+        let (holding, forecast) =
+            holding_with_forecast(Some(&local), &["7".to_string(), "8".to_string()]);
+        assert_eq!(holding, ["7"]);
+        let mut error = stop_refusal(&[], &holding, false).expect("refused");
+        if let StopError::LiveAgents {
+            names,
+            forecast: said,
+            ..
+        } = &mut error
+        {
+            *names = std::collections::HashMap::from([("7".to_string(), "coder".to_string())]);
+            *said = forecast;
+        }
+        let expected = vec![format!(
+            "coder — {FORECAST_START_OVER}. {}",
+            restore_reason_sentence(RestoreReason::AgentCannotResume)
+        )];
+        // The desktop's view: no forecast of its own, the refusal's.
+        let view =
+            StopRefusalView::from_error(&error, None, &Default::default()).expect("a refusal");
+        assert_eq!(view.agents, expected);
+        // A client with its own forecast finds the agent by its raw id.
+        let view = StopRefusalView::from_error(&error, Some(&local), &Default::default())
+            .expect("a refusal");
+        assert_eq!(view.agents, expected);
+        // The CLI still names the agent.
+        if let StopError::LiveAgents { ids, names, .. } = &error {
+            assert_eq!(named_agents(ids, names), ["7 (coder)"]);
+        }
+        // An unreadable forecast holds every agent, with nothing to say.
+        let (holding, forecast) = holding_with_forecast(None, &["7".to_string()]);
+        assert_eq!((holding, forecast), (vec!["7".to_string()], vec![None]));
+    }
+
     #[tokio::test]
     async fn a_guarded_daemons_refusal_reads_as_the_clis_own() {
         let held = daemon(|op| match op {
@@ -2235,7 +2404,10 @@ mod local_stop_tests {
             _ => None,
         });
         match run_daemon_stop(&held.endpoint, false).await {
-            Err(StopError::LiveAgents { ids }) => assert_eq!(ids, ["7 (coder)"]),
+            Err(StopError::LiveAgents { ids, names, .. }) => {
+                assert_eq!(ids, ["7"]);
+                assert_eq!(named_agents(&ids, &names), ["7 (coder)"]);
+            }
             other => panic!("{other:?}"),
         }
         let unnamed = daemon(|op| match op {
@@ -2244,7 +2416,9 @@ mod local_stop_tests {
             _ => None,
         });
         match run_daemon_stop(&unnamed.endpoint, false).await {
-            Err(StopError::LiveAgents { ids }) => assert_eq!(ids, ["7"]),
+            Err(StopError::LiveAgents { ids, names, .. }) => {
+                assert_eq!(named_agents(&ids, &names), ["7"]);
+            }
             other => panic!("{other:?}"),
         }
         let orchestrating = daemon(|op| match op {

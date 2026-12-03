@@ -2432,3 +2432,40 @@ fn docs_screenshot_stop_refusal() {
             && grid.contains("daemon stop --force")
     });
 }
+
+/// Scenario: Start one stand-in Claude Code by its name and one,
+/// `Contract review`, by its full path, attach the TUI and wait for that
+/// card's launcher warning, then press `Ctrl+C`, choose Stop and confirm it:
+/// the daemon refuses, because `Contract review` would not come back, and the
+/// `Stop refused` dialog lists it as `will not come back`, started outside the
+/// deck's launcher, with `dot-agent-deck daemon stop --force`; that frame is
+/// written as `stop-refusal-launcher-tui.html`.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_stop_refusal_launcher() {
+    html_dir();
+    let scene = AutoRestoreScene::without_agents();
+    scene.start_claude("plan", "Plan / architecture");
+    scene.start_claude_with("review", "Contract review", &scene.bypassed_command());
+    let deck = scene.attach_tui();
+    deck.wait_until_grid("the launcher warning is on its card", |grid| {
+        common::search_key(grid).contains(&common::search_key(LAUNCHER_WARNING))
+    });
+    deck.send_keys(b"\x03");
+    deck.wait_for_string("Quit dot-agent-deck?");
+    deck.send_keys(b"\x1b[B");
+    deck.wait_until_grid("Quit selects Stop", |grid| grid.contains("> Stop"));
+    deck.send_keys(b"\r");
+    deck.wait_until_grid("the Stop confirmation is drawn", |grid| {
+        grid.contains("will be terminated")
+    });
+    deck.send_keys(b"y");
+    capture(&deck, "stop-refusal-launcher", |grid| {
+        let key = common::search_key(grid);
+        grid.contains("Stop refused")
+            && key.contains(&common::search_key(
+                "Contract review — will not come back. It was started outside the deck's launcher.",
+            ))
+            && grid.contains("daemon stop --force")
+    });
+}

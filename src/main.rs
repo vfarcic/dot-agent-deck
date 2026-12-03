@@ -4945,10 +4945,12 @@ async fn run_daemon_stop_cli(force: bool) -> ExitCode {
             );
             ExitCode::FAILURE
         }
-        Err(dot_agent_deck::daemon_stop::StopError::LiveAgents { ids }) => {
+        Err(dot_agent_deck::daemon_stop::StopError::LiveAgents { ids, names, .. }) => {
             eprint!(
                 "{}",
-                dot_agent_deck::daemon_stop::format_live_agents_refusal(&ids)
+                dot_agent_deck::daemon_stop::format_live_agents_refusal(
+                    &dot_agent_deck::daemon_stop::named_agents(&ids, &names)
+                )
             );
             ExitCode::FAILURE
         }
@@ -4988,10 +4990,12 @@ async fn run_daemon_restart_cli(force: bool) -> ExitCode {
             );
             ExitCode::FAILURE
         }
-        Err(dot_agent_deck::daemon_stop::StopError::LiveAgents { ids }) => {
+        Err(dot_agent_deck::daemon_stop::StopError::LiveAgents { ids, names, .. }) => {
             eprint!(
                 "{}",
-                dot_agent_deck::daemon_stop::format_live_agents_refusal(&ids)
+                dot_agent_deck::daemon_stop::format_live_agents_refusal(
+                    &dot_agent_deck::daemon_stop::named_agents(&ids, &names)
+                )
             );
             ExitCode::FAILURE
         }

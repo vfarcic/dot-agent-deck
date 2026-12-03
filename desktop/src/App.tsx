@@ -93,7 +93,7 @@ import { confirmInboxActionFor, type InboxScreenNow } from "./lib/inboxVoice";
 import { dashboardFilterFromParams } from "./lib/dashboardFilter";
 import { VOICE_ACTIONS, dispatchVoiceAction, saysCommand, type DashboardScroll, type DeckOverlay, type NewAgentVoice, type VoiceContextChannel, type VoiceDispatchContext, type VoiceDispatchTarget, type VoiceOverviewContext, type VoiceOverviewPublished, type VoicePanelContext, type VoiceScreenContext, type PullRequestContext, type VoiceActionContext } from "./lib/voiceActions";
 import { terminalInputState, unreachableDeckTerminalState } from "./lib/terminalInput";
-import { useRestartNotice } from "./hooks/useRestartNotice";
+import { useRestartNotice, type RestartOf } from "./hooks/useRestartNotice";
 import { autoRestoreNotice } from "./lib/agentIdentity";
 import { INTERRUPTED_UNREAD, interruptedFooter, listedCount, mayHaveInterrupted } from "./lib/interruptedWork";
 import { bindViewIncarnation, viewAgent, viewAgentReplaced, viewBound } from "./lib/viewIdentity";
@@ -403,6 +403,32 @@ function useKeyboardInput(send: DeckRuntimeState["sendTerminalInput"]): DeckRunt
     note?.(target, data, sent);
     return sent;
   }, [note, send]);
+}
+
+/** One daemon process's automatic restore notice, as the restart notice shows it. */
+interface AutoNotice {
+  deckId: string;
+  process: string;
+  text: string;
+  /** Audit B6: the earlier daemon processes whose stopped agents this notice accounts for, as its daemon said (`decided_runs`); `undefined` when it did not say. */
+  covers?: readonly string[];
+}
+
+/**
+ * PR #2646 review (Greptile P2) — `kept` with `live` laid over it, one notice
+ * per daemon process: a process still listed shows its live words, in the
+ * place it was first shown; a process no longer listed keeps its last words;
+ * a new one is added after the rest.
+ */
+function mergeAutoNotices(kept: readonly AutoNotice[], live: readonly AutoNotice[]): AutoNotice[] {
+  const byProcess = new Map(live.map((notice) => [notice.process, notice]));
+  // What a notice covers is decided once: a listing that does not say keeps what an earlier one said.
+  const merged = kept.map((notice) => {
+    const now = byProcess.get(notice.process);
+    return now === undefined ? notice : { ...now, covers: now.covers ?? notice.covers };
+  });
+  const known = new Set(kept.map((notice) => notice.process));
+  return [...merged, ...live.filter((notice) => !known.has(notice.process))];
 }
 
 export function DeckShell({ runtime, initialView = { kind: "overview" } }: { runtime: DeckRuntimeState; initialView?: DeckView }) {
@@ -860,35 +886,56 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     word), rather than calling those agents stopped. Raised once per daemon
     process, even with no stopped card to report, and dismissed with the rest.
   */
-  const autoNotices = interruptedWork
+  const liveAutoNotices = interruptedWork
     ? Object.entries(interruptedWork.decks).flatMap(([deckId, deck]) => {
       const auto = deck.list?.auto_restore;
       if (auto === undefined || auto.process !== deck.instance) return [];
       const text = autoRestoreNotice(auto);
-      return text === undefined ? [] : [{ deckId, process: deck.instance, text }];
+      return text === undefined ? [] : [{ deckId, process: deck.instance, text, covers: auto.decided_runs }];
     })
     : [];
+  /*
+    PR #2646 review (Greptile P2) — each daemon process's notice stays until
+    the person dismisses it: the last words its listing gave are kept when
+    that listing goes away (the deck disconnects or is removed, its list
+    empties or cannot be read, or interrupted work is not supported), and
+    when a replacement daemon raises its own. While the listing is there,
+    the notice follows it, so a running restore's progress updates. The
+    TUI keeps one notice per daemon process the same way.
+  */
+  const liveAutoKey = JSON.stringify(liveAutoNotices);
+  const [keptAuto, setKeptAuto] = useState<readonly AutoNotice[]>([]); // voice-registry-exempt: the automatic restore notices already shown, kept until dismissed when their listing goes away
+  useEffect(() => {
+    const live: AutoNotice[] = JSON.parse(liveAutoKey);
+    if (live.length > 0) setKeptAuto((kept) => mergeAutoNotices(kept, live));
+  }, [liveAutoKey]);
+  const autoNotices = mergeAutoNotices(keptAuto, liveAutoNotices);
   const [dismissedAuto, setDismissedAuto] = useState<ReadonlySet<string>>(new Set()); // voice-registry-exempt: which daemon processes' automatic restore notice the person dismissed
   const shownAuto = autoNotices.filter((notice) => !dismissedAuto.has(notice.process));
   /*
-    PR #2646 review G2 — per deck: a deck whose daemon says what it brought
-    back has its own notice, in place of naming its agents stopped; the other
-    decks' stopped agents keep theirs beside it, and each is dismissed on its
-    own. Dismissing an automatic notice also drops that deck's stopped agents,
-    which it had replaced.
+    PR #2646 review G2, audit B6 — a daemon process that says what it brought
+    back has its own notice, in place of naming stopped the agents it says it
+    accounts for: those that ran under a process its daemon lists in
+    `decided_runs`. Every other stopped agent keeps its name beside it
+    (another deck's, one a later restart stopped, one stopped by a restart
+    this app never saw, or any when the daemon does not say what it covers),
+    and each is dismissed on its own. Dismissing an automatic notice also
+    drops the stopped agents it accounted for, and only those.
   */
-  const autoDecks = new Set(shownAuto.map((notice) => notice.deckId));
-  const stoppedText = restart.notice(autoDecks);
+  const supersededBy = (notice: AutoNotice) => (stopped: RestartOf) =>
+    stopped.deckId === notice.deckId && stopped.from !== undefined && stopped.from !== notice.process && (notice.covers?.includes(stopped.from) ?? false);
+  const superseded = (stopped: RestartOf) => shownAuto.some((notice) => supersededBy(notice)(stopped));
+  const stoppedText = restart.notice(superseded);
   const restartNotices: RestartNoticeEntry[] = [
-    ...shownAuto.map(({ deckId, process, text }) => ({
-      key: `auto:${process}`,
-      text,
+    ...shownAuto.map((notice) => ({
+      key: `auto:${notice.process}`,
+      text: notice.text,
       dismiss: () => {
-        restart.dismiss((deck) => deck === deckId);
-        setDismissedAuto((held) => new Set([...held, process]));
+        restart.dismiss(supersededBy(notice));
+        setDismissedAuto((held) => new Set([...held, notice.process]));
       },
     })),
-    ...(stoppedText === undefined ? [] : [{ key: "stopped", text: stoppedText, dismiss: () => restart.dismiss((deck) => !autoDecks.has(deck)) }]),
+    ...(stoppedText === undefined ? [] : [{ key: "stopped", text: stoppedText, dismiss: () => restart.dismiss((stopped) => !superseded(stopped)) }]),
   ];
   /* PR #2431 review — every daemon the dashboard draws a banner for, an empty list it could not read whole included. */
   const interruptedListing = interruptedWork ? Object.entries(interruptedWork.decks).filter(([, deck]) => mayHaveInterrupted(deck.list)) : [];

@@ -11,7 +11,7 @@ use ratatui::{
     layout::{Constraint, Layout, Position, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, BorderType, Borders, Clear, Paragraph},
+    widgets::{Block, BorderType, Borders, Clear, Paragraph, Wrap},
 };
 
 use crate::agent_pty::TabMembership;
@@ -2559,11 +2559,32 @@ struct RestartNotice {
     agents: Vec<(StoppedIdentity, crate::daemon_client::StoppedAgent)>,
     /// The first line of the list the overlay shows.
     scroll: usize,
-    /// PRD #1790 (§3.3): the notice built from the attached daemon's
-    /// automatic restore ([`crate::interrupted_work::auto_restore_notice`]),
-    /// which replaces "these agents were stopped" when the daemon brought
-    /// agents back on its own.
-    auto: Option<String>,
+    /// PRD #1790 (§3.3): the notice built from each attached daemon
+    /// process's automatic restore
+    /// ([`crate::interrupted_work::auto_restore_notice`]), which replaces
+    /// "these agents were stopped" when the daemon brought agents back on its
+    /// own. PR #2646 review (Greptile P2, rule 22): one entry per daemon
+    /// process, in the order they were raised, so a replacement daemon's
+    /// notice does not overwrite an earlier one the person has not read.
+    /// Each replaces only the stopped agents its daemon says it accounts
+    /// for ([`Self::superseded`], audit B6).
+    auto: Vec<AutoNotice>,
+    /// The daemon processes whose automatic notice the person dismissed
+    /// while stopped agents of a later restart kept the notice up, so a
+    /// listing of that process does not raise it again.
+    dismissed_auto: Vec<String>,
+}
+
+/// One daemon process's automatic restore notice in a [`RestartNotice`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct AutoNotice {
+    process: String,
+    text: String,
+    /// Audit B6: the earlier daemon processes whose stopped agents this
+    /// notice accounts for, as its daemon said
+    /// ([`crate::interrupted_work::AutoRestoreStatus::decided_runs`]);
+    /// `None` when it did not say.
+    covers: Option<Vec<String>>,
 }
 
 impl RestartNotice {
@@ -2574,14 +2595,132 @@ impl RestartNotice {
     }
 
     /// What the footer shows: the first names, and how many more there are;
-    /// or the automatic restore's notice (PRD #1790).
+    /// or the automatic restore's notice (PRD #1790). Audit B6: stopped
+    /// agents no automatic notice replaces were stopped by a later restart,
+    /// so their names come first, where a narrow footer still shows them.
     fn summary(&self) -> String {
-        match &self.auto {
-            Some(auto) => auto.clone(),
-            None => crate::daemon_client::agents_stopped_by_restart_summary(&self.agent_names()),
+        let stopped = self.shown_agent_names();
+        let mut parts: Vec<String> = Vec::new();
+        if !stopped.is_empty() {
+            parts.push(crate::daemon_client::agents_stopped_by_restart_summary(
+                &stopped,
+            ));
+        }
+        parts.extend(self.auto_texts().into_iter().map(str::to_string));
+        parts.join(" ")
+    }
+
+    /// Audit B6: whether the automatic notice `notice` replaces the stopped
+    /// agent `identity`: its daemon says it accounts for the agents of the
+    /// daemon process the agent ran under
+    /// ([`crate::interrupted_work::AutoRestoreStatus::decided_runs`]). Which
+    /// processes this client happened to see in between says nothing of
+    /// that: a restart it never saw may have stopped the agent and left it
+    /// to Interrupted work. A notice that does not say (an older daemon), or
+    /// an agent whose process is not known, replaces nothing: the agent stays
+    /// named, and the first `c` leaves it.
+    fn superseded(identity: &StoppedIdentity, notice: &AutoNotice) -> bool {
+        let Some(ran_under) = identity.process.as_deref() else {
+            return false;
+        };
+        ran_under != notice.process
+            && notice
+                .covers
+                .as_ref()
+                .is_some_and(|runs| runs.iter().any(|run| run == ran_under))
+    }
+
+    /// The stopped agents no automatic notice replaces, which the notice
+    /// names beside the automatic ones.
+    fn shown_agents(
+        &self,
+    ) -> impl Iterator<Item = &(StoppedIdentity, crate::daemon_client::StoppedAgent)> {
+        self.agents.iter().filter(|(identity, _)| {
+            !self
+                .auto
+                .iter()
+                .any(|notice| Self::superseded(identity, notice))
+        })
+    }
+
+    fn shown_agent_names(&self) -> Vec<crate::daemon_client::StoppedAgent> {
+        self.shown_agents()
+            .map(|(_, agent)| agent.clone())
+            .collect()
+    }
+
+    /// The person dismissed the notice. With automatic notices, those go,
+    /// with the stopped agents they replace, and `false` says the stopped
+    /// agents of a later restart are still to be read (audit B6); otherwise
+    /// everything goes and the answer is `true`.
+    fn dismiss(&mut self) -> bool {
+        if self.auto.is_empty() {
+            return true;
+        }
+        let auto = std::mem::take(&mut self.auto);
+        self.agents
+            .retain(|(identity, _)| !auto.iter().any(|notice| Self::superseded(identity, notice)));
+        self.dismissed_auto
+            .extend(auto.into_iter().map(|notice| notice.process));
+        self.scroll = 0;
+        self.agents.is_empty()
+    }
+
+    /// Whether the footer names stopped agents beside automatic results,
+    /// the summary that may need a second row
+    /// ([`restart_notice_rows`]).
+    fn shares_footer(&self) -> bool {
+        !self.auto.is_empty() && self.shown_agents().next().is_some()
+    }
+
+    fn auto_texts(&self) -> Vec<&str> {
+        self.auto
+            .iter()
+            .map(|notice| notice.text.as_str())
+            .collect()
+    }
+
+    /// [`Self::follow_auto_covering`] for a notice that says nothing of what
+    /// it covers, as an older daemon's does.
+    #[cfg(test)]
+    fn follow_auto(&mut self, process: &str, text: String) {
+        self.follow_auto_covering(process, None, text);
+    }
+
+    /// PRD #1790: show `text` as daemon process `process`'s automatic restore
+    /// notice, accounting for the agents of the processes `covers` names
+    /// (audit B6): in place of the words it showed before, or after the
+    /// others when the process has none yet.
+    fn follow_auto_covering(&mut self, process: &str, covers: Option<Vec<String>>, text: String) {
+        if self
+            .dismissed_auto
+            .iter()
+            .any(|dismissed| dismissed == process)
+        {
+            return;
+        }
+        match self
+            .auto
+            .iter_mut()
+            .find(|notice| notice.process == process)
+        {
+            Some(notice) => {
+                notice.text = text;
+                // What a notice covers is decided once; an update that does
+                // not say keeps what an earlier one said.
+                if covers.is_some() {
+                    notice.covers = covers;
+                }
+            }
+            None => self.auto.push(AutoNotice {
+                process: process.to_string(),
+                text,
+                covers,
+            }),
         }
     }
 
+    #[cfg(test)]
     fn agent_names(&self) -> Vec<crate::daemon_client::StoppedAgent> {
         self.agents.iter().map(|(_, agent)| agent.clone()).collect()
     }
@@ -3849,6 +3988,15 @@ pub struct HydrationPartition {
 /// that accepted its attach
 /// ([`crate::state::AppState::seed_hydrated_session_learned`]).
 fn seed_hydrated_card(st: &mut crate::state::AppState, h: &HydratedPane) {
+    // PRD #1790 PR C (journal/restore/159): the listing can be older than
+    // another agent its daemon has since started in the pane, which stands.
+    if st.hydrated_agent_replaced(&h.pane_id, &h.agent_id, &h.incarnation) {
+        return;
+    }
+    // PRD #1790 PR C (journal/restore/167): or newer than one the stream drew
+    // there, whose successor's start has not been applied; the listed agent
+    // replaces that card.
+    st.retire_cards_replaced_by_listing(&h.pane_id, &h.agent_id, &h.incarnation);
     st.seed_hydrated_session_learned(
         h.pane_id.clone(),
         h.cwd.clone(),
@@ -5140,12 +5288,13 @@ fn process_restart_drops(
         let (role, orchestration) = tab_manager
             .role_of_pane(pane_id)
             .map_or((None, None), |(role, name)| (Some(role), Some(name)));
+        let process = pane.pane_incarnation(pane_id).unwrap_or_default();
         stopped.join(
             StoppedIdentity {
                 pane: Some(pane_id.clone()),
                 key: None,
                 agent: pane.pane_agent_id(pane_id),
-                process: pane.pane_incarnation(pane_id).unwrap_or_default(),
+                process,
             },
             crate::daemon_client::StoppedAgent {
                 label: ui
@@ -13855,9 +14004,17 @@ fn dispatch_action(
             }
         }
         Action::DismissRestartNotice => {
-            ui.restart_notice = None;
-            if ui.mode == UiMode::RestartNotice {
-                ui.mode = UiMode::Normal;
+            // Audit B6: dismissing the automatic notices leaves a later
+            // restart's stopped agents to be read.
+            if ui
+                .restart_notice
+                .as_mut()
+                .is_none_or(RestartNotice::dismiss)
+            {
+                ui.restart_notice = None;
+                if ui.mode == UiMode::RestartNotice {
+                    ui.mode = UiMode::Normal;
+                }
             }
         }
         Action::OpenInterruptedWork => {
@@ -25169,18 +25326,20 @@ fn render_restart_notice_overlay(
     // are what the overlay lists, and no stopped agent is. PR #2646 review
     // G3: they scroll, since forty agents' outcomes are longer than a short
     // terminal.
-    let entries: Vec<String> = if notice.auto.is_some() {
+    // Audit B6: the stopped agents no automatic notice replaces are listed
+    // after the automatic notices.
+    let shown: Vec<String> = notice
+        .shown_agents()
+        .map(|(_, agent)| agent.to_string())
+        .collect();
+    let entries: Vec<String> = if !notice.auto.is_empty() {
         Vec::new()
     } else {
-        notice
-            .agents
-            .iter()
-            .map(|(_, agent)| agent.to_string())
-            .collect()
+        shown.clone()
     };
     // As wide as the widest entry needs, from the list's usual width up to
     // `RESTART_NOTICE_LIST_MAX_WIDTH`, and never wider than the frame.
-    let widest = entries
+    let widest = shown
         .iter()
         .map(|entry| unicode_width::UnicodeWidthStr::width(entry.as_str()))
         .max()
@@ -25197,21 +25356,40 @@ fn render_restart_notice_overlay(
     // Each visual row of the list, with the index of the agent it belongs to
     // (of the automatic notice, its row).
     let mut rows: Vec<(usize, String)> = Vec::new();
-    let opening = match &notice.auto {
-        Some(auto) => {
-            let wrapped = crate::upgrade_dialog::wrap(auto, opening_width);
-            rows.extend(
-                wrapped
-                    .into_iter()
-                    .enumerate()
-                    .map(|(n, row)| (n, format!("  {row}"))),
-            );
-            Vec::new()
-        }
-        None => crate::upgrade_dialog::wrap(
+    let opening = if notice.auto.is_empty() {
+        crate::upgrade_dialog::wrap(
             &format!("{}:", crate::daemon_client::AGENTS_STOPPED_BY_RESTART),
             opening_width,
-        ),
+        )
+    } else {
+        // Each daemon process's notice, a blank row between two.
+        for (at, auto) in notice.auto_texts().into_iter().enumerate() {
+            if at > 0 {
+                rows.push((rows.len(), String::new()));
+            }
+            for row in crate::upgrade_dialog::wrap(auto, opening_width) {
+                rows.push((rows.len(), format!("  {row}")));
+            }
+        }
+        if !shown.is_empty() {
+            rows.push((rows.len(), String::new()));
+            for row in crate::upgrade_dialog::wrap(
+                &format!("{}:", crate::daemon_client::AGENTS_STOPPED_BY_RESTART),
+                opening_width,
+            ) {
+                rows.push((rows.len(), format!("  {row}")));
+            }
+            for entry in &shown {
+                for (n, row) in crate::upgrade_dialog::wrap(entry, text_width)
+                    .into_iter()
+                    .enumerate()
+                {
+                    let indent = if n == 0 { "  " } else { "    " };
+                    rows.push((rows.len(), format!("{indent}{row}")));
+                }
+            }
+        }
+        Vec::new()
     };
     // The opening words and the blank row under them.
     let opening_rows = if opening.is_empty() {
@@ -25219,10 +25397,10 @@ fn render_restart_notice_overlay(
     } else {
         opening.len() + 1
     };
-    let (listed, row_style) = if notice.auto.is_some() {
+    let (listed, row_style) = if !notice.auto.is_empty() {
         (rows.len(), Style::default().fg(Color::Yellow))
     } else {
-        (notice.agents.len(), text_primary())
+        (entries.len(), text_primary())
     };
     for (index, entry) in entries.iter().enumerate() {
         let wrapped = crate::upgrade_dialog::wrap(entry, text_width);
@@ -25398,8 +25576,11 @@ fn restart_notice_buttons_width(keybindings: &KeybindingConfig, keys: bool) -> u
 
 /// How many footer rows the restart notice takes at `width`: one, or two when
 /// its summary and buttons do not fit side by side, so the buttons are not
-/// drawn over the summary. A summary wider than `width` is still cut at the
-/// frame's edge; the list (`a`) names every agent.
+/// drawn over the summary, or three when automatic results share the summary
+/// with stopped agents and it is wider than `width` too, so it wraps onto a
+/// second row rather than losing what either says (audit B6). Otherwise a
+/// summary wider than `width` is cut at the frame's edge, as one wider than
+/// two rows is; the list (`a`) names every agent.
 fn restart_notice_rows(
     notice: &RestartNotice,
     keybindings: &KeybindingConfig,
@@ -25410,8 +25591,10 @@ fn restart_notice_rows(
     let buttons = usize::from(restart_notice_buttons_width(keybindings, keys));
     if summary + buttons <= usize::from(width) {
         1
-    } else {
+    } else if summary <= usize::from(width) || !notice.shares_footer() {
         2
+    } else {
+        3
     }
 }
 
@@ -25430,7 +25613,10 @@ fn render_restart_notice_row(
     frame.render_widget(Clear, area);
     let buttons = restart_notice_buttons(keybindings, keys);
     let text_area = if area.height >= 2 {
-        Rect { height: 1, ..area }
+        Rect {
+            height: area.height - 1,
+            ..area
+        }
     } else {
         Rect {
             width: area
@@ -25439,15 +25625,19 @@ fn render_restart_notice_row(
             ..area
         }
     };
-    frame.render_widget(
-        Paragraph::new(Line::styled(
-            notice.summary(),
-            Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD),
-        )),
-        text_area,
-    );
+    let summary = Paragraph::new(Line::styled(
+        notice.summary(),
+        Style::default()
+            .fg(Color::Yellow)
+            .add_modifier(Modifier::BOLD),
+    ));
+    // One row is cut at the frame's edge; two rows wrap (audit B6).
+    let summary = if text_area.height >= 2 {
+        summary.wrap(Wrap { trim: true })
+    } else {
+        summary
+    };
+    frame.render_widget(summary, text_area);
     let button_row = Rect {
         y: area.y + area.height.saturating_sub(1),
         height: 1,
@@ -27344,7 +27534,9 @@ fn render_session_card(
     // sentence (CLAUDE.md rule 22); it wraps like the agent notice, as it is
     // longer than a card in a two-column grid is wide.
     let mut wrapped_warning: Option<usize> = None;
-    if !is_placeholder && let Some(reason) = session.restore_warning() {
+    // A card where an agent the deck cannot resume reports now shows none
+    // (journal/restore/138, 166).
+    if !is_placeholder && let Some(reason) = session.shown_restore_warning() {
         wrapped_warning = Some(attention.len());
         attention.push((
             crate::launch_mark::restore_warning_text(&reason),
@@ -28991,6 +29183,7 @@ pub fn render_orchestration_frame_to_buffer(
         state.sessions.insert(
             session_id.clone(),
             SessionState {
+                reporting_agent: None,
                 session_id: session_id.clone(),
                 agent_type: AgentType::ClaudeCode,
                 cwd: None,
@@ -29747,6 +29940,7 @@ impl CopyModeSeam {
     pub fn with_card(mut self) -> Self {
         let now = Utc::now();
         let session = SessionState {
+            reporting_agent: None,
             session_id: "copy-card".to_string(),
             agent_type: crate::event::AgentType::ClaudeCode,
             cwd: None,
@@ -30433,6 +30627,7 @@ pub fn observe_dashboard_geometry(width: u16, height: u16, card_count: usize) ->
         state.sessions.insert(
             session_id.clone(),
             SessionState {
+                reporting_agent: None,
                 session_id: session_id.clone(),
                 agent_type: AgentType::ClaudeCode,
                 cwd: None,
@@ -31630,6 +31825,11 @@ pub enum InterruptedSeamStep {
 #[doc(hidden)]
 pub const INTERRUPTED_SEAM_FIRST_DAEMON: &str = "seam-daemon-1";
 
+/// PRD #1790 stage 2 L1 seam: the daemon process the seam's stopped agents
+/// ran under, which the deck replaced with [`INTERRUPTED_SEAM_FIRST_DAEMON`].
+#[doc(hidden)]
+pub const INTERRUPTED_SEAM_REPLACED_DAEMON: &str = "replaced";
+
 /// PRD #1790 stage 2 L1 seam: what kind of request an answer step answers.
 #[doc(hidden)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31773,7 +31973,12 @@ pub fn run_interrupted_work_seam(
                     pane: Some(format!("restart-seam-{i}")),
                     key: None,
                     agent: Some(i.to_string()),
-                    process: crate::daemon_client::Incarnation::from(Some("replaced".to_string())),
+                    // The replaced daemon, whose agents the attached
+                    // daemon's automatic notice speaks for when its listing
+                    // names this process among its decided runs (audit B6).
+                    process: crate::daemon_client::Incarnation::from(Some(
+                        INTERRUPTED_SEAM_REPLACED_DAEMON.to_string(),
+                    )),
                 },
                 crate::daemon_client::StoppedAgent {
                     label: (*label).to_string(),
@@ -33444,6 +33649,7 @@ mod tests {
         state.sessions.insert(
             session_id.to_string(),
             SessionState {
+                reporting_agent: None,
                 session_id: session_id.to_string(),
                 agent_type: AgentType::ClaudeCode,
                 cwd: None,
@@ -35138,6 +35344,474 @@ mod tests {
             replaced.iter().all(|(_, warning)| warning.is_none()),
             "a replaced agent's older listing must not resurrect its cleared warning: {replaced:?}"
         );
+    }
+
+    /// Scenario: A startup listing names agent A, warned, on pane 1, but before it seeds the dashboard the same daemon streams agent B starting in that pane, with B's own launch decision. The pane then shows B's card alone, with B's warning or none, and no card for the replaced agent A comes back from the older listing.
+    #[spec("journal/restore/159")]
+    #[test]
+    fn journal_restore_159_delayed_hydration_brings_back_no_card_for_a_replaced_agent() {
+        use crate::launch_mark::{OUTSIDE_LAUNCHER_REASON, RestoreWarningNotice};
+        use crate::state::AppState;
+        let start = |agent_id: &str, session_id: &str| {
+            serde_json::from_value(serde_json::json!({
+                "session_id": session_id, "agent_type": "claude_code",
+                "event_type": "session_start", "timestamp": "2026-12-03T00:00:00Z",
+                "pane_id": "1", "agent_id": agent_id,
+            }))
+            .unwrap()
+        };
+        let mut outcomes = Vec::new();
+        let mut expected = Vec::new();
+        for a_streamed in [false, true] {
+            for b_warning in [None, Some(OUTSIDE_LAUNCHER_REASON)] {
+                let mut st = AppState::default();
+                st.register_pane("1".into());
+                let mut h = hydrated("1", "a-1", None, None);
+                h.restore_warning = Some(OUTSIDE_LAUNCHER_REASON.to_string());
+                if a_streamed {
+                    st.apply_event(start("a-1", "a-conversation"));
+                    st.apply_restore_warning(&RestoreWarningNotice {
+                        pane_id: "1".into(),
+                        agent_id: "a-1".into(),
+                        restore_warning: Some(OUTSIDE_LAUNCHER_REASON.to_string()),
+                        revision: 0,
+                    });
+                }
+                st.apply_event(start("b-1", "b-conversation"));
+                st.apply_restore_warning(&RestoreWarningNotice {
+                    pane_id: "1".into(),
+                    agent_id: "b-1".into(),
+                    restore_warning: b_warning.map(str::to_string),
+                    revision: 0,
+                });
+                seed_hydrated_card(&mut st, &h);
+                let mut cards = st
+                    .sessions
+                    .values()
+                    .filter(|card| card.pane_id.as_deref() == Some("1"))
+                    .map(|card| (card.agent_id.clone(), card.restore_warning()))
+                    .collect::<Vec<_>>();
+                cards.sort();
+                let case = format!("a_streamed={a_streamed}, b_warning={b_warning:?}");
+                outcomes.push((case.clone(), cards));
+                expected.push((
+                    case,
+                    vec![(Some("b-1".to_string()), b_warning.map(str::to_string))],
+                ));
+            }
+        }
+        assert_eq!(
+            outcomes, expected,
+            "an older listing must not bring back the replaced agent's card or its warning"
+        );
+    }
+
+    /// Scenario: The stream draws agent A on pane 1 before startup hydration lists its live replacement B from the same daemon. Hydration must show only B with B's own warning decision immediately, including when B's start never arrives and the client later resyncs; a delayed B start is the control.
+    #[spec("journal/restore/167")]
+    #[test]
+    fn journal_restore_167_hydration_shows_the_live_replacement_without_its_start() {
+        use crate::daemon_client::Incarnation;
+        use crate::launch_mark::{OUTSIDE_LAUNCHER_REASON, RestoreWarningNotice};
+        use crate::state::AppState;
+        let start = |agent_id: &str, cwd: &str| {
+            serde_json::from_value(serde_json::json!({
+                "session_id": format!("{agent_id}-conversation"),
+                "agent_type": "claude_code", "event_type": "session_start",
+                "timestamp": Utc::now(), "pane_id": "1", "agent_id": agent_id,
+                "cwd": cwd,
+            }))
+            .unwrap()
+        };
+        let mut outcomes = Vec::new();
+        let mut expected = Vec::new();
+        let mut frames = Vec::new();
+        for start_arrives in [false, true] {
+            for b_warning in [None, Some(OUTSIDE_LAUNCHER_REASON)] {
+                let mut st = AppState::default();
+                st.register_pane("1".into());
+                let incarnation = Incarnation::from(Some("same-daemon".to_string()));
+                st.learn_stream_incarnation(incarnation.clone());
+                st.apply_event(start("a-1", "/fixture/old-a"));
+                st.apply_restore_warning(&RestoreWarningNotice {
+                    pane_id: "1".into(),
+                    agent_id: "a-1".into(),
+                    restore_warning: b_warning.is_none().then(|| OUTSIDE_LAUNCHER_REASON.into()),
+                    revision: 0,
+                });
+                let records: Vec<crate::agent_pty::AgentRecord> =
+                    serde_json::from_value(serde_json::json!([{
+                        "id": "b-1", "pane_id_env": "1", "cwd": "/fixture/live-b",
+                        "agent_type": "claude_code", "restore_warning": b_warning,
+                        "live": { "status": "WaitingForInput", "tool_count": 0 },
+                    }]))
+                    .unwrap();
+                let mut h = hydrated("1", "b-1", Some("/fixture/live-b"), None);
+                h.agent_type = records[0].agent_type.clone();
+                h.live = records[0].live.clone();
+                h.incarnation = incarnation;
+                h.restore_warning = b_warning.map(str::to_string);
+                seed_hydrated_card(&mut st, &h);
+                for phase in ["after hydration", "after stream recovery"] {
+                    if phase == "after stream recovery" {
+                        if start_arrives {
+                            st.apply_event(start("b-1", "/fixture/live-b"));
+                            st.apply_restore_warning(&RestoreWarningNotice {
+                                pane_id: "1".into(),
+                                agent_id: "b-1".into(),
+                                restore_warning: b_warning.map(str::to_string),
+                                revision: 0,
+                            });
+                        } else {
+                            // No B event ever arrives. Exercise the normal gap
+                            // recovery with the listing that still names B.
+                            st.resync_after_event_gap(&records);
+                            st.card_unseen_agents(&records);
+                        }
+                    }
+                    let frame =
+                        glossary_frame_rows_at_width(&st, &mut default_ui(), 240).join("\n");
+                    let case =
+                        format!("start_arrives={start_arrives}, b_warning={b_warning:?}, {phase}");
+                    outcomes.push((
+                        case.clone(),
+                        frame.contains("live-b"),
+                        frame.contains("old-a"),
+                        frame.contains("Won't come back"),
+                    ));
+                    expected.push((case.clone(), true, false, b_warning.is_some()));
+                    frames.push(format!("{case}:\n{frame}"));
+                }
+            }
+        }
+        assert_eq!(
+            outcomes, expected,
+            "the dashboard must show B alone with B's warning, even without B's start; tuple fields are (case, B visible, A visible, warning visible)\n{}",
+            frames[0]
+        );
+    }
+
+    /// Scenario: A warned Pi is followed by Devin in the same launcher pane, then sixty shell activity reports arrive with no agent type. The warning stays hidden if Devin last reported; if a TUI hydrated while Devin reported and Pi then returned, the warning stays shown through the same shell activity.
+    #[spec("journal/restore/174")]
+    #[test]
+    fn journal_restore_174_shell_activity_keeps_the_latest_reporters_warning_visibility() {
+        use crate::launch_mark::{OUTSIDE_LAUNCHER_REASON, RestoreWarningNotice};
+        use crate::state::AppState;
+        let report = |agent: &str, kind: &str, secs: i64| -> crate::event::AgentEvent {
+            serde_json::from_value(serde_json::json!({
+                "session_id": "launcher-pane", "agent_type": agent, "event_type": kind,
+                "timestamp": Utc::now() + chrono::TimeDelta::seconds(secs),
+                "pane_id": "1", "agent_id": "7", "cwd": "/fixture/launcher",
+            }))
+            .unwrap()
+        };
+        let frame =
+            |st: &AppState| glossary_frame_rows_at_width(st, &mut default_ui(), 240).join("\n");
+        let mut outcomes = Vec::new();
+        let mut expected = Vec::new();
+        let mut frames = Vec::new();
+        for pinned in [false, true] {
+            let mut view = AppState::default();
+            view.register_pane("1".into());
+            view.apply_event(report("pi", "idle", 1));
+            view.apply_restore_warning(&RestoreWarningNotice {
+                pane_id: "1".into(),
+                agent_id: "7".into(),
+                restore_warning: Some(OUTSIDE_LAUNCHER_REASON.into()),
+                revision: 0,
+            });
+            assert!(
+                frame(&view).contains("Won't come back"),
+                "control: Pi is warned"
+            );
+            view.apply_event(report("devin", "idle", 2));
+            assert!(
+                !frame(&view).contains("Won't come back"),
+                "control: Devin hides it"
+            );
+            if pinned {
+                let live = view.live_session_for("7", Some("1")).unwrap();
+                let live = serde_json::from_value(serde_json::to_value(live).unwrap()).unwrap();
+                view = AppState::default();
+                view.register_pane("1".into());
+                let mut h = hydrated("1", "7", Some("/fixture/launcher"), None);
+                h.live = Some(live);
+                h.restore_warning = Some(OUTSIDE_LAUNCHER_REASON.into());
+                seed_hydrated_card(&mut view, &h);
+                assert!(
+                    !frame(&view).contains("Won't come back"),
+                    "control: hydrated Devin hides it"
+                );
+                view.apply_event(report("pi", "idle", 3));
+            }
+            assert_eq!(
+                frame(&view).contains("Won't come back"),
+                pinned,
+                "before churn"
+            );
+            for n in 0..60 {
+                // Match the monitor's agent-less synthetic activity events.
+                view.apply_event(report(
+                    "none",
+                    if n % 2 == 0 {
+                        "shell_busy"
+                    } else {
+                        "shell_idle"
+                    },
+                    4 + n,
+                ));
+            }
+            let rendered = frame(&view);
+            assert!(
+                rendered.contains("launcher"),
+                "control: the card remains visible"
+            );
+            outcomes.push((pinned, rendered.contains("Won't come back")));
+            expected.push((pinned, pinned));
+            frames.push(format!("pinned={pinned}:\n{rendered}"));
+        }
+        assert_eq!(
+            outcomes,
+            expected,
+            "shell activity must preserve warning visibility for the latest real reporter; (pinned, warning visible)\n{}",
+            frames.join("\n")
+        );
+    }
+
+    /// Scenario: Startup captures an untyped launcher pane while Devin reports, then reconnect cards the same agent before a newer Pi report makes its launch warning visible. Applying the delayed startup snapshot must keep Pi's warning on the dashboard; leaving that snapshot unapplied is the control.
+    #[spec("journal/restore/182")]
+    #[test]
+    fn journal_restore_182_delayed_hydration_preserves_the_newer_reporters_warning() {
+        use crate::daemon_client::Incarnation;
+        use crate::launch_mark::OUTSIDE_LAUNCHER_REASON;
+        use crate::state::AppState;
+
+        let captured_at = Utc::now();
+        let records: Vec<crate::agent_pty::AgentRecord> =
+            serde_json::from_value(serde_json::json!([{
+                "id": "7", "pane_id_env": "1", "cwd": "/fixture/launcher",
+                "restore_warning": OUTSIDE_LAUNCHER_REASON,
+                "live": {
+                    "status": "Idle", "tool_count": 0,
+                    "reporting_agent_type": "devin",
+                    "last_activity_ms": captured_at.timestamp_millis(),
+                },
+            }]))
+            .unwrap();
+        let incarnation = Incarnation::from(Some("same-daemon".to_string()));
+        let mut h = hydrated("1", "7", Some("/fixture/launcher"), None);
+        h.live = records[0].live.clone();
+        h.restore_warning = records[0].restore_warning.clone();
+        h.incarnation = incarnation.clone();
+        let frame =
+            |st: &AppState| glossary_frame_rows_at_width(st, &mut default_ui(), 240).join("\n");
+        let mut outcomes = Vec::new();
+        let mut frames = Vec::new();
+        for delayed_hydration in [false, true] {
+            let mut view = AppState::default();
+            view.learn_stream_incarnation(incarnation.clone());
+            view.card_unseen_agents(&records);
+            let before = frame(&view);
+            assert!(
+                before.contains("launcher"),
+                "reconnect cards the pane:\n{before}"
+            );
+            assert!(
+                !before.contains("Won't come back"),
+                "control: the captured Devin reporter hides the stored warning:\n{before}"
+            );
+            view.apply_event(
+                serde_json::from_value(serde_json::json!({
+                    "session_id": "launcher-pane", "agent_type": "pi",
+                    "event_type": "idle", "pane_id": "1", "agent_id": "7",
+                    "cwd": "/fixture/launcher",
+                    "timestamp": captured_at + chrono::TimeDelta::seconds(1),
+                }))
+                .unwrap(),
+            );
+            let before = frame(&view);
+            assert!(
+                before.contains("Won't come back"),
+                "control: the newer Pi report shows the warning before delayed hydration:\n{before}"
+            );
+            if delayed_hydration {
+                seed_hydrated_card(&mut view, &h);
+            }
+            let after = frame(&view);
+            assert!(
+                after.contains("launcher"),
+                "the card remains visible:\n{after}"
+            );
+            outcomes.push((delayed_hydration, after.contains("Won't come back")));
+            frames.push(format!("delayed_hydration={delayed_hydration}:\n{after}"));
+        }
+        assert_eq!(
+            outcomes,
+            vec![(false, true), (true, true)],
+            "delayed startup hydration must keep the newer Pi reporter's warning; (delayed hydration, warning visible)\n{}",
+            frames.join("\n")
+        );
+    }
+
+    /// Scenario: An outside or surviving agent reports on an unmanaged pane through a named daemon, then that daemon's registry starts agent 1 while the TUI is disconnected. Reconnecting with agent 1 listed must show its directory alone with its own warning, even when the outside agent's decimal or non-decimal id sorts higher and agent 1's start never arrives.
+    #[spec("journal/restore/175")]
+    #[test]
+    fn journal_restore_175_reconnect_lists_the_registry_agent_over_an_unattested_card() {
+        use crate::daemon_client::Incarnation;
+        use crate::hook_provenance::{self, Policy, Provenance};
+        use crate::launch_mark::{OUTSIDE_LAUNCHER_REASON, RestoreWarningNotice};
+        use crate::state::AppState;
+        let registry = crate::agent_pty::AgentPtyRegistry::new();
+        let incarnation = Incarnation::from(Some("named-daemon-D".to_string()));
+        let mut outcomes = Vec::new();
+        let mut expected = Vec::new();
+        let mut frames = Vec::new();
+        for outside_id in ["50", "zzzz"] {
+            for warning in [None, Some(OUTSIDE_LAUNCHER_REASON)] {
+                let mut st = AppState::default();
+                st.learn_stream_incarnation(incarnation.clone());
+                let mut outside: crate::event::AgentEvent =
+                    serde_json::from_value(serde_json::json!({
+                        "session_id": "outside-conversation", "agent_type": "claude_code",
+                        "event_type": "session_start", "timestamp": Utc::now(),
+                        "pane_id": "1", "agent_id": outside_id, "cwd": "/fixture/outside-card",
+                    }))
+                    .unwrap();
+                let provenance = hook_provenance::classify_event(
+                    outside.pane_id.as_deref(),
+                    outside.agent_id.as_deref(),
+                    None,
+                    &registry,
+                );
+                assert_eq!(provenance, Provenance::Unattested);
+                assert!(hook_provenance::admits(&provenance, Policy::Enforce).is_ok());
+                // The daemon relays this admission marker to the TUI.
+                outside.metadata.insert(
+                    crate::event::UNPROVEN_METADATA_KEY.into(),
+                    crate::event::UNPROVEN_METADATA_VALUE.into(),
+                );
+                outside.metadata.insert(
+                    crate::event::DAEMON_NO_LIVE_AGENT_METADATA_KEY.into(),
+                    crate::event::UNPROVEN_METADATA_VALUE.into(),
+                );
+                st.apply_event(outside);
+                st.apply_restore_warning(&RestoreWarningNotice {
+                    pane_id: "1".into(),
+                    agent_id: outside_id.into(),
+                    restore_warning: warning.is_none().then(|| OUTSIDE_LAUNCHER_REASON.into()),
+                    revision: 0,
+                });
+                let before = glossary_frame_rows_at_width(&st, &mut default_ui(), 240).join("\n");
+                assert!(
+                    before.contains("outside-card"),
+                    "control: outside report was admitted"
+                );
+                assert!(
+                    st.sessions
+                        .values()
+                        .next()
+                        .unwrap()
+                        .incarnation
+                        .same_process(&incarnation),
+                    "control: the card learned the relaying stream's incarnation"
+                );
+                let records: Vec<crate::agent_pty::AgentRecord> =
+                    serde_json::from_value(serde_json::json!([{
+                        "id": "1", "pane_id_env": "1", "cwd": "/fixture/registry-agent",
+                        "agent_type": "claude_code", "restore_warning": warning,
+                        "live": { "status": "WaitingForInput", "tool_count": 0 },
+                    }]))
+                    .unwrap();
+                st.learn_stream_incarnation(incarnation.clone());
+                st.resync_after_event_gap(&records);
+                st.card_unseen_agents(&records);
+                let frame = glossary_frame_rows_at_width(&st, &mut default_ui(), 240).join("\n");
+                let case = format!("outside_id={outside_id}, registry_warning={warning:?}");
+                outcomes.push((
+                    case.clone(),
+                    frame.contains("registry-agent"),
+                    frame.contains("outside-card"),
+                    frame.contains("Won't come back"),
+                ));
+                expected.push((case.clone(), true, false, warning.is_some()));
+                frames.push(format!("{case}:\n{frame}"));
+            }
+        }
+        assert_eq!(
+            outcomes,
+            expected,
+            "an unattested id must not obstruct the listed registry agent; (case, registry visible, outside visible, warning visible)\n{}",
+            frames.join("\n")
+        );
+    }
+
+    /// Scenario: An untyped launcher pane runs Pi, which the daemon decided was started outside the deck's launcher, so its card shows the warning. Devin then reports in the same pane: the card shows no warning while Devin is the latest reporter, a TUI hydrating from the daemon's listing then shows none either, and the warning is back as soon as Pi reports again.
+    #[spec("journal/restore/166")]
+    #[test]
+    fn journal_restore_166_a_non_resumable_reporter_hides_the_launch_warning_on_the_card() {
+        use crate::daemon_client::Incarnation;
+        use crate::launch_mark::{OUTSIDE_LAUNCHER_REASON, RestoreWarningNotice};
+        use crate::state::AppState;
+        let report = |agent: &str, secs: i64| -> crate::event::AgentEvent {
+            serde_json::from_value(serde_json::json!({
+                "session_id": "launcher-pane", "agent_type": agent,
+                "event_type": "idle",
+                "timestamp": chrono::DateTime::<Utc>::UNIX_EPOCH + chrono::TimeDelta::seconds(secs),
+                "pane_id": "1", "agent_id": "7", "cwd": "/fixture/launcher",
+            }))
+            .unwrap()
+        };
+        let shows = |st: &AppState| {
+            glossary_frame_rows_at_width(st, &mut default_ui(), 240)
+                .join("\n")
+                .contains("Won't come back")
+        };
+        let mut daemon_view = AppState::default();
+        daemon_view.register_pane("1".into());
+        daemon_view.apply_event(report("pi", 1));
+        daemon_view.apply_restore_warning(&RestoreWarningNotice {
+            pane_id: "1".into(),
+            agent_id: "7".into(),
+            restore_warning: Some(OUTSIDE_LAUNCHER_REASON.into()),
+            revision: 0,
+        });
+        assert!(
+            shows(&daemon_view),
+            "control: the warned Pi's card shows it"
+        );
+
+        daemon_view.apply_event(report("devin", 2));
+        let card = daemon_view.sessions.values().next().unwrap();
+        assert_eq!(
+            card.restore_warning().as_deref(),
+            Some(OUTSIDE_LAUNCHER_REASON),
+            "the launch's decision is kept"
+        );
+        assert!(
+            !shows(&daemon_view),
+            "Devin cannot be resumed, so its card shows no launcher warning"
+        );
+
+        // A TUI that hydrates now, from the record the daemon lists.
+        let live = daemon_view.live_session_for("7", Some("1")).unwrap();
+        let live: crate::state::SessionSnapshot =
+            serde_json::from_value(serde_json::to_value(&live).unwrap()).unwrap();
+        assert_eq!(live.reporting_agent_type, Some(AgentType::Devin));
+        let mut hydrated_view = AppState::default();
+        hydrated_view.register_pane("1".into());
+        let mut h = hydrated("1", "7", Some("/fixture/launcher"), None);
+        h.live = Some(live);
+        h.incarnation = Incarnation::UNNAMED;
+        h.restore_warning = Some(OUTSIDE_LAUNCHER_REASON.into());
+        seed_hydrated_card(&mut hydrated_view, &h);
+        assert!(
+            !shows(&hydrated_view),
+            "a hydrated card of a pane where Devin reports shows no warning"
+        );
+
+        for view in [&mut daemon_view, &mut hydrated_view] {
+            view.apply_event(report("pi", 3));
+            assert!(shows(view), "the warning is back once Pi reports again");
+        }
     }
 
     /// PR #1817 review 4347247784: startup hydration seeds a card for pane
@@ -37123,6 +37797,7 @@ mod tests {
         }
 
         let session = SessionState {
+            reporting_agent: None,
             session_id: "s1".to_string(),
             agent_type: AgentType::ClaudeCode,
             cwd: None,
@@ -40618,6 +41293,7 @@ mod tests {
 
         let now = chrono::Utc::now();
         let make = |sid: &str, pane: &str| SessionState {
+            reporting_agent: None,
             session_id: sid.to_string(),
             agent_type: AgentType::ClaudeCode,
             cwd: Some("/home/dev/x".to_string()),
@@ -41416,6 +42092,7 @@ mod tests {
 
     pub(super) fn make_session(status: SessionStatus) -> SessionState {
         SessionState {
+            reporting_agent: None,
             session_id: String::new(),
             agent_type: AgentType::ClaudeCode,
             cwd: None,
@@ -42776,6 +43453,7 @@ mod tests {
         }
 
         let session = SessionState {
+            reporting_agent: None,
             session_id: "s1".to_string(),
             agent_type: AgentType::ClaudeCode,
             cwd: None,
@@ -42821,6 +43499,7 @@ mod tests {
 
         // No prompt events in recent_events, but last_user_prompt is set
         let session = SessionState {
+            reporting_agent: None,
             session_id: "s1".to_string(),
             agent_type: AgentType::ClaudeCode,
             cwd: None,
@@ -42857,6 +43536,7 @@ mod tests {
         use std::collections::VecDeque;
 
         let session = SessionState {
+            reporting_agent: None,
             session_id: "s1".to_string(),
             agent_type: AgentType::ClaudeCode,
             cwd: None,
@@ -44285,6 +44965,7 @@ mod tests {
         };
         let mut sessions: HashMap<String, SessionState> = HashMap::new();
         let mut real = SessionState {
+            reporting_agent: None,
             pane_id: Some("orch-pane".to_string()),
             agent_type: AgentType::OpenCode,
             ..make_session(SessionStatus::Thinking)
@@ -44299,6 +44980,7 @@ mod tests {
             .push_back(event(EventType::Compacting, 30, true));
         sessions.insert("real".into(), real);
         let mut placeholder = SessionState {
+            reporting_agent: None,
             pane_id: Some("orch-pane".to_string()),
             agent_type: AgentType::None,
             ..make_session(SessionStatus::Thinking)
@@ -44338,6 +45020,7 @@ mod tests {
         sessions.insert(
             "placeholder".to_string(),
             SessionState {
+                reporting_agent: None,
                 pane_id: Some("orch-pane".to_string()),
                 agent_type: AgentType::None,
                 ..make_session(SessionStatus::Compacting)
@@ -44353,6 +45036,7 @@ mod tests {
         sessions.insert(
             "other-pane-session".to_string(),
             SessionState {
+                reporting_agent: None,
                 pane_id: Some("other-pane".to_string()),
                 agent_type: AgentType::Codex,
                 ..make_session(SessionStatus::Compacting)
@@ -44370,6 +45054,7 @@ mod tests {
         sessions.insert(
             "orch-pane-real".to_string(),
             SessionState {
+                reporting_agent: None,
                 pane_id: Some("orch-pane".to_string()),
                 agent_type: AgentType::Codex,
                 ..make_session(SessionStatus::Compacting)
@@ -44438,6 +45123,7 @@ mod tests {
         sessions.insert(
             "placeholder".to_string(),
             SessionState {
+                reporting_agent: None,
                 pane_id: Some("orch-pane".to_string()),
                 agent_type: AgentType::None,
                 recent_events: placeholder_events,
@@ -44457,6 +45143,7 @@ mod tests {
         sessions.insert(
             "other-pane-session".to_string(),
             SessionState {
+                reporting_agent: None,
                 pane_id: Some("other-pane".to_string()),
                 agent_type: AgentType::Codex,
                 recent_events: other_pane_events,
@@ -44479,6 +45166,7 @@ mod tests {
         sessions.insert(
             "orch-pane-real".to_string(),
             SessionState {
+                reporting_agent: None,
                 pane_id: Some("orch-pane".to_string()),
                 agent_type: AgentType::Codex,
                 recent_events: real_events.clone(),
@@ -44598,6 +45286,7 @@ mod tests {
         sessions.insert(
             "orch-pane-real-2".to_string(),
             SessionState {
+                reporting_agent: None,
                 pane_id: Some("orch-pane".to_string()),
                 agent_type: AgentType::ClaudeCode,
                 recent_events: second_events,
@@ -50233,6 +50922,295 @@ mod tests {
 
     fn plain(ch: char) -> KeyEvent {
         KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE)
+    }
+
+    /// Scenario: Process A's automatic result stays unread through a restart into B with automatic restore off, where beta starts. Beta's pane detects the next restart before the stream learns C; beta must be named in the footer and opened notice and survive dismissal of A's older result, including after the stream catches up.
+    #[spec("journal/restore/172")]
+    #[cfg(unix)]
+    #[test]
+    fn journal_restore_172_pane_loss_before_stream_preserves_later_stopped_agents() {
+        use crate::daemon_client::{Incarnation, restart_fixture::RestartingDaemon};
+        use crate::embedded_pane::{EmbeddedPaneController, PaneLostReason};
+        use tokio::sync::RwLock;
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let named = |p: &str| Incarnation::from(Some(p.to_string()));
+        let daemon = runtime.block_on(async { RestartingDaemon::spawn("process-b") });
+        let controller = Arc::new(
+            EmbeddedPaneController::new(daemon.path.clone(), runtime.handle().clone())
+                .with_protocol_gate(),
+        );
+        let pane = controller.create_pane(Some("cat"), None).unwrap();
+        let pc: Arc<dyn PaneController> = controller.clone();
+        let mut tab_manager = TabManager::new(pc.clone());
+        let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+        let mut ui = default_ui();
+        let mut notice = RestartNotice::default();
+        notice.follow_auto(
+            "process-a",
+            format!(
+                "{}: alpha.",
+                crate::interrupted_work::AUTO_RESTORE_CONVERSATIONS
+            ),
+        );
+        ui.restart_notice = Some(notice);
+        {
+            let mut st = state.blocking_write();
+            st.learn_stream_incarnation(named("process-a"));
+            st.learn_stream_incarnation(named("process-b"));
+            st.sessions.insert(
+                "beta-card".into(),
+                restart_card("beta-card", Some(&pane), "beta", "process-b"),
+            );
+        }
+        let before = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        assert!(
+            before.contains("alpha") && before.contains("beta"),
+            "control: alpha's unread notice and running beta are visible:\n{before}"
+        );
+        daemon.restart_as("process-c");
+        controller.mark_pane_lost_for_test(&pane, PaneLostReason::DeckRestarted);
+        // The real pane-loss path precedes the independent stream update.
+        process_restart_drops(&state, &*pc, &mut tab_manager, &mut ui);
+        let footer = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        restart_press(plain('a'), &mut ui, &*pc, &state, &mut tab_manager);
+        let overlay = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        restart_press(plain('c'), &mut ui, &*pc, &state, &mut tab_manager);
+        let dismissed = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        state
+            .blocking_write()
+            .learn_stream_incarnation(named("process-c"));
+        process_restart_drops(&state, &*pc, &mut tab_manager, &mut ui);
+        let caught_up = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        assert!(
+            footer.contains("beta")
+                && overlay.contains("beta")
+                && dismissed.contains("beta")
+                && caught_up.contains("beta"),
+            "pane-first restart detection must keep beta visible and preserve it across the first c; footer:\n{footer}\nopened notice:\n{overlay}\nafter first c:\n{dismissed}\nafter stream catch-up:\n{caught_up}"
+        );
+    }
+
+    /// Scenario: Beta stops in the B-to-C restart and gamma stops in C-to-D, with both drops queued before one render. D's automatic result for gamma must leave beta visibly stopped, and the first dismiss key must preserve beta after clearing the automatic results.
+    #[spec("journal/restore/173")]
+    #[test]
+    fn journal_restore_173_queued_restarts_preserve_each_stopped_agents_notice() {
+        use crate::daemon_client::Incarnation;
+        use tokio::sync::RwLock;
+
+        let named = |p: &str| Incarnation::from(Some(p.to_string()));
+        let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+        let pc: Arc<dyn PaneController> = Arc::new(CapturingPaneController::new());
+        let mut tab_manager = TabManager::new(pc.clone());
+        let mut ui = default_ui();
+        let mut notice = RestartNotice::default();
+        notice.follow_auto(
+            "process-a",
+            format!(
+                "{}: alpha.",
+                crate::interrupted_work::AUTO_RESTORE_CONVERSATIONS
+            ),
+        );
+        ui.restart_notice = Some(notice);
+        {
+            let mut st = state.blocking_write();
+            st.learn_stream_incarnation(named("process-b"));
+            st.sessions.insert(
+                "beta-card".into(),
+                restart_card("beta-card", None, "beta", "process-b"),
+            );
+            st.learn_stream_incarnation(named("process-c"));
+            st.sessions.insert(
+                "gamma-card".into(),
+                restart_card("gamma-card", None, "gamma", "process-c"),
+            );
+            st.learn_stream_incarnation(named("process-d"));
+        }
+        process_restart_drops(&state, &*pc, &mut tab_manager, &mut ui);
+        let stopped = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        assert!(
+            stopped.contains("beta") && stopped.contains("gamma"),
+            "control: both queued restarts name their stopped agents:\n{stopped}"
+        );
+        ui.restart_notice.as_mut().unwrap().follow_auto(
+            "process-d",
+            format!(
+                "{}: gamma.",
+                crate::interrupted_work::AUTO_RESTORE_CONVERSATIONS
+            ),
+        );
+        let footer = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        restart_press(plain('a'), &mut ui, &*pc, &state, &mut tab_manager);
+        let overlay = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        restart_press(plain('c'), &mut ui, &*pc, &state, &mut tab_manager);
+        let dismissed = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        assert!(
+            footer.contains("beta") && overlay.contains("beta") && dismissed.contains("beta"),
+            "D's automatic result must not hide beta from the earlier B-to-C restart or erase it on the first c; footer:\n{footer}\nopened notice:\n{overlay}\nafter first c:\n{dismissed}"
+        );
+    }
+
+    /// Scenario: The client sees beta on B, disconnects through C's non-automatic restart, and reconnects only to D, whose automatic result describes gamma from C. Beta must remain named in the footer and opened notice and survive the first dismiss key because D's gamma result does not account for beta.
+    #[spec("journal/restore/180")]
+    #[test]
+    fn journal_restore_180_an_unobserved_restart_preserves_stopped_agents() {
+        use crate::daemon_client::Incarnation;
+        use tokio::sync::RwLock;
+
+        let named = |p: &str| Incarnation::from(Some(p.to_string()));
+        let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+        let pc: Arc<dyn PaneController> = Arc::new(CapturingPaneController::new());
+        let mut tab_manager = TabManager::new(pc.clone());
+        let mut ui = default_ui();
+        {
+            let mut st = state.blocking_write();
+            st.learn_stream_incarnation(named("process-b"));
+            st.sessions.insert(
+                "beta-card".into(),
+                restart_card("beta-card", None, "beta", "process-b"),
+            );
+        }
+        let before = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        assert!(
+            before.contains("beta"),
+            "control: beta was visible on B:\n{before}"
+        );
+        // No event from C reaches this client. C already decided B's run
+        // with automatic restore off; D restores only gamma, started on C.
+        state
+            .blocking_write()
+            .learn_stream_incarnation(named("process-d"));
+        process_restart_drops(&state, &*pc, &mut tab_manager, &mut ui);
+        let stopped = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        assert!(
+            stopped.contains("beta"),
+            "control: detecting B-to-D names stopped beta before the automatic result:\n{stopped}"
+        );
+        ui.restart_notice.as_mut().unwrap().follow_auto(
+            "process-d",
+            format!(
+                "{}: gamma.",
+                crate::interrupted_work::AUTO_RESTORE_CONVERSATIONS
+            ),
+        );
+        let footer = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        restart_press(plain('a'), &mut ui, &*pc, &state, &mut tab_manager);
+        let overlay = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        restart_press(plain('c'), &mut ui, &*pc, &state, &mut tab_manager);
+        let dismissed = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        assert!(
+            footer.contains("gamma") && overlay.contains("gamma"),
+            "control: D's automatic result names gamma:\n{footer}\n{overlay}"
+        );
+        assert!(
+            footer.contains("beta") && overlay.contains("beta") && dismissed.contains("beta"),
+            "missing C must not let D's gamma-only result hide beta or erase it on the first c; footer:\n{footer}\nopened notice:\n{overlay}\nafter first c:\n{dismissed}"
+        );
+    }
+
+    /// Audit B6: an automatic notice replaces a stopped agent only when its
+    /// daemon lists the process the agent ran under; one start deciding
+    /// several runs covers each, and a notice that does not say covers none.
+    #[test]
+    fn an_automatic_notice_replaces_only_the_runs_its_daemon_decided() {
+        let stopped = |process: &str, label: &str| {
+            (
+                StoppedIdentity {
+                    pane: Some(format!("{label}-pane")),
+                    key: None,
+                    agent: None,
+                    process: crate::daemon_client::Incarnation::from(Some(process.to_string())),
+                },
+                crate::daemon_client::StoppedAgent {
+                    label: label.to_string(),
+                    role: None,
+                    orchestration: None,
+                },
+            )
+        };
+        let mut notice = RestartNotice::default();
+        for (process, label) in [("b", "beta"), ("c", "gamma"), ("e", "epsilon")] {
+            let (identity, agent) = stopped(process, label);
+            notice.join(identity, agent);
+        }
+        // D decided B's and C's runs; E's agent ran under a later process.
+        notice.follow_auto_covering(
+            "d",
+            Some(vec!["b".into(), "c".into()]),
+            "back: delta".into(),
+        );
+        let shown: Vec<String> = notice
+            .shown_agent_names()
+            .into_iter()
+            .map(|agent| agent.label)
+            .collect();
+        assert_eq!(shown, ["epsilon"]);
+        // A later word of D's that does not say keeps what D said.
+        notice.follow_auto_covering("d", None, "back: delta.".into());
+        assert_eq!(notice.shown_agent_names().len(), 1);
+        assert!(!notice.dismiss(), "epsilon is still to be read");
+        assert_eq!(notice.agent_names().len(), 1);
+
+        // A notice that says nothing of what it covers replaces nobody.
+        let mut silent = RestartNotice::default();
+        let (identity, agent) = stopped("b", "beta");
+        silent.join(identity, agent);
+        silent.follow_auto("d", "back: delta".into());
+        assert_eq!(silent.shown_agent_names().len(), 1);
+        assert!(!silent.dismiss());
+        assert_eq!(silent.agent_names().len(), 1);
+    }
+
+    /// Scenario: Process B's automatic restore of alpha remains unread while beta runs, then a restart with automatic restore off stops beta under process C. The footer and opened notice must name beta beside alpha's earlier result, and dismissing the older result must leave the later stopped-agent notice readable.
+    #[spec("journal/restore/164")]
+    #[test]
+    fn journal_restore_164_an_old_automatic_notice_preserves_later_stopped_agents() {
+        use crate::daemon_client::Incarnation;
+        use tokio::sync::RwLock;
+
+        let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+        let pc: Arc<dyn PaneController> = Arc::new(CapturingPaneController::new());
+        let mut tab_manager = TabManager::new(pc.clone());
+        let mut ui = default_ui();
+        let mut notice = RestartNotice::default();
+        notice.follow_auto(
+            "process-b",
+            format!(
+                "{}: alpha.",
+                crate::interrupted_work::AUTO_RESTORE_CONVERSATIONS
+            ),
+        );
+        ui.restart_notice = Some(notice);
+        let initial = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        assert!(
+            initial.contains("alpha"),
+            "control: the earlier automatic result is unread:\n{initial}"
+        );
+        {
+            let mut st = state.blocking_write();
+            st.learn_stream_incarnation(Incarnation::from(Some("process-b".into())));
+            st.sessions.insert(
+                "beta-card".into(),
+                restart_card("beta-card", None, "beta", "process-b"),
+            );
+            st.learn_stream_incarnation(Incarnation::from(Some("process-c".into())));
+        }
+        // C supplies no automatic result (restore is off), so the genuine
+        // restart-drop path adds beta beside the retained automatic result.
+        process_restart_drops(&state, &*pc, &mut tab_manager, &mut ui);
+        let footer = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        restart_press(plain('a'), &mut ui, &*pc, &state, &mut tab_manager);
+        let overlay = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        restart_press(plain('c'), &mut ui, &*pc, &state, &mut tab_manager);
+        let dismissed = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        assert!(
+            footer.contains("beta") && overlay.contains("beta") && dismissed.contains("beta"),
+            "an unread automatic result must not hide a later restart's stopped beta or erase it when dismissed; footer:\n{footer}\nopened notice:\n{overlay}\nafter dismissing the old result:\n{dismissed}"
+        );
     }
 
     /// Scenario: a deck restart is noticed in two frames — first one pane's reattach, then the event stream — and another status message is shown between them. The second frame's agents join the notice the first frame raised, so one notice names both, in a footer row of its own beside the other message. A notice the user dismissed with its key (`c`) is not extended: the second frame raises a new one naming only its agents (control).
