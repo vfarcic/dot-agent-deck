@@ -10762,6 +10762,13 @@ impl AppState {
     /// (so a card that should refuse input does), the snapshot's event-derived
     /// `agent_type` when it has one, and `last_activity`.
     ///
+    /// The same holds for this agent's card under the pane's placeholder key
+    /// when it was learned from the snapshot's own daemon process (PRD #1790
+    /// PR C, `journal/restore/182`): a reconnect can card the agent there, and
+    /// newer reports reach it, before a startup snapshot taken earlier is
+    /// applied. That card is kept rather than minted over, and a seed with no
+    /// snapshot leaves it untouched.
+    ///
     /// Otherwise the card is left exactly as it is, with one exception on an
     /// exact tie. A tie means the card already holds evidence as new as the
     /// snapshot's; an older or absent instant is no reason to overwrite what
@@ -10832,10 +10839,25 @@ impl AppState {
         // (see the doc comment).
         let held_evidence =
             live.and_then(|_| self.newest_activity_for(&pane_id, agent_id.as_deref()));
+        // PRD #1790 PR C (journal/restore/182): this agent's own card under the
+        // placeholder key, learned from this snapshot's process, is a card the
+        // upsert keeps like one under any other key. Minting over it reset what
+        // newer events had drawn on it since — the reporter, the agent, the
+        // status and prompts, the activity, the name — to a snapshot that can
+        // be older than all of them.
+        let placeholder = placeholder_session_id(&pane_id);
+        let kept_placeholder = agent_id.is_some()
+            && self.sessions.get(&placeholder).is_some_and(|session| {
+                session.pane_id.as_deref() == Some(pane_id.as_str())
+                    && session.agent_id == agent_id
+                    && session.incarnation == learned_from
+            });
         // Mint the placeholder exactly as today (PRD #110 agent_id,
         // started_at reuse, session_id), then overlay the live snapshot
         // fields when one is present.
-        let session_id = if self.stream_incarnation.is_unnamed()
+        let session_id = if kept_placeholder {
+            placeholder
+        } else if self.stream_incarnation.is_unnamed()
             && !learned_from.is_unnamed()
             && !self.process_replaced(&learned_from)
         {
@@ -10872,7 +10894,7 @@ impl AppState {
         let observed = snap
             .last_activity_ms
             .and_then(DateTime::<Utc>::from_timestamp_millis);
-        let minted = session_id == placeholder_session_id(&pane_id);
+        let minted = !kept_placeholder && session_id == placeholder_session_id(&pane_id);
         let Some(session) = self.sessions.get_mut(&session_id) else {
             return;
         };
