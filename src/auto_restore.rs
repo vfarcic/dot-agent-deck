@@ -2032,6 +2032,9 @@ pub fn forecast(
             Some(_) if record.pid.is_none() || record.pid_start.is_none() => {
                 ComesBack::none(RestoreReason::OldProcessUnknown)
             }
+            // PRD #1790 PR C: the agent running now was started outside the
+            // deck's launcher, which a restore needs: what its card says.
+            Some(_) if record.outside_launcher => ComesBack::none(RestoreReason::OutsideLauncher),
             Some(_) => ComesBack::conversation(),
         },
         // Audit A4: nor is one started over on its own without it.
@@ -2860,6 +2863,7 @@ mod tests {
                     pid: Some(1),
                     pid_start: Some(1),
                     launch_nonce: None,
+                    outside_launcher: false,
                 })
                 .collect(),
             ..LaunchRead::default()
@@ -2978,6 +2982,39 @@ mod tests {
         };
         let forecasts = forecast_batch(&basis, &[attempt(1), attempt(2)]);
         assert!(forecasts.iter().all(|f| *f == ComesBack::conversation()));
+    }
+
+    /// Scenario: an agent whose launch record says it was started outside the deck's launcher is forecast not to come back, for that reason, as its card says; another agent's record changes nothing, and an older client reads the new reason as unknown.
+    #[test]
+    fn a_launcher_warned_agent_is_forecast_not_to_come_back() {
+        let read = journal_of(1..=2);
+        let mut launches = launches_of(1..=2).records;
+        launches[0].outside_launcher = true;
+        assert_eq!(
+            forecast(&read, &launches, &attempt(1), true),
+            ComesBack::none(RestoreReason::OutsideLauncher)
+        );
+        assert_eq!(
+            forecast(&read, &launches, &attempt(2), true),
+            ComesBack::conversation()
+        );
+        let json = serde_json::to_value(ComesBack::none(RestoreReason::OutsideLauncher)).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"kind": "none", "reason": "outside-launcher"})
+        );
+        // An older client, which has no such reason, reads it as Unknown.
+        #[derive(serde::Deserialize, Debug, PartialEq)]
+        #[serde(rename_all = "kebab-case")]
+        enum OlderReason {
+            SessionInUse,
+            #[serde(other)]
+            Unknown,
+        }
+        assert_eq!(
+            serde_json::from_value::<OlderReason>(json["reason"].clone()).unwrap(),
+            OlderReason::Unknown
+        );
     }
 
     /// Review R3 / audit A6: one malformed launch record makes the next

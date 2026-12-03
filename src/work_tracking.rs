@@ -465,6 +465,12 @@ impl Drop for SpawnWork<'_> {
 pub struct WorkTracker {
     journal: OnceLock<WorkJournal>,
     book: Mutex<Book>,
+    /// PRD #1790 PR C: each live attempt's launch decision — whether the
+    /// agent running in it was started outside the deck's launcher — held so
+    /// its launch record carries it whichever of the two is written first.
+    /// Every launch record is written under this lock ([`Self::launch_recorded`],
+    /// [`Self::launch_decided`]), which is never taken with `book` held.
+    outside_launcher: Mutex<HashMap<String, bool>>,
 }
 
 impl std::fmt::Debug for WorkTracker {
@@ -1046,6 +1052,10 @@ impl WorkTracker {
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_else(|_| cwd.to_string())
         });
+        let held = self
+            .outside_launcher
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         let record = crate::launch_records::LaunchRecord {
             v: crate::launch_records::SCHEMA_VERSION,
             work: work.clone(),
@@ -1063,12 +1073,63 @@ impl WorkTracker {
             pid: launch.pid,
             pid_start: launch.pid.and(launch.pid_start),
             launch_nonce: launch.launch_nonce.map(str::to_string),
+            outside_launcher: held.get(agent_id).copied().unwrap_or(false),
         };
         if let Err(error) = crate::launch_records::write(state_dir, &record) {
             tracing::warn!(
                 %error,
                 agent_id,
                 "launch records: could not record how an agent was launched"
+            );
+        }
+    }
+
+    /// PRD #1790 PR C: the daemon decided, or ended, the launch check of live
+    /// generation `agent_id` ([`crate::launch_mark::LaunchCheck`]):
+    /// `outside_launcher` says whether the agent running in it now was
+    /// started outside the deck's launcher. Rewrites the generation's launch
+    /// record with it ([`crate::launch_records::LaunchRecord::outside_launcher`]),
+    /// which the restart forecast reads; a record not written yet takes it
+    /// when it is ([`Self::launch_recorded`]). File I/O: call it with no lock
+    /// held. A failure is logged.
+    pub fn launch_decided(&self, agent_id: &str, outside_launcher: bool) {
+        let Some(journal) = self.journal().filter(|j| j.is_enabled()) else {
+            return;
+        };
+        let (Some(state_dir), Some(attempt)) = (
+            journal.state_dir(),
+            agent_id
+                .parse::<u64>()
+                .ok()
+                .and_then(|agent| journal.attempt_id(agent)),
+        ) else {
+            return;
+        };
+        let mut held = self
+            .outside_launcher
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        held.insert(agent_id.to_string(), outside_launcher);
+        // Only live attempts' decisions are held: an ended one's record is
+        // not rewritten again.
+        {
+            let book = self.book();
+            held.retain(|id, _| id == agent_id || book.attempts.contains_key(id));
+        }
+        let written = match crate::launch_records::read_attempt(state_dir, &attempt) {
+            Ok(Some(record)) if record.outside_launcher == outside_launcher => Ok(()),
+            Ok(Some(mut record)) => {
+                record.outside_launcher = outside_launcher;
+                crate::launch_records::write(state_dir, &record)
+            }
+            Ok(None) => Ok(()),
+            Err(error) => Err(error),
+        };
+        if let Err(error) = written {
+            tracing::warn!(
+                %error,
+                agent_id,
+                "launch records: could not record whether an agent was started outside the launcher"
             );
         }
     }

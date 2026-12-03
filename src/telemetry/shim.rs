@@ -3180,6 +3180,7 @@ mod tests {
             let mut cmd = std::process::Command::new(first.join("codex"));
             cmd.args(["a b", "--model", "x"])
                 .env_clear()
+                .envs(crate::test_isolation::unreachable_endpoints())
                 .env("PATH", path_of(&[&first, &copied, &second, &f.real]));
             for (k, v) in extra {
                 cmd.env(k, v);

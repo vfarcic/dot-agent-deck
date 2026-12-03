@@ -163,6 +163,15 @@ pub struct LaunchRecord {
     /// written before it existed (still schema v1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch_nonce: Option<String>,
+    /// PRD #1790 PR C: the agent launch running in this attempt's pane was
+    /// started outside the deck's launcher ([`crate::launch_mark::LaunchCheck`]),
+    /// so a restart cannot bring it back with its conversation; the restart
+    /// forecast reads it, so it agrees with the agent's card. Rewritten each
+    /// time the daemon decides a launch or the launch ends. Absent from the
+    /// file when false, and from every record written before it existed
+    /// (still schema v1: an older reader ignores it).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outside_launcher: bool,
 }
 
 /// PRD #1790 stage 3: why [`process_gone`] cannot say the agent a record
@@ -370,6 +379,25 @@ fn read_all_limited(state_dir: &Path, limit: usize) -> io::Result<Vec<LaunchReco
         )));
     }
     Ok(read.records)
+}
+
+/// The record of `attempt` under `state_dir`, `None` when there is none.
+/// An error for a record that cannot be read or is not valid, as
+/// [`read_all`] would skip it.
+pub fn read_attempt(state_dir: &Path, attempt: &AttemptId) -> io::Result<Option<LaunchRecord>> {
+    let name = file_name(attempt).ok_or_else(|| {
+        io::Error::new(io::ErrorKind::InvalidInput, "the attempt id names no file")
+    })?;
+    let dir = match open_dir(state_dir, false) {
+        Ok(dir) => dir,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    match read_one(&dir, &name) {
+        Ok(record) => Ok(Some(record)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// [`read_all`], counting what it skipped, and answering the part it read
@@ -700,6 +728,7 @@ mod tests {
             pid: None,
             pid_start: None,
             launch_nonce: None,
+            outside_launcher: false,
         }
     }
 

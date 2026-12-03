@@ -9863,7 +9863,19 @@ async fn run_hook_loop_with_limits(
                             // state's write guard, so a
                             // `SubscribeEventsWithSnapshot` reply holds the
                             // decision or its stream does.
+                            //
+                            // The decision goes on the launch record first
+                            // (file I/O, off this task), so a client that
+                            // sees the warning reads a restart forecast that
+                            // agrees with it.
                             if let Some(notice) = launch_notice {
+                                let registry = pty_registry.clone();
+                                let (agent_id, outside_launcher) =
+                                    (notice.agent_id.clone(), notice.restore_warning.is_some());
+                                let _ = tokio::task::spawn_blocking(move || {
+                                    registry.work().launch_decided(&agent_id, outside_launcher)
+                                })
+                                .await;
                                 let _guard = state.write().await;
                                 let _ = event_tx.send(BroadcastMsg::RestoreWarning(notice));
                             }

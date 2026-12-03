@@ -91,8 +91,10 @@ use std::sync::Arc;
 /// ([`shim`]) running this binary, subscribe the tracker to `event_tx`, and
 /// hand `registry` the handle so the agents it spawns get runs. With telemetry
 /// off the returned handle does nothing, nothing is subscribed, and
-/// `registry` is left alone; the shim is still written (PRD #1790 stage 3),
-/// but goes on no ordinary spawn's `PATH`.
+/// `registry` is left alone. On Unix the shim is written either way (PRD
+/// #1790 stage 3), and once it is installed [`prepare_spawn`] puts its
+/// directory first on an ordinary spawn's `PATH` either way (PR C), with the
+/// pass-through switch set when the spawn has no run.
 ///
 /// Installs no signal handler: when the daemon's teardown begins is told by
 /// the daemon itself ([`teardown_began`]).
@@ -181,8 +183,10 @@ fn start_from(
     exporter::remove_leftover_usage_files(&config_dir);
     let mut telemetry = Telemetry::start_in(env, config_dir.clone());
     // PRD #1790 stage 3: the shim is written whether or not telemetry is on,
-    // since a restore resumes an agent through it; an ordinary spawn's `PATH`
-    // gains its directory only with telemetry on.
+    // since a restore resumes an agent through it. PR C: once installed, an
+    // ordinary spawn's `PATH` gains its directory either way (`prepare_spawn`,
+    // from `shim::installed_dir`), for the launch mark; only with telemetry on
+    // does the handle hold the directory as well (`set_shim_dir`).
     #[cfg(unix)]
     if let Some(deck) = deck {
         match shim::install(&config_dir, deck) {

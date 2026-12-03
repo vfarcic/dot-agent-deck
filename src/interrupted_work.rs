@@ -276,6 +276,11 @@ pub enum RestoreReason {
     FolderUnsafe,
     /// PR #2646 review: another agent is, or may be, in its conversation.
     SessionInUse,
+    /// PRD #1790 PR C: the agent running now was started outside the deck's
+    /// launcher, so a restart cannot bring it back with its conversation
+    /// ([`crate::launch_mark`]). A forecast reason only. Additive: an older
+    /// client reads it as [`Self::Unknown`].
+    OutsideLauncher,
     /// A reason of a newer daemon's.
     #[serde(other)]
     Unknown,
@@ -1344,6 +1349,7 @@ pub fn restore_reason_sentence(reason: RestoreReason) -> &'static str {
         RestoreReason::FolderMissing => FORECAST_FOLDER_MISSING,
         RestoreReason::FolderUnsafe => FORECAST_FOLDER_UNSAFE,
         RestoreReason::SessionInUse => FORECAST_SESSION_IN_USE,
+        RestoreReason::OutsideLauncher => FORECAST_OUTSIDE_LAUNCHER,
         RestoreReason::Unknown => "The agent cannot be restored.",
     }
 }
@@ -1945,6 +1951,10 @@ pub const FORECAST_FOLDER_UNSAFE: &str =
 /// A forecast for an agent another agent shares its conversation with.
 pub const FORECAST_SESSION_IN_USE: &str =
     "Another agent is, or may be, in the agent's conversation.";
+/// PRD #1790 PR C: a forecast for an agent started outside the deck's
+/// launcher: the reason its card gives ([`crate::launch_mark::OUTSIDE_LAUNCHER_REASON`]),
+/// as a sentence.
+pub const FORECAST_OUTSIDE_LAUNCHER: &str = "It was started outside the deck's launcher.";
 /// Audit A4: the outcome code of an agent the automatic restore did not
 /// start over because it could not prove the old process gone.
 pub const AUTO_RESTORE_REASON_OLD_PROCESS_UNKNOWN: &str = "old-process-unknown";

@@ -2893,9 +2893,11 @@ const FIXTURE_PASTED_PATH_REFUSAL = "enter an absolute directory path, without c
  */
 const fixtureForecast = typeof window !== "undefined" && new URLSearchParams(window.location.search).get("forecast") === "1";
 
-function fixtureComesBack(agent: Pick<AgentSession, "agentType" | "inOrchestration" | "tab">): { kind: "conversation" | "start_over" | "none"; reason?: string } {
+function fixtureComesBack(agent: Pick<AgentSession, "agentType" | "inOrchestration" | "tab" | "restoreWarning">): { kind: "conversation" | "start_over" | "none"; reason?: string } {
   /* An orchestration's roles do not come back on their own yet. */
   if (agent.inOrchestration || agent.tab.kind === "orchestration") return { kind: "none", reason: "orchestration-later" };
+  /* PRD #1790 PR C: an agent its tile warns about, for the same reason. */
+  if (agent.restoreWarning) return { kind: "none", reason: "outside-launcher" };
   const agentType = agent.agentType;
   if (agentType === "claude_code" || agentType === "codex" || agentType === "open_code" || agentType === "pi") return { kind: "conversation" };
   if (agentType === undefined || agentType === "none") return { kind: "none", reason: "default-shell" };

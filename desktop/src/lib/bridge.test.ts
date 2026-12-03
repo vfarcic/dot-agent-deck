@@ -1279,6 +1279,25 @@ describe("TauriDeckBridge", () => {
     expect(mapDesktopSnapshot(cleared).agents[0]?.blocked).toBeUndefined();
   });
 
+  /** Scenario: a fetched agent record carries the daemon's launcher warning, the next fetch after the daemon cleared it (the agent exited, or a new launch in the pane went through the launcher) carries none, and the tile's session drops it rather than keeping the earlier one; a conversation reset leaves the record's warning in place, so the session keeps it (PRD #1790 PR C). */
+  it("journal/restore/138 follows the record's launcher warning from fetch to fetch", async () => {
+    const { mapDesktopSnapshot } = await import("./bridge");
+    const reason = "it was started outside the deck's launcher.";
+    const warned = structuredClone(snapshot);
+    warned.agents[0].restoreWarning = reason;
+    const first = mapDesktopSnapshot(warned);
+    expect(first.agents[0]?.restoreWarning).toBe(reason);
+    const reset = structuredClone(warned);
+    reset.agents[0].lastUserPrompt = undefined;
+    expect(mapDesktopSnapshot(reset, first).agents[0]?.restoreWarning).toBe(reason);
+    const cleared = structuredClone(snapshot);
+    delete cleared.agents[0].restoreWarning;
+    expect(mapDesktopSnapshot(cleared, first).agents[0]?.restoreWarning).toBeUndefined();
+    const nulled = structuredClone(warned);
+    nulled.agents[0].restoreWarning = null;
+    expect(mapDesktopSnapshot(nulled, first).agents[0]?.restoreWarning).toBeUndefined();
+  });
+
   /**
    * Issue #714 (review). The run graph built from the same snapshot must agree
    * with the tile: a blocked agent is a `blocked` node, never `queued`, and it

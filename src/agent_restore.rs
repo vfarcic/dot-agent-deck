@@ -4461,6 +4461,7 @@ mod tests {
             pid,
             pid_start,
             launch_nonce: None,
+            outside_launcher: false,
         };
         assert!(Sessions::of(&read).in_use(&b, SESSION, &live, &[]));
         assert!(!Sessions::of(&read).in_use(&b, OTHER, &live, &[]));
@@ -4598,6 +4599,7 @@ mod tests {
             pid,
             pid_start,
             launch_nonce: None,
+            outside_launcher: false,
         };
         assert!(
             sessions.fenced(SESSION, None, &[]),
@@ -4669,6 +4671,7 @@ mod tests {
             pid: None,
             pid_start: None,
             launch_nonce: None,
+            outside_launcher: false,
         };
         let claude = Some(&AgentType::ClaudeCode);
         let claude_record = [record(Some(AgentType::ClaudeCode))];
@@ -4941,6 +4944,7 @@ mod tests {
             pid: Some(pid),
             pid_start: start,
             launch_nonce: nonce.map(str::to_string),
+            outside_launcher: false,
         }
     }
 
@@ -5358,6 +5362,7 @@ mod tests {
             pid: None,
             pid_start: None,
             launch_nonce: None,
+            outside_launcher: false,
         };
         let read = JournalRead {
             lines: vec![Line {

@@ -2372,6 +2372,34 @@ fn docs_screenshot_restart_forecast() {
     });
 }
 
+/// Scenario: Start one stand-in Claude Code by its name and one by its full
+/// path, attach the TUI and wait for the second card's launcher warning, then
+/// press `Ctrl+C`: the quit dialog's forecast says the first comes back with
+/// its conversation and the second will not come back because it was started
+/// outside the deck's launcher; that frame is written as
+/// `restart-forecast-launcher-tui.html`.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_restart_forecast_launcher() {
+    html_dir();
+    let scene = AutoRestoreScene::without_agents();
+    scene.start_claude("plan", "Plan / architecture");
+    scene.start_claude_with("review", "Contract review", &scene.bypassed_command());
+    let deck = scene.attach_tui();
+    deck.wait_until_grid("the launcher warning is on its card", |grid| {
+        common::search_key(grid).contains(&common::search_key(LAUNCHER_WARNING))
+    });
+    deck.send_keys(b"\x03");
+    capture(&deck, "restart-forecast-launcher", |grid| {
+        let key = common::search_key(grid);
+        grid.contains("When the deck starts again after Stop:")
+            && grid.contains("back with its conversation")
+            && key.contains(&common::search_key(
+                "will not come back. It was started outside the deck's launcher.",
+            ))
+    });
+}
+
 /// Scenario: After the restart brought the agents back, attach the TUI,
 /// press `Ctrl+C`, choose Stop and confirm it: the daemon refuses, because the
 /// started-over unit would start over again, and the `Stop refused` dialog

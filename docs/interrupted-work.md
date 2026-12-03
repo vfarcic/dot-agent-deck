@@ -281,18 +281,24 @@ For some of those launches you do not have to wait for a restart to find out. Wh
 The words are the same in both clients. The deck can tell, and warns, when your command or a script it runs:
 
 - calls the agent by its full path, such as `/usr/local/bin/claude`;
-- sets its own `PATH` before it starts the agent;
+- replaces `PATH` before it starts the agent, so the deck's folder is no longer on it (adding a folder to the end of `PATH` keeps it, and is not warned);
 - puts a folder holding the agent in front of the others on `PATH`, such as `export PATH=/opt/claude/bin:$PATH` before running `claude`.
+
+The agent is also warned when you start it by name but the deck program that put its folder on `PATH` is no longer there, for example a development build you deleted while its daemon still runs: the agent still starts, outside the launcher.
 
 The deck cannot tell, and does not warn, when:
 
 - a wrapper drops the arguments it is given;
 - a wrapper starts the agent with a different home or configuration folder;
-- the agent is set up to send the deck no reports, since the deck learns how the agent started from its first report.
+- the agent is set up to send the deck no reports, since the deck learns how the agent started from its reports.
 
 So an agent without the warning does not promise that the agent will come back. The table in [When an agent is not restored](#when-an-agent-is-not-restored) still says what happened when one does not.
 
-The warning is shown only for an agent the deck could restore with its conversation: not for Devin or a plain shell, and not on Windows. An agent the deck brought back or started over is not warned, and neither is one that was already running before the deck's daemon restarted, or one started by a deck version without this check. To clear the warning, stop the agent and start it again by its name, without changing `PATH` first.
+[Before a restart](#before-you-stop-restart-or-upgrade), the deck says a warned agent `will not come back`, followed by `It was started outside the deck's launcher.`, the reason its card gives. A stop is refused while it runs, as it is for any agent that would not come back with its conversation.
+
+Each agent you start in a pane is checked on its own: if you exit an agent in a shell pane and start another one there, the new one gets its own warning, or none. The warning goes when the agent exits, or, if the deck does not hear that it exited, when the next agent started in that pane first reports to the deck. Clearing the conversation with Claude Code's `/clear` keeps it, as the agent is still the one that was started outside the launcher.
+
+The warning is shown only for an agent the deck could restore with its conversation: not for Devin or a plain shell, and not on Windows. An agent the deck brought back or started over is not warned, and neither is one that was already running before the deck's daemon restarted, or one started by a deck version without this check. To clear the warning, exit the agent and start it again by its name, without changing `PATH` first.
 
 ### Things to know
 

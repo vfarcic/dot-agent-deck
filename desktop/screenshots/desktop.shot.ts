@@ -684,6 +684,20 @@ desktopScenario("restart-forecast", async (page) => {
   await expect(page.getByTestId("upgrade-at-stake")).toContainText("starts over without its conversation; its saved task is not sent. The agent cannot be restored with its conversation yet.");
 });
 
+// PRD #1790 PR C — the same restart question for an agent started by its
+// full path: it will not come back, for the reason its tile gives.
+desktopScenario("restart-forecast-launcher", async (page) => {
+  await page.goto("/?fixture=1&state=upgrade&forecast=1&launcher=bypassed");
+  await expect(page.getByRole("complementary", { name: "Primary navigation" })).toBeVisible();
+  await page.getByTestId("open-overview").click();
+  const buildBox = page.getByTestId("daemon-group").filter({ has: page.getByTestId("daemon-identity").getByText("dev@build-box", { exact: true }) });
+  await buildBox.getByTestId("daemon-upgrade").click();
+  await page.getByTestId("upgrade-start").click();
+  await expect(page.getByTestId("upgrade-decision")).toBeVisible();
+  await expect(page.getByTestId("upgrade-at-stake")).toContainText("Plan / architecture (in /home/dev/code/dot-agent-deck) — back with its conversation, waiting for you");
+  await expect(page.getByTestId("upgrade-at-stake")).toContainText("Contract review (in /home/dev/code/scratch) — will not come back. It was started outside the deck's launcher.");
+});
+
 // PRD #1790 review R10 — Stop daemon refused, in the TUI's words: a live
 // remote deck with Tauri's IPC mocked, whose daemon refuses the stop with two
 // agents that hold it up. The rejection is the object

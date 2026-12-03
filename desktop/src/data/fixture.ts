@@ -1516,6 +1516,14 @@ function upgradeIncompatibleDeck(): DeckSnapshot {
  */
 function forecastRemoteAgents(): AgentSession[] {
   const standalone = { tab: { kind: "dashboard" as const }, inOrchestration: false, isStartRole: false };
+  // PRD #1790 PR C (`launcher=bypassed`): the second agent a Claude Code
+  // started by its full path, which its tile warns will not come back.
+  if (sceneParam("launcher", "bypassed")) {
+    return [
+      { ...remoteAgents[0], ...standalone, displayName: "Plan / architecture", role: "Claude code", cli: "claude", ...fixtureAgentIdentity("claude", remoteAgents[0].status) },
+      { ...remoteAgents[2], ...standalone, displayName: "Contract review", role: "Claude code", cli: "claude", status: "idle", ...fixtureAgentIdentity("claude", "idle"), restoreWarning: "it was started outside the deck's launcher." },
+    ];
+  }
   return [
     { ...remoteAgents[0], ...standalone, role: "Claude code", cli: "claude", ...fixtureAgentIdentity("claude", remoteAgents[0].status) },
     { ...remoteAgents[2], ...standalone, displayName: "Flaky test hunt", role: "Devin", cli: "devin", status: "idle", ...fixtureAgentIdentity("devin", "idle") },

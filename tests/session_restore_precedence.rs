@@ -101,6 +101,7 @@ fn journal_restore_018_saved_panes_defer_only_an_exact_restorable_launch() {
         pid: Some(u32::MAX),
         pid_start: Some(1),
         launch_nonce: None,
+        outside_launcher: false,
     };
     let mut interrupted: InterruptedList = serde_json::from_value(json!({
         "items":[{

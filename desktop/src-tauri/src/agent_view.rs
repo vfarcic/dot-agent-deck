@@ -819,6 +819,29 @@ mod tests {
         assert!(tile.get("restoreWarning").is_none(), "{tile}");
     }
 
+    /// Scenario: a warned agent's launch ends, or a new launch in its pane goes through the launcher, and the daemon broadcasts a notice with no reason (PRD #1790 PR C). The notice still makes the next refresh fetch, so the tile loses the warning from the record that fetch returns.
+    #[test]
+    fn a_cleared_restore_warning_reaches_the_tile_through_the_next_fetch() {
+        let now = Instant::now();
+        let mut view = AgentView::default();
+        let mut warned = record("7", "pane-7");
+        warned.restore_warning = Some(dot_agent_deck::launch_mark::OUTSIDE_LAUNCHER_REASON.into());
+        view.install(listing(vec![warned]), now);
+        assert_eq!(view.needs_fetch(now), None);
+        view.apply(&BroadcastMsg::RestoreWarning(
+            dot_agent_deck::launch_mark::RestoreWarningNotice {
+                pane_id: "pane-7".into(),
+                agent_id: "7".into(),
+                restore_warning: None,
+            },
+        ));
+        assert_eq!(view.needs_fetch(now), Some(FetchReason::RestoreWarning));
+        view.install(listing(vec![record("7", "pane-7")]), now);
+        let served = view.records().into_iter().next().unwrap();
+        let tile = serde_json::to_value(crate::dto::map_agent(served)).unwrap();
+        assert!(tile.get("restoreWarning").is_none(), "{tile}");
+    }
+
     /// Scenario: install one agent, then receive the daemon's inbox notice
     /// that a second agent's Pi extension could not be refreshed, raised while
     /// it spawned and before this view holds any record of it (inbox/pi/021's
