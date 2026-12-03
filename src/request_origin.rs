@@ -57,9 +57,26 @@
 //! # Pane members that left the daemon's tree, and panes that have ended
 //!
 //! A process whose parent exits is re-parented out of the daemon's tree, so
-//! the walk also matches the panes the registry records: a pane's running
-//! process, as a process or an ancestor, and its session, which a member
-//! that lost its parents still carries.
+//! the walk also matches sessions. A member that lost its parents still
+//! carries its pane's session, whose id is the pane leader's pid, and that
+//! session is recognised two ways:
+//!
+//! - while the leader has not been reaped, running or exited, its parent is
+//!   still the daemon, so a session whose leader is the daemon's child is a
+//!   pane's. This holds from the fork, before the registry has the leader's
+//!   pid at all;
+//! - from the moment the fork returns, the registry keeps the leader's pid
+//!   ([`PaneProcesses::ended`], `AgentPtyRegistry`'s `PaneForks`), through
+//!   publication, close, respawn and a retried close, whether or not a
+//!   record still names the pane, until the pid is seen held by another
+//!   process or the session has no members left. "No members" is read from
+//!   one listing of every process, which is not atomic: a member that forks
+//!   and exits exactly while the listing is read can make its session look
+//!   empty. That takes a deliberate race, the same-uid adversary below.
+//!
+//! The controlling terminal does not answer this: when a session leader
+//! exits the kernel clears the controlling terminal of every member of its
+//! session, so the members that need recognising no longer carry one.
 //!
 //! A pane whose process has ended keeps its card, and its pid can be given
 //! to an unrelated process later. Such a pid is matched only as a *session*
@@ -81,6 +98,20 @@
 //! pane, and an agent can reach the socket through a relay of its own. What
 //! the check removes is the cheap path: deleting three variables from the
 //! environment.
+//!
+//! # Platforms
+//!
+//! Linux reads the session with `getsid(2)` and the parent from
+//! `/proc/<pid>/stat`, which still names the parent of an exited, unreaped
+//! process. macOS reads the session with `getsid(2)` and the parent with
+//! `proc_pidinfo`; whether that answers for an exited, unreaped leader is
+//! not established, so there the interval between the fork and the
+//! registry recording the leader's pid rests on daemon ancestry alone,
+//! which a member whose leader exited inside that interval has lost.
+//! Windows has no sessions, so none of the session matching applies: a pane
+//! member whose parent exited reads as the top of its tree and is taken for
+//! a person. The pane's job object, which every process the pane starts
+//! joins, is what could stand in there; it is not consulted today.
 
 use std::collections::HashSet;
 
@@ -182,7 +213,19 @@ pub fn classify_with(peer: Option<u32>, panes: &PaneProcesses, lookups: &Lookups
         // process's pid; a member that left the pane's process tree (its
         // parent exited) still carries it, as does a member that outlived
         // the pane's process.
-        if (lookups.session_of)(current).is_some_and(|sid| panes.is_pane_session(sid)) {
+        let session = (lookups.session_of)(current);
+        if session.is_some_and(|sid| panes.is_pane_session(sid)) {
+            return Origin::Pane;
+        }
+        // PRD #1790 (audit B1, round 4): a session led by the daemon's own
+        // child is a pane's, recorded or not. The leader keeps the daemon as
+        // its parent until the daemon reaps it, exited or not, which covers
+        // the fork's return before the registry has its pid.
+        if let (Some(daemon), Some(sid)) = (panes.daemon, session)
+            && sid != current
+            && sid != daemon
+            && (lookups.parent_of)(sid) == Some(daemon)
+        {
             return Origin::Pane;
         }
         if current <= 1 {
@@ -289,6 +332,7 @@ mod tests {
     //                  ├── 602 CLI with its identity removed (session 600)
     //                  └── 603 CLI after `setsid` (session 603)
     //   700 reparented to init, still in session 600
+    //   750 reparented to init, in session 740, whose leader is reaped
     //   800 left both (session 800, parent 1)
     //   900 parent unreadable
     fn table(pid: u32) -> Option<(u32, u32)> {
@@ -302,6 +346,7 @@ mod tests {
             602 => (601, 600),
             603 => (601, 603),
             700 => (1, 600),
+            750 => (1, 740),
             800 => (1, 800),
             _ => return None,
         })
@@ -374,13 +419,24 @@ mod tests {
                 "{pid}"
             );
         }
-        // Re-parented out of the daemon's tree: only the records catch it.
-        assert_eq!(classify_with(Some(700), &daemon, &LOOKUPS), Origin::Person);
+        // Re-parented out of the daemon's tree, in a session whose leader is
+        // still the daemon's child (running, or exited and not yet reaped):
+        // the session says so, with no record naming the leader.
+        assert_eq!(classify_with(Some(700), &daemon, &LOOKUPS), Origin::Pane);
+        // Its leader reaped: only the records catch it.
+        assert_eq!(classify_with(Some(750), &daemon, &LOOKUPS), Origin::Person);
         let recorded = PaneProcesses {
             daemon: Some(500),
+            ended: HashSet::from([740]),
             ..panes()
         };
         assert_eq!(classify_with(Some(700), &recorded, &LOOKUPS), Origin::Pane);
+        assert_eq!(classify_with(Some(750), &recorded, &LOOKUPS), Origin::Pane);
+        // A person's session is led by no child of the daemon.
+        assert_eq!(
+            classify_with(Some(101), &recorded, &LOOKUPS),
+            Origin::Person
+        );
         // An unreadable ancestry stays unknown.
         assert_eq!(classify_with(Some(900), &daemon, &LOOKUPS), Origin::Unknown);
     }

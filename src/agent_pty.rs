@@ -1584,64 +1584,44 @@ impl Drop for PtyGuard {
     }
 }
 
-/// PRD #1790 (audit B1): the pane children [`AgentPtyRegistry::spawn_agent`]
-/// forked and then refused before publishing them. A forked child that is
-/// still running descends from the daemon, which is how
-/// [`crate::request_origin`] tells it is no person; these are the ones
-/// killed with their process group and reaped, of which a process moved out
-/// of that group may survive, re-parented out of the daemon's tree but still
-/// carrying the pane's session.
+/// PRD #1790 (audit B1, round 4): every pane leader
+/// [`AgentPtyRegistry::spawn_agent`] forked, by pid and the start time it had
+/// when the fork returned, kept after its pane is published, closed,
+/// respawned or retried. A pane leader leads its pane's session, so its pid
+/// is the session's id, and a member of the session that the leader's exit
+/// re-parented out of the daemon's tree still carries it: this is what lets
+/// [`crate::request_origin`] recognise that member while no registry record
+/// names its leader (before publication, after a close or respawn removed
+/// the record, while an unconfirmed retry holds the leader's handle).
+///
+/// The controlling terminal cannot stand in: when a session leader exits,
+/// the kernel clears the controlling terminal of every member of its session
+/// (Linux `disassociate_ctty` → `session_clear_tty`), so the members this
+/// exists for no longer carry one.
+///
+/// An entry is kept while its pid can still only name this pane's session: a
+/// session's id stays out of reuse while any member of the session lives
+/// (Linux frees a pid only once no process, group or session uses it; XNU
+/// skips a pid that is a live group or session id). It is dropped once
+/// another process is seen holding the pid, or the pid is free and the
+/// session has no members left, after which nothing can carry the session.
 #[derive(Default)]
 struct PaneForks {
-    /// The pids of children refused after their fork. Each was killed with
-    /// its process group and reaped, but a process it had moved out of that
-    /// group still carries its session, so its pid stays a pane session
-    /// ([`crate::request_origin::PaneProcesses::ended`]). One per spawn
-    /// refused after its fork, which a shutdown or a fault causes.
-    abandoned: HashSet<u32>,
+    /// Leader pid → its start time as the fork returned
+    /// ([`crate::platform::proc::process_start_of`]), `None` where it could
+    /// not be read.
+    sessions: HashMap<u32, Option<u64>>,
 }
 
-/// One fork, from before it until the pane is published or the child is
-/// killed and reaped. Declared before the spawn's [`PtyGuard`], so on a
-/// refusal it drops after the guard has killed and reaped the child, and
-/// records the child in [`PaneForks::abandoned`].
-struct ForkMark<'a> {
-    forks: &'a Mutex<PaneForks>,
-    pid: Option<u32>,
-    published: bool,
-}
-
-impl<'a> ForkMark<'a> {
-    fn new(forks: &'a Mutex<PaneForks>) -> Self {
-        Self {
-            forks,
-            pid: None,
-            published: false,
-        }
-    }
-
-    /// The fork returned this child.
-    fn forked(&mut self, pid: Option<u32>) {
-        self.pid = pid;
-    }
-
-    /// The child's pane is in the registry's `agents`.
-    fn published(&mut self) {
-        self.published = true;
-    }
-}
-
-impl Drop for ForkMark<'_> {
-    fn drop(&mut self) {
-        if self.published {
-            return;
-        }
-        if let Some(pid) = self.pid {
-            self.forks
+impl PaneForks {
+    /// The fork returned this child, before anything can reap it.
+    fn record(forks: &Mutex<PaneForks>, pid: Option<u32>, started: Option<u64>) {
+        if let Some(pid) = pid {
+            forks
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .abandoned
-                .insert(pid);
+                .sessions
+                .insert(pid, started);
         }
     }
 }
@@ -16629,10 +16609,6 @@ impl AgentPtyRegistry {
             command: installed_command.as_deref().or(opts.command),
             ..opts
         };
-        // PRD #1790 (audit B1): until its pane is published the child is a
-        // pane to the person-only verbs because it descends from the daemon;
-        // this mark records it if the spawn is refused after its fork.
-        let mut fork_mark = ForkMark::new(&self.pane_forks);
         #[cfg(test)]
         {
             let pause = self.before_fork_pause.lock().unwrap().take();
@@ -16642,14 +16618,16 @@ impl AgentPtyRegistry {
             }
         }
         let guard = PtyGuard::new(spawn_with_dir(opts, dir)?);
-        fork_mark.forked(guard.pty.as_ref().and_then(|pty| pty.child.process_id()));
+        let child_pid = guard.pty.as_ref().and_then(|pty| pty.child.process_id());
         // PRD #1666 part 3, round 5-wake: before anything can reap the child,
         // so the pid is still its own, and outside the registry lock.
-        let child_started = guard
-            .pty
-            .as_ref()
-            .and_then(|pty| pty.child.process_id())
-            .and_then(crate::platform::proc::process_start_of);
+        let child_started = child_pid.and_then(crate::platform::proc::process_start_of);
+        // PRD #1790 (audit B1, round 4): the pane's session is recorded from
+        // here on, whatever happens to its record. Before this line the
+        // child cannot have been reaped, so a member of its session is
+        // recognised by its leader still being the daemon's child
+        // ([`crate::request_origin::classify_with`]).
+        PaneForks::record(&self.pane_forks, child_pid, child_started);
         #[cfg(test)]
         {
             let pause = self.publish_pause.lock().unwrap().take();
@@ -17122,7 +17100,6 @@ impl AgentPtyRegistry {
             self.auto_restore.publishing(pane, &id);
         }
         inner.agents.insert(id.clone(), agent);
-        fork_mark.published();
         self.held_display.notify_one();
         // PRD #1666 part 3, round 5-wake: a respawn's successor is published,
         // so the generation it lifted out was replaced, under the lock hold
@@ -20192,7 +20169,7 @@ impl AgentPtyRegistry {
     /// [`PaneProcesses::daemon`]: crate::request_origin::PaneProcesses::daemon
     pub fn pane_process_ids(&self) -> crate::request_origin::PaneProcesses {
         // (pid, started as spawned, whether the record says it exited)
-        let (records, abandoned) = {
+        let (records, forked) = {
             let inner = self.inner.lock();
             let records: Vec<(u32, Option<u64>, bool)> = inner
                 .agents
@@ -20206,15 +20183,15 @@ impl AgentPtyRegistry {
                     Some((pid, None, false))
                 }))
                 .collect();
-            let abandoned: Vec<u32> = self
+            let forked: Vec<(u32, Option<u64>)> = self
                 .pane_forks
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .abandoned
+                .sessions
                 .iter()
-                .copied()
+                .map(|(pid, started)| (*pid, *started))
                 .collect();
-            (records, abandoned)
+            (records, forked)
         };
         let mut panes = crate::request_origin::PaneProcesses {
             daemon: Some(std::process::id()),
@@ -20248,13 +20225,54 @@ impl AgentPtyRegistry {
                 }
             }
         }
-        for pid in abandoned {
-            // Killed and reaped: a process holding the pid now is another.
-            if matches!(
-                crate::platform::proc::probe_process(pid),
-                ProcessProbe::Absent | ProcessProbe::Unknown
-            ) {
-                panes.ended.insert(pid);
+        // PRD #1790 (audit B1, round 4): every pane leader this registry
+        // forked, published or not, its record removed or not ([`PaneForks`]).
+        // Matched as a session only: the session's members are what a
+        // missing record would otherwise hide.
+        let mut retired = Vec::new();
+        // One listing for every retained session whose leader is gone, read
+        // only when there is one.
+        let mut occupied: Option<Option<HashSet<u32>>> = None;
+        for (pid, started) in forked {
+            match (crate::platform::proc::probe_process_held(pid), started) {
+                // The leader itself, running or waiting to be reaped.
+                (ProcessProbe::Started(now), Some(then)) if now == then => {
+                    panes.ended.insert(pid);
+                }
+                // Another process holds the pid: the session emptied before
+                // it could be reissued, so no member is left to carry it.
+                (ProcessProbe::Started(_), Some(_)) => retired.push((pid, started)),
+                // Free: kept while the session has members, and while that
+                // cannot be read (fail closed).
+                (ProcessProbe::Absent, _) => {
+                    let occupied =
+                        occupied.get_or_insert_with(crate::platform::proc::sessions_with_members);
+                    if occupied
+                        .as_ref()
+                        .is_some_and(|sessions| !sessions.contains(&pid))
+                    {
+                        retired.push((pid, started));
+                    } else {
+                        panes.ended.insert(pid);
+                    }
+                }
+                // Cannot be told apart from a reissue: still matched as a
+                // session, which refuses at worst (fail closed).
+                (ProcessProbe::Started(_) | ProcessProbe::Exited | ProcessProbe::Unknown, _) => {
+                    panes.ended.insert(pid);
+                }
+            }
+        }
+        if !retired.is_empty() {
+            let mut forks = self
+                .pane_forks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            // Only the entry probed: a pane forked since may hold the pid.
+            for (pid, started) in retired {
+                if forks.sessions.get(&pid) == Some(&started) {
+                    forks.sessions.remove(&pid);
+                }
             }
         }
         // A pid both running and ended is running.

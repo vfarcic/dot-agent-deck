@@ -296,6 +296,30 @@ pub fn session_has_members(sid: u32) -> Option<bool> {
     session_has_members_in(sid, all_pids()?, running_session_of)
 }
 
+/// PRD #1790 (audit B1, round 4): every session that has a process that can
+/// still run, from one listing ([`session_has_members`] for many sessions at
+/// once). `None` when that cannot be established for every session: the
+/// list could not be read, or a listed process's session could not be read
+/// for any reason but the process having exited.
+pub fn sessions_with_members() -> Option<std::collections::HashSet<u32>> {
+    sessions_with_members_in(all_pids()?, running_session_of)
+}
+
+/// [`sessions_with_members`] over `pids`, with `session_of` as for
+/// [`session_has_members_in`].
+pub fn sessions_with_members_in(
+    pids: impl IntoIterator<Item = u32>,
+    session_of: impl Fn(u32) -> Option<Option<u32>>,
+) -> Option<std::collections::HashSet<u32>> {
+    let mut sessions = std::collections::HashSet::new();
+    for pid in pids {
+        if let Some(sid) = session_of(pid)? {
+            sessions.insert(sid);
+        }
+    }
+    Some(sessions)
+}
+
 /// Audit F4b/S3: the one definition of "a process that can still run" that
 /// a stop proof ([`session_members`]) and every later check of a session
 /// ([`session_has_members`]) share: a process that exists and has not exited
