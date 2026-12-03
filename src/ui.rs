@@ -2608,9 +2608,10 @@ impl RestartNotice {
     /// Audit B6: whether daemon process `process`'s automatic notice replaces
     /// the stopped agent `identity`: the agent was stopped by the restart
     /// into that process. An agent that ran under that process was stopped by
-    /// a later restart, which the notice does not speak for; when the restart
-    /// that stopped it is not known, any other process's notice replaces it,
-    /// as before.
+    /// a later restart, which the notice does not speak for. When the restart
+    /// that stopped it is not known, no notice replaces it: the agent stays
+    /// named, and the first `c` leaves it, rather than a notice that says
+    /// nothing of it hiding it (the re-audit's B6).
     fn superseded(identity: &StoppedIdentity, process: &str) -> bool {
         let ran_under = identity.process.as_deref();
         if ran_under == Some(process) {
@@ -2618,8 +2619,35 @@ impl RestartNotice {
         }
         match identity.into.as_deref() {
             Some(into) if Some(into) != ran_under => into == process,
-            _ => true,
+            _ => false,
         }
+    }
+
+    /// Audit B6: name the restart that stopped each agent whose restart was
+    /// not known when it joined, once the event stream has seen it
+    /// ([`crate::state::AppState::restart_successor`]): a pane that found its
+    /// deck restarted before the stream did.
+    fn learn_successors(
+        &mut self,
+        successor: impl Fn(&crate::daemon_client::Incarnation) -> crate::daemon_client::Incarnation,
+    ) {
+        for (identity, _) in &mut self.agents {
+            if identity.into.is_unnamed() || identity.into == identity.process {
+                let into = successor(&identity.process);
+                if !into.is_unnamed() {
+                    identity.into = into;
+                }
+            }
+        }
+    }
+
+    /// Whether an agent's restart is still to be learned
+    /// ([`Self::learn_successors`]).
+    fn awaits_successor(&self) -> bool {
+        self.agents.iter().any(|(identity, _)| {
+            !identity.process.is_unnamed()
+                && (identity.into.is_unnamed() || identity.into == identity.process)
+        })
     }
 
     /// The stopped agents no automatic notice replaces, which the notice
@@ -2722,10 +2750,11 @@ struct StoppedIdentity {
     key: Option<String>,
     agent: Option<String>,
     process: crate::daemon_client::Incarnation,
-    /// Audit B6: the daemon process the deck restarted into when the agent
-    /// was named stopped, as the event stream knew it then; unnamed, or the
-    /// agent's own process, when that was not known yet. Not part of which
-    /// agent this is ([`Self::same_agent`]).
+    /// Audit B6: the daemon process the restart that stopped the agent went
+    /// into, as the event stream saw that restart
+    /// ([`crate::state::AppState::restart_successor`]); unnamed, or the
+    /// agent's own process, while that is not known. Not part of which agent
+    /// this is ([`Self::same_agent`]).
     into: crate::daemon_client::Incarnation,
 }
 
@@ -5161,15 +5190,22 @@ fn process_restart_drops(
     // the controller's map. The event subscriber's own drops, queued in card
     // key order, are named before these, so when both report one restart the
     // notice's order is not one sort over all of them.
+    // Audit B6: an agent named before the stream saw its restart learns it
+    // once the stream has.
+    if let Some(notice) = ui
+        .restart_notice
+        .as_mut()
+        .filter(|notice| notice.awaits_successor())
+    {
+        let st = state.blocking_read();
+        notice.learn_successors(|process| st.restart_successor(process));
+    }
     let mut lost_panes = pane.panes_lost_to_restart();
     lost_panes.sort_by(|a, b| a.0.cmp(&b.0));
     if lost_panes.is_empty() && state.blocking_read().pending_restart_drops.is_empty() {
         return;
     }
     let mut dropped = state.blocking_write().take_restart_drops();
-    // Audit B6: the process the deck restarted into, as far as the stream
-    // knows it now.
-    let into = state.blocking_read().stream_incarnation.clone();
     // The local panes to drop: each lost to the restart, and each a dropped
     // card was attached through — its own process's pane under its pane id.
     let mut panes: Vec<String> = Vec::new();
@@ -5193,6 +5229,7 @@ fn process_restart_drops(
             .collect();
         for key in cards {
             if let Some(card) = st.sessions.remove(&key) {
+                let into = st.restart_successor(&card.incarnation);
                 dropped.push(crate::state::RestartDroppedCard {
                     key,
                     held: true,
@@ -5201,6 +5238,7 @@ fn process_restart_drops(
                     display_name: card.display_name,
                     agent_type: card.agent_type,
                     incarnation: card.incarnation,
+                    into,
                 });
             }
         }
@@ -5232,12 +5270,19 @@ fn process_restart_drops(
         } else {
             card.incarnation.clone()
         };
+        // Audit B6: the restart this drop was queued for, not the one the
+        // stream is on by now.
+        let into = if card.into.is_unnamed() {
+            state.blocking_read().restart_successor(&process)
+        } else {
+            card.into.clone()
+        };
         let identity = StoppedIdentity {
             pane: card.pane_id.clone(),
             key: card.pane_id.is_none().then(|| card.key.clone()),
             agent: card.agent_id.clone(),
             process,
-            into: into.clone(),
+            into,
         };
         let label = card
             .held
@@ -5269,13 +5314,15 @@ fn process_restart_drops(
         let (role, orchestration) = tab_manager
             .role_of_pane(pane_id)
             .map_or((None, None), |(role, name)| (Some(role), Some(name)));
+        let process = pane.pane_incarnation(pane_id).unwrap_or_default();
+        let into = state.blocking_read().restart_successor(&process);
         stopped.join(
             StoppedIdentity {
                 pane: Some(pane_id.clone()),
                 key: None,
                 agent: pane.pane_agent_id(pane_id),
-                process: pane.pane_incarnation(pane_id).unwrap_or_default(),
-                into: into.clone(),
+                process,
+                into,
             },
             crate::daemon_client::StoppedAgent {
                 label: ui
@@ -31935,7 +31982,11 @@ pub fn run_interrupted_work_seam(
                     key: None,
                     agent: Some(i.to_string()),
                     process: crate::daemon_client::Incarnation::from(Some("replaced".to_string())),
-                    into: crate::daemon_client::Incarnation::UNNAMED,
+                    // Stopped by the restart into the attached daemon, whose
+                    // automatic notice speaks for them (audit B6).
+                    into: crate::daemon_client::Incarnation::from(Some(
+                        INTERRUPTED_SEAM_FIRST_DAEMON.to_string(),
+                    )),
                 },
                 crate::daemon_client::StoppedAgent {
                     label: (*label).to_string(),
@@ -50789,6 +50840,136 @@ mod tests {
 
     fn plain(ch: char) -> KeyEvent {
         KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE)
+    }
+
+    /// Scenario: Process A's automatic result stays unread through a restart into B with automatic restore off, where beta starts. Beta's pane detects the next restart before the stream learns C; beta must be named in the footer and opened notice and survive dismissal of A's older result, including after the stream catches up.
+    #[spec("journal/restore/172")]
+    #[cfg(unix)]
+    #[test]
+    fn journal_restore_172_pane_loss_before_stream_preserves_later_stopped_agents() {
+        use crate::daemon_client::{Incarnation, restart_fixture::RestartingDaemon};
+        use crate::embedded_pane::{EmbeddedPaneController, PaneLostReason};
+        use tokio::sync::RwLock;
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let named = |p: &str| Incarnation::from(Some(p.to_string()));
+        let daemon = runtime.block_on(async { RestartingDaemon::spawn("process-b") });
+        let controller = Arc::new(
+            EmbeddedPaneController::new(daemon.path.clone(), runtime.handle().clone())
+                .with_protocol_gate(),
+        );
+        let pane = controller.create_pane(Some("cat"), None).unwrap();
+        let pc: Arc<dyn PaneController> = controller.clone();
+        let mut tab_manager = TabManager::new(pc.clone());
+        let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+        let mut ui = default_ui();
+        let mut notice = RestartNotice::default();
+        notice.follow_auto(
+            "process-a",
+            format!(
+                "{}: alpha.",
+                crate::interrupted_work::AUTO_RESTORE_CONVERSATIONS
+            ),
+        );
+        ui.restart_notice = Some(notice);
+        {
+            let mut st = state.blocking_write();
+            st.learn_stream_incarnation(named("process-a"));
+            st.learn_stream_incarnation(named("process-b"));
+            st.sessions.insert(
+                "beta-card".into(),
+                restart_card("beta-card", Some(&pane), "beta", "process-b"),
+            );
+        }
+        let before = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        assert!(
+            before.contains("alpha") && before.contains("beta"),
+            "control: alpha's unread notice and running beta are visible:\n{before}"
+        );
+        daemon.restart_as("process-c");
+        controller.mark_pane_lost_for_test(&pane, PaneLostReason::DeckRestarted);
+        // The real pane-loss path precedes the independent stream update.
+        process_restart_drops(&state, &*pc, &mut tab_manager, &mut ui);
+        let footer = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        restart_press(plain('a'), &mut ui, &*pc, &state, &mut tab_manager);
+        let overlay = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        restart_press(plain('c'), &mut ui, &*pc, &state, &mut tab_manager);
+        let dismissed = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        state
+            .blocking_write()
+            .learn_stream_incarnation(named("process-c"));
+        process_restart_drops(&state, &*pc, &mut tab_manager, &mut ui);
+        let caught_up = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        assert!(
+            footer.contains("beta")
+                && overlay.contains("beta")
+                && dismissed.contains("beta")
+                && caught_up.contains("beta"),
+            "pane-first restart detection must keep beta visible and preserve it across the first c; footer:\n{footer}\nopened notice:\n{overlay}\nafter first c:\n{dismissed}\nafter stream catch-up:\n{caught_up}"
+        );
+    }
+
+    /// Scenario: Beta stops in the B-to-C restart and gamma stops in C-to-D, with both drops queued before one render. D's automatic result for gamma must leave beta visibly stopped, and the first dismiss key must preserve beta after clearing the automatic results.
+    #[spec("journal/restore/173")]
+    #[test]
+    fn journal_restore_173_queued_restarts_preserve_each_stopped_agents_notice() {
+        use crate::daemon_client::Incarnation;
+        use tokio::sync::RwLock;
+
+        let named = |p: &str| Incarnation::from(Some(p.to_string()));
+        let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+        let pc: Arc<dyn PaneController> = Arc::new(CapturingPaneController::new());
+        let mut tab_manager = TabManager::new(pc.clone());
+        let mut ui = default_ui();
+        let mut notice = RestartNotice::default();
+        notice.follow_auto(
+            "process-a",
+            format!(
+                "{}: alpha.",
+                crate::interrupted_work::AUTO_RESTORE_CONVERSATIONS
+            ),
+        );
+        ui.restart_notice = Some(notice);
+        {
+            let mut st = state.blocking_write();
+            st.learn_stream_incarnation(named("process-b"));
+            st.sessions.insert(
+                "beta-card".into(),
+                restart_card("beta-card", None, "beta", "process-b"),
+            );
+            st.learn_stream_incarnation(named("process-c"));
+            st.sessions.insert(
+                "gamma-card".into(),
+                restart_card("gamma-card", None, "gamma", "process-c"),
+            );
+            st.learn_stream_incarnation(named("process-d"));
+        }
+        process_restart_drops(&state, &*pc, &mut tab_manager, &mut ui);
+        let stopped = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        assert!(
+            stopped.contains("beta") && stopped.contains("gamma"),
+            "control: both queued restarts name their stopped agents:\n{stopped}"
+        );
+        ui.restart_notice.as_mut().unwrap().follow_auto(
+            "process-d",
+            format!(
+                "{}: gamma.",
+                crate::interrupted_work::AUTO_RESTORE_CONVERSATIONS
+            ),
+        );
+        let footer = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        restart_press(plain('a'), &mut ui, &*pc, &state, &mut tab_manager);
+        let overlay = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        restart_press(plain('c'), &mut ui, &*pc, &state, &mut tab_manager);
+        let dismissed = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        assert!(
+            footer.contains("beta") && overlay.contains("beta") && dismissed.contains("beta"),
+            "D's automatic result must not hide beta from the earlier B-to-C restart or erase it on the first c; footer:\n{footer}\nopened notice:\n{overlay}\nafter first c:\n{dismissed}"
+        );
     }
 
     /// Scenario: Process B's automatic restore of alpha remains unread while beta runs, then a restart with automatic restore off stops beta under process C. The footer and opened notice must name beta beside alpha's earlier result, and dismissing the older result must leave the later stopped-agent notice readable.
