@@ -1567,13 +1567,8 @@ fn plan(
                     .push(left_for(agent, RestoreReason::NoLaunchRecord));
                 continue;
             };
-            // Review N3/K1: the same check the forecast makes.
-            if let Some(agent_type) = agent.agent_type.as_ref()
-                && crate::agent_registry::command_prompts(agent_type, record.command.as_deref())
-            {
-                status
-                    .outcomes
-                    .push(left_for(agent, RestoreReason::CommandPrompt));
+            if let Some(reason) = left_out_of_plan(agent, record) {
+                status.outcomes.push(left_for(agent, reason));
                 continue;
             }
             // The forecast counts slots by the same checks
@@ -2166,9 +2161,9 @@ pub fn forecast_batch(basis: &ForecastBasis<'_>, attempts: &[AttemptId]) -> Vec<
         )
     };
     // The limit counts what the plan counts: an agent the plan takes a slot
-    // for but whose restore then refuses (an unknown old process, or one
-    // started outside the launcher, which the plan does not read) still
-    // pushes later ones past the limit.
+    // for but whose restore then refuses (an unknown old process, which the
+    // plan does not read) still pushes later ones past the limit. One started
+    // outside the launcher takes none: the plan leaves it out.
     let slots = forecasts
         .iter()
         .zip(attempts)
@@ -2197,9 +2192,29 @@ fn takes_plan_slot(agent: &crate::interrupted_work::ItemAgent, launches: &[Launc
     let Some(record) = launches.iter().find(|r| r.attempt == agent.attempt) else {
         return false;
     };
-    !agent.agent_type.as_ref().is_some_and(|agent_type| {
+    left_out_of_plan(agent, record).is_none()
+}
+
+/// Why the plan leaves out `agent`, whose launch record is `record`, once it
+/// would otherwise restore it, or `None`:
+/// - review N3/K1: its command gives it a task, the same check the forecast
+///   makes;
+/// - PRD #1790 PR C (decisions S4, D3): it was started outside the deck's
+///   launcher, so its recorded command would run past the shim and start it
+///   blank rather than in its conversation. It stays listed, as its card and
+///   the forecast say.
+fn left_out_of_plan(
+    agent: &crate::interrupted_work::ItemAgent,
+    record: &LaunchRecord,
+) -> Option<RestoreReason> {
+    if agent.agent_type.as_ref().is_some_and(|agent_type| {
         crate::agent_registry::command_prompts(agent_type, record.command.as_deref())
-    })
+    }) {
+        return Some(RestoreReason::CommandPrompt);
+    }
+    record
+        .outside_launcher
+        .then_some(RestoreReason::OutsideLauncher)
 }
 
 /// The daemon's forecast for each of its agents, by agent id. Blocking.
@@ -3035,6 +3050,33 @@ mod tests {
         };
         let forecasts = forecast_batch(&basis, &[attempt(1), attempt(2)]);
         assert!(forecasts.iter().all(|f| *f == ComesBack::conversation()));
+    }
+
+    /// Scenario: the automatic plan leaves out an agent whose launch record says it was started outside the deck's launcher, for that reason, and counts no startup slot for it, as the forecast says; an unwarned agent is planned and takes a slot, and a command prompt is still left out for its own reason first.
+    #[test]
+    fn a_launcher_warned_agent_is_left_out_of_the_plan_and_takes_no_slot() {
+        let mut launches = launches_of(1..=2).records;
+        launches[0].outside_launcher = true;
+        let agent = |n: u64| crate::interrupted_work::ItemAgent {
+            attempt: attempt(n),
+            name: None,
+            agent_type: Some(AgentType::ClaudeCode),
+            role: None,
+            folder: Some("/w".into()),
+            restore: RestoreVerdict::Resume,
+        };
+        assert_eq!(
+            left_out_of_plan(&agent(1), &launches[0]),
+            Some(RestoreReason::OutsideLauncher)
+        );
+        assert!(!takes_plan_slot(&agent(1), &launches));
+        assert_eq!(left_out_of_plan(&agent(2), &launches[1]), None);
+        assert!(takes_plan_slot(&agent(2), &launches));
+        launches[0].command = Some("claude 'do the task'".into());
+        assert_eq!(
+            left_out_of_plan(&agent(1), &launches[0]),
+            Some(RestoreReason::CommandPrompt)
+        );
     }
 
     /// Scenario: an agent whose launch record says it was started outside the deck's launcher is forecast not to come back, for that reason, as its card says; another agent's record changes nothing, and an older client reads the new reason as unknown.

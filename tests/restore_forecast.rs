@@ -317,10 +317,10 @@ async fn journal_restore_147_a_captured_clear_cannot_hide_a_newer_warning_on_dis
     );
 }
 
-/// Scenario: Forecast 65 eligible standalone conversations, then mark the earliest agent as started outside the launcher. Startup still counts that agent toward its 64-slot limit, so the forecast must retain its over-limit refusal for the other 64 conversations.
+/// Scenario: Forecast 65 eligible standalone conversations, then mark the earliest agent as started outside the launcher. Startup leaves that agent out of its plan and spends no slot on it, so the other 64 conversations fit the 64-slot limit and are forecast to come back.
 #[spec("journal/restore/146")]
 #[test]
-fn journal_restore_146_a_warned_agent_still_counts_toward_the_startup_limit() {
+fn journal_restore_146_a_warned_agent_takes_no_startup_slot() {
     let fixture = Fixture::new();
     let attempts: Vec<_> = (1..=MAX_AUTO_RESTORE as u64 + 1)
         .map(|agent| fixture.add_agent(agent))
@@ -358,8 +358,8 @@ fn journal_restore_146_a_warned_agent_still_counts_toward_the_startup_limit() {
     );
     assert_eq!(
         &forecasts[1..],
-        vec![ComesBack::none(RestoreReason::AutoTooMany); MAX_AUTO_RESTORE],
-        "warning the first of 65 startup candidates must not turn the other 64 into promised conversation returns"
+        vec![ComesBack::conversation(); MAX_AUTO_RESTORE],
+        "the warned first of 65 startup candidates is left out of the plan, so the other 64 fit its limit"
     );
 }
 

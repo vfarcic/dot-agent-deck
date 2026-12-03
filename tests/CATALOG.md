@@ -1664,12 +1664,12 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** thread scheduling, hook attestation or attached-client event ordering; it orders the two persistence calls deterministically.
 - **Platform coverage:** mac+linux (Unix).
 
-##### journal/restore/146 — A launcher-warned candidate still counts toward startup's restore limit.
+##### journal/restore/146 — A launcher-warned candidate takes no slot of startup's restore limit.
 
 - **Layer:** in-process state integration, fast tier (`tests/restore_forecast.rs`).
 - **Agent:** 65 synthetic journalled standalone Claude conversations; no process spawned.
-- **Asserts:** the batch forecast retains `auto-too-many` for the other 64 startup candidates after the first candidate is marked `outside-launcher`, matching the startup planner's slot accounting. An unwarned 65-candidate batch is the positive control.
-- **Does not assert:** which agents startup restores or any change to planner eligibility.
+- **Asserts:** once the first of 65 startup candidates is marked `outside-launcher`, it forecasts no return for that reason and the other 64 forecast a conversation return, matching the startup planner, which leaves a warned agent out and spends no slot on it. An unwarned 65-candidate batch, all `auto-too-many`, is the positive control.
+- **Does not assert:** which agents startup actually restores (`journal/restore/149` does).
 - **Platform coverage:** mac+linux (Unix).
 
 ##### journal/restore/147 — A captured launch clear cannot hide a newer warning on disk.
@@ -1686,6 +1686,14 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Agent:** none; persisted standalone Devin and Claude launch records and conversation reports.
 - **Asserts:** 65 ordinary startup candidates exceed the 64-slot limit; when the earliest candidate is a non-resumable Devin with no pid or process start, its forecast stays `old-process-unknown` and the last conversation stays `auto-too-many`. At the 64-candidate boundary the other 63 conversations still forecast a return.
 - **Does not assert:** which agents automatic startup selects or actually restores; real agent execution, daemon startup or client rendering.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/149 — Automatic restore leaves a launcher-warned agent listed.
+
+- **Layer:** L2 headless `daemon serve` with the local forecast CLI, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic Claude launched by absolute path with a journalled valid conversation.
+- **Asserts:** after the forecast says `outside-launcher`, a restart with automatic restore on starts nothing for the agent, claims no plan slot for it, keeps it listed in Interrupted work, and reports a `not_restored` outcome with reason `outside-launcher`.
+- **Does not assert:** a person's manual Restore of the listed agent or the clients' rendering of the outcome.
 - **Platform coverage:** mac+linux (Unix).
 
 #### journal/compat

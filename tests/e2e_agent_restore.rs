@@ -2875,6 +2875,67 @@ fn journal_restore_141_the_forecast_agrees_with_the_launch_warning() {
     });
 }
 
+/// Scenario: Start an absolute-path Claude with a valid saved conversation, so the deck warns it was started outside its launcher, then restart the daemon with automatic restore on. The deck starts nothing for it: the agent stays listed in Interrupted work and the automatic restore's outcome names the launcher reason, as the forecast said before the restart.
+#[spec("journal/restore/149")]
+#[test]
+fn journal_restore_149_a_warned_agent_is_left_out_of_the_automatic_restore() {
+    let mut decks = Decks::start();
+    decks.restart_auto(&[]);
+    decks.auto_status("settled");
+    let name = "warned-restart-149";
+    let original = decks.start_pane_with(
+        name,
+        &decks.repo,
+        &common::capability_export_command(&format!(
+            "exec '{}' --model restore-synthetic",
+            decks.bin.join("claude").display()
+        )),
+    );
+    let attempt = string(&decks.attempt(&string(&original, "agent")), "attempt");
+    let forecast = RefCell::new(Value::Null);
+    assert!(
+        common::wait_until(common::child_boot_budget(), || {
+            let out = decks.person(&["daemon", "forecast", "--json"]);
+            *forecast.borrow_mut() = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+            forecast.borrow()["agents"]
+                .as_array()
+                .is_some_and(|agents| {
+                    agents.iter().any(|a| {
+                        a["id"] == original["agent"]
+                            && a["comes_back"]
+                                == json!({"kind":"none", "reason":"outside-launcher"})
+                    })
+                })
+        }),
+        "premise: the warned agent forecasts no return for the launcher reason: {}",
+        forecast.borrow()
+    );
+    decks.restart_auto(&[]);
+    let status = decks.auto_status("settled");
+    assert_eq!(
+        decks.starts(),
+        vec![original.clone()],
+        "automatic restore must not start an agent the forecast said would not come back: {status}"
+    );
+    assert!(
+        common::agent_records_on(&decks.live.attach_socket).is_empty(),
+        "nothing runs after the restart: {status}"
+    );
+    decks.item_for(&attempt);
+    let outcome = status["outcomes"]
+        .as_array()
+        .and_then(|outcomes| outcomes.iter().find(|o| o["attempt"] == attempt.as_str()))
+        .unwrap_or_else(|| panic!("the warned agent's outcome is reported: {status}"));
+    assert_eq!(outcome["outcome"], "not_restored", "{status}");
+    assert_eq!(outcome["reason"], "outside-launcher", "{status}");
+    assert!(
+        !status["claimed"]
+            .as_array()
+            .is_some_and(|claimed| claimed.contains(&json!(attempt))),
+        "the plan claims no slot for it: {status}"
+    );
+}
+
 /// Scenario: Observe a scripted Claude's named pane under an attached TUI, restart its daemon, and attach a fresh TUI to the replacement daemon. Open Interrupted work with I, press s to see the two restore choices without starting anything, then o to bring back the named pane with exactly the Restore-only note as its first inbox message.
 #[spec("journal/restore/015")]
 #[test]
