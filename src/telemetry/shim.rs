@@ -839,7 +839,7 @@ fn settle_request(
         let _ = publish(acks, token, &format!("{token}{REFUSED_SUFFIX}"), reason);
         return Err(RequestRefused);
     }
-    let (body, added) = applied(
+    let (body, added, witnessed) = applied(
         Applied {
             name,
             spec,
@@ -851,6 +851,12 @@ fn settle_request(
         },
         acks,
     );
+    // PR #2646 audit A2: an automatic restore whose log witness could not be
+    // prepared could never be confirmed, so the agent is not started; a
+    // person's runs, confirmed by a hook if at all.
+    if !witnessed && request.automatic {
+        return unable(request, prompts, false);
+    }
     match (spec, publish(acks, token, token, &body)) {
         (Some(spec), Ok(())) => Ok(spec.args(session).into_iter().chain(added).collect()),
         _ => unable(request, prompts, false),
@@ -890,18 +896,22 @@ struct Applied<'a> {
 /// With no environment read exactly, no file, a file that is not a regular
 /// one of this user, or a path that is not one line of UTF-8, the body is
 /// the program alone, nothing is added, and the restore is not confirmed
-/// from a file.
+/// from a file. The third value is `false` when that happened to a log
+/// witness ([`crate::agent_registry::WitnessSource::LogOption`]), which an
+/// automatic restore does not run without (PR #2646 audit A2); a log path
+/// is checked before anything is written to it.
 #[cfg(unix)]
 fn applied(
     resume: Applied<'_>,
     acks: &crate::platform::trusted_dir::TrustedDir,
-) -> (String, Vec<OsString>) {
+) -> (String, Vec<OsString>, bool) {
     use crate::agent_registry::WitnessSource;
     use std::os::unix::fs::MetadataExt as _;
     let name = resume.name;
     let plain = || (name.to_string(), Vec::new());
     let Some(witness) = resume.spec.and_then(|spec| spec.witness) else {
-        return plain();
+        let (body, added) = plain();
+        return (body, added, true);
     };
     let one_line = |path: &Path| {
         path.to_str()
@@ -919,15 +929,22 @@ fn applied(
                     .len();
                 Some(format!("{name}\n{text}\n{len}"))
             };
-            mark().map_or_else(plain, |body| (body, Vec::new()))
+            let (body, added) = mark().map_or_else(plain, |body| (body, Vec::new()));
+            (body, added, true)
         }
         WitnessSource::LogOption { option, given } => match given(resume.args) {
             Some(file) => {
                 let mark = || {
-                    let (path, (dev, ino)) = empty_user_log(Path::new(&file))?;
-                    Some(format!("{name}\n{}\n0 {dev} {ino}", one_line(&path)?))
+                    let path = absolute_log_path(Path::new(&file))?;
+                    // Checked before the file is touched (audit A2).
+                    let text = one_line(&path)?;
+                    let (dev, ino) = empty_user_log(&path)?;
+                    Some(format!("{name}\n{text}\n0 {dev} {ino}"))
                 };
-                mark().map_or_else(plain, |body| (body, Vec::new()))
+                match mark() {
+                    Some(body) => (body, Vec::new(), true),
+                    None => (name.to_string(), Vec::new(), false),
+                }
             }
             None => {
                 let file = format!("{}{LOG_SUFFIX}", resume.token);
@@ -939,43 +956,65 @@ fn applied(
                     let (dev, ino) = (meta.dev(), meta.ino());
                     Some((format!("{name}\n{text}\n0 {dev} {ino}"), path))
                 };
-                mark().map_or_else(plain, |(body, path)| {
-                    (body, vec![OsString::from(option), path.into_os_string()])
-                })
+                match mark() {
+                    Some((body, path)) => (
+                        body,
+                        vec![OsString::from(option), path.into_os_string()],
+                        true,
+                    ),
+                    None => (name.to_string(), Vec::new(), false),
+                }
             }
         },
     }
 }
 
-/// #2629: the log file the agent's own arguments name, `file` (relative to
-/// this process's directory, which the agent inherits), made ready for a
-/// resume's witness: created owner-only when it does not exist, then made
-/// empty, as `agy` 1.5.21 makes it when it starts, so no line from an
-/// earlier run is read as this one's. `None`, and the file left alone, when
-/// it is a link, not a regular file, not this user's, or writable by another
-/// account (PR #2632 review), which could write the line that confirms.
+/// #2629: `file`, the log the agent's own arguments name, as an absolute
+/// path: relative to this process's directory, which the agent inherits.
 #[cfg(unix)]
-fn empty_user_log(file: &Path) -> Option<(PathBuf, (u64, u64))> {
-    use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
-    let path = if file.is_absolute() {
-        file.to_path_buf()
+fn absolute_log_path(file: &Path) -> Option<PathBuf> {
+    if file.is_absolute() {
+        Some(file.to_path_buf())
     } else {
-        std::env::current_dir().ok()?.join(file)
+        Some(std::env::current_dir().ok()?.join(file))
+    }
+}
+
+/// #2629: the log file the agent's own arguments name, at the absolute
+/// `path` ([`absolute_log_path`]), made ready for a resume's witness:
+/// created owner-only when it does not exist, then made empty, as `agy`
+/// 1.5.21 makes it when it starts, so no line from an earlier run is read as
+/// this one's. `None`, and the file left alone, when it is a link, not a
+/// regular file, not this user's, or writable by another account (PR #2632
+/// review), which could write the line that confirms; what is already there
+/// is checked before it is opened for writing (PR #2646 audit A2), and the
+/// file opened is checked again before it is emptied.
+#[cfg(unix)]
+fn empty_user_log(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::{MetadataExt as _, OpenOptionsExt as _};
+    // SAFETY: `getuid` has no preconditions and cannot fail.
+    let usable = |meta: &std::fs::Metadata| {
+        meta.is_file() && meta.uid() == unsafe { libc::getuid() } && meta.mode() & 0o022 == 0
     };
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if !usable(&meta) => return None,
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return None,
+    }
     let log = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .mode(0o600)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(&path)
+        .open(path)
         .ok()?;
     let meta = log.metadata().ok()?;
-    // SAFETY: `getuid` has no preconditions and cannot fail.
-    if !meta.is_file() || meta.uid() != unsafe { libc::getuid() } || meta.mode() & 0o022 != 0 {
+    if !usable(&meta) {
         return None;
     }
     log.set_len(0).ok()?;
-    Some((path, (meta.dev(), meta.ino())))
+    Some((meta.dev(), meta.ino()))
 }
 
 /// #2492: the witness file and its length at the agent's start, as the
@@ -2508,6 +2547,70 @@ mod tests {
             ack_witness(&acks, "auto-token").map(|(path, _)| path),
             Some(log)
         );
+    }
+
+    /// PR #2646 audit A2: an automatic Antigravity resume whose log witness
+    /// cannot be prepared (a log another account can write, a link, a path
+    /// that is not one line) runs nothing and leaves the file as it was,
+    /// publishing no resume; a person's restore of the same command keeps its
+    /// fallback, the resume without the witness.
+    #[test]
+    fn an_automatic_agy_resume_without_its_witness_runs_nothing() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let request = |f: &Fixture, automatic: bool| {
+            executable(&f.real.join("agy"));
+            let mut request = resume_env("agy", RESUME_ID, "auto-token");
+            if automatic {
+                request.insert(RESUME_AUTOMATIC_ENV.into(), "1".into());
+            }
+            request
+        };
+        type MakeLog = fn(&Path) -> PathBuf;
+        let cases: [(&str, MakeLog); 3] = [
+            ("shared", |dir| {
+                let shared = dir.join("shared.log");
+                std::fs::write(&shared, "kept\n").unwrap();
+                std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o664)).unwrap();
+                shared
+            }),
+            ("link", |dir| {
+                let target = dir.join("target.log");
+                std::fs::write(&target, "kept\n").unwrap();
+                let link = dir.join("link.log");
+                std::os::unix::fs::symlink(&target, &link).unwrap();
+                link
+            }),
+            ("two lines", |dir| {
+                let odd = dir.join("odd\nname.log");
+                std::fs::write(&odd, "kept\n").unwrap();
+                odd
+            }),
+        ];
+        for (case, make) in cases {
+            let f = fixture();
+            let log = make(&f.telemetry);
+            let args = ["--log-file", log.to_str().unwrap()];
+            let read = || std::fs::read(&log).unwrap();
+            assert_eq!(
+                f.plan("agy", &args, &request(&f, true)),
+                Err(Refused::Withheld),
+                "{case}"
+            );
+            assert_eq!(read(), b"kept\n", "{case}: left as it was");
+            let acks = open_acks(&f.shim, true).unwrap();
+            assert_ne!(ack_state(&acks, "auto-token"), AckState::Resumed, "{case}");
+
+            let f = fixture();
+            let log = make(&f.telemetry);
+            let args = ["--log-file", log.to_str().unwrap()];
+            let planned = f.plan("agy", &args, &request(&f, false)).unwrap();
+            assert_eq!(
+                planned.args[..2],
+                os(&["--conversation", RESUME_ID])[..],
+                "{case}: a person's restore still resumes"
+            );
+            assert_eq!(std::fs::read(&log).unwrap(), b"kept\n", "{case}");
+        }
     }
 
     /// PRD #1790 stage 3 (audit S3): a minted token names its expiry; one past
