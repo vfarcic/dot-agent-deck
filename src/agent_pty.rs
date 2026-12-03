@@ -21316,15 +21316,17 @@ impl AgentPtyRegistry {
     /// PRD #1790 PR C: take what a hook line of the agent `id` — attested to
     /// that generation's token — says of its launch (`shimmed`, from
     /// [`crate::launch_mark::launch_from_line`]) for an event `reported` by
-    /// that agent type ([`crate::launch_mark::LaunchCheck::observe`]). Answers
-    /// the notice to broadcast when this decided the generation's check, and
-    /// `None` otherwise: an unknown or exited id, a check already decided or
-    /// not expected, or a report that decides nothing.
+    /// that agent type, standing at `boundary` of the agent process's launch
+    /// ([`crate::launch_mark::LaunchCheck::observe`]). Answers the notice to
+    /// broadcast when this decided a launch or changed or ended its warning,
+    /// and `None` otherwise: an unknown or exited id, a check not expected, or
+    /// a report that changes nothing.
     pub fn note_launch_evidence(
         &self,
         id: &str,
         reported: &AgentType,
         shimmed: Option<bool>,
+        boundary: crate::launch_mark::LaunchBoundary,
     ) -> Option<crate::launch_mark::RestoreWarningNotice> {
         let mut inner = self.inner.lock();
         let agent = inner.agents.get_mut(id)?;
@@ -21334,7 +21336,7 @@ impl AgentPtyRegistry {
         let spawned_as = agent.spawn_agent_type.clone();
         if !agent
             .launch_check
-            .observe(spawned_as.as_ref(), reported, shimmed)
+            .observe(spawned_as.as_ref(), reported, shimmed, boundary)
         {
             return None;
         }

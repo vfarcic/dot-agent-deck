@@ -56,6 +56,11 @@ struct ClaudeCodeHookInput {
     // shape must cost this field, not the whole event.
     #[serde(default, rename = "agent_id", deserialize_with = "lenient_string")]
     subagent_id: Option<String>,
+    // PRD #1790 PR C: Claude Code's `SessionEnd` `reason`, of which only
+    // `"clear"` is forwarded (`crate::event::CLEAR_SESSION_END_METADATA_KEY`).
+    // Lenient for the same reason as `source`.
+    #[serde(default, deserialize_with = "lenient_string")]
+    reason: Option<String>,
     #[serde(flatten)]
     _extra: HashMap<String, Value>,
 }
@@ -2440,6 +2445,7 @@ fn build_event_typed_with_version(
         notification_type,
         turn_id,
         subagent_id,
+        reason,
         _extra: extra,
     } = input;
 
@@ -2603,6 +2609,19 @@ fn build_event_typed_with_version(
     {
         metadata.insert(
             crate::event::CLEAR_SESSION_START_METADATA_KEY.to_string(),
+            crate::event::CLEAR_SESSION_START_METADATA_VALUE.to_string(),
+        );
+    }
+
+    // PRD #1790 PR C: likewise the `SessionEnd` of `/clear`, whose process
+    // goes on, so the daemon does not take it for the agent's exit. Only the
+    // `"clear"` reason is forwarded, and only for Claude Code.
+    if event_type == EventType::SessionEnd
+        && agent_type == AgentType::ClaudeCode
+        && reason.as_deref() == Some(crate::event::CLEAR_SESSION_START_METADATA_VALUE)
+    {
+        metadata.insert(
+            crate::event::CLEAR_SESSION_END_METADATA_KEY.to_string(),
             crate::event::CLEAR_SESSION_START_METADATA_VALUE.to_string(),
         );
     }
@@ -6996,6 +7015,32 @@ mod tests {
              when source is \"clear\": {:?}",
             non_claude_code.metadata
         );
+    }
+
+    /// Scenario: Claude Code's `SessionEnd` with `reason: "clear"` carries the clear-end key, while an end for any other reason, a `reason` on another event, and a non-Claude agent's clear end carry none.
+    #[test]
+    fn clear_session_end_reason_forwards_narrowly() {
+        let payload = |event: &str, reason: Option<&str>| ClaudeCodeHookInput {
+            session_id: "clear-pane-1".into(),
+            hook_event_name: event.into(),
+            reason: reason.map(str::to_string),
+            ..Default::default()
+        };
+        let key = crate::event::CLEAR_SESSION_END_METADATA_KEY;
+        let cleared = build_event(payload("SessionEnd", Some("clear"))).unwrap();
+        assert_eq!(cleared.metadata.get(key).map(String::as_str), Some("clear"));
+        for (event, reason) in [
+            ("SessionEnd", Some("prompt_input_exit")),
+            ("SessionEnd", Some("logout")),
+            ("SessionEnd", None),
+            ("Stop", Some("clear")),
+        ] {
+            let built = build_event(payload(event, reason)).unwrap();
+            assert!(!built.metadata.contains_key(key), "{event} {reason:?}");
+        }
+        let codex =
+            build_event_typed(payload("SessionEnd", Some("clear")), AgentType::Codex).unwrap();
+        assert!(!codex.metadata.contains_key(key));
     }
 
     /// Sets `DOT_AGENT_DECK_PANE_ID` for the duration of `f`, under

@@ -1464,8 +1464,12 @@ impl SessionState {
     /// PRD #1790 PR C: why this agent will not come back after a restart, as
     /// the daemon decided from its launch — the reason alone; the card puts
     /// [`crate::launch_mark::RESTORE_WARNING_LEAD`] in front of it.
-    pub fn restore_warning(&self) -> Option<&str> {
-        self.recent_events.iter().rev().find_map(restore_warning_of)
+    pub fn restore_warning(&self) -> Option<String> {
+        self.recent_events
+            .iter()
+            .rev()
+            .find_map(restore_warning_of)
+            .map(str::to_string)
     }
 
     /// PRD #1666 part 3 (Q35, core §7): the row saying the deck holds what
@@ -7682,7 +7686,7 @@ fn restore_warning_of(event: &AgentEvent) -> Option<&str> {
 /// inbox entry ([`set_card_inbox`]).
 pub(crate) fn set_card_restore_warning(session: &mut SessionState, warning: Option<&str>) {
     let warning = warning.and_then(crate::launch_mark::display_reason);
-    if session.restore_warning() == warning.as_deref() {
+    if session.restore_warning() == warning {
         return;
     }
     let held = held_background(session);
@@ -15382,6 +15386,18 @@ impl AppState {
                 .get(&event.session_id)
                 .and_then(|session| session.delivery_notice())
                 .map(str::to_string);
+            // PRD #1790 PR C: the ending card's restore warning. It belongs to
+            // the agent's launch, not to its conversation: a `/clear` ends one
+            // conversation and starts the next in the same process, and the
+            // daemon clears the warning itself when the launch ends.
+            let ended_warning = self
+                .sessions
+                .get(&event.session_id)
+                .filter(|session| {
+                    session.agent_id.is_some()
+                        && (event.agent_id.is_none() || event.agent_id == session.agent_id)
+                })
+                .and_then(SessionState::restore_warning);
             // Issue #1678 (R2): the ending spawn's card's newest background copy,
             // scoped to that spawn, so the placeholder restored below can keep
             // the replay barrier (see the restore).
@@ -15448,6 +15464,15 @@ impl AppState {
                 {
                     placeholder.status = SessionStatus::Error;
                     push_delivery_notice_carrier(placeholder, notice);
+                }
+                // PRD #1790 PR C: the same agent's placeholder keeps its launch's
+                // restore warning, for the next conversation's card.
+                if let Some(warning) = ended_warning.as_deref()
+                    && let Some(placeholder) = self.sessions.get_mut(&placeholder_id)
+                    && placeholder.agent_id.is_some()
+                    && placeholder.agent_id == agent_id_of_ended
+                {
+                    set_card_restore_warning(placeholder, Some(warning));
                 }
                 // Issue #1678 (R2): the same spawn's restored placeholder holds
                 // the ending card's newest copy, so an older snapshot or frame
@@ -17498,6 +17523,68 @@ mod tests {
             Some("successor"),
             "a far-future launcher-origin start naming the old session must not roll a genuine successor backward"
         );
+    }
+
+    fn restore_frame(session: &str, event_type: EventType, secs: i64) -> AgentEvent {
+        AgentEvent {
+            session_id: session.to_string(),
+            agent_type: AgentType::ClaudeCode,
+            event_type,
+            tool_name: None,
+            tool_detail: None,
+            cwd: None,
+            timestamp: DateTime::<Utc>::UNIX_EPOCH + chrono::TimeDelta::seconds(secs),
+            user_prompt: None,
+            metadata: Default::default(),
+            pane_id: Some("pane".into()),
+            agent_id: Some("agent".into()),
+            agent_version: None,
+            schema_version: None,
+            live_target: None,
+            background: None,
+            background_revision: None,
+        }
+    }
+
+    /// Scenario: a warned card's agent clears its conversation — an end, then a start of a new conversation from the same agent — and the new conversation's card still carries the launch's restore warning; a warning the daemon then clears goes.
+    #[test]
+    fn a_conversation_reset_keeps_the_restore_warning() {
+        let mut state = AppState::default();
+        state.register_pane("pane".to_string());
+        state.apply_event(restore_frame("first", EventType::SessionStart, 1));
+        let notice = |warning: Option<&str>| crate::launch_mark::RestoreWarningNotice {
+            pane_id: "pane".into(),
+            agent_id: "agent".into(),
+            restore_warning: warning.map(str::to_string),
+        };
+        let reason = crate::launch_mark::OUTSIDE_LAUNCHER_REASON;
+        state.apply_restore_warning(&notice(Some(reason)));
+        assert_eq!(
+            state.sessions["first"].restore_warning().as_deref(),
+            Some(reason)
+        );
+        state.apply_event(restore_frame("first", EventType::SessionEnd, 2));
+        let mut start = restore_frame("second", EventType::SessionStart, 3);
+        start.metadata.insert(
+            crate::event::CLEAR_SESSION_START_METADATA_KEY.to_string(),
+            crate::event::CLEAR_SESSION_START_METADATA_VALUE.to_string(),
+        );
+        state.apply_event(start);
+        let card = |state: &AppState| {
+            state
+                .sessions
+                .values()
+                .find(|s| s.agent_type == AgentType::ClaudeCode)
+                .map(SessionState::restore_warning)
+        };
+        assert_eq!(
+            card(&state),
+            Some(Some(reason.to_string())),
+            "{:?}",
+            state.sessions.keys()
+        );
+        state.apply_restore_warning(&notice(None));
+        assert_eq!(card(&state), Some(None));
     }
 
     /// Issue #424 D3: a daemon-authored delivery report annotates a card and

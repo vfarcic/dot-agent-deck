@@ -9803,7 +9803,10 @@ async fn run_hook_loop_with_limits(
                             // PRD #1790 PR C: what this line says of its
                             // agent's launch, read off the line like the
                             // stamp, and only from a report attested to its
-                            // generation. Decided before the event is
+                            // generation. Each agent process in the pane is
+                            // its own launch: its start decides afresh and
+                            // its exit clears the decision, while `/clear`
+                            // is neither. Decided before the event is
                             // applied, so a client that lists the agents in
                             // answer to it sees the decision on the record.
                             let launch_notice = if unproven {
@@ -9814,6 +9817,7 @@ async fn run_hook_loop_with_limits(
                                         owner,
                                         &event.agent_type,
                                         crate::launch_mark::launch_from_line(&line),
+                                        crate::launch_mark::LaunchBoundary::of(&event),
                                     )
                                 })
                             };

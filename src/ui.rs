@@ -27341,7 +27341,7 @@ fn render_session_card(
     if !is_placeholder && let Some(reason) = session.restore_warning() {
         wrapped_warning = Some(attention.len());
         attention.push((
-            crate::launch_mark::restore_warning_text(reason),
+            crate::launch_mark::restore_warning_text(&reason),
             Style::default().fg(palette::status_color(&SessionStatus::Blocked)),
         ));
     }

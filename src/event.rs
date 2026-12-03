@@ -1002,6 +1002,16 @@ pub const CLEAR_SESSION_START_METADATA_KEY: &str = "session_start_source";
 /// was caused by the user running `/clear`".
 pub const CLEAR_SESSION_START_METADATA_VALUE: &str = "clear";
 
+/// PRD #1790 PR C: `AgentEvent.metadata` key marking a Claude Code
+/// `SessionEnd` that ended a conversation the same process goes on from —
+/// Claude Code's `reason: "clear"` — so the daemon does not read it as the
+/// agent's exit ([`crate::launch_mark::LaunchBoundary`]). Carries
+/// [`CLEAR_SESSION_START_METADATA_VALUE`] and nothing else, on `SessionEnd`
+/// only; every other `reason` stays dropped. Additive, like
+/// [`CLEAR_SESSION_START_METADATA_KEY`]: an older hook CLI omits it and the
+/// daemon reads the end as an exit.
+pub const CLEAR_SESSION_END_METADATA_KEY: &str = "session_end_reason";
+
 /// PRD #1666 part 3, round 5-wake (plan rev 2 §6): on the wrapper's final
 /// event, its Idle or Error at its child's exit, how the wrapped command
 /// ended: its exit code (`"0"`, `"2"`), `"signal:<n>"` for a signal, or

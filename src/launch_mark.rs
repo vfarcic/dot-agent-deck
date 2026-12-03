@@ -192,16 +192,58 @@ pub fn launch_from_line(line: &str) -> Option<bool> {
     map.get(LAUNCH_LINE_KEY)?.as_bool()
 }
 
-/// What the daemon expects of one spawn's launch, and what it decided.
+/// Where a report stands in the life of the agent process that sent it, as
+/// far as its event says ([`LaunchBoundary::of`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LaunchBoundary {
+    /// The agent process started: a `SessionStart` that is not the same
+    /// process's `/clear`. Its report decides the launch afresh.
+    Started,
+    /// The agent process ended: a `SessionEnd` that is not the same process's
+    /// `/clear`. The launch's decision goes with it.
+    Ended,
+    /// Any other report, a conversation reset by `/clear` among them: within
+    /// the launch.
+    Within,
+}
+
+impl LaunchBoundary {
+    /// The boundary `event` marks. A subagent's report never marks one, nor
+    /// does Claude Code's `/clear`, which ends a conversation and starts the
+    /// next in the same process ([`crate::event::CLEAR_SESSION_START_METADATA_KEY`],
+    /// [`crate::event::CLEAR_SESSION_END_METADATA_KEY`]).
+    pub fn of(event: &crate::event::AgentEvent) -> Self {
+        use crate::event::{
+            CLEAR_SESSION_END_METADATA_KEY, CLEAR_SESSION_START_METADATA_KEY,
+            CLEAR_SESSION_START_METADATA_VALUE, EventType,
+        };
+        if event.is_from_subagent() {
+            return Self::Within;
+        }
+        let cleared = |key: &str| {
+            event.metadata.get(key).map(String::as_str) == Some(CLEAR_SESSION_START_METADATA_VALUE)
+        };
+        match event.event_type {
+            EventType::SessionStart if !cleared(CLEAR_SESSION_START_METADATA_KEY) => Self::Started,
+            EventType::SessionEnd if !cleared(CLEAR_SESSION_END_METADATA_KEY) => Self::Ended,
+            _ => Self::Within,
+        }
+    }
+}
+
+/// What the daemon expects of the agent launches in one spawn, and what it
+/// decided of the current one. A spawn is a pane's PTY: a shell in it can run
+/// one agent after another, and each launch is decided on its own.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum LaunchCheck {
     /// Nothing is expected: no warning, whatever the agent reports.
     #[default]
     Unchecked,
-    /// An ordinary spawn with the shim first on its `PATH`: the first report
-    /// that carries evidence decides.
+    /// An ordinary spawn with the shim first on its `PATH`, with no agent
+    /// launch decided: the next report that carries evidence decides.
     Awaiting,
-    /// Decided: `Some` is the reason the agent will not come back.
+    /// The current launch, decided: `Some` is the reason the agent will not
+    /// come back.
     Decided(Option<String>),
 }
 
@@ -245,27 +287,44 @@ impl LaunchCheck {
     }
 
     /// Take a report of the agent `reported`, from the spawn started as
-    /// `spawned_as` (`None`: not said), carrying `shimmed` ([`launch_from_line`]).
-    /// Answers whether this decided the check. Only an agent the deck can
-    /// resume decides it, and only the one the spawn was started as when it
-    /// said: another agent it starts reports under the same pane.
+    /// `spawned_as` (`None`: not said), carrying `shimmed` ([`launch_from_line`])
+    /// and standing at `boundary` of its launch. Answers whether clients must
+    /// hear of it: a launch was decided, or its warning changed or ended.
+    ///
+    /// Only an agent the deck can resume moves the check, and only the one the
+    /// spawn was started as when it said: another agent it starts reports
+    /// under the same pane. A launch is decided by its first report carrying
+    /// evidence, again by its [`LaunchBoundary::Started`] report — a new
+    /// process in the same pane — and forgotten at its
+    /// [`LaunchBoundary::Ended`] one; a conversation reset in the same process
+    /// changes nothing.
     pub fn observe(
         &mut self,
         spawned_as: Option<&AgentType>,
         reported: &AgentType,
         shimmed: Option<bool>,
+        boundary: LaunchBoundary,
     ) -> bool {
-        if *self != Self::Awaiting {
+        if *self == Self::Unchecked
+            || resume_program(reported).is_none()
+            || spawned_as.is_some_and(|s| s != reported)
+        {
             return false;
         }
-        let Some(shimmed) = shimmed else {
-            return false;
+        let before = std::mem::replace(self, Self::Awaiting);
+        *self = match (boundary, before.clone(), shimmed) {
+            (LaunchBoundary::Ended, _, _) => Self::Awaiting,
+            (LaunchBoundary::Within, Self::Decided(decided), _) => Self::Decided(decided),
+            (_, _, None) => Self::Awaiting,
+            (_, _, Some(shimmed)) => {
+                Self::Decided((!shimmed).then(|| OUTSIDE_LAUNCHER_REASON.to_string()))
+            }
         };
-        if resume_program(reported).is_none() || spawned_as.is_some_and(|s| s != reported) {
-            return false;
+        match (&before, &*self) {
+            (before, after) if before == after => false,
+            (_, Self::Decided(_)) => true,
+            (before, _) => before.warning().is_some(),
         }
-        *self = Self::Decided((!shimmed).then(|| OUTSIDE_LAUNCHER_REASON.to_string()));
-        true
     }
 
     /// The reason the agent will not come back after a restart, if decided so.
@@ -425,29 +484,140 @@ mod tests {
         }
     }
 
-    /// Scenario: an awaiting check is decided by the first report of the spawned agent that carries evidence: unshimmed warns, shimmed does not, and neither changes afterwards. A report without the key, of another agent type, or of an agent the deck cannot resume decides nothing.
+    /// Scenario: an awaiting check is decided by the first report of the spawned agent that carries evidence: unshimmed warns, shimmed does not, and later reports of the same launch change neither. A report without the key, of another agent type, or of an agent the deck cannot resume decides nothing.
     #[test]
     fn the_first_evidence_of_the_spawned_agent_decides() {
+        let within = LaunchBoundary::Within;
         let claude = AgentType::ClaudeCode;
         let mut check = LaunchCheck::Awaiting;
-        assert!(!check.observe(Some(&claude), &claude, None));
-        assert!(!check.observe(Some(&claude), &AgentType::Codex, Some(false)));
-        assert!(!check.observe(None, &AgentType::Devin, Some(false)));
+        assert!(!check.observe(Some(&claude), &claude, None, within));
+        assert!(!check.observe(Some(&claude), &AgentType::Codex, Some(false), within));
+        assert!(!check.observe(None, &AgentType::Devin, Some(false), within));
         assert_eq!(check, LaunchCheck::Awaiting);
-        assert!(check.observe(Some(&claude), &claude, Some(false)));
+        assert!(check.observe(Some(&claude), &claude, Some(false), within));
         assert_eq!(check.warning(), Some(OUTSIDE_LAUNCHER_REASON));
-        assert!(!check.observe(Some(&claude), &claude, Some(true)));
+        assert!(!check.observe(Some(&claude), &claude, Some(true), within));
         assert_eq!(check.warning(), Some(OUTSIDE_LAUNCHER_REASON));
 
         let mut shimmed = LaunchCheck::Awaiting;
-        assert!(shimmed.observe(None, &claude, Some(true)));
+        assert!(shimmed.observe(None, &claude, Some(true), within));
         assert_eq!(shimmed.warning(), None);
-        assert!(!shimmed.observe(None, &claude, Some(false)));
+        assert!(!shimmed.observe(None, &claude, Some(false), within));
         assert_eq!(shimmed.warning(), None);
 
         let mut unchecked = LaunchCheck::Unchecked;
-        assert!(!unchecked.observe(None, &claude, Some(false)));
+        for boundary in [within, LaunchBoundary::Started, LaunchBoundary::Ended] {
+            assert!(!unchecked.observe(None, &claude, Some(false), boundary));
+        }
         assert_eq!(unchecked.warning(), None);
+    }
+
+    /// Scenario: in one shell pane, an agent started by its full path is warned, its exit clears the warning, and the next one started by name is not warned; the reverse order warns the second launch. Another launch's evidence through the same process's reports changes nothing until a new start.
+    #[test]
+    fn each_agent_launch_in_a_pane_is_decided_on_its_own() {
+        use LaunchBoundary::{Ended, Started, Within};
+        let claude = AgentType::ClaudeCode;
+        let mut check = LaunchCheck::Awaiting;
+        assert!(check.observe(None, &claude, Some(false), Started));
+        assert_eq!(check.warning(), Some(OUTSIDE_LAUNCHER_REASON));
+        assert!(
+            !check.observe(None, &claude, Some(false), Started),
+            "the same evidence again changes nothing"
+        );
+        assert!(
+            check.observe(None, &claude, Some(false), Ended),
+            "the exit clears"
+        );
+        assert_eq!(check, LaunchCheck::Awaiting);
+        assert!(check.observe(None, &claude, Some(true), Started));
+        assert_eq!(check, LaunchCheck::Decided(None));
+        assert!(
+            !check.observe(None, &claude, Some(true), Ended),
+            "an unwarned exit has nothing to clear"
+        );
+        assert!(check.observe(None, &claude, Some(false), Started));
+        assert_eq!(check.warning(), Some(OUTSIDE_LAUNCHER_REASON));
+        assert!(
+            check.observe(None, &claude, Some(true), Started),
+            "a new launch without an exit report is decided afresh"
+        );
+        assert_eq!(check.warning(), None);
+        assert!(!check.observe(None, &claude, Some(false), Within));
+        assert_eq!(check.warning(), None);
+        assert!(
+            !check.observe(Some(&AgentType::Codex), &claude, Some(false), Ended),
+            "another agent's end is not this launch's"
+        );
+        assert_eq!(check, LaunchCheck::Decided(None));
+    }
+
+    /// Scenario: Claude Code's `/clear` sends an end and a start for a new conversation from the same process; neither is a launch boundary, so a warning survives it, while a plain end or start is one, and a subagent's report never is.
+    #[test]
+    fn a_conversation_reset_is_not_a_launch_boundary() {
+        use crate::event::{
+            AgentEvent, CLEAR_SESSION_END_METADATA_KEY, CLEAR_SESSION_START_METADATA_KEY,
+            EventType, SUBAGENT_ID_METADATA_KEY,
+        };
+        let event = |event_type: EventType, meta: &[(&str, &str)]| {
+            let mut event: AgentEvent = serde_json::from_value(serde_json::json!({
+                "session_id": "s",
+                "agent_type": "claude_code",
+                "event_type": "unknown",
+                "timestamp": chrono::Utc::now(),
+            }))
+            .unwrap();
+            event.event_type = event_type;
+            for (k, v) in meta {
+                event.metadata.insert(k.to_string(), v.to_string());
+            }
+            event
+        };
+        let of = |e: EventType, meta: &[(&str, &str)]| LaunchBoundary::of(&event(e, meta));
+        assert_eq!(of(EventType::SessionStart, &[]), LaunchBoundary::Started);
+        assert_eq!(of(EventType::SessionEnd, &[]), LaunchBoundary::Ended);
+        assert_eq!(
+            of(
+                EventType::SessionStart,
+                &[(CLEAR_SESSION_START_METADATA_KEY, "clear")]
+            ),
+            LaunchBoundary::Within
+        );
+        assert_eq!(
+            of(
+                EventType::SessionEnd,
+                &[(CLEAR_SESSION_END_METADATA_KEY, "clear")]
+            ),
+            LaunchBoundary::Within
+        );
+        assert_eq!(
+            of(
+                EventType::SessionEnd,
+                &[(CLEAR_SESSION_END_METADATA_KEY, "other")]
+            ),
+            LaunchBoundary::Ended
+        );
+        assert_eq!(of(EventType::Idle, &[]), LaunchBoundary::Within);
+        assert_eq!(
+            of(
+                EventType::SessionStart,
+                &[(SUBAGENT_ID_METADATA_KEY, "sub")]
+            ),
+            LaunchBoundary::Within
+        );
+
+        let claude = AgentType::ClaudeCode;
+        let mut check = LaunchCheck::Decided(Some(OUTSIDE_LAUNCHER_REASON.to_string()));
+        let end = of(
+            EventType::SessionEnd,
+            &[(CLEAR_SESSION_END_METADATA_KEY, "clear")],
+        );
+        let start = of(
+            EventType::SessionStart,
+            &[(CLEAR_SESSION_START_METADATA_KEY, "clear")],
+        );
+        assert!(!check.observe(None, &claude, Some(false), end));
+        assert!(!check.observe(None, &claude, Some(false), start));
+        assert_eq!(check.warning(), Some(OUTSIDE_LAUNCHER_REASON));
     }
 
     /// Scenario: the sentence both clients show is the lead followed by the reason.
