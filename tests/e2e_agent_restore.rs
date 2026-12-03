@@ -2779,16 +2779,16 @@ fn journal_restore_134_bare_agent_name_has_no_warning_on_the_attached_card() {
 }
 
 /// Scenario: Start a plain shell pane whose startup file runs a scripted Claude by absolute path, then attach the TUI. Its card stays unwarned, but the forecast promises no conversation return, Stop refuses, and automatic restart leaves its work listed without claiming a restore slot.
-#[spec("journal/restore/150")]
+#[spec("journal/restore/157")]
 #[test]
-fn journal_restore_150_an_agent_run_in_a_plain_shell_is_not_warned() {
+fn journal_restore_157_an_agent_run_in_a_plain_shell_is_not_warned() {
     plain_shell_conversation_is_not_restored(false);
 }
 
 /// Scenario: Run a scripted Claude by name inside a plain shell and attach the TUI. Its unwarned card must not imply a conversation return: the forecast refuses that promise, Stop counts it, and automatic restart leaves it listed without a restore slot.
-#[spec("journal/restore/150")]
+#[spec("journal/restore/157")]
 #[test]
-fn journal_restore_150_a_by_name_agent_in_a_plain_shell_gets_no_restore_promise() {
+fn journal_restore_157_a_by_name_agent_in_a_plain_shell_gets_no_restore_promise() {
     plain_shell_conversation_is_not_restored(true);
 }
 
@@ -2887,9 +2887,9 @@ fn plain_shell_conversation_is_not_restored(by_name: bool) {
 }
 
 /// Scenario: Forecast two non-resumable synthetic Devin agents, one carrying a stale previous launch's warning, then restart automatically. For each, the forecast's promise to start over must agree with whether startup claims and starts it; the ordinary unwarned agent is the control.
-#[spec("journal/restore/149")]
+#[spec("journal/restore/156")]
 #[test]
-fn journal_restore_149_a_stale_warning_keeps_forecast_and_plan_in_agreement() {
+fn journal_restore_156_a_stale_warning_keeps_forecast_and_plan_in_agreement() {
     let mut decks = Decks::start();
     decks.restart_auto(&[]);
     decks.auto_status("settled");
@@ -3177,9 +3177,9 @@ fn journal_restore_141_the_forecast_agrees_with_the_launch_warning() {
 }
 
 /// Scenario: Start an absolute-path Claude with a valid saved conversation, so the deck warns it was started outside its launcher, then restart the daemon with automatic restore on. The deck starts nothing for it: the agent stays listed in Interrupted work and the automatic restore's outcome names the launcher reason, as the forecast said before the restart.
-#[spec("journal/restore/149")]
+#[spec("journal/restore/156")]
 #[test]
-fn journal_restore_149_a_warned_agent_is_left_out_of_the_automatic_restore() {
+fn journal_restore_156_a_warned_agent_is_left_out_of_the_automatic_restore() {
     let mut decks = Decks::start();
     decks.restart_auto(&[]);
     decks.auto_status("settled");

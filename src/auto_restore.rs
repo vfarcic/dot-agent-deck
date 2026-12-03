@@ -2293,7 +2293,7 @@ fn takes_plan_slot(agent: &crate::interrupted_work::ItemAgent, launches: &[Launc
 ///   the forecast say. Only for a resume, as the forecast reads it: an agent
 ///   started over has no conversation the launcher could have kept, and the
 ///   shim marks no launch of one, so the bit on its record is a previous
-///   launch's in the same pane (journal/restore/149).
+///   launch's in the same pane (journal/restore/156).
 fn left_out_of_plan(
     agent: &crate::interrupted_work::ItemAgent,
     record: &LaunchRecord,

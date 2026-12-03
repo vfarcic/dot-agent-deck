@@ -1669,7 +1669,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Layer:** in-process state integration, fast tier (`tests/restore_forecast.rs`).
 - **Agent:** 65 synthetic journalled standalone candidates, with Claude conversations and a non-resumable Devin variant; no process spawned.
 - **Asserts:** once the first of 65 Claude startup candidates is marked `outside-launcher`, it forecasts no return for that reason and the other 64 forecast a conversation return. For a Devin carrying a previous launch's warning, its individual forecast determines whether the other 64 conversations fit: a promised start over consumes a slot, while a refusal leaves room. An unwarned 65-candidate batch, all `auto-too-many`, is the positive control.
-- **Does not assert:** which agents startup actually restores (`journal/restore/149` does).
+- **Does not assert:** which agents startup actually restores (`journal/restore/156` does).
 - **Platform coverage:** mac+linux (Unix).
 
 ##### journal/restore/147 — A captured launch clear cannot hide a newer warning on disk.
@@ -1696,7 +1696,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** which agents automatic startup selects or actually restores; the reboot rule; real agent execution, daemon startup or client rendering.
 - **Platform coverage:** mac+linux (Unix).
 
-##### journal/restore/149 — Automatic restore agrees with the launch-warning forecast.
+##### journal/restore/156 — Automatic restore agrees with the launch-warning forecast.
 
 - **Layer:** L2 headless `daemon serve` with the local forecast CLI, lane 1 (`tests/e2e_agent_restore.rs`).
 - **Agent:** synthetic Claude launched by absolute path with a journalled valid conversation; synthetic Claude executable with Devin launch records for the non-resumable variant.
@@ -1704,7 +1704,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** a person's manual Restore of the listed agent, the clients' rendering of the outcome or native Pi-to-Devin hook delivery; the stale persisted record is planted explicitly, while `journal/restore/138` covers the launch transition.
 - **Platform coverage:** mac+linux (Unix).
 
-##### journal/restore/150 — An agent run in a plain shell pane is not warned.
+##### journal/restore/157 — An agent run in a plain shell pane is not warned.
 
 - **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`).
 - **Agent:** synthetic Claude run by absolute path or by name from the startup file of a pane started as `sh` with no agent type.
