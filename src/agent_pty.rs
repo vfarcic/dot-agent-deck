@@ -27628,6 +27628,68 @@ mod spawn_tests {
         );
     }
 
+    /// Scenario: Park a real synthetic spawn after fork but before publication, then accept its token-attested first unshimmed report. After publication its idle agent record must carry the launcher warning without needing another report; a shimmed control has none.
+    #[spec("journal/restore/143")]
+    #[cfg(unix)]
+    #[test]
+    fn journal_restore_143_a_first_launch_report_before_publication_reaches_the_record() {
+        use crate::launch_mark::{LaunchBoundary, OUTSIDE_LAUNCHER_REASON};
+        let root = tempfile::tempdir().unwrap();
+        let shim = crate::telemetry::shim::install(root.path(), "/bin/false").unwrap();
+        crate::telemetry::shim::record_installed(shim.clone());
+        for shimmed in [true, false] {
+            let registry = Arc::new(AgentPtyRegistry::new());
+            let (reached, release) = registry.pause_next_publish_for_test();
+            let path = format!("{}:/usr/bin:/bin", shim.display());
+            let in_flight = {
+                let registry = Arc::clone(&registry);
+                std::thread::spawn(move || {
+                    registry.spawn_agent(SpawnOptions {
+                        command: Some("/bin/cat"),
+                        env: vec![
+                            (DOT_AGENT_DECK_PANE_ID.into(), "early-launch-report".into()),
+                            ("PATH".into(), path),
+                            ("SHELL".into(), "/bin/sh".into()),
+                        ],
+                        ..SpawnOptions::default()
+                    })
+                })
+            };
+            reached
+                .recv_timeout(Duration::from_secs(30))
+                .expect("spawn paused before publication");
+            let (id, token) = {
+                let inner = registry.inner.lock();
+                assert!(inner.agents.is_empty(), "premise: no published record");
+                let id = inner.pending_spawns.keys().next().unwrap().clone();
+                (id.clone(), inner.pending_hook_tokens[&id].clone())
+            };
+            let owner = registry
+                .owner_of_hook_token(&token)
+                .expect("first hook's token is accepted");
+            assert_eq!(owner.agent_id, id);
+            registry.note_launch_evidence(
+                &owner.agent_id,
+                &AgentType::ClaudeCode,
+                Some(shimmed),
+                LaunchBoundary::Started,
+            );
+            release.send(()).unwrap();
+            assert_eq!(in_flight.join().unwrap().unwrap(), id);
+            let record = registry
+                .agent_records()
+                .into_iter()
+                .find(|r| r.id == id)
+                .unwrap();
+            registry.shutdown_all();
+            assert_eq!(
+                record.restore_warning.as_deref(),
+                (!shimmed).then_some(OUTSIDE_LAUNCHER_REASON),
+                "the first attested report must survive publication (shimmed={shimmed})"
+            );
+        }
+    }
+
     /// Issue #318 against issue #1396 item 2: the non-directory-cwd refusal
     /// fires inside the fork step, AFTER `reserve_spawn` has reserved the pane
     /// and recorded its minted hook token as pending. The refusal must give

@@ -17548,9 +17548,10 @@ mod tests {
         }
     }
 
-    /// Scenario: a frame carrying the client's restore-warning key with a long reason full of escape sequences reaches a card, as an older daemon would pass a producer's frame on; the card's warning reads bounded and free of control characters.
+    /// Scenario: An older daemon forwards a producer's generic event carrying the client's restore-warning key. It cannot create a card warning; a dedicated daemon notice can, and its displayed reason remains bounded and free of control characters.
+    #[spec("journal/restore/135")]
     #[test]
-    fn a_restore_warning_entry_reads_bounded_whatever_wrote_it() {
+    fn journal_restore_135_producer_warning_is_rejected_but_daemon_notice_is_bounded() {
         let mut state = AppState::default();
         state.register_pane("pane".to_string());
         state.apply_event(restore_frame("s", EventType::SessionStart, 1));
@@ -17559,9 +17560,21 @@ mod tests {
             crate::launch_mark::RESTORE_WARNING_METADATA_KEY.to_string(),
             format!("\x1b[2J\u{202e}{}", "x".repeat(4096)),
         );
+        let raw_reason = forged.metadata[crate::launch_mark::RESTORE_WARNING_METADATA_KEY].clone();
         state.apply_event(forged);
+        assert_eq!(
+            state.sessions["s"].restore_warning(),
+            None,
+            "a generic producer event must not author the card's restore warning"
+        );
+        state.apply_restore_warning(&crate::launch_mark::RestoreWarningNotice {
+            pane_id: "pane".into(),
+            agent_id: "agent".into(),
+            restore_warning: Some(raw_reason),
+        });
         let warning = state.sessions["s"].restore_warning();
-        if let Some(warning) = warning {
+        {
+            let warning = warning.expect("the dedicated daemon notice still sets a warning");
             assert!(
                 warning.len() <= crate::launch_mark::MAX_RESTORE_WARNING_BYTES,
                 "{} bytes",

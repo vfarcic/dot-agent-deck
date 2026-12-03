@@ -134,10 +134,15 @@ while True:
     clearing = os.path.exists(os.path.join(root, 'clear-conversation'))
     if exiting or clearing:
         payload = {'hook_event_name':'SessionEnd', 'session_id':session, 'cwd':os.getcwd()}
+        if clearing:
+            payload['reason'] = 'clear'
         subprocess.run([deck, 'hook', '--agent', 'claude-code'],
                        input=json.dumps(payload).encode(), capture_output=True, check=True, timeout=8)
         if exiting:
             break
+        open(os.path.join(root, 'clear-end-reported'), 'w').close()
+        while os.path.exists(os.path.join(root, 'hold-clear-start')):
+            time.sleep(0.05)
         os.unlink(os.path.join(root, 'clear-conversation'))
         import uuid
         session = str(uuid.uuid4())
@@ -2767,7 +2772,7 @@ fn journal_restore_138_an_absolute_relaunch_gets_its_own_warning() {
     successive_shell_launches(false);
 }
 
-/// Scenario: Keep the TUI attached while an absolute-path Claude sends SessionEnd then SessionStart for a new conversation without exiting. Its card and the fresh-attach record keep the launcher warning, as does a newly attached TUI.
+/// Scenario: Keep the TUI attached while an absolute-path Claude sends SessionEnd with reason clear, pauses, then sends SessionStart for its new conversation without exiting. During the pause and after the new start, its attached card, fresh-client record and a fresh TUI keep the launcher warning.
 #[spec("journal/restore/139")]
 #[test]
 fn journal_restore_139_a_conversation_reset_keeps_the_launch_warning() {
@@ -2783,7 +2788,27 @@ fn journal_restore_139_a_conversation_reset_keeps_the_launch_warning() {
     );
     let attached = restore_tui(&decks, "clear-attached.toml");
     assert_launch_warning_surfaces(&decks, &attached, name, true, "clear-before.toml");
+    let events = decks.live.subscribe_events();
+    std::fs::write(decks.root.join("hold-clear-start"), "").unwrap();
     std::fs::write(decks.root.join("clear-conversation"), "").unwrap();
+    assert!(
+        common::wait_until(common::child_boot_budget(), || decks
+            .root
+            .join("clear-end-reported")
+            .is_file()),
+        "agent did not report the real clear end"
+    );
+    events.wait_for(
+        |event| {
+            event.event_type == dot_agent_deck::event::EventType::SessionEnd
+                && event.session_id == original["session"].as_str().unwrap()
+        },
+        common::child_boot_budget(),
+    );
+    // Hold the next start until the processed end has been read by both old
+    // and fresh clients, so re-deciding on start cannot hide a lost warning.
+    assert_launch_warning_surfaces(&decks, &attached, name, true, "clear-between.toml");
+    std::fs::remove_file(decks.root.join("hold-clear-start")).unwrap();
     let cleared = decks.root.join("cleared-conversation.json");
     assert!(
         common::wait_until(common::child_boot_budget(), || cleared.is_file()),

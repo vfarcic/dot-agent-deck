@@ -34989,6 +34989,71 @@ mod tests {
         }
     }
 
+    /// Scenario: A startup listing is captured before a streamed warning update, but seeds the card afterward. The card keeps the newer streamed warning, including a cleared warning, while a fresh attach still reads the listing's warning.
+    #[spec("journal/restore/135")]
+    #[test]
+    fn journal_restore_135_delayed_hydration_keeps_the_newer_streamed_restore_warning() {
+        use crate::launch_mark::{OUTSIDE_LAUNCHER_REASON, RestoreWarningNotice};
+        use crate::state::{AppState, SessionState};
+        let mut outcomes = Vec::new();
+        let mut expected = Vec::new();
+        for listed_warning in [None, Some(OUTSIDE_LAUNCHER_REASON)] {
+            let mut h = hydrated("1", "a-1", None, None);
+            h.restore_warning = listed_warning.map(str::to_string);
+            let warnings = |st: &AppState| {
+                st.sessions
+                    .values()
+                    .filter(|card| card.pane_id.as_deref() == Some("1"))
+                    .map(SessionState::restore_warning)
+                    .collect::<Vec<_>>()
+            };
+            let mut fresh = AppState::default();
+            fresh.register_pane("1".into());
+            seed_hydrated_card(&mut fresh, &h);
+            assert_eq!(
+                warnings(&fresh),
+                vec![listed_warning.map(str::to_string)],
+                "control: a fresh attach takes the listing's warning"
+            );
+
+            // The subscriber surfaces this card before startup hydration has
+            // seeded it. A clear notice counts even when no warning had yet
+            // been shown on this subscriber-created card.
+            let mut streamed = AppState::default();
+            streamed.register_pane("1".into());
+            streamed.apply_event(
+                serde_json::from_value(serde_json::json!({
+                    "session_id": "streamed-conversation", "agent_type": "claude_code",
+                    "event_type": "session_start", "timestamp": "2026-12-03T00:00:00Z",
+                    "pane_id": "1", "agent_id": "a-1",
+                }))
+                .unwrap(),
+            );
+            let newer_warning = if listed_warning.is_some() {
+                None
+            } else {
+                Some(OUTSIDE_LAUNCHER_REASON)
+            };
+            streamed.apply_restore_warning(&RestoreWarningNotice {
+                pane_id: "1".into(),
+                agent_id: "a-1".into(),
+                restore_warning: newer_warning.map(str::to_string),
+            });
+            assert_eq!(
+                warnings(&streamed),
+                vec![newer_warning.map(str::to_string)],
+                "premise: the stream applied the newer warning"
+            );
+            seed_hydrated_card(&mut streamed, &h);
+            outcomes.push(warnings(&streamed));
+            expected.push(vec![newer_warning.map(str::to_string)]);
+        }
+        assert_eq!(
+            outcomes, expected,
+            "startup hydration must neither erase a newer streamed warning nor resurrect a cleared one"
+        );
+    }
+
     /// PR #1817 review 4347247784: startup hydration seeds a card for pane
     /// `1`, attached on deck process `a`, before the event stream has opened.
     /// The stream then opens on `a`, and after a later gap the resync's

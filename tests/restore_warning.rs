@@ -1,0 +1,132 @@
+//! Synthetic launch-boundary reports, using the same public reducer as the daemon.
+
+use dot_agent_deck::event::{
+    AgentEvent, AgentType, EventType, SESSION_START_ORIGIN_METADATA_KEY,
+    WRAPPER_FORK_SESSION_START_ORIGIN, WRAPPER_INTERFACE_READY_SESSION_START_ORIGIN,
+    WRAPPER_INTERFACE_SETTLED_SESSION_START_ORIGIN,
+};
+use dot_agent_deck::launch_mark::{LaunchBoundary, LaunchCheck, OUTSIDE_LAUNCHER_REASON};
+use spec::spec;
+
+fn report(agent: &str, session: &str, event_type: &str) -> AgentEvent {
+    serde_json::from_value(serde_json::json!({
+        "agent_type": agent, "session_id": session, "event_type": event_type,
+        "timestamp": "2026-12-03T00:00:00Z"
+    }))
+    .unwrap()
+}
+
+fn successive_pi_launches(first_shimmed: bool) {
+    let mut check = LaunchCheck::Awaiting;
+    // piEventReport maps session_start, agent_settled and session_shutdown
+    // to `agent-event --type finished`, which is an Idle AgentEvent. None
+    // carries a lifecycle marker in the extension's current wire shape.
+    for (session, shimmed) in [("pi-first", first_shimmed), ("pi-second", !first_shimmed)] {
+        let pi_report = || {
+            dot_agent_deck::hook::build_agent_event_cli(
+                "pi-shell".into(),
+                Some("agent-pi-shell".into()),
+                EventType::Idle,
+                dot_agent_deck::hook::AgentEventDetail {
+                    agent_session: Some(session.into()),
+                    ..Default::default()
+                },
+            )
+        };
+        let start = pi_report();
+        assert_eq!(
+            start.event_type,
+            EventType::Idle,
+            "the extension's actual report shape"
+        );
+        check.observe(
+            None,
+            &AgentType::Pi,
+            Some(shimmed),
+            LaunchBoundary::of(&start),
+        );
+        assert_eq!(
+            check.warning(),
+            (!shimmed).then_some(OUTSIDE_LAUNCHER_REASON),
+            "{session}: this Pi launch must have its own warning decision"
+        );
+        if session == "pi-first" {
+            let shutdown = pi_report();
+            check.observe(
+                None,
+                &AgentType::Pi,
+                Some(shimmed),
+                LaunchBoundary::of(&shutdown),
+            );
+        }
+    }
+}
+
+/// Scenario: A shell runs Pi by name, Pi reports its start and shutdown as finished/Idle, then the shell runs Pi by absolute path with a new session. The second launch must show the launcher warning.
+#[spec("journal/restore/138")]
+#[test]
+fn journal_restore_138_pi_by_name_then_absolute_path_warns() {
+    successive_pi_launches(true);
+}
+
+/// Scenario: A shell runs Pi by absolute path, Pi reports its start and shutdown as finished/Idle, then the shell runs Pi by name with a new session. The second launch must clear the first launch's warning.
+#[spec("journal/restore/138")]
+#[test]
+fn journal_restore_138_pi_absolute_path_then_by_name_clears_the_warning() {
+    successive_pi_launches(false);
+}
+
+/// Scenario: A native hook reports that a Claude launch bypassed the launcher, then a delayed unstamped wrapper start arrives. The warning remains visible for fork, interface-ready and interface-settled wrapper reports; a genuine next launch still clears it.
+#[spec("journal/restore/142")]
+#[test]
+fn journal_restore_142_delayed_wrapper_starts_keep_the_native_launch_warning() {
+    for origin in [
+        WRAPPER_INTERFACE_READY_SESSION_START_ORIGIN,
+        WRAPPER_INTERFACE_SETTLED_SESSION_START_ORIGIN,
+        WRAPPER_FORK_SESSION_START_ORIGIN,
+    ] {
+        let mut check = LaunchCheck::Awaiting;
+        let native = report("claude_code", "native-conversation", "session_start");
+        check.observe(
+            None,
+            &AgentType::ClaudeCode,
+            Some(false),
+            LaunchBoundary::of(&native),
+        );
+        assert_eq!(
+            check.warning(),
+            Some(OUTSIDE_LAUNCHER_REASON),
+            "native hook control"
+        );
+        let mut wrapper = report("claude_code", "pane-session", "session_start");
+        wrapper
+            .metadata
+            .insert(SESSION_START_ORIGIN_METADATA_KEY.into(), origin.into());
+        assert!(
+            wrapper.is_wrapper_session_start(),
+            "fixture is a wrapper start"
+        );
+        check.observe(
+            None,
+            &AgentType::ClaudeCode,
+            None,
+            LaunchBoundary::of(&wrapper),
+        );
+        assert_eq!(
+            check.warning(),
+            Some(OUTSIDE_LAUNCHER_REASON),
+            "{origin}: an unstamped wrapper report must not erase the native launch warning"
+        );
+        check.observe(
+            None,
+            &AgentType::ClaudeCode,
+            Some(true),
+            LaunchBoundary::Started,
+        );
+        assert_eq!(
+            check.warning(),
+            None,
+            "a genuine next launch still decides afresh"
+        );
+    }
+}

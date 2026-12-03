@@ -1586,9 +1586,9 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/135 — The running TUI card renders the daemon's launch warning.
 
-- **Layer:** L1 widget (`tests/render_dashboard.rs`).
+- **Layer:** L1 widget (`tests/render_dashboard.rs`), state-level startup hydration (`src/ui.rs`) and event ingestion (`src/state.rs`).
 - **Agent:** synthetic Claude snapshot.
-- **Asserts:** the additive optional `AgentRecord.restore_warning` reason reaches the attached card in the exact shared sentence; an absent reason produces no warning. Captures both cards with insta.
+- **Asserts:** the additive optional `AgentRecord.restore_warning` reason reaches the attached card in the exact shared sentence; an absent reason produces no warning. Captures both cards with insta. A delayed startup listing cannot erase a newer streamed warning or resurrect a warning cleared by the stream; a fresh attach still takes the listing's warning. A generic producer event forwarded by an older daemon cannot author a card warning; a dedicated notice can, with bounded sanitized wording.
 - **Does not assert:** detection of a bypass or a real process launch.
 - **Platform coverage:** all.
 
@@ -1610,17 +1610,17 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/138 — Each agent launch in a persistent shell gets its own warning decision.
 
-- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`).
-- **Agent:** synthetic Claude, twice in one shell pane.
-- **Asserts:** absolute-path then by-name clears the warning; by-name then absolute-path adds it. Checks the attached card, the ListAgents record used by fresh clients, and a fresh TUI after each launch.
-- **Does not assert:** real-agent exit behavior, other agent types, or old-generation hook rejection.
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`), plus fast-tier launch reducer (`tests/restore_warning.rs`).
+- **Agent:** synthetic Claude, twice in one shell pane, and Pi's actual finished/Idle lifecycle report shapes in the reducer.
+- **Asserts:** absolute-path then by-name clears the warning; by-name then absolute-path adds it. Checks the attached card, the ListAgents record used by fresh clients, and a fresh TUI after each Claude launch; checks the warning reason after successive Pi launches in both orders.
+- **Does not assert:** real-agent exit behavior or old-generation hook rejection.
 - **Platform coverage:** mac+linux (Unix).
 
 ##### journal/restore/139 — A conversation reset in one process keeps its launch warning.
 
 - **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`).
-- **Agent:** synthetic Claude reporting SessionEnd then SessionStart in the same process.
-- **Asserts:** a changed conversation with the same pid keeps the launcher warning on the attached card, the fresh-client record and a fresh TUI.
+- **Agent:** synthetic Claude reporting SessionEnd with reason clear, then SessionStart in the same process.
+- **Asserts:** a changed conversation with the same pid keeps the launcher warning on the attached card, the fresh-client record and a fresh TUI, including while the fixture holds the next start after the daemon has broadcast the clear end.
 - **Does not assert:** real Claude's `/clear` implementation or the desktop's event reducer.
 - **Platform coverage:** mac+linux (Unix).
 
@@ -1628,7 +1628,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** binary integration, fast tier (`tests/telemetry_shim.rs`), using the real installed shell script.
 - **Agent:** synthetic Codex printing arguments and returning status 23.
-- **Asserts:** removing the recorded deck executable after shim installation still lets an ordinary launch execute the real program with unchanged arguments, no launch mark and its original exit status; a restore request through that same stale shim executes nothing and fails closed.
+- **Asserts:** removing the recorded deck executable after shim installation still lets an ordinary launch execute the real program with unchanged arguments, no launch mark and its original exit status, including when a trailing empty PATH entry finds it in the current directory; a restore request through that same stale shim executes nothing and fails closed.
 - **Does not assert:** live daemon detection of the missing launch mark, telemetry-on fallback or real agent execution.
 - **Platform coverage:** mac+linux (Unix).
 
@@ -1638,6 +1638,22 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Agent:** synthetic Claude launched by absolute path with a journalled valid conversation.
 - **Asserts:** a card warned about the launcher forecasts no return with reason `outside-launcher`, and the Quit forecast explains that its conversation will not come back with the launcher reason.
 - **Does not assert:** a subsequent restore attempt or the desktop's forecast view.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/142 — A delayed wrapper start keeps the native launch's warning.
+
+- **Layer:** fast-tier launch reducer (`tests/restore_warning.rs`).
+- **Agent:** synthetic Claude native hook and fork, interface-ready and interface-settled wrapper reports.
+- **Asserts:** an unstamped wrapper start after a native unshimmed report preserves the launch warning; a genuine subsequent shimmed launch still clears it.
+- **Does not assert:** wrapper process scheduling or rendered card layout.
+- **Platform coverage:** all.
+
+##### journal/restore/143 — A first attested hook before spawn publication retains its warning.
+
+- **Layer:** fast-tier registry unit with a real synthetic PTY child (`src/agent_pty.rs`).
+- **Agent:** cat stand-in with a manually delivered Claude launch report.
+- **Asserts:** a deterministic after-fork pause admits the pending spawn's token, then the first unshimmed report survives publication in the fresh-client agent record without another hook; a shimmed control has no warning.
+- **Does not assert:** native agent hook execution or client rendering.
 - **Platform coverage:** mac+linux (Unix).
 
 #### journal/compat
