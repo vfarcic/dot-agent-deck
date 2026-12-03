@@ -56,7 +56,7 @@
     {
       "customType": "regex",
       "description": "The tauri-driver version the desktop-driver job installs (issue #953), written once as `TAURI_DRIVER_VERSION: <X.Y.Z>` in that job's `env:`. It is not duplicated in devbox.json — CI installs it with `cargo install --locked` from crates.io and devbox carries no copy — so scripts/check-pin-lockstep.sh has no second site to compare it with; `desktop/scripts/driver-test.sh` reads this same line for a local run rather than restating the number, which is what keeps local and CI on one driver. No automerge rule matches it, so a bump waits for a human, which is right for the component that decides whether the flake-prone tier can even start a session. `semver` versioning, as the workflow cargo-nextest manager above uses (issue #2568): the `crate` datasource's default `cargo` versioning reads a bare X.Y.Z as the requirement `^X.Y.Z`, which every later release in that range already satisfies, so this pin was offered no update at all.",
-      "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.ya?ml$/", "/^\\.rwx/[^/]+\\.ya?ml$/"],
+      "managerFilePatterns": ["/^\\.github/workflows/[^/]+\\.ya?ml$/"],
       "matchStrings": ["TAURI_DRIVER_VERSION:\\s*(?<currentValue>\\d+\\.\\d+\\.\\d+)"],
       "datasourceTemplate": "crate",
       "depNameTemplate": "tauri-driver",
@@ -64,87 +64,8 @@
     },
     {
       "customType": "regex",
-      "description": "The RWX configs (`.rwx/ci.yml`, `.rwx/sandbox.yml`, docs/develop/rwx.md) are a third place the toolchain is pinned, in their own syntax, so the workflow managers above do not match them. This one reads `rust-lang/install`'s `rust-version: <X.Y.Z>`. Same datasource and package as the workflow and Cargo.toml managers (devbox, `rustc`), so the `Rust toolchain (devbox, workflows and rust-version)` group offers all of them one version. scripts/check-pin-lockstep.sh compares these sites with devbox.json (its `--rwx-sites` mode), and `renovate_reads_exactly_the_rwx_sites_the_guard_finds` in xtask/linkage-check/src/pin_lockstep.rs requires this regex to extract exactly the sites the guard reads.",
-      "managerFilePatterns": ["/^\\.rwx/[^/]+\\.ya?ml$/"],
-      "matchStrings": ["rust-version:\\s*(?<currentValue>\\d+\\.\\d+\\.\\d+)"],
-      "datasourceTemplate": "devbox",
-      "depNameTemplate": "rustc"
-    },
-    {
-      "customType": "regex",
-      "description": "The RWX configs (`.rwx/ci.yml`, `.rwx/sandbox.yml`, docs/develop/rwx.md) are a third place the toolchain is pinned, in their own syntax, so the workflow managers above do not match them. This one reads rustup's `--default-toolchain <X.Y.Z>`, the toolchain the cross-compiling RWX tasks install. Grouped and guarded as the `rust-version:` manager above.",
-      "managerFilePatterns": ["/^\\.rwx/[^/]+\\.ya?ml$/"],
-      "matchStrings": ["--default-toolchain\\s+(?<currentValue>\\d+\\.\\d+\\.\\d+)"],
-      "datasourceTemplate": "devbox",
-      "depNameTemplate": "rustc"
-    },
-    {
-      "customType": "regex",
-      "description": "The RWX configs (`.rwx/ci.yml`, `.rwx/release-lib.yml`, `.rwx/sandbox.yml`, docs/develop/rwx.md) are a third place the toolchain is pinned, in their own syntax, so the workflow managers above do not match them. This one reads the nextest release each `nextest` task installs (`CARGO_NEXTEST_RELEASE: cargo-nextest-<X.Y.Z>`, the GitHub release tag, which the download URL uses as the tag and as the asset name's prefix) together with the SHA-256 that task checks the tarball against (issue #2300), so one PR moves both, as the jetify-com/devbox manager below does for devbox (PR #2523). Issue #2566: under the `crate` datasource a nextest bump moved the version and left the checksum behind, so every `.rwx/` nextest task failed at `sha256sum -c` until a person copied the new `.sha256` in. The datasource is `github-release-attachments` because only it updates a `currentDigest`: it finds the current digest in a small asset of the current release (nextest publishes a `.sha256` beside each tarball), learns the file name it belongs to, and reads that name with the version swapped out of the new release's matching `.sha256`. It looks both releases up by tag, with `currentValue` and the new value as the tag names, which is why the file pins the whole tag rather than a bare X.Y.Z: an `extractVersionTemplate` would hand it `0.9.152` and the lookup of tag `0.9.152` would fail. The `regex:` versioning reads X.Y.Z out of that tag and, anchored at `$`, skips the repository's pre-release tags (`cargo-nextest-0.9.152-b.1`) and its other crates' tags (`nextest-runner-*`, `quick-junit-*`). The depName stays `cargo-nextest`, so the `custom.regex` rules that hold the workflows' nextest pin hold this one too, and the `cargo-nextest (workflows and RWX)` rule puts both in one PR; scripts/check-pin-lockstep.sh strips the `cargo-nextest-` prefix and compares the rest with devbox.json. `renovate_reads_each_nextest_pin_and_its_checksum` in xtask/linkage-check/src/rwx_release_checksums.rs runs this matchString over the real `.rwx/` files and requires one match per `nextest` task, carrying that task's tag and checksum.",
-      "managerFilePatterns": ["/^\\.rwx/[^/]+\\.ya?ml$/"],
-      "matchStrings": [
-        "CARGO_NEXTEST_RELEASE:\\s*(?<currentValue>cargo-nextest-\\d+\\.\\d+\\.\\d+)\\n[\\s\\S]*?echo \"(?<currentDigest>[0-9a-f]{64})  /tmp/cargo-nextest\\.tar\\.gz\" \\| sha256sum -c -"
-      ],
-      "datasourceTemplate": "github-release-attachments",
-      "depNameTemplate": "cargo-nextest",
-      "packageNameTemplate": "nextest-rs/nextest",
-      "versioningTemplate": "regex:^cargo-nextest-(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)$"
-    },
-    {
-      "customType": "regex",
-      "description": "The RWX configs (`.rwx/ci.yml`, `.rwx/sandbox.yml`, docs/develop/rwx.md) are a third place the toolchain is pinned, in their own syntax, so the workflow managers above do not match them. This one reads `npm install -g pnpm@<X.Y.Z>`. Same datasource and package as the workflow pnpm manager (devbox, `pnpm`), so the `pnpm (devbox and workflows)` group carries it.",
-      "managerFilePatterns": ["/^\\.rwx/[^/]+\\.ya?ml$/"],
-      "matchStrings": ["pnpm@(?<currentValue>\\d+\\.\\d+\\.\\d+)"],
-      "datasourceTemplate": "devbox",
-      "depNameTemplate": "pnpm"
-    },
-    {
-      "customType": "regex",
-      "description": "The RWX configs (`.rwx/ci.yml`, `.rwx/sandbox.yml`, docs/develop/rwx.md) are a third place the toolchain is pinned, in their own syntax, so the workflow managers above do not match them. This one reads the go-task release URL (`go-task/task/releases/download/v<X.Y.Z>/`). devbox.json pins go-task too, and scripts/check-pin-lockstep.sh compares the two; the workflows install a floating `3.x` through arduino/setup-task, which pins nothing. Same datasource and package as devbox.json's (devbox, `go-task`), grouped with it by the `go-task (devbox and RWX)` rule.",
-      "managerFilePatterns": ["/^\\.rwx/[^/]+\\.ya?ml$/"],
-      "matchStrings": ["go-task/task/releases/download/v(?<currentValue>\\d+\\.\\d+\\.\\d+)/"],
-      "datasourceTemplate": "devbox",
-      "depNameTemplate": "go-task"
-    },
-    {
-      "customType": "regex",
-      "description": "The RWX configs (`.rwx/ci.yml`, `.rwx/sandbox.yml`, docs/develop/rwx.md) are a third place the toolchain is pinned, in their own syntax, so the workflow managers above do not match them. This one reads `nodejs/install`'s `node-version: \"<X.Y.Z>\"` (the package needs an exact version). The workflows' `actions/setup-node` and devbox.json's `nodejs_26` follow major 26 rather than pin a release, so there is nothing to keep in lockstep; a new major is held by the `major` rule.",
-      "managerFilePatterns": ["/^\\.rwx/[^/]+\\.ya?ml$/"],
-      "matchStrings": ["node-version:\\s*\"(?<currentValue>\\d+\\.\\d+\\.\\d+)\""],
-      "datasourceTemplate": "node-version",
-      "depNameTemplate": "node"
-    },
-    {
-      "customType": "regex",
-      "description": "The RWX configs (`.rwx/ci.yml`, `.rwx/sandbox.yml`, docs/develop/rwx.md) are a third place the toolchain is pinned, in their own syntax, so the workflow managers above do not match them. This one reads the Nix release the `nix-install` task installs (`NIX_VERSION: <X.Y.Z>`). The task checks the tarball against a pinned SHA-256, so a bump PR also needs that checksum updated (the `.sha256` beside the tarball on releases.nixos.org); it fails until then, which is the point. The second matchString reads the same version out of the tool-cache names of the tasks built on `nix-install` (`ci-nix-<X.Y.Z>-v1`, `ci-devbox-nix-<X.Y.Z>-v1`), so one PR moves the pin and the names together (issue #2529): a tool cache written over one Nix release's layer and restored over another's can name store paths that are not there. `rwx_nix_cache_keys` in xtask/linkage-check runs these matchStrings over the real `.rwx/` files and requires exactly the `NIX_VERSION` line and every tool-cache line of a task that uses `nix-install`, all at one version.",
-      "managerFilePatterns": ["/^\\.rwx/[^/]+\\.ya?ml$/"],
-      "matchStrings": [
-        "NIX_VERSION:\\s*(?<currentValue>\\d+\\.\\d+\\.\\d+)",
-        "tool-cache:\\s*ci-(?:[a-z0-9]+-)*?nix-(?<currentValue>\\d+\\.\\d+\\.\\d+)-v\\d+"
-      ],
-      "datasourceTemplate": "github-tags",
-      "depNameTemplate": "NixOS/nix"
-    },
-    {
-      "customType": "regex",
-      "description": "The RWX configs (`.rwx/ci.yml`, `.rwx/sandbox.yml`, docs/develop/rwx.md) are a third place the toolchain is pinned, in their own syntax, so the workflow managers above do not match them. This one reads the devbox CLI version the `devbox` task installs (`DEVBOX_USE_VERSION: <X.Y.Z>`) together with the SHA-256 that task checks the release tarball against, so one PR moves both. The datasource is `github-release-attachments`, not `github-releases`, because only it updates a `currentDigest`: it finds the current digest in a small asset of the current release (devbox's `checksums.txt`), learns the file name it belongs to, and reads that name with the version swapped out of the new release's `checksums.txt`. The 0.22.0 -> 0.23.0 bump (PR #2523), made under `github-releases`, moved the version and left the checksum behind, so the task failed at `sha256sum -c`. The one matchString spans from the `DEVBOX_USE_VERSION:` line to the `sha256sum -c` line for `/tmp/devbox.tar.gz`; `renovate_reads_the_devbox_pin_and_its_checksum` in xtask/linkage-check/src/rwx_release_checksums.rs runs it over the real `.rwx/` files and requires exactly one match there, carrying that version and checksum.",
-      "managerFilePatterns": ["/^\\.rwx/[^/]+\\.ya?ml$/"],
-      "matchStrings": ["DEVBOX_USE_VERSION:\\s*(?<currentValue>\\d+\\.\\d+\\.\\d+)\\n[\\s\\S]*?echo \"(?<currentDigest>[0-9a-f]{64})  /tmp/devbox\\.tar\\.gz\" \\| sha256sum -c -"],
-      "datasourceTemplate": "github-release-attachments",
-      "depNameTemplate": "jetify-com/devbox"
-    },
-    {
-      "customType": "regex",
-      "description": "The RWX configs (`.rwx/ci.yml`, docs/develop/rwx.md) install rustup-init for the cross-compiling tasks at `RUSTUP_VERSION: <X.Y.Z>`, checked against a pinned SHA-256, so a bump PR also needs that checksum updated (`rustup-init.sha256` beside the binary on static.rust-lang.org).",
-      "managerFilePatterns": ["/^\\.rwx/[^/]+\\.ya?ml$/"],
-      "matchStrings": ["RUSTUP_VERSION:\\s*(?<currentValue>\\d+\\.\\d+\\.\\d+)"],
-      "datasourceTemplate": "github-tags",
-      "depNameTemplate": "rust-lang/rustup"
-    },
-    {
-      "customType": "regex",
-      "description": "The `cross` version the aarch64 builds install: release.yml's aarch64 leg, the aarch64-crossbuild-check.yml check that exists to predict it, and `.rwx/ci.yml`'s `aarch64-crossbuild` task (docs/develop/rwx.md). One manager over the three files, so one PR moves all of them and the check keeps predicting the release build. `semver` versioning, as the workflow cargo-nextest manager above uses (issue #2568): the `crate` datasource's default `cargo` versioning reads a bare X.Y.Z as the requirement `^X.Y.Z`, which every later release in that range already satisfies, so this pin was offered no update at all.",
-      "managerFilePatterns": ["/^\\.github/workflows/aarch64-crossbuild-check\\.yml$/", "/^\\.github/workflows/release\\.yml$/", "/^\\.rwx/ci\\.yml$/"],
+      "description": "The `cross` version the aarch64 builds install: release.yml's aarch64 leg and the aarch64-crossbuild-check.yml check that exists to predict it. One manager over the two files, so one PR moves both and the check keeps predicting the release build. `semver` versioning, as the workflow cargo-nextest manager above uses (issue #2568): the `crate` datasource's default `cargo` versioning reads a bare X.Y.Z as the requirement `^X.Y.Z`, which every later release in that range already satisfies, so this pin was offered no update at all.",
+      "managerFilePatterns": ["/^\\.github/workflows/aarch64-crossbuild-check\\.yml$/", "/^\\.github/workflows/release\\.yml$/"],
       "matchStrings": ["cargo install cross --locked --version (?<currentValue>\\d+\\.\\d+\\.\\d+)"],
       "datasourceTemplate": "crate",
       "depNameTemplate": "cross",
@@ -152,8 +73,8 @@
     },
     {
       "customType": "regex",
-      "description": "The static tools `/code-cleanup` picks its targets from (issue #1819): cargo-shear, cargo-mutants and knip, each pinned once in `.claude/skills/code-cleanup/find-targets.sh` as `<NAME>_VERSION=<X.Y.Z>` under a `# renovate: datasource=<datasource> depName=<package>` comment, which is where this manager reads the datasource and package from. The script refuses a cargo tool installed at any other version, naming the `cargo install --locked` command for the pin, and runs knip as `pnpm dlx knip@<pin>`, so a bump here is the whole upgrade. `code_cleanup_009_renovate_reads_every_tool_pin` in xtask/linkage-check/src/code_cleanup_scope.rs runs this matchString over the real script and requires it to extract every pin, so a pin written in another layout goes red there instead of silently rotting. `.rwx/sandbox.yml` repeats the cargo-mutants pin in the same layout, indented inside a `run:` block (hence the `\\s*` before the variable), so the RWX sandbox can run `/code-cleanup`'s mutation step; this manager bumps both copies in one PR, and `code_cleanup_018_the_sandbox_installs_the_pinned_cargo_mutants` fails when they differ or when this matchString stops reading the sandbox's copy. `semver` versioning for every pin this manager reads (issue #2568): the cargo tools come from the `crate` datasource, whose default `cargo` versioning reads a bare X.Y.Z as the requirement `^X.Y.Z` and so offered cargo-shear and cargo-mutants no update at all; the matchString accepts only an exact X.Y.Z, which `semver` reads the same way npm's versioning does, so knip is unaffected.",
-      "managerFilePatterns": ["/^\\.claude/skills/code-cleanup/find-targets\\.sh$/", "/^\\.rwx/sandbox\\.yml$/"],
+      "description": "The static tools `/code-cleanup` picks its targets from (issue #1819): cargo-shear, cargo-mutants and knip, each pinned once in `.claude/skills/code-cleanup/find-targets.sh` as `<NAME>_VERSION=<X.Y.Z>` under a `# renovate: datasource=<datasource> depName=<package>` comment, which is where this manager reads the datasource and package from. The script refuses a cargo tool installed at any other version, naming the `cargo install --locked` command for the pin, and runs knip as `pnpm dlx knip@<pin>`, so a bump here is the whole upgrade. `code_cleanup_009_renovate_reads_every_tool_pin` in xtask/linkage-check/src/code_cleanup_scope.rs runs this matchString over the real script and requires it to extract every pin, so a pin written in another layout goes red there instead of silently rotting. `semver` versioning for every pin this manager reads (issue #2568): the cargo tools come from the `crate` datasource, whose default `cargo` versioning reads a bare X.Y.Z as the requirement `^X.Y.Z` and so offered cargo-shear and cargo-mutants no update at all; the matchString accepts only an exact X.Y.Z, which `semver` reads the same way npm's versioning does, so knip is unaffected.",
+      "managerFilePatterns": ["/^\\.claude/skills/code-cleanup/find-targets\\.sh$/"],
       "matchStrings": ["#\\s*renovate:\\s*datasource=(?<datasource>[a-z-]+)\\s+depName=(?<depName>[a-z0-9-]+)\\s*\\n\\s*[A-Z_]+_VERSION=(?<currentValue>\\d+\\.\\d+\\.\\d+)"],
       "versioningTemplate": "semver"
     },
@@ -256,12 +177,6 @@
       "description": "The toolchain pins read by custom.regex managers are held for a human even on a patch: the Rust toolchain (depName `rustc`, which covers the workflows' `toolchain:` and Cargo.toml's `rust-version`) and the workflows' cargo-nextest. They must stay in lockstep with devbox.json's rustc/cargo/clippy/rustfmt and cargo-nextest pins — that lockstep is the whole point of pinning them. For the Rust toolchain the devbox half arrives in the same PR, grouped by the `Rust toolchain (devbox, workflows and rust-version)` rule (issue #1478); for cargo-nextest, whose workflow half is read from crates.io, the matching devbox bump is a separate PR that has to be brought into this branch. A Rust patch release is also exactly where a new clippy lint appears, which is a `-D warnings` failure to read rather than automerge. Corrected 2026-08-22 (issue #648): this description used to add `and nothing enforces it automatically`, and that sentence turned out to be a prediction rather than a caveat — the devbox half was automerging while this half waited, and cargo-nextest drifted 0.9.143/0.9.140 for eleven days. Two things changed. The devbox half is now held by the `Devbox toolchain packages` rule above, so both halves wait for the same person and land together. And the lockstep IS enforced automatically now: `scripts/check-pin-lockstep.sh` compares the two files and fails, from `cargo test-fast` (so the three required build jobs and a contributor's local gate) and from ci.yml's `devbox` job (the one job no `changes` gate can skip). Landing this lane alone therefore turns the PR red rather than main. This rule is ALSO not the only hold on these pins and must not be read as one: the same `toolchain:` string is seen by the github-actions manager under depName `rust`, which the `uses-with` rule near the end of this list disables (issue #1478), and the depType rules above are what hold any lane the registry adds later. Keep all of it — this one says WHY the pin is held, those say WHERE ELSE it can be reached from, and the guard is what notices when a hold is bypassed anyway."
     },
     {
-      "matchManagers": ["custom.regex"],
-      "matchDepNames": ["cargo-nextest"],
-      "groupName": "cargo-nextest (workflows and RWX)",
-      "description": "Issue #2566: the workflows' cargo-nextest (`tool: cargo-nextest@<X.Y.Z>`, read from crates.io) and the RWX configs' (`CARGO_NEXTEST_RELEASE: cargo-nextest-<X.Y.Z>` with its checksum, read from the nextest-rs/nextest GitHub release) move in ONE PR. Before #2566 both managers read the `crate` datasource under its `cargo` versioning, which offered neither of them an update at all (see the workflow nextest manager); the workflow one now uses `semver` versioning, and the RWX one reads `github-release-attachments`, the only datasource that moves its checksum, and this group keeps the two in one branch on purpose rather than by their branch names happening to agree. The objection the `Devbox toolchain packages` rule records against grouping, that two datasources offer different versions, is weaker here: one nextest release run publishes the crate and the GitHub release, and the RWX manager's `regex:` versioning skips the pre-release tags the crate lane also skips by default. It is weaker, not absent: the release's assets can land after the crate, and a Renovate run in that window opens this PR with the workflow half only, which scripts/check-pin-lockstep.sh fails until the next run adds the RWX half. devbox.json's cargo-nextest stays a PR of its own, for the reason that rule gives. Held for a human by the toolchain rule above, which this one does not override."
-    },
-    {
       "matchManagers": ["npm"],
       "minimumReleaseAge": "3 days",
       "description": "Do not propose an npm package until it is three days old. pnpm 11 (arrived via #776) enforces a supply-chain policy that REJECTS lockfile entries for packages published within the last 24 hours — its own default, not configured here — so a PR opened hours after publication fails `desktop-web` at `pnpm install --frozen-lockfile` with ERR_PNPM_MINIMUM_RELEASE_AGE_VIOLATION, and one that MERGES leaves `main` red until the package ages out (issue #813). Measured twice in two days: lucide-react 1.38.0 merged via #790 and held `main` red ~16h, and 1.39.0 arrived on #809 at 1h28m old. The failure is time-based and self-healing, which is what makes it corrosive rather than merely annoying — a recurring red check that means nothing trains everyone to ignore red checks, and an unrelated PR opened in that window inherits it (#805 failed at 23h31m, 29 minutes short). Renovate's internalChecksFilter holds the update rather than opening a PR, so nothing is created for CI to reject. THREE days rather than 24 hours on purpose: pnpm evaluates the cutoff at install time, so matching the figure exactly leaves no margin for a PR opened at the boundary, and for the packages this actually affects — an icon set or test tooling — three days costs nothing. SCOPED TO npm DELIBERATELY: pnpm's policy governs npm packages only, so cargo, devbox and github-actions lanes keep their current cadence; a global delay would change three lanes to fix a problem in one. NOTE the 24-hour figure is pnpm's default, not a value pinned in this repository — if it changes, or is later configured explicitly, this number has to track it, which is a two-halves-of-one-number problem of the same shape as #648 in a lane scripts/check-pin-lockstep.sh does not cover. What bounds it since issue #1262 is that pnpm itself is pinned to an exact version in devbox.json and the workflows, and that guard holds the two together, so the default can move only in a pnpm bump somebody reviews — before #1262 CI took `version: 12`, i.e. any 12.x the day it shipped. It was deliberately NOT pinned as an explicit `minimumReleaseAge` in desktop/pnpm-workspace.yaml: pnpm 11.22.0 makes `minimumReleaseAgeStrict` default to true once `minimumReleaseAge` is set explicitly (its changelog dates that to 11.0.4), while the built-in 1440-minute default stays non-strict, so writing down the same number would change behaviour rather than record it."
@@ -314,20 +229,6 @@
       "automerge": false,
       "labels": ["dependencies", "devbox", "manual-review"],
       "description": "Issue #1478: the Rust toolchain moves in ONE PR — devbox.json's rustc, cargo, clippy and rustfmt, every workflow `toolchain:` pin, and Cargo.toml's workspace `rust-version`. All of them are read from the devbox datasource, so a version is offered only once nixhub carries it. The workflow and rust-version sites read package `rustc`; the four devbox packages each read their own nixhub entry, and those four carried identical version lists when checked on 2026-10-02. If they ever diverge (clippy indexed at a release rustc is not, say), the grouped PR carries a subset and scripts/check-pin-lockstep.sh fails it, which is the safe direction: it then waits for the lagging package rather than pinning one devbox cannot install. Because the PR touches Cargo.toml and the workflows as well as devbox.json, ci.yml's `changes` gate does not classify it as devbox-only, so the required build jobs run on it. Held for a human like the rest of the toolchain pins: a toolchain bump is where new deny-by-default rustc lints and clippy lints arrive. Placed after the `Devbox toolchain packages` rule so its groupName overrides that rule's `groupName: null`, and before the release.yml artifact-actions hold, which the release-workflow wiring guard requires to stay the last rule."
-    },
-    {
-      "matchManagers": ["devbox", "custom.regex"],
-      "matchPackageNames": ["go-task"],
-      "groupName": "go-task (devbox and RWX)",
-      "automerge": false,
-      "labels": ["dependencies", "devbox", "manual-review"],
-      "description": "go-task is pinned in devbox.json and in the RWX configs, and scripts/check-pin-lockstep.sh fails when they disagree, so the two halves move as one PR, held for a human like the other lockstep classes. Without this rule devbox.json's half would ride the automerging `Devbox packages` group alone and leave the RWX half behind."
-    },
-    {
-      "matchFileNames": [".rwx/**"],
-      "automerge": false,
-      "labels": ["dependencies", "manual-review"],
-      "description": "Every version in the RWX configs is held for a human: they install the CI toolchain (docs/develop/rwx.md), and a bump there changes what a pull request is built and tested with, which no RWX run before the merge has proven."
     },
     {
       "matchUpdateTypes": ["lockFileMaintenance"],

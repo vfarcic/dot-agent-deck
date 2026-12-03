@@ -324,7 +324,7 @@ fn the_deny_list_covers_the_reviewer_and_governance_paths() {
     assert_py_ok(
         "required = ['.github/', 'CLAUDE.md', 'MAINTAINERS.md',\n\
         \x20           'scripts/apply-branch-protection.sh', 'src/daemon_protocol.rs',\n\
-        \x20           '.rwx/', 'scripts/ci-changes.sh']\n\
+        \x20           'scripts/ci-changes.sh']\n\
          for p in required:\n\
         \x20   assert p in DENY_PATHS, p + ' fell out of DENY_PATHS'\n\
          assert any('.github/workflows/pr-review.md'.startswith(d) for d in DENY_PATHS)",
@@ -634,17 +634,17 @@ fn an_unrejected_pull_request_is_not_a_stale_rejection() {
 // anything at all — silently.
 // ---------------------------------------------------------------------------
 
-/// A required context that reports as a commit STATUS (RWX does) gates like a
-/// check run: the reviewer reads both, so a green status satisfies it, a
+/// A required context that reports as a commit STATUS gates like a check
+/// run: the reviewer reads both, so a green status satisfies it, a
 /// pending one has not concluded, and a failing or erroring one blocks. Before
 /// this, statuses were never fetched and such a context read as never reported.
 #[test]
 fn a_required_context_reported_as_a_commit_status_gates_like_a_check_run() {
     assert_py_ok(
-        "RWX = 'RWX: ci.yml (pull request)'\n\
-         req = REQ + (RWX,)\n\
+        "CTX = 'service: check'\n\
+         req = REQ + (CTX,)\n\
          def st(state, at):\n\
-        \x20   return {'context': RWX, 'state': state, 'updated_at': at, 'id': 1}\n\
+        \x20   return {'context': CTX, 'state': state, 'updated_at': at, 'id': 1}\n\
          green, why, _ = classify_check_runs(green_five(), req)\n\
          assert not green and 'not concluded' in why, why\n\
          ok = green_five() + statuses_as_runs([st('success', '2026-10-22T10:05:00Z'),\n\
@@ -657,7 +657,7 @@ fn a_required_context_reported_as_a_commit_status_gates_like_a_check_run() {
          for bad in ('failure', 'error'):\n\
         \x20   runs = green_five() + statuses_as_runs([st(bad, '2026-10-22T10:05:00Z')])\n\
         \x20   green, why, _ = classify_check_runs(runs, req)\n\
-        \x20   assert not green and RWX in why, (bad, why)",
+        \x20   assert not green and CTX in why, (bad, why)",
     );
 }
 

@@ -1,7 +1,7 @@
 // The driver tier's JUnit reporter (`pnpm test:driver`, issue #1981 M10).
 // Node's built-in junit reporter writes top-level `test()` cases straight under
-// `<testsuites>`, and RWX's generic JUnit parser ignores a case with no
-// `<testsuite>` around it, so it ingested none of them. This wraps the built-in
+// `<testsuites>`, and a generic JUnit parser can ignore a case with no
+// `<testsuite>` around it (one this project used did). This wraps the built-in
 // report in one `<testsuite name="node:test">`; pass/fail and the exit code are
 // node:test's own.
 //
