@@ -128,6 +128,24 @@ open(os.path.join(root, 'ready-' + pane), 'w').close()
 tty.setraw(0)
 os.write(1, '────────────────────\r\n❯\r\n────────────────────\r\n'.encode())
 while True:
+    # Optional controls for launch-boundary and same-process /clear scenarios.
+    # These hooks come from the agent process, with its inherited launch mark.
+    exiting = os.path.exists(os.path.join(root, 'exit-launch'))
+    clearing = os.path.exists(os.path.join(root, 'clear-conversation'))
+    if exiting or clearing:
+        payload = {'hook_event_name':'SessionEnd', 'session_id':session, 'cwd':os.getcwd()}
+        subprocess.run([deck, 'hook', '--agent', 'claude-code'],
+                       input=json.dumps(payload).encode(), capture_output=True, check=True, timeout=8)
+        if exiting:
+            break
+        os.unlink(os.path.join(root, 'clear-conversation'))
+        import uuid
+        session = str(uuid.uuid4())
+        payload.update(hook_event_name='SessionStart', session_id=session, source='clear')
+        subprocess.run([deck, 'hook', '--agent', 'claude-code'],
+                       input=json.dumps(payload).encode(), capture_output=True, check=True, timeout=8)
+        record['session'] = session
+        write_json(os.path.join(root, 'cleared-conversation.json'), record)
     if select.select([0], [], [], 0.05)[0] and not os.read(0, 4096):
         break
 "#;
@@ -2610,6 +2628,222 @@ fn journal_restore_134_real_program_ahead_of_shim_warns_on_the_attached_card() {
 #[test]
 fn journal_restore_134_bare_agent_name_has_no_warning_on_the_attached_card() {
     launch_warning_card(Decks::command, false);
+}
+
+fn assert_launch_warning_surfaces(
+    decks: &Decks,
+    attached: &common::TuiDeck,
+    name: &str,
+    warned: bool,
+    snapshot: &str,
+) {
+    attached.wait_until_grid("the launched agent's named card", |grid| {
+        common::label_in_box_top_border(grid, name)
+    });
+    let card_ok = if warned {
+        attached.wait_for_grid_predicate_within(common::child_boot_budget(), |grid| {
+            card_has_launch_warning(grid, name)
+        })
+    } else {
+        // Journal ingestion can precede the attached client's redraw. Let a
+        // previous launch's warning clear before checking that it stays gone.
+        attached.wait_for_grid_predicate_within(common::child_boot_budget(), |grid| {
+            !card_has_launch_warning(grid, name)
+        }) && !attached.wait_for_grid_predicate_within(Duration::from_secs(2), |grid| {
+            card_has_launch_warning(grid, name)
+        })
+    };
+    // ListAgents is also what a new TUI/desktop attach reads. Check it even
+    // when the already-attached card is wrong, to expose client disagreement.
+    let records = common::agent_records_on(&decks.live.attach_socket);
+    let record = records
+        .iter()
+        .find(|r| r.pane_id_env.as_deref() == Some(name))
+        .expect("the live shell pane remains registered");
+    let expected = warned.then_some("it was started outside the deck's launcher.");
+    let fresh = restore_tui(decks, snapshot);
+    fresh.wait_until_grid("a fresh attach's named card", |grid| {
+        common::label_in_box_top_border(grid, name)
+    });
+    let fresh_ok = if warned {
+        fresh.wait_for_grid_predicate_within(common::child_boot_budget(), |grid| {
+            card_has_launch_warning(grid, name)
+        })
+    } else {
+        !fresh.wait_for_grid_predicate_within(Duration::from_secs(2), |grid| {
+            card_has_launch_warning(grid, name)
+        })
+    };
+    assert!(
+        card_ok && fresh_ok && record.restore_warning.as_deref() == expected,
+        "this agent launch must decide its own warning (expected warned={warned}); attached_ok={card_ok}, fresh_ok={fresh_ok}, record warning={:?}; attached:\n{}\nfresh:\n{}",
+        record.restore_warning,
+        attached.snapshot_grid(),
+        fresh.snapshot_grid()
+    );
+}
+
+fn successive_shell_launches(first_warned: bool) {
+    let decks = Decks::start();
+    let name = "successive-launches-138";
+    let absolute = format!(
+        "'{}' --model restore-synthetic",
+        decks.bin.join("claude").display()
+    );
+    let by_name = "claude --model restore-synthetic".to_string();
+    let (first, second) = if first_warned {
+        (&absolute, &by_name)
+    } else {
+        (&by_name, &absolute)
+    };
+    let shell = decks.root.join("persistent-shell.sh");
+    std::fs::write(&shell, format!(
+        "{first}\n: > '{}'/between-launches\nwhile [ ! -f '{}'/launch-again ]; do sleep 0.05; done\n{second}\n",
+        decks.root.display(), decks.root.display())).unwrap();
+    let reply = inbox::attach(
+        &decks.live,
+        json!({
+            "op":"start-agent", "command":common::capability_export_command(&format!("exec /bin/sh '{}'", shell.display())),
+            "cwd":decks.repo, "display_name":name, "rows":40, "cols":140,
+            "env":[["DOT_AGENT_DECK_PANE_ID", name]]
+        }),
+    );
+    assert_eq!(reply["ok"], true, "shell launch: {reply}");
+    let original = decks.wait_start(name);
+    decks.wait_journaled(&string(&reply, "id"), &original);
+    let attached = restore_tui(&decks, "successive-attached.toml");
+    assert_launch_warning_surfaces(
+        &decks,
+        &attached,
+        name,
+        first_warned,
+        "successive-first.toml",
+    );
+    // The fixture sends SessionEnd and exits normally; its parent shell
+    // survives and launches a new process without replacing the pane.
+    std::fs::write(decks.root.join("exit-launch"), "").unwrap();
+    assert!(
+        common::wait_until(common::child_boot_budget(), || decks
+            .root
+            .join("between-launches")
+            .is_file()),
+        "the first agent never exited back to its shell"
+    );
+    for file in [
+        "exit-launch".to_string(),
+        format!("ready-{name}"),
+        format!("restore-argv-{name}.json"),
+    ] {
+        std::fs::remove_file(decks.root.join(file)).unwrap();
+    }
+    std::fs::write(decks.root.join("launch-again"), "").unwrap();
+    let next = decks.wait_start(name);
+    assert_ne!(next["pid"], original["pid"], "premise: a new agent process");
+    assert_eq!(
+        next["agent"], original["agent"],
+        "premise: the same shell pane"
+    );
+    decks.wait_journaled(&string(&reply, "id"), &next);
+    assert_launch_warning_surfaces(
+        &decks,
+        &attached,
+        name,
+        !first_warned,
+        "successive-second.toml",
+    );
+}
+
+/// Scenario: In one shell pane, run Claude by absolute path, exit back to the shell, and run it by name. The attached card, fresh-attach record and fresh TUI all lose the first launch's warning.
+#[spec("journal/restore/138")]
+#[test]
+fn journal_restore_138_a_by_name_relaunch_clears_the_previous_warning() {
+    successive_shell_launches(true);
+}
+
+/// Scenario: In one shell pane, run Claude by name, exit back to the shell, and run it by absolute path. The attached card, fresh-attach record and fresh TUI all show the second launch's warning.
+#[spec("journal/restore/138")]
+#[test]
+fn journal_restore_138_an_absolute_relaunch_gets_its_own_warning() {
+    successive_shell_launches(false);
+}
+
+/// Scenario: Keep the TUI attached while an absolute-path Claude sends SessionEnd then SessionStart for a new conversation without exiting. Its card and the fresh-attach record keep the launcher warning, as does a newly attached TUI.
+#[spec("journal/restore/139")]
+#[test]
+fn journal_restore_139_a_conversation_reset_keeps_the_launch_warning() {
+    let decks = Decks::start();
+    let name = "conversation-reset-139";
+    let original = decks.start_pane_with(
+        name,
+        &decks.repo,
+        &common::capability_export_command(&format!(
+            "exec '{}' --model restore-synthetic",
+            decks.bin.join("claude").display()
+        )),
+    );
+    let attached = restore_tui(&decks, "clear-attached.toml");
+    assert_launch_warning_surfaces(&decks, &attached, name, true, "clear-before.toml");
+    std::fs::write(decks.root.join("clear-conversation"), "").unwrap();
+    let cleared = decks.root.join("cleared-conversation.json");
+    assert!(
+        common::wait_until(common::child_boot_budget(), || cleared.is_file()),
+        "agent did not clear its conversation"
+    );
+    let next: Value = serde_json::from_slice(&std::fs::read(cleared).unwrap()).unwrap();
+    assert_eq!(
+        next["pid"], original["pid"],
+        "premise: the process has not exited"
+    );
+    assert_ne!(
+        next["session"], original["session"],
+        "premise: a new conversation"
+    );
+    decks.wait_journaled(&string(&original, "agent"), &next);
+    assert_launch_warning_surfaces(&decks, &attached, name, true, "clear-after.toml");
+}
+
+/// Scenario: Start an absolute-path Claude with a valid saved conversation and a visible launcher warning, then ask for the restart forecast. It must say it will not come back with its conversation and name the launcher reason, agreeing with the running card.
+#[spec("journal/restore/141")]
+#[test]
+fn journal_restore_141_the_forecast_agrees_with_the_launch_warning() {
+    let mut decks = Decks::start();
+    decks.restart_auto(&[]);
+    let name = "warned-forecast-141";
+    let original = decks.start_pane_with(
+        name,
+        &decks.repo,
+        &common::capability_export_command(&format!(
+            "exec '{}' --model restore-synthetic",
+            decks.bin.join("claude").display()
+        )),
+    );
+    let attached = restore_tui(&decks, "warned-forecast.toml");
+    attached.wait_until_grid("launcher warning before forecasting", |grid| {
+        card_has_launch_warning(grid, name)
+    });
+    let out = decks.person(&["daemon", "forecast", "--json"]);
+    exit(&out, 0);
+    let forecast: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let agent = forecast["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| a["id"] == original["agent"])
+        .expect("the warned agent is forecast");
+    assert_eq!(
+        agent["comes_back"],
+        json!({"kind":"none", "reason":"outside-launcher"}),
+        "an agent warned on its card must forecast no conversation return, with the launcher reason: {forecast}"
+    );
+    attached.send_keys(b"\x03");
+    attached.wait_for_string("Quit dot-agent-deck?");
+    attached.wait_until_grid("quit forecast agrees with the card", |grid| {
+        let key = common::search_key(grid).to_ascii_lowercase();
+        key.contains(&common::search_key("will not come back"))
+            && key.contains(&common::search_key(
+                "it was started outside the deck's launcher",
+            ))
+    });
 }
 
 /// Scenario: Observe a scripted Claude's named pane under an attached TUI, restart its daemon, and attach a fresh TUI to the replacement daemon. Open Interrupted work with I, press s to see the two restore choices without starting anything, then o to bring back the named pane with exactly the Restore-only note as its first inbox message.

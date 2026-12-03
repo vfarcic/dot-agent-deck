@@ -1608,6 +1608,38 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** a subsequent restore, other agents, wrappers changing HOME/config, or Windows.
 - **Platform coverage:** mac+linux (Unix), with Claude credentials.
 
+##### journal/restore/138 — Each agent launch in a persistent shell gets its own warning decision.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic Claude, twice in one shell pane.
+- **Asserts:** absolute-path then by-name clears the warning; by-name then absolute-path adds it. Checks the attached card, the ListAgents record used by fresh clients, and a fresh TUI after each launch.
+- **Does not assert:** real-agent exit behavior, other agent types, or old-generation hook rejection.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/139 — A conversation reset in one process keeps its launch warning.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic Claude reporting SessionEnd then SessionStart in the same process.
+- **Asserts:** a changed conversation with the same pid keeps the launcher warning on the attached card, the fresh-client record and a fresh TUI.
+- **Does not assert:** real Claude's `/clear` implementation or the desktop's event reducer.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/140 — A stale telemetry-off shim passes ordinary launches through and refuses restores.
+
+- **Layer:** binary integration, fast tier (`tests/telemetry_shim.rs`), using the real installed shell script.
+- **Agent:** synthetic Codex printing arguments and returning status 23.
+- **Asserts:** removing the recorded deck executable after shim installation still lets an ordinary launch execute the real program with unchanged arguments, no launch mark and its original exit status; a restore request through that same stale shim executes nothing and fails closed.
+- **Does not assert:** live daemon detection of the missing launch mark, telemetry-on fallback or real agent execution.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/141 — The restart forecast agrees with a running card's launcher warning.
+
+- **Layer:** L2 local forecast CLI and PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic Claude launched by absolute path with a journalled valid conversation.
+- **Asserts:** a card warned about the launcher forecasts no return with reason `outside-launcher`, and the Quit forecast explains that its conversation will not come back with the launcher reason.
+- **Does not assert:** a subsequent restore attempt or the desktop's forecast view.
+- **Platform coverage:** mac+linux (Unix).
+
 #### journal/compat
 
 ##### journal/compat/001 — Lines of a newer schema or an unknown kind are skipped and kept.
