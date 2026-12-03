@@ -174,6 +174,29 @@ pub struct LaunchRecord {
     pub outside_launcher: bool,
 }
 
+impl LaunchRecord {
+    /// The agent a restore of this launch would bring back, where
+    /// `reported` is the agent its latest conversation report named: the
+    /// one the spawn said, else the reported one, else the one its command
+    /// names. One rule for the restart forecast, the interrupted-work
+    /// verdict the startup plan reads and a restore itself (PRD #1790 PR C),
+    /// so the forecast, the stop guard and the plan agree.
+    ///
+    /// A plain shell started without an agent
+    /// ([`crate::auto_restore::plain_shell`]) has none, whatever then ran in
+    /// it: a command typed at its prompt is not a launch the deck can replay,
+    /// and the saved workspace brings back the shell itself.
+    pub fn restore_agent_type(&self, reported: Option<&AgentType>) -> Option<AgentType> {
+        if self.agent_type.is_none() && crate::auto_restore::plain_shell(self.command.as_deref()) {
+            return None;
+        }
+        self.agent_type
+            .clone()
+            .or_else(|| reported.cloned())
+            .or_else(|| AgentType::from_command(self.command.as_deref()))
+    }
+}
+
 /// PRD #1790 stage 3: why [`process_gone`] cannot say the agent a record
 /// launched is gone. Its `Display` is the reason's wire code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

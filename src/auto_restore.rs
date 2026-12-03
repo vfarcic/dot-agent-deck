@@ -2036,11 +2036,7 @@ pub fn forecast(
         });
     }
     let session = crate::work_journal::latest_sessions(&read.lines).remove(attempt);
-    let agent_type = record
-        .agent_type
-        .clone()
-        .or_else(|| session.map(|report| report.agent.clone()))
-        .or_else(|| AgentType::from_command(record.command.as_deref()));
+    let agent_type = record.restore_agent_type(session.map(|report| report.agent));
     let known = agent_type
         .as_ref()
         .filter(|agent| **agent != AgentType::None);
@@ -2294,7 +2290,10 @@ fn takes_plan_slot(agent: &crate::interrupted_work::ItemAgent, launches: &[Launc
 /// - PRD #1790 PR C (decisions S4, D3): it was started outside the deck's
 ///   launcher, so its recorded command would run past the shim and start it
 ///   blank rather than in its conversation. It stays listed, as its card and
-///   the forecast say.
+///   the forecast say. Only for a resume, as the forecast reads it: an agent
+///   started over has no conversation the launcher could have kept, and the
+///   shim marks no launch of one, so the bit on its record is a previous
+///   launch's in the same pane (journal/restore/149).
 fn left_out_of_plan(
     agent: &crate::interrupted_work::ItemAgent,
     record: &LaunchRecord,
@@ -2304,8 +2303,7 @@ fn left_out_of_plan(
     }) {
         return Some(RestoreReason::CommandPrompt);
     }
-    record
-        .outside_launcher
+    (record.outside_launcher && agent.restore == crate::interrupted_work::RestoreVerdict::Resume)
         .then_some(RestoreReason::OutsideLauncher)
 }
 

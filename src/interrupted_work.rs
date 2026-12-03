@@ -3284,12 +3284,11 @@ impl<'a> Index<'a> {
             .sessions
             .get(attempt)
             .map(|report| (report.session, report.agent, report.own));
-        let agent_type = record
-            .and_then(|r| r.agent_type.clone())
-            .or_else(|| session.map(|(_, agent, _)| agent.clone()))
-            .or_else(|| {
-                record.and_then(|r| crate::event::AgentType::from_command(r.command.as_deref()))
-            });
+        let reported = session.map(|(_, agent, _)| agent);
+        let agent_type = match record {
+            Some(record) => record.restore_agent_type(reported),
+            None => reported.cloned(),
+        };
         let none = |reason| RestoreVerdict::NotRestorable { reason };
         let start_over = |reason| RestoreVerdict::StartOver { reason };
         let interrupted = matches!(

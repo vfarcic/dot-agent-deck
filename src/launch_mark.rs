@@ -347,10 +347,12 @@ impl LaunchCheck {
     /// and standing at `boundary` of its launch. Answers whether clients must
     /// hear of it: a launch was decided, or its warning changed or ended.
     ///
-    /// Only an agent the deck can resume moves the check, and only the one the
-    /// spawn was started as when it said: another agent it starts reports
-    /// under the same pane. A launch is decided by its first report carrying
-    /// evidence, again by its [`LaunchBoundary::Started`] report — a new
+    /// Only an agent the deck can resume decides a launch, and only the one
+    /// the spawn was started as when it said: another agent it starts reports
+    /// under the same pane. A report of an agent the deck cannot resume, from
+    /// a spawn started as that agent or as none, ends the decided launch: it
+    /// is the next agent in the pane, which no warning is about. A launch is
+    /// decided by its first report carrying evidence, again by its [`LaunchBoundary::Started`] report — a new
     /// process in the same pane — or by a report of another conversation than
     /// the one it was decided under ([`LaunchBoundary::Conversation`]), and
     /// forgotten at its [`LaunchBoundary::Ended`] one; a conversation reset in
@@ -362,11 +364,18 @@ impl LaunchCheck {
         shimmed: Option<bool>,
         boundary: LaunchBoundary,
     ) -> bool {
-        if *self == Self::Unchecked
-            || resume_program(reported).is_none()
-            || spawned_as.is_some_and(|s| s != reported)
-        {
+        if *self == Self::Unchecked || spawned_as.is_some_and(|s| s != reported) {
             return false;
+        }
+        if resume_program(reported).is_none() {
+            // The next agent in the pane, which no warning is about: the
+            // previous launch's decision goes, as at that launch's end
+            // (journal/restore/138). It decides nothing itself.
+            if *reported == AgentType::None {
+                return false;
+            }
+            let before = std::mem::replace(self, Self::Awaiting);
+            return before.warning().is_some();
         }
         let before = std::mem::replace(self, Self::Awaiting);
         let (decided, conversation) = match &before {
