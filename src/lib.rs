@@ -227,6 +227,7 @@ pub mod remote_doctor;
 pub mod remote_tunnel;
 pub mod repo_identity;
 pub mod report_recovery;
+pub mod request_origin;
 // Issue #2492: a restore confirmed from the agent's own conversation store.
 pub(crate) mod resume_witness;
 pub mod retained_store;

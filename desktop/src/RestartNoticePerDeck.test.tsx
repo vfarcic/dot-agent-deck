@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createFixtureSnapshot } from "./data/fixture";
 import { DEFAULT_DESKTOP_SETTINGS, fixtureDesktopFeatures, LOCAL_ENDPOINT_SELECTION, type DesktopSettingsDto } from "./lib/bridge";
-import { AGENTS_STOPPED_BY_RESTART, AUTO_RESTORE_CONVERSATIONS } from "./lib/agentIdentity";
+import { AGENTS_STOPPED_BY_RESTART, AUTO_RESTORE_CONVERSATIONS, AUTO_RESTORE_RUNNING } from "./lib/agentIdentity";
 import type { AgentSession, DeckRuntimeState, DeckSnapshot } from "./types";
 
 vi.mock("./components/TerminalViewport", () => ({
@@ -25,7 +25,7 @@ function deckOf(deckId: string, process: string, name: string): DeckSnapshot {
   };
 }
 
-function runtimeOf(decks: DeckSnapshot[], auto?: { deckId: string; instance: string; name: string }): DeckRuntimeState {
+function runtimeOf(decks: DeckSnapshot[], auto?: { deckId: string; instance: string; name: string; phase?: "running" | "settled" }): DeckRuntimeState {
   const settings: DesktopSettingsDto = { ...structuredClone(DEFAULT_DESKTOP_SETTINGS), endpoints: { remote: [], selection: LOCAL_ENDPOINT_SELECTION } };
   return {
     mode: "live",
@@ -44,7 +44,7 @@ function runtimeOf(decks: DeckSnapshot[], auto?: { deckId: string; instance: str
     saveSettings: vi.fn(async (next: DesktopSettingsDto) => structuredClone(next)),
     snapshot: decks[0],
     fleet: decks,
-    ...(auto ? { interruptedWork: { decks: { [auto.deckId]: { instance: auto.instance, list: { items: [], auto_restore: { process: auto.instance, phase: "settled", claimed: [], outcomes: [{ attempt: "r/1", name: auto.name, outcome: "restored" }] } } } } } } : {}),
+    ...(auto ? { interruptedWork: { decks: { [auto.deckId]: { instance: auto.instance, list: { items: [], auto_restore: { process: auto.instance, phase: auto.phase ?? "settled", claimed: [], outcomes: auto.phase === "running" ? [] : [{ attempt: "r/1", name: auto.name, outcome: "restored" }] } } } } } } : {}),
   } as unknown as DeckRuntimeState;
 }
 
@@ -84,5 +84,66 @@ describe("the restart notice of several decks", () => {
     await act(async () => { view.rerender(<DeckShell runtime={runtimeOf(after, autoB)} initialView={{ kind: "overview" }} />); });
     expect(toasts()).toHaveLength(1);
     expect(toasts()[0]).toContain(left);
+  });
+
+  /** Scenario: deck B reports a running restore and then its completed outcome while connected. The same notice updates to name the returned conversation, and dismissing it keeps subsequent listings of that process from raising it again. */
+  it("journal/restore/111 updates a running notice until dismissed", async () => {
+    const view = render(<DeckShell runtime={runtimeOf(after, { ...autoB, phase: "running" })} />);
+    expect(toasts().join("\n")).toContain(AUTO_RESTORE_RUNNING);
+    await act(async () => { view.rerender(<DeckShell runtime={runtimeOf(after, autoB)} />); });
+    expect(toasts()).toHaveLength(1);
+    expect(toasts()[0]).toContain(backB);
+    expect(toasts()[0]).not.toContain(AUTO_RESTORE_RUNNING);
+    dismiss(backB);
+    await act(async () => { view.rerender(<DeckShell runtime={runtimeOf(after, autoB)} />); });
+    expect(toasts()).toHaveLength(0);
+  });
+
+  /** Scenario: deck B's unread restart result remains visible when its deck disconnects or is removed, its list becomes empty or unavailable, or interrupted-work support is unavailable. It never falls back to calling that deck's returned agent stopped; dismissing the retained result keeps it dismissed after the deck reconnects. */
+  it.each(["disconnected", "empty", "unavailable", "unsupported"] as const)("journal/restore/111 keeps unread outcomes when the listing is %s", async (listing) => {
+    const view = await restarted();
+    const connected = runtimeOf(after, autoB);
+    const interrupted = connected.interruptedWork!;
+    const absent: DeckRuntimeState = {
+      ...connected,
+      ...(listing === "disconnected" ? { fleet: [after[0]] } : {}),
+      interruptedWork: listing === "unsupported" ? undefined : {
+        ...interrupted,
+        decks: listing === "disconnected" ? {} : {
+          "deck-b": { instance: autoB.instance, list: listing === "empty" ? { items: [] } : undefined },
+        },
+      },
+    };
+    await act(async () => { view.rerender(<DeckShell runtime={absent} />); });
+    expect(toasts().join("\n")).toContain(backB);
+    expect(toasts().join("\n")).toContain(stoppedA);
+    expect(toasts().join("\n")).not.toMatch(/were stopped: [^.]*bravo/);
+    dismiss(backB);
+    expect(toasts()).toHaveLength(1);
+    expect(toasts()[0]).toContain(stoppedA);
+    await act(async () => { view.rerender(<DeckShell runtime={connected} />); });
+    expect(toasts()).toHaveLength(1);
+    expect(toasts()[0]).toContain(stoppedA);
+  });
+
+  /** Scenario: a replacement daemon reports a newer restart outcome for deck B before the person dismisses its previous result. Both process results remain independently dismissible, and dismissing either result never resurrects the stopped-agent notice those results superseded. */
+  it.each(["older", "newer"] as const)("journal/restore/111 keeps both processes' outcomes when dismissing the %s first", async (first) => {
+    const view = await restarted();
+    dismiss(stoppedA);
+    const replacement = runtimeOf([after[0], deckOf("deck-b", "b-3", "bravo-next")], { ...autoB, instance: "b-3", name: "bravo-next" });
+    const newer = `${AUTO_RESTORE_CONVERSATIONS}: bravo-next.`;
+    await act(async () => { view.rerender(<DeckShell runtime={replacement} />); });
+    expect(toasts().join("\n")).toContain(backB);
+    expect(toasts().join("\n")).toContain(newer);
+    expect(toasts()).toHaveLength(2);
+    expect(toasts().join("\n")).not.toContain(AGENTS_STOPPED_BY_RESTART);
+    const [pressed, left] = first === "older" ? [backB, newer] : [newer, backB];
+    dismiss(pressed);
+    expect(toasts()).toHaveLength(1);
+    expect(toasts()[0]).toContain(left);
+    expect(toasts()[0]).not.toContain(AGENTS_STOPPED_BY_RESTART);
+    dismiss(left);
+    await act(async () => { view.rerender(<DeckShell runtime={replacement} />); });
+    expect(toasts()).toHaveLength(0);
   });
 });

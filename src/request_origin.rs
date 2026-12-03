@@ -1,0 +1,244 @@
+//! Whether a request on the attach socket came from a process running in one
+//! of this daemon's panes (PRD #1790, the maintainer's decision of
+//! 2026-12-03: person-only verbs need proof of a person).
+//!
+//! # The problem
+//!
+//! A request's `caller` field is the sender's pane claim, copied from the
+//! pane's environment (`DOT_AGENT_DECK_PANE_ID`, `DOT_AGENT_DECK_AGENT_ID`,
+//! `DOT_AGENT_DECK_PANE_CAPABILITY`). An absent claim used to mean "a person",
+//! so an agent that removed those three variables before running the CLI was
+//! taken for the person on the verbs left to the person.
+//!
+//! # What this module answers
+//!
+//! The kernel reports the process on the other end of the attach socket
+//! (`SO_PEERCRED` on Linux, `LOCAL_PEERPID` on macOS), and an agent cannot
+//! change that by editing its environment. The daemon knows every pane's
+//! process, and that process leads the pane's session (the PTY spawn makes
+//! it one). So [`classify_with`] answers [`Origin::Pane`] when the sender, or
+//! any process it descends from, is a pane's process or belongs to a pane's
+//! session; [`Origin::Person`] when the walk up its parents reaches the top
+//! of the tree without meeting either; and [`Origin::Unknown`] when it cannot
+//! tell, which the person-only verbs refuse as they refuse a pane (fail
+//! closed).
+//!
+//! # What counts as a pane
+//!
+//! Every process this daemon started in a pane, a plain shell pane's
+//! included. A person typing a command into a deck shell pane is refused
+//! like the pane's agent: that shell already carries the pane's identity, so
+//! the CLI it runs was refused before this check existed, and the docs say a
+//! shell opened in a deck pane counts as that pane. A TUI or a desktop app
+//! started from inside one of this daemon's panes counts as that pane too: it
+//! runs in the pane's session, as a forged CLI does, and nothing the kernel
+//! reports tells the two apart. A client attached to a *different* daemon is
+//! judged by that daemon's panes, so a TUI run inside a pane of one deck,
+//! attached to another, is a person to the second.
+//!
+//! A remote deck is reached through an `ssh -L` forwarded socket, so on the
+//! remote host the process on the other end is `sshd`, which runs in no pane
+//! of the remote daemon: a person's request from a remote client is accepted,
+//! as before.
+//!
+//! # What it is NOT
+//!
+//! Not a boundary against a deliberate same-uid adversary (issue #1129 put
+//! the deck's trust boundary at the OS user; `hook_provenance`'s module docs
+//! have the argument). A process that starts a new session *and* leaves the
+//! pane's process tree (double fork with `setsid`) is no longer seen in the
+//! pane, and an agent can reach the socket through a relay of its own. What
+//! the check removes is the cheap path: deleting three variables from the
+//! environment.
+
+use std::collections::HashSet;
+
+/// Where a request on the attach socket came from, as far as the kernel and
+/// the process table say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// The sender runs in none of this daemon's panes: the walk up its
+    /// parents reached the top of the tree without meeting a pane's process
+    /// or a pane's session.
+    Person,
+    /// The sender, or a process it descends from, is one of this daemon's
+    /// pane processes or belongs to a pane's session.
+    Pane,
+    /// The sender could not be identified, or its ancestry could not be read
+    /// to the top: refused like [`Origin::Pane`] by every person-only verb.
+    Unknown,
+}
+
+impl Origin {
+    /// Whether a person-only verb may proceed for this origin.
+    pub fn is_person(self) -> bool {
+        self == Origin::Person
+    }
+}
+
+/// The process-table reads [`classify_with`] makes, injectable so a test can
+/// stand in a process table.
+pub struct Lookups {
+    /// The session a process belongs to (`getsid(2)`); `None` when it cannot
+    /// be read or the platform has no sessions.
+    pub session_of: fn(u32) -> Option<u32>,
+    /// A process's parent; `None` when it cannot be read.
+    pub parent_of: fn(u32) -> Option<u32>,
+}
+
+/// This platform's process table.
+pub const PLATFORM: Lookups = Lookups {
+    session_of: crate::platform::proc::session_of,
+    parent_of: crate::platform::proc::parent_pid_of,
+};
+
+/// How many parents [`classify_with`] follows before answering
+/// [`Origin::Unknown`].
+const MAX_DEPTH: usize = crate::platform::proc::MAX_ANCESTRY_DEPTH;
+
+/// Classify the sender `peer` (the pid the kernel reported for the socket,
+/// `None` when it could not) against `panes`, the processes this daemon runs
+/// in its panes.
+pub fn classify_with(peer: Option<u32>, panes: &HashSet<u32>, lookups: &Lookups) -> Origin {
+    let Some(mut current) = peer else {
+        return Origin::Unknown;
+    };
+    for _ in 0..MAX_DEPTH {
+        if panes.contains(&current) {
+            return Origin::Pane;
+        }
+        // A pane's process leads its session, so the session id is that
+        // process's pid; a member that left the pane's process tree (its
+        // parent exited) still carries it.
+        if (lookups.session_of)(current).is_some_and(|sid| panes.contains(&sid)) {
+            return Origin::Pane;
+        }
+        if current <= 1 {
+            return Origin::Person;
+        }
+        let Some(parent) = (lookups.parent_of)(current) else {
+            return Origin::Unknown;
+        };
+        if parent == current {
+            return Origin::Person;
+        }
+        current = parent;
+    }
+    Origin::Unknown
+}
+
+/// [`classify_with`] for the process on the other end of `stream`, against
+/// the processes `registry` runs in its panes.
+pub fn of_stream(
+    stream: &crate::platform::ipc::IpcStream,
+    registry: &crate::agent_pty::AgentPtyRegistry,
+) -> Origin {
+    let peer = crate::platform::peercred::peer_pid(stream).ok();
+    classify_with(peer, &registry.pane_process_ids(), &PLATFORM)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A stand-in process table: pid → (parent, session).
+    //
+    //   1 init (session 1)
+    //   ├── 100 person's terminal shell (session 100)
+    //   │    └── 101 person's CLI (session 100)
+    //   └── 500 deck daemon (session 500)
+    //        └── 600 pane process, leads session 600
+    //             └── 601 agent's shell (session 600)
+    //                  ├── 602 CLI with its identity removed (session 600)
+    //                  └── 603 CLI after `setsid` (session 603)
+    //   700 reparented to init, still in session 600
+    //   800 left both (session 800, parent 1)
+    //   900 parent unreadable
+    fn table(pid: u32) -> Option<(u32, u32)> {
+        Some(match pid {
+            1 => (0, 1),
+            100 => (1, 100),
+            101 => (100, 100),
+            500 => (1, 500),
+            600 => (500, 600),
+            601 => (600, 600),
+            602 => (601, 600),
+            603 => (601, 603),
+            700 => (1, 600),
+            800 => (1, 800),
+            _ => return None,
+        })
+    }
+
+    const LOOKUPS: Lookups = Lookups {
+        session_of: |pid| table(pid).map(|(_, sid)| sid),
+        parent_of: |pid| table(pid).map(|(parent, _)| parent),
+    };
+
+    fn panes() -> HashSet<u32> {
+        HashSet::from([600])
+    }
+
+    #[test]
+    fn a_process_outside_every_pane_is_a_person() {
+        assert_eq!(classify_with(Some(101), &panes(), &LOOKUPS), Origin::Person);
+        assert_eq!(classify_with(Some(100), &panes(), &LOOKUPS), Origin::Person);
+        // The daemon's own ancestry is not a pane.
+        assert_eq!(classify_with(Some(500), &panes(), &LOOKUPS), Origin::Person);
+        assert_eq!(classify_with(Some(800), &panes(), &LOOKUPS), Origin::Person);
+    }
+
+    #[test]
+    fn a_process_in_a_pane_is_the_pane_whatever_its_environment() {
+        // The pane's process itself, and descendants in its session.
+        assert_eq!(classify_with(Some(600), &panes(), &LOOKUPS), Origin::Pane);
+        assert_eq!(classify_with(Some(602), &panes(), &LOOKUPS), Origin::Pane);
+        // A new session under the pane's process: its ancestry says so.
+        assert_eq!(classify_with(Some(603), &panes(), &LOOKUPS), Origin::Pane);
+        // Reparented to init, still in the pane's session.
+        assert_eq!(classify_with(Some(700), &panes(), &LOOKUPS), Origin::Pane);
+    }
+
+    #[test]
+    fn what_cannot_be_read_is_unknown_not_a_person() {
+        assert_eq!(classify_with(None, &panes(), &LOOKUPS), Origin::Unknown);
+        assert_eq!(
+            classify_with(Some(900), &panes(), &LOOKUPS),
+            Origin::Unknown
+        );
+        assert!(!Origin::Unknown.is_person());
+        assert!(!Origin::Pane.is_person());
+        assert!(Origin::Person.is_person());
+    }
+
+    #[test]
+    fn with_no_panes_every_readable_process_is_a_person() {
+        assert_eq!(
+            classify_with(Some(602), &HashSet::new(), &LOOKUPS),
+            Origin::Person
+        );
+    }
+
+    #[test]
+    fn a_walk_that_never_ends_is_unknown() {
+        let looping = Lookups {
+            session_of: |_| None,
+            parent_of: |pid| Some(pid + 1),
+        };
+        assert_eq!(
+            classify_with(Some(10), &HashSet::new(), &looping),
+            Origin::Unknown
+        );
+    }
+
+    #[test]
+    fn this_test_process_is_a_person_to_a_daemon_with_no_panes() {
+        let me = std::process::id();
+        let origin = classify_with(Some(me), &HashSet::new(), &PLATFORM);
+        if crate::platform::proc::ANCESTRY_LOOKUP {
+            assert_eq!(origin, Origin::Person);
+        } else {
+            assert_eq!(origin, Origin::Unknown);
+        }
+    }
+}

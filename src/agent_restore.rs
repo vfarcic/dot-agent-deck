@@ -58,8 +58,12 @@
 //!    the held folder without following a symlink, a regular owner-only file
 //!    of bounded size ([`crate::dispatch_task::read_saved_in`]);
 //! 9. the request came from the person: one carrying a pane claim
-//!    ([`CallerClaim`]) is refused, as reclaim's is (the same cooperative
-//!    guard, not an authentication boundary);
+//!    ([`CallerClaim`](crate::daemon_protocol::CallerClaim)) is refused, as reclaim's is,
+//!    and so is one whose sending process runs in one of the daemon's panes
+//!    or cannot be placed ([`crate::request_origin`], decision 2026-12-03),
+//!    so an agent cannot pass for the person by removing its pane's
+//!    variables (not an authentication boundary against a deliberate
+//!    same-uid adversary);
 //! 10. Git and GitHub, with the list's bounded probes
 //!     ([`crate::interrupted_work_daemon::item_git_facts`], review R#3),
 //!     read for a start that acts in [`start`], with its claims held, for
@@ -197,7 +201,6 @@ use tokio::sync::broadcast;
 #[cfg(unix)]
 use crate::agent_pty::SignalAuthority;
 use crate::agent_pty::{AgentPtyRegistry, DOT_AGENT_DECK_PANE_ID, SpawnOptions};
-use crate::daemon_protocol::CallerClaim;
 use crate::event::{AgentType, BroadcastMsg};
 use crate::interrupted_work::{
     CloseSets, GitFacts, InterruptedItem, ItemKind, MAX_ITEM_AGENTS, PrFact, Resolved, RestoreMode,
@@ -1759,10 +1762,11 @@ pub async fn restore(
     attempts: Vec<String>,
     mode: RestoreMode,
     dry_run: bool,
-    caller: Option<&CallerClaim>,
+    from_agent: bool,
 ) -> RestoreOutcome {
-    // Any claim, well formed or not: see the module docs' item 9.
-    if caller.is_some() {
+    // Any claim, well formed or not, or a sender in a pane: see the module
+    // docs' item 9.
+    if from_agent {
         let mut outcome = RestoreOutcome {
             dry_run,
             ..RestoreOutcome::default()
@@ -1917,9 +1921,9 @@ pub async fn start_over(
     id: String,
     attempt: String,
     dry_run: bool,
-    caller: Option<&CallerClaim>,
+    from_agent: bool,
 ) -> StartOverOutcome {
-    if caller.is_some() {
+    if from_agent {
         return StartOverOutcome {
             dry_run,
             refused: Some(RestoreRefused::new(None, RestoreRefusal::AgentCaller)),

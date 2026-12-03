@@ -2816,7 +2816,10 @@ pub enum AttachRequest {
         mode: crate::interrupted_work::RestoreMode,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         dry_run: bool,
-        /// The calling agent's pane claim. Absent: a person.
+        /// The calling agent's pane claim. Absent is not proof of a
+        /// person: the request is still refused when the process that sent
+        /// it runs in one of the daemon's panes or cannot be placed
+        /// ([`crate::request_origin`]).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         caller: Option<CallerClaim>,
     },
@@ -2833,7 +2836,10 @@ pub enum AttachRequest {
         agent: String,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         dry_run: bool,
-        /// The calling agent's pane claim. Absent: a person.
+        /// The calling agent's pane claim. Absent is not proof of a
+        /// person: the request is still refused when the process that sent
+        /// it runs in one of the daemon's panes or cannot be placed
+        /// ([`crate::request_origin`]).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         caller: Option<CallerClaim>,
     },
@@ -2849,7 +2855,10 @@ pub enum AttachRequest {
     /// the connection that carries it, so no [`PROTOCOL_VERSION`] bump.
     SendSavedTask {
         agent: String,
-        /// The calling agent's pane claim. Absent: a person.
+        /// The calling agent's pane claim. Absent is not proof of a
+        /// person: the request is still refused when the process that sent
+        /// it runs in one of the daemon's panes or cannot be placed
+        /// ([`crate::request_origin`]).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         caller: Option<CallerClaim>,
         /// Review R6 / audit A3: the daemon process ([`daemon_instance_id`])
@@ -5175,9 +5184,23 @@ pub fn daemon_instance_id() -> &'static str {
         .unwrap_or_else(|reason| panic!("this process has no daemon identity: {reason}"))
 }
 
+/// PRD #1790 (maintainer decision 2026-12-03): whether a person-only verb
+/// is refused as coming from an agent — the request carries a pane claim, or
+/// the process that sent it runs in one of this daemon's panes or cannot be
+/// placed ([`crate::request_origin`]). An absent claim alone no longer proves
+/// a person: an agent can remove its pane's variables from its environment,
+/// but not its place in the process table.
+fn from_agent_or_pane(
+    caller: Option<&CallerClaim>,
+    stream: &IpcStream,
+    registry: &AgentPtyRegistry,
+) -> bool {
+    caller.is_some() || !crate::request_origin::of_stream(stream, registry).is_person()
+}
+
 /// PRD #1790 decision D4: why [`AttachRequest::SendSavedTask`] is refused
-/// before anything is looked up, or `None`: a caller claim (an agent's
-/// request), and, review R6 / audit A3, a request that names no daemon
+/// before anything is looked up, or `None`: a request from an agent
+/// ([`from_agent_or_pane`]), and, review R6 / audit A3, a request that names no daemon
 /// process or another one than `ours`.
 pub(crate) fn send_saved_task_refusal(
     from_agent: bool,
@@ -8899,6 +8922,7 @@ async fn handle_connection(
         } => {
             // PRD #1790 stage 3: every check again, then start, confirm and
             // deliver, or stop and refuse — see `crate::agent_restore`.
+            let from_agent = from_agent_or_pane(caller.as_ref(), &stream, &registry);
             let outcome = crate::agent_restore::restore(
                 crate::agent_restore::Daemon {
                     registry: &registry,
@@ -8909,7 +8933,7 @@ async fn handle_connection(
                 agents,
                 mode,
                 dry_run,
-                caller.as_ref(),
+                from_agent,
             )
             .await;
             let resp = AttachResponse {
@@ -8924,6 +8948,7 @@ async fn handle_connection(
             dry_run,
             caller,
         } => {
+            let from_agent = from_agent_or_pane(caller.as_ref(), &stream, &registry);
             let outcome = crate::agent_restore::start_over(
                 crate::agent_restore::Daemon {
                     registry: &registry,
@@ -8933,7 +8958,7 @@ async fn handle_connection(
                 id,
                 agent,
                 dry_run,
-                caller.as_ref(),
+                from_agent,
             )
             .await;
             let resp = AttachResponse {
@@ -8950,7 +8975,7 @@ async fn handle_connection(
             // PRD #1790 decision D4: a person's request only, like a restore,
             // and only for this daemon process's agent (review R6).
             let resp = if let Some(refused) = send_saved_task_refusal(
-                caller.is_some(),
+                from_agent_or_pane(caller.as_ref(), &stream, &registry),
                 instance.as_deref(),
                 try_daemon_instance_id().ok(),
             ) {

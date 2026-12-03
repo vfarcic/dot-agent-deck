@@ -405,6 +405,26 @@ function useKeyboardInput(send: DeckRuntimeState["sendTerminalInput"]): DeckRunt
   }, [note, send]);
 }
 
+/** One daemon process's automatic restore notice, as the restart notice shows it. */
+interface AutoNotice {
+  deckId: string;
+  process: string;
+  text: string;
+}
+
+/**
+ * PR #2646 review (Greptile P2) — `kept` with `live` laid over it, one notice
+ * per daemon process: a process still listed shows its live words, in the
+ * place it was first shown; a process no longer listed keeps its last words;
+ * a new one is added after the rest.
+ */
+function mergeAutoNotices(kept: readonly AutoNotice[], live: readonly AutoNotice[]): AutoNotice[] {
+  const byProcess = new Map(live.map((notice) => [notice.process, notice]));
+  const merged = kept.map((notice) => byProcess.get(notice.process) ?? notice);
+  const known = new Set(kept.map((notice) => notice.process));
+  return [...merged, ...live.filter((notice) => !known.has(notice.process))];
+}
+
 export function DeckShell({ runtime, initialView = { kind: "overview" } }: { runtime: DeckRuntimeState; initialView?: DeckView }) {
   /* PRD #1666 part 2 (G-fix6): the latest fleet, for binding a view to the
      incarnation of the record it opens at the moment it is asked for. */
@@ -860,7 +880,7 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
     word), rather than calling those agents stopped. Raised once per daemon
     process, even with no stopped card to report, and dismissed with the rest.
   */
-  const autoNotices = interruptedWork
+  const liveAutoNotices = interruptedWork
     ? Object.entries(interruptedWork.decks).flatMap(([deckId, deck]) => {
       const auto = deck.list?.auto_restore;
       if (auto === undefined || auto.process !== deck.instance) return [];
@@ -868,6 +888,22 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
       return text === undefined ? [] : [{ deckId, process: deck.instance, text }];
     })
     : [];
+  /*
+    PR #2646 review (Greptile P2) — each daemon process's notice stays until
+    the person dismisses it: the last words its listing gave are kept when
+    that listing goes away (the deck disconnects or is removed, its list
+    empties or cannot be read, or interrupted work is not supported), and
+    when a replacement daemon raises its own. While the listing is there,
+    the notice follows it, so a running restore's progress updates. The
+    TUI keeps one notice per daemon process the same way.
+  */
+  const liveAutoKey = JSON.stringify(liveAutoNotices);
+  const [keptAuto, setKeptAuto] = useState<readonly AutoNotice[]>([]); // voice-registry-exempt: the automatic restore notices already shown, kept until dismissed when their listing goes away
+  useEffect(() => {
+    const live: AutoNotice[] = JSON.parse(liveAutoKey);
+    if (live.length > 0) setKeptAuto((kept) => mergeAutoNotices(kept, live));
+  }, [liveAutoKey]);
+  const autoNotices = mergeAutoNotices(keptAuto, liveAutoNotices);
   const [dismissedAuto, setDismissedAuto] = useState<ReadonlySet<string>>(new Set()); // voice-registry-exempt: which daemon processes' automatic restore notice the person dismissed
   const shownAuto = autoNotices.filter((notice) => !dismissedAuto.has(notice.process));
   /*

@@ -20150,6 +20150,25 @@ impl AgentPtyRegistry {
         inner.agents.get(id).map(|a| a.bus.receiver_count())
     }
 
+    /// PRD #1790 (decision 2026-12-03): the process of every pane this
+    /// registry runs, started or still being confirmed. Each leads its
+    /// pane's session, so the set also names those sessions
+    /// ([`crate::request_origin`]).
+    pub fn pane_process_ids(&self) -> std::collections::HashSet<u32> {
+        let inner = self.inner.lock();
+        inner
+            .agents
+            .values()
+            .filter_map(|a| a.child.process_id())
+            .chain(inner.unconfirmed_agents.values().filter_map(|agent| {
+                agent
+                    .child
+                    .as_ref()
+                    .and_then(|pending| pending.child.process_id())
+            }))
+            .collect()
+    }
+
     /// OS-level PID of the agent's child process, if exposed by the
     /// underlying PTY layer. Used by tests to verify actual process
     /// liveness (`kill(pid, 0)`) rather than just registry membership —
