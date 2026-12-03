@@ -2397,14 +2397,20 @@ impl Decks {
     }
 
     fn assert_gone_from_list(&self, id: &str) {
-        let list = self.list();
+        // The TUI can show the new pane and its first message before the
+        // daemon has finished closing the interrupted work in the journal.
+        let list = RefCell::new(Value::Null);
         assert!(
-            !list["items"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|item| item["id"] == id),
-            "item must leave interrupted list: {list}"
+            common::wait_until(common::load_scaled(Duration::from_secs(10)), || {
+                *list.borrow_mut() = self.list();
+                !list.borrow()["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|item| item["id"] == id)
+            }),
+            "item must leave interrupted list: {}",
+            list.borrow()
         );
     }
 }
@@ -2496,6 +2502,67 @@ fn assert_person_only_from_pane(verb: &str) {
         );
         eprintln!("GREEN control: {verb}, strip_identity={strip_identity}: {reply}");
     }
+}
+
+fn assert_interrupted_housekeeping_is_person_only(verb: &str) {
+    // Run the outside-person control first, so even a RED forgery run proves
+    // the same operation was otherwise eligible and accepted.
+    for outside_person in [true, false] {
+        let mut decks = Decks::start();
+        let attempt = dispatched_unit(&decks, &format!("person-housekeeping-{verb}"));
+        let started = decks.starts().into_iter().next().unwrap();
+        let worktree = PathBuf::from(string(&started, "cwd"));
+        decks.restart();
+        let id = string(&decks.item_for(&attempt), "id");
+        let args = ["interrupted", verb, &id];
+        if outside_person {
+            let reply = decks.person(&args);
+            exit(&reply, 0);
+            decks.assert_gone_from_list(&id);
+            assert_eq!(worktree.exists(), verb == "dismiss", "{}", text(&reply));
+            eprintln!("GREEN person control: {verb}: {}", text(&reply));
+            continue;
+        }
+        let caller = decks.start_pane_with(
+            "housekeeping-caller",
+            &decks.folder("housekeeping-caller"),
+            &decks.command(),
+        );
+        let pane = string(&caller, "pane");
+        for strip_identity in [false, true] {
+            let reply = decks.pane_cli(&pane, &args, strip_identity);
+            let after = decks.list();
+            assert!(
+                reply["code"] != 0
+                    && reply["stderr"].as_str().is_some_and(|s| {
+                        s.to_lowercase().contains("refused") && s.contains("person")
+                    })
+                    && worktree.is_dir()
+                    && after["items"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|item| item["id"] == id),
+                "{verb} from a registered pane must be refused and leave the worktree and interrupted item intact (strip_identity={strip_identity}); CLI: {reply}; list: {after}; worktree exists: {}",
+                worktree.is_dir(),
+            );
+            eprintln!("GREEN pane control: {verb}, strip_identity={strip_identity}: {reply}");
+        }
+    }
+}
+
+/// Scenario: A person outside any pane dismisses an interrupted unit successfully. A registered stand-in then tries the same verb for another interrupted unit, with and without its three pane identity variables; both pane requests must be refused and leave the unit listed and its worktree intact.
+#[spec("journal/restore/160")]
+#[test]
+fn journal_restore_160_a_pane_cannot_dismiss_by_removing_its_identity() {
+    assert_interrupted_housekeeping_is_person_only("dismiss");
+}
+
+/// Scenario: A person outside any pane reclaims a clean interrupted unit successfully. A registered stand-in then tries the same verb for another interrupted unit, with and without its three pane identity variables; both pane requests must be refused and leave the unit listed and its worktree intact.
+#[spec("journal/restore/161")]
+#[test]
+fn journal_restore_161_a_pane_cannot_reclaim_by_removing_its_identity() {
+    assert_interrupted_housekeeping_is_person_only("reclaim");
 }
 
 /// Scenario: A managed stand-in runs Restore and continue for an interrupted unit, first with its valid pane caller and then with all three identity variables unset. Both requests are refused with a sentence, restore nothing, send no message and leave the interrupted item available to a person.
@@ -3317,7 +3384,7 @@ fn journal_restore_015_restore_only_from_the_tui_shows_the_named_pane_and_first_
     decks.assert_gone_from_list(&id);
 }
 
-/// Scenario: A person opens Interrupted work in the attached TUI for a non-resumable unit and confirms Start over with w. The named pane appears, receives its saved task once and leaves the interrupted list.
+/// Scenario: A person opens Interrupted work in the attached TUI for a non-resumable unit and confirms Start over with w. The named pane appears and receives its saved task once; wait for the interrupted item to leave the list as the daemon finishes the start-over request.
 #[spec("journal/restore/014")]
 #[test]
 fn journal_restore_014_a_person_can_start_over_from_the_attached_tui() {
@@ -5691,10 +5758,10 @@ known = os.path.join(root, 'agy-conversations')
 dropped = os.path.exists(os.path.join(root, 'drop-resume'))
 log_file = None if dropped else option(('log-file',))
 log = open(log_file, 'w') if log_file else None
+startup_log = []
 def glog(level, where, message):
     if log:
-        log.write(level + '1202 13:34:50.404219       1 ' + where + '] ' + message + '\n')
-        log.flush()
+        startup_log.append(level + '1202 13:34:50.404219       1 ' + where + '] ' + message + '\n')
 glog('I', 'resolver.go:111', 'Model resolved via default')
 asked = None if dropped else option(('conversation',))
 session = None
@@ -5718,6 +5785,11 @@ tmp = os.path.join(root, 'restore-argv-' + pane + '.json.tmp')
 with open(tmp, 'w') as f:
     json.dump(record, f)
 os.replace(tmp, os.path.join(root, 'restore-argv-' + pane + '.json'))
+# A missing-conversation line lets the daemon stop us immediately. Publish
+# the test's start record before that line can trigger the stop.
+if log:
+    log.writelines(startup_log)
+    log.flush()
 if fresh:
     payload = {'hookEventName':'SessionStart', 'conversationId':session,
                'cwd':os.getcwd(), 'workspacePaths':[os.getcwd()],

@@ -2566,7 +2566,13 @@ struct RestartNotice {
     /// own. PR #2646 review (Greptile P2, rule 22): one entry per daemon
     /// process, in the order they were raised, so a replacement daemon's
     /// notice does not overwrite an earlier one the person has not read.
+    /// Each replaces only the stopped agents of the restart into its own
+    /// process ([`Self::superseded`], audit B6).
     auto: Vec<AutoNotice>,
+    /// The daemon processes whose automatic notice the person dismissed
+    /// while stopped agents of a later restart kept the notice up, so a
+    /// listing of that process does not raise it again.
+    dismissed_auto: Vec<String>,
 }
 
 /// One daemon process's automatic restore notice in a [`RestartNotice`].
@@ -2584,13 +2590,75 @@ impl RestartNotice {
     }
 
     /// What the footer shows: the first names, and how many more there are;
-    /// or the automatic restore's notice (PRD #1790).
+    /// or the automatic restore's notice (PRD #1790). Audit B6: stopped
+    /// agents no automatic notice replaces were stopped by a later restart,
+    /// so their names come first, where a narrow footer still shows them.
     fn summary(&self) -> String {
-        if self.auto.is_empty() {
-            crate::daemon_client::agents_stopped_by_restart_summary(&self.agent_names())
-        } else {
-            self.auto_texts().join(" ")
+        let stopped = self.shown_agent_names();
+        let mut parts: Vec<String> = Vec::new();
+        if !stopped.is_empty() {
+            parts.push(crate::daemon_client::agents_stopped_by_restart_summary(
+                &stopped,
+            ));
         }
+        parts.extend(self.auto_texts().into_iter().map(str::to_string));
+        parts.join(" ")
+    }
+
+    /// Audit B6: whether daemon process `process`'s automatic notice replaces
+    /// the stopped agent `identity`: the agent was stopped by the restart
+    /// into that process. An agent that ran under that process was stopped by
+    /// a later restart, which the notice does not speak for; when the restart
+    /// that stopped it is not known, any other process's notice replaces it,
+    /// as before.
+    fn superseded(identity: &StoppedIdentity, process: &str) -> bool {
+        let ran_under = identity.process.as_deref();
+        if ran_under == Some(process) {
+            return false;
+        }
+        match identity.into.as_deref() {
+            Some(into) if Some(into) != ran_under => into == process,
+            _ => true,
+        }
+    }
+
+    /// The stopped agents no automatic notice replaces, which the notice
+    /// names beside the automatic ones.
+    fn shown_agents(
+        &self,
+    ) -> impl Iterator<Item = &(StoppedIdentity, crate::daemon_client::StoppedAgent)> {
+        self.agents.iter().filter(|(identity, _)| {
+            !self
+                .auto
+                .iter()
+                .any(|notice| Self::superseded(identity, &notice.process))
+        })
+    }
+
+    fn shown_agent_names(&self) -> Vec<crate::daemon_client::StoppedAgent> {
+        self.shown_agents()
+            .map(|(_, agent)| agent.clone())
+            .collect()
+    }
+
+    /// The person dismissed the notice. With automatic notices, those go,
+    /// with the stopped agents they replace, and `false` says the stopped
+    /// agents of a later restart are still to be read (audit B6); otherwise
+    /// everything goes and the answer is `true`.
+    fn dismiss(&mut self) -> bool {
+        if self.auto.is_empty() {
+            return true;
+        }
+        let auto = std::mem::take(&mut self.auto);
+        self.agents.retain(|(identity, _)| {
+            !auto
+                .iter()
+                .any(|notice| Self::superseded(identity, &notice.process))
+        });
+        self.dismissed_auto
+            .extend(auto.into_iter().map(|notice| notice.process));
+        self.scroll = 0;
+        self.agents.is_empty()
     }
 
     fn auto_texts(&self) -> Vec<&str> {
@@ -2604,6 +2672,13 @@ impl RestartNotice {
     /// notice: in place of the words it showed before, or after the others
     /// when the process has none yet.
     fn follow_auto(&mut self, process: &str, text: String) {
+        if self
+            .dismissed_auto
+            .iter()
+            .any(|dismissed| dismissed == process)
+        {
+            return;
+        }
         match self
             .auto
             .iter_mut()
@@ -2617,6 +2692,7 @@ impl RestartNotice {
         }
     }
 
+    #[cfg(test)]
     fn agent_names(&self) -> Vec<crate::daemon_client::StoppedAgent> {
         self.agents.iter().map(|(_, agent)| agent.clone()).collect()
     }
@@ -2646,6 +2722,11 @@ struct StoppedIdentity {
     key: Option<String>,
     agent: Option<String>,
     process: crate::daemon_client::Incarnation,
+    /// Audit B6: the daemon process the deck restarted into when the agent
+    /// was named stopped, as the event stream knew it then; unnamed, or the
+    /// agent's own process, when that was not known yet. Not part of which
+    /// agent this is ([`Self::same_agent`]).
+    into: crate::daemon_client::Incarnation,
 }
 
 impl StoppedIdentity {
@@ -5082,6 +5163,9 @@ fn process_restart_drops(
         return;
     }
     let mut dropped = state.blocking_write().take_restart_drops();
+    // Audit B6: the process the deck restarted into, as far as the stream
+    // knows it now.
+    let into = state.blocking_read().stream_incarnation.clone();
     // The local panes to drop: each lost to the restart, and each a dropped
     // card was attached through — its own process's pane under its pane id.
     let mut panes: Vec<String> = Vec::new();
@@ -5149,6 +5233,7 @@ fn process_restart_drops(
             key: card.pane_id.is_none().then(|| card.key.clone()),
             agent: card.agent_id.clone(),
             process,
+            into: into.clone(),
         };
         let label = card
             .held
@@ -5186,6 +5271,7 @@ fn process_restart_drops(
                 key: None,
                 agent: pane.pane_agent_id(pane_id),
                 process: pane.pane_incarnation(pane_id).unwrap_or_default(),
+                into: into.clone(),
             },
             crate::daemon_client::StoppedAgent {
                 label: ui
@@ -13895,9 +13981,17 @@ fn dispatch_action(
             }
         }
         Action::DismissRestartNotice => {
-            ui.restart_notice = None;
-            if ui.mode == UiMode::RestartNotice {
-                ui.mode = UiMode::Normal;
+            // Audit B6: dismissing the automatic notices leaves a later
+            // restart's stopped agents to be read.
+            if ui
+                .restart_notice
+                .as_mut()
+                .is_none_or(RestartNotice::dismiss)
+            {
+                ui.restart_notice = None;
+                if ui.mode == UiMode::RestartNotice {
+                    ui.mode = UiMode::Normal;
+                }
             }
         }
         Action::OpenInterruptedWork => {
@@ -25209,18 +25303,20 @@ fn render_restart_notice_overlay(
     // are what the overlay lists, and no stopped agent is. PR #2646 review
     // G3: they scroll, since forty agents' outcomes are longer than a short
     // terminal.
+    // Audit B6: the stopped agents no automatic notice replaces are listed
+    // after the automatic notices.
+    let shown: Vec<String> = notice
+        .shown_agents()
+        .map(|(_, agent)| agent.to_string())
+        .collect();
     let entries: Vec<String> = if !notice.auto.is_empty() {
         Vec::new()
     } else {
-        notice
-            .agents
-            .iter()
-            .map(|(_, agent)| agent.to_string())
-            .collect()
+        shown.clone()
     };
     // As wide as the widest entry needs, from the list's usual width up to
     // `RESTART_NOTICE_LIST_MAX_WIDTH`, and never wider than the frame.
-    let widest = entries
+    let widest = shown
         .iter()
         .map(|entry| unicode_width::UnicodeWidthStr::width(entry.as_str()))
         .max()
@@ -25252,6 +25348,24 @@ fn render_restart_notice_overlay(
                 rows.push((rows.len(), format!("  {row}")));
             }
         }
+        if !shown.is_empty() {
+            rows.push((rows.len(), String::new()));
+            for row in crate::upgrade_dialog::wrap(
+                &format!("{}:", crate::daemon_client::AGENTS_STOPPED_BY_RESTART),
+                opening_width,
+            ) {
+                rows.push((rows.len(), format!("  {row}")));
+            }
+            for entry in &shown {
+                for (n, row) in crate::upgrade_dialog::wrap(entry, text_width)
+                    .into_iter()
+                    .enumerate()
+                {
+                    let indent = if n == 0 { "  " } else { "    " };
+                    rows.push((rows.len(), format!("{indent}{row}")));
+                }
+            }
+        }
         Vec::new()
     };
     // The opening words and the blank row under them.
@@ -25263,7 +25377,7 @@ fn render_restart_notice_overlay(
     let (listed, row_style) = if !notice.auto.is_empty() {
         (rows.len(), Style::default().fg(Color::Yellow))
     } else {
-        (notice.agents.len(), text_primary())
+        (entries.len(), text_primary())
     };
     for (index, entry) in entries.iter().enumerate() {
         let wrapped = crate::upgrade_dialog::wrap(entry, text_width);
@@ -31815,6 +31929,7 @@ pub fn run_interrupted_work_seam(
                     key: None,
                     agent: Some(i.to_string()),
                     process: crate::daemon_client::Incarnation::from(Some("replaced".to_string())),
+                    into: crate::daemon_client::Incarnation::UNNAMED,
                 },
                 crate::daemon_client::StoppedAgent {
                     label: (*label).to_string(),
@@ -31985,6 +32100,7 @@ pub fn render_restart_notice_agents_key_sequence_to_buffers(
                 key: None,
                 agent: Some(i.to_string()),
                 process: crate::daemon_client::Incarnation::from(Some("replaced".to_string())),
+                into: crate::daemon_client::Incarnation::UNNAMED,
             },
             agent.clone(),
         );
@@ -50420,6 +50536,54 @@ mod tests {
         KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE)
     }
 
+    /// Scenario: Process B's automatic restore of alpha remains unread while beta runs, then a restart with automatic restore off stops beta under process C. The footer and opened notice must name beta beside alpha's earlier result, and dismissing the older result must leave the later stopped-agent notice readable.
+    #[spec("journal/restore/164")]
+    #[test]
+    fn journal_restore_164_an_old_automatic_notice_preserves_later_stopped_agents() {
+        use crate::daemon_client::Incarnation;
+        use tokio::sync::RwLock;
+
+        let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+        let pc: Arc<dyn PaneController> = Arc::new(CapturingPaneController::new());
+        let mut tab_manager = TabManager::new(pc.clone());
+        let mut ui = default_ui();
+        let mut notice = RestartNotice::default();
+        notice.follow_auto(
+            "process-b",
+            format!(
+                "{}: alpha.",
+                crate::interrupted_work::AUTO_RESTORE_CONVERSATIONS
+            ),
+        );
+        ui.restart_notice = Some(notice);
+        let initial = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        assert!(
+            initial.contains("alpha"),
+            "control: the earlier automatic result is unread:\n{initial}"
+        );
+        {
+            let mut st = state.blocking_write();
+            st.learn_stream_incarnation(Incarnation::from(Some("process-b".into())));
+            st.sessions.insert(
+                "beta-card".into(),
+                restart_card("beta-card", None, "beta", "process-b"),
+            );
+            st.learn_stream_incarnation(Incarnation::from(Some("process-c".into())));
+        }
+        // C supplies no automatic result (restore is off), so the genuine
+        // restart-drop path adds beta beside the retained automatic result.
+        process_restart_drops(&state, &*pc, &mut tab_manager, &mut ui);
+        let footer = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        restart_press(plain('a'), &mut ui, &*pc, &state, &mut tab_manager);
+        let overlay = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        restart_press(plain('c'), &mut ui, &*pc, &state, &mut tab_manager);
+        let dismissed = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        assert!(
+            footer.contains("beta") && overlay.contains("beta") && dismissed.contains("beta"),
+            "an unread automatic result must not hide a later restart's stopped beta or erase it when dismissed; footer:\n{footer}\nopened notice:\n{overlay}\nafter dismissing the old result:\n{dismissed}"
+        );
+    }
+
     /// Scenario: a deck restart is noticed in two frames — first one pane's reattach, then the event stream — and another status message is shown between them. The second frame's agents join the notice the first frame raised, so one notice names both, in a footer row of its own beside the other message. A notice the user dismissed with its key (`c`) is not extended: the second frame raises a new one naming only its agents (control).
     #[spec("lifecycle/handshake/013")]
     #[test]
@@ -51259,6 +51423,7 @@ mod tests {
                     key: None,
                     agent: Some(i.to_string()),
                     process: crate::daemon_client::Incarnation::from(Some("old".to_string())),
+                    into: crate::daemon_client::Incarnation::UNNAMED,
                 },
                 crate::daemon_client::StoppedAgent {
                     label: (*label).to_string(),

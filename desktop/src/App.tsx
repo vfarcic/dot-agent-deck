@@ -93,7 +93,7 @@ import { confirmInboxActionFor, type InboxScreenNow } from "./lib/inboxVoice";
 import { dashboardFilterFromParams } from "./lib/dashboardFilter";
 import { VOICE_ACTIONS, dispatchVoiceAction, saysCommand, type DashboardScroll, type DeckOverlay, type NewAgentVoice, type VoiceContextChannel, type VoiceDispatchContext, type VoiceDispatchTarget, type VoiceOverviewContext, type VoiceOverviewPublished, type VoicePanelContext, type VoiceScreenContext, type PullRequestContext, type VoiceActionContext } from "./lib/voiceActions";
 import { terminalInputState, unreachableDeckTerminalState } from "./lib/terminalInput";
-import { useRestartNotice } from "./hooks/useRestartNotice";
+import { useRestartNotice, type RestartOf } from "./hooks/useRestartNotice";
 import { autoRestoreNotice } from "./lib/agentIdentity";
 import { INTERRUPTED_UNREAD, interruptedFooter, listedCount, mayHaveInterrupted } from "./lib/interruptedWork";
 import { bindViewIncarnation, viewAgent, viewAgentReplaced, viewBound } from "./lib/viewIdentity";
@@ -907,24 +907,27 @@ export function DeckShell({ runtime, initialView = { kind: "overview" } }: { run
   const [dismissedAuto, setDismissedAuto] = useState<ReadonlySet<string>>(new Set()); // voice-registry-exempt: which daemon processes' automatic restore notice the person dismissed
   const shownAuto = autoNotices.filter((notice) => !dismissedAuto.has(notice.process));
   /*
-    PR #2646 review G2 — per deck: a deck whose daemon says what it brought
-    back has its own notice, in place of naming its agents stopped; the other
-    decks' stopped agents keep theirs beside it, and each is dismissed on its
-    own. Dismissing an automatic notice also drops that deck's stopped agents,
-    which it had replaced.
+    PR #2646 review G2, audit B6 — per restart: a daemon process that says
+    what it brought back has its own notice, in place of naming stopped the
+    agents of the restart into that process; every other restart's stopped
+    agents keep theirs beside it (another deck's, or a later restart of the
+    same deck into a process that restored nothing), and each is dismissed on
+    its own. Dismissing an automatic notice also drops the stopped agents of
+    the restart it had replaced, and only those.
   */
-  const autoDecks = new Set(shownAuto.map((notice) => notice.deckId));
-  const stoppedText = restart.notice(autoDecks);
+  const supersededBy = (notice: { deckId: string; process: string }) => (stopped: RestartOf) => stopped.deckId === notice.deckId && stopped.process === notice.process;
+  const superseded = (stopped: RestartOf) => shownAuto.some((notice) => supersededBy(notice)(stopped));
+  const stoppedText = restart.notice(superseded);
   const restartNotices: RestartNoticeEntry[] = [
-    ...shownAuto.map(({ deckId, process, text }) => ({
-      key: `auto:${process}`,
-      text,
+    ...shownAuto.map((notice) => ({
+      key: `auto:${notice.process}`,
+      text: notice.text,
       dismiss: () => {
-        restart.dismiss((deck) => deck === deckId);
-        setDismissedAuto((held) => new Set([...held, process]));
+        restart.dismiss(supersededBy(notice));
+        setDismissedAuto((held) => new Set([...held, notice.process]));
       },
     })),
-    ...(stoppedText === undefined ? [] : [{ key: "stopped", text: stoppedText, dismiss: () => restart.dismiss((deck) => !autoDecks.has(deck)) }]),
+    ...(stoppedText === undefined ? [] : [{ key: "stopped", text: stoppedText, dismiss: () => restart.dismiss((stopped) => !superseded(stopped)) }]),
   ];
   /* PR #2431 review — every daemon the dashboard draws a banner for, an empty list it could not read whole included. */
   const interruptedListing = interruptedWork ? Object.entries(interruptedWork.decks).filter(([, deck]) => mayHaveInterrupted(deck.list)) : [];
