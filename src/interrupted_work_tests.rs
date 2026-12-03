@@ -1909,6 +1909,7 @@ fn settled(outcomes: Vec<AutoRestoreOutcome>) -> AutoRestoreStatus {
         starting: Vec::new(),
         held: None,
         reason: None,
+        decided_runs: None,
     }
 }
 

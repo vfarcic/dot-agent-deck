@@ -159,6 +159,12 @@ export interface AutoRestoreStatus {
   outcomes?: AutoRestoreOutcome[];
   held?: { reason: string; of_run: string };
   reason?: string;
+  /**
+   * PRD #1790 (audit B6) — the earlier daemon processes whose stopped agents
+   * this start accounts for, once it has decided. Absent while planning and
+   * from a daemon that predates it: the notice then covers no stopped agent.
+   */
+  decided_runs?: string[];
 }
 
 interface ShownReport {

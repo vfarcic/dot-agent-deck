@@ -682,12 +682,6 @@ pub struct RestartDroppedCard {
     pub agent_type: AgentType,
     /// The daemon process the card was learned from, which the deck replaced.
     pub incarnation: Incarnation,
-    /// PRD #1790 audit B6: the daemon process the restart that took the card
-    /// went into ([`AppState::restart_successor`]), recorded when the drop is
-    /// queued rather than read when the render loop processes it, so drops of
-    /// several restarts queued together each keep their own. Unnamed when the
-    /// stream did not see that restart happen.
-    pub into: Incarnation,
 }
 
 /// PRD #1666 part 2 (G-fix7e): a placeholder card learned from a daemon process
@@ -2335,11 +2329,6 @@ pub struct AppState {
     /// ([`Self::insert_placeholder_session_learned`]). The oldest is forgotten
     /// past [`MAX_REPLACED_PROCESSES`].
     pub replaced_processes: Vec<String>,
-    /// PRD #1790 audit B6: each restart the event stream saw, as (replaced
-    /// process, the process the stream next opened on), the newest last and
-    /// at most [`MAX_REPLACED_PROCESSES`] of them
-    /// ([`Self::restart_successor`]).
-    pub restart_successors: Vec<(String, String)>,
     /// PRD #1666 part 2 (G-fix7e): placeholders learned from a named process
     /// the stream has neither named nor recorded as replaced — while no stream
     /// is open, or while it comes from another process. Which of the two is
@@ -9530,7 +9519,6 @@ impl AppState {
                 && previous != process
             {
                 let previous = previous.to_string();
-                self.note_restart_successor(&previous, process);
                 self.note_process_replaced(previous);
                 // Q35-20e (R-E-U2-02): agent ids are daemon-local, so another
                 // process's words on held typing name generations this one's
@@ -9593,34 +9581,6 @@ impl AppState {
             .is_some_and(|process| self.replaced_processes.iter().any(|p| p == process))
     }
 
-    /// PRD #1790 audit B6: the daemon process the deck restarted `replaced`
-    /// into, as the event stream saw it: the process the stream opened on
-    /// next after one from `replaced`. Unnamed when the stream never saw
-    /// `replaced` replaced, which the restart notice reads as "not known", not
-    /// as any particular process.
-    pub fn restart_successor(&self, replaced: &Incarnation) -> Incarnation {
-        replaced
-            .as_deref()
-            .and_then(|replaced| {
-                self.restart_successors
-                    .iter()
-                    .rev()
-                    .find(|(from, _)| from == replaced)
-            })
-            .map_or(Incarnation::UNNAMED, |(_, into)| {
-                Incarnation::from(Some(into.clone()))
-            })
-    }
-
-    fn note_restart_successor(&mut self, replaced: &str, into: &str) {
-        self.restart_successors.retain(|(from, _)| from != replaced);
-        if self.restart_successors.len() >= MAX_REPLACED_PROCESSES {
-            self.restart_successors.remove(0);
-        }
-        self.restart_successors
-            .push((replaced.to_string(), into.to_string()));
-    }
-
     fn note_process_replaced(&mut self, process: String) {
         if self.replaced_processes.contains(&process) {
             return;
@@ -9672,7 +9632,6 @@ impl AppState {
             };
             self.forget_unproven_journal_count(&id);
             panes.extend(card.pane_id.clone());
-            let into = self.restart_successor(&card.incarnation);
             self.pending_restart_drops.push(RestartDroppedCard {
                 key: id,
                 held: true,
@@ -9681,7 +9640,6 @@ impl AppState {
                 display_name: card.display_name,
                 agent_type: card.agent_type,
                 incarnation: card.incarnation,
-                into,
             });
         }
         panes
@@ -10167,7 +10125,6 @@ impl AppState {
     /// loop to drop the local attachment it came from and to name its agent in
     /// the restart notice ([`Self::pending_restart_drops`]).
     fn queue_stale_placeholder(&mut self, held: HeldPlaceholder) {
-        let into = self.restart_successor(&held.learned_from);
         self.pending_restart_drops.push(RestartDroppedCard {
             key: placeholder_session_id(&held.pane_id),
             held: false,
@@ -10176,7 +10133,6 @@ impl AppState {
             display_name: None,
             agent_type: held.agent_type.unwrap_or(AgentType::None),
             incarnation: held.learned_from,
-            into,
         });
     }
 

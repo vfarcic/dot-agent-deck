@@ -285,6 +285,34 @@ fn journal_restore_100_restart_restores_only_without_a_request() {
     assert_eq!(decks.starts().len(), 2);
 }
 
+/// Scenario: Restart a daemon that ran an agent with automatic restore on, then restart its successor too. Each start's automatic status names, as the runs it decided, the daemon process it replaced and that process alone, so a client can tell which stopped agents each notice accounts for.
+#[spec("journal/restore/181")]
+#[test]
+fn journal_restore_181_each_automatic_status_names_the_process_it_decided() {
+    let mut decks = Decks::start();
+    let original = decks.start_pane("coverage-181");
+    let attempt = string(&decks.attempt(&string(&original, "agent")), "attempt");
+    let first = attempt
+        .split_once('/')
+        .map(|(run, _)| run.to_string())
+        .expect("an attempt id names its daemon process's run");
+    decks.restart_auto(&[]);
+    decks.auto_successor(&original);
+    let status = decks.auto_status("settled");
+    assert_eq!(status["decided_runs"], json!([first]), "{status}");
+    let second = string(&status, "process");
+    assert_ne!(second, first, "{status}");
+    // The agent brought back runs under the second process, so its journal
+    // names that run when the third start plans.
+    decks.restart_auto(&[]);
+    let status = decks.auto_status("settled");
+    assert_eq!(
+        status["decided_runs"],
+        json!([second]),
+        "the first process was decided already; {status}"
+    );
+}
+
 /// Scenario: Kill a daemon soon after it automatically restores an agent. Its replacement holds the restore and lists the work; a further clean restart still leaves that held work for a person.
 #[spec("journal/restore/101")]
 #[test]

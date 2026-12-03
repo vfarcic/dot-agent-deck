@@ -10,10 +10,12 @@ function clampNames({ label, role, orchestration }: StoppedAgent): StoppedAgent 
   return { label: name(label), role: role === undefined ? undefined : name(role), orchestration: orchestration === undefined ? undefined : name(orchestration) };
 }
 
-/** Which restart stopped an agent: its deck, and the daemon process that deck restarted into. */
+/** Which restart stopped an agent: its deck, the daemon process the agent ran under, and the one the deck was next seen on. */
 export interface RestartOf {
   deckId: string;
-  /** The new process's id, `undefined` when the deck named none. */
+  /** The process the agent ran under, which the deck replaced. */
+  from: string | undefined;
+  /** The process the deck was next seen on, `undefined` when the deck named none. Not necessarily the restart that stopped the agent: a client can miss one. */
   process: string | undefined;
 }
 
@@ -24,11 +26,11 @@ export interface RestartOf {
  * gone from the fleet, and an open pane of one closes on its own; this says
  * why. Held until dismissed (G-fix7d): the agents a later restart stops join
  * the notice rather than replace the ones the user has not acknowledged, as
- * in the TUI (CLAUDE.md rule 22). Each agent is held with the restart that
- * stopped it ({@link RestartOf}): `without` leaves out the restarts whose new
- * daemon says what it brought back, and `dismiss` drops the named restarts'
- * agents only (PR #2646 review G2, audit B6), so a later restart's stopped
- * agents are neither hidden nor dismissed by an earlier process's notice.
+ * in the TUI (CLAUDE.md rule 22). Each agent is held with the process it ran
+ * under ({@link RestartOf}): `without` leaves out the agents a daemon says its
+ * automatic notice accounts for, and `dismiss` drops the named agents only
+ * (PR #2646 review G2, audit B6), so an agent no notice accounts for is
+ * neither hidden nor dismissed by one.
  */
 export function useRestartNotice(fleet: DeckFleet): { notice: (without: (restart: RestartOf) => boolean) => string | undefined; dismiss: (which: (restart: RestartOf) => boolean) => void } {
   const held = useRef<HeldListings>(new Map());
@@ -38,7 +40,7 @@ export function useRestartNotice(fleet: DeckFleet): { notice: (without: (restart
     const next = observeRestarts(held.current, fleet).held;
     const more = fleet.flatMap((deck) => {
       const deckId = deck.connection.deckId;
-      const restart = { deckId: deckId ?? "", process: deck.connection.incarnation };
+      const restart = { deckId: deckId ?? "", from: deckId === undefined ? undefined : held.current.get(deckId)?.incarnation, process: deck.connection.incarnation };
       return deckId === undefined ? [] : observeRestarts(held.current, [deck]).stopped.map((agent) => ({ restart, agent: clampNames(agent) }));
     });
     held.current = next;

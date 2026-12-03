@@ -1464,6 +1464,7 @@ fn plan(
         starting: Vec::new(),
         held: None,
         reason: None,
+        decided_runs: None,
     };
     let done = |mut file: RunFile, mut status: AutoRestoreStatus, phase| {
         file.phase = phase;
@@ -1515,6 +1516,9 @@ fn plan(
     } = choose_runs(&newest, &store, &own_run, &live);
     file.adopted_through_ms = adopted_through_ms;
     file.decided_runs = undecided.iter().map(|(run, _)| run.to_string()).collect();
+    // Audit B6: what this start's notice speaks for, from here on whatever
+    // it goes on to do with those runs.
+    status.decided_runs = Some(file.decided_runs.clone());
     let files: HashMap<&str, &RunFile> = store.iter().map(|f| (f.run.as_str(), f)).collect();
     let undecided_runs: Vec<&str> = undecided.iter().map(|(run, _)| *run).collect();
     if let Some((code, of_run, reason)) =
@@ -1683,6 +1687,7 @@ pub fn spawn(
             starting: Vec::new(),
             held: None,
             reason: None,
+            decided_runs: None,
         });
     }
     Some(tokio::spawn(run(
@@ -3558,6 +3563,7 @@ mod tests {
             starting: Vec::new(),
             held: None,
             reason: None,
+            decided_runs: None,
         });
         auto.expect("restored");
         auto.publishing("another", "1");
@@ -3868,6 +3874,7 @@ mod tests {
                 starting: Vec::new(),
                 held: None,
                 reason: None,
+                decided_runs: None,
             });
         }
         assert_eq!(start("claude").await.err(), Some(AUTO_RESTORE_PENDING));
@@ -3926,6 +3933,7 @@ mod tests {
             starting: Vec::new(),
             held: None,
             reason: None,
+            decided_runs: None,
         });
         auto.admit(Some("claude"), None, &home, false, |_| false)
             .await

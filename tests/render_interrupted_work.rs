@@ -28,8 +28,9 @@ use dot_agent_deck::interrupted_work::{
 };
 use dot_agent_deck::keybindings::KeybindingConfig;
 use dot_agent_deck::ui::{
-    INTERRUPTED_SEAM_FIRST_DAEMON, InterruptedSeamKind, InterruptedSeamRequest,
-    InterruptedSeamStep, UiMode, render_interrupted_work_to_buffers, run_interrupted_work_seam,
+    INTERRUPTED_SEAM_FIRST_DAEMON, INTERRUPTED_SEAM_REPLACED_DAEMON, InterruptedSeamKind,
+    InterruptedSeamRequest, InterruptedSeamStep, UiMode, render_interrupted_work_to_buffers,
+    run_interrupted_work_seam,
 };
 use dot_agent_deck::work_journal::WorkId;
 use spec::spec;
@@ -268,6 +269,8 @@ fn journal_restore_111_restart_notice_renders_automatic_outcomes_and_a_crash_hol
     let status = |phase: &str| {
         json!({
             "process":INTERRUPTED_SEAM_FIRST_DAEMON, "phase":phase,
+            // Audit B6: it accounts for the agents of the daemon it replaced.
+            "decided_runs":[INTERRUPTED_SEAM_REPLACED_DAEMON],
             "claimed":["auto-notice/1", "auto-notice/2", "auto-notice/3"],
             "outcomes":[
                 {"attempt":"auto-notice/1", "name":"restored-coder", "outcome":"restored", "successor_agent":"1"},

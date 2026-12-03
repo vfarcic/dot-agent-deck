@@ -1730,6 +1730,14 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** daemon persistence or planner decisions; C's off decision for B and gamma's start on C are the fixture premise, not snapshots secretly delivered to the client.
 - **Platform coverage:** TUI TestBackend (platform-independent), desktop jsdom.
 
+##### journal/restore/181 — Each automatic restore status names the daemon processes it took responsibility for.
+
+- **Layer:** L2 headless `daemon serve`, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic resumable agent, no credential.
+- **Asserts:** after a restart, the listing's `auto_restore.decided_runs` is exactly the replaced daemon process (the run of the interrupted attempt's id); after a second restart it is exactly the second process, not the first, which the earlier start had already decided. This is the coverage both clients match stopped agents against (audit B6).
+- **Does not assert:** a start deciding several runs at once (the clients' unit tests cover that meaning), or an older daemon without the field.
+- **Platform coverage:** mac+linux.
+
 ##### journal/compat/001 — Lines of a newer schema or an unknown kind are skipped and kept.
 - **Layer:** L2 headless `daemon serve`, lane 1 (`tests/e2e_work_journal.rs`), on a state directory planted before it starts.
 - **Agent:** none.
