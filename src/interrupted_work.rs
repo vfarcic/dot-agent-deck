@@ -3318,9 +3318,10 @@ impl<'a> Index<'a> {
                 } else {
                     RestoreReason::FolderUnknown
                 })
-            } else if record.command.is_none()
-                && matches!(agent_type, None | Some(crate::event::AgentType::None))
+            } else if matches!(agent_type, None | Some(crate::event::AgentType::None))
+                && crate::auto_restore::plain_shell(record.command.as_deref())
             {
+                // As the forecast reads it ([`LaunchRecord::restore_agent_type`]).
                 start_over(RestoreReason::DefaultShell)
             } else if let Some(resume) = resume {
                 match session {
