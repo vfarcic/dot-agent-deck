@@ -302,7 +302,29 @@ pub fn session_has_members(sid: u32) -> Option<bool> {
 /// list could not be read, or a listed process's session could not be read
 /// for any reason but the process having exited.
 pub fn sessions_with_members() -> Option<std::collections::HashSet<u32>> {
+    #[cfg(test)]
+    if let Some((pids, session_of)) =
+        origin_test_table::MEMBERS.with(|table| table.borrow_mut().take())
+    {
+        return sessions_with_members_in(pids, session_of);
+    }
     sessions_with_members_in(all_pids()?, running_session_of)
+}
+
+/// Thread-local, test-only process observations for origin generation tests.
+#[cfg(test)]
+pub(crate) mod origin_test_table {
+    use super::ProcessProbe;
+    type HeldProbe = fn(u32) -> ProcessProbe;
+    type MemberListing = (Vec<u32>, fn(u32) -> Option<Option<u32>>);
+    #[cfg(target_os = "linux")]
+    type SnapshotHook = Box<dyn FnOnce(&[u32])>;
+    thread_local! {
+        pub(crate) static HELD: std::cell::Cell<Option<HeldProbe>> = const { std::cell::Cell::new(None) };
+        pub(crate) static MEMBERS: std::cell::RefCell<Option<MemberListing>> = const { std::cell::RefCell::new(None) };
+        #[cfg(target_os = "linux")]
+        pub(crate) static AFTER_PID_LIST: std::cell::RefCell<Option<SnapshotHook>> = const { std::cell::RefCell::new(None) };
+    }
 }
 
 /// [`sessions_with_members`] over `pids`, with `session_of` as for
@@ -513,6 +535,10 @@ impl ProcessHandle {
 /// [`ProcessProbe::Exited`]: a process that exited and waits to be reaped
 /// still holds its pid, and is named by its start time like a running one.
 pub fn probe_process_held(pid: u32) -> ProcessProbe {
+    #[cfg(test)]
+    if let Some(probe) = origin_test_table::HELD.with(|table| table.get()) {
+        return probe(pid);
+    }
     probe_process_with(pid, process_start_of, pid_is_free)
 }
 
@@ -590,6 +616,10 @@ fn all_pids() -> Option<Vec<u32>> {
         }) {
             pids.push(pid);
         }
+    }
+    #[cfg(test)]
+    if let Some(hook) = origin_test_table::AFTER_PID_LIST.with(|hook| hook.borrow_mut().take()) {
+        hook(&pids);
     }
     // A `/proc` that lists no process at all (not mounted, a bare directory)
     // cannot answer: this process is always in a real one.

@@ -863,6 +863,45 @@ pub fn current_ppid() -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "macos")]
+    use spec::spec;
+
+    /// Scenario: A real child exits while its parent deliberately leaves it unreaped. On macOS, the zombie must still reveal the parent and original start time needed to refuse an orphan's request before the pane leader is recorded.
+    #[spec("journal/restore/188")]
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn journal_restore_188_a_macos_zombie_leader_keeps_its_identity_readable() {
+        // The pipe keeps the leader alive until its start time is captured.
+        use std::io::Write as _;
+        let mut child = std::process::Command::new("sh")
+            .args(["-c", "read release; exit 0"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let pid = child.id();
+        let started = process_start_of(pid).expect("control: the live child has a start time");
+        assert_eq!(parent_pid_of(pid), Some(std::process::id()));
+        child.stdin.take().unwrap().write_all(b"exit\n").unwrap();
+        let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+        // SAFETY: this is our own child and `info` is writable. WNOWAIT
+        // observes exit without reaping, leaving exactly the zombie window.
+        let waited =
+            unsafe { libc::waitid(libc::P_PID, pid, &mut info, libc::WEXITED | libc::WNOWAIT) };
+        let parent = parent_pid_of(pid);
+        let zombie_started = process_start_of(pid);
+        child.wait().unwrap();
+        assert_eq!(waited, 0, "wait for the child to exit without reaping it");
+        assert_eq!(
+            parent,
+            Some(std::process::id()),
+            "an exited unreaped macOS pane leader must still identify its daemon parent"
+        );
+        assert_eq!(
+            zombie_started,
+            Some(started),
+            "an exited unreaped macOS pane leader must retain its original start time"
+        );
+    }
 
     // PRD #92 F1 followup (auditor #3) — defensive boundary check on the
     // `u32` PID → `libc::pid_t` PGID conversion used by the `killpg` call
