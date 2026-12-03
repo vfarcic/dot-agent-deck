@@ -824,7 +824,10 @@ fn journal_restart_003_launch_details_and_changed_sessions_survive() {
     let mut records = Vec::new();
     for entry in std::fs::read_dir(&records_dir).unwrap() {
         let path = entry.unwrap().path();
-        if path.extension().is_some_and(|ext| ext == "json") {
+        if path.file_name().is_some_and(|name| {
+            let name = name.to_string_lossy();
+            !name.starts_with('.') && name.ends_with(".json")
+        }) {
             assert_eq!(
                 std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
                 0o600,

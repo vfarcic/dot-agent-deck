@@ -2043,7 +2043,15 @@ impl AutoRestoreScene {
         let attempt = self.wait_journaled(&started);
         let records = self.state.join("launch-records");
         let mut changed = false;
-        for entry in std::fs::read_dir(records).unwrap().flatten() {
+        for entry in std::fs::read_dir(records)
+            .unwrap()
+            .flatten()
+            .filter(|entry| {
+                let name = entry.file_name();
+                let name = name.to_string_lossy();
+                !name.starts_with('.') && name.ends_with(".json")
+            })
+        {
             let mut record: serde_json::Value =
                 serde_json::from_slice(&std::fs::read(entry.path()).unwrap()).unwrap();
             if record["attempt"] == attempt {

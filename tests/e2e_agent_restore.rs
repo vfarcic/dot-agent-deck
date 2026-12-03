@@ -296,6 +296,11 @@ fn stable_file(state: &Path) -> bool {
         .into_iter()
         .flatten()
         .flatten()
+        .filter(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with("run-") && name.ends_with(".json")
+        })
         .filter_map(|entry| std::fs::read(entry.path()).ok())
         .filter_map(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         .any(|record| record["stable"] == true && record["stopped"].is_null())
@@ -1130,19 +1135,29 @@ fn folder_refuses_stop(missing: bool) {
 /// Edit exactly the launch record belonging to an existing fixture attempt.
 fn edit_launch(decks: &Decks, attempt: &str, edit: impl Fn(&mut Value)) {
     let mut changed = 0;
-    for entry in std::fs::read_dir(decks.state.join("launch-records"))
-        .unwrap()
-        .flatten()
-    {
-        let mut record: Value =
-            serde_json::from_slice(&std::fs::read(entry.path()).unwrap()).unwrap();
+    for path in launch_record_paths(&decks.state) {
+        let mut record: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         if record["attempt"] == attempt {
             edit(&mut record);
-            std::fs::write(entry.path(), serde_json::to_vec(&record).unwrap()).unwrap();
+            std::fs::write(path, serde_json::to_vec(&record).unwrap()).unwrap();
             changed += 1;
         }
     }
     assert_eq!(changed, 1, "fixture edits one launch record");
+}
+
+/// Committed launch records, excluding the writer's `.pending-*.json` files.
+fn launch_record_paths(state: &Path) -> Vec<PathBuf> {
+    std::fs::read_dir(state.join("launch-records"))
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .filter(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            !name.starts_with('.') && name.ends_with(".json")
+        })
+        .map(|entry| entry.path())
+        .collect()
 }
 
 fn cannot_resume(decks: &Decks, attempt: &str) -> String {
@@ -1352,8 +1367,7 @@ fn journal_restore_117_tui_snapshot_does_not_restart_a_held_agent() {
     // A client unable to join the saved pane to its interrupted attempt
     // still sends this same public request; the daemon is the backstop.
     let mut removed = 0;
-    for entry in std::fs::read_dir(decks.state.join("launch-records")).unwrap() {
-        let path = entry.unwrap().path();
+    for path in launch_record_paths(&decks.state) {
         let record: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         if record["command"] == command && record["cwd"] == json!(decks.repo) {
             std::fs::remove_file(path).unwrap();
@@ -1446,8 +1460,7 @@ fn journal_restore_119_tui_snapshot_leaves_a_nonresumable_interrupted_item_alone
     let missing_attempt = string(&decks.attempt(&string(&missing, "agent")), "attempt");
     decks.stop_live();
     let mut removed = 0;
-    for entry in std::fs::read_dir(decks.state.join("launch-records")).unwrap() {
-        let path = entry.unwrap().path();
+    for path in launch_record_paths(&decks.state) {
         let record: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         if record["attempt"] == missing_attempt {
             std::fs::remove_file(path).unwrap();
@@ -4334,16 +4347,12 @@ fn move_attempt(state: &Path, attempt: &str, to: &str) {
         rewrite(&path, &mut moved);
     }
     assert!(moved >= 2, "premise: its start and end were journalled");
-    let records = state.join("launch-records");
     let mut found = 0;
-    for entry in std::fs::read_dir(&records).unwrap() {
-        let path = entry.unwrap().path();
-        if path.extension().is_some_and(|ext| ext == "json") {
-            let before = found;
-            rewrite(&path, &mut found);
-            if found > before {
-                break;
-            }
+    for path in launch_record_paths(state) {
+        let before = found;
+        rewrite(&path, &mut found);
+        if found > before {
+            break;
         }
     }
     assert_eq!(found, 1, "premise: one launch record of {attempt}");
