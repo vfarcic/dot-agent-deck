@@ -1720,6 +1720,22 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** the desktop's fleet view, a reattach's resync path, or a listing from another daemon process.
 - **Platform coverage:** all.
 
+##### journal/restore/166 — A nested non-resumable agent preserves its running parent's warning.
+
+- **Layer:** L1 public launch reducer, fast tier (`tests/restore_warning.rs`).
+- **Agent:** synthetic Pi or Claude reports followed by Devin in the same untyped launcher pane; no process spawned.
+- **Asserts:** an ordinary Devin Idle report or subagent-marked SessionStart keeps the still-running absolute-path parent's `outside-launcher` warning. Both map to the same reducer inputs as test 138's sequential Devin report, exposing the missing ownership distinction.
+- **Does not assert:** real nested-agent hook delivery or an available way to distinguish nested from sequential launches with the reducer's current inputs; test 138 retains the sequential clearing requirement.
+- **Platform coverage:** all.
+
+##### journal/restore/167 — Startup hydration shows the live replacement even without its streamed start.
+
+- **Layer:** L1 startup hydration and TestBackend dashboard rendering, fast tier (`src/ui.rs`).
+- **Agent:** synthetic Claude session starts, launch-warning notices and a listed replacement; no process spawned.
+- **Asserts:** after streamed A is replaced by listed B on the same daemon and pane, the dashboard immediately shows B's directory alone with B's own warning or none, opposite to A's decision. B remains visible when its start never arrives and gap recovery lists it again; eventual B delivery is the control.
+- **Does not assert:** daemon/listing/subscriber scheduling, actual frame loss, real agents or desktop rendering; test 159 covers listed A followed by streamed B.
+- **Platform coverage:** all.
+
 #### journal/compat
 
 ##### journal/compat/001 — Lines of a newer schema or an unknown kind are skipped and kept.

@@ -90,6 +90,63 @@ fn journal_restore_138_pi_absolute_path_then_by_name_clears_the_warning() {
     successive_pi_launches(false);
 }
 
+/// Scenario: An untyped launcher runs Pi or Claude by absolute path, and that still-running parent invokes Devin as a child in the same pane. Devin's ordinary report or subagent-marked start must leave the parent's launcher warning visible.
+#[spec("journal/restore/166")]
+#[test]
+fn journal_restore_166_nested_devin_keeps_the_running_parents_warning() {
+    let mut outcomes = Vec::new();
+    let mut expected = Vec::new();
+    for (parent, agent_type, event_type) in [
+        ("pi", AgentType::Pi, "idle"),
+        ("claude_code", AgentType::ClaudeCode, "session_start"),
+    ] {
+        for marked_subagent in [false, true] {
+            let mut check = LaunchCheck::Awaiting;
+            let parent_report = report(parent, "parent-conversation", event_type);
+            check.observe(
+                None,
+                &agent_type,
+                Some(false),
+                LaunchBoundary::of(&parent_report),
+            );
+            assert_eq!(
+                check.warning(),
+                Some(OUTSIDE_LAUNCHER_REASON),
+                "control: the absolute-path parent is warned"
+            );
+            let mut child = report(
+                "devin",
+                "launcher-pane",
+                if marked_subagent {
+                    "session_start"
+                } else {
+                    "idle"
+                },
+            );
+            if marked_subagent {
+                child.metadata.insert(
+                    dot_agent_deck::event::SUBAGENT_ID_METADATA_KEY.into(),
+                    "nested-devin".into(),
+                );
+            }
+            // Both the unmarked native Idle and marked SessionStart reach
+            // observe as Within. These are also exactly test 138's sequential
+            // Devin inputs: no parent end/top-level ownership survives here.
+            // This regression deliberately exposes that missing distinction;
+            // changing the expected boundary would invent evidence we lack.
+            assert_eq!(LaunchBoundary::of(&child), LaunchBoundary::Within);
+            check.observe(None, &AgentType::Devin, None, LaunchBoundary::of(&child));
+            let case = format!("parent={parent}, marked_subagent={marked_subagent}");
+            outcomes.push((case.clone(), check.warning().map(str::to_string)));
+            expected.push((case, Some(OUTSIDE_LAUNCHER_REASON.to_string())));
+        }
+    }
+    assert_eq!(
+        outcomes, expected,
+        "a nested Devin report must not erase its still-running parent's launcher warning"
+    );
+}
+
 /// Scenario: A native hook reports that a Claude launch bypassed the launcher, then a delayed unstamped wrapper start arrives. The warning remains visible for fork, interface-ready and interface-settled wrapper reports; a genuine next launch still clears it.
 #[spec("journal/restore/142")]
 #[test]

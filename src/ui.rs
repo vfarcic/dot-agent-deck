@@ -35241,6 +35241,90 @@ mod tests {
         );
     }
 
+    /// Scenario: The stream draws agent A on pane 1 before startup hydration lists its live replacement B from the same daemon. Hydration must show only B with B's own warning decision immediately, including when B's start never arrives and the client later resyncs; a delayed B start is the control.
+    #[spec("journal/restore/167")]
+    #[test]
+    fn journal_restore_167_hydration_shows_the_live_replacement_without_its_start() {
+        use crate::daemon_client::Incarnation;
+        use crate::launch_mark::{OUTSIDE_LAUNCHER_REASON, RestoreWarningNotice};
+        use crate::state::AppState;
+        let start = |agent_id: &str, cwd: &str| {
+            serde_json::from_value(serde_json::json!({
+                "session_id": format!("{agent_id}-conversation"),
+                "agent_type": "claude_code", "event_type": "session_start",
+                "timestamp": Utc::now(), "pane_id": "1", "agent_id": agent_id,
+                "cwd": cwd,
+            }))
+            .unwrap()
+        };
+        let mut outcomes = Vec::new();
+        let mut expected = Vec::new();
+        let mut frames = Vec::new();
+        for start_arrives in [false, true] {
+            for b_warning in [None, Some(OUTSIDE_LAUNCHER_REASON)] {
+                let mut st = AppState::default();
+                st.register_pane("1".into());
+                let incarnation = Incarnation::from(Some("same-daemon".to_string()));
+                st.learn_stream_incarnation(incarnation.clone());
+                st.apply_event(start("a-1", "/fixture/old-a"));
+                st.apply_restore_warning(&RestoreWarningNotice {
+                    pane_id: "1".into(),
+                    agent_id: "a-1".into(),
+                    restore_warning: b_warning.is_none().then(|| OUTSIDE_LAUNCHER_REASON.into()),
+                    revision: 0,
+                });
+                let records: Vec<crate::agent_pty::AgentRecord> =
+                    serde_json::from_value(serde_json::json!([{
+                        "id": "b-1", "pane_id_env": "1", "cwd": "/fixture/live-b",
+                        "agent_type": "claude_code", "restore_warning": b_warning,
+                        "live": { "status": "WaitingForInput", "tool_count": 0 },
+                    }]))
+                    .unwrap();
+                let mut h = hydrated("1", "b-1", Some("/fixture/live-b"), None);
+                h.agent_type = records[0].agent_type.clone();
+                h.live = records[0].live.clone();
+                h.incarnation = incarnation;
+                h.restore_warning = b_warning.map(str::to_string);
+                seed_hydrated_card(&mut st, &h);
+                for phase in ["after hydration", "after stream recovery"] {
+                    if phase == "after stream recovery" {
+                        if start_arrives {
+                            st.apply_event(start("b-1", "/fixture/live-b"));
+                            st.apply_restore_warning(&RestoreWarningNotice {
+                                pane_id: "1".into(),
+                                agent_id: "b-1".into(),
+                                restore_warning: b_warning.map(str::to_string),
+                                revision: 0,
+                            });
+                        } else {
+                            // No B event ever arrives. Exercise the normal gap
+                            // recovery with the listing that still names B.
+                            st.resync_after_event_gap(&records);
+                            st.card_unseen_agents(&records);
+                        }
+                    }
+                    let frame =
+                        glossary_frame_rows_at_width(&st, &mut default_ui(), 240).join("\n");
+                    let case =
+                        format!("start_arrives={start_arrives}, b_warning={b_warning:?}, {phase}");
+                    outcomes.push((
+                        case.clone(),
+                        frame.contains("live-b"),
+                        frame.contains("old-a"),
+                        frame.contains("Won't come back"),
+                    ));
+                    expected.push((case.clone(), true, false, b_warning.is_some()));
+                    frames.push(format!("{case}:\n{frame}"));
+                }
+            }
+        }
+        assert_eq!(
+            outcomes, expected,
+            "the dashboard must show B alone with B's warning, even without B's start; tuple fields are (case, B visible, A visible, warning visible)\n{}",
+            frames[0]
+        );
+    }
+
     /// PR #1817 review 4347247784: startup hydration seeds a card for pane
     /// `1`, attached on deck process `a`, before the event stream has opened.
     /// The stream then opens on `a`, and after a later gap the resync's
