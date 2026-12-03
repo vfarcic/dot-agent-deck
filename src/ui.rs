@@ -27503,7 +27503,9 @@ fn render_session_card(
     // sentence (CLAUDE.md rule 22); it wraps like the agent notice, as it is
     // longer than a card in a two-column grid is wide.
     let mut wrapped_warning: Option<usize> = None;
-    if !is_placeholder && let Some(reason) = session.restore_warning() {
+    // A card where an agent the deck cannot resume reports now shows none
+    // (journal/restore/138, 166).
+    if !is_placeholder && let Some(reason) = session.shown_restore_warning() {
         wrapped_warning = Some(attention.len());
         attention.push((
             crate::launch_mark::restore_warning_text(&reason),
@@ -35443,6 +35445,76 @@ mod tests {
             "the dashboard must show B alone with B's warning, even without B's start; tuple fields are (case, B visible, A visible, warning visible)\n{}",
             frames[0]
         );
+    }
+
+    /// Scenario: An untyped launcher pane runs Pi, which the daemon decided was started outside the deck's launcher, so its card shows the warning. Devin then reports in the same pane: the card shows no warning while Devin is the latest reporter, a TUI hydrating from the daemon's listing then shows none either, and the warning is back as soon as Pi reports again.
+    #[spec("journal/restore/166")]
+    #[test]
+    fn journal_restore_166_a_non_resumable_reporter_hides_the_launch_warning_on_the_card() {
+        use crate::daemon_client::Incarnation;
+        use crate::launch_mark::{OUTSIDE_LAUNCHER_REASON, RestoreWarningNotice};
+        use crate::state::AppState;
+        let report = |agent: &str, secs: i64| -> crate::event::AgentEvent {
+            serde_json::from_value(serde_json::json!({
+                "session_id": "launcher-pane", "agent_type": agent,
+                "event_type": "idle",
+                "timestamp": chrono::DateTime::<Utc>::UNIX_EPOCH + chrono::TimeDelta::seconds(secs),
+                "pane_id": "1", "agent_id": "7", "cwd": "/fixture/launcher",
+            }))
+            .unwrap()
+        };
+        let shows = |st: &AppState| {
+            glossary_frame_rows_at_width(st, &mut default_ui(), 240)
+                .join("\n")
+                .contains("Won't come back")
+        };
+        let mut daemon_view = AppState::default();
+        daemon_view.register_pane("1".into());
+        daemon_view.apply_event(report("pi", 1));
+        daemon_view.apply_restore_warning(&RestoreWarningNotice {
+            pane_id: "1".into(),
+            agent_id: "7".into(),
+            restore_warning: Some(OUTSIDE_LAUNCHER_REASON.into()),
+            revision: 0,
+        });
+        assert!(
+            shows(&daemon_view),
+            "control: the warned Pi's card shows it"
+        );
+
+        daemon_view.apply_event(report("devin", 2));
+        let card = daemon_view.sessions.values().next().unwrap();
+        assert_eq!(
+            card.restore_warning().as_deref(),
+            Some(OUTSIDE_LAUNCHER_REASON),
+            "the launch's decision is kept"
+        );
+        assert!(
+            !shows(&daemon_view),
+            "Devin cannot be resumed, so its card shows no launcher warning"
+        );
+
+        // A TUI that hydrates now, from the record the daemon lists.
+        let live = daemon_view.live_session_for("7", Some("1")).unwrap();
+        let live: crate::state::SessionSnapshot =
+            serde_json::from_value(serde_json::to_value(&live).unwrap()).unwrap();
+        assert_eq!(live.reporting_agent_type, Some(AgentType::Devin));
+        let mut hydrated_view = AppState::default();
+        hydrated_view.register_pane("1".into());
+        let mut h = hydrated("1", "7", Some("/fixture/launcher"), None);
+        h.live = Some(live);
+        h.incarnation = Incarnation::UNNAMED;
+        h.restore_warning = Some(OUTSIDE_LAUNCHER_REASON.into());
+        seed_hydrated_card(&mut hydrated_view, &h);
+        assert!(
+            !shows(&hydrated_view),
+            "a hydrated card of a pane where Devin reports shows no warning"
+        );
+
+        for view in [&mut daemon_view, &mut hydrated_view] {
+            view.apply_event(report("pi", 3));
+            assert!(shows(view), "the warning is back once Pi reports again");
+        }
     }
 
     /// PR #1817 review 4347247784: startup hydration seeds a card for pane

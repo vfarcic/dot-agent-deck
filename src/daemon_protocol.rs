@@ -14969,6 +14969,7 @@ mod tests {
             SessionStatus::Error,
         ] {
             let snap = SessionSnapshot {
+                reporting_agent_type: None,
                 output_set_status: false,
                 subagent_wait: None,
                 status: status.clone(),
@@ -15024,6 +15025,7 @@ mod tests {
             rows: 0,
             cols: 0,
             live: Some(SessionSnapshot {
+                reporting_agent_type: None,
                 output_set_status: false,
                 subagent_wait: None,
                 status: SessionStatus::Working,

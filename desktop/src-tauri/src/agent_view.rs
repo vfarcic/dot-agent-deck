@@ -820,6 +820,55 @@ mod tests {
         assert!(tile.get("restoreWarning").is_none(), "{tile}");
     }
 
+    /// Scenario: an untyped launcher pane's Pi was started outside the deck's launcher, so its tile carries the warning (PRD #1790 PR C, journal/restore/166). Devin then reports in that pane: the tile carries none while Devin is the latest reporter, including after a fetch whose record says Devin reports, and carries it again once Pi reports.
+    #[test]
+    fn a_non_resumable_reporter_hides_the_launch_warning_on_the_tile() {
+        let now = Instant::now();
+        let reason = dot_agent_deck::launch_mark::OUTSIDE_LAUNCHER_REASON;
+        let reported = |agent: AgentType| {
+            let mut report = event("pane-7", "7", EventType::Idle);
+            report.agent_type = agent;
+            report
+        };
+        let tile = |view: &AgentView| {
+            let served = view.records().into_iter().next().unwrap();
+            serde_json::to_value(crate::dto::map_agent(served)).unwrap()
+        };
+        let mut warned = record("7", "pane-7");
+        warned.agent_type = None;
+        warned.restore_warning = Some(reason.into());
+        let mut view = AgentView::default();
+        view.install(listing(vec![warned.clone()]), now);
+        view.apply(&BroadcastMsg::Event(reported(AgentType::Pi)));
+        assert_eq!(tile(&view)["restoreWarning"], reason, "control");
+
+        view.apply(&BroadcastMsg::Event(reported(AgentType::Devin)));
+        assert!(
+            tile(&view).get("restoreWarning").is_none(),
+            "{}",
+            tile(&view)
+        );
+
+        let mut fetched = warned;
+        fetched.live = view.records().into_iter().next().unwrap().live;
+        assert_eq!(
+            fetched
+                .live
+                .as_ref()
+                .and_then(|live| live.reporting_agent_type.clone()),
+            Some(AgentType::Devin)
+        );
+        view.install(listing(vec![fetched]), now);
+        assert!(
+            tile(&view).get("restoreWarning").is_none(),
+            "{}",
+            tile(&view)
+        );
+
+        view.apply(&BroadcastMsg::Event(reported(AgentType::Pi)));
+        assert_eq!(tile(&view)["restoreWarning"], reason, "{}", tile(&view));
+    }
+
     /// Scenario: a warned agent's launch ends, or a new launch in its pane goes through the launcher, and the daemon broadcasts a notice with no reason (PRD #1790 PR C). The notice still makes the next refresh fetch, so the tile loses the warning from the record that fetch returns.
     #[test]
     fn a_cleared_restore_warning_reaches_the_tile_through_the_next_fetch() {
@@ -1101,6 +1150,7 @@ mod tests {
         let mut paneless = record("3", "unused");
         paneless.pane_id_env = None;
         paneless.live = Some(dot_agent_deck::state::SessionSnapshot {
+            reporting_agent_type: None,
             output_set_status: false,
             subagent_wait: None,
             status: SessionStatus::Working,
@@ -1153,6 +1203,7 @@ mod tests {
         let now = Instant::now();
         let mut seeded = record("7", "pane-7");
         seeded.live = Some(dot_agent_deck::state::SessionSnapshot {
+            reporting_agent_type: None,
             output_set_status: false,
             subagent_wait: None,
             status: SessionStatus::Idle,
@@ -1202,6 +1253,7 @@ mod tests {
         let now = Instant::now();
         let mut quiet = record("7", "pane-7");
         quiet.live = Some(dot_agent_deck::state::SessionSnapshot {
+            reporting_agent_type: None,
             output_set_status: false,
             subagent_wait: None,
             status: SessionStatus::Idle,
@@ -1422,6 +1474,7 @@ mod tests {
     ) -> AgentRecord {
         let mut record = record(id, pane_id);
         record.live = Some(dot_agent_deck::state::SessionSnapshot {
+            reporting_agent_type: None,
             output_set_status: false,
             subagent_wait: None,
             status: SessionStatus::Idle,

@@ -1087,6 +1087,17 @@ pub struct SessionSnapshot {
     /// agent generation ([`AppState::live_session_for`], Q35-17).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub answer_settlements: Vec<crate::question::AnswerSettlement>,
+    /// PRD #1790 PR C (journal/restore/138, 166): the agent that last reported
+    /// in this agent's pane ([`SessionState::reporting_agent_type`]), which
+    /// says whether a card shows the launch's restore warning
+    /// ([`crate::launch_mark::card_warning`]): another agent can report in a
+    /// shell's pane after the one the card was drawn for, or under it.
+    /// Additive optional, the `blocked` precedent: an older daemon omits it
+    /// and a client then shows the record's warning as before, an older client
+    /// ignores it, so no `PROTOCOL_VERSION` bump. Restored by
+    /// [`AppState::seed_hydrated_session`] and a resync.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reporting_agent_type: Option<AgentType>,
 }
 
 /// Issue #532: a pane's hook generation on the wire — see
@@ -1427,6 +1438,7 @@ impl SessionState {
             // per generation, which `AppState::live_session_for` fills.
             input_held: None,
             answer_settlements: Vec::new(),
+            reporting_agent_type: self.reporting_agent_type(),
         }
     }
 
@@ -1472,6 +1484,35 @@ impl SessionState {
             .rev()
             .find_map(restore_warning_of)
             .and_then(crate::launch_mark::display_reason)
+    }
+
+    /// PRD #1790 PR C (journal/restore/138, 166): the agent that last reported
+    /// in this card's pane — the newest report in the journal that names an
+    /// agent, or the entry a listing or resync left
+    /// ([`crate::launch_mark::REPORTING_AGENT_METADATA_KEY`]), whichever came
+    /// later. `None` when neither is held. A shell's agents report onto one
+    /// card per spawn, so this can name another agent than
+    /// [`Self::agent_type`], which keeps the first one that reported.
+    pub fn reporting_agent_type(&self) -> Option<AgentType> {
+        self.recent_events.iter().rev().find_map(|event| {
+            if let Some(agent) = reporting_agent_of(event) {
+                return Some(Some(agent));
+            }
+            let report = event.event_type != EventType::Unknown
+                && event.agent_type != AgentType::None
+                && !event.is_daemon_synthetic()
+                && !is_card_state_entry(event);
+            report.then(|| Some(event.agent_type.clone()))
+        })?
+    }
+
+    /// PRD #1790 PR C: the restore warning this card shows — its launch's
+    /// ([`Self::restore_warning`]) unless the agent reporting in the pane now
+    /// is one the deck cannot resume ([`crate::launch_mark::card_warning`]).
+    pub fn shown_restore_warning(&self) -> Option<String> {
+        let stored = self.restore_warning();
+        crate::launch_mark::card_warning(self.reporting_agent_type().as_ref(), stored.as_deref())
+            .map(str::to_string)
     }
 
     /// PRD #1666 part 3 (Q35, core §7): the row saying the deck holds what
@@ -7444,6 +7485,11 @@ fn take_snapshot_pull_request(session: &mut SessionState, snap: &SessionSnapshot
 /// differently (see that function's doc comment).
 fn overlay_snapshot_fields(session: &mut SessionState, snap: &SessionSnapshot) {
     session.status = snap.status.clone();
+    // PRD #1790 PR C: who reports in the pane, which a card's restore warning
+    // reads; an older daemon's snapshot says nothing and changes nothing.
+    if let Some(agent) = snap.reporting_agent_type.as_ref() {
+        set_card_reporting_agent(session, agent);
+    }
     // Issue #1493 (Qodo on PR #1523): the overlaid status keeps the daemon's
     // answer about who set it — output, which the wrapper's quiet Idle may end,
     // or anything else, which it may not. An older daemon sends nothing, which
@@ -7718,9 +7764,64 @@ fn pop_oldest_event(journal: &mut VecDeque<AgentEvent>) -> Option<AgentEvent> {
 }
 
 /// Whether `event` is one of the entries a card keeps as state rather than
-/// history: its inbox entry, or its restore warning's.
+/// history: its inbox entry, its restore warning's, or the one naming its
+/// pane's last reporter.
 fn is_card_state_entry(event: &AgentEvent) -> bool {
-    card_inbox_of(event).is_some() || restore_warning_of(event).is_some()
+    card_inbox_of(event).is_some()
+        || restore_warning_of(event).is_some()
+        || reporting_agent_of(event).is_some()
+}
+
+/// PRD #1790 PR C: the agent `event` names as its pane's last reporter, when
+/// it is a card's reporting-agent entry
+/// ([`crate::launch_mark::REPORTING_AGENT_METADATA_KEY`]).
+fn reporting_agent_of(event: &AgentEvent) -> Option<AgentType> {
+    if event.event_type != EventType::Unknown {
+        return None;
+    }
+    let name = event
+        .metadata
+        .get(crate::launch_mark::REPORTING_AGENT_METADATA_KEY)?;
+    serde_json::from_value(serde_json::Value::String(name.clone())).ok()
+}
+
+/// PRD #1790 PR C: replace `session`'s reporting-agent entry with one naming
+/// `agent`, as a listing or resync said; stamped and shaped as the restore
+/// warning's entry ([`set_card_restore_warning`]). A report the agent makes
+/// later is newer in the journal and stands over it.
+pub(crate) fn set_card_reporting_agent(session: &mut SessionState, agent: &AgentType) {
+    let Ok(serde_json::Value::String(name)) = serde_json::to_value(agent) else {
+        return;
+    };
+    if *agent == AgentType::None || session.reporting_agent_type().as_ref() == Some(agent) {
+        return;
+    }
+    let held = held_background(session);
+    session
+        .recent_events
+        .retain(|e| reporting_agent_of(e).is_none());
+    let metadata = HashMap::from([(
+        crate::launch_mark::REPORTING_AGENT_METADATA_KEY.to_string(),
+        name,
+    )]);
+    session.recent_events.push_back(AgentEvent {
+        session_id: session.session_id.clone(),
+        agent_type: AgentType::None,
+        event_type: EventType::Unknown,
+        tool_name: None,
+        tool_detail: None,
+        cwd: None,
+        timestamp: session.last_activity,
+        user_prompt: None,
+        metadata,
+        pane_id: session.pane_id.clone(),
+        agent_id: session.agent_id.clone(),
+        agent_version: None,
+        schema_version: None,
+        live_target: None,
+        background: held.and_then(|(background, _)| background),
+        background_revision: held.map(|(_, revision)| revision),
+    });
 }
 
 /// PRD #1790 PR C (journal/restore/167): whether the daemon spawned agent
@@ -14379,10 +14480,14 @@ impl AppState {
         self.applied_unproven = false;
         // PRD #1790 PR C: a card's restore warning is this client's own entry,
         // set only from the daemon's notice or record. An older daemon passes
-        // a producer's key on, so it is dropped here too.
+        // a producer's key on, so it is dropped here too, as is the entry
+        // naming the pane's last reporter, which can hide the warning.
         event
             .metadata
             .remove(crate::launch_mark::RESTORE_WARNING_METADATA_KEY);
+        event
+            .metadata
+            .remove(crate::launch_mark::REPORTING_AGENT_METADATA_KEY);
         let call_change = self.antigravity_call_change(&mut event, attested_agent);
         let pane_id = event.pane_id.clone();
         let doorbell_view_before = pane_id.as_deref().map(|pane| self.doorbell_view(pane));
@@ -26952,6 +27057,7 @@ mod tests {
     #[test]
     fn status_blocked_007_older_reader_decodes_blocked_as_unknown() {
         let snap = SessionSnapshot {
+            reporting_agent_type: None,
             output_set_status: false,
             subagent_wait: None,
             status: SessionStatus::Blocked,
@@ -27026,6 +27132,7 @@ mod tests {
     fn a_hydrated_blocked_snapshot_keeps_only_a_plausible_reset() {
         let now_ms = Utc::now().timestamp_millis();
         let snap = |resets_at_ms| SessionSnapshot {
+            reporting_agent_type: None,
             output_set_status: false,
             subagent_wait: None,
             status: SessionStatus::Blocked,

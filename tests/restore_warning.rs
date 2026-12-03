@@ -5,7 +5,9 @@ use dot_agent_deck::event::{
     WRAPPER_FORK_SESSION_START_ORIGIN, WRAPPER_INTERFACE_READY_SESSION_START_ORIGIN,
     WRAPPER_INTERFACE_SETTLED_SESSION_START_ORIGIN,
 };
-use dot_agent_deck::launch_mark::{LaunchBoundary, LaunchCheck, OUTSIDE_LAUNCHER_REASON};
+use dot_agent_deck::launch_mark::{
+    LaunchBoundary, LaunchCheck, OUTSIDE_LAUNCHER_REASON, card_warning,
+};
 use spec::spec;
 
 fn report(agent: &str, session: &str, event_type: &str) -> AgentEvent {
@@ -68,7 +70,7 @@ fn successive_pi_launches(first_shimmed: bool) {
             let devin = report("devin", "launcher-pane", "idle");
             check.observe(None, &AgentType::Devin, None, LaunchBoundary::of(&devin));
             assert_eq!(
-                check.warning(),
+                card_warning(Some(&AgentType::Devin), check.warning()),
                 None,
                 "Devin cannot resume, so Pi's previous-launch warning must leave its card"
             );
@@ -76,14 +78,14 @@ fn successive_pi_launches(first_shimmed: bool) {
     }
 }
 
-/// Scenario: A shell runs Pi by name, Pi reports its start and shutdown as finished/Idle, then Devin reports in that pane before Pi runs by absolute path with a new session. Devin stays unwarned, and the final Pi launch must show its own launcher warning.
+/// Scenario: A shell runs Pi by name, Pi reports its start and shutdown as finished/Idle, then Devin reports in that pane before Pi runs by absolute path with a new session. Devin's card shows no warning, and the final Pi launch must show its own launcher warning.
 #[spec("journal/restore/138")]
 #[test]
 fn journal_restore_138_pi_by_name_then_absolute_path_warns() {
     successive_pi_launches(true);
 }
 
-/// Scenario: A shell runs Pi by absolute path, Pi reports its start and shutdown as finished/Idle, then Devin reports in that pane before Pi runs by name with a new session. Devin must clear the previous launch's warning, and the final Pi stays unwarned.
+/// Scenario: A shell runs Pi by absolute path, Pi reports its start and shutdown as finished/Idle, then Devin reports in that pane before Pi runs by name with a new session. Devin's card must not show the previous launch's warning, and the final Pi stays unwarned.
 #[spec("journal/restore/138")]
 #[test]
 fn journal_restore_138_pi_absolute_path_then_by_name_clears_the_warning() {

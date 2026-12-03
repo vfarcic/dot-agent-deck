@@ -1771,10 +1771,14 @@ impl AgentEvent {
             || self
                 .metadata
                 .contains_key(crate::inbox_display::CARD_INBOX_METADATA_KEY)
-            // PRD #1790 PR C: likewise its restore warning.
+            // PRD #1790 PR C: likewise its restore warning, and the agent
+            // that last reported in its pane.
             || self
                 .metadata
                 .contains_key(crate::launch_mark::RESTORE_WARNING_METADATA_KEY)
+            || self
+                .metadata
+                .contains_key(crate::launch_mark::REPORTING_AGENT_METADATA_KEY)
             || self
                 .metadata
                 .contains_key(QUESTION_ANSWERED_BY_DECK_METADATA_KEY)

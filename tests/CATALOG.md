@@ -1604,7 +1604,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`), plus fast-tier launch reducer (`tests/restore_warning.rs`).
 - **Agent:** synthetic Claude, twice in one shell pane, and Pi's actual finished/Idle lifecycle report shapes with an intervening non-resumable Devin report in the reducer.
-- **Asserts:** absolute-path then by-name clears the warning; by-name then absolute-path adds it. Checks the attached card, the ListAgents record used by fresh clients, and a fresh TUI after each Claude launch; checks the warning reason after successive Pi launches in both orders, and that Devin's intervening report clears Pi's previous warning without needing a Pi SessionEnd.
+- **Asserts:** absolute-path then by-name clears the warning; by-name then absolute-path adds it. Checks the attached card, the ListAgents record used by fresh clients, and a fresh TUI after each Claude launch; checks the warning reason after successive Pi launches in both orders, and that the card of Devin's intervening report shows no warning (`launch_mark::card_warning`), without needing a Pi SessionEnd.
 - **Does not assert:** real-agent exit behavior or old-generation hook rejection.
 - **Platform coverage:** mac+linux (Unix).
 
@@ -1722,10 +1722,10 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/166 — A nested non-resumable agent preserves its running parent's warning.
 
-- **Layer:** L1 public launch reducer, fast tier (`tests/restore_warning.rs`).
+- **Layer:** L1 public launch reducer, fast tier (`tests/restore_warning.rs`), plus L1 state and TestBackend dashboard rendering (`src/ui.rs`).
 - **Agent:** synthetic Pi or Claude reports followed by Devin in the same untyped launcher pane; no process spawned.
-- **Asserts:** an ordinary Devin Idle report or subagent-marked SessionStart keeps the still-running absolute-path parent's `outside-launcher` warning. Both map to the same reducer inputs as test 138's sequential Devin report, exposing the missing ownership distinction.
-- **Does not assert:** real nested-agent hook delivery or an available way to distinguish nested from sequential launches with the reducer's current inputs; test 138 retains the sequential clearing requirement.
+- **Asserts:** an ordinary Devin Idle report or subagent-marked SessionStart keeps the still-running absolute-path parent's `outside-launcher` decision. Both map to the same reducer inputs as test 138's sequential Devin report, so the decision is kept for both and the card hides it instead: while Devin is the pane's latest reporter the dashboard card shows no launcher warning, including on a TUI hydrated from the daemon's listing (whose snapshot names Devin as the reporter), and the warning is back once Pi reports again.
+- **Does not assert:** real nested-agent hook delivery, the desktop tile (covered by `agent_view::tests::a_non_resumable_reporter_hides_the_launch_warning_on_the_tile`), or a way to attribute a nested agent's report to its parent, which the deck does not have.
 - **Platform coverage:** all.
 
 ##### journal/restore/167 — Startup hydration shows the live replacement even without its streamed start.

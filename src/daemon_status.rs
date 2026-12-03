@@ -276,6 +276,7 @@ mod tests {
 
     fn snapshot(status: SessionStatus) -> SessionSnapshot {
         SessionSnapshot {
+            reporting_agent_type: None,
             output_set_status: false,
             subagent_wait: None,
             status,

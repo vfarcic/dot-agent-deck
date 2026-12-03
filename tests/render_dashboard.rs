@@ -2297,6 +2297,7 @@ fn live_016_reconnected_card_reads_how_long_the_agent_has_been_quiet() {
     let quiet_for_an_hour = (now - chrono::Duration::hours(1)).timestamp_millis();
     let bottom_border_after_reconnect = |last_activity_ms: Option<i64>| {
         let snapshot = SessionSnapshot {
+            reporting_agent_type: None,
             output_set_status: false,
             subagent_wait: None,
             status: SessionStatus::Idle,

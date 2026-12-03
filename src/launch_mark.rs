@@ -81,10 +81,31 @@ pub fn restore_warning_text(reason: &str) -> String {
     format!("{RESTORE_WARNING_LEAD} {reason}")
 }
 
+/// What an agent's card shows of its launch's restore warning `stored` (the
+/// daemon's decision, [`LaunchCheck::warning`]) while `reporting` is the agent
+/// that last reported in its pane (`None`: not known). Nothing while that
+/// agent is one the deck cannot resume: a warning is about a resumable
+/// agent's launch, and a pane where such an agent reports now runs another
+/// one, the next in a shell or a child of the warned agent, which the deck
+/// cannot tell apart (journal/restore/138, 166). The decision itself stays,
+/// so the warning is back as soon as the warned agent reports again.
+pub fn card_warning<'a>(reporting: Option<&AgentType>, stored: Option<&'a str>) -> Option<&'a str> {
+    match reporting {
+        Some(agent) if *agent != AgentType::None && resume_program(agent).is_none() => None,
+        _ => stored,
+    }
+}
+
 /// The card-journal key a client holds an agent's restore warning under, on
 /// an entry of its own that nobody sends ([`crate::state::SessionState::restore_warning`]):
 /// state rather than history, like the inbox entry.
 pub const RESTORE_WARNING_METADATA_KEY: &str = "restore_warning_card";
+
+/// The card-journal key a client holds, on an entry of its own that nobody
+/// sends, the agent that last reported in a card's pane as a listing or resync
+/// said ([`crate::state::SessionState::reporting_agent_type`]): what
+/// [`card_warning`] reads when no report of the agent's own is in the journal.
+pub const REPORTING_AGENT_METADATA_KEY: &str = "reporting_agent_card";
 
 /// The most bytes of a reason a client shows: today's is under a hundred.
 pub const MAX_RESTORE_WARNING_BYTES: usize = 256;
@@ -347,11 +368,12 @@ impl LaunchCheck {
     /// and standing at `boundary` of its launch. Answers whether clients must
     /// hear of it: a launch was decided, or its warning changed or ended.
     ///
-    /// Only an agent the deck can resume decides a launch, and only the one
-    /// the spawn was started as when it said: another agent it starts reports
-    /// under the same pane. A report of an agent the deck cannot resume, from
-    /// a spawn started as that agent or as none, ends the decided launch: it
-    /// is the next agent in the pane, which no warning is about. A launch is
+    /// Only an agent the deck can resume moves the check, and only the one the
+    /// spawn was started as when it said: another agent it starts reports
+    /// under the same pane. A report of an agent the deck cannot resume leaves
+    /// the decision as it is, since nothing in it tells the next agent in the
+    /// pane from a child of the decided one ([`card_warning`] is what its card
+    /// shows). A launch is
     /// decided by its first report carrying evidence, again by its [`LaunchBoundary::Started`] report — a new
     /// process in the same pane — or by a report of another conversation than
     /// the one it was decided under ([`LaunchBoundary::Conversation`]), and
@@ -364,18 +386,16 @@ impl LaunchCheck {
         shimmed: Option<bool>,
         boundary: LaunchBoundary,
     ) -> bool {
-        if *self == Self::Unchecked || spawned_as.is_some_and(|s| s != reported) {
+        // A report of an agent the deck cannot resume decides nothing and
+        // ends nothing (journal/restore/166): it reaches this as `Within`
+        // whether it is the next agent in the pane or a child of the agent
+        // the launch was decided for, which still runs. Its card hides the
+        // warning while it is the one reporting instead ([`card_warning`]).
+        if *self == Self::Unchecked
+            || resume_program(reported).is_none()
+            || spawned_as.is_some_and(|s| s != reported)
+        {
             return false;
-        }
-        if resume_program(reported).is_none() {
-            // The next agent in the pane, which no warning is about: the
-            // previous launch's decision goes, as at that launch's end
-            // (journal/restore/138). It decides nothing itself.
-            if *reported == AgentType::None {
-                return false;
-            }
-            let before = std::mem::replace(self, Self::Awaiting);
-            return before.warning().is_some();
         }
         let before = std::mem::replace(self, Self::Awaiting);
         let (decided, conversation) = match &before {
