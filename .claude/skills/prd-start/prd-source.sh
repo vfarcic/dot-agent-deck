@@ -141,9 +141,20 @@ if [ "$mode" = auto ]; then
   fi
 fi
 
-if ! issue=$(gh api "repos/{owner}/{repo}/issues/${n}" 2>&1); then
+# gh's stdout is the issue and its stderr goes to a file, read only for the
+# reason when gh fails. Never `$(gh … 2>&1)`: gh 2.105.0 writes a multi-line
+# agent hint on stderr even when it succeeds (whenever CLAUDECODE,
+# CLAUDE_CODE_ENTRYPOINT or AI_AGENT is set, with no variable to turn it off),
+# and merged in it is text after the JSON that jq refuses to parse.
+if ! gh_err=$(mktemp); then
   echo "SOURCE=none"
-  echo "REASON=$(flatten "gh could not read issue #${n}: ${issue}")"
+  echo "REASON=cannot create a temporary file for gh's stderr"
+  exit 1
+fi
+trap 'rm -f "$gh_err"' EXIT
+if ! issue=$(gh api "repos/{owner}/{repo}/issues/${n}" 2>"$gh_err"); then
+  echo "SOURCE=none"
+  echo "REASON=$(flatten "gh could not read issue #${n}: $(cat "$gh_err")")"
   exit 1
 fi
 
