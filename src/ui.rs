@@ -4015,6 +4015,18 @@ fn seed_hydrated_card(st: &mut crate::state::AppState, h: &HydratedPane) {
     );
 }
 
+/// Journal/restore/189: whether startup hydration's listing `h` comes from a
+/// daemon process other than the one the event stream is on now — one the deck
+/// replaced, or a named process beside the stream's named one. Pane and agent
+/// ids are daemon-local, so such a listing describes no pane this client
+/// shows, and what it says per pane id is not the current agent's.
+fn hydrated_listing_superseded(st: &crate::state::AppState, h: &HydratedPane) -> bool {
+    st.process_replaced(&h.incarnation)
+        || (!h.incarnation.is_unnamed()
+            && !st.stream_incarnation.is_unnamed()
+            && !h.incarnation.same_process(&st.stream_incarnation))
+}
+
 /// PRD #76 M2.12: partition hydrated daemon panes into dashboard /
 /// orchestration buckets based on each agent's recorded
 /// `tab_membership`. Pure function for testability.
@@ -16593,7 +16605,14 @@ pub fn run_tui(
             // and a `SessionStart` with `Some(daemon-id)` would not match → a
             // second card would appear beside the hydrated one.
             seed_hydrated_card(&mut st, h);
+            // Journal/restore/189: the pane's name and directory are keyed by
+            // pane id alone, which a replacement daemon reuses; a listing from
+            // a process the stream has moved past names neither.
+            let stale_listing = hydrated_listing_superseded(&st, h);
             drop(st);
+            if stale_listing {
+                continue;
+            }
             let display_name = h.display_name.clone().unwrap_or_else(|| h.agent_id.clone());
             ui.pane_display_names
                 .insert(h.pane_id.clone(), display_name.clone());
@@ -35761,6 +35780,32 @@ mod tests {
             "delayed startup hydration from A must preserve B's own warning when pane and agent ids are reused; (case, B visible, A visible, warning visible)\n{}",
             frames.join("\n")
         );
+    }
+
+    /// Journal/restore/189's pane-keyed half: startup hydration names a pane
+    /// and its directory only from a listing of the process the stream is on,
+    /// or before any named stream has opened.
+    #[test]
+    fn hydrated_listing_superseded_only_for_another_process() {
+        use crate::daemon_client::Incarnation;
+        use crate::state::AppState;
+
+        let named = |id: &str| Incarnation::from(Some(id.to_string()));
+        let superseded = |st: &AppState, process: Incarnation| {
+            let mut h = hydrated("1", "7", Some("/fixture/old-a"), None);
+            h.incarnation = process;
+            hydrated_listing_superseded(st, &h)
+        };
+        let mut st = AppState::default();
+        assert!(!superseded(&st, named("daemon-A")));
+        assert!(!superseded(&st, Incarnation::UNNAMED));
+        st.learn_stream_incarnation(named("daemon-A"));
+        assert!(!superseded(&st, named("daemon-A")));
+        assert!(superseded(&st, named("daemon-C")));
+        st.learn_stream_incarnation(named("daemon-B"));
+        assert!(superseded(&st, named("daemon-A")));
+        assert!(!superseded(&st, named("daemon-B")));
+        assert!(!superseded(&st, Incarnation::UNNAMED));
     }
 
     /// Scenario: An outside or surviving agent reports on an unmanaged pane through a named daemon, then that daemon's registry starts agent 1 while the TUI is disconnected. Reconnecting with agent 1 listed must show its directory alone with its own warning, even when the outside agent's decimal or non-decimal id sorts higher and agent 1's start never arrives.
