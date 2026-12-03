@@ -777,6 +777,222 @@ fn journal_restore_114_real_claude_returns_waits_and_recalls_after_a_person_resu
     );
 }
 
+/// Scenario: In an attached TUI, interactive Haiku delegates to another interactive Haiku and the worker writes a sentinel before waiting for explicit permission. Restart their sandbox daemon: both roles return in their team waiting, and only after the person resumes the worker does its report for the original task reach the restored orchestrator.
+#[spec("journal/restore/155")]
+#[test]
+fn journal_restore_155_real_haiku_team_returns_and_reports_its_original_task() {
+    skip_unless!(common::check_claude_available());
+    DEADLINE.with(|deadline| deadline.set(Some(Instant::now() + TEST_BUDGET)));
+    let mut fixture = LiveRestore::new_with_auto(Agent::Claude, "restore-live-team", true);
+    let command = Agent::Claude.command();
+    std::fs::write(fixture.repo.join(".dot-agent-deck.toml"), format!(
+        "[[orchestrations]]\nname = 'restore-live-team'\n[[orchestrations.roles]]\nname = 'orchestrator'\nstart = true\ncommand = {}\n[[orchestrations.roles]]\nname = 'coder'\nclear = false\ncommand = {}\n",
+        serde_json::to_string(&command).unwrap(), serde_json::to_string(&command).unwrap(),
+    )).unwrap();
+    fixture.live.approve_project_trust(&fixture.repo);
+    let attached = fixture.tui("team-before.toml");
+    let start_role = |role: &str, index, is_start| {
+        let reply = inbox::attach(
+            &fixture.live,
+            json!({
+                "op":"start-agent", "command":command, "cwd":fixture.repo,
+                "display_name":role,"agent_type":"claude_code","rows":45,"cols":175,
+                "env":[["DOT_AGENT_DECK_PANE_ID",format!("live-team-{role}")]],
+                "tab_membership":{"kind":"orchestration","name":"restore-live-team",
+                    "role_name":role,"role_index":index,"is_start_role":is_start,
+                    "orchestration_id":"restore-live-instance","orchestration_cwd":fixture.repo}
+            }),
+        );
+        assert_eq!(reply["ok"], true, "interactive role start: {reply}");
+        string(&reply, "id")
+    };
+    let orchestrator = start_role("orchestrator", 0, true);
+    let worker = start_role("coder", 1, false);
+    fixture.wait_idle(&orchestrator, &attached);
+    fixture.wait_idle(&worker, &attached);
+    let (column, row) = attached.wait_for_in_grid("restore-live-team");
+    attached.click(column, row);
+    grid(&attached, "both interactive roles visible", |frame| {
+        frame.contains("orchestrator") && frame.contains("coder")
+    });
+    let file_nonce = nonce();
+    let ack_name = format!("ack-team-{file_nonce}.txt");
+    let continued_name = format!("recall-team-{file_nonce}.txt");
+    let ack_path = fixture.repo.join(&ack_name);
+    let continued_path = fixture.repo.join(&continued_name);
+    let report = format!("TEAM-RESTORED-REPORT-{}", nonce());
+    let task_path = fixture.repo.join(format!("team-task-{file_nonce}.txt"));
+    std::fs::write(&task_path,format!(
+        "Use Bash to create {} containing only READY. Remember the task id in this deck message and the report text {report}. Do not report completion yet. End your turn and wait. Only when a person explicitly tells you to continue after the restart, use Bash to run dot-agent-deck work-done --task-id with THIS task's original id and --task with that report text. Only if work-done succeeds create {} containing only REPORTED. Never delegate, dispatch, or look up a different task id.",
+        ack_path.display(),continued_path.display()
+    )).unwrap();
+    focus(&attached, Agent::Claude);
+    prompt(
+        &fixture,
+        &attached,
+        Agent::Claude,
+        &orchestrator,
+        &format!(
+            "Use Bash to run dot-agent-deck delegate --to coder --task-file {} exactly once. Then end your turn and wait. Do not send anything else and do not do the worker's task yourself.",
+            task_path.display()
+        ),
+        task_path.file_name().unwrap().to_str().unwrap(),
+    );
+    common::wait_for_file_trimmed_eq(&ack_path, "READY", turn()).unwrap_or_else(|observed| {
+        panic!(
+            "real worker never took its delegated task: {observed}\n{}",
+            attached.snapshot_grid()
+        )
+    });
+    fixture.wait_idle(&orchestrator, &attached);
+    fixture.wait_idle(&worker, &attached);
+    assert!(
+        !continued_path.exists(),
+        "worker must wait for the person before restart"
+    );
+    let old_orchestrator = fixture.attempt(&orchestrator, None);
+    let old_worker = fixture.attempt(&worker, None);
+    let worker_session = fixture.session(&old_worker);
+    let orchestrator_session = fixture.session(&old_orchestrator);
+    let worker_record = fixture
+        .records()
+        .into_iter()
+        .find(|r| r["id"] == worker)
+        .unwrap();
+    let task_messages = inbox::attach(
+        &fixture.live,
+        json!({"op":"list-inbox","pane_id":worker_record["pane_id_env"],"bodies":true}),
+    );
+    let task_id = task_messages["inbox_messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| {
+            m["text"]
+                .as_str()
+                .is_some_and(|text| text.contains(&ack_name))
+        })
+        .map(|m| string(m, "id"))
+        .expect("the real worker's original delegated task id");
+    eprintln!("real team ready for restart: model={HAIKU_MODEL}, task={task_id}");
+    // SAFETY: this fixture owns this exact sandbox daemon pid.
+    assert_eq!(
+        unsafe { libc::kill(fixture.live.pid() as libc::pid_t, libc::SIGTERM) },
+        0
+    );
+    assert!(fixture.live.wait_for_exit(control()));
+    drop(attached);
+    let log = fixture.logs[0].with_file_name("deck-team-next.log");
+    let next = spawn_with_auto(&fixture.home, &fixture.state, &fixture.path, &log, true);
+    fixture.logs.push(log);
+    fixture
+        .gone
+        .push(std::mem::replace(&mut fixture.live, next));
+    let attached = fixture.tui("team-after.toml");
+    assert!(
+        common::wait_until(control(), || {
+            let records = fixture.records();
+            records.iter().any(|r| r["display_name"] == "orchestrator")
+                && records.iter().any(|r| r["display_name"] == "coder")
+        }),
+        "both real roles must come back in their orchestration without a request\n{}\ngrid:\n{}",
+        fixture.restore_diagnostics(),
+        attached.snapshot_grid()
+    );
+    let records = fixture.records();
+    let next_orchestrator = records
+        .iter()
+        .find(|r| r["display_name"] == "orchestrator")
+        .unwrap();
+    let next_worker = records
+        .iter()
+        .find(|r| r["display_name"] == "coder")
+        .unwrap();
+    let mut roles = fixture.command();
+    roles.args(["roles", "--json"]);
+    let roles = succeeded(bounded(roles, control()));
+    let listed = String::from_utf8_lossy(&roles.stdout);
+    assert!(
+        listed.contains("restore-live-team") && listed.contains("coder"),
+        "restored roles must belong to their team: {listed}"
+    );
+    let orch_id = string(next_orchestrator, "id");
+    let worker_id = string(next_worker, "id");
+    assert_eq!(
+        fixture.session(&fixture.attempt(&orch_id, Some(&string(&old_orchestrator, "attempt")))),
+        orchestrator_session
+    );
+    assert_eq!(
+        fixture.session(&fixture.attempt(&worker_id, Some(&string(&old_worker, "attempt")))),
+        worker_session
+    );
+    for (record, id) in [(next_orchestrator, &orch_id), (next_worker, &worker_id)] {
+        let pane = string(record, "pane_id_env");
+        assert!(
+            common::wait_until(turn(), || {
+                let reply = inbox::attach(
+                    &fixture.live,
+                    json!({"op":"list-inbox","pane_id":pane,"bodies":true}),
+                );
+                reply["inbox_messages"].as_array().is_some_and(|messages| {
+                    messages.len() == 1
+                        && messages[0]["from"]["reason"] == "restart note"
+                        && messages[0]["state"] == "acknowledged"
+                })
+            }),
+            "each role gets only its Restore-only note, never the old task"
+        );
+        fixture.wait_idle(id, &attached);
+    }
+    assert!(
+        !common::wait_until(Duration::from_secs(12), || continued_path.exists()),
+        "restored worker must wait for a person"
+    );
+    command_mode(&attached);
+    let (column, row) = attached.wait_for_in_grid("restore-live-team");
+    attached.click(column, row);
+    attached.send_keys(b"2");
+    grid(&attached, "restored worker focused", |frame| {
+        frame.contains("[Command Mode Ctrl+D]")
+    });
+    prompt(
+        &fixture,
+        &attached,
+        Agent::Claude,
+        &worker_id,
+        "Continue the task you received before the restart. Report it with its original task id and the report text from your conversation, then write its REPORTED sentinel only if that command succeeds. Do not look up or request another task. ResumeNow155.",
+        "ResumeNow155",
+    );
+    common::wait_for_file_trimmed_eq(&continued_path, "REPORTED", turn()).unwrap_or_else(
+        |observed| {
+            panic!(
+                "work-done for original task {task_id} was not accepted: {observed}\n{}",
+                attached.snapshot_grid()
+            )
+        },
+    );
+    let pane = string(next_orchestrator, "pane_id_env");
+    assert!(
+        common::wait_until(turn(), || {
+            let reply = inbox::attach(
+                &fixture.live,
+                json!({"op":"list-inbox","pane_id":pane,"bodies":true}),
+            );
+            reply["inbox_messages"].as_array().is_some_and(|messages| {
+                messages.iter().any(|m| {
+                    m["state"] == "acknowledged"
+                        && m["subject"] == format!("coder completed task {task_id}")
+                        && m["text"]
+                            .as_str()
+                            .is_some_and(|body| body.contains(&report))
+                })
+            })
+        }),
+        "the restored orchestrator must receive the real worker's report for task {task_id}"
+    );
+    assert_eq!(std::fs::read_to_string(&ack_path).unwrap().trim(), "READY");
+}
+
 /// Scenario: Launch real interactive Haiku by Claude's absolute path in an isolated pane and ask it to write a uniquely named sentinel. After that visible turn, its TUI card warns that the agent will not come back after a restart because it bypassed the launcher.
 #[spec("journal/restore/137")]
 #[test]

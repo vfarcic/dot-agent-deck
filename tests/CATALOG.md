@@ -1332,8 +1332,8 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L2 headless daemon and human CLI, lane 1 (`tests/e2e_agent_restore.rs`).
 - **Agent:** synthetic Claude.
-- **Asserts:** daemon stop succeeds without force immediately after automatic restore; the next daemon restores again instead of holding a crash loop.
-- **Does not assert:** teams; stopping an unrestorable agent.
+- **Asserts:** daemon stop succeeds without force immediately after automatic restore for a standalone conversation, and for a live two-role resumable orchestration; the next daemon restores every conversation instead of holding a crash loop.
+- **Does not assert:** stopping an unrestorable agent (`orchestration/orphan/003`, `journal/restore/128`).
 - **Platform coverage:** mac+linux.
 
 ##### journal/restore/104 — Automatic start over holds a unit's saved task until a person sends it.
@@ -1540,7 +1540,7 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 - **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`).
 - **Agent:** synthetic Claude.
-- **Asserts:** Stop plus confirmation exits both TUI and daemon when its only agent returns with its conversation.
+- **Asserts:** Stop plus confirmation exits both TUI and daemon for either a single resumable agent or a two-role resumable orchestration; no blanket orchestration-role refusal remains for work that returns.
 - **Does not assert:** the following daemon restart.
 - **Platform coverage:** mac+linux.
 
@@ -1687,6 +1687,62 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Asserts:** 65 ordinary startup candidates exceed the 64-slot limit; when the earliest candidate is a non-resumable Devin with no pid or process start, its forecast stays `old-process-unknown` and the last conversation stays `auto-too-many`. At the 64-candidate boundary the other 63 conversations still forecast a return.
 - **Does not assert:** which agents automatic startup selects or actually restores; real agent execution, daemon startup or client rendering.
 - **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/149 — A restored team finishes an old task and delegates another.
+
+- **Layer:** L2 headless daemon restart, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic resumable Claude orchestrator and worker; no credentials.
+- **Asserts:** roles lists both under their orchestration after automatic restore; only Restore-only notes arrive, the worker's pre-restart task id is accepted by work-done and its report reaches the restored orchestrator, which delegates again.
+- **Does not assert:** real conversation recall (`journal/restore/155`); clear-on-delegate workers (`journal/restore/153`).
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/150 — A restored unit reports to its original dispatcher.
+
+- **Layer:** L2 real dispatch CLI and sandbox daemon restart, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic resumable Claude dispatcher and unit; no credentials.
+- **Asserts:** both conversations return without replaying the task, the original unit id stays listed, and the unit's late completion reaches the dispatcher that started it.
+- **Does not assert:** a dispatched orchestration or real agent execution.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/151 — An ordinary pre-restart message id cannot complete a task.
+
+- **Layer:** L2 sandbox daemon restart and work-done CLI, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic resumable Claude and an unrelated bystander; no credentials.
+- **Asserts:** a numeric agent id reused after restart cannot turn an ordinary message's old id into a task completion; the refusal explains itself and no inbox receives the report.
+- **Does not assert:** a generic reply-by-message-id command (none exists); task and unit ids are covered by `/149` and `/150`.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/152 — Kept reports are counted in the waiting note and stay with the work.
+
+- **Layer:** L2 sandbox daemon restart and CLI, lane 1 (`tests/e2e_agent_restore.rs`), with one orchestrator case and one dispatcher case.
+- **Agent:** synthetic resumable Claude roles and dispatched unit; no credentials.
+- **Asserts:** the restored reader gets only its Restore-only note, which counts one kept report without including its body; interrupted show still shows that report with its work.
+- **Does not assert:** new client wording; the count is agent-facing inbox text. Existing TUI `journal/interrupted/010` and desktop InterruptedWork details tests pin on-demand report rendering.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/153 — Clear-on-delegate workers resume mid-task and return fresh between tasks.
+
+- **Layer:** L2 sandbox daemon restart and delegation/work-done CLI, lane 1 (`tests/e2e_agent_restore.rs`), two cases.
+- **Agent:** synthetic resumable Claude orchestrator and clear-on-delegate worker; no credentials.
+- **Asserts:** an unfinished task reopens its native session using --resume and accepts its original task id, without task replay; a worker that completed its task returns fresh without --resume or replaying the task.
+- **Does not assert:** real agent conversation memory (`journal/restore/155`).
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/154 — Hello advertises restored teams.
+
+- **Layer:** L2 sandbox daemon Hello, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** none.
+- **Asserts:** the daemon advertises the additive restore-teams capability.
+- **Does not assert:** withholding a new request: these scenarios use existing requests only and need no new client verb.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/155 — A real interactive Haiku team returns and reports its original task.
+
+- **Layer:** L2 PTY/vt100 attached TUI and sandbox daemon restart, lane 2 (`tests/e2e_agent_restore_live.rs`), developer machine only.
+- **Agent:** two REAL interactive Claude Code agents, model claude-haiku-4-5-20251001, no print mode. Durable isolated HOME, trust, credentials and hooks use the existing `/114` fixture.
+- **Asserts:** the real orchestrator delegates once; the worker writes a uniquely named READY sentinel and waits; both roles return in their team and native sessions without task replay, each acknowledges only a Restore-only note, and the completion sentinel stays absent for twelve seconds after idle; a person resumes the worker, which reports its original task id from its conversation and writes REPORTED only on success; the restored orchestrator acknowledges that report.
+- **Does not assert:** other agent types, a clear-on-delegate worker, or a dispatched team.
+- **Platform coverage:** Linux verified by the recorded local run; macOS intended.
 
 #### journal/compat
 
