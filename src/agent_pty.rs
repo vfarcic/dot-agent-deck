@@ -38970,27 +38970,31 @@ while time.monotonic() < deadline:
         )
     }
 
-    /// Scenario: A pane session ends without another classification, and an outside person's leader reuses its numeric pid and session before also exiting. The person's surviving child must be accepted even though the retained pane entry has not seen the intervening generation.
+    /// Scenario: A pane session ends without another classification, and an outside person's leader reuses its numeric pid and session before also exiting. The person's surviving child stays refused: this is the accepted residual, because the deck sees the same facts as test 183's orphaned pane worker, and an orphan must never pass as a person.
     #[spec("journal/restore/186")]
     #[test]
-    fn journal_restore_186_an_unobserved_session_reuse_accepts_the_person() {
+    fn journal_restore_186_an_unobserved_session_reuse_stays_refused() {
         let origin = reused_person_origin(Some(10), false);
-        assert_eq!(
-            origin,
-            crate::request_origin::Origin::Person,
-            "an outside person's child after an unobserved pid/session reuse must pass the person-only guard"
+        assert!(
+            !origin.is_person(),
+            "a child in a retained pane session whose leader is gone looks like test 183's orphan and must stay refused; classified {origin:?}"
         );
     }
 
-    /// Scenario: A retained pane entry could not read its leader's original start time, and that session later ends and is reused by an outside person. The person's same-session child must be accepted both while its replacement leader lives and after that leader is reaped.
+    /// Scenario: A retained pane entry could not read its leader's original start time, and that session later ends and is reused by an outside person. After the replacement leader is reaped the person's child stays refused, the accepted residual with the same facts as test 183's orphan; while that leader lives the child is accepted.
     #[spec("journal/restore/187")]
     #[test]
-    fn journal_restore_187_an_unknown_start_time_does_not_deny_a_reused_person_session() {
+    fn journal_restore_187_an_unknown_start_time_refuses_a_reaped_holder_and_accepts_a_live_one() {
         let origins = [false, true].map(|alive| reused_person_origin(None, alive));
+        assert!(
+            !origins[0].is_person(),
+            "after the replacement leader is reaped the child looks like test 183's orphan and must stay refused; classified {:?}",
+            origins[0]
+        );
         assert_eq!(
-            origins,
-            [crate::request_origin::Origin::Person; 2],
-            "an unreadable pane start time must not deny an outside person's child after session reuse"
+            origins[1],
+            crate::request_origin::Origin::Person,
+            "while the replacement person's leader lives, an unreadable pane start time must not deny the person's child"
         );
     }
 

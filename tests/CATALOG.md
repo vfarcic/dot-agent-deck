@@ -1762,19 +1762,19 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** a complete atomic OS process listing or deliberately escaped sessions.
 - **Platform coverage:** Linux, with an outside subreaper for fixture cleanup.
 
-##### journal/restore/186 — A person's reused session is accepted after an unobserved generation.
+##### journal/restore/186 — A person's reused session stays refused after an unobserved generation (accepted residual).
 
 - **Layer:** L1 registry classification with test-only process-table observations (`src/agent_pty.rs`, `src/platform/proc/mod.rs`).
 - **Agent:** none; injected pid/session generations.
-- **Asserts:** a retained pane entry with a known start time cannot deny an outside person's child after the old session ended and its numeric pid/SID was reused by a new leader that has also been reaped.
+- **Asserts:** with a retained pane entry holding a known start time, an outside person's child stays refused after the old session ended and its numeric pid/SID was reused by a new leader that has also been reaped. This pins an accepted residual: the deck sees the same facts as 183's orphaned pane worker (a same-session process whose leader is gone), and the maintainer decided on 2026-12-03 that an orphan must never pass as a person, so a person refused here is the cost.
 - **Does not assert:** forced kernel pid reuse; the unobserved generation is an injected premise.
 - **Platform coverage:** Unix registry test module (mac+linux), using an injected process table.
 
-##### journal/restore/187 — An unreadable retained start time cannot deny a person's reused session.
+##### journal/restore/187 — With an unreadable retained start time, a reused session's reaped holder is refused and its live holder accepted.
 
 - **Layer:** L1 registry classification with test-only process-table observations (`src/agent_pty.rs`, `src/platform/proc/mod.rs`).
 - **Agent:** none; injected pid/session generations.
-- **Asserts:** the same unobserved session-reuse case as 186 is accepted when the original pane's recorded start time is None, both while the replacement person's leader lives and after it is reaped.
+- **Asserts:** the same unobserved session-reuse case as 186, with the original pane's recorded start time None: after the replacement person's leader is reaped the child stays refused, the accepted residual with the same facts as 183's orphan (maintainer's decision, 2026-12-03); while that leader lives the child is accepted.
 - **Does not assert:** a real unreadable process or actual kernel pid reuse.
 - **Platform coverage:** Unix registry test module (mac+linux), using an injected process table.
 
