@@ -2194,18 +2194,37 @@ pub fn forecast_agents(
     known
         .into_iter()
         .map(|(id, _)| id)
-        .zip(forecast_on_disk(
+        .zip(forecast_stop(
             &basis,
             state_dir,
+            journal.run(),
+            &|run| journal.run_is_live(run),
             &attempts,
-            &crate::agent_restore::Staying {
-                // Audit A6: this daemon's run stops with every agent in it;
-                // another live run keeps its agents.
-                live: &|run| run != journal.run() && journal.run_is_live(run),
-                going: &|attempt| attempt.run() == journal.run(),
-            },
         ))
         .collect()
+}
+
+/// The forecast for `stopping`, the attempts of the agents a stop of this
+/// daemon's run `own_run` ends. Audit A6: another live run keeps its agents.
+/// Audit N3: only `stopping` is left out as going; an attempt of `own_run`
+/// that already ended keeps the conversation it holds until its launch is
+/// proven gone, as it does for the next restore.
+fn forecast_stop(
+    basis: &ForecastBasis<'_>,
+    state_dir: Option<&Path>,
+    own_run: &str,
+    run_is_live: &dyn Fn(&str) -> bool,
+    stopping: &[AttemptId],
+) -> Vec<ComesBack> {
+    forecast_on_disk(
+        basis,
+        state_dir,
+        stopping,
+        &crate::agent_restore::Staying {
+            live: &|run| run != own_run && run_is_live(run),
+            going: &|attempt| stopping.contains(attempt),
+        },
+    )
 }
 
 /// The registry's forecast for agents `ids`; empty for a daemon with no
@@ -3435,6 +3454,80 @@ mod tests {
                 ),
                 back
             ]
+        );
+    }
+
+    /// PR #2646 audit N3: an attempt of the stopping run that already ended
+    /// is not one the stop ends. A restored agent `r-live/2` that ended, in
+    /// agent 1's conversation, whose launch cannot be proven gone (it has no
+    /// launch record) still holds that conversation, as the next restore
+    /// finds; so agent 1, the one being stopped, is forecast not to come back
+    /// into it.
+    #[cfg(unix)]
+    #[test]
+    fn an_ended_restored_agent_of_the_stopping_run_keeps_its_fence() {
+        use crate::work_journal::{EndHow, RestoredHow};
+        let state = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let mut read = journal_of(1..=1);
+        let line = |seq: u64, event| crate::work_journal::Line {
+            v: 1,
+            seq,
+            ts_ms: seq,
+            run: "r-live".into(),
+            event,
+        };
+        read.lines.extend([
+            line(
+                2,
+                Event::AttemptRestored {
+                    work: work(),
+                    from: AttemptId::new("r-old", 7).unwrap(),
+                    to: attempt(2),
+                    how: RestoredHow::Resumed,
+                    session: Some(SESSION.into()),
+                    auto: true,
+                },
+            ),
+            line(
+                3,
+                Event::AttemptEnded {
+                    work: work(),
+                    attempt: attempt(2),
+                    how: EndHow::Exited,
+                    code: None,
+                    cause: None,
+                },
+            ),
+        ]);
+        let mut launches = launches_of(1..=1);
+        launches.records[0].cwd = Some(folder.path().to_string_lossy().into_owned());
+        let predict = |read: &JournalRead| {
+            kinds(&forecast_stop(
+                &ForecastBasis {
+                    read: Some(read),
+                    launches: Some(&launches),
+                    switch: Switch::On,
+                    store_complete: true,
+                    reports_complete: true,
+                },
+                Some(state.path()),
+                "r-live",
+                &|run| run == "r-live",
+                &[attempt(1)],
+            ))
+        };
+        assert_eq!(
+            predict(&read),
+            vec![(
+                crate::interrupted_work::ComesBackKind::None,
+                Some(RestoreReason::SessionInUse)
+            )]
+        );
+        // Without the ended agent, agent 1 comes back into it.
+        assert_eq!(
+            predict(&journal_of(1..=1)),
+            vec![(crate::interrupted_work::ComesBackKind::Conversation, None)]
         );
     }
 
