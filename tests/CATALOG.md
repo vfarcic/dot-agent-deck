@@ -1696,6 +1696,14 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** a person's manual Restore of the listed agent or the clients' rendering of the outcome.
 - **Platform coverage:** mac+linux (Unix).
 
+##### journal/restore/150 — An agent run in a plain shell pane is not warned.
+
+- **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`).
+- **Agent:** synthetic Claude run by absolute path from the startup file of a pane started as `sh` with no agent type.
+- **Asserts:** the agent reports its conversation, yet the attached card shows no launcher warning and the fresh-client agent record carries no `restore_warning`.
+- **Does not assert:** the desktop's rendering or what a restart does with the pane.
+- **Platform coverage:** mac+linux (Unix).
+
 #### journal/compat
 
 ##### journal/compat/001 — Lines of a newer schema or an unknown kind are skipped and kept.

@@ -2639,6 +2639,56 @@ fn journal_restore_134_bare_agent_name_has_no_warning_on_the_attached_card() {
     launch_warning_card(Decks::command, false);
 }
 
+/// Scenario: Start a plain shell pane (command `sh`, no agent) whose startup file runs a scripted Claude by its absolute path, then attach the TUI. The agent reports to the deck, but its card shows no launcher warning and its record carries none, since the docs say a plain shell is not warned.
+#[spec("journal/restore/150")]
+#[test]
+fn journal_restore_150_an_agent_run_in_a_plain_shell_is_not_warned() {
+    let decks = Decks::start();
+    let name = "plain-shell-150";
+    // An interactive `sh` reads the file `ENV` names as it starts, as if the
+    // person had typed its line at the prompt.
+    let startup = decks.root.join("plain-shell-startup.sh");
+    std::fs::write(
+        &startup,
+        format!(
+            "{}\n",
+            common::capability_export_command(&format!(
+                "exec '{}' --model restore-synthetic",
+                decks.bin.join("claude").display()
+            ))
+        ),
+    )
+    .unwrap();
+    let reply = inbox::attach(
+        &decks.live,
+        json!({
+            "op":"start-agent", "command":"sh", "cwd":decks.repo,
+            "display_name":name, "rows":40, "cols":140,
+            "env":[["DOT_AGENT_DECK_PANE_ID", name], ["ENV", startup]]
+        }),
+    );
+    assert_eq!(reply["ok"], true, "plain shell launch: {reply}");
+    let started = decks.wait_start(name);
+    decks.wait_journaled(&string(&reply, "id"), &started);
+    let attached = restore_tui(&decks, "plain-shell-150.toml");
+    attached.wait_until_grid("the plain shell's named card", |grid| {
+        common::label_in_box_top_border(grid, name)
+    });
+    assert!(
+        !attached.wait_for_grid_predicate_within(Duration::from_secs(2), |grid| {
+            card_has_launch_warning(grid, name)
+        }),
+        "an agent run in a plain shell must not be warned:\n{}",
+        attached.snapshot_grid()
+    );
+    let records = common::agent_records_on(&decks.live.attach_socket);
+    let record = records
+        .iter()
+        .find(|r| r.pane_id_env.as_deref() == Some(name))
+        .expect("the plain shell pane is registered");
+    assert_eq!(record.restore_warning, None, "{record:?}");
+}
+
 fn assert_launch_warning_surfaces(
     decks: &Decks,
     attached: &common::TuiDeck,

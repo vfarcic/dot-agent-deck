@@ -322,6 +322,26 @@ impl LaunchCheck {
         }
     }
 
+    /// [`Self::for_spawn`] for a pane started as `agent_type` with
+    /// `command`: [`Self::Unchecked`] for a plain shell started without an
+    /// agent ([`crate::auto_restore::plain_shell`]), as the deck restores such
+    /// a pane as a shell and the docs say it is not warned, whatever is then
+    /// run in it.
+    pub fn for_pane(
+        agent_type: Option<&AgentType>,
+        command: Option<&str>,
+        env: &[(String, String)],
+        daemon_path: Option<&str>,
+        shim_dir: Option<&Path>,
+    ) -> Self {
+        if agent_type.is_none_or(|agent| *agent == AgentType::None)
+            && crate::auto_restore::plain_shell(command)
+        {
+            return Self::Unchecked;
+        }
+        Self::for_spawn(env, daemon_path, shim_dir)
+    }
+
     /// Take a report of the agent `reported`, from the spawn started as
     /// `spawned_as` (`None`: not said), carrying `shimmed` ([`launch_from_line`])
     /// and standing at `boundary` of its launch. Answers whether clients must
@@ -558,6 +578,40 @@ mod tests {
                 "{key}"
             );
         }
+    }
+
+    /// Scenario: a pane started as a plain shell without an agent (no command, or only a shell's name) is not checked, so an agent later run in it by full path is never warned; a shell running a script, and a pane started as an agent, are checked as an ordinary spawn.
+    #[cfg(unix)]
+    #[test]
+    fn a_plain_shell_pane_is_not_checked() {
+        let shim = Path::new("/state/telemetry/bin");
+        let first = env(&[("PATH", "/state/telemetry/bin:/usr/bin")]);
+        let claude = AgentType::ClaudeCode;
+        let check = |agent: Option<&AgentType>, command: Option<&str>| {
+            LaunchCheck::for_pane(agent, command, &first, None, Some(shim))
+        };
+        for command in [None, Some(""), Some("bash"), Some("/bin/sh")] {
+            for agent in [None, Some(&AgentType::None)] {
+                let mut plain = check(agent, command);
+                assert_eq!(plain, LaunchCheck::Unchecked, "{agent:?} {command:?}");
+                assert!(
+                    !plain.observe(agent, &claude, Some(false), LaunchBoundary::Started),
+                    "an agent run in a plain shell decides nothing"
+                );
+                assert_eq!(plain.warning(), None);
+            }
+        }
+        assert_eq!(
+            check(None, Some("exec /bin/sh ./launch.sh")),
+            LaunchCheck::Awaiting,
+            "a shell running a script is an agent pane"
+        );
+        assert_eq!(check(Some(&claude), Some("claude")), LaunchCheck::Awaiting);
+        assert_eq!(
+            check(Some(&claude), None),
+            LaunchCheck::Awaiting,
+            "a pane started as an agent is checked whatever its command"
+        );
     }
 
     /// Scenario: an awaiting check is decided by the first report of the spawned agent that carries evidence: unshimmed warns, shimmed does not, and later reports of the same launch change neither. A report without the key, of another agent type, or of an agent the deck cannot resume decides nothing.

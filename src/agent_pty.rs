@@ -16376,11 +16376,14 @@ impl AgentPtyRegistry {
             tab_membership.as_ref(),
         );
         // PRD #1790 PR C: whether this launch should pass the launch shim,
-        // read from the environment the child gets.
+        // read from the environment the child gets; a plain shell pane is
+        // not checked.
         // Held with the reservation from before the fork, so a first report
         // that arrives before publication decides it (see
         // [`RegistryInner::pending_launch_checks`]).
-        let launch_check = crate::launch_mark::LaunchCheck::for_spawn(
+        let launch_check = crate::launch_mark::LaunchCheck::for_pane(
+            spawn_agent_type.as_ref(),
+            opts.command,
             &opts.env,
             std::env::var("PATH").ok().as_deref(),
             crate::telemetry::shim::installed_dir().as_deref(),
