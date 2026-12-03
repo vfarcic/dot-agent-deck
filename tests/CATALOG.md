@@ -1760,6 +1760,14 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** live subscriber/startup scheduling, hook transport, a different daemon incarnation or desktop webview rendering.
 - **Platform coverage:** all.
 
+##### journal/restore/189 — Delayed startup hydration preserves a successor daemon's warning with reused ids.
+
+- **Layer:** L1 reconnect carding, startup hydration and TestBackend dashboard rendering (`src/ui.rs`), fast tier.
+- **Agent:** synthetic Claude Code listing and launch-warning notice from named daemon B after startup captured named daemon A; both use registry agent `7` and pane `1`; no process spawned.
+- **Asserts:** B's card keeps its own visible warning or lack of warning after delayed A hydration carrying the opposite decision, both under the placeholder key and under a streamed conversation key. B's directory remains visible and A's remains absent; the same cases without delayed hydration are controls.
+- **Does not assert:** live subscriber/startup scheduling, daemon transport, real agents or desktop rendering.
+- **Platform coverage:** all.
+
 ##### journal/restore/160 — A pane cannot dismiss interrupted work by stripping its identity.
 
 - **Layer:** L2 managed stand-in PTY and real CLI, lane 1 (`tests/e2e_agent_restore.rs`).
