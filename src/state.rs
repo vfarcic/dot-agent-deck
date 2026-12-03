@@ -2002,10 +2002,25 @@ struct PromptTurnOpen {
 /// holds for the render loop.
 pub const MAX_PENDING_ENDED_ROLES: usize = 64;
 
-/// PRD #1790 PR C: the most `(pane, agent)` restore-warning decisions
-/// [`AppState`] remembers for startup hydration to defer to; past it, the
-/// decisions of panes with no card go first.
+/// PRD #1790 PR C: the most panes whose restore-warning decision
+/// [`AppState`] remembers for startup hydration to defer to. A pane keeps one
+/// decision, its current agent's, so this counts panes; past it, the pane
+/// whose decision arrived first gives its entry up.
 pub const MAX_RESTORE_WARNING_DECISIONS: usize = 1024;
+
+/// PRD #1790 PR C: the longest pane or agent id [`AppState`] remembers a
+/// restore-warning decision for. Real ids are a few bytes; a notice naming a
+/// longer one is not remembered, so the stream cannot make the cache hold it.
+pub const MAX_RESTORE_WARNING_ID_BYTES: usize = 512;
+
+/// PRD #1790 PR C: where a remembered restore-warning decision came from —
+/// the daemon process, and its arrival order among this client's decisions,
+/// which picks the entry to give up at [`MAX_RESTORE_WARNING_DECISIONS`].
+#[derive(Debug, Clone)]
+pub(crate) struct RestoreWarningDecisionFrom {
+    incarnation: Incarnation,
+    seq: u64,
+}
 
 #[derive(Debug, Default, Clone)]
 pub struct AppState {
@@ -2317,8 +2332,19 @@ pub struct AppState {
     /// — with the daemon process it came from. Startup hydration's listing can
     /// be older than either and is applied after them, so it defers to an
     /// entry here ([`Self::seed_hydrated_restore_warning`]). A clear counts as
-    /// a decision. Bounded by [`MAX_RESTORE_WARNING_DECISIONS`].
-    restore_warning_decisions: HashMap<(String, String), (Incarnation, Option<String>)>,
+    /// a decision.
+    ///
+    /// A pane runs one agent at a time, so it keeps only its latest decision:
+    /// a new agent's replaces its predecessor's, and one pane cycling through
+    /// agents never grows the map nor costs another pane its entry. The
+    /// warning is stored already sanitized and clamped
+    /// ([`crate::launch_mark::display_reason`]), and ids longer than
+    /// [`MAX_RESTORE_WARNING_ID_BYTES`] are not stored, so the map holds at
+    /// most [`MAX_RESTORE_WARNING_DECISIONS`] bounded entries.
+    restore_warning_decisions:
+        HashMap<(String, String), (RestoreWarningDecisionFrom, Option<String>)>,
+    /// The arrival counter behind [`RestoreWarningDecisionFrom::seq`].
+    restore_warning_decision_seq: u64,
     /// PRD #1666 part 2 (G-fix7c): on a client, the cards a deck restart took,
     /// waiting for the render loop to drop what the event subscriber cannot
     /// reach — their local panes and orchestration tabs — and to name them in
@@ -9746,23 +9772,37 @@ impl AppState {
         agent_id: &str,
         warning: Option<&str>,
     ) {
-        let key = (pane_id.to_string(), agent_id.to_string());
-        if self.restore_warning_decisions.len() >= MAX_RESTORE_WARNING_DECISIONS
-            && !self.restore_warning_decisions.contains_key(&key)
+        if pane_id.len() > MAX_RESTORE_WARNING_ID_BYTES
+            || agent_id.len() > MAX_RESTORE_WARNING_ID_BYTES
         {
-            let sessions = &self.sessions;
-            self.restore_warning_decisions.retain(|(pane, _), _| {
-                sessions
-                    .values()
-                    .any(|card| card.pane_id.as_deref() == Some(pane.as_str()))
-            });
-            if self.restore_warning_decisions.len() >= MAX_RESTORE_WARNING_DECISIONS {
-                self.restore_warning_decisions.clear();
-            }
+            tracing::warn!(
+                pane_bytes = pane_id.len(),
+                agent_bytes = agent_id.len(),
+                limit = MAX_RESTORE_WARNING_ID_BYTES,
+                "restore-warning decision names an oversized id; not remembered"
+            );
+            return;
         }
+        // The pane's previous agent's decision, if any, is superseded.
+        self.restore_warning_decisions
+            .retain(|(pane, _), _| pane != pane_id);
+        if self.restore_warning_decisions.len() >= MAX_RESTORE_WARNING_DECISIONS
+            && let Some(oldest) = self
+                .restore_warning_decisions
+                .iter()
+                .min_by_key(|(_, (from, _))| from.seq)
+                .map(|(key, _)| key.clone())
+        {
+            self.restore_warning_decisions.remove(&oldest);
+        }
+        self.restore_warning_decision_seq += 1;
+        let from = RestoreWarningDecisionFrom {
+            incarnation: self.stream_incarnation.clone(),
+            seq: self.restore_warning_decision_seq,
+        };
         self.restore_warning_decisions.insert(
-            key,
-            (self.stream_incarnation.clone(), warning.map(str::to_string)),
+            (pane_id.to_string(), agent_id.to_string()),
+            (from, warning.and_then(crate::launch_mark::display_reason)),
         );
     }
 
@@ -9782,6 +9822,7 @@ impl AppState {
             .restore_warning_decisions
             .get(&(pane_id.to_string(), agent_id.to_string()))
             .filter(|(from, _)| {
+                let from = &from.incarnation;
                 from.same_process(incarnation) || (from.is_unnamed() && incarnation.is_unnamed())
             })
             .map(|(_, warning)| warning.clone());
