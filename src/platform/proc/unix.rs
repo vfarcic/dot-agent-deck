@@ -697,7 +697,8 @@ pub fn parent_pid_of(pid: u32) -> Option<u32> {
 /// short one is not (measured on macOS 26, as `ps` reads every process's
 /// parent), so a walk climbs past the root-owned `/usr/bin/login` a terminal
 /// starts its shell through, as it climbs past a root process on Linux
-/// (issue #2237). A process that has exited still answers `None` (`ESRCH`).
+/// (issue #2237). A process that has exited and is not yet reaped still
+/// answers ([`PROC_PIDINFO_FIND_ZOMBIE`]); one that is reaped answers `None`.
 #[cfg(target_os = "macos")]
 pub fn parent_pid_of(pid: u32) -> Option<u32> {
     let pid = libc::c_int::try_from(pid).ok()?;
@@ -710,13 +711,32 @@ pub fn parent_pid_of(pid: u32) -> Option<u32> {
         libc::proc_pidinfo(
             pid,
             libc::PROC_PIDT_SHORTBSDINFO,
-            0,
+            PROC_PIDINFO_FIND_ZOMBIE,
             &mut info as *mut _ as *mut libc::c_void,
             size,
         )
     };
     (written == size).then_some(info.pbsi_ppid)
 }
+
+/// PRD #1790 (audit B1, round 4): the `arg` [`parent_pid_of`] and
+/// [`process_start_of`] pass `proc_pidinfo`, so an exited, unreaped process
+/// still answers with its parent and start time, as `/proc/<pid>/stat` does
+/// on Linux. A pane leader that exited is such a process until the daemon
+/// reaps it, and [`crate::request_origin`] recognises its session's members
+/// by that parent while no record names the leader.
+///
+/// XNU (`bsd/kern/proc_info.c`, `proc_pidinfo_internal`, read at
+/// xnu-12377.1.9): for `PROC_PIDTBSDINFO` and `PROC_PIDT_SHORTBSDINFO` a
+/// nonzero `arg` sets `findzomb`; the lookup tries `proc_find(pid)` first and
+/// falls back to `proc_find_zombref(pid)` only when `findzomb` is set, which
+/// finds a process only once it has exited (`proc_list_exited`). With `arg`
+/// 0 an exited, unreaped process is `ESRCH`. `proc_pidbsdinfo` and
+/// `proc_pidshortbsdinfo` fill `pbi_ppid`, `pbsi_ppid` and `pbi_start_*`
+/// from the proc whether or not it is a zombie. A live process is found by
+/// the first lookup, so its answer does not change.
+#[cfg(target_os = "macos")]
+const PROC_PIDINFO_FIND_ZOMBIE: u64 = 1;
 
 /// See the Linux variant.
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -752,7 +772,7 @@ pub fn process_start_of(pid: u32) -> Option<u64> {
         libc::proc_pidinfo(
             pid,
             libc::PROC_PIDTBSDINFO,
-            0,
+            PROC_PIDINFO_FIND_ZOMBIE,
             &mut info as *mut _ as *mut libc::c_void,
             size,
         )
