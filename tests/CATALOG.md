@@ -1672,6 +1672,14 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** which agents startup restores or any change to planner eligibility.
 - **Platform coverage:** mac+linux (Unix).
 
+##### journal/restore/147 — A captured launch clear cannot hide a newer warning on disk.
+
+- **Layer:** in-process state integration, fast tier (`tests/restore_forecast.rs`).
+- **Agent:** `/bin/cat` shell-pane stand-in with synthetic Claude launch decisions for successive agents in one surviving shell.
+- **Asserts:** the held launch decisions captured before a newer launch's warning is written cannot clear that warning in the forecast: `forecast_agents` with the captured clear reports `outside-launcher`, so the stop guard refuses a non-forced stop. The same captured clear over its own cleared record forecasting a conversation return is the positive control.
+- **Does not assert:** thread scheduling inside `StopDaemon`; it orders the capture, the newer write and the forecast deterministically.
+- **Platform coverage:** mac+linux (Unix).
+
 #### journal/compat
 
 ##### journal/compat/001 — Lines of a newer schema or an unknown kind are skipped and kept.

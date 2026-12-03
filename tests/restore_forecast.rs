@@ -262,6 +262,60 @@ async fn journal_restore_145_an_old_clear_cannot_overwrite_a_new_launch_warning(
     );
 }
 
+/// Scenario: A shell pane's shimmed agent is cleared and a stop captures that held clear, then a new absolute-path agent in the same pane writes its warning before the stop's forecast reads the launch records. The forecast and stop guard must keep the newer warning on disk rather than restore the captured clear.
+#[spec("journal/restore/147")]
+#[tokio::test]
+async fn journal_restore_147_a_captured_clear_cannot_hide_a_newer_warning_on_disk() {
+    let _lock = LAUNCH_FIXTURES.lock().unwrap_or_else(|e| e.into_inner());
+    let fixture = Fixture::new();
+    let id = fixture.spawn_shell_pane();
+    let warning = fixture.observe(&id, Some(false), LaunchBoundary::Started);
+    fixture.persist(&warning);
+    let clear = fixture.observe(&id, None, LaunchBoundary::Ended);
+    assert!(clear.restore_warning.is_none());
+    fixture.persist(&clear);
+    let ids = std::slice::from_ref(&id);
+    // StopDaemon's forecast takes the held decisions first.
+    let captured = fixture.registry.work().launch_decisions(ids);
+    assert_eq!(
+        captured.get(&id),
+        Some(&false),
+        "premise: the stop captured a held clear"
+    );
+    assert_eq!(
+        auto_restore::forecast_agents(fixture.journal(), ids, &captured).get(&id),
+        Some(&ComesBack::conversation()),
+        "control: the captured clear agrees with the record it was written to"
+    );
+
+    // Before that forecast reads the records, a new agent starts in the same
+    // PTY and its warning is written to the launch record.
+    let newer = fixture.observe(&id, Some(false), LaunchBoundary::Started);
+    assert!(newer.restore_warning.is_some());
+    fixture.persist(&newer);
+    assert!(
+        launch_records::read_all(fixture.root.path()).unwrap()[0].outside_launcher,
+        "premise: the newer warning is on disk"
+    );
+
+    let forecast = auto_restore::forecast_agents(fixture.journal(), ids, &captured);
+    assert_eq!(
+        forecast.get(&id),
+        Some(&ComesBack::none(RestoreReason::OutsideLauncher)),
+        "a captured clear must not hide a newer warning the launch record shows"
+    );
+    assert_ne!(
+        forecast.get(&id).map(|f| f.kind),
+        Some(dot_agent_deck::interrupted_work::ComesBackKind::Conversation),
+        "the stop guard admits only a conversation return, so this forecast refuses a non-forced stop"
+    );
+    assert_eq!(
+        auto_restore::not_coming_back(&fixture.registry, ids),
+        vec![id],
+        "control: the stop guard refuses the warned agent"
+    );
+}
+
 /// Scenario: Forecast 65 eligible standalone conversations, then mark the earliest agent as started outside the launcher. Startup still counts that agent toward its 64-slot limit, so the forecast must retain its over-limit refusal for the other 64 conversations.
 #[spec("journal/restore/146")]
 #[test]

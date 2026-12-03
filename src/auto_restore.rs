@@ -2187,8 +2187,13 @@ pub fn forecast_batch(basis: &ForecastBasis<'_>, attempts: &[AttemptId]) -> Vec<
 ///
 /// `decided` is the launch decision the daemon holds for each running agent
 /// ([`crate::work_tracking::WorkTracker::launch_decisions`]), which its
-/// launch record should carry: it stands in for the record's, so a decision
-/// whose record could not be rewritten is still what the forecast says.
+/// launch record should carry. It can only add a warning the record lacks,
+/// so a warning whose rewrite failed is still what the forecast says; it
+/// never clears one the record shows. The caller takes `decided` before this
+/// reads the records, so a held clear can be older than a warning a newer
+/// launch in the same PTY has since written. A clear whose rewrite failed
+/// leaves the record's warning in force here until a later decision
+/// rewrites it, which is what a restore reading that record would do too.
 pub fn forecast_agents(
     journal: &crate::work_journal::WorkJournal,
     ids: &[String],
@@ -2205,7 +2210,7 @@ pub fn forecast_agents(
                 continue;
             };
             for record in launches.records.iter_mut().filter(|r| r.attempt == attempt) {
-                record.outside_launcher = *outside;
+                record.outside_launcher |= *outside;
             }
         }
     }
