@@ -1592,14 +1592,6 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** detection of a bypass or a real process launch.
 - **Platform coverage:** all.
 
-##### journal/restore/136 — The desktop tile uses the same launch warning sentence.
-
-- **Layer:** desktop vitest (`desktop/src/components/AgentTileRestoreWarning.test.tsx`).
-- **Agent:** fixture agent record.
-- **Asserts:** a tile with `AgentSession.restoreWarning` (the desktop projection of `restore_warning`) shows the same sentence as the TUI; absent/removed warnings show no sentence.
-- **Does not assert:** wire-to-desktop state conversion, bypass detection, or native rendering.
-- **Platform coverage:** all.
-
 ##### journal/restore/137 — Real Haiku's running card warns for an absolute-path launch.
 
 - **Layer:** L2 PTY-attached TUI, lane 2 (`tests/e2e_agent_restore_live.rs`), developer machine only.
@@ -18242,6 +18234,14 @@ The desktop half of PRD #2374's agent cards, and of issue #2418's Cards tree. Th
 - **Layer:** desktop component (jsdom), `AgentOverview` with a stubbed card bridge; the Rust half drives `agent_card_invoke_on` against a fake deck that takes the request and never answers (paused clock), or closes the connection after reading it.
 - **Asserts:** issue #2490: a press whose bound (`card_action_reply_timeout`, a one-entry batch's) runs out answers outcome `unknown` with code `no_answer` and a sentence saying the deck may still deliver it, after waiting the bound and no longer, and the request is sent once; a press whose connection closes after the request was read answers `unknown` with `connection_lost`, sent once; a deck that answers is served its answer (control); a press whose text is too large for one frame is an error saying nothing was sent, and the deck reads no request. The CLI's `card act` whose answer is lost exits with `[unconfirmed]`, saying the action may have been carried out, and one too large to frame says nothing was sent. After Send in the single-action review, either answer reads "No answer: …" with that sentence, never "Not sent" or "Nothing was sent", and the review offers only Close.
 - **Does not assert:** a bound on the CLI's `card act`, whose wait has none of its own.
+
+##### journal/restore/136 — The desktop tile uses the same launch warning sentence.
+- **Test:** vitest `journal/restore/136: …` in `desktop/src/components/AgentTileRestoreWarning.test.tsx`. Kept in this webview section, outside the Rust `#[spec]` scanner, under the number PRD #1790's launch warning entries (`journal/restore/134`–`143`) share.
+- **Layer:** desktop component (jsdom).
+- **Agent:** fixture agent record.
+- **Asserts:** a tile with `AgentSession.restoreWarning` (the desktop projection of `restore_warning`) shows the same sentence as the TUI; absent/removed warnings show no sentence.
+- **Does not assert:** wire-to-desktop state conversion, bypass detection, or native rendering.
+- **Platform coverage:** jsdom on Node.
 
 ## Desktop native driver scenarios
 
