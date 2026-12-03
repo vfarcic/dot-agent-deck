@@ -1584,6 +1584,14 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** which agents automatic startup selects or actually restores; real agent execution, daemon startup or client rendering.
 - **Platform coverage:** mac+linux (Unix).
 
+##### journal/restore/149 — Interrupted agents of other runs count toward the startup limit.
+
+- **Layer:** L1 in-process forecast, fast tier (`tests/restore_forecast.rs`).
+- **Agent:** none; persisted standalone Claude Code launch records and conversation reports in two runs of one state folder.
+- **Asserts:** with one resumable agent of an earlier, undecided run listed and 64 of the running deck forecast, the forecast that counts what the next start counts says `auto-too-many` for all 64, while counting only the 64 says they come back; an earlier run named in a run file's `decided_runs`, or one that stays live through the restart, is not counted.
+- **Does not assert:** which agents automatic startup selects or actually restores; the reboot rule; real agent execution, daemon startup or client rendering.
+- **Platform coverage:** mac+linux (Unix).
+
 #### journal/compat
 
 ##### journal/compat/001 — Lines of a newer schema or an unknown kind are skipped and kept.

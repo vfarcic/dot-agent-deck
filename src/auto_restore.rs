@@ -1363,6 +1363,70 @@ fn hold_reason(
     })
 }
 
+/// The dead runs a start decides about, and the ones it brings agents back
+/// from ([`choose_runs`]).
+struct RunChoice<'a> {
+    /// The runs it names as decided, newest first, at most
+    /// [`MAX_DECIDED_RUNS`].
+    undecided: Vec<(&'a str, u64)>,
+    /// [`RunFile::adopted_through_ms`] for its own run file.
+    adopted_through_ms: Option<u64>,
+    /// The runs whose agents it plans, before the reboot check.
+    candidates: HashSet<&'a str>,
+}
+
+/// Which dead runs a start whose own run is `own_run` decides about, given
+/// the newest journal line of every run (`newest`), the other runs' files
+/// (`store`) and which runs are live. Shared by [`plan`] and the forecast's
+/// limit accounting ([`forecast_batch_planned`]), so the two count the same
+/// runs.
+fn choose_runs<'a>(
+    newest: &HashMap<&'a str, u64>,
+    store: &[RunFile],
+    own_run: &str,
+    live: &dyn Fn(&str) -> bool,
+) -> RunChoice<'a> {
+    let decided: HashSet<&str> = store
+        .iter()
+        .flat_map(|f| f.decided_runs.iter().map(String::as_str))
+        .collect();
+    // Review R8: runs adopted, or left unnamed, by an earlier start.
+    let adopted_through = store.iter().filter_map(|f| f.adopted_through_ms).max();
+    let mut undecided: Vec<(&'a str, u64)> = newest
+        .iter()
+        .filter(|(run, at)| {
+            **run != own_run
+                && !decided.contains(**run)
+                && !live(run)
+                && adopted_through.is_none_or(|through| **at > through)
+        })
+        .map(|(run, at)| (*run, *at))
+        .collect();
+    undecided.sort_by_key(|(_, at)| std::cmp::Reverse(*at));
+    // Review R8: what this start takes responsibility for beyond the runs it
+    // names, for good: on first adoption everything up to the newest run;
+    // otherwise any run past the most one file names.
+    let newly_through = if store.is_empty() {
+        undecided.first().map(|(_, at)| *at)
+    } else {
+        undecided
+            .get(MAX_DECIDED_RUNS..)
+            .and_then(|dropped| dropped.iter().map(|(_, at)| *at).max())
+    };
+    undecided.truncate(MAX_DECIDED_RUNS);
+    // First adoption: only the newest dead run comes back.
+    let candidates: HashSet<&str> = if store.is_empty() {
+        undecided.first().map(|(run, _)| *run).into_iter().collect()
+    } else {
+        undecided.iter().map(|(run, _)| *run).collect()
+    };
+    RunChoice {
+        undecided,
+        adopted_through_ms: adopted_through.max(newly_through),
+        candidates,
+    }
+}
+
 /// Decide what this start brings back. Blocking.
 fn plan(
     journal: &crate::work_journal::WorkJournal,
@@ -1442,42 +1506,13 @@ fn plan(
         let at = newest.entry(line.run.as_str()).or_default();
         *at = (*at).max(line.ts_ms);
     }
-    let decided: HashSet<&str> = store
-        .iter()
-        .flat_map(|f| f.decided_runs.iter().map(String::as_str))
-        .collect();
-    // Review R8: runs adopted, or left unnamed, by an earlier start.
-    let adopted_through = store.iter().filter_map(|f| f.adopted_through_ms).max();
-    let mut undecided: Vec<(&str, u64)> = newest
-        .iter()
-        .filter(|(run, at)| {
-            **run != own_run
-                && !decided.contains(**run)
-                && !live(run)
-                && adopted_through.is_none_or(|through| **at > through)
-        })
-        .map(|(run, at)| (*run, *at))
-        .collect();
-    undecided.sort_by_key(|(_, at)| std::cmp::Reverse(*at));
-    // Review R8: what this start takes responsibility for beyond the runs it
-    // names, for good: on first adoption everything up to the newest run;
-    // otherwise any run past the most one file names.
-    let newly_through = if store.is_empty() {
-        undecided.first().map(|(_, at)| *at)
-    } else {
-        undecided
-            .get(MAX_DECIDED_RUNS..)
-            .and_then(|dropped| dropped.iter().map(|(_, at)| *at).max())
-    };
-    file.adopted_through_ms = adopted_through.max(newly_through);
-    undecided.truncate(MAX_DECIDED_RUNS);
+    let RunChoice {
+        undecided,
+        adopted_through_ms,
+        mut candidates,
+    } = choose_runs(&newest, &store, &own_run, &live);
+    file.adopted_through_ms = adopted_through_ms;
     file.decided_runs = undecided.iter().map(|(run, _)| run.to_string()).collect();
-    // First adoption: only the newest dead run comes back.
-    let mut candidates: HashSet<&str> = if store.is_empty() {
-        undecided.first().map(|(run, _)| *run).into_iter().collect()
-    } else {
-        undecided.iter().map(|(run, _)| *run).collect()
-    };
     let files: HashMap<&str, &RunFile> = store.iter().map(|f| (f.run.as_str(), f)).collect();
     let undecided_runs: Vec<&str> = undecided.iter().map(|(run, _)| *run).collect();
     if let Some((code, of_run, reason)) =
@@ -2054,11 +2089,16 @@ pub fn forecast(
 /// is in use.
 fn forecast_on_disk(
     basis: &ForecastBasis<'_>,
+    store: &[RunFile],
     state_dir: Option<&Path>,
     attempts: &[AttemptId],
     staying: &crate::agent_restore::Staying<'_>,
 ) -> Vec<ComesBack> {
-    let mut forecasts = forecast_batch(basis, attempts);
+    let next = NextStart {
+        store,
+        stays_live: staying.live,
+    };
+    let mut forecasts = forecast_batch_planned(basis, Some(&next), attempts);
     let (Some(read), Some(launches), Some(state_dir)) = (basis.read, basis.launches, state_dir)
     else {
         return forecasts;
@@ -2122,7 +2162,35 @@ impl ForecastBasis<'_> {
 /// would come back than the start brings back at once
 /// ([`MAX_AUTO_RESTORE`]), every one of those not coming back, since which
 /// of them would is not known now.
+///
+/// Counts only among `attempts`, as if no other interrupted run waited for
+/// the next start; [`forecast_batch_planned`] counts those runs' agents too.
 pub fn forecast_batch(basis: &ForecastBasis<'_>, attempts: &[AttemptId]) -> Vec<ComesBack> {
+    forecast_batch_planned(basis, None, attempts)
+}
+
+/// What the next start would read beside the journal and the launch
+/// records, to plan from the interrupted runs other than the ones being
+/// forecast ([`forecast_batch_planned`]).
+pub struct NextStart<'a> {
+    /// The automatic restore's run files, as [`read_store`] read them.
+    pub store: &'a [RunFile],
+    /// Whether a run stays live through the restart, so the next start does
+    /// not plan from it.
+    pub stays_live: &'a dyn Fn(&str) -> bool,
+}
+
+/// [`forecast_batch`], whose limit also counts what the next start would
+/// count beside `attempts` (PR #2646, fix where found): the agents of every
+/// other interrupted run that start would plan from (`next`; [`choose_runs`]),
+/// by the same [`takes_plan_slot`] rule. The runs of `attempts` are counted
+/// by `attempts`, which its callers pass whole: every live agent of the runs
+/// they forecast.
+pub fn forecast_batch_planned(
+    basis: &ForecastBasis<'_>,
+    next: Option<&NextStart<'_>>,
+    attempts: &[AttemptId],
+) -> Vec<ComesBack> {
     if let Some(reason) = basis.blocker() {
         return attempts.iter().map(|_| ComesBack::none(reason)).collect();
     }
@@ -2165,7 +2233,7 @@ pub fn forecast_batch(basis: &ForecastBasis<'_>, attempts: &[AttemptId]) -> Vec<
     // The limit counts what the plan counts: an agent the plan takes a slot
     // for but whose restore then refuses (an unknown old process, say) still
     // pushes later ones past the limit.
-    let slots = forecasts
+    let given = forecasts
         .iter()
         .zip(attempts)
         .filter(|(forecast, attempt)| {
@@ -2175,6 +2243,30 @@ pub fn forecast_batch(basis: &ForecastBasis<'_>, attempts: &[AttemptId]) -> Vec<
                     .is_some_and(|agent| takes_plan_slot(agent, &launches.records))
         })
         .count();
+    let others = next.map_or(0, |next| {
+        let forecast_runs: HashSet<&str> = attempts.iter().map(AttemptId::run).collect();
+        let mut newest: HashMap<&str, u64> = HashMap::new();
+        for line in &read.lines {
+            let at = newest.entry(line.run.as_str()).or_default();
+            *at = (*at).max(line.ts_ms);
+        }
+        // The next start runs under a new run id, and the runs being
+        // forecast have stopped by then.
+        let stays_live = |run: &str| !forecast_runs.contains(run) && (next.stays_live)(run);
+        let choice = choose_runs(&newest, next.store, "", &stays_live);
+        listed
+            .items
+            .iter()
+            .flat_map(|item| item.agents.iter())
+            .filter(|agent| {
+                let run = agent.attempt.run();
+                !forecast_runs.contains(run)
+                    && choice.candidates.contains(run)
+                    && takes_plan_slot(agent, &launches.records)
+            })
+            .count()
+    });
+    let slots = given + others;
     if slots > MAX_AUTO_RESTORE {
         for one in forecasts.iter_mut().filter(|f| back(f.kind)) {
             *one = ComesBack::none(RestoreReason::AutoTooMany);
@@ -2207,7 +2299,8 @@ pub fn forecast_agents(
     let read = journal.read().ok();
     let state_dir = journal.state_dir();
     let launches = state_dir.and_then(|dir| crate::launch_records::read_all_with_stats(dir).ok());
-    let store_complete = state_dir.is_some_and(|dir| read_store(dir).complete);
+    let store = state_dir.map(read_store);
+    let store_complete = store.as_ref().is_some_and(|store| store.complete);
     let basis = ForecastBasis {
         read: read.as_ref(),
         launches: launches.as_ref(),
@@ -2226,6 +2319,7 @@ pub fn forecast_agents(
         .map(|(id, _)| id)
         .zip(forecast_stop(
             &basis,
+            store.as_ref().map_or(&[], |store| store.files.as_slice()),
             state_dir,
             journal.run(),
             &|run| journal.run_is_live(run),
@@ -2243,6 +2337,7 @@ pub fn forecast_agents(
 /// ids before the read and the agent may have ended in between.
 fn forecast_stop(
     basis: &ForecastBasis<'_>,
+    store: &[RunFile],
     state_dir: Option<&Path>,
     own_run: &str,
     run_is_live: &dyn Fn(&str) -> bool,
@@ -2262,6 +2357,7 @@ fn forecast_stop(
         .unwrap_or_default();
     forecast_on_disk(
         basis,
+        store,
         state_dir,
         stopping,
         &crate::agent_restore::Staying {
@@ -2400,11 +2496,12 @@ pub fn local_forecast(state_dir: &Path) -> std::io::Result<LocalForecast> {
             running.push((attempt, agent));
         }
     }
+    let store = read_store(state_dir);
     let basis = ForecastBasis {
         read: Some(&read),
         launches: launches.as_ref(),
         switch,
-        store_complete: read_store(state_dir).complete,
+        store_complete: store.complete,
         reports_complete: !crate::retained_store::kept_reports_in(state_dir).incomplete,
     };
     let attempts: Vec<AttemptId> = running.iter().map(|(a, _)| (*a).clone()).collect();
@@ -2412,6 +2509,7 @@ pub fn local_forecast(state_dir: &Path) -> std::io::Result<LocalForecast> {
     // as stopping, as before audit A6.
     let forecasts = forecast_on_disk(
         &basis,
+        &store.files,
         Some(state_dir),
         &attempts,
         &crate::agent_restore::Staying {
@@ -3482,6 +3580,7 @@ mod tests {
         let predict = |live: &dyn Fn(&str) -> bool| {
             kinds(&forecast_on_disk(
                 &basis,
+                &[],
                 Some(state.path()),
                 &[attempt(1), attempt(2)],
                 &crate::agent_restore::Staying {
@@ -3561,6 +3660,7 @@ mod tests {
                     store_complete: true,
                     reports_complete: true,
                 },
+                &[],
                 Some(state.path()),
                 "r-live",
                 &|run| run == "r-live",
@@ -3636,6 +3736,7 @@ mod tests {
                     store_complete: true,
                     reports_complete: true,
                 },
+                &[],
                 Some(state.path()),
                 "r-live",
                 &|run| run == "r-live",
