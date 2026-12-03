@@ -2049,3 +2049,81 @@ fn item_details_say_what_the_automatic_restore_did() {
     assert_eq!(auto_outcome_detail(Some(&status), "r/other"), None);
     assert_eq!(auto_outcome_detail(None, "r/coder"), None);
 }
+
+/// Scenario: A dispatched unit was started over on its own and its saved task was never sent. While the agent it became runs in a live run, or after a person closed it, the unit stays off the list; once a restart interrupted that agent or its run went away, the unit is listed again with Start over, the agent's own item is not listed beside it, and once the unit is closed the agent's item lists normally.
+#[spec("journal/restore/104")]
+#[test]
+fn journal_restore_104_an_unsent_unit_is_listed_again_once_no_live_agent_holds_its_task() {
+    use crate::work_journal::RestoredHow;
+    const DEAD: &str = "rundead";
+    let (unit, from) = (work(1), attempt(OLD, 1));
+    let successor_work = work(2);
+    let build = |run: &str, end: Option<EndHow>, person_closed: bool, unit_closed: bool| {
+        let to = attempt(run, 2);
+        let mut j = Journal::default();
+        j.opened(
+            &unit,
+            Launch::Dispatch,
+            None,
+            Refs::default(),
+            Some("/home/someone/code/p"),
+        )
+        .started(&unit, &from)
+        .ended(&unit, &from, EndHow::Interrupted)
+        .opened(
+            &successor_work,
+            Launch::Pane,
+            None,
+            Refs::default(),
+            Some("/home/someone/code/p"),
+        )
+        .started(&successor_work, &to)
+        .push(
+            LIVE,
+            Event::AttemptRestored {
+                work: unit.clone(),
+                from: from.clone(),
+                to: to.clone(),
+                how: RestoredHow::StartedOver,
+                session: None,
+                auto: true,
+            },
+        );
+        if let Some(how) = end {
+            j.ended(&successor_work, &to, how);
+        }
+        if person_closed {
+            j.closed(&successor_work, CloseHow::Dismissed);
+        }
+        if unit_closed {
+            j.closed(&unit, CloseHow::StartedOver);
+        }
+        let records = vec![
+            restore_record(&unit, &from, crate::event::AgentType::ClaudeCode),
+            restore_record(&successor_work, &to, crate::event::AgentType::ClaudeCode),
+        ];
+        derive_in(&j, records, &[])
+    };
+    let restored = RestoreVerdict::NotRestorable {
+        reason: RestoreReason::Restored,
+    };
+    // Held by a live agent, or closed by a person: the unit stays off.
+    for list in [
+        build(LIVE, None, false, false),
+        build(LIVE, Some(EndHow::Closed), true, false),
+    ] {
+        assert!(ids(&list).is_empty(), "{:?}", ids(&list));
+    }
+    // No live agent holds the task: the unit alone, offered again.
+    for list in [
+        build(DEAD, None, false, false),
+        build(LIVE, Some(EndHow::Interrupted), false, false),
+        build(LIVE, Some(EndHow::Exited), false, false),
+    ] {
+        assert_eq!(ids(&list), vec![unit.clone()]);
+        assert_ne!(list.items[0].agents[0].restore, restored);
+    }
+    // The task was sent (the unit closed): the agent is ordinary work.
+    let list = build(LIVE, Some(EndHow::Interrupted), false, true);
+    assert_eq!(ids(&list), vec![successor_work.clone()]);
+}

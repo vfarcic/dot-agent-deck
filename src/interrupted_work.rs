@@ -2682,6 +2682,10 @@ struct Index<'a> {
     auto_started_over: HashMap<&'a AttemptId, &'a AttemptId>,
     /// Attempts whose agent exited by itself.
     exited: HashSet<&'a AttemptId>,
+    /// PR #2646 audit A5: the agents a dispatched unit was started over as
+    /// on its own, while that unit is not closed: each stands in for its
+    /// unit, and is not listed on its own.
+    stand_ins: HashSet<&'a AttemptId>,
     /// Each attempt's latest session, as
     /// [`crate::work_journal::latest_session_of`] answers it, indexed in the
     /// one pass (review R5).
@@ -2718,6 +2722,7 @@ impl<'a> Index<'a> {
             restored: HashSet::new(),
             auto_started_over: HashMap::new(),
             exited: HashSet::new(),
+            stand_ins: HashSet::new(),
             sessions: HashMap::new(),
         };
         let mut seen: HashSet<&WorkId> = HashSet::new();
@@ -2830,6 +2835,23 @@ impl<'a> Index<'a> {
             }
         }
         index.join_records(launches, &works_of);
+        let stand_ins: HashSet<&AttemptId> = index
+            .auto_started_over
+            .iter()
+            .filter(|(from, _)| {
+                works_of.get(*from).is_some_and(|works| {
+                    works.iter().any(|work| {
+                        index
+                            .opened
+                            .get(work)
+                            .is_some_and(|opened| opened.launch == Launch::Dispatch)
+                            && !index.closes.contains_key(work)
+                    })
+                })
+            })
+            .map(|(_, to)| *to)
+            .collect();
+        index.stand_ins = stand_ins;
         index
     }
 
@@ -2936,15 +2958,17 @@ impl<'a> Index<'a> {
                             | AttemptState::Open { live: false }
                     )
                 ) && !self.carried_on(work, attempt)
+                    && !self.stand_ins.contains(attempt)
             })
     }
 
     /// PR #2646 review Q7: whether `attempt`, of the dispatched unit `work`,
     /// carries on as the agent the daemon started it over as, whose saved
-    /// task was not sent yet. Not once that agent exited by itself: the saved
-    /// task is then for a person to start the unit over with. An agent a
-    /// person closed, or a restart interrupted (its own work is listed then),
-    /// is not started over from the first unit again.
+    /// task was not sent yet. Not once that agent exited by itself, nor once
+    /// a restart interrupted it or its run went away (audit A5): no live
+    /// agent holds the saved task then, so it is for a person to start the
+    /// unit over with, and the agent's own item is not listed beside it
+    /// ([`Self::stand_ins`]). An agent a person closed keeps the unit closed.
     fn carried_on(&self, work: &WorkId, attempt: &AttemptId) -> bool {
         self.opened
             .get(work)
@@ -2952,15 +2976,29 @@ impl<'a> Index<'a> {
             && self
                 .auto_started_over
                 .get(attempt)
-                .is_some_and(|to| !self.exited.contains(to))
+                .is_some_and(|to| !self.let_go(to))
     }
 
-    /// PR #2646 review Q7: `attempt` was started over on its own, and the
-    /// agent it became exited by itself.
+    /// PR #2646 review Q7, audit A5: `attempt` was started over on its own,
+    /// and the agent it became no longer holds its saved task
+    /// ([`Self::let_go`]).
     fn successor_exited(&self, attempt: &AttemptId) -> bool {
         self.auto_started_over
             .get(attempt)
-            .is_some_and(|to| self.exited.contains(to))
+            .is_some_and(|to| self.let_go(to))
+    }
+
+    /// Audit A5: the started-over agent `to` exited by itself, was
+    /// interrupted by a restart, or belonged to a run that went away with it
+    /// open: no agent in a live run holds the saved task it was started for.
+    fn let_go(&self, to: &AttemptId) -> bool {
+        self.exited.contains(to)
+            || matches!(
+                self.attempt_state.get(to),
+                Some(
+                    AttemptState::Ended { interrupted: true } | AttemptState::Open { live: false }
+                )
+            )
     }
 
     fn has_live_attempt(&self, work: &WorkId) -> bool {
