@@ -961,7 +961,7 @@ fn journal_restore_155_real_haiku_team_returns_and_reports_its_original_task() {
         Agent::Claude,
         &worker_id,
         "Continue the task you received before the restart. Report it with its original task id and the report text from your conversation, then write its REPORTED sentinel only if that command succeeds. Do not look up or request another task. ResumeNow155.",
-        "ResumeNow155",
+        "ResumeNow155.",
     );
     common::wait_for_file_trimmed_eq(&continued_path, "REPORTED", turn()).unwrap_or_else(
         |observed| {
