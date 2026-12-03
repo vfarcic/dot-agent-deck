@@ -2,7 +2,7 @@
 //! journal in a temporary state directory and, for reclaim, a real Git
 //! repository with a linked worktree.
 //!
-//! These run `git` in the fast tier for the reason `issue_dispatch_run`'s
+//! These run `git` in the fast tier for the reason `crate::worktree`'s
 //! worktree tests do: what is under test is what Git answers about a real
 //! worktree (its branch, its dirt, whether `git worktree remove` removed it),
 //! and a stand-in would test the stand-in. Every Git call is sandboxed by
@@ -599,7 +599,7 @@ fn finished_work(
 }
 
 /// PR #2431 review (Greptile P1): an interrupted unit's worktree was removed
-/// and the issue dispatched again, at the same path and on the same branch,
+/// and the work dispatched again, at the same path and on the same branch,
 /// so the newer run's worktree carries the deck's marker and that branch.
 /// The marker names the launch that created the tree, the newer run's, so
 /// once that run has finished, reclaiming the OLDER item keeps the tree and
@@ -614,17 +614,17 @@ fn reclaim_of_an_older_item_keeps_the_worktree_a_newer_run_uses() {
         let fx = NewerRunFixture::new();
         let registry = &fx.registry;
         let older = fx.older(registry);
-        // Its schedule fired the issue again: an issue dispatch, which
-        // created the tree again and marked it as its own.
-        let newer_fire = finished_work(
+        // It was dispatched again: a dispatch, which created the tree again,
+        // marked it as its own and has since finished.
+        let newer_run = finished_work(
             registry,
             7,
-            Launch::IssueDispatch,
+            Launch::Dispatch,
             "agent/dispatch-x",
             &fx.wt,
-            CloseHow::FireDone,
+            CloseHow::UnitEnded,
         );
-        mark_naming(&fx.wt, &newer_fire);
+        mark_naming(&fx.wt, &newer_run);
 
         fx.assert_older_is_refused(registry, &older).await;
         let listed_ids: Vec<WorkId> = listed(registry)
@@ -739,7 +739,7 @@ fn finished_launch(
             registry,
             Event::Opened {
                 work: work.clone(),
-                launch: Launch::IssueDispatch,
+                launch: Launch::Dispatch,
                 parent: None,
                 refs: Box::new(Refs {
                     branch: Some("agent/dispatch-x".to_string()),
@@ -774,7 +774,7 @@ fn finished_launch(
         registry,
         Event::Closed {
             work: work.clone(),
-            how: CloseHow::FireDone,
+            how: CloseHow::UnitEnded,
         },
     );
 }
@@ -912,7 +912,7 @@ fn reclaim_keeps_a_newer_runs_tree_when_the_clock_stepped_back() {
                     },
                 ),
                 // The clock stepped back: a later line, an earlier time.
-                planted_line(run, 4, 1_000, opened(&newer, Launch::IssueDispatch)),
+                planted_line(run, 4, 1_000, opened(&newer, Launch::Dispatch)),
                 planted_line(
                     run,
                     5,
@@ -943,7 +943,7 @@ fn reclaim_keeps_a_newer_runs_tree_when_the_clock_stepped_back() {
                     1_003,
                     Event::Closed {
                         work: newer.clone(),
-                        how: CloseHow::FireDone,
+                        how: CloseHow::UnitEnded,
                     },
                 ),
             ];
@@ -1345,7 +1345,15 @@ fn a_removal_that_finishes_after_the_reply_bound_is_still_recorded() {
         let registry = registry_with_journal(&root_dir.join("state"), JournalOptions::default());
         let (root, child) = unit(&registry, "agent/dispatch-x", Some(&wt));
         mark_naming(&wt, &root);
-        seams::arm_after_removal(&wt, || std::thread::sleep(Duration::from_millis(1500)));
+        // The hook runs inside the reclaim's tokio task. A bare
+        // `std::thread::sleep` there blocks that worker, which can keep the
+        // 300 ms bound's timer from firing until the sleep ends when that
+        // worker is the one driving timers, and the reply then reads Removed.
+        // `block_in_place` hands the worker's duties to another thread for
+        // the sleep's length.
+        seams::arm_after_removal(&wt, || {
+            tokio::task::block_in_place(|| std::thread::sleep(Duration::from_millis(1500)))
+        });
 
         let outcome = reclaim_within(
             &registry,
@@ -1523,8 +1531,6 @@ fn show_reads_any_one_of_the_items_reports_by_its_id() {
         id: WorkId::parse("w-abcdefgh-0000000000000001").unwrap(),
         kind: ItemKind::Unit,
         name: None,
-        issue: None,
-        repo: None,
         branch: None,
         worktree: None,
         launcher: None,
@@ -1537,6 +1543,8 @@ fn show_reads_any_one_of_the_items_reports_by_its_id() {
         cut: false,
         progress: crate::interrupted_work::Progress::default(),
         git: None,
+        agents: Vec::new(),
+        agents_omitted: 0,
     };
     for n in 1..=20 {
         item.reports.push(ItemReport {
@@ -1717,6 +1725,9 @@ fn a_dismissal_of_items_with_oversized_names_fits_its_reply() {
                     orchestration: None,
                     orchestration_id: None,
                     ts_ms: 1,
+                    pid: None,
+                    pid_start: None,
+                    launch_nonce: None,
                 },
             )
             .expect("write a launch record");
@@ -1854,7 +1865,7 @@ fn reclaim_removes_nothing_when_the_repositorys_worktree_lock_cannot_be_taken() 
         let registry = registry_with_journal(&root_dir.join("state"), JournalOptions::default());
         let (root, _) = unit(&registry, "agent/dispatch-x", Some(&wt));
         mark_naming(&wt, &root);
-        let lock_path = crate::issue_dispatch_run::worktree_lock_path(&repo)
+        let lock_path = crate::worktree::worktree_lock_path(&repo)
             .await
             .expect("a lock path");
         let held = crate::platform::lock::acquire_spawn_lock(&lock_path)
@@ -1900,8 +1911,6 @@ fn show_pages_reach_every_kept_report_beyond_the_metadata_cap() {
         id: WorkId::parse("w-abcdefgh-0000000000000001").unwrap(),
         kind: ItemKind::Unit,
         name: None,
-        issue: None,
-        repo: None,
         branch: None,
         worktree: None,
         launcher: None,
@@ -1914,6 +1923,8 @@ fn show_pages_reach_every_kept_report_beyond_the_metadata_cap() {
         cut: false,
         progress: crate::interrupted_work::Progress::default(),
         git: None,
+        agents: Vec::new(),
+        agents_omitted: 0,
     };
     for n in 1..=total {
         item.reports.push(ItemReport {
@@ -2022,7 +2033,7 @@ fn busy_reclaims_leave_no_lock_waiter_behind_in_the_blocking_pool() {
     let root_dir = std::fs::canonicalize(tmp.path()).unwrap();
     let (repo, wt) = repo_with_worktree(&root_dir);
     let lock_path = rt
-        .block_on(crate::issue_dispatch_run::worktree_lock_path(&repo))
+        .block_on(crate::worktree::worktree_lock_path(&repo))
         .expect("a lock path");
     let held = hold_lock_elsewhere(&lock_path);
     let answers = rt.block_on(async {
@@ -2076,7 +2087,7 @@ fn a_lock_that_cannot_be_opened_is_not_reported_as_another_change() {
         let registry = registry_with_journal(&root_dir.join("state"), JournalOptions::default());
         let (root, _) = unit(&registry, "agent/dispatch-x", Some(&wt));
         mark_naming(&wt, &root);
-        let lock_path = crate::issue_dispatch_run::worktree_lock_path(&repo)
+        let lock_path = crate::worktree::worktree_lock_path(&repo)
             .await
             .expect("a lock path");
         std::fs::create_dir(&lock_path).unwrap();
@@ -2117,8 +2128,6 @@ fn a_report_page_past_the_end_up_to_usize_max_is_clamped() {
         id: WorkId::parse("w-abcdefgh-0000000000000001").unwrap(),
         kind: ItemKind::Unit,
         name: None,
-        issue: None,
-        repo: None,
         branch: None,
         worktree: None,
         launcher: None,
@@ -2138,6 +2147,8 @@ fn a_report_page_past_the_end_up_to_usize_max_is_clamped() {
         cut: false,
         progress: Progress::default(),
         git: None,
+        agents: Vec::new(),
+        agents_omitted: 0,
     };
     let body = |report_id: &str| ShownReport {
         report_id: report_id.to_string(),
@@ -2515,5 +2526,72 @@ fn git_facts_answer_unknown_when_the_worktree_lookup_stalls() {
         .expect("the facts answer by their deadline, not after the stalled lookup");
         assert_eq!(facts, GitFacts::default(), "unknown: {facts:?}");
         assert_eq!(facts.worktree_exists, None);
+    });
+}
+
+/// PRD #1790 stage 3 (§4 item 10): a restore's or start-over's dry run reads
+/// the item's Git facts with the list's bounded probes, so an open pull
+/// request on the item's branch reaches the client's question.
+#[cfg(unix)]
+#[test]
+fn a_dry_runs_git_facts_show_an_open_pull_request() {
+    use std::os::unix::fs::PermissionsExt as _;
+    rt().block_on(async {
+        let tmp = crate::test_temp::tempdir().unwrap();
+        let root = std::fs::canonicalize(tmp.path()).unwrap();
+        let repo = root.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let git = |args: &[&str]| {
+            let out = crate::git_env::fixture_git(&repo, &root)
+                .args(args)
+                .output()
+                .expect("git available");
+            assert!(out.status.success(), "git {args:?}: {out:?}");
+        };
+        git(&["init", "-q", "-b", "agent/dispatch-x", "."]);
+        std::fs::write(repo.join("a.txt"), "a").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "a"]);
+        git(&[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/someone/something.git",
+        ]);
+        let gh = root.join("gh");
+        let answer =
+            r#"[{"state":"OPEN","headRefName":"agent/dispatch-x","isCrossRepository":false}]"#;
+        crate::test_isolation::write_script(&gh, format!("#!/bin/sh\nprintf '%s\\n' '{answer}'\n"))
+            .unwrap();
+        std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let item = InterruptedItem {
+            id: WorkId::parse("w-abcdefgh-0000000000000001").unwrap(),
+            kind: ItemKind::Unit,
+            name: None,
+            branch: Some("agent/dispatch-x".into()),
+            worktree: Some(repo.to_string_lossy().into_owned()),
+            launcher: None,
+            last_entry: crate::interrupted_work::LastEntry {
+                kind: "ended".into(),
+                ts_ms: 1,
+            },
+            reports: Vec::new(),
+            reports_omitted: 0,
+            cut: false,
+            progress: crate::interrupted_work::Progress::default(),
+            git: None,
+            agents: Vec::new(),
+            agents_omitted: 0,
+        };
+        let facts = item_git_facts_with(&item, gh.as_os_str()).await;
+        assert_eq!(facts.worktree_exists, Some(true));
+        assert_eq!(facts.pr, crate::interrupted_work::PrFact::Open, "{facts:?}");
+        let gone = InterruptedItem {
+            worktree: Some(root.join("gone").to_string_lossy().into_owned()),
+            ..item
+        };
+        let facts = item_git_facts_with(&gone, gh.as_os_str()).await;
+        assert_eq!(facts.worktree_exists, Some(false));
+        assert_eq!(facts.pr, crate::interrupted_work::PrFact::Unknown);
     });
 }

@@ -1223,7 +1223,7 @@ fn probe_005_io_errors_refuse() {
 /// `/tmp`.
 ///
 /// On a host whose `/` or `/tmp` is outside the allow-list (a container's
-/// overlayfs root, the RWX sandbox's among them), every real walk stops at
+/// overlayfs root, for one), every real walk stops at
 /// that refusal: the tests then check only that refusal, the positives print
 /// `SKIP-POSITIVE`, and what the walk does on an allowed filesystem past `/`
 /// is covered there by the scripted cases above alone (and M47n, run apart).

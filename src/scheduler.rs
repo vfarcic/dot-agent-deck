@@ -39,18 +39,16 @@ pub trait Notifier: Send + Sync {
     fn notify(&self, event: NotifyEvent);
 }
 
-/// A surfaced scheduler event. Kept small and additive: PRD #120 / #126 add
-/// variants (spawn errors, mkdir failures) without touching existing arms.
+/// A surfaced scheduler event. Kept small and additive: a new variant (spawn
+/// errors, mkdir failures) does not touch existing arms.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NotifyEvent {
-    /// A `[[scheduled_tasks]]` entry (or the whole file) failed to load/parse,
-    /// or, with [`ConfigSeverity::Warning`], loaded with part of it not in
-    /// effect. `entry` is the array index when the problem is attributable to
-    /// a single entry, `None` for a file-level one.
+    /// A `[[scheduled_tasks]]` entry (or the whole file) failed to load/parse.
+    /// `entry` is the array index when the problem is attributable to a single
+    /// entry, `None` for a file-level one.
     ConfigError {
         entry: Option<usize>,
         message: String,
-        severity: ConfigSeverity,
     },
     /// A scheduled fire (cron tick or run-now) was skipped because the prior
     /// run for the same task name has not returned yet.
@@ -70,77 +68,13 @@ pub enum NotifyEvent {
     /// nothing was started. `message` names the orchestration, the project and
     /// the command that approves it.
     NotApproved { task: String, message: String },
-    /// PRD #120 M1.3: an `issue_dispatch` task successfully dispatched one issue
-    /// (per-issue worktree created + agent spawned). `claims_unchecked` is why
-    /// the claims on the issue could not be read when claim gating is on (PRD
-    /// #421 M3.2: the issue is then dispatched without them), `None` otherwise.
-    IssueDispatched {
-        task: String,
-        repo: String,
-        issue: u64,
-        claims_unchecked: Option<String>,
-    },
-    /// PRD #120 M1.3/M2.2: an issue was skipped because it is already claimed —
-    /// its per-issue worktree exists, an open PR already targets `branch`
-    /// (`agent/issue-<n>`), another deck's claim on GitHub is live, or another
-    /// run created the worktree first. `cause` says which (PRD #421 M3.2).
-    IssueDispatchSkipped {
-        task: String,
-        repo: String,
-        issue: u64,
-        branch: String,
-        cause: crate::issue_dispatch::SkipCause,
-    },
-    /// PRD #120 M3.2: dispatching ONE issue failed (clone/worktree/`gh` error).
-    /// The failing issue is abandoned; the rest of the run continues.
-    IssueDispatchFailed {
-        task: String,
-        repo: String,
-        issue: u64,
-        message: String,
-    },
-    /// PRD #120 M2.1/M3.2: a repo-level step (provision or issue enumeration)
-    /// failed. The whole fire for this repo is abandoned (one repo per task — no
-    /// cross-repo fan-out).
-    IssueDispatchRepoError {
-        task: String,
-        repo: String,
-        message: String,
-    },
-    /// PRD #421 M2.6: an issue WAS dispatched, but its claim on GitHub did not
-    /// fully succeed. Raised once per issue, naming both outcomes: `label_error`
-    /// is why the `agent-deck/claimed` label was not added and `record_error`
-    /// why the claimant comment was not written, `None` for the half that
-    /// succeeded. The dispatch itself stands either way.
-    IssueClaimFailed {
-        task: String,
-        repo: String,
-        issue: u64,
-        label_error: Option<String>,
-        record_error: Option<String>,
-    },
-}
-
-/// How serious a [`NotifyEvent::ConfigError`] is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ConfigSeverity {
-    /// The entry, or the file, did not load.
-    Error,
-    /// The entry loaded and runs, but part of its configuration is not in
-    /// effect, such as claim gating whose TTL the cron cannot keep current
-    /// (PRD #421 M3.1).
-    Warning,
 }
 
 /// The stderr line [`StderrNotifier`] prints for a [`NotifyEvent::ConfigError`].
-fn config_error_line(entry: Option<usize>, message: &str, severity: ConfigSeverity) -> String {
-    let label = match severity {
-        ConfigSeverity::Error => "config error",
-        ConfigSeverity::Warning => "warning",
-    };
+fn config_error_line(entry: Option<usize>, message: &str) -> String {
     match entry {
-        Some(i) => format!("[scheduler] {label} in scheduled_tasks[{i}]: {message}"),
-        None => format!("[scheduler] {label}: {message}"),
+        Some(i) => format!("[scheduler] config error in scheduled_tasks[{i}]: {message}"),
+        None => format!("[scheduler] config error: {message}"),
     }
 }
 
@@ -153,11 +87,9 @@ pub struct StderrNotifier;
 impl Notifier for StderrNotifier {
     fn notify(&self, event: NotifyEvent) {
         match event {
-            NotifyEvent::ConfigError {
-                entry,
-                message,
-                severity,
-            } => eprintln!("{}", config_error_line(entry, &message, severity)),
+            NotifyEvent::ConfigError { entry, message } => {
+                eprintln!("{}", config_error_line(entry, &message))
+            }
             NotifyEvent::SkippedStillRunning { task } => {
                 eprintln!("[scheduler] skipped fire of {task:?}: previous run still active");
             }
@@ -179,65 +111,6 @@ impl Notifier for StderrNotifier {
                 eprintln!("[scheduler] task {task:?}: refused: {message}");
                 crate::schedule_outcome::OutcomeStore::default_location()
                     .record_refusal(&task, &message);
-            }
-            NotifyEvent::IssueDispatched {
-                task,
-                repo,
-                issue,
-                claims_unchecked,
-            } => match claims_unchecked {
-                None => eprintln!(
-                    "[scheduler] task {task:?}: dispatched issue #{issue} of {repo} (agent/issue-{issue})"
-                ),
-                Some(reason) => eprintln!(
-                    "[scheduler] task {task:?}: dispatched issue #{issue} of {repo} (agent/issue-{issue}) \
-                     without checking its claims, which could not be read: {reason}"
-                ),
-            },
-            NotifyEvent::IssueDispatchSkipped {
-                task,
-                repo,
-                issue,
-                branch,
-                cause,
-            } => {
-                eprintln!(
-                    "[scheduler] task {task:?}: skipping already-claimed issue #{issue} of {repo} ({branch}): {cause}"
-                );
-            }
-            NotifyEvent::IssueDispatchFailed {
-                task,
-                repo,
-                issue,
-                message,
-            } => {
-                eprintln!("[scheduler] task {task:?}: issue #{issue} of {repo} failed: {message}");
-            }
-            NotifyEvent::IssueDispatchRepoError {
-                task,
-                repo,
-                message,
-            } => {
-                eprintln!("[scheduler] task {task:?}: repo {repo} dispatch error: {message}");
-            }
-            NotifyEvent::IssueClaimFailed {
-                task,
-                repo,
-                issue,
-                label_error,
-                record_error,
-            } => {
-                let outcome = |error: Option<String>, done: &str| match error {
-                    Some(error) => format!("not {done} ({error})"),
-                    None => done.to_string(),
-                };
-                eprintln!(
-                    "[scheduler] task {task:?}: claim failed for issue #{issue} of {repo} \
-                     (the agent was still dispatched) — label {}: {}; claim record: {}",
-                    crate::issue_dispatch::CLAIM_LABEL,
-                    outcome(label_error, "added"),
-                    outcome(record_error, "written"),
-                );
             }
         }
     }
@@ -303,80 +176,6 @@ pub fn fires_at<Z: TimeZone>(schedule: &CronSchedule, instant: DateTime<Z>) -> b
     schedule.includes(instant)
 }
 
-/// What [`fire_gap_over`] found about the gaps between consecutive fires.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FireGap {
-    /// No gap is longer than the threshold the walk was given.
-    Within,
-    /// The longest gap, which is longer than that threshold.
-    Longest(chrono::Duration),
-}
-
-/// Whether any interval between two consecutive fires of `schedule` after
-/// `from` is longer than `threshold`, and if so the longest one (PRD #421
-/// M3.1: a claim's TTL must be at least twice the longest gap). The walk covers
-/// every gap that starts at a fire up to `from + horizon`, so the gap
-/// straddling the horizon's end counts too, and a schedule sparser than the
-/// horizon still yields one gap. `None` when no answer can be computed: the
-/// schedule stops firing before the walk passes the horizon, or the walk would
-/// take more than `max_steps` steps.
-///
-/// The walk does not visit every fire. From a fire `f` it jumps to the LAST
-/// fire at or before `f + threshold`: every fire in between lies inside one
-/// window no longer than the threshold, so no gap among them can exceed it,
-/// whatever the cron's shape. Only when no fire follows `f` within the window
-/// does it step to the next fire, and that gap, longer than the threshold, is
-/// the one recorded; the threshold then rises to it, so the walk goes on
-/// looking only for a longer one and the answer is the exact longest gap. A
-/// jump is taken only when the fire it lands on is provably inside the window,
-/// so a lookup that misreads a daylight-saving change costs a single step,
-/// never a missed gap. Every two steps move the walk more than `threshold`
-/// forward, so it takes at most about `2 × horizon / threshold` steps: a
-/// dense cron costs no more than a sparse one, and a long gap anywhere in the
-/// horizon is found because the walk reaches every part of it.
-pub fn fire_gap_over<Z: TimeZone>(
-    schedule: &CronSchedule,
-    from: &DateTime<Z>,
-    horizon: chrono::Duration,
-    threshold: chrono::Duration,
-    max_steps: usize,
-) -> Option<FireGap> {
-    let end = from.clone().checked_add_signed(horizon)?;
-    let mut threshold = threshold.max(chrono::Duration::zero());
-    let mut longest = None;
-    let mut previous = schedule.after(from).next()?;
-    let mut covered_a_gap = false;
-    for _ in 0..max_steps {
-        if covered_a_gap && previous > end {
-            return Some(longest.map_or(FireGap::Within, FireGap::Longest));
-        }
-        covered_a_gap = true;
-        // The last fire at or before `previous + threshold`: fires are whole
-        // seconds, and a reverse walk yields the fires strictly before its
-        // start, so it starts one second past the window's end.
-        let window_end = previous.clone().checked_add_signed(threshold);
-        let last_in_window = window_end.clone().and_then(|window_end| {
-            let after_window = window_end.checked_add_signed(chrono::Duration::seconds(1))?;
-            schedule.after(&after_window).next_back()
-        });
-        if let (Some(window_end), Some(fire)) = (window_end, last_in_window)
-            && fire > previous
-            && fire <= window_end
-        {
-            previous = fire;
-            continue;
-        }
-        let next = schedule.after(&previous).next()?;
-        let gap = next.clone().signed_duration_since(previous);
-        if gap > threshold {
-            longest = Some(gap);
-            threshold = gap;
-        }
-        previous = next;
-    }
-    None
-}
-
 // ---------------------------------------------------------------------------
 // Callbacks and registered tasks
 // ---------------------------------------------------------------------------
@@ -386,9 +185,7 @@ pub fn fire_gap_over<Z: TimeZone>(
 pub type CallbackFuture = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
 
 /// A registered task's body. Invoked on each fire (cron tick or run-now). For
-/// the static-prompt case (M2.3) this calls `spawn` once; PRD #120 will
-/// register a callback that loops over `spawn` N times — without changing this
-/// module.
+/// the static-prompt case (M2.3) this calls `spawn` once.
 pub type Callback = Arc<dyn Fn() -> CallbackFuture + Send + Sync + 'static>;
 
 /// An opaque handle returned by [`Scheduler::register`]. Carries the task name,
@@ -413,13 +210,8 @@ struct FireFields {
     command: Option<String>,
     prompt: String,
     new_tab_per_fire: bool,
-    /// PRD #120: the issue-dispatch config (repo / cap / label / query). It is
-    /// fire-affecting too — an edit to e.g. the label filter must rebuild the
-    /// callback so the next fire enumerates the new set, exactly as a prompt
-    /// edit does. `None` for #127 single-spawn tasks.
-    issue_dispatch: Option<crate::config::IssueDispatchConfig>,
-    /// Issue #835: the declared spawn shape. Fire-affecting for the same reason
-    /// `issue_dispatch` is — it decides WHAT the fire opens, so a shape-only edit
+    /// Issue #835: the declared spawn shape. Fire-affecting because it decides
+    /// WHAT the fire opens, so a shape-only edit
     /// must rebuild the callback. Without it here, `schedule update --shape …`
     /// writes the file, the daemon reloads, this struct still compares equal, and
     /// the old callback keeps firing the old shape until some other field changes
@@ -436,7 +228,6 @@ impl FireFields {
             command: task.command.clone(),
             prompt: task.prompt.clone(),
             new_tab_per_fire: task.new_tab_per_fire,
-            issue_dispatch: task.issue_dispatch.clone(),
             shape: task.shape.clone(),
         }
     }
@@ -452,7 +243,6 @@ impl FireFields {
             command: None,
             prompt: String::new(),
             new_tab_per_fire: false,
-            issue_dispatch: None,
             shape: None,
         }
     }
@@ -484,7 +274,7 @@ pub struct ReloadDiff {
     /// Task names removed (no longer in the config, or now disabled).
     pub removed: Vec<String>,
     /// Task names whose fire-affecting config changed — cron, prompt,
-    /// working_dir, command, new_tab_per_fire, issue_dispatch or shape
+    /// working_dir, command, new_tab_per_fire or shape
     /// (re-registered in place).
     pub updated: Vec<String>,
 }
@@ -667,7 +457,6 @@ impl Scheduler {
             self.notifier.notify(NotifyEvent::ConfigError {
                 entry: e.entry,
                 message: e.message.clone(),
-                severity: ConfigSeverity::Error,
             });
         }
     }
@@ -745,10 +534,7 @@ impl Scheduler {
     /// entries are treated as absent (removed). Returns a [`ReloadDiff`]
     /// describing the delta. Invalid cron expressions in `desired` are surfaced
     /// through the notifier and skipped — a single bad entry never aborts the
-    /// reload. So is every enabled issue-dispatch task whose `claim_gating`
-    /// the load turned off because its TTL cannot keep up with its cron (PRD
-    /// #421 M3.1): the task still registers, and the notice repeats on each
-    /// reload for as long as the config stays that way.
+    /// reload.
     ///
     /// This is the pure reload-apply logic only. The daemon's socket
     /// `ReloadSchedules` handler (a later task) will load the config and call
@@ -757,24 +543,6 @@ impl Scheduler {
     where
         F: FnMut(&ScheduledTask) -> Callback,
     {
-        for task in desired.iter().filter(|t| t.enabled) {
-            if let Some(reason) = task
-                .issue_dispatch
-                .as_ref()
-                .and_then(|disp| disp.claim.gating_off.as_deref())
-            {
-                self.notifier.notify(NotifyEvent::ConfigError {
-                    entry: None,
-                    message: format!(
-                        "schedule {:?}: claim_gating is OFF for this task \
-                         (claims are still written): {reason}",
-                        task.name
-                    ),
-                    severity: ConfigSeverity::Warning,
-                });
-            }
-        }
-
         let mut diff = ReloadDiff::default();
         let mut tasks = self.tasks.lock().expect("scheduler task map poisoned");
 
@@ -795,7 +563,7 @@ impl Scheduler {
 
         // Add new tasks and re-register ones whose fire-affecting config
         // changed. The guard compares ALL fire-affecting fields (cron, prompt,
-        // working_dir, command, new_tab_per_fire, issue_dispatch, shape), not
+        // working_dir, command, new_tab_per_fire, shape), not
         // just the cron — a
         // prompt-only edit must rebuild the callback so the next fire delivers
         // the new prompt rather than the value captured at first registration
@@ -829,7 +597,6 @@ impl Scheduler {
                             self.notifier.notify(NotifyEvent::ConfigError {
                                 entry: None,
                                 message: e.to_string(),
-                                severity: ConfigSeverity::Error,
                             });
                         }
                     }
@@ -1109,7 +876,6 @@ mod tests {
             new_tab_per_fire: false,
             enabled,
             shape: None,
-            issue_dispatch: None,
         };
 
         // Initial load: two tasks.
@@ -1160,7 +926,6 @@ mod tests {
             new_tab_per_fire: false,
             enabled: true,
             shape: None,
-            issue_dispatch: None,
         };
 
         // A fresh daemon starts at 0. Absence and 0 are different things on the
@@ -1251,7 +1016,6 @@ mod tests {
             new_tab_per_fire: false,
             enabled: true,
             shape: shape.map(|s| s.to_string()),
-            issue_dispatch: None,
         };
 
         assert_eq!(
@@ -1360,7 +1124,6 @@ mod tests {
             new_tab_per_fire: false,
             enabled: true,
             shape: None,
-            issue_dispatch: None,
         };
         let noop: Callback = Arc::new(|| Box::pin(async {}));
         scheduler.reload_apply(&[desired], |_| noop.clone());
@@ -1410,263 +1173,15 @@ mod tests {
         assert_eq!(capped[0], local_at(2026, 6, 8, 9, 0, 6));
     }
 
-    fn utc_at(y: i32, mo: u32, d: u32, h: u32) -> DateTime<chrono::Utc> {
-        chrono::Utc.with_ymd_and_hms(y, mo, d, h, 0, 0).unwrap()
-    }
-
-    // PRD #421 M3.1 — the longest gap between consecutive fires, which a
-    // claim TTL must be at least twice. Evaluated in UTC so no DST hour moves it.
+    // A config error names the entry it came from, when it came from one.
     #[test]
-    fn fire_gap_over_finds_the_weekday_cron_weekend_gap() {
-        let schedule = parse_cron("0 9 * * MON-FRI").unwrap();
-        let two_weeks = chrono::Duration::days(14);
-        // 2026-10-21 is a Wednesday; 2026-10-24 a Saturday. Whatever the
-        // threshold below the weekend, the answer is the weekend itself.
-        for from in [utc_at(2026, 10, 21, 0), utc_at(2026, 10, 24, 12)] {
-            for threshold in [0, 1, 23, 24, 30, 71] {
-                assert_eq!(
-                    fire_gap_over(
-                        &schedule,
-                        &from,
-                        two_weeks,
-                        chrono::Duration::hours(threshold),
-                        1_000
-                    ),
-                    Some(FireGap::Longest(chrono::Duration::hours(72))),
-                    "from {from}, threshold {threshold}h"
-                );
-            }
-            assert_eq!(
-                fire_gap_over(
-                    &schedule,
-                    &from,
-                    two_weeks,
-                    chrono::Duration::hours(72),
-                    1_000
-                ),
-                Some(FireGap::Within),
-                "from {from}"
-            );
-        }
-        // A 2-day horizon from Monday 00:00 ends Wednesday 00:00; the walk
-        // still takes the gap from the last fire before it, Tuesday 09:00, to
-        // Wednesday 09:00, and sees no weekend.
-        let monday = utc_at(2026, 10, 19, 0);
+    fn a_config_error_line_names_its_entry() {
         assert_eq!(
-            fire_gap_over(
-                &schedule,
-                &monday,
-                chrono::Duration::days(2),
-                chrono::Duration::hours(1),
-                1_000
-            ),
-            Some(FireGap::Longest(chrono::Duration::hours(24)))
-        );
-    }
-
-    #[test]
-    fn fire_gap_over_walks_past_the_horizon_for_a_sparse_cron() {
-        // Fires once a year: the horizon ends long before the second fire.
-        let schedule = parse_cron("0 9 1 1 *").unwrap();
-        let from = utc_at(2026, 10, 21, 0);
-        assert_eq!(
-            fire_gap_over(
-                &schedule,
-                &from,
-                chrono::Duration::days(14),
-                chrono::Duration::hours(1),
-                1_000
-            ),
-            Some(FireGap::Longest(
-                utc_at(2028, 1, 1, 9) - utc_at(2027, 1, 1, 9)
-            ))
-        );
-    }
-
-    #[test]
-    fn fire_gap_over_is_none_when_it_cannot_be_computed() {
-        let from = utc_at(2026, 10, 21, 0);
-        let year = chrono::Duration::days(366);
-        let hour = chrono::Duration::hours(1);
-        // Stops firing at the end of 2026, before the walk passes the horizon.
-        let ending = parse_cron("0 0 9 * * * 2026").unwrap();
-        assert_eq!(fire_gap_over(&ending, &from, year, hour, 1_000), None);
-        // A single fire left: no gap at all.
-        let once = parse_cron("0 0 9 1 1 * 2027").unwrap();
-        assert_eq!(fire_gap_over(&once, &from, year, hour, 1_000), None);
-        // More steps than the walk may take: a threshold below the gap makes
-        // the walk step fire by fire.
-        let hourly = parse_cron("0 * * * *").unwrap();
-        let half_hour = chrono::Duration::minutes(30);
-        assert_eq!(fire_gap_over(&hourly, &from, year, half_hour, 100), None);
-        assert_eq!(
-            fire_gap_over(&hourly, &from, chrono::Duration::days(1), half_hour, 100),
-            Some(FireGap::Longest(hour))
-        );
-    }
-
-    /// The fire-by-fire walk [`fire_gap_over`] replaces, as the reference its
-    /// answers are checked against.
-    fn longest_gap_fire_by_fire(
-        schedule: &CronSchedule,
-        from: &DateTime<chrono::Utc>,
-        horizon: chrono::Duration,
-    ) -> chrono::Duration {
-        let end = *from + horizon;
-        let mut fires = schedule.after(from);
-        let mut previous = fires.next().unwrap();
-        let mut longest = chrono::Duration::zero();
-        for fire in fires {
-            longest = longest.max(fire - previous);
-            if fire > end {
-                return longest;
-            }
-            previous = fire;
-        }
-        unreachable!("the reference crons keep firing")
-    }
-
-    #[test]
-    fn fire_gap_over_jumps_dense_stretches_without_missing_a_long_gap() {
-        let from = utc_at(2026, 10, 21, 0);
-        let year = chrono::Duration::days(366);
-        let hour = chrono::Duration::hours(1);
-        // Dense crons answer within the step bound of their threshold, and
-        // their gap never exceeds it.
-        for (cron, threshold) in [
-            ("* * * * *", chrono::Duration::minutes(30)),
-            ("*/5 * * * *", chrono::Duration::minutes(30)),
-            ("*/10 * * * *", hour * 83),
-            ("* * * * * *", chrono::Duration::minutes(30)),
-        ] {
-            let schedule = parse_cron(cron).unwrap();
-            assert_eq!(
-                fire_gap_over(&schedule, &from, year, threshold, 100_000),
-                Some(FireGap::Within),
-                "{cron}"
-            );
-        }
-        // Dense for part of the time and silent for the rest: every five
-        // minutes on the 1st of the month only, every minute in March only
-        // (four months after the walk's start, then silent for eleven), every
-        // fifteen minutes on weekdays only, and every five minutes in office
-        // hours only. The fire-by-fire walk is the reference.
-        for (cron, longest) in [
-            ("*/5 * 1 * *", None),
-            ("* * * 3 *", None),
-            (
-                "*/15 * * * MON-FRI",
-                Some(chrono::Duration::minutes(48 * 60 + 15)),
-            ),
-            (
-                "*/5 9-17 * * *",
-                Some(chrono::Duration::minutes(15 * 60 + 5)),
-            ),
-        ] {
-            let schedule = parse_cron(cron).unwrap();
-            let reference = longest_gap_fire_by_fire(&schedule, &from, year);
-            if let Some(longest) = longest {
-                assert_eq!(reference, longest, "{cron}: the reference walk");
-            }
-            for threshold in [
-                hour / 2,
-                hour,
-                hour * 12,
-                reference - chrono::Duration::seconds(1),
-            ] {
-                assert_eq!(
-                    fire_gap_over(&schedule, &from, year, threshold, 100_000),
-                    Some(FireGap::Longest(reference)),
-                    "{cron} at threshold {threshold}"
-                );
-            }
-            assert_eq!(
-                fire_gap_over(&schedule, &from, year, reference, 100_000),
-                Some(FireGap::Within),
-                "{cron}"
-            );
-        }
-    }
-
-    // PRD #421 M3.1 — a task whose `claim_gating` the load turned off is still
-    // registered, and every reload says why through the notifier.
-    #[test]
-    fn reload_apply_reports_an_issue_dispatch_task_whose_gating_was_turned_off() {
-        #[derive(Default)]
-        struct RecordingNotifier {
-            events: Mutex<Vec<NotifyEvent>>,
-        }
-        impl Notifier for RecordingNotifier {
-            fn notify(&self, event: NotifyEvent) {
-                self.events.lock().unwrap().push(event);
-            }
-        }
-        let notifier = Arc::new(RecordingNotifier::default());
-        let scheduler = Scheduler::new(notifier.clone());
-        let counter = Arc::new(AtomicUsize::new(0));
-        let make = |_t: &ScheduledTask| counting_callback(counter.clone());
-
-        let task = |name: &str, gating_off: Option<&str>, enabled: bool| ScheduledTask {
-            name: name.to_string(),
-            cron: "0 9 * * MON-FRI".to_string(),
-            working_dir: "/tmp".to_string(),
-            command: None,
-            prompt: "p".to_string(),
-            new_tab_per_fire: false,
-            enabled,
-            shape: None,
-            issue_dispatch: Some(crate::config::IssueDispatchConfig {
-                repo: "acme/widgets".to_string(),
-                max_per_run: 1,
-                label: None,
-                query: None,
-                claim: crate::config::ClaimGatingConfig {
-                    gating: true,
-                    ttl_hours: 100,
-                    gating_off: gating_off.map(str::to_string),
-                },
-            }),
-        };
-
-        let diff = scheduler.reload_apply(
-            &[
-                task("off", Some("the TTL is too short"), true),
-                task("on", None, true),
-                task("disabled", Some("the TTL is too short"), false),
-            ],
-            make,
-        );
-        assert_eq!(diff.added, vec!["off".to_string(), "on".to_string()]);
-        assert_eq!(
-            *notifier.events.lock().unwrap(),
-            vec![NotifyEvent::ConfigError {
-                entry: None,
-                message: "schedule \"off\": claim_gating is OFF for this task \
-                          (claims are still written): the TTL is too short"
-                    .to_string(),
-                severity: ConfigSeverity::Warning,
-            }]
-        );
-    }
-
-    // PRD #421 M3.1 — a task that loads with gating off is reported as a
-    // warning, not as a config error; a load failure still reads as an error.
-    #[test]
-    fn a_config_warning_reads_as_a_warning_and_an_error_as_an_error() {
-        assert_eq!(
-            config_error_line(
-                None,
-                "schedule \"off\": claim_gating is OFF for this task",
-                ConfigSeverity::Warning
-            ),
-            "[scheduler] warning: schedule \"off\": claim_gating is OFF for this task"
-        );
-        assert_eq!(
-            config_error_line(Some(2), "bad cron", ConfigSeverity::Error),
+            config_error_line(Some(2), "bad cron"),
             "[scheduler] config error in scheduled_tasks[2]: bad cron"
         );
         assert_eq!(
-            config_error_line(None, "unreadable file", ConfigSeverity::Error),
+            config_error_line(None, "unreadable file"),
             "[scheduler] config error: unreadable file"
         );
     }

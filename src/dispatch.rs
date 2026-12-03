@@ -3,12 +3,12 @@ use std::sync::Arc;
 
 use crate::agent_pty::AgentPtyRegistry;
 use crate::event::BroadcastMsg;
-use crate::issue_dispatch_run::{
+use crate::scheduler::StderrNotifier;
+use crate::spawn::{SpawnKind, SpawnRequest, SpawnShapeOverride, spawn};
+use crate::worktree::{
     RemovalPolicy, WorktreeCreation, WorktreeRegistry, create_worktree_from, record_worktree,
     remove_worktree, run_git_capture, run_git_status,
 };
-use crate::scheduler::StderrNotifier;
-use crate::spawn::{SpawnKind, SpawnRequest, SpawnShapeOverride, spawn};
 use crate::worktree_owner::Creator;
 
 /// PRD #220: the orchestrations a dispatch out of `dir` could start, by resolved
@@ -694,7 +694,6 @@ async fn create_dispatch_worktree(
         clone_dir,
         &paths.worktree_dir,
         &paths.branch,
-        false,
         Creator::dispatch(name).for_launch(launch),
         base.map(|b| b.sha.as_str()),
     )
@@ -788,8 +787,7 @@ fn occupied_dir_refusal(
             !caller_as_single
         })
         .filter(|r| {
-            crate::issue_dispatch_run::worktree_of_record(r)
-                .is_some_and(|rooted| canonical(&rooted) == dir)
+            crate::worktree::worktree_of_record(r).is_some_and(|rooted| canonical(&rooted) == dir)
         })
         .collect();
     if occupants.is_empty() {
@@ -906,8 +904,7 @@ pub struct DispatchContext {
     /// [`WorktreeRegistry`] alias rather than spelling the map out, so the entry
     /// type cannot drift away from the registry it has to interoperate with.
     pub worktrees: WorktreeRegistry,
-    /// The deck's configured `default_command`, resolved by the caller (mirroring
-    /// the issue-dispatch precedent in `daemon.rs`). Used ONLY when the dispatch
+    /// The deck's configured `default_command`, resolved by the caller. Used ONLY when the dispatch
     /// starts a single agent — an orchestration's role commands win. Passed in
     /// rather than read here so [`handle_dispatch`] does not depend on global
     /// config. See [`resolve_single_agent_command`].
@@ -1101,9 +1098,13 @@ fn dispatch_prompt(
          If that report later turns out to be wrong or stale — a test run finished after you \
          sent it, or the outcome changed — run the same command again with a corrected report \
          in a fresh file. It is delivered as an update to your report: the first report still \
-         stands and is not replaced, so say what changed. A unit may send {max_updates} updates, \
-         and running the command again with the same report sends nothing new.",
-        max_updates = crate::report_recovery::MAX_REPORT_UPDATES
+         stands and is not replaced, so say what changed. Running the command again with the \
+         same report sends nothing new. A unit may send up to {max_updates} updates, and from \
+         update {first_flagged} on each one tells whoever dispatched you that you have sent \
+         more updates than usual and may be looping, so send one only when the outcome really \
+         changed.",
+        max_updates = crate::report_recovery::MAX_REPORT_UPDATES,
+        first_flagged = crate::report_recovery::USUAL_REPORT_UPDATES + 1
     ));
     // Issue #550: the report above travels back over the wire and is deleted, so
     // it needs nowhere durable. Anything BIGGER than that does — the return edge
@@ -1760,12 +1761,7 @@ async fn create_and_record_worktree(
     // `RemovalPolicy::KeepIfDirty`: this worktree is a sibling of the user's own
     // checkout and its name was chosen by an LLM, so closing the tab must not
     // destroy uncommitted work. See [`RemovalPolicy`].
-    record_worktree(
-        &ctx.worktrees,
-        &paths.worktree_dir,
-        clone_dir,
-        RemovalPolicy::KeepIfDirty,
-    );
+    record_worktree(&ctx.worktrees, &paths.worktree_dir, clone_dir);
     Ok(base)
 }
 
@@ -1835,9 +1831,9 @@ enum RollbackOutcome {
 /// working directory.
 ///
 /// The guard is
-/// [`agents_rooted_in_worktree`](crate::issue_dispatch_run::agents_rooted_in_worktree),
+/// [`agents_rooted_in_worktree`](crate::worktree::agents_rooted_in_worktree),
 /// the counting form of the
-/// [`worktree_still_in_use`](crate::issue_dispatch_run::worktree_still_in_use)
+/// [`worktree_still_in_use`](crate::worktree::worktree_still_in_use)
 /// predicate the tab-close path in `daemon_protocol` asks before its own removal
 /// — one is defined in terms of the other, so the two call sites cannot drift on
 /// what "rooted in" means, and the count is what lets the message name how many
@@ -1870,7 +1866,7 @@ async fn rollback_dispatched_worktree(
     clone_dir: &Path,
     branch: &str,
 ) -> RollbackOutcome {
-    let live = crate::issue_dispatch_run::agents_rooted_in_worktree(
+    let live = crate::worktree::agents_rooted_in_worktree(
         &registry.agent_records_for_worktree_cleanup(),
         worktree_dir,
     );
@@ -1896,7 +1892,7 @@ async fn rollback_dispatched_worktree(
     // AND its branch, which is checked out there. A tree that is already gone
     // was removed by that close, and only the branch is left to free the
     // dispatch name, as before.
-    let owned = crate::issue_dispatch_run::take_worktree(worktrees, worktree_dir);
+    let owned = crate::worktree::take_worktree(worktrees, worktree_dir);
     if owned.is_none() && tokio::fs::metadata(worktree_dir).await.is_ok() {
         tracing::info!(
             worktree = %crate::config_validation::escape_field_for_log(
@@ -1949,14 +1945,14 @@ async fn rollback_dispatched_worktree(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::issue_dispatch_run::{create_worktree, new_worktree_registry, take_worktree};
+    use crate::worktree::{create_worktree, new_worktree_registry};
 
     /// Build a real git repo with one commit, so the `git worktree` primitives
     /// under test operate on a genuine repo rather than a stubbed one.
     /// A real repo with one commit.
     ///
     /// Every `git` goes through [`crate::git_env::fixture_git`] — see
-    /// the twin fixture in `issue_dispatch_run` for what that switches off and
+    /// the twin fixture in `crate::worktree` for what that switches off and
     /// why a fixture that runs `git` with only `.current_dir` can write to the
     /// checkout the suite is running in. `sandbox_root` bounds the upward walk
     /// and holds the neutralized config; it is the tempdir `dir` lives under,
@@ -2219,7 +2215,6 @@ mod tests {
                 &repo,
                 &paths.worktree_dir,
                 &paths.branch,
-                false,
                 Creator::dispatch("fix-auth")
             )
             .await,
@@ -2240,7 +2235,6 @@ mod tests {
                 &repo,
                 &paths.worktree_dir,
                 &paths.branch,
-                false,
                 Creator::dispatch("fix-auth")
             )
             .await,
@@ -2262,7 +2256,6 @@ mod tests {
             &repo,
             &paths.worktree_dir,
             &paths.branch,
-            false,
             Creator::dispatch("fix-auth"),
         )
         .await
@@ -2275,7 +2268,6 @@ mod tests {
                 &repo,
                 &paths.worktree_dir,
                 &paths.branch,
-                false,
                 Creator::dispatch("fix-auth")
             )
             .await,
@@ -2284,7 +2276,7 @@ mod tests {
         );
     }
 
-    // --- removal policy (the PRD #120 regression) ---
+    // --- removal policy ---
 
     /// `KeepIfDirty` (PRD #220 dispatch): uncommitted work in the worktree wins
     /// over cleanup — the tree stays so the user can recover it.
@@ -2298,7 +2290,6 @@ mod tests {
             &repo,
             &paths.worktree_dir,
             &paths.branch,
-            false,
             Creator::dispatch("unit"),
         )
         .await
@@ -2310,60 +2301,6 @@ mod tests {
         assert!(
             paths.worktree_dir.exists(),
             "a dirty dispatch worktree must survive tab close so work is recoverable"
-        );
-    }
-
-    /// `Force` (PRD #120 issue-dispatch): the directory MUST go even when dirty,
-    /// because `dispatch_decision` reads a surviving worktree as "issue already
-    /// claimed" and would skip that issue on every later fire, permanently.
-    /// This is the exact regression that dropping `--force` introduced.
-    #[tokio::test]
-    async fn force_removes_a_dirty_worktree_so_the_slot_is_reclaimable() {
-        let tmp = crate::test_temp::tempdir().unwrap();
-        let repo = tmp.path().join("repo");
-        init_repo_in(tmp.path(), &repo);
-        let worktree_dir = repo.join(".worktrees").join("issue-7");
-        create_worktree(
-            &repo,
-            &worktree_dir,
-            "agent/issue-7",
-            true,
-            Creator::issue_dispatch("unit", 7),
-        )
-        .await
-        .unwrap();
-        std::fs::write(worktree_dir.join("uncommitted.txt"), "wip").unwrap();
-
-        remove_worktree(&worktree_dir, &repo, RemovalPolicy::Force).await;
-
-        assert!(
-            !worktree_dir.exists(),
-            "issue-dispatch must force-remove so the vacated slot is reclaimable"
-        );
-    }
-
-    // --- the policy survives the registry round-trip the close handler uses ---
-
-    /// The close handler in `daemon_protocol.rs` sees only a path, so the policy
-    /// has to come back out of the registry intact — otherwise both producers
-    /// silently share whichever policy is hardcoded there.
-    #[test]
-    fn registry_round_trip_preserves_each_producers_policy() {
-        let reg = new_worktree_registry();
-        let clone = PathBuf::from("/ws/clone");
-        let issue_wt = PathBuf::from("/ws/clone/.worktrees/issue-7");
-        let dispatch_wt = PathBuf::from("/ws/clone-dispatch-fix-auth");
-
-        record_worktree(&reg, &issue_wt, &clone, RemovalPolicy::Force);
-        record_worktree(&reg, &dispatch_wt, &clone, RemovalPolicy::KeepIfDirty);
-
-        assert_eq!(
-            take_worktree(&reg, &issue_wt).map(|e| e.policy),
-            Some(RemovalPolicy::Force)
-        );
-        assert_eq!(
-            take_worktree(&reg, &dispatch_wt).map(|e| e.policy),
-            Some(RemovalPolicy::KeepIfDirty)
         );
     }
 
@@ -3794,7 +3731,7 @@ mod tests {
         // it — which, after the teardown above, is the case, so the slot is freed
         // exactly as it was for a spawn that never started an agent at all.
         assert!(
-            !crate::issue_dispatch_run::worktree_still_in_use(
+            !crate::worktree::worktree_still_in_use(
                 &ctx.registry.agent_records(),
                 &result.worktree_dir
             ),
@@ -3905,7 +3842,6 @@ mod tests {
             &repo,
             &worktree_dir,
             "agent/dispatch-survivor",
-            false,
             Creator::dispatch("survivor"),
         )
         .await
@@ -3913,7 +3849,7 @@ mod tests {
 
         let registry = Arc::new(AgentPtyRegistry::new());
         let worktrees = new_worktree_registry();
-        record_worktree(&worktrees, &worktree_dir, &repo, RemovalPolicy::KeepIfDirty);
+        record_worktree(&worktrees, &worktree_dir, &repo);
 
         // A live PTY child whose cwd IS the dispatched worktree — the role that
         // spawned before a later one failed.
@@ -4256,21 +4192,15 @@ mod tests {
         init_repo_in(tmp.path(), &repo);
         let worktree_dir = repo.parent().unwrap().join("repo-dispatch-nit-r1");
         let branch = "agent/dispatch-nit-r1";
-        create_worktree(
-            &repo,
-            &worktree_dir,
-            branch,
-            false,
-            Creator::dispatch("nit-r1"),
-        )
-        .await
-        .unwrap();
+        create_worktree(&repo, &worktree_dir, branch, Creator::dispatch("nit-r1"))
+            .await
+            .unwrap();
         let registry = Arc::new(AgentPtyRegistry::new());
         let state: crate::state::SharedState =
             Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
         let (event_tx, _keep) = tokio::sync::broadcast::channel(1024);
         let worktrees = new_worktree_registry();
-        record_worktree(&worktrees, &worktree_dir, &repo, RemovalPolicy::KeepIfDirty);
+        record_worktree(&worktrees, &worktree_dir, &repo);
         struct Guard(Arc<AgentPtyRegistry>);
         impl Drop for Guard {
             fn drop(&mut self) {
@@ -4506,15 +4436,9 @@ mod tests {
         std::fs::write(repo.join(".git/info/exclude"), ".dot-agent-deck/\n").unwrap();
         let worktree_dir = repo.parent().unwrap().join(format!("repo-dispatch-{slug}"));
         let branch = format!("agent/dispatch-{slug}");
-        create_worktree(
-            &repo,
-            &worktree_dir,
-            &branch,
-            false,
-            Creator::dispatch(slug),
-        )
-        .await
-        .unwrap();
+        create_worktree(&repo, &worktree_dir, &branch, Creator::dispatch(slug))
+            .await
+            .unwrap();
         std::fs::create_dir_all(worktree_dir.join(".dot-agent-deck")).unwrap();
         std::fs::write(worktree_dir.join(".dot-agent-deck/sentinel"), "report").unwrap();
         if dirty {
@@ -4526,7 +4450,7 @@ mod tests {
             Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
         let (event_tx, _keep) = tokio::sync::broadcast::channel(1024);
         let worktrees = new_worktree_registry();
-        record_worktree(&worktrees, &worktree_dir, &repo, RemovalPolicy::KeepIfDirty);
+        record_worktree(&worktrees, &worktree_dir, &repo);
         struct Guard(Arc<AgentPtyRegistry>);
         impl Drop for Guard {
             fn drop(&mut self) {

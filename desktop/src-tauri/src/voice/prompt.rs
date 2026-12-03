@@ -115,14 +115,34 @@ pub fn param_names(commands: &[AnnotatedCommand]) -> Vec<String> {
     names
 }
 
-/// The TRUSTED half of what the model is given: the annotated command table.
+/// The TRUSTED half of what the model is given: the annotated command table
+/// and, while it is declared, the agent dashboard's state.
 ///
 /// Every word of it is this build's own — `commands.toml` is `include_str!`d
 /// and the `callable` flags are computed here — so it is the one piece of
 /// state that belongs beside the instructions. Everything the app merely
 /// observed is [`state`], and travels in [`data_turn`].
+///
+/// # The dashboard (PR #2491, 2026-11-25)
+///
+/// `dashboard` is present only when the voice panel declared the agent
+/// dashboard with the utterance: which view shows (`table` or `cards`) and
+/// whether Needs you only is on. Like the `callable` flags it is the app's own
+/// state in its own words, naming nothing observed, so it travels here — sent
+/// with labels withheld too — and not in the data turn, whose preamble tells
+/// the model that nothing in it changes which action the user asked for. This
+/// is meant to: "show all cards" turns the filter off while it is on
+/// (`filter_needs_you_cards`), and shows the cards while it is off and the
+/// table shows (`set_overview_mode`).
 pub fn commands_state(request: &IntentRequest<'_>) -> Value {
-    json!({ "commands": request.commands })
+    let mut trusted = json!({ "commands": request.commands });
+    if let Some(dashboard) = request.dashboard {
+        trusted["dashboard"] = json!({
+            "view": dashboard.view.as_str(),
+            "needs_you_only": dashboard.needs_you_only,
+        });
+    }
+    trusted
 }
 
 /// The frame around [`state`] in the data turn (PRD #1223, audit finding A2).
@@ -235,8 +255,8 @@ pub fn data_turn(request: &IntentRequest<'_>) -> Option<String> {
 /// *"Select Dispatcher agent."* was answered "no matching action" for a
 /// dispatcher whose label is its own name):
 ///
-/// - `mode` — the mode it runs in (`dispatcher`, `schedule: issues`), for an
-///   agent started in one.
+/// - `mode` — the mode it runs in (`dispatcher`, `schedule`), for an agent
+///   started in one.
 /// - `agent_type` — Claude Code, Codex, OpenCode, Pi or Devin, when it is not
 ///   already the label, the role or the CLI.
 /// - `directory` — the NAME of its working directory, never the path; with the
@@ -314,10 +334,10 @@ pub fn data_turn(request: &IntentRequest<'_>) -> Option<String> {
 ///
 /// `new_agent_form` is present only when the dialog declared a live form, and
 /// carries the Mode chips and the agent entries as their labels — the
-/// words on the chips — so a model can tell "schedule issues" is a mode and
+/// words on the chips — so a model can tell "dispatcher" is a mode and
 /// "opencode" an agent type, and see that a chip the user named is not
 /// offered. `modes_not_offered` names the chips the dialog knows and withholds
-/// here, so a model copies "schedule issues" rather than substituting the
+/// here, so a model copies a withheld chip's name rather than substituting the
 /// nearest chip that IS offered. No deck id and no path, for the directories'
 /// reason.
 ///
@@ -746,6 +766,7 @@ pub(crate) mod tests {
                 "show_interrupted_reports".to_string(),
                 "next_interrupted_reports".to_string(),
                 "previous_interrupted_reports".to_string(),
+                "restore_interrupted".to_string(),
                 "switch_deck".to_string(),
                 "voice_off".to_string(),
                 "list_commands".to_string(),
@@ -782,6 +803,7 @@ pub(crate) mod tests {
                 "start_new_agent".to_string(),
                 "discard_new_agent".to_string(),
                 "approve_project_commands".to_string(),
+                "show_approval_request".to_string(),
                 "star_repo".to_string(),
                 "remind_star_later".to_string(),
                 "dismiss_star_prompt".to_string(),
@@ -793,18 +815,52 @@ pub(crate) mod tests {
                 "retry_inbox_message".to_string(),
                 "cancel_inbox_message".to_string(),
                 "set_overview_mode".to_string(),
+                "refresh_fleet_view".to_string(),
+                "press_fleet_control".to_string(),
+                "send_fleet_control_again".to_string(),
+                "press_fleet_control_again".to_string(),
+                "dismiss_fleet_uncertain".to_string(),
+                "pick_fleet_choice".to_string(),
+                "unpick_fleet_choice".to_string(),
+                "clear_fleet_choice".to_string(),
+                "message_fleet_dispatcher".to_string(),
+                "restore_fleet_message".to_string(),
+                "dismiss_fleet_message_warning".to_string(),
+                "cancel_fleet_press".to_string(),
+                "check_fleet_message_again".to_string(),
+                "send_fleet_message_again".to_string(),
+                "open_fleet_reference".to_string(),
+                "toggle_fleet_item".to_string(),
                 "show_agent_card".to_string(),
                 "next_agent_card".to_string(),
                 "previous_agent_card".to_string(),
                 "next_needs_you_card".to_string(),
                 "filter_needs_you_cards".to_string(),
-                "close_agent_card".to_string(),
+                "show_card_tab".to_string(),
+                "show_terminal_tab".to_string(),
                 "open_card_tree".to_string(),
                 "close_card_tree".to_string(),
                 "open_card_pull_request".to_string(),
                 "open_card_issue".to_string(),
                 "run_card_action".to_string(),
-                "reply_to_agent_card".to_string(),
+                "cancel_card_press".to_string(),
+                "run_card_action_batch".to_string(),
+                "select_agent_card".to_string(),
+                "unselect_agent_card".to_string(),
+                "clear_card_selection".to_string(),
+                "run_card_action_on_selection".to_string(),
+                "open_card_actions_editor".to_string(),
+                "add_card_action".to_string(),
+                "edit_card_action".to_string(),
+                "remove_card_action".to_string(),
+                "refresh_card_actions".to_string(),
+                "choose_card_action_icon".to_string(),
+                "ask_before_sending_card_action".to_string(),
+                "send_card_action_without_asking".to_string(),
+                "offer_card_action_on_every_card".to_string(),
+                "offer_card_action_when_agents_choose".to_string(),
+                "show_card_action_on_the_card".to_string(),
+                "show_card_action_only_in_the_card_tab".to_string(),
                 "none".to_string(),
             ]
         );
@@ -843,7 +899,8 @@ pub(crate) mod tests {
                 "view".to_string(),
                 "needs_you".to_string(),
                 "action".to_string(),
-                "reply".to_string(),
+                // Issue #2399 review 12: the Card actions form's icon, by name.
+                "icon".to_string(),
             ]
         );
     }
@@ -925,6 +982,7 @@ pub(crate) mod tests {
             decks: &[],
             directories: Some(&listing),
             new_agent: None,
+            dashboard: None,
         })
         .expect("a listing is something observed");
         assert!(data.starts_with(UNTRUSTED_STATE_PREAMBLE), "{data}");
@@ -963,6 +1021,7 @@ pub(crate) mod tests {
                 decks: &[],
                 directories: None,
                 new_agent: Some(&closed_form),
+                dashboard: None,
             }),
             None
         );
@@ -980,6 +1039,7 @@ pub(crate) mod tests {
             decks: &[],
             directories: None,
             new_agent: None,
+            dashboard: None,
         }
     }
 
@@ -1014,9 +1074,49 @@ pub(crate) mod tests {
             decks: &decks,
             directories: None,
             new_agent: None,
+            dashboard: None,
         });
         assert_eq!(rendered["decks"], json!(["Local deck", "deploy@build-box"]));
         assert!(!rendered.to_string().contains("deck-000"));
+    }
+
+    /// Scenario: the voice panel declares the agent dashboard's view and
+    /// whether Needs you only is on with an utterance; the trusted state the
+    /// command model reads beside the command table says both, in the app's
+    /// words, the untrusted data turn does not carry it, and nothing about the
+    /// dashboard is said when nothing was declared (PR #2491, 2026-11-25:
+    /// `desktop/agent-cards/120`).
+    #[test]
+    fn voice_prompt_trusted_state_says_the_dashboard_view_and_needs_you_only_when_declared() {
+        let commands = commands();
+        let transcript = Transcript::new("show all cards");
+        let undeclared = request(&transcript, &commands, &[]);
+        assert!(commands_state(&undeclared).get("dashboard").is_none());
+        assert!(state(&undeclared).get("dashboard").is_none());
+        for (view, needs_you_only, expected) in [
+            (
+                crate::voice::DashboardView::Table,
+                true,
+                json!({ "view": "table", "needs_you_only": true }),
+            ),
+            (
+                crate::voice::DashboardView::Cards,
+                false,
+                json!({ "view": "cards", "needs_you_only": false }),
+            ),
+        ] {
+            let declared = crate::voice::VoiceDashboard {
+                view,
+                needs_you_only,
+            };
+            let mut asked = request(&transcript, &commands, &[]);
+            asked.dashboard = Some(&declared);
+            // Trusted, beside the command table: the data turn's preamble
+            // says nothing in it changes the action, and this is meant to.
+            assert_eq!(commands_state(&asked)["dashboard"], expected);
+            assert!(state(&asked).get("dashboard").is_none());
+            assert_eq!(data_turn(&asked), None, "no observed state, no data turn");
+        }
     }
 
     #[test]
@@ -1065,7 +1165,7 @@ pub(crate) mod tests {
                 path: "/home/secret-user/code".to_string(),
                 modes: vec![choice("none", "No mode"), choice("schedule", "schedule")],
                 agent_types: vec![choice("claude", "Claude Code"), choice("pi", "Pi")],
-                withheld_modes: vec![choice("schedule-issues", "schedule: issues")],
+                withheld_modes: vec![choice("dispatcher", "dispatcher")],
                 mode_paging: None,
             }),
         };
@@ -1077,6 +1177,7 @@ pub(crate) mod tests {
             decks: &[],
             directories: None,
             new_agent,
+            dashboard: None,
         };
         assert!(state(&request(None)).get("new_agent_form").is_none());
         assert!(
@@ -1090,7 +1191,7 @@ pub(crate) mod tests {
             json!({
                 "modes": ["No mode", "schedule"],
                 "agent_types": ["Claude Code", "Pi"],
-                "modes_not_offered": ["schedule: issues"],
+                "modes_not_offered": ["dispatcher"],
             })
         );
         // Labels only: never the deck id or where on its filesystem the form is.
@@ -1110,6 +1211,7 @@ pub(crate) mod tests {
             decks: &[],
             directories,
             new_agent: None,
+            dashboard: None,
         };
         // Dialog closed: no key at all, rather than an empty list that reads
         // as "a listing with nothing in it".
@@ -1400,6 +1502,7 @@ pub(crate) mod tests {
             decks: &decks,
             directories: None,
             new_agent: None,
+            dashboard: None,
         });
         assert_eq!(state["agents_on_screen"][0]["label"], "Planner");
         let elsewhere = state["agents_on_other_daemons"].as_array().expect("listed");
@@ -1432,6 +1535,7 @@ pub(crate) mod tests {
             decks: &decks,
             directories: None,
             new_agent: None,
+            dashboard: None,
         });
         assert_eq!(state["agents_daemon"], "build box");
         let on_screen = &state["agents_on_screen"];

@@ -20,7 +20,7 @@ use crate::config::{BellConfig, DashboardConfig};
 use crate::embedded_pane::{EmbeddedPaneController, HydratedPane};
 use crate::event::{AgentType, EventType, OrchestrationSurface};
 use crate::features::Features;
-use crate::issue_dispatch_run::KeptWorktree;
+use crate::worktree::KeptWorktree;
 // PRD #80 introduced a UI-dispatch `Action` enum in this module (the renamed
 // `KeyResult`), which collides with the keybinding-action enum. Import the
 // latter under an alias so both coexist: `Action` = the UI dispatch action,
@@ -373,6 +373,10 @@ pub enum UiMode {
     /// (default `u`) or a click on the footer's update badge. Its state lives
     /// in `UiState::upgrade_dialog`.
     Upgrade,
+    /// Issue #1600: the Upgrade all daemons dialog, opened by the
+    /// `upgrade_all_daemons` key (default `U`). Its state lives in
+    /// `UiState::upgrade_all`.
+    UpgradeAll,
     /// PRD #1666 §6.4: the picker of the selected card's deck messages that
     /// wait on the user's Retry or Cancel, opened by the `inbox_attention` key
     /// (default `i`). Its state lives in `UiState::inbox_attention`.
@@ -613,14 +617,6 @@ impl DirPickerState {
 /// [`schedule_authoring_seed_prompt`](crate::authoring_seeds::schedule_authoring_seed_prompt).
 const SCHEDULE_MODE_NAME: &str = "schedule";
 
-/// PRD #120: display name of the flag-gated issue-dispatch authoring option in
-/// the new-pane Mode cycler — distinct from the plain `schedule` option. It is
-/// appended AFTER `schedule` and shown only when
-/// [`crate::features::show_issue_dispatch_authoring`] is true. Selecting it
-/// spawns a throwaway authoring agent seeded with
-/// [`issue_dispatch_authoring_seed_prompt`](crate::authoring_seeds::issue_dispatch_authoring_seed_prompt), which calls `schedule add --repo …`.
-const ISSUE_DISPATCH_MODE_NAME: &str = "schedule: issues";
-
 /// PRD #170 round 2 (reviewer finding 1): the fallback agent command for a
 /// scheduled-task authoring session when no `default_command` is configured. The
 /// Command field is free-text (the clickable preset picker is gone), so only this
@@ -655,7 +651,7 @@ fn resolve_authoring_command(default_command: &str) -> String {
 }
 
 /// PRD #220: display name of the built-in "dispatcher" option in the new-pane
-/// Mode cycler — appended after `schedule: issues`. Selecting it opens a
+/// Mode cycler — appended after `schedule`. Selecting it opens a
 /// dispatcher tab: an ordinary agent that additionally knows the
 /// `dot-agent-deck dispatch <name>` verb.
 const DISPATCHER_MODE_NAME: &str = "dispatcher";
@@ -667,8 +663,6 @@ const DISPATCHER_MODE_NAME: &str = "dispatcher";
 enum BuiltinOption {
     /// PRD #127: author a scheduled task.
     Schedule,
-    /// PRD #120: author an issue-dispatch scheduled task (experimental-gated).
-    IssueDispatch,
     /// PRD #220: an agent that knows the `dispatch` verb.
     Dispatcher,
 }
@@ -679,7 +673,6 @@ impl BuiltinOption {
     fn name(self) -> &'static str {
         match self {
             Self::Schedule => SCHEDULE_MODE_NAME,
-            Self::IssueDispatch => ISSUE_DISPATCH_MODE_NAME,
             Self::Dispatcher => DISPATCHER_MODE_NAME,
         }
     }
@@ -689,7 +682,6 @@ impl BuiltinOption {
     fn authoring_kind(self) -> crate::authoring_seeds::AuthoringKind {
         match self {
             Self::Schedule => crate::authoring_seeds::AuthoringKind::Schedule,
-            Self::IssueDispatch => crate::authoring_seeds::AuthoringKind::ScheduleIssues,
             Self::Dispatcher => crate::authoring_seeds::AuthoringKind::Dispatcher,
         }
     }
@@ -802,17 +794,6 @@ fn build_schedule_authoring_seed(
     working_dir: &std::path::Path,
 ) -> String {
     crate::authoring_seeds::compose_schedule_seed(existing, working_dir)
-}
-
-/// PRD #120: build the issue-dispatch authoring seed (base
-/// [`issue_dispatch_authoring_seed_prompt`](crate::authoring_seeds::issue_dispatch_authoring_seed_prompt) + the picked dir as the workspace
-/// `working_dir` DEFAULT). Like the plain-schedule seed, the picked directory is
-/// appended so the agent's `schedule add --repo …` naturally targets it unless
-/// the user names another. There is no Edit variant — the manager's Add/Edit is
-/// the plain-schedule door; issue-dispatch authoring is created fresh from the
-/// new-pane cycler only.
-fn build_issue_dispatch_authoring_seed(working_dir: &std::path::Path) -> String {
-    crate::authoring_seeds::compose_issue_dispatch_seed(working_dir)
 }
 
 /// The default read/write deadline on the sync one-shot daemon queries below.
@@ -1164,19 +1145,14 @@ struct NewPaneFormState {
     command: String,
     // Mode-row selection fields. Issue #1199: the row is `No mode`, then one
     // chip per orchestration, then the built-in options ([`BuiltinOption`]) —
-    // `schedule`, the flag-gated `schedule: issues`, and `dispatcher`.
+    // `schedule` and `dispatcher`.
     orchestrations: Vec<OrchestrationConfig>,
-    /// PRD #120: snapshot of [`crate::features::show_issue_dispatch_authoring`]
-    /// taken at form-construction time (the input seam). When true the cycler
-    /// offers the `schedule: issues` option after `schedule`; when false it is
-    /// hidden and the cycler shape is byte-for-byte the pre-feature baseline.
-    show_issue_dispatch: bool,
     /// PRD #220: when true the cycler offers the `dispatcher` option after
-    /// `schedule: issues`. True for the ordinary `Ctrl+n` form (the feature has
+    /// `schedule`. True for the ordinary `Ctrl+n` form (the feature has
     /// graduated out of the experimental flag); false only for the mode-locked
     /// form, which renders no cycler at all.
     show_dispatcher: bool,
-    selection_index: usize, // 0 = "No mode", 1..=O = orchestrations, then "schedule" [, "schedule: issues"] [, "dispatcher"]
+    selection_index: usize, // 0 = "No mode", 1..=O = orchestrations, then "schedule" [, "dispatcher"]
     has_mode_field: bool,
     focused: FormField,
     /// PRD #170 (unify): when `true` the form is MODE-LOCKED to schedule
@@ -1261,10 +1237,6 @@ impl NewPaneFormState {
             name,
             command,
             orchestrations,
-            // PRD #120: gate at the input seam (CLAUDE.md #9) — snapshot the
-            // render wrapper once at construction so the count/name/cycler-cap
-            // all observe one consistent value.
-            show_issue_dispatch: crate::features::show_issue_dispatch_authoring(),
             // PRD #220: GRADUATED — the `dispatcher` option is offered to everyone.
             // It shipped behind `features::show_dispatcher()`; that wrapper is gone
             // and this branch is inlined (CLAUDE.md #9). The field itself stays,
@@ -1349,7 +1321,7 @@ impl NewPaneFormState {
     ///
     /// Landing on an orchestration suggests the next free
     /// `<folder>-orchestrator-N`; landing on anything else (No mode, the
-    /// built-in `schedule` / `schedule: issues` / `dispatcher` options) restores [`Self::name_prefill`], the directory
+    /// built-in `schedule` / `dispatcher` options) restores [`Self::name_prefill`], the directory
     /// basename the form opened with.
     ///
     /// **Both directions matter.** This used to apply the suggestion and
@@ -1449,10 +1421,6 @@ impl NewPaneFormState {
             name: SCHEDULE_MODE_NAME.to_string(),
             command,
             orchestrations: Vec::new(),
-            // PRD #120: the manager's mode-locked form is plain-schedule authoring
-            // only — the issue-dispatch option lives on the `Ctrl+n` cycler, and
-            // the locked form hides the cycler entirely, so it never appears here.
-            show_issue_dispatch: false,
             show_dispatcher: false,
             selection_index: 0,
             has_mode_field: true,
@@ -1479,23 +1447,15 @@ impl NewPaneFormState {
     }
 
     /// Cycler index of the built-in "schedule" authoring option — after the
-    /// project's orchestrations (PRD #120: the optional `schedule: issues`
-    /// option, when shown, follows it).
+    /// project's orchestrations.
     fn schedule_index(&self) -> usize {
         1 + self.orchestrations.len()
     }
 
-    /// PRD #120: cycler index of the flag-gated `schedule: issues` option —
-    /// appended directly after `schedule`. Only meaningful when
-    /// `show_issue_dispatch` is true.
-    fn issue_dispatch_index(&self) -> usize {
-        self.schedule_index() + 1
-    }
-
     /// PRD #220: cycler index of the dispatcher option — appended after
-    /// `schedule: issues`. Only meaningful when `show_dispatcher` is true.
+    /// `schedule`. Only meaningful when `show_dispatcher` is true.
     fn dispatcher_index(&self) -> usize {
-        self.issue_dispatch_index() + if self.show_issue_dispatch { 1 } else { 0 }
+        self.schedule_index() + 1
     }
 
     /// Whether the built-in "schedule" authoring option is currently selected.
@@ -1503,18 +1463,13 @@ impl NewPaneFormState {
         self.selection_index == self.schedule_index()
     }
 
-    /// PRD #120: whether the flag-gated `schedule: issues` option is selected.
-    fn is_issue_dispatch_selected(&self) -> bool {
-        self.show_issue_dispatch && self.selection_index == self.issue_dispatch_index()
-    }
-
     /// PRD #220: whether the dispatcher option is selected.
     fn is_dispatcher_selected(&self) -> bool {
         self.show_dispatcher && self.selection_index == self.dispatcher_index()
     }
 
-    /// PRD #120: whether the current selection is a throwaway authoring option
-    /// (plain `schedule` OR `schedule: issues`). Drives the shared
+    /// Whether the current selection is a throwaway authoring option (the
+    /// `schedule` one). Drives the
     /// "↳ authoring (one-off)" hint + its reserved render row.
     ///
     /// PRD #220: `dispatcher` is deliberately NOT a member. The schedule options
@@ -1525,17 +1480,13 @@ impl NewPaneFormState {
     /// `build_new_pane_request`), it is not a throwaway one. Labelling it
     /// "authoring (one-off)" told the user the opposite.
     fn is_authoring_selected(&self) -> bool {
-        self.is_schedule_selected() || self.is_issue_dispatch_selected()
+        self.is_schedule_selected()
     }
 
     fn mode_option_count(&self) -> usize {
         // +1 for the built-in "schedule" authoring option appended at the end,
-        // +1 more for the flag-gated "schedule: issues" option when shown,
         // +1 more for the dispatcher option (PRD #220).
-        1 + self.orchestrations.len()
-            + 1
-            + if self.show_issue_dispatch { 1 } else { 0 }
-            + if self.show_dispatcher { 1 } else { 0 }
+        1 + self.orchestrations.len() + 1 + if self.show_dispatcher { 1 } else { 0 }
     }
 
     fn select_next_mode(&mut self) {
@@ -1558,11 +1509,9 @@ impl NewPaneFormState {
     /// modal title (`New Agent — <name> mode`) and the spawn read.
     fn selected_builtin(&self) -> Option<BuiltinOption> {
         // PRD #220: the dispatcher — checked first since it is appended after
-        // the schedule options in the cycler.
+        // the schedule option in the cycler.
         if self.is_dispatcher_selected() {
             Some(BuiltinOption::Dispatcher)
-        } else if self.is_issue_dispatch_selected() {
-            Some(BuiltinOption::IssueDispatch)
         } else if self.is_schedule_selected() {
             Some(BuiltinOption::Schedule)
         } else {
@@ -1592,9 +1541,6 @@ impl NewPaneFormState {
             } else {
                 format!("Orch: {name}")
             }
-        } else if self.show_issue_dispatch && idx == self.issue_dispatch_index() {
-            // PRD #120: the flag-gated issue-dispatch authoring option.
-            ISSUE_DISPATCH_MODE_NAME.to_string()
         } else if self.show_dispatcher && idx == self.dispatcher_index() {
             // PRD #220: the dispatcher mode.
             DISPATCHER_MODE_NAME.to_string()
@@ -1794,9 +1740,9 @@ fn orchestrator_remit_pane_latest_compacting<'a>(
 /// SessionStatus::Idle` regardless of cause, so `status` alone can't
 /// distinguish "just cleared" from any other route to `Idle`. The caller
 /// edge-detects by comparing this timestamp against the last one it already
-/// reacted to (`UiState::orchestration_remit_clear_reasserted_at`), exactly
-/// the way `orchestration_remit_compacting`'s membership check edge-detects
-/// the boolean level above.
+/// reacted to (`OrchestrationTabUi::remit_clear_reasserted_at`), exactly
+/// the way `OrchestrationTabUi::remit_compacting` edge-detects the boolean
+/// level above.
 ///
 /// Scoped to Claude Code only: the check is on the EVENT's own `agent_type`,
 /// not the session's — a session's `agent_type` is set once from its first
@@ -1864,8 +1810,9 @@ fn submit_debounce_duration(
 }
 
 /// The minimum interval between successive `prepare_orchestrator_prompt`
-/// attempts for the SAME unreacted `/clear` edge
-/// (`UiState::orchestration_remit_clear_retry_at`). Only needs to be large
+/// attempts for the SAME unanswered compaction or `/clear`
+/// (`OrchestrationTabUi::remit_compacting_retry_at`,
+/// `OrchestrationTabUi::remit_clear_retry_at`). Only needs to be large
 /// enough to turn a ~62 Hz render-loop hot spin into an occasional retry —
 /// this is not meant to add real user-visible latency to the re-arm, just to
 /// bound a persistent-failure retry rate.
@@ -1963,6 +1910,92 @@ struct PendingTrustRestore {
     view: crate::project_trust::ProjectTrustView,
 }
 
+/// Issue #797: what the deck keeps for one orchestration tab, in
+/// [`UiState::orchestration_tabs`]. Closing the tab removes the whole entry
+/// ([`UiState::forget_closed_orchestration_tabs`]), so a field added here is
+/// forgotten with the tab without its author doing anything.
+#[derive(Debug, Default)]
+struct OrchestrationTabUi {
+    /// The start-role prompt in the tab's `orchestrator_prompt` has been
+    /// handed to the start role's inbox (`finalize_orchestrator_prompt`); a
+    /// re-arm clears it so the prompt it puts back is posted.
+    prompted: bool,
+    /// Issue #554: the tab was rebuilt from a daemon whose role metadata no
+    /// longer matches the project config (see
+    /// [`orchestration_config_drift_warning`]). Its tab-strip label carries
+    /// [`CONFIG_DRIFT_TAB_MARKER`] for as long as the tab lives.
+    config_drift: bool,
+    /// The start-role pane's current compaction has been answered: re-armed,
+    /// refused by the trust gate, or left to the daemon or to Pi. The render
+    /// loop runs at ~62 Hz and may see the same `Compacting` status for many
+    /// consecutive frames, so this edge-triggers the re-arm: once per
+    /// compaction rather than once per frame. Cleared the moment the status
+    /// is next observed as anything else, which re-arms detection for a later
+    /// compaction. Left unset while the re-arm is only blocked for now (a
+    /// prompt not yet posted, a role file that could not be written, the
+    /// retry floor), so a later frame retries it (issue #797).
+    remit_compacting: bool,
+    /// Issue #797: a compaction was seen and not answered yet. Kept so the
+    /// re-arm retries it after the pane's status has left `Compacting` and its
+    /// event has left `recent_events` (50 later events push it out while a
+    /// re-arm stays blocked), until it is answered.
+    remit_compaction_pending: bool,
+    /// PRD #82: the timestamp of the newest `Compacting` event on the start
+    /// role's pane that the compaction re-arm has already answered. The status
+    /// can be `Compacting` for less than a frame — OpenCode 1.x reports the
+    /// session busy within milliseconds of the compaction starting (measured
+    /// on 1.19.5) — so the loop also reads the event itself, and this keeps
+    /// one event from counting twice.
+    remit_compacting_event_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Issue #797: the last `Instant` the compaction re-arm tried to publish a
+    /// role file for a compaction it has not answered yet, which bounds the
+    /// RATE of retrying a persistently failing write to once per
+    /// [`CLEAR_REASSERT_RETRY_FLOOR`], as [`Self::remit_clear_retry_at`] does
+    /// for `/clear`. Cleared once the compaction is answered.
+    remit_compacting_retry_at: Option<std::time::Instant>,
+    /// The timestamp of the most recent clear-originated `SessionStart` the
+    /// re-arm has already answered on the start-role pane. A `SessionStart` is
+    /// a point-in-time event, not a persisted status like `Compacting`, so
+    /// there is no level to track the way [`Self::remit_compacting`] does —
+    /// this instead records the IDENTITY of the last answered event
+    /// (`orchestrator_remit_pane_latest_clear_session_start`'s return value),
+    /// so the render loop fires the re-arm once per observed `/clear`, not once
+    /// per frame the same event stays within `SessionState::recent_events`'s
+    /// retained window.
+    remit_clear_reasserted_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Issue #797: the newest `/clear` seen and not answered yet, as
+    /// [`Self::remit_compaction_pending`] is for a compaction: the re-arm
+    /// retries it after its event has left `recent_events`.
+    remit_clear_pending: Option<chrono::DateTime<chrono::Utc>>,
+    /// The wall-clock moment a re-arm loop FIRST evaluated this tab — set
+    /// once, lazily, and never advanced afterward. Guards against a compaction
+    /// or `/clear` that predates the tab's own lifetime: not reachable today
+    /// (reconnect hydration seeds empty `recent_events`, and `SessionSnapshot`
+    /// carries no event history), but forecloses the risk for if
+    /// `SessionSnapshot` ever grows one.
+    remit_tab_anchor_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// The last `Instant` the `/clear` re-arm tried to publish a role file for
+    /// a `/clear` it has not answered yet. Deliberately separate from
+    /// [`Self::remit_clear_reasserted_at`], which records only an ANSWERED
+    /// `/clear`: this one bounds the RATE of a persistently failing attempt
+    /// (deleted/unmounted cwd, read-only fs, disk full), which would otherwise
+    /// retry the write on the render thread every frame for as long as the
+    /// triggering event stays inside the pane's `recent_events` window. It
+    /// floors the rate of retrying, not the duration, so a transient failure
+    /// still recovers once the floor next elapses. Cleared once the `/clear`
+    /// is answered.
+    remit_clear_retry_at: Option<std::time::Instant>,
+}
+
+impl OrchestrationTabUi {
+    /// The `/clear` at `at` is answered: never re-armed for again.
+    fn settle_clear(&mut self, at: chrono::DateTime<chrono::Utc>) {
+        self.remit_clear_reasserted_at = Some(at);
+        self.remit_clear_pending = None;
+        self.remit_clear_retry_at = None;
+    }
+}
+
 struct UiState {
     mode: UiMode,
     /// PRD #113: the Dashboard's selection is active/inactive. `Some(i)` paints
@@ -2014,6 +2047,11 @@ struct UiState {
     /// to the daemon, with the orchestration's name for the status line.
     /// [`poll_trust_requests`] sends them.
     trust_request_denials: Vec<(u64, String, String)>,
+    /// Issue #2511: how many requests wait unshown because another dialog
+    /// (or a held restore) holds their review back, for the footer's
+    /// "approval waiting" badge. `0` when none waits, when the deck is free
+    /// for them, and while a review is open.
+    trust_requests_held: usize,
     /// PRD #1666 part 2 (G-fix7e): where this frame drew the restart notice's
     /// rows, if it drew them ([`render_bottom_bar`]), so a modal overlay is
     /// laid out above them rather than over them ([`overlay_area`]).
@@ -2190,6 +2228,12 @@ struct UiState {
     /// if `Ctrl+C` took the deck to the quit dialog, so the upgrade key
     /// reopens it on the same run.
     upgrade_dialog: Option<crate::upgrade_dialog::UpgradeDialog>,
+    /// Issue #1600: the open Upgrade all daemons dialog and the work behind
+    /// it. Kept while its upgrades run, so the key reopens the same run.
+    upgrade_all: Option<(
+        crate::upgrade_all_dialog::UpgradeAllDialog,
+        crate::upgrade_all_dialog::Job,
+    )>,
     /// Issue #1635: the upgrade that put this TUI's own copy's newer build on
     /// disk, kept until the TUI restarts: that copy is no longer offered, and
     /// the badge says to restart when nothing else is behind.
@@ -2200,32 +2244,8 @@ struct UiState {
     /// Issue #1635: a dialog that ran an upgrade was closed, so the next frame
     /// starts a fresh release check.
     upgrade_recheck: bool,
-    /// The command-entry lock: while engaged, a keystroke aimed at a focused
-    /// NON-orchestrator role pane of an Orchestration tab is dropped instead of
-    /// reaching that pane's PTY (see [`gate_pane_input_key`]), and the deck
-    /// steers focus itself (see the auto-focus chain in the render loop).
-    /// Toggled by `Ctrl+E` from command mode. **Locked by default** — a lock
-    /// you must remember to engage protects nothing.
-    ///
-    /// Deck-global, deliberately: it describes how someone is working right
-    /// now, not which tab they happened to open. A per-tab lock means unlocking has to
-    /// be repeated in every Orchestration tab, with nothing on screen saying
-    /// why the state set moments ago does not apply here.
-    ///
-    /// What is deck-global is WHERE the value lives, not how far it reaches:
-    /// the gate still matches only [`Tab::Orchestration`], so the Dashboard is
-    /// never gated whatever this says. Not persisted — every
-    /// deck starts locked.
-    command_entry_locked: bool,
     /// Warnings collected during session save/restore, flushed after terminal restore.
     session_warnings: Vec<String>,
-    /// Issue #554: orchestration tabs rebuilt from a daemon whose role metadata
-    /// no longer matches the project config (see
-    /// [`orchestration_config_drift_warning`]). Their tab-strip label carries
-    /// [`CONFIG_DRIFT_TAB_MARKER`] for as long as the tab lives. Keyed by
-    /// [`TabId`], which `TabManager` allocates monotonically and never reuses,
-    /// so an entry left behind by a closed tab can never mark a later one.
-    config_drift_tabs: HashSet<TabId>,
     /// Issue #1199: project directories whose leftover `[[modes]]` block the
     /// user has already been warned about this session, so reopening the New
     /// Agent form in the same directory does not repeat the warning.
@@ -2375,79 +2395,12 @@ struct UiState {
     /// managed agent(s) will be terminated..."); the daemon's own
     /// registry is authoritative for the actual termination.
     stop_confirm_agent_count: usize,
-    /// Orchestration tab IDs whose start-role prompt has already been injected.
-    orchestration_prompted: HashSet<TabId>,
-    /// Orchestration tab IDs whose start-role pane is currently (as of the
-    /// last frame checked) observed `Compacting`. Edge-triggers the remit
-    /// re-assertion — present means "already re-armed for this compaction
-    /// streak", so the render loop, which runs at ~62 Hz and may see the
-    /// same `Compacting` status for many consecutive frames, fires the
-    /// re-arm exactly once per streak rather than once per frame. Removed
-    /// the moment the status is next observed as anything else, which
-    /// re-arms detection for a possible later compaction.
-    orchestration_remit_compacting: HashSet<TabId>,
-    /// PRD #82: for each orchestration tab, the timestamp of the newest
-    /// `Compacting` event on its start-role pane that the compaction re-arm
-    /// has already counted. The status can be `Compacting` for less than a
-    /// frame — OpenCode 1.x reports the session busy within milliseconds of
-    /// the compaction starting (measured on 1.19.5) — so the loop also reads
-    /// the event itself, and this keeps one event from counting twice.
-    orchestration_remit_compacting_event_at: HashMap<TabId, chrono::DateTime<chrono::Utc>>,
-    /// For each orchestration tab, the timestamp of the most recent
-    /// clear-originated `SessionStart` the remit re-arm loop has already
-    /// reacted to on the start-role pane, if any. A `SessionStart` is a
-    /// point-in-time event, not a persisted status like `Compacting`, so
-    /// there is no boolean level to track here the way
-    /// `orchestration_remit_compacting` does — this instead records the
-    /// IDENTITY of the last reacted-to event
-    /// (`orchestrator_remit_pane_latest_clear_session_start`'s return
-    /// value) so the render loop, running at ~62 Hz, fires the re-arm
-    /// exactly once per observed `/clear`, not once per frame the same
-    /// event remains within `SessionState::recent_events`'s retained
-    /// window. A missing entry means "never reacted for this tab"; an
-    /// entry is only ever inserted, never removed (`TabId` is never reused).
-    orchestration_remit_clear_reasserted_at: HashMap<TabId, chrono::DateTime<chrono::Utc>>,
-    /// The wall-clock moment the `/clear` re-arm loop FIRST evaluated this
-    /// tab — set once, lazily, the first time the loop sees a given
-    /// `TabId`, and never advanced afterward. Guards against a
-    /// `latest_clear` that predates this tab's own lifetime: not reachable
-    /// today (reconnect hydration seeds empty `recent_events`, and
-    /// `SessionSnapshot` carries no event history), but forecloses the risk
-    /// pre-emptively for if `SessionSnapshot` ever grows one. Append-only:
-    /// it never moves once set, so a re-arm cannot shift it forward.
-    orchestration_remit_clear_tab_anchor_at: HashMap<TabId, chrono::DateTime<chrono::Utc>>,
-    /// The last `Instant` the `/clear` re-arm loop attempted
-    /// `prepare_orchestrator_prompt` for a `latest_clear` edge it has not
-    /// yet reacted to. Deliberately separate from
-    /// `orchestration_remit_clear_reasserted_at` (which only ever records a
-    /// SUCCESSFUL reaction, or a permanent exclusion) — this one exists
-    /// purely to bound the RATE of a persistently failing attempt
-    /// (deleted/unmounted cwd, read-only fs, disk full), which would
-    /// otherwise retry `create_dir_all` + `fs::write` on the render thread
-    /// every frame (~62 Hz) for as long as the triggering event stays
-    /// inside the pane's `recent_events` window. The "don't silently drop
-    /// it forever" property is preserved — this floors the RATE of
-    /// retrying, not the DURATION, so a transient failure still recovers
-    /// once the floor next elapses. Removed once the edge is reacted to
-    /// (success or permanent exclusion), so a later `/clear` isn't
-    /// gratuitously throttled by a stale entry — but that cleanup only
-    /// runs while `latest_clear` is still `Some`. If the triggering event
-    /// ages out of `recent_events` (or is filtered by the tab anchor)
-    /// while a retry entry is outstanding, `latest_clear` goes `None`, the
-    /// whole gate stops running for that tab, and the entry is simply left
-    /// behind. Harmless: the next edge's floor check compares against that
-    /// long-past `Instant` and passes immediately, so the stale entry never
-    /// throttles anything — it just isn't removed.
-    orchestration_remit_clear_retry_at: HashMap<TabId, std::time::Instant>,
-    /// Orchestration tab IDs whose start-role prompt was permanently
-    /// abandoned — the daemon refused its post (`abandon_orchestrator_prompt`).
-    /// Once a tab is in this set the remit re-arm gate below must never fire
-    /// for it again: `orchestrator_prompt.is_none()` alone can't tell
-    /// "delivered" and "gave up" apart, and re-arming it would turn a refusal
-    /// into a post repeated on every compaction or `/clear`. Never
-    /// removed — bounded the same way as `orchestration_prompted` and its
-    /// siblings: `TabId` is a monotonic, never-reused `u32`.
-    orchestration_remit_abandoned: HashSet<TabId>,
+    /// Issue #797: what the deck keeps for each orchestration tab, keyed by
+    /// [`TabId`]. Everything kept per tab lives in [`OrchestrationTabUi`], so
+    /// closing a tab forgets all of it in one removal
+    /// ([`UiState::forget_closed_orchestration_tabs`]), and a field added there
+    /// later is forgotten with the rest.
+    orchestration_tabs: HashMap<TabId, OrchestrationTabUi>,
     /// PRD #127 M3.3: schedules listed in the "Schedules" manager dialog,
     /// loaded from the global config when the dialog opens.
     scheduled_tasks: Vec<config::ScheduledTask>,
@@ -2744,6 +2697,47 @@ struct TextSelection {
 }
 
 impl UiState {
+    #[cfg(test)]
+    fn has_orchestration_tab_state(&self, id: TabId) -> bool {
+        self.orchestration_tabs.contains_key(&id)
+    }
+
+    /// Issue #797: what the deck keeps for orchestration tab `id`, created
+    /// empty the first time it is asked for. Ask only for a tab that is open:
+    /// an entry for a closed tab lives until the next
+    /// [`Self::forget_closed_orchestration_tabs`].
+    fn orch_tab(&mut self, id: TabId) -> &mut OrchestrationTabUi {
+        self.orchestration_tabs.entry(id).or_default()
+    }
+
+    /// Issue #554: whether orchestration tab `id` was rebuilt from a daemon
+    /// whose role metadata no longer matches the project config.
+    fn is_config_drift_tab(&self, id: TabId) -> bool {
+        self.orchestration_tabs
+            .get(&id)
+            .is_some_and(|tab| tab.config_drift)
+    }
+
+    /// Issue #797: forget what the deck keeps for every orchestration tab that
+    /// `tab_manager` no longer holds. Called wherever a tab can close: a close
+    /// the user asked for ([`close_tab_by_index`]) and one the daemon caused
+    /// (the panes it reported gone took the tab with them). `TabId` is never
+    /// reused, so nothing kept for a closed tab could ever apply to another.
+    fn forget_closed_orchestration_tabs(&mut self, tab_manager: &TabManager) {
+        if self.orchestration_tabs.is_empty() {
+            return;
+        }
+        let open: HashSet<TabId> = tab_manager
+            .tabs()
+            .iter()
+            .filter_map(|tab| match tab {
+                Tab::Orchestration { id, .. } => Some(*id),
+                Tab::Dashboard { .. } => None,
+            })
+            .collect();
+        self.orchestration_tabs.retain(|id, _| open.contains(id));
+    }
+
     fn new(config: DashboardConfig, keybindings: KeybindingConfig) -> Self {
         Self {
             mode: UiMode::Normal,
@@ -2759,6 +2753,7 @@ impl UiState {
             trust_requests_seen: std::collections::BTreeSet::new(),
             trust_request_retry_at: None,
             trust_request_denials: Vec::new(),
+            trust_requests_held: 0,
             restart_notice_area: None,
             confirm_choices_drawn: None,
             confirm_drawing: None,
@@ -2800,12 +2795,11 @@ impl UiState {
             question_notified: HashSet::new(),
             upgrade_check: None,
             upgrade_dialog: None,
+            upgrade_all: None,
             upgrade_installed: None,
             upgrade_results: None,
             upgrade_recheck: false,
-            command_entry_locked: true,
             session_warnings: Vec::new(),
-            config_drift_tabs: HashSet::new(),
             legacy_modes_warned_dirs: HashSet::new(),
             session_snapshot_write_failed: false,
             selection: None,
@@ -2831,13 +2825,7 @@ impl UiState {
             close_confirm_target: None,
             stop_confirm_selected: 0,
             stop_confirm_agent_count: 0,
-            orchestration_prompted: HashSet::new(),
-            orchestration_remit_compacting: HashSet::new(),
-            orchestration_remit_compacting_event_at: HashMap::new(),
-            orchestration_remit_clear_reasserted_at: HashMap::new(),
-            orchestration_remit_clear_tab_anchor_at: HashMap::new(),
-            orchestration_remit_clear_retry_at: HashMap::new(),
-            orchestration_remit_abandoned: HashSet::new(),
+            orchestration_tabs: HashMap::new(),
             // next_delivery_seq removed (PRD #20 finding #3): delivery ids are now
             // minted globally unique via `mint_delivery_id`.
             scheduled_tasks: Vec::new(),
@@ -3428,7 +3416,7 @@ fn surface_orchestration_config_drift(ui: &mut UiState, tab: Option<&Tab>, warni
     let file = crate::project_config::CONFIG_FILE_NAME;
     let marked_this_tab = match tab {
         Some(Tab::Orchestration { id, .. }) => {
-            ui.config_drift_tabs.insert(*id);
+            ui.orch_tab(*id).config_drift = true;
             true
         }
         _ => false,
@@ -4328,22 +4316,19 @@ fn replace_orchestration_context_path(
 /// Abandon an orchestrator role prompt the daemon refused to post — clear its
 /// prompt (so the render-loop gate stops re-entering) and surface `msg`.
 ///
-/// Inserting `tab_id` into `orchestration_remit_abandoned` here is
-/// load-bearing — it's what makes an abandoned delivery PERMANENTLY
-/// ineligible for the remit re-arm gate in the main render loop, rather than
-/// posted again on the next compaction or `/clear`. Do not remove this insert as a "symmetry
-/// cleanup": once a tab id is in this set it is meant to stay there for the
-/// tab's whole lifetime, by design — that permanence is what bounds the
-/// retry chain.
+/// It abandons this delivery and nothing more (issue #797): the next
+/// compaction or `/clear` on the start role re-arms the role as it would after
+/// a delivery that succeeded. That cannot become a retry loop: each re-arm
+/// answers one compaction or one `/clear`, and the edge state that records it
+/// is set before the post is attempted, so a refused post is retried only by a
+/// later trigger.
 fn abandon_orchestrator_prompt(
     ui: &mut UiState,
-    tab_id: TabId,
     orchestrator_prompt: &mut Option<String>,
     now: std::time::Instant,
     msg: String,
 ) {
     *orchestrator_prompt = None;
-    ui.orchestration_remit_abandoned.insert(tab_id);
     ui.status_message = Some((msg, now));
 }
 
@@ -4360,7 +4345,381 @@ fn finalize_orchestrator_prompt(
     *orchestrator_prompt = None;
     role_statuses[start_role_index] =
         next_start_role_status_after_delivery(role_statuses[start_role_index]);
-    ui.orchestration_prompted.insert(tab_id);
+    ui.orch_tab(tab_id).prompted = true;
+}
+
+/// Re-arm each orchestration tab's start-role prompt after a compaction or a
+/// `/clear` on its start role, then post every prompt not yet handed over to
+/// that role's inbox (`post_orchestrator_prompt`). Called once per frame from
+/// the render loop; a function of its own so the re-arm rules can be driven
+/// frame by frame from unit tests (issue #797).
+fn drive_orchestrator_remits(
+    ui: &mut UiState,
+    pane: &dyn PaneController,
+    tab_manager: &mut TabManager,
+    snapshot: &AppState,
+    orch_now: std::time::Instant,
+) {
+    // The orchestrator's remit is delivered once at spawn and never
+    // re-asserted, so role adherence decays across a long, compacted
+    // session — worst exactly when the roles matter most. On the frame
+    // the START ROLE's own pane is FIRST observed `Compacting` (an
+    // edge, not a level — see `OrchestrationTabUi::remit_compacting`'s doc
+    // comment, since this loop runs every frame at ~62 Hz and the
+    // status can stay `Compacting` for many consecutive frames), re-arm
+    // exactly the gate the spawn-time seed uses: put the pointer text
+    // back into `orchestrator_prompt` and clear the tab's `prompted`
+    // so the delivery loop directly below
+    // posts it again through `post_orchestrator_prompt` — never a second
+    // delivery path. Scoped to the start role only: only
+    // `role_pane_ids[start_role_index]` is ever consulted, so a
+    // non-start role's compaction is invisible here.
+    for tab in tab_manager.tabs_mut() {
+        if let Tab::Orchestration {
+            id,
+            role_pane_ids,
+            start_role_index,
+            orchestrator_prompt,
+            config,
+            cwd,
+            context_path,
+            context_recorded_by_daemon,
+            ..
+        } = tab
+        {
+            let start_pane_id = role_pane_ids[*start_role_index].clone();
+            // Order-independent lookup — see
+            // `orchestrator_remit_pane_is_compacting`'s doc comment for
+            // why `.find()` over `snapshot.sessions.values()` was wrong.
+            let compacting_now =
+                orchestrator_remit_pane_is_compacting(snapshot.sessions.values(), &start_pane_id);
+            // PRD #82: or a `Compacting` event this tab has not counted
+            // yet, whose status the pane may already have left. Events
+            // older than the tab (the anchor the `/clear` loop below uses)
+            // are not this tab's to answer.
+            let tab_anchor = *ui
+                .orch_tab(*id)
+                .remit_tab_anchor_at
+                .get_or_insert_with(Utc::now);
+            let compacting_event = orchestrator_remit_pane_latest_compacting(
+                snapshot.sessions.values(),
+                &start_pane_id,
+            )
+            .filter(|at| *at >= tab_anchor);
+            let unseen_event = compacting_event
+                .filter(|at| ui.orch_tab(*id).remit_compacting_event_at != Some(*at));
+            let is_compacting = compacting_now || unseen_event.is_some();
+            let tab_ui = ui.orch_tab(*id);
+            let record_event = |tab_ui: &mut OrchestrationTabUi| {
+                if let Some(at) = compacting_event {
+                    tab_ui.remit_compacting_event_at = Some(at);
+                }
+            };
+            if !is_compacting {
+                tab_ui.remit_compacting = false;
+                record_event(tab_ui);
+                // Issue #797: a compaction still unanswered is retried after
+                // its status and its event are gone (the event can leave
+                // `recent_events` while the re-arm is blocked).
+                if !tab_ui.remit_compaction_pending {
+                    continue;
+                }
+            } else if tab_ui.remit_compacting {
+                // This compaction is answered already.
+                record_event(tab_ui);
+                continue;
+            }
+            // Eligibility does not require the tab to be marked prompted: only
+            // this function's own delivery path marks it, which a warm-daemon
+            // reattach (`TabManager::open_orchestration_tab_with_existing_role_panes`,
+            // `orchestrator_prompt: None` from construction — never replay on
+            // reconnect) never reaches, so the re-arm could never pass for the
+            // long-lived, detach/reattach sessions this feature targets.
+            //
+            // A prompt still set is one `post_orchestrator_prompt` has not
+            // handed over yet, so a re-arm waits for it.
+            let no_delivery_pending = orchestrator_prompt.is_none();
+
+            // Pi start roles are excluded on purpose: a Pi start role's
+            // context is seeded at spawn (`AgentSpawnOptions::seed`, PRD
+            // #201) rather than posted from this loop, and is not reasserted
+            // here.
+            let start_role_is_pi = config
+                .roles
+                .get(*start_role_index)
+                .map(|r| AgentType::from_command(Some(&r.command)) == Some(AgentType::Pi))
+                .unwrap_or(false);
+
+            // Issue #797: a re-arm that failed to publish (the project
+            // cannot take the role file: a deleted or unmounted cwd, a
+            // read-only filesystem, a full disk) is retried, but at most once
+            // per floor, so a persistent failure does not retry the write on
+            // every frame (~62 Hz). The `/clear` loop below bounds its retries
+            // the same way.
+            let retry_floor_ok = tab_ui.remit_compacting_retry_at.is_none_or(|last| {
+                orch_now.saturating_duration_since(last) >= CLEAR_REASSERT_RETRY_FLOOR
+            });
+
+            // PRD #82: the daemon re-arms an orchestration whose context file
+            // it records, attached client or not; re-arming it here as well
+            // would send the coordinator its role twice. Asked once nothing
+            // else holds this compaction back, and never waited on.
+            let owner = if no_delivery_pending && retry_floor_ok && !start_role_is_pi {
+                orchestrator_rearm_owner(*context_recorded_by_daemon, pane, &start_pane_id)
+            } else {
+                RearmOwner::Tui
+            };
+            let settled = if owner == RearmOwner::Asking {
+                // The daemon has not said yet; the compaction stays
+                // unanswered (pending) until it has.
+                false
+            } else if start_role_is_pi || owner == RearmOwner::Daemon {
+                // Not this TUI's to answer, now or later.
+                true
+            } else if !no_delivery_pending || !retry_floor_ok {
+                // Issue #797: blocked for now, so a later frame retries this
+                // same compaction instead of dropping its re-assertion until
+                // the next one.
+                false
+            } else if !rearm_trust_gate(ui, pane, config, cwd) {
+                // PRD #1885: not the approved text (a warm reattach adopted
+                // `config` from the file without a trust check), and the gate
+                // said why. This compaction is settled — retrying it every
+                // frame would only repeat the refusal.
+                true
+            } else {
+                ui.orch_tab(*id).remit_compacting_retry_at = Some(orch_now);
+                // Re-run the spawn-time write-then-point pair instead of
+                // injecting the bare pointer constant, so a re-assertion (a)
+                // verifies the context file exists before claiming delivery,
+                // and (b) refreshes it from the tab's own `cwd`/`config`
+                // rather than trusting a file some other process may have
+                // pruned or a relative path the agent will resolve from
+                // wherever it has since `cd`'d to.
+                //
+                // `reassert_orchestrator_prompt`, not
+                // `prepare_orchestrator_prompt(config, cwd, None)` directly:
+                // the latter unconditionally wipes any `## Your task` section
+                // already on disk, which for a `dispatch --task` orchestration
+                // (`src/spawn.rs`) deleted an in-progress task on every
+                // compaction and told the orchestrator to wait rather than
+                // continue. The former reads that section back off the
+                // existing file first and carries it forward, falling back to
+                // the no-task behavior when there is none.
+                match reassert_orchestrator_prompt(config, cwd, context_path.as_deref()) {
+                    Some(published) => {
+                        report_rearm_without_brief(
+                            ui,
+                            &config.name,
+                            published.without_brief.as_ref(),
+                        );
+                        *orchestrator_prompt = Some(published.prompt);
+                        // Issue #1445: tell the daemon, so a TUI attaching
+                        // later re-arms from this file and the end of the
+                        // orchestration removes it.
+                        pane.report_orchestrator_context(&start_pane_id, &published.context_path);
+                        replace_orchestration_context_path(context_path, published.context_path);
+                        ui.orch_tab(*id).prompted = false;
+                        true
+                    }
+                    None => false,
+                }
+            };
+            // The event is counted either way: an unanswered compaction is
+            // carried by `remit_compaction_pending` from here on.
+            let tab_ui = ui.orch_tab(*id);
+            record_event(tab_ui);
+            if settled {
+                tab_ui.remit_compacting = is_compacting;
+                tab_ui.remit_compaction_pending = false;
+                tab_ui.remit_compacting_retry_at = None;
+            } else {
+                tab_ui.remit_compaction_pending = true;
+            }
+        }
+    }
+
+    // A second, INDEPENDENT re-arm trigger — a `/clear`-shaped
+    // `SessionStart` on the start role's own pane. Kept as its own loop
+    // and its own edge-detection state
+    // (`OrchestrationTabUi::remit_clear_reasserted_at`), deliberately not
+    // merged into the `Compacting` loop above: `Compacting` is a
+    // persisted STATUS the daemon holds until something else changes it,
+    // so `OrchestrationTabUi::remit_compacting` tracks a genuine
+    // level; a `/clear`-originated `SessionStart` is a
+    // POINT-IN-TIME event — `AppState::apply_event`'s `SessionStart` arm
+    // unconditionally sets `status = SessionStatus::Idle` regardless of
+    // cause, so there is no status value here to gate on the way
+    // `should_reassert_orchestrator_remit` does above. Reuses the exact
+    // same reset-and-redeliver sequence and eligibility rules as the
+    // compaction path (no_delivery_pending / Pi exclusion / the daemon's
+    // own re-arm / the retry floor) so both triggers feed the SAME
+    // `post_orchestrator_prompt` below — a second trigger, not a second
+    // delivery path.
+    // Wall-clock "now", captured once per frame like `orch_now` just
+    // above but on the `chrono` axis: this seeds
+    // `OrchestrationTabUi::remit_tab_anchor_at` the first frame a given
+    // `TabId` is seen, and is compared directly against `latest_clear`
+    // (both `chrono::DateTime<Utc>`) below.
+    let clear_guard_now = Utc::now();
+    for tab in tab_manager.tabs_mut() {
+        if let Tab::Orchestration {
+            id,
+            role_pane_ids,
+            start_role_index,
+            orchestrator_prompt,
+            config,
+            cwd,
+            context_path,
+            context_recorded_by_daemon,
+            ..
+        } = tab
+        {
+            let start_pane_id = role_pane_ids[*start_role_index].clone();
+            let latest_clear = orchestrator_remit_pane_latest_clear_session_start(
+                snapshot.sessions.values(),
+                &start_pane_id,
+            );
+
+            // A `latest_clear` older than this tab's own anchor moment
+            // cannot legitimately belong to it — `TabId` is fresh on
+            // every rebuild, so an event that predates the anchor can
+            // only have reached `recent_events` via daemon-side history
+            // the tab itself never produced (not reachable today:
+            // reconnect hydration seeds empty `recent_events`, and
+            // `SessionSnapshot` carries no event history — this
+            // forecloses the risk pre-emptively for if that ever
+            // changes, per the never-replay-on-reconnect design). The
+            // anchor is seeded lazily HERE, on first observation.
+            let tab_anchor = *ui
+                .orch_tab(*id)
+                .remit_tab_anchor_at
+                .get_or_insert(clear_guard_now);
+            let latest_clear = latest_clear.filter(|latest_clear| *latest_clear >= tab_anchor);
+            // Issue #797: or a `/clear` still unanswered whose event has left
+            // `recent_events` while the re-arm was blocked; the newer of the
+            // two, since one re-assertion answers both.
+            let latest_clear = latest_clear.max(ui.orch_tab(*id).remit_clear_pending);
+
+            if let Some(latest_clear) = latest_clear
+                && ui.orch_tab(*id).remit_clear_reasserted_at != Some(latest_clear)
+            {
+                // As in the compaction path: a prompt not yet posted
+                // blocks a re-arm.
+                let no_delivery_pending = orchestrator_prompt.is_none();
+
+                // Pi start roles are excluded on purpose, same reason as
+                // the compaction path: their context is seeded at spawn.
+                let start_role_is_pi = config
+                    .roles
+                    .get(*start_role_index)
+                    .map(|r| AgentType::from_command(Some(&r.command)) == Some(AgentType::Pi))
+                    .unwrap_or(false);
+
+                // A persistently failing `prepare_orchestrator_prompt`
+                // (deleted/unmounted cwd, read-only fs, disk full) must
+                // not be retried every frame at the render loop's ~62 Hz
+                // rate — bound the RATE, not the duration, of the
+                // retry. `retry_floor_ok` gates the attempt itself, so a
+                // throttled frame never touches the filesystem at all.
+                let retry_floor_ok = ui.orch_tab(*id).remit_clear_retry_at.is_none_or(|last| {
+                    orch_now.saturating_duration_since(last) >= CLEAR_REASSERT_RETRY_FLOOR
+                });
+
+                // Permanently excluded tabs are marked SEEN regardless of
+                // outcome this frame — neither condition can ever
+                // change, so there is nothing to gain by re-evaluating
+                // them on every subsequent frame this same event
+                // remains the latest one.
+                // PRD #82: as in the compaction loop above. Asked only
+                // once nothing else holds this `/clear` back, so a frame
+                // waiting on a pending prompt or the retry floor does
+                // not ask again; while the daemon has not answered, the
+                // `/clear` waits, neither answered nor marked seen.
+                let owner = if no_delivery_pending && retry_floor_ok && !start_role_is_pi {
+                    orchestrator_rearm_owner(*context_recorded_by_daemon, pane, &start_pane_id)
+                } else {
+                    RearmOwner::Tui
+                };
+                let permanently_excluded = start_role_is_pi || owner == RearmOwner::Daemon;
+                if owner == RearmOwner::Asking {
+                    // Wait for the daemon's answer.
+                } else if no_delivery_pending
+                    && !permanently_excluded
+                    && retry_floor_ok
+                    && !rearm_trust_gate(ui, pane, config, cwd)
+                {
+                    // PRD #1885: not the approved text, and the gate said
+                    // why. This `/clear` is settled — retrying it every
+                    // frame would only repeat the refusal.
+                    ui.orch_tab(*id).settle_clear(latest_clear);
+                } else if no_delivery_pending && !permanently_excluded && retry_floor_ok {
+                    ui.orch_tab(*id).remit_clear_retry_at = Some(orch_now);
+                    // See the compaction re-arm's identical comment above:
+                    // `reassert_orchestrator_prompt` reads any existing
+                    // `## Your task` section back off disk before
+                    // rewriting, so a dispatched orchestration's task
+                    // survives a `/clear` re-assertion instead of being
+                    // silently replaced with the no-task pointer.
+                    if let Some(published) =
+                        reassert_orchestrator_prompt(config, cwd, context_path.as_deref())
+                    {
+                        report_rearm_without_brief(
+                            ui,
+                            &config.name,
+                            published.without_brief.as_ref(),
+                        );
+                        *orchestrator_prompt = Some(published.prompt);
+                        // Issue #1445: as the compaction re-arm above.
+                        pane.report_orchestrator_context(&start_pane_id, &published.context_path);
+                        replace_orchestration_context_path(context_path, published.context_path);
+                        let tab_ui = ui.orch_tab(*id);
+                        tab_ui.prompted = false;
+                        tab_ui.settle_clear(latest_clear);
+                    }
+                } else if permanently_excluded {
+                    ui.orch_tab(*id).settle_clear(latest_clear);
+                }
+                // Else: blocked only by a TRANSIENT condition this frame
+                // (a prompt not yet posted, `prepare_orchestrator_prompt` failing to
+                // read the context file, or the retry floor above not
+                // having elapsed yet) — deliberately left unmarked, so a
+                // later frame retries against the SAME `latest_clear`
+                // event rather than silently dropping the re-assertion
+                // the way marking it seen here would. Kept as pending, so the
+                // retry outlives the event's stay in `recent_events`.
+                let tab_ui = ui.orch_tab(*id);
+                if tab_ui.remit_clear_reasserted_at != Some(latest_clear) {
+                    tab_ui.remit_clear_pending = Some(latest_clear);
+                }
+            }
+        }
+    }
+
+    for tab in tab_manager.tabs_mut() {
+        if let Tab::Orchestration {
+            id,
+            role_pane_ids,
+            start_role_index,
+            role_statuses,
+            orchestrator_prompt,
+            ..
+        } = tab
+            && orchestrator_prompt.is_some()
+            && !ui.orch_tab(*id).prompted
+        {
+            post_orchestrator_prompt(
+                ui,
+                pane,
+                orch_now,
+                *id,
+                role_pane_ids.as_slice(),
+                *start_role_index,
+                role_statuses.as_mut_slice(),
+                orchestrator_prompt,
+            );
+        }
+    }
 }
 
 /// PRD #1666 S5: hand an orchestration tab's start-role prompt — its role
@@ -4408,7 +4767,6 @@ fn post_orchestrator_prompt(
         }
         Err(e) => abandon_orchestrator_prompt(
             ui,
-            tab_id,
             orchestrator_prompt,
             now,
             format!("Orchestrator prompt not delivered ({e}); abandoned"),
@@ -4417,11 +4775,12 @@ fn post_orchestrator_prompt(
 }
 
 // ---------------------------------------------------------------------------
-// PRD #120: live orchestration surfacing
+// Live orchestration surfacing
 // ---------------------------------------------------------------------------
 
-/// PRD #120: build live orchestration tabs for any orchestrations the daemon
-/// spawned while this TUI is attached (the issue-dispatch path), queued by the
+/// Build live orchestration tabs for any orchestrations the daemon spawned
+/// while this TUI is attached (`dispatch --orchestration`, a scheduled fire),
+/// queued by the
 /// event subscriber into [`AppState::pending_orchestration_surfaces`].
 ///
 /// Drains the queue, attaches each role's daemon PTY, and rebuilds the
@@ -4537,6 +4896,12 @@ fn apply_pane_closure(
     let was_focused = pane.focused_pane_id().as_deref() == Some(pane_id);
     let forgot_attachment = pane.forget_pane(pane_id);
     let tab_outcome = tab_manager.forget_externally_closed_pane(pane_id);
+    if tab_outcome
+        .as_ref()
+        .is_some_and(|outcome| outcome.tab_removed)
+    {
+        ui.forget_closed_orchestration_tabs(tab_manager);
+    }
     let known = forgot_attachment
         || tab_outcome.is_some()
         || ui.pane_metadata.contains_key(pane_id)
@@ -4773,6 +5138,7 @@ fn process_restart_drops(
         if let Some(outcome) = tab_manager.forget_externally_closed_pane(pane_id) {
             left_active_tab |= outcome.tab_removed && outcome.was_active;
             if outcome.tab_removed {
+                ui.forget_closed_orchestration_tabs(tab_manager);
                 let mut st = state.blocking_write();
                 for dead in &outcome.dead_slot_pane_ids {
                     st.remove_sessions_for_pane(dead);
@@ -4946,6 +5312,7 @@ fn retire_slots_a_restart_left(
             continue;
         };
         if outcome.tab_removed {
+            ui.forget_closed_orchestration_tabs(tab_manager);
             let mut st = state.blocking_write();
             for dead in &outcome.dead_slot_pane_ids {
                 st.remove_sessions_for_pane(dead);
@@ -5027,9 +5394,9 @@ fn surface_one_orchestration(
         display_title: surface.display_title.clone(),
         // PRD #140 review, issue #868: this used to be hardcoded
         // `None` with a comment arguing it was safe because the only producer
-        // (PRD #120 issue dispatch) gives every dispatched orchestration its
-        // own git worktree, hence its own cwd, so two surfaces never shared a
-        // directory. `pane spawn` (issue #868) broke that premise — it spawns
+        // at the time (scheduled issue dispatch, since removed) gave every
+        // dispatched orchestration its own git worktree, hence its own cwd, so
+        // two surfaces never shared a directory. `pane spawn` (issue #868) broke that premise — it spawns
         // into the CALLING orchestration's own (non-unique) cwd — so the
         // daemon's `OrchestrationSurface` now carries the PRD #140 per-tab
         // token as an additive field (both producers populate it) and this
@@ -5356,7 +5723,7 @@ fn surface_one_orchestration(
             let tab = tab_manager.tabs().get(existing_tab_index);
             let already_marked = matches!(
                 tab,
-                Some(Tab::Orchestration { id, .. }) if ui.config_drift_tabs.contains(id)
+                Some(Tab::Orchestration { id, .. }) if ui.is_config_drift_tab(*id)
             );
             if !already_marked {
                 tracing::warn!(
@@ -5693,8 +6060,8 @@ pub struct NewPaneRequest {
     orchestration_config: Option<OrchestrationConfig>,
     /// PRD #127: a seed prompt for the spawned single-agent CARD, sent with the
     /// start so the daemon posts it as the pane's first inbox message. Set
-    /// for the built-in options ([`BuiltinOption`]) — schedule authoring,
-    /// issue-dispatch authoring and the dispatcher — each of which is a
+    /// for the built-in options ([`BuiltinOption`]) — schedule authoring and
+    /// the dispatcher — each of which is a
     /// dashboard card carrying its seed here.
     seed_prompt: Option<String>,
     /// Issue #1496: the authoring kind of a built-in option's card, sent with
@@ -5756,11 +6123,6 @@ pub enum Action {
     /// daemon to keep the worktree; a daemon that cannot keep it refuses and
     /// nothing is closed.
     ConfirmCloseKeepWorktree,
-    /// Toggle the deck-global command-entry lock (Ctrl+E), which decides
-    /// whether keystrokes reach a focused non-orchestrator role pane's PTY.
-    /// Only ever reaches the handler from an Orchestration tab in command mode
-    /// — [`scope_orchestration_chord`] un-resolves it everywhere else.
-    ToggleOrchestrationLock,
     /// PRD #336: toggle the orchestration sidebar/pane-column split between
     /// the default 34/66 ratio and the narrower-sidebar 25/75 (Ctrl+L). The
     /// split is global — one press applies to every orchestration tab, open or
@@ -5984,6 +6346,10 @@ pub enum Action {
     /// Issue #1635: a click on one of the upgrade dialog's buttons — mouse
     /// parity for its keys.
     UpgradeChoose(crate::upgrade_dialog::UpgradeChoice),
+    /// Issue #1600: open the Upgrade all daemons dialog (default `U`).
+    OpenUpgradeAll,
+    /// Issue #1600: a click on one of its buttons — mouse parity for its keys.
+    UpgradeAllChoose(crate::upgrade_all_dialog::Choice),
     /// PRD #127 finding #4: the manager dialog's `[Add]` button — mouse parity
     /// for the `a` key. Closes the dialog and spawns the seeded authoring agent
     /// with a blank context (same outcome as pressing `a`).
@@ -7183,97 +7549,6 @@ fn handle_pane_input_key(key: KeyEvent, application_cursor: bool) -> Action {
     }
 }
 
-/// Status message shown when a keystroke is dropped because the command-entry
-/// lock is engaged. Follows this codebase's existing no-op-with-feedback
-/// convention (e.g. `RequestConfigGen`'s "No active agent session to send
-/// prompt to.").
-///
-/// It names `Ctrl+D` **first**, and that is load-bearing rather than
-/// stylistic: this message is only ever shown from `UiMode::PaneInput`, which
-/// — since [`scope_orchestration_chord`] claims the chord in `UiMode::Normal`
-/// only — is precisely the mode where `Ctrl+E` alone does nothing. Naming just
-/// the unlock chord would instruct the user to press a chord that provably
-/// cannot work from where they are standing.
-const ORCHESTRATION_LOCK_STATUS_MESSAGE: &str = "Pane locked — Ctrl+d then Ctrl+e to unlock";
-
-/// Gate the PTY-forward fallback [`handle_pane_input_key`] produces against the
-/// command-entry lock. When the active tab is [`Tab::Orchestration`], the lock
-/// is engaged, and the focused pane is neither the orchestrator
-/// (`role_pane_ids[start_role_index]`) nor waiting for input, a would-be
-/// [`Action::ForwardToPane`] is dropped (returned as [`Action::Continue`])
-/// before it ever reaches that pane's PTY.
-///
-/// The orchestrator pane's own input is never gated, and non-orchestration tabs
-/// are unaffected — the `Tab::Orchestration` match below is what bounds the
-/// lock's reach, and it is the only thing that does. This is also the sole gate
-/// site, so global chords resolved earlier by [`global_action_for_mode`] never
-/// pass through it.
-///
-/// **Nothing becomes read-only.** The lock does not remove worker input, it
-/// gates it behind one deliberate `Ctrl+D`, `Ctrl+E`. Every reach-into-a-worker
-/// fail-safe stays reachable at that cost.
-///
-/// **The `WaitingForInput` carve-out.** While the focused non-orchestrator role
-/// pane reports [`SessionStatus::WaitingForInput`], the lock stops gating that
-/// pane and the keystroke passes through untouched. The lock's subject is the
-/// *unsolicited* interruption of a working agent; an agent that has stopped and
-/// asked is already blocked on a human, so answering it is a response to a
-/// request rather than an intrusion into state the orchestrator believes it
-/// owns. The exemption is a pure read of live status with nothing latched
-/// anywhere, so the gate re-engages on the very next keystroke once the status
-/// clears. Chosen over an always-allowed navigation-key allowlist because it
-/// reuses a signal the deck already computes every frame, needs no per-agent key
-/// knowledge, and can answer a free-text prompt — which an allowlist cannot.
-/// **Accepted limitation:** an agent that never reports `WaitingForInput` gets
-/// no carve-out and still needs a deliberate unlock.
-///
-/// `pane_status` is the `pane_id -> SessionStatus` join
-/// [`build_pane_status_for_gate`] returns, handed straight over by the call
-/// site. That producer — not this consumer — is where ambiguity is resolved: it
-/// omits any `pane_id` claimed by more than one session, and the `Some(...)`
-/// match below then denies the exemption for a missing key without needing to
-/// know why it is missing. See its docs for why the guard cannot live here.
-fn gate_pane_input_key(
-    action: Action,
-    ui: &UiState,
-    tab_manager: &TabManager,
-    pane: &dyn PaneController,
-    pane_status: &HashMap<&str, SessionStatus>,
-) -> Action {
-    if !matches!(action, Action::ForwardToPane(_)) {
-        return action;
-    }
-    if !ui.command_entry_locked {
-        return action;
-    }
-    let Tab::Orchestration {
-        role_pane_ids,
-        start_role_index,
-        ..
-    } = tab_manager.active_tab()
-    else {
-        return action;
-    };
-    let orchestrator_pane_id = role_pane_ids.get(*start_role_index).map(String::as_str);
-    let focused_pane_id = pane.focused_pane_id();
-    if focused_pane_id.as_deref() == orchestrator_pane_id {
-        return action;
-    }
-    // The carve-out is checked LAST so it can only ever widen what gets
-    // through — the orchestrator's never-gated rule above and the
-    // tab-kind/lock guards before it keep their existing meaning whatever
-    // status happens to be attached to a pane.
-    if let Some(pane_id) = focused_pane_id.as_deref()
-        && matches!(
-            pane_status.get(pane_id),
-            Some(SessionStatus::WaitingForInput)
-        )
-    {
-        return action;
-    }
-    Action::Continue
-}
-
 /// PRD #241 M3: the close-confirmation dialog's whole state — which option is
 /// highlighted, and how much the confirmed close would destroy. Index 0 is
 /// **Cancel** and it is the [`Default`], following the same reasoning as the
@@ -7764,7 +8039,7 @@ fn drain_worktree_kept(state: &SharedState, ui: &mut UiState) {
         String::new()
     } else {
         // At the daemon's cap there may be more than it named.
-        let more = if shown.len() >= crate::issue_dispatch_run::MAX_NESTED_WORKTREES_REPORTED {
+        let more = if shown.len() >= crate::worktree::MAX_NESTED_WORKTREES_REPORTED {
             ", and maybe more"
         } else {
             ""
@@ -7848,7 +8123,7 @@ fn kept_worktree_nested_lines(kept: &KeptWorktree) -> Vec<String> {
         .collect();
     if shown.len() > KEPT_NESTED_DIALOG_LINES {
         // At the daemon's cap there may be more than it named.
-        let at_least = if shown.len() >= crate::issue_dispatch_run::MAX_NESTED_WORKTREES_REPORTED {
+        let at_least = if shown.len() >= crate::worktree::MAX_NESTED_WORKTREES_REPORTED {
             "at least "
         } else {
             ""
@@ -8187,6 +8462,115 @@ fn apply_upgrade_effect(ui: &mut UiState, effect: crate::upgrade_dialog::Effect)
 fn sync_upgrade_state(ui: &mut UiState, snapshot: &AppState, state: &SharedState) {
     ui.upgrade_check = snapshot.upgrade_check.clone();
     drain_upgrade_results(ui, state);
+    drain_upgrade_all(ui);
+}
+
+/// Issue #1600: open the Upgrade all daemons dialog, which starts checking
+/// every remote deck on the deck list at once. A dialog kept because its
+/// batch is still running is reopened instead.
+fn open_upgrade_all_dialog(ui: &mut UiState) {
+    if ui.upgrade_all.is_some() {
+        ui.mode = UiMode::UpgradeAll;
+        return;
+    }
+    match tokio::runtime::Handle::try_current() {
+        Ok(handle) => {
+            let job = crate::upgrade_all_dialog::Job::check(&handle);
+            ui.upgrade_all = Some((crate::upgrade_all_dialog::UpgradeAllDialog::new(), job));
+            ui.mode = UiMode::UpgradeAll;
+        }
+        Err(e) => {
+            ui.status_message = Some((
+                format!("Upgrade all daemons could not start: {e}"),
+                std::time::Instant::now(),
+            ));
+        }
+    }
+}
+
+/// Issue #1600: the dialog owns the keyboard while it is open.
+fn handle_upgrade_all_key(key: KeyEvent, ui: &mut UiState) -> Action {
+    match ui.upgrade_all.as_mut() {
+        Some((dialog, _)) => {
+            let effect = dialog.handle_key(key);
+            apply_upgrade_all_effect(ui, effect);
+        }
+        None => ui.mode = UiMode::Normal,
+    }
+    Action::Continue
+}
+
+/// Issue #1600: close the dialog. An open question is answered Keep current
+/// daemon, the answer every way out gives.
+fn close_upgrade_all(ui: &mut UiState) {
+    if let Some((_, mut job)) = ui.upgrade_all.take() {
+        job.answer(crate::daemon_upgrade::RestartChoice::KeepCurrent);
+    }
+}
+
+/// Issue #1600: act on what a key or a click did in the dialog.
+fn apply_upgrade_all_effect(ui: &mut UiState, effect: crate::upgrade_all_dialog::Effect) {
+    use crate::upgrade_all_dialog::Effect;
+    match effect {
+        Effect::None => {}
+        Effect::Close => {
+            close_upgrade_all(ui);
+            ui.mode = UiMode::Normal;
+        }
+        Effect::Start => {
+            if let (Some((_, job)), Ok(handle)) = (
+                ui.upgrade_all.as_mut(),
+                tokio::runtime::Handle::try_current(),
+            ) {
+                job.run(&handle);
+            }
+        }
+        Effect::Stop => {
+            if let Some((_, job)) = ui.upgrade_all.as_ref() {
+                job.stop();
+            }
+        }
+        Effect::Answer(choice) => {
+            if let Some((_, job)) = ui.upgrade_all.as_mut() {
+                job.answer(choice);
+            }
+        }
+    }
+}
+
+/// Issue #1600: hand what the check and the run reported to the dialog, once
+/// a frame. While the dialog is not on screen, a question brings it back in
+/// command mode, so a daemon does not wait on an answer nobody can see; in any
+/// other mode, where keys belong to something else, the status bar says what
+/// is waiting, as it does when the batch finishes.
+fn drain_upgrade_all(ui: &mut UiState) {
+    let Some((dialog, job)) = ui.upgrade_all.as_mut() else {
+        return;
+    };
+    let was_asking = asking(dialog);
+    let was_done = matches!(dialog.phase(), crate::upgrade_all_dialog::Phase::Done(_));
+    job.poll(dialog);
+    let now_asking = !was_asking && asking(dialog);
+    let now_done = !was_done && matches!(dialog.phase(), crate::upgrade_all_dialog::Phase::Done(_));
+    if ui.mode == UiMode::UpgradeAll || !(now_asking || now_done) {
+        return;
+    }
+    if now_asking && ui.mode == UiMode::Normal {
+        ui.mode = UiMode::UpgradeAll;
+        return;
+    }
+    let key = display_notation(&ui.keybindings, KbAction::UpgradeAllDaemons);
+    let message = if now_asking {
+        format!("Upgrade all daemons is waiting for your answer. Press {key} to see it.")
+    } else {
+        format!("Upgrade all daemons finished. Press {key} to see the results.")
+    };
+    ui.status_message = Some((message, std::time::Instant::now()));
+}
+
+/// Whether a daemon in the batch is waiting on the dialog's answer.
+fn asking(dialog: &crate::upgrade_all_dialog::UpgradeAllDialog) -> bool {
+    matches!(dialog.phase(), crate::upgrade_all_dialog::Phase::Running(run) if run.question.is_some())
 }
 
 /// Issue #1635: what `Effect::Run(index)` upgrades: the plan the open dialog
@@ -9878,6 +10262,11 @@ fn handle_normal_key(
     if pressed(KbAction::OpenUpgrade) {
         return Action::OpenUpgrade;
     }
+    // Issue #1600: check every remote deck and upgrade the older ones
+    // (default `U`).
+    if kb.matches(KbAction::UpgradeAllDaemons, &key) {
+        return Action::OpenUpgradeAll;
+    }
     // PRD #385 M5: copy mode on the focused pane (default `v`). The
     // dispatcher resolves the pane and does nothing when none is focused.
     if kb.matches(KbAction::CopyMode, &key) {
@@ -10862,7 +11251,7 @@ fn resolve_seed_command(default_command: &str, last_command: Option<&str>) -> St
 /// the global `last_command`. Pure so the decision is unit-testable without a UI.
 /// Records (returns `Some`) for ANY non-empty form-submitted command, regardless
 /// of the selected mode — a plain interactive spawn and an authoring-mode form
-/// (schedule / issue-dispatch) both record, since every pane launched from the
+/// (schedule / dispatcher) both record, since every pane launched from the
 /// form is the same kind of action. Returns `None` only for an empty/whitespace
 /// command. Orchestration never reaches here (it takes no form-typed command).
 /// The caller commits the returned value into `last_command` only after the
@@ -10907,9 +11296,6 @@ fn build_new_pane_request(form: &NewPaneFormState, default_command: &str) -> New
             // PRD #220: a seeded single agent that knows the
             // `dot-agent-deck dispatch <name>` verb.
             BuiltinOption::Dispatcher => build_dispatcher_seed(&form.dir),
-            // PRD #120: authors an ISSUE-DISPATCH task (`schedule add --repo …`)
-            // instead of a single-spawn one.
-            BuiltinOption::IssueDispatch => build_issue_dispatch_authoring_seed(&form.dir),
             // PRD #170 (unify): threaded with the picked dir (and, on a manager
             // Edit, the existing row) so the seed carries the working_dir
             // DEFAULT and — for Edit — the row's current values pre-fill. For an
@@ -11138,9 +11524,6 @@ pub fn global_action(kb: &KeybindingConfig, key: &KeyEvent) -> Option<Action> {
     if kb.matches(KbAction::ClosePane, key) {
         return Some(Action::CloseSelected);
     }
-    if kb.matches(KbAction::ToggleOrchestrationLock, key) {
-        return Some(Action::ToggleOrchestrationLock);
-    }
     // Ctrl+PageDown / Ctrl+PageUp: non-configurable tab navigation.
     if key.modifiers.contains(KeyModifiers::CONTROL) {
         match key.code {
@@ -11187,6 +11570,7 @@ fn global_action_for_mode(kb: &KeybindingConfig, mode: UiMode, key: &KeyEvent) -
     // the user was about to type into: no key may act behind it.
     if mode == UiMode::CloseConfirm
         || mode == UiMode::Upgrade
+        || mode == UiMode::UpgradeAll
         || mode == UiMode::TrustPrompt
         || mode == UiMode::AntigravityNotice
     {
@@ -11218,10 +11602,6 @@ fn command_mode_alias_action(kb: &KeybindingConfig, key: &KeyEvent) -> Option<Ac
         (KbAction::Dashboard, Action::DetachToNormal),
         (KbAction::ToggleZoom, Action::ToggleZoom),
         (KbAction::ClosePane, Action::CloseSelected),
-        (
-            KbAction::ToggleOrchestrationLock,
-            Action::ToggleOrchestrationLock,
-        ),
     ]
     .into_iter()
     .find(|(kb_action, _)| kb.matches_plain_alias(*kb_action, key))
@@ -11232,47 +11612,38 @@ fn command_mode_alias_action(kb: &KeybindingConfig, key: &KeyEvent) -> Option<Ac
 /// Orchestration tab **and** the deck is in command mode (issue #438).
 ///
 /// `chord` names the action being scoped — today
-/// `Action::ToggleOrchestrationLock` (`Ctrl+E`, PRD #393) and
 /// `Action::ToggleOrchestrationSplit` (`Ctrl+L`, PRD #336). If `action`
 /// resolved to that variant outside (Orchestration tab, `UiMode::Normal`) it
 /// becomes `None`; every other action, and `None`, passes through untouched.
 /// The variants are compared with [`std::mem::discriminant`] because
 /// [`Action`] derives no `PartialEq`, so a payload-carrying `chord` would match
-/// that variant whatever its payload — neither current caller passes one.
+/// that variant whatever its payload — the current caller passes none.
 ///
-/// Both chords collide with a byte a pane's occupant legitimately wants:
-/// `Ctrl+E` is `0x05`, readline's `end-of-line`, and `Ctrl+L` is `0x0c`,
-/// readline's `clear-screen`. The global resolvers are pure chord→action tables
-/// with no tab context, so left alone they claim the chord everywhere — and a
-/// focused role pane's PTY would never receive the byte. Both halves of the
-/// narrowing matter, and for the same reason:
+/// The chord collides with a byte a pane's occupant legitimately wants:
+/// `Ctrl+L` is `0x0c`, readline's `clear-screen`. The global resolvers are pure
+/// chord→action tables with no tab context, so left alone they claim the chord
+/// everywhere — and a focused role pane's PTY would never receive the byte.
+/// Both halves of the narrowing matter, and for the same reason:
 ///
-/// - **Tab type** — only [`Tab::Orchestration`] gives these chords something
-///   to mean (its `role_pane_ids[start_role_index]` for the lock, its
-///   sidebar/pane-column split for the split toggle). On a Dashboard or Mode
-///   tab they reach nothing, so claiming the chord there would cost the byte
-///   for no behaviour. (The split's `dispatch_action` arm also re-checks the
-///   tab; the lock's arm does not, so for the lock this helper is the only tab
-///   guard.)
+/// - **Tab type** — only [`Tab::Orchestration`] gives the chord something to
+///   mean (its sidebar/pane-column split). On a Dashboard tab it reaches
+///   nothing, so claiming the chord there would cost the byte for no
+///   behaviour. (The split's `dispatch_action` arm also re-checks the tab.)
 /// - **Mode** — the same conflict class, and the same trade, as
 ///   [`global_action_for_mode`]'s `CloseSelected` scoping (PRD #241 M1), which
 ///   is command-mode only precisely so `Ctrl+w` still reaches the PTY as
 ///   word-delete while the user is typing. A globally-bound chord that a pane's
 ///   occupant also wants is claimed only in command mode, and the user pays one
 ///   extra `Ctrl+D` rather than losing the chord entirely — without this, the
-///   user could not move to the end of, or clear, what they were typing at the
-///   agent.
+///   user could not clear the screen of the agent they were typing at.
 ///
 /// It cannot live inside `global_action_for_mode` the way `CloseSelected`'s
 /// mode term does, because it needs one thing that function has no access to:
-/// which KIND of tab is active. The tab term is a parameter rather than
-/// computed here so a caller can fold a feature gate into it (the lock's
-/// PRD #393 experimental flag). Returning `None` un-resolves the action so the
+/// which KIND of tab is active. Returning `None` un-resolves the action so the
 /// key falls through to the normal `PaneInput` forwarding path. Kept a
 /// standalone pure function rather than an inline `if` at the call site
-/// because it is then unit-testable without a PTY (`orchestration/lock/001`,
-/// `orchestration/layout/005`) — an inline condition is only reachable through
-/// the full event loop.
+/// because it is then unit-testable without a PTY (`orchestration/layout/005`)
+/// — an inline condition is only reachable through the full event loop.
 fn scope_orchestration_chord(
     action: Option<Action>,
     chord: Action,
@@ -11299,21 +11670,18 @@ fn scope_orchestration_chord(
 /// means "no global command and nothing to forward", i.e. the key belongs to
 /// that mode's own handler.
 ///
-/// The `ToggleOrchestrationLock`, `ToggleOrchestrationSplit` and `ToggleZoom`
-/// passes below apply [`scope_orchestration_chord`]'s (for the first two) and
-/// [`scope_zoom`]'s MODE term only, with `is_orchestration_tab: true`, in the
-/// order the live call site applies them.
-/// Mode is this helper's whole subject and is knowable here, so leaving any of
-/// them out would make the helper over-report `Ctrl+E`, `Ctrl+L` or `Ctrl+Z` as
+/// The `ToggleOrchestrationSplit` and `ToggleZoom` passes below apply
+/// [`scope_orchestration_chord`]'s and [`scope_zoom`]'s MODE term only, with
+/// `is_orchestration_tab: true`, in the order the live call site applies them.
+/// Mode is this helper's whole subject and is knowable here, so leaving either
+/// of them out would make the helper over-report `Ctrl+L` or `Ctrl+Z` as
 /// claimed in `PaneInput` — the exact thing the scoping exists to stop. Tab kind
 /// is not knowable here and is applied at the live call site, so this helper
 /// answers for the most permissive tab.
 pub fn key_action_for_mode(kb: &KeybindingConfig, mode: UiMode, key: &KeyEvent) -> Option<Action> {
     let resolved = global_action_for_mode(kb, mode, key);
-    let resolved = scope_orchestration_chord(resolved, Action::ToggleOrchestrationLock, true, mode);
-    // PRD #336 (issue #439): the same MODE-only pass for the split toggle, in
-    // the position the live call site gives it — after the lock, before the
-    // zoom. Leaving it out made this helper report `Ctrl+L` as claimed in
+    // PRD #336 (issue #439): the MODE-only pass for the split toggle, in the
+    // position the live call site gives it — before the zoom. Leaving it out made this helper report `Ctrl+L` as claimed in
     // `PaneInput`, when the live loop un-resolves it there and forwards `0x0c`
     // to the agent as readline's clear-screen.
     let resolved =
@@ -11536,6 +11904,8 @@ fn modal_owns_clicks(mode: &UiMode) -> bool {
             // Issue #1635: the upgrade dialog's buttons live in
             // `modal_button_rects` too.
             | UiMode::Upgrade
+            // Issue #1600: and so do Upgrade all daemons'.
+            | UiMode::UpgradeAll
             // PRD #1885: the trust prompt's approve and cancel labels live in
             // `modal_button_rects` once a frame shows them; a click anywhere
             // else is consumed rather than reaching what is behind it.
@@ -11577,6 +11947,8 @@ fn overlay_blocks_mouse(mode: &UiMode) -> bool {
         | UiMode::ScheduledTasks
         // Issue #1635: the upgrade dialog is a topmost modal.
         | UiMode::Upgrade
+        // Issue #1600: so is Upgrade all daemons.
+        | UiMode::UpgradeAll
         // PRD #1666 §6.4: the deck-messages picker is a topmost modal too.
         | UiMode::InboxAttention
         // PRD #1666 part 2 (G-fix7d): so is the restart notice's list.
@@ -11710,6 +12082,7 @@ fn close_tab_by_index(
                 ui.pane_metadata.remove(id);
                 ui.pane_declared_agent.remove(id);
             }
+            ui.forget_closed_orchestration_tabs(tab_manager);
             if outcome.is_clean() {
                 ui.status_message = Some(("Closed tab".to_string(), std::time::Instant::now()));
             } else if outcome.closed.is_empty()
@@ -11972,37 +12345,6 @@ fn dispatch_action(
         // ===== PRD #80 global command actions (formerly inline in run_tui) =====
         // Ctrl+n: new pane (open directory picker).
         Action::NewPane => open_new_pane_dir_picker(ui),
-        // Ctrl+e: toggle the deck-global command-entry lock. The action only
-        // ever reaches here from an Orchestration tab in command mode —
-        // `scope_orchestration_chord` un-resolves it everywhere else — so there
-        // is no per-tab guard left to apply.
-        Action::ToggleOrchestrationLock => {
-            ui.command_entry_locked = !ui.command_entry_locked;
-            // On the locked→unlocked half ONLY, drop the waiting-episode latch
-            // on EVERY Orchestration tab: the lock is deck-global, so
-            // unlocking stops observation everywhere at once and any tab can
-            // be left holding a frozen latch, not just the one active right
-            // now. From this frame on the render loop stops calling
-            // `observe_waiting_panes`, so a latch left standing here would
-            // freeze at its current value and be misread on re-lock as a fresh
-            // all-clear edge for an episode the human already dealt with by
-            // hand. Clearing on the unlocked→locked half instead would be
-            // wrong: that half is followed by frames that observe, so it has
-            // nothing to compensate for, and it would discard an edge the deck
-            // is about to act on legitimately.
-            if !ui.command_entry_locked {
-                tab_manager.clear_waiting_pane_latch();
-            }
-            let lock_name = if ui.command_entry_locked {
-                "locked"
-            } else {
-                "unlocked"
-            };
-            ui.status_message = Some((
-                format!("Pane entry: {lock_name}"),
-                std::time::Instant::now(),
-            ));
-        }
         // Ctrl+l: toggle the orchestration sidebar/pane-column split (PRD
         // #336). The split is GLOBAL — one press changes every orchestration
         // tab, open or opened later — but the chord is still only *actionable*
@@ -13440,6 +13782,13 @@ fn dispatch_action(
             }
         }
         Action::OpenUpgrade => open_upgrade_dialog(ui),
+        Action::OpenUpgradeAll => open_upgrade_all_dialog(ui),
+        Action::UpgradeAllChoose(choice) => {
+            if let Some((dialog, _)) = ui.upgrade_all.as_mut() {
+                let effect = dialog.choose(choice);
+                apply_upgrade_all_effect(ui, effect);
+            }
+        }
         Action::UpgradeChoose(choice) => {
             if let Some(dialog) = ui.upgrade_dialog.as_mut() {
                 let effect = dialog.choose(choice);
@@ -13847,6 +14196,146 @@ pub fn should_apply_snapshot(state: &AppState) -> bool {
     state.managed_pane_ids.is_empty()
 }
 
+/// PRD #1790 stage 3 (brief §11-Q1, option b; catalog `journal/restore/018`):
+/// whether the daemon-empty saved-workspace restore leaves `saved` for the
+/// restore question instead of starting its command again as a blank agent.
+/// True only for a saved pane whose folder and exact command are those of a
+/// launch record that `interrupted` lists as an agent offered a resume,
+/// joined by both the item's work id and the agent's attempt. A Start-over or any other
+/// verdict, a different folder or command, or a record of another attempt
+/// or work starts the pane as before. It starts nothing and checks no
+/// process: the daemon's own checks run when the restore is asked for.
+pub fn should_defer_saved_agent_restore(
+    saved: &config::SavedPane,
+    interrupted: &crate::interrupted_work::InterruptedList,
+    launches: &[crate::launch_records::LaunchRecord],
+) -> bool {
+    interrupted.items.iter().any(|item| {
+        item.agents.iter().any(|agent| {
+            agent.restore == crate::interrupted_work::RestoreVerdict::Resume
+                && launches.iter().any(|record| {
+                    record.work == item.id
+                        && record.attempt == agent.attempt
+                        && record.cwd.as_deref() == Some(saved.dir.as_str())
+                        && record.command.as_deref() == Some(saved.command.as_str())
+                })
+        })
+    })
+}
+
+/// The bound on the interrupted work list the saved-workspace restore asks
+/// for before it starts saved panes ([`saved_restore_deferral`]).
+const SAVED_RESTORE_LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// PRD #1790 stage 3: what [`should_defer_saved_agent_restore`] decides
+/// from — the attached daemon's interrupted work list and the launch records
+/// in this user's state directory — or `None` when no saved pane is left for
+/// the restore question.
+///
+/// It defers only when it can read the list. When the daemon does not answer
+/// within [`SAVED_RESTORE_LIST_TIMEOUT`], the request fails or the launch
+/// records cannot be read, every saved pane starts as it did before PRD #1790
+/// stage 3, fresh, and a `warn!` names the reason (PR #2497 review): holding
+/// back saved panes on a list nobody read would drop them silently. The
+/// person then closes the fresh pane and restores the agent from Interrupted
+/// work, as `docs/session-management.md` says.
+///
+/// The launch records are read locally, but only a record whose work id and
+/// attempt are those of an item and agent this daemon listed can match: a
+/// work id carries the deck id of the state directory that minted it and 64
+/// random bits, so a record of another deck's (a remote daemon's) matches
+/// nothing.
+fn saved_restore_deferral(
+    saved: &config::SavedSession,
+) -> Option<(
+    crate::interrupted_work::InterruptedList,
+    Vec<crate::launch_records::LaunchRecord>,
+)> {
+    if !saved
+        .panes
+        .iter()
+        .any(|pane| pane.orchestration.is_none() && !pane.command.is_empty())
+    {
+        return None;
+    }
+    let answered = tokio::runtime::Handle::try_current()
+        .map_err(|error| format!("no async runtime to ask the daemon on: {error}"))
+        .map(|handle| {
+            let client = crate::daemon_client::DaemonClient::new(
+                crate::endpoint_resolve::client_attach_socket_path(),
+            )
+            .with_protocol_gate();
+            handle.block_on(async {
+                tokio::time::timeout(
+                    SAVED_RESTORE_LIST_TIMEOUT,
+                    client.list_interrupted_work(false, None),
+                )
+                .await
+                .ok()
+            })
+        });
+    match answered.and_then(|answered| {
+        saved_restore_deferral_from(answered, || {
+            crate::launch_records::read_all(&config::state_dir())
+        })
+    }) {
+        Ok(deferral) => deferral,
+        Err(reason) => {
+            tracing::warn!(
+                reason = %reason,
+                "saved workspace: no saved pane was deferred for the restore question because \
+                 the interrupted work list could not be read; saved panes start fresh"
+            );
+            None
+        }
+    }
+}
+
+/// PRD #1790 stage 3 (PR #2497 review): [`saved_restore_deferral`]'s
+/// decision from the daemon's answer, `None` when it gave none within its
+/// bound. `Ok(Some(..))` defers by what was read; `Ok(None)` has nothing to
+/// defer, because the daemon does not list interrupted work or offers no
+/// resume; `Err` names why the list or the launch records could not be read,
+/// and defers nothing either.
+pub fn saved_restore_deferral_from(
+    answered: Option<
+        Result<
+            crate::daemon_client::GatedQuery<crate::interrupted_work::InterruptedList>,
+            crate::daemon_client::ClientError,
+        >,
+    >,
+    read_launches: impl FnOnce() -> std::io::Result<Vec<crate::launch_records::LaunchRecord>>,
+) -> Result<
+    Option<(
+        crate::interrupted_work::InterruptedList,
+        Vec<crate::launch_records::LaunchRecord>,
+    )>,
+    String,
+> {
+    let list = match answered {
+        None => {
+            return Err(format!(
+                "the daemon did not answer within {}s",
+                SAVED_RESTORE_LIST_TIMEOUT.as_secs()
+            ));
+        }
+        Some(Err(error)) => return Err(error.to_string()),
+        Some(Ok(crate::daemon_client::GatedQuery::Unsupported)) => return Ok(None),
+        Some(Ok(crate::daemon_client::GatedQuery::Answered(list))) => list,
+    };
+    let offers_resume = list.items.iter().any(|item| {
+        item.agents
+            .iter()
+            .any(|agent| agent.restore == crate::interrupted_work::RestoreVerdict::Resume)
+    });
+    if !offers_resume {
+        return Ok(None);
+    }
+    let launches = read_launches()
+        .map_err(|error| format!("the deck's launch records could not be read: {error}"))?;
+    Ok(Some((list, launches)))
+}
+
 /// PRD #89 M2b.3 — rebuild one saved orchestration tab on the daemon-empty
 /// restore path: the orchestrator and role panes in saved order, the saved
 /// prompt replayed to the start role, the start cursor. Answers the tab's
@@ -14227,6 +14716,8 @@ fn open_next_trust_restore(ui: &mut UiState) {
 /// daemon as the New Agent form's is. A request whose orchestration reads as
 /// approved by then opens nothing.
 fn poll_trust_requests(ui: &mut UiState, snapshot: &AppState, pane: &dyn PaneController) {
+    // Issue #2511: recounted below when a dialog holds a request back.
+    ui.trust_requests_held = 0;
     for (id, digest, orchestration) in std::mem::take(&mut ui.trust_request_denials) {
         let message = match pane.deny_trust_request(id, &digest) {
             Ok(_) => crate::trust_prompt::request_denied_message(&orchestration),
@@ -14273,6 +14764,23 @@ fn poll_trust_requests(ui: &mut UiState, snapshot: &AppState, pane: &dyn PaneCon
             .iter()
             .any(|request| request.id == *id && request.digest == *digest)
     });
+    // Issue #2511: a request held back by another dialog or a held restore
+    // is said in the footer ("1 approval waiting") rather than waiting
+    // silently; it opens on its own once that closes. Not while a review is
+    // open: that is what is on screen.
+    if ui.trust_prompt.is_none()
+        && (!ui.pending_trust_restores.is_empty()
+            || !matches!(ui.mode, UiMode::Normal | UiMode::PaneInput))
+    {
+        ui.trust_requests_held = list
+            .requests
+            .iter()
+            .filter(|request| {
+                !ui.trust_requests_seen
+                    .contains(&(request.id, request.digest.clone()))
+            })
+            .count();
+    }
     if ui.trust_prompt.is_some()
         || !ui.pending_trust_restores.is_empty()
         || !matches!(ui.mode, UiMode::Normal | UiMode::PaneInput)
@@ -14841,27 +15349,7 @@ fn handle_key_event(
     // while the user is typing in a pane.
     if action.is_none() && !is_ctrl_c {
         action = global_action_for_mode(&kb, ui.mode, &key);
-        // Same reasoning as `close_pane` above, one step further: `Ctrl+E` is
-        // claimed only on an Orchestration tab, and only in command mode.
-        // `global_action_for_mode` has no tab context, so a `Ctrl+E` typed into
-        // a focused pane would otherwise be claimed here and never reach the
-        // PTY — breaking readline's end-of-line for the agent the user is
-        // typing at. Un-resolving it lets the key fall through to the normal
-        // `PaneInput` forwarding path (`0x05`) instead.
         let is_orchestration_tab = matches!(tab_manager.active_tab(), Tab::Orchestration { .. });
-        // PRD #393 experimental gate (CLAUDE.md #9). Passing `false` for the
-        // tab term when the flag is off makes `scope_orchestration_chord`
-        // un-resolve `Ctrl+E` everywhere, exactly as it already does off an
-        // Orchestration tab — so the key falls through to the PTY and the lock
-        // has no binding at all. Expressed through the existing tab term rather
-        // than a second branch so there is only one place that decides whether
-        // the chord is claimed.
-        action = scope_orchestration_chord(
-            action,
-            Action::ToggleOrchestrationLock,
-            is_orchestration_tab && crate::features::show_command_entry_lock(),
-            ui.mode,
-        );
         // PRD #336: the split toggle resolves only on an orchestration tab, in
         // command mode. This is the first point in the funnel with tab context,
         // so narrow it here — otherwise `Ctrl+l` is claimed everywhere and
@@ -14954,41 +15442,7 @@ fn handle_key_event(
             }
             UiMode::DirPicker => handle_dir_picker_key(key, ui),
             UiMode::NewPaneForm => handle_new_pane_form_key(key, ui),
-            UiMode::PaneInput => {
-                let candidate = handle_pane_input_key(key, focused_pane_application_cursor(pane));
-                // The gate needs live per-pane status for the
-                // `WaitingForInput` carve-out, and `UiState` caches none — so
-                // build the join from the `snapshot` already in scope here and
-                // hand it over. Deliberately `build_pane_status_for_gate`, not
-                // the plain `build_pane_status` the pane borders read: it omits
-                // any `pane_id` claimed by more than one session, so an
-                // ambiguous pane can never earn the carve-out.
-                //
-                // PRD #393 experimental gate (CLAUDE.md #9): with the flag off
-                // the keystroke is forwarded untouched, which also skips
-                // building the status join above — the lock is the only reader
-                // of it, so there is nothing to compute when it cannot act.
-                let gated = if crate::features::show_command_entry_lock() {
-                    gate_pane_input_key(
-                        candidate.clone(),
-                        ui,
-                        tab_manager,
-                        pane,
-                        &build_pane_status_for_gate(snapshot),
-                    )
-                } else {
-                    candidate.clone()
-                };
-                if matches!(candidate, Action::ForwardToPane(_))
-                    && matches!(gated, Action::Continue)
-                {
-                    ui.status_message = Some((
-                        ORCHESTRATION_LOCK_STATUS_MESSAGE.to_string(),
-                        std::time::Instant::now(),
-                    ));
-                }
-                gated
-            }
+            UiMode::PaneInput => handle_pane_input_key(key, focused_pane_application_cursor(pane)),
             UiMode::StarPrompt => handle_star_prompt_key(key, ui),
             // PRD #211: `Ctrl+C` keeps its PRD #40 safety net. The notice is
             // not answered by it: cancelling the quit dialog comes back to
@@ -15051,6 +15505,20 @@ fn handle_key_event(
                 Action::Continue
             }
             UiMode::Upgrade => handle_upgrade_key(key, ui),
+            // Issue #1600: `Ctrl+C` keeps its safety net here too. A running
+            // batch's dialog is kept, so its key reopens the same run.
+            UiMode::UpgradeAll if is_ctrl_c => {
+                if !ui
+                    .upgrade_all
+                    .as_ref()
+                    .is_some_and(|(dialog, _)| dialog.is_running())
+                {
+                    close_upgrade_all(ui);
+                }
+                open_quit_confirm(ui, false);
+                Action::Continue
+            }
+            UiMode::UpgradeAll => handle_upgrade_all_key(key, ui),
             // Resolved before the shortcuts above, so never reached here.
             UiMode::CopyMode => Action::Continue,
             // PRD #1885: `Ctrl+C` keeps its PRD #40 safety net; leaving for
@@ -15796,6 +16264,10 @@ pub fn run_tui(
         // into the unconditional read without entangling the gate. Two loads by
         // design; see the note at the top-of-function read.
         let saved = config::SavedSession::load();
+        // PRD #1790 stage 3: a saved agent the daemon can resume is left for
+        // the restore question rather than started blank, when the deck can
+        // read the interrupted work list now; otherwise it starts fresh.
+        let restore_deferral = saved_restore_deferral(&saved);
         // PRD #89 M2b.3 — the first orchestration tab rebuilt from the snapshot,
         // so we can land on it (start cursor) after the loop rather than snapping
         // back to the dashboard — mirroring the hydration block's landing logic.
@@ -15900,6 +16372,11 @@ pub fn run_tui(
             if let Some(ref mode_name) = saved_pane.mode {
                 ui.session_warnings
                     .push(legacy_mode_restore_warning(&saved_pane.name, mode_name));
+            }
+            if let Some((interrupted, launches)) = &restore_deferral
+                && should_defer_saved_agent_restore(saved_pane, interrupted, launches)
+            {
+                continue;
             }
             let cmd = if saved_pane.command.is_empty() {
                 None
@@ -16122,8 +16599,8 @@ pub fn run_tui(
         // trailing write of a coalesced burst lands without further input.
         flush_session_snapshot_if_due(&mut ui, &state, &tab_manager);
 
-        // PRD #120: build live tabs for any orchestrations the daemon spawned
-        // mid-session (issue dispatch). Done before the snapshot clone + tab
+        // Build live tabs for any orchestrations the daemon spawned
+        // mid-session (`dispatch --orchestration`, a scheduled fire). Done before the snapshot clone + tab
         // derivation below so a freshly-surfaced tab paints this same frame.
         process_pending_orchestration_surfaces(&state, &pane, &mut tab_manager, &mut ui);
         // PRD #1223: drop panes the daemon announced as stopped by another
@@ -16267,95 +16744,6 @@ pub fn run_tui(
                 zoomed: *zoomed,
             },
         };
-        // Focus follows the lock. While the command-entry lock is engaged the
-        // deck steers the active Orchestration tab's focus itself: onto the
-        // lowest-order `WaitingForInput` role pane while one exists, and back
-        // to the orchestrator on the all-clear edge. While unlocked the WHOLE
-        // chain — observation included — is skipped, so the deck makes no focus
-        // decision at all and nothing fights the human's manual choice. Focus
-        // stays exactly where they put it until the deck is locked again.
-        //
-        // The status join is the same `build_pane_status` the pane borders read,
-        // so no new data flow is introduced. `Some(new_id)` means focus actually
-        // moved, so it is re-focused on the live pane controller.
-        //
-        // The gate lives here, at the call site, rather than inside
-        // `TabManager`: the lock is a `UiState` concern and nothing in
-        // `src/tab.rs` knows it exists — the same seam `gate_pane_input_key`
-        // reads it from. Skipping `observe_waiting_panes` means a latch set
-        // before an unlock could otherwise survive across it; the toggle
-        // handler calls `clear_waiting_pane_latch` on the locked→unlocked half
-        // to compensate (see that method's doc comment for the straddling trace
-        // this protects).
-        //
-        // PRD #393 experimental gate (CLAUDE.md #9). The steering is part of the
-        // gated surface rather than a separate feature: it only ever ran while
-        // locked, so with the flag off it must not run either — otherwise the
-        // deck would move focus on its own for a lock the user cannot see or
-        // reach. Flag off therefore means no automatic focus movement at all,
-        // which is exactly v0.35.8's behaviour.
-        //
-        // Greptile PR #446: the flag is LIVE-RELOADED (`features::spawn_watcher`
-        // re-reads `.dot-agent-deck.toml` every ~2s), so unlike a compile-time
-        // gate it can flip mid-session — which makes it a second way to stop
-        // observing, alongside the `Ctrl+E` unlock. The latch this chain reads
-        // (`had_waiting_pane` / `all_clear_pending`) is EDGE-triggered, so
-        // stopping observation while it is set freezes it: a pane that resolves
-        // while the flag is off would be re-read on the next enable as a fresh
-        // all-clear edge and yank focus to the orchestrator for an episode the
-        // human already dealt with. The `Ctrl+E` handler compensates for its own
-        // half by calling `clear_waiting_pane_latch`; the flag needs the same
-        // compensation, done here rather than edge-tracked because holding no
-        // latch at all is the honest state while the surface does not exist.
-        // Read ONCE per frame into a local. The `else if` below tests
-        // `ui.command_entry_locked` — a `UiState` bool, not the flag — so this
-        // is already a single read and the local changes no behaviour; it is
-        // here to keep that property obvious, so a later edit cannot introduce
-        // a second read that disagrees with this one mid-frame.
-        //
-        // Note also why a torn read could not persist even if one occurred: the
-        // clear below is LEVEL-triggered, running on every frame the flag is
-        // off, not edge-triggered on the transition. So a frame that somehow
-        // observed the wrong value self-corrects on the next one (~16ms) —
-        // orders of magnitude faster than a human can resolve a waiting pane.
-        // That is the reason this compensates unconditionally rather than
-        // tracking the on->off edge.
-        let command_entry_lock_enabled = crate::features::show_command_entry_lock();
-        if !command_entry_lock_enabled {
-            tab_manager.clear_waiting_pane_latch();
-        } else if ui.command_entry_locked {
-            let pane_status_for_focus: HashMap<&str, SessionStatus> = build_pane_status(&snapshot);
-            // The observation runs FIRST and outside the chain, because it must
-            // happen on every locked frame no matter which branch below wins.
-            tab_manager.observe_waiting_panes(&pane_status_for_focus);
-            // The `poll(0ms)` peek is a pending-input guard, computed ONCE per
-            // frame and threaded into the decision as a plain `bool`. A focus
-            // move applied on this frame lands before the event loop below
-            // drains what is already queued, and a key read after focus moved
-            // is forwarded to whatever pane is focused THEN — not the one it
-            // was typed at. So both branches of the decision defer while input
-            // is pending:
-            //
-            // - all-clear: fires exactly when the user has just answered the
-            //   last prompt and is likely still typing, and the resulting key
-            //   would reach the ORCHESTRATOR's PTY, which the command-entry
-            //   lock deliberately does not gate.
-            // - waiting-focus: a lower-role-order pane going `WaitingForInput`
-            //   steals focus from the waiting pane the user is mid-answer to,
-            //   and because the new pane is itself `WaitingForInput` the lock's
-            //   carve-out forwards the queued keystrokes straight to it.
-            //
-            // Deferring costs nothing in either case: the all-clear edge is
-            // latched in `all_clear_pending` and survives until consumed, and
-            // the waiting target is recomputed from the status snapshot every
-            // frame. See `TabManager::auto_focus_locked`.
-            let input_pending = crossterm::event::poll(std::time::Duration::from_millis(0))?;
-            if let Some(new_id) =
-                tab_manager.auto_focus_locked(&pane_status_for_focus, input_pending)
-            {
-                let _ = pane.focus_pane(&new_id);
-            }
-        }
         let tab_bar_labels: Vec<String> = tab_manager
             .tabs()
             .iter()
@@ -16363,7 +16751,7 @@ pub fn run_tui(
                 Tab::Dashboard { .. } => "Dashboard".to_string(),
                 Tab::Orchestration {
                     id, name, status, ..
-                } => orchestration_tab_label(name, status, ui.config_drift_tabs.contains(id)),
+                } => orchestration_tab_label(name, status, ui.is_config_drift_tab(*id)),
             })
             .collect();
         // PRD #333: join each Orchestration tab's role panes to their live
@@ -16484,373 +16872,13 @@ pub fn run_tui(
         // (`post_orchestrator_prompt`), first sent or re-armed below.
         let orch_now = std::time::Instant::now();
 
-        // The orchestrator's remit is delivered once at spawn and never
-        // re-asserted, so role adherence decays across a long, compacted
-        // session — worst exactly when the roles matter most. On the frame
-        // the START ROLE's own pane is FIRST observed `Compacting` (an
-        // edge, not a level — see `orchestration_remit_compacting`'s doc
-        // comment, since this loop runs every frame at ~62 Hz and the
-        // status can stay `Compacting` for many consecutive frames), re-arm
-        // exactly the gate the spawn-time seed uses: put the pointer text
-        // back into `orchestrator_prompt` and drop the tab from
-        // `orchestration_prompted` so the delivery loop directly below
-        // posts it again through `post_orchestrator_prompt` — never a second
-        // delivery path. Scoped to the start role only: only
-        // `role_pane_ids[start_role_index]` is ever consulted, so a
-        // non-start role's compaction is invisible here.
-        for tab in tab_manager.tabs_mut() {
-            if let Tab::Orchestration {
-                id,
-                role_pane_ids,
-                start_role_index,
-                orchestrator_prompt,
-                config,
-                cwd,
-                context_path,
-                context_recorded_by_daemon,
-                ..
-            } = tab
-            {
-                let start_pane_id = role_pane_ids[*start_role_index].clone();
-                // Order-independent lookup — see
-                // `orchestrator_remit_pane_is_compacting`'s doc comment for
-                // why `.find()` over `snapshot.sessions.values()` was wrong.
-                let compacting_now = orchestrator_remit_pane_is_compacting(
-                    snapshot.sessions.values(),
-                    &start_pane_id,
-                );
-                // PRD #82: or a `Compacting` event this tab has not counted
-                // yet, whose status the pane may already have left. Events
-                // older than the tab (the anchor the `/clear` loop below uses)
-                // are not this tab's to answer.
-                let tab_anchor = *ui
-                    .orchestration_remit_clear_tab_anchor_at
-                    .entry(*id)
-                    .or_insert_with(Utc::now);
-                let compacting_event = orchestrator_remit_pane_latest_compacting(
-                    snapshot.sessions.values(),
-                    &start_pane_id,
-                )
-                .filter(|at| *at >= tab_anchor);
-                let unseen_event = compacting_event
-                    .filter(|at| ui.orchestration_remit_compacting_event_at.get(id) != Some(at));
-                let is_compacting = compacting_now || unseen_event.is_some();
-                // PRD #82: set while the daemon has not yet said whether it
-                // re-arms this coordinator; the compaction stays unanswered
-                // and uncounted until it has.
-                let mut asking_daemon = false;
-                if is_compacting {
-                    // Eligibility no longer requires
-                    // `orchestration_prompted.contains(id)`. That condition
-                    // is true only after THIS loop's own delivery path has
-                    // completed a delivery, which a warm-daemon reattach
-                    // (`TabManager::open_orchestration_tab_with_existing_role_panes`,
-                    // `orchestrator_prompt: None` from construction — never
-                    // replay on reconnect) never reaches — so the re-arm
-                    // gate could never pass for the exact long-lived,
-                    // detach/reattach sessions this feature is meant to
-                    // target.
-                    //
-                    // A prompt still set is one `post_orchestrator_prompt`
-                    // has not handed over yet, so a re-arm waits for it.
-                    let no_delivery_pending = orchestrator_prompt.is_none();
-
-                    // Pi start roles are excluded on purpose (not by
-                    // accident of `orchestration_prompted` never being set
-                    // for them either): a Pi start role's context is seeded
-                    // at spawn (`AgentSpawnOptions::seed`, PRD #201) rather
-                    // than posted from this loop, and is not reasserted here.
-                    let start_role_is_pi = config
-                        .roles
-                        .get(*start_role_index)
-                        .map(|r| AgentType::from_command(Some(&r.command)) == Some(AgentType::Pi))
-                        .unwrap_or(false);
-
-                    let edge_open = !ui.orchestration_remit_compacting.contains(id)
-                        && no_delivery_pending
-                        && !ui.orchestration_remit_abandoned.contains(id)
-                        && !start_role_is_pi;
-                    // PRD #82: the daemon re-arms an orchestration whose
-                    // context file it records, attached client or not;
-                    // re-arming it here as well would send the coordinator its
-                    // role twice. Asked only on the compaction's edge, after
-                    // the cheap checks, and never waited on.
-                    let owner = if edge_open {
-                        orchestrator_rearm_owner(
-                            *context_recorded_by_daemon,
-                            &*pane,
-                            &start_pane_id,
-                        )
-                    } else {
-                        RearmOwner::Tui
-                    };
-                    asking_daemon = owner == RearmOwner::Asking;
-                    if edge_open
-                        && owner == RearmOwner::Tui
-                        // Re-run the spawn-time write-then-point pair
-                        // instead of injecting the bare pointer constant, so
-                        // a re-assertion (a) verifies the context file
-                        // exists before claiming delivery, and (b) refreshes
-                        // it from the tab's own `cwd`/`config` rather than
-                        // trusting a file some other process may have
-                        // pruned or a relative path the agent will resolve
-                        // from wherever it has since `cd`'d to.
-                        //
-                        // `reassert_orchestrator_prompt`, not
-                        // `prepare_orchestrator_prompt(config, cwd, None)`
-                        // directly: the latter unconditionally wipes any `##
-                        // Your task` section already on disk, which for a
-                        // `dispatch --task` orchestration (`src/spawn.rs`)
-                        // deleted an in-progress task on every compaction and
-                        // told the orchestrator to wait rather than continue.
-                        // The former reads that section back off the existing
-                        // file first and carries it forward, falling back to
-                        // today's no-task behavior when there is none.
-                        //
-                        // PRD #1885: and only the approved text. A warm
-                        // reattach adopted `config` from the file without a
-                        // trust check, so it is checked here, before anything
-                        // is published from it.
-                        && rearm_trust_gate(&mut ui, &*pane, config, cwd)
-                        && let Some(published) =
-                            reassert_orchestrator_prompt(config, cwd, context_path.as_deref())
-                    {
-                        // This re-arm may be SUPERSEDING a still-open cycle
-                        // that already landed a write and is only waiting on
-                        // confirmation — possibly holding a spent
-                        // payload-submission budget, a captured delivery
-                        // identity, or a scheduled backoff for it. None of
-                        // that belongs to the NEW cycle this re-arm starts,
-                        // so clear it explicitly rather than let it leak in:
-                        // an inherited `attempts` count would make the new
-                        // cycle's own first write compute as attempt 2+ and
-                        // fall straight to a submit-only probe instead of
-                        // actually retyping the pointer. This is
-                        // deliberately a fresh cycle, not a retry of the old
-                        // one.
-
-                        report_rearm_without_brief(
-                            &mut ui,
-                            &config.name,
-                            published.without_brief.as_ref(),
-                        );
-                        *orchestrator_prompt = Some(published.prompt);
-                        // Issue #1445: tell the daemon, so a TUI attaching
-                        // later re-arms from this file and the end of the
-                        // orchestration removes it.
-                        pane.report_orchestrator_context(&start_pane_id, &published.context_path);
-                        replace_orchestration_context_path(context_path, published.context_path);
-                        ui.orchestration_prompted.remove(id);
-                    }
-                    if !asking_daemon {
-                        ui.orchestration_remit_compacting.insert(*id);
-                    }
-                } else {
-                    ui.orchestration_remit_compacting.remove(id);
-                }
-                if !asking_daemon && let Some(at) = compacting_event {
-                    ui.orchestration_remit_compacting_event_at.insert(*id, at);
-                }
-            }
-        }
-
-        // A second, INDEPENDENT re-arm trigger — a `/clear`-shaped
-        // `SessionStart` on the start role's own pane. Kept as its own loop
-        // and its own edge-detection state
-        // (`orchestration_remit_clear_reasserted_at`), deliberately not
-        // merged into the `Compacting` loop above: `Compacting` is a
-        // persisted STATUS the daemon holds until something else changes it,
-        // so membership in `orchestration_remit_compacting` is a genuine
-        // level to poll; a `/clear`-originated `SessionStart` is a
-        // POINT-IN-TIME event — `AppState::apply_event`'s `SessionStart` arm
-        // unconditionally sets `status = SessionStatus::Idle` regardless of
-        // cause, so there is no status value here to gate on the way
-        // `should_reassert_orchestrator_remit` does above. Reuses the exact
-        // same reset-and-redeliver sequence and eligibility rules as the
-        // compaction path (no_delivery_pending / Pi exclusion /
-        // `orchestration_remit_abandoned`) so both triggers feed the SAME
-        // `post_orchestrator_prompt` below — a second trigger, not a second
-        // delivery path.
-        // Wall-clock "now", captured once per frame like `orch_now` just
-        // above but on the `chrono` axis: this seeds
-        // `orchestration_remit_clear_tab_anchor_at` the first frame a given
-        // `TabId` is seen, and is compared directly against `latest_clear`
-        // (both `chrono::DateTime<Utc>`) below.
-        let clear_guard_now = Utc::now();
-        for tab in tab_manager.tabs_mut() {
-            if let Tab::Orchestration {
-                id,
-                role_pane_ids,
-                start_role_index,
-                orchestrator_prompt,
-                config,
-                cwd,
-                context_path,
-                context_recorded_by_daemon,
-                ..
-            } = tab
-            {
-                let start_pane_id = role_pane_ids[*start_role_index].clone();
-                let latest_clear = orchestrator_remit_pane_latest_clear_session_start(
-                    snapshot.sessions.values(),
-                    &start_pane_id,
-                );
-
-                // A `latest_clear` older than this tab's own anchor moment
-                // cannot legitimately belong to it — `TabId` is fresh on
-                // every rebuild, so an event that predates the anchor can
-                // only have reached `recent_events` via daemon-side history
-                // the tab itself never produced (not reachable today:
-                // reconnect hydration seeds empty `recent_events`, and
-                // `SessionSnapshot` carries no event history — this
-                // forecloses the risk pre-emptively for if that ever
-                // changes, per the never-replay-on-reconnect design). The
-                // anchor is seeded lazily HERE, on first observation.
-                let tab_anchor = *ui
-                    .orchestration_remit_clear_tab_anchor_at
-                    .entry(*id)
-                    .or_insert(clear_guard_now);
-                let latest_clear = latest_clear.filter(|latest_clear| *latest_clear >= tab_anchor);
-
-                if let Some(latest_clear) = latest_clear
-                    && ui.orchestration_remit_clear_reasserted_at.get(id) != Some(&latest_clear)
-                {
-                    // As in the compaction path: a prompt not yet posted
-                    // blocks a re-arm.
-                    let no_delivery_pending = orchestrator_prompt.is_none();
-
-                    // Pi start roles are excluded on purpose, same reason as
-                    // the compaction path: their context is seeded at spawn.
-                    let start_role_is_pi = config
-                        .roles
-                        .get(*start_role_index)
-                        .map(|r| AgentType::from_command(Some(&r.command)) == Some(AgentType::Pi))
-                        .unwrap_or(false);
-
-                    // A persistently failing `prepare_orchestrator_prompt`
-                    // (deleted/unmounted cwd, read-only fs, disk full) must
-                    // not be retried every frame at the render loop's ~62 Hz
-                    // rate — bound the RATE, not the duration, of the
-                    // retry. `retry_floor_ok` gates the attempt itself, so a
-                    // throttled frame never touches the filesystem at all.
-                    let retry_floor_ok =
-                        ui.orchestration_remit_clear_retry_at
-                            .get(id)
-                            .is_none_or(|last| {
-                                orch_now.saturating_duration_since(*last)
-                                    >= CLEAR_REASSERT_RETRY_FLOOR
-                            });
-
-                    // Permanently excluded tabs are marked SEEN regardless of
-                    // outcome this frame — neither condition can ever
-                    // change, so there is nothing to gain by re-evaluating
-                    // them on every subsequent frame this same event
-                    // remains the latest one.
-                    // PRD #82: as in the compaction loop above. Asked only
-                    // once nothing else holds this `/clear` back, so a frame
-                    // waiting on a pending prompt or the retry floor does
-                    // not ask again; while the daemon has not answered, the
-                    // `/clear` waits, neither answered nor marked seen.
-                    let owner = if no_delivery_pending
-                        && retry_floor_ok
-                        && !ui.orchestration_remit_abandoned.contains(id)
-                        && !start_role_is_pi
-                    {
-                        orchestrator_rearm_owner(
-                            *context_recorded_by_daemon,
-                            &*pane,
-                            &start_pane_id,
-                        )
-                    } else {
-                        RearmOwner::Tui
-                    };
-                    let permanently_excluded = ui.orchestration_remit_abandoned.contains(id)
-                        || start_role_is_pi
-                        || owner == RearmOwner::Daemon;
-                    if owner == RearmOwner::Asking {
-                        // Wait for the daemon's answer.
-                    } else if no_delivery_pending
-                        && !permanently_excluded
-                        && retry_floor_ok
-                        && !rearm_trust_gate(&mut ui, &*pane, config, cwd)
-                    {
-                        // PRD #1885: not the approved text, and the gate said
-                        // why. This `/clear` is settled — retrying it every
-                        // frame would only repeat the refusal.
-                        ui.orchestration_remit_clear_reasserted_at
-                            .insert(*id, latest_clear);
-                        ui.orchestration_remit_clear_retry_at.remove(id);
-                    } else if no_delivery_pending && !permanently_excluded && retry_floor_ok {
-                        ui.orchestration_remit_clear_retry_at.insert(*id, orch_now);
-                        // See the compaction re-arm's identical comment above:
-                        // `reassert_orchestrator_prompt` reads any existing
-                        // `## Your task` section back off disk before
-                        // rewriting, so a dispatched orchestration's task
-                        // survives a `/clear` re-assertion instead of being
-                        // silently replaced with the no-task pointer.
-                        if let Some(published) =
-                            reassert_orchestrator_prompt(config, cwd, context_path.as_deref())
-                        {
-                            report_rearm_without_brief(
-                                &mut ui,
-                                &config.name,
-                                published.without_brief.as_ref(),
-                            );
-                            *orchestrator_prompt = Some(published.prompt);
-                            // Issue #1445: as the compaction re-arm above.
-                            pane.report_orchestrator_context(
-                                &start_pane_id,
-                                &published.context_path,
-                            );
-                            replace_orchestration_context_path(
-                                context_path,
-                                published.context_path,
-                            );
-                            ui.orchestration_prompted.remove(id);
-                            ui.orchestration_remit_clear_reasserted_at
-                                .insert(*id, latest_clear);
-                            ui.orchestration_remit_clear_retry_at.remove(id);
-                        }
-                    } else if permanently_excluded {
-                        ui.orchestration_remit_clear_reasserted_at
-                            .insert(*id, latest_clear);
-                        ui.orchestration_remit_clear_retry_at.remove(id);
-                    }
-                    // Else: blocked only by a TRANSIENT condition this frame
-                    // (a prompt not yet posted, `prepare_orchestrator_prompt` failing to
-                    // read the context file, or the retry floor above not
-                    // having elapsed yet) — deliberately left unmarked, so a
-                    // later frame retries against the SAME `latest_clear`
-                    // event rather than silently dropping the re-assertion
-                    // the way marking it seen here would.
-                }
-            }
-        }
-
-        for tab in tab_manager.tabs_mut() {
-            if let Tab::Orchestration {
-                id,
-                role_pane_ids,
-                start_role_index,
-                role_statuses,
-                orchestrator_prompt,
-                ..
-            } = tab
-                && orchestrator_prompt.is_some()
-                && !ui.orchestration_prompted.contains(id)
-            {
-                post_orchestrator_prompt(
-                    &mut ui,
-                    &*pane,
-                    orch_now,
-                    *id,
-                    role_pane_ids.as_slice(),
-                    *start_role_index,
-                    role_statuses.as_mut_slice(),
-                    orchestrator_prompt,
-                );
-            }
-        }
+        drive_orchestrator_remits(
+            &mut ui,
+            pane.as_ref(),
+            &mut tab_manager,
+            &snapshot,
+            orch_now,
+        );
 
         // PRD #93 round-5: dispatch_delegate_events / feedback_worker_results
         // ran here in earlier rounds — they drained delegate/work-done
@@ -18332,10 +18360,9 @@ fn resize_panes_to_layout(layout: &FrameLayout, embedded: &EmbeddedPaneControlle
 ///
 /// **On two sessions sharing one `pane_id`** (issue #398). `HashMap` is one key,
 /// one value, so if it happened the surviving status was whichever session
-/// iteration reached last — unspecified, and able to differ between runs. Three
-/// features read this join and each would have silently taken an arbitrary one:
-/// PRD #333 tab-label colouring, PRD #373 `auto_focus_waiting_pane`, and the
-/// pane borders above.
+/// iteration reached last — unspecified, and able to differ between runs. Every
+/// feature that reads this join (PRD #333 tab-label colouring and the pane
+/// borders above among them) would have silently taken an arbitrary one.
 ///
 /// The collision is now fixed at its source rather than arbitrated here.
 /// `AppState::apply_event`'s reuse guard makes an untagged (`agent_id: None`)
@@ -18347,80 +18374,13 @@ fn resize_panes_to_layout(layout: &FrameLayout, embedded: &EmbeddedPaneControlle
 ///
 /// If a new duplicate pathway is ever introduced, fix it at that source too.
 /// Resolving it here cannot work in general: by the time a consumer holds the
-/// returned map the ambiguity is already discarded, and — as
-/// [`build_pane_status_for_gate`] documents at length — the safe resolution is
-/// not even the same for every consumer. That sibling function keeps its own
-/// fail-closed guard precisely because the lock's answer (deny) is the opposite
-/// of what a colouring consumer would want, and because it must stay correct
-/// against a hostile status wire regardless of what this seam guarantees.
+/// returned map the ambiguity is already discarded, and the safe resolution is
+/// not necessarily the same for every consumer.
 pub(crate) fn build_pane_status(state: &AppState) -> HashMap<&str, SessionStatus> {
     state
         .sessions
         .values()
         .filter_map(|s| s.pane_id.as_deref().map(|pid| (pid, s.status.clone())))
-        .collect()
-}
-
-/// The same `pane_id -> SessionStatus` join as [`build_pane_status`], but
-/// **fail-closed on ambiguity**: a `pane_id` claimed by more than one session
-/// is OMITTED from the result entirely, whatever those sessions' statuses say.
-///
-/// Only [`gate_pane_input_key`] — the `WaitingForInput` carve-out — reads this.
-/// **Omission means "deny"**: the gate tests
-/// `matches!(pane_status.get(pane_id), Some(SessionStatus::WaitingForInput))`,
-/// which is false for a missing key, so leaving an ambiguous pane out of the
-/// map is exactly what makes the carve-out refuse to widen the lock. A single,
-/// unambiguous session behaves identically to [`build_pane_status`].
-///
-/// **Why this is a separate function, and why it must be the producer** — do
-/// not merge it back into [`build_pane_status`], and do not try to move the
-/// check into the gate instead:
-///
-/// - [`build_pane_status`] is deliberately left as-is. Its consumers (pane
-///   border colouring) want today's behaviour, and a colour being wrong on a
-///   collision is cosmetic. The lock is the security-shaped one, so only the
-///   lock's feed hardens.
-/// - `HashMap<&str, SessionStatus>` is one key, one value by construction, so a
-///   collision cannot be *represented* in the join's output at all — by the time
-///   the gate reads the map the ambiguity has already been discarded and no
-///   consumer-side check, however clever, can recover it. Only the raw
-///   `state.sessions` collection still knows, which is why the guard has to live
-///   here, on the producing side.
-/// - The rule is "any duplicate", not "any *disagreeing* duplicate". Permitting
-///   agreeing duplicates would hand an attacker on the status wire precisely
-///   what they want: a second session that also claims `WaitingForInput` would
-///   sail through. "Closed only when the duplicates happen to disagree" is not
-///   fail-closed.
-///
-/// **It also omits a pane whose status was last written by an untagged
-/// producer** ([`AppState::untagged_status_panes`]). Until issue #398 an
-/// `agent_id: None` report could not reach a pane's real session at all — it
-/// minted a rival, and the duplicate rule above then denied the pane. Removing
-/// that duplicate would otherwise have handed an unidentified producer a
-/// working route to `WaitingForInput`, and with it the carve-out: on the
-/// unauthenticated hook socket (#401) a pane id is a small integer, so this
-/// would have been strictly easier to reach than the tagged path it replaced.
-/// The denial that used to fall out of a bug is therefore made explicit here.
-/// Both rules are the same principle — act only on a status whose origin is
-/// established — and the duplicate rule stays because it also covers two
-/// TAGGED sessions, which provenance says nothing about.
-pub(crate) fn build_pane_status_for_gate(state: &AppState) -> HashMap<&str, SessionStatus> {
-    // `None` marks a pane_id seen more than once; it is dropped below rather
-    // than resolved, since there is no defensible way to pick a winner.
-    let mut joined: HashMap<&str, Option<SessionStatus>> = HashMap::new();
-    for session in state.sessions.values() {
-        let Some(pane_id) = session.pane_id.as_deref() else {
-            continue;
-        };
-        joined
-            .entry(pane_id)
-            .and_modify(|slot| *slot = None)
-            .or_insert_with(|| Some(session.status.clone()));
-    }
-    joined
-        .into_iter()
-        .filter(|(pane_id, _)| !state.untagged_status_panes.contains(*pane_id))
-        .filter_map(|(pane_id, status)| status.map(|status| (pane_id, status)))
         .collect()
 }
 
@@ -18759,8 +18719,6 @@ mod deck_attention_tests {
                     roles: vec![role("coder", false), role("captain", true)],
                 },
                 status: OrchestrationStatus::WaitingForOrchestrator,
-                had_waiting_pane: false,
-                all_clear_pending: false,
                 split_narrow: false,
                 zoomed: false,
                 orchestration_id: None,
@@ -20062,6 +20020,14 @@ fn draw_modal(frame: &mut Frame, area: Rect, ui: &mut UiState) {
         ui.modal_button_rects = crate::upgrade_dialog::render(frame, area, dialog)
             .into_iter()
             .map(|(choice, rect)| (Action::UpgradeChoose(choice), rect))
+            .collect();
+    }
+    if ui.mode == UiMode::UpgradeAll
+        && let Some((dialog, _)) = ui.upgrade_all.as_mut()
+    {
+        ui.modal_button_rects = crate::upgrade_all_dialog::render(frame, area, dialog)
+            .into_iter()
+            .map(|(choice, rect)| (Action::UpgradeAllChoose(choice), rect))
             .collect();
     }
     if ui.mode == UiMode::TrustPrompt
@@ -22004,6 +21970,98 @@ fn render_bottom_bar_below_notice(
             }
         }
     }
+    // Issue #2511: drawn after every mode's footer (Filter, Rename and Copy
+    // mode draw their own), so a held request is said whatever the bar shows.
+    // The two text inputs keep their text and cursor clear of it (Qodo, PR
+    // #2525): the badge goes right of what is typed, or not at all.
+    let typed_end = match ui.mode {
+        UiMode::Filter => Some(area.x + 2 + text_cells(&ui.filter_text) + 1),
+        UiMode::Rename => Some(area.x + 8 + text_cells(&ui.rename_text) + 1),
+        _ => None,
+    };
+    render_trust_waiting_badge(frame, ui, full_area, typed_end);
+}
+
+/// The terminal cells `text` takes, saturated to `u16`.
+fn text_cells(text: &str) -> u16 {
+    u16::try_from(unicode_width::UnicodeWidthStr::width(text)).unwrap_or(u16::MAX)
+}
+
+/// Issue #2511: the desktop app's "approval waiting" marker, in its words, at
+/// the right end of the bar's LAST row, which a tall dialog does not reach:
+/// left of whatever is pressable at that end (the update badge, Rename's
+/// Save/Cancel), or, with no room beside them, over the rightmost of them,
+/// whose click targets it then drops. With `typed_end` (a text input's end,
+/// cursor included) it starts no further left than that and covers no
+/// button, and is left out when there is no such room, so typing is never
+/// hidden. Nothing to press: the review opens on its own once the dialog
+/// holding it back closes.
+fn render_trust_waiting_badge(
+    frame: &mut Frame,
+    ui: &mut UiState,
+    area: Rect,
+    typed_end: Option<u16>,
+) {
+    if ui.trust_requests_held == 0 || area.height == 0 || area.width == 0 {
+        return;
+    }
+    let text = format!(
+        " {} ",
+        crate::trust_prompt::approvals_waiting_label(ui.trust_requests_held)
+    );
+    let bw =
+        u16::try_from(unicode_width::UnicodeWidthStr::width(text.as_str())).unwrap_or(u16::MAX);
+    if bw > area.width {
+        return;
+    }
+    let row = area.y + area.height - 1;
+    let right = area.x + area.width;
+    // Step left past the pressable rects at the row's right end.
+    let mut end = right;
+    loop {
+        let start = end.saturating_sub(bw);
+        let blocking = ui
+            .button_rects
+            .iter()
+            .filter(|(_, rect)| rect.y <= row && row < rect.y + rect.height)
+            .filter(|(_, rect)| rect.x < end && start < rect.x + rect.width)
+            .map(|(_, rect)| rect.x)
+            .min();
+        match blocking {
+            Some(x) if x >= area.x + bw => end = x,
+            Some(_) if typed_end.is_some() => return,
+            Some(_) => {
+                // No room beside them: over the rightmost, as the bar's own
+                // status message does.
+                end = right;
+                break;
+            }
+            None => break,
+        }
+    }
+    if typed_end.is_some_and(|typed| end - bw < typed) {
+        return;
+    }
+    let badge_area = Rect {
+        x: end - bw,
+        y: row,
+        width: bw,
+        height: 1,
+    };
+    frame.render_widget(Clear, badge_area);
+    frame.render_widget(
+        Paragraph::new(Line::styled(
+            text,
+            Style::default()
+                .fg(Color::Black)
+                .bg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        )),
+        badge_area,
+    );
+    // A click on it presses nothing hidden beneath it.
+    ui.button_rects
+        .retain(|(_, rect)| rect.intersection(badge_area).is_empty());
 }
 
 /// PRD #80 M5: render a left-aligned row of modal buttons into `row` and
@@ -22376,10 +22434,11 @@ fn refuse_undrawn_choice(key: &KeyEvent, ui: &UiState) -> Option<Action> {
         }
         // PRD #1790 stage 2: reclaim's and dismiss all's `y` only once
         // flushed frames showed every row of the question, in one frame or
-        // over several as it was scrolled through.
+        // over several as it was scrolled through. Stage 3: so do the restore
+        // question's `c`, `o` and `w`.
         UiMode::InterruptedWork => {
             let refused = interrupted_work_view::asks(ui)
-                && matches!(key.code, KeyCode::Char('y') | KeyCode::Char('Y'))
+                && matches!(key.code, KeyCode::Char('y' | 'Y' | 'c' | 'o' | 'w'))
                 && !interrupted_work_view::question_shown(ui);
             return refused.then_some(Action::Continue);
         }
@@ -23389,6 +23448,8 @@ fn render_help_overlay(
         // Issue #1635: opens the upgrade dialog while the footer's update
         // badge shows.
         help_key_line(&lettered(KbAction::OpenUpgrade), "Upgrade (update badge)"),
+        // Issue #1600: every remote deck's daemon that is older than this TUI.
+        help_key_line(&n(KbAction::UpgradeAllDaemons), "Upgrade all daemons"),
         // PRD #1666 part 2 (G-fix7d): while the footer shows the restart
         // notice.
         help_key_line(
@@ -25115,9 +25176,8 @@ fn render_new_pane_form(
     // form is two rows shorter — Command's label row plus its spacing row.
     let cmd_visible = form.command_visible();
     let cmd_rows: u16 = if cmd_visible { 2 } else { 0 };
-    // PRD #127 M3.2 / PRD #120: either authoring option ("schedule" or
-    // "schedule: issues") adds one separator/label row marking it as a throwaway
-    // authoring session (only in the unlocked Mode cycler — the locked schedule
+    // PRD #127 M3.2: the authoring option ("schedule") adds one separator/label
+    // row marking it as a throwaway authoring session (only in the unlocked Mode cycler — the locked schedule
     // form has no mode block).
     let schedule_rows: u16 = if show_mode && form.is_authoring_selected() {
         1
@@ -25249,8 +25309,8 @@ fn render_new_pane_form(
         ));
         lines.push(Line::from(""));
     }
-    // PRD #127 M3.2 / PRD #120: subtle visual separation — when either authoring
-    // option ("schedule" or "schedule: issues") is selected, the second reserved
+    // PRD #127 M3.2: subtle visual separation — when the authoring option
+    // ("schedule") is selected, the second reserved
     // line shows a throwaway-session hint (the first holds the chips, the second
     // is spare).
     if show_mode && form.is_authoring_selected() {
@@ -30526,6 +30586,9 @@ pub fn render_restart_notice_key_sequence_to_buffers(
 /// key pressed, a daemon answer delivered where the background request would
 /// deliver it, or the event stream attaching to a daemon process.
 #[doc(hidden)]
+// A test seam built a handful of steps at a time: the size of a step does not
+// matter, and boxing the large variants would only add noise to every test.
+#[allow(clippy::large_enum_variant)]
 pub enum InterruptedSeamStep {
     Key(KeyEvent),
     /// These steps, one after another, with no frame drawn before, between or
@@ -30551,6 +30614,15 @@ pub enum InterruptedSeamStep {
     /// The TUI's event stream attached to the daemon process of this name
     /// (the seam starts attached to [`INTERRUPTED_SEAM_FIRST_DAEMON`]).
     Attach(String),
+    /// PRD #1790 stage 3: the newest restore request answered this.
+    Restored(crate::interrupted_work::RestoreOutcome),
+    /// PRD #1790 stage 3: the newest start-over request answered this.
+    StartedOver(crate::interrupted_work::StartOverOutcome),
+    /// PRD #1790 stage 3: whether the attached daemon process advertises
+    /// [`crate::daemon_protocol::CAP_RESTORE_AGENTS`], as a list answer from
+    /// it says in production: what the TUI checks before it sends a restore
+    /// or start-over.
+    RestoreCapability(bool),
 }
 
 /// PRD #1790 stage 2 L1 seam: the daemon process the seam starts attached to.
@@ -30565,6 +30637,8 @@ pub enum InterruptedSeamKind {
     Show,
     Reclaim,
     Dismiss,
+    Restore,
+    StartOver,
 }
 
 /// PRD #1790 stage 2: a request the TUI sends the daemon about interrupted
@@ -30572,10 +30646,35 @@ pub enum InterruptedSeamKind {
 #[doc(hidden)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InterruptedSeamRequest {
-    List { git: bool },
-    Show { id: String, reports_from: usize },
-    Reclaim { id: String, dry_run: bool },
-    Dismiss { ids: Vec<String>, all: bool },
+    List {
+        git: bool,
+    },
+    Show {
+        id: String,
+        reports_from: usize,
+    },
+    Reclaim {
+        id: String,
+        dry_run: bool,
+    },
+    Dismiss {
+        ids: Vec<String>,
+        all: bool,
+    },
+    /// PRD #1790 stage 3: restore the item's agents `agents` (their
+    /// attempts) with their conversations; sent with no caller claim.
+    RestoreInterrupted {
+        id: String,
+        agents: Vec<String>,
+        mode: crate::interrupted_work::RestoreMode,
+        dry_run: bool,
+    },
+    /// PRD #1790 stage 3: start the item's agent `agent` over.
+    StartOverInterrupted {
+        id: String,
+        agent: String,
+        dry_run: bool,
+    },
 }
 
 impl InterruptedSeamRequest {
@@ -30585,6 +30684,8 @@ impl InterruptedSeamRequest {
             InterruptedSeamRequest::Show { .. } => InterruptedSeamKind::Show,
             InterruptedSeamRequest::Reclaim { .. } => InterruptedSeamKind::Reclaim,
             InterruptedSeamRequest::Dismiss { .. } => InterruptedSeamKind::Dismiss,
+            InterruptedSeamRequest::RestoreInterrupted { .. } => InterruptedSeamKind::Restore,
+            InterruptedSeamRequest::StartOverInterrupted { .. } => InterruptedSeamKind::StartOver,
         }
     }
 }
@@ -30791,6 +30892,9 @@ fn seam_interrupted_step(
         }
         InterruptedSeamStep::Attach(process) => {
             *attached = crate::daemon_client::Incarnation::from(Some(process.clone()));
+        }
+        InterruptedSeamStep::RestoreCapability(supported) => {
+            interrupted_work_view::learn_restore_capability(ui, *supported);
         }
         InterruptedSeamStep::AnswerTo(index, answer) => {
             if let Some(answer) = interrupted_work_view::seam_answer(ui, Some(*index), answer) {
@@ -31207,7 +31311,6 @@ pub fn render_new_pane_form_schedule_to_buffer(
         new_tab_per_fire: false,
         enabled: true,
         shape: None,
-        issue_dispatch: None,
     });
     let form = NewPaneFormState::new_schedule_locked(
         std::path::PathBuf::from("/tmp/project"),
@@ -31740,7 +31843,7 @@ mod tests {
 
     /// PRD #196: the record decision fires for ANY non-empty form-submitted
     /// command regardless of mode — a plain interactive spawn AND an authoring-mode
-    /// form (schedule / issue-dispatch) both record — and only an empty/whitespace
+    /// form (schedule / dispatcher) both record — and only an empty/whitespace
     /// command records nothing.
     #[test]
     fn record_candidate_records_any_nonempty_command() {
@@ -37043,7 +37146,6 @@ mod tests {
             new_tab_per_fire: false,
             enabled: true,
             shape: None,
-            issue_dispatch: None,
         };
         open_schedule_dir_picker(&mut ui, Some(row));
         assert!(matches!(
@@ -37922,6 +38024,33 @@ mod tests {
         assert!(matches!(
             press(1, Some(SessionStatus::Idle), &new_moved),
             Action::Continue
+        ));
+    }
+
+    /// Issue #1600: `U` opens Upgrade all daemons and `u` still opens the
+    /// update badge's Upgrade, so the capital does not shadow the letter.
+    #[test]
+    fn capital_u_opens_upgrade_all_daemons_and_u_still_opens_upgrade() {
+        let press = |code: KeyCode, mods: KeyModifiers| {
+            handle_normal_key(
+                KeyEvent::new(code, mods),
+                &mut default_ui(),
+                1,
+                Some(SessionStatus::Idle),
+                &KeybindingConfig::default(),
+            )
+        };
+        assert!(matches!(
+            press(KeyCode::Char('U'), KeyModifiers::SHIFT),
+            Action::OpenUpgradeAll
+        ));
+        assert!(matches!(
+            press(KeyCode::Char('U'), KeyModifiers::NONE),
+            Action::OpenUpgradeAll
+        ));
+        assert!(matches!(
+            press(KeyCode::Char('u'), KeyModifiers::NONE),
+            Action::OpenUpgrade
         ));
     }
 
@@ -43433,10 +43562,6 @@ mod tests {
         f.selection_index = f.dispatcher_index();
         assert_eq!(f.selected_builtin(), Some(BuiltinOption::Dispatcher));
         assert_eq!(f.mode_option_name(f.selection_index), "dispatcher");
-        assert_eq!(
-            BuiltinOption::IssueDispatch.name(),
-            ISSUE_DISPATCH_MODE_NAME
-        );
     }
 
     #[test]
@@ -43476,7 +43601,7 @@ mod tests {
             vec![make_orchestration("tdd")],
         );
         // 0=No mode, 1=tdd, 2=schedule (PRD #127 M3.2 built-in),
-        // 3=dispatcher (PRD #220, graduated out of the experimental flag).
+        // 3=dispatcher (PRD #220).
         assert_eq!(f.mode_option_count(), 4);
 
         // Can't go below 0
@@ -43493,7 +43618,7 @@ mod tests {
         assert!(f.is_schedule_selected());
         assert!(f.selected_orchestration().is_none());
 
-        // PRD #220: index 3 is the built-in "dispatcher" option, now the LAST slot.
+        // PRD #220: index 3 is the built-in "dispatcher" option, the LAST slot.
         f.select_next_mode();
         assert_eq!(f.selection_index, 3);
         assert!(f.is_dispatcher_selected());
@@ -43760,6 +43885,60 @@ mod tests {
         }
     }
 
+    /// PRD #2557 decision 6 (2026-11-28): the seed carries exactly one line
+    /// about the fleet view, saying the deck may ask for one and that its
+    /// request says how. The catalog is NOT given here, nor are the commands
+    /// that print it and send a view: a compacted or cleared session loses
+    /// whatever the seed taught and the deck cannot tell, so every request
+    /// names them afresh. Checked against the catalog itself, so a component
+    /// added to it later is covered without editing this test.
+    #[test]
+    fn dispatcher_seed_says_the_deck_may_ask_for_a_fleet_view_and_nothing_more() {
+        let seed = dispatcher_seed_prompt();
+        let fleet_lines: Vec<&str> = seed
+            .lines()
+            .filter(|line| line.to_lowercase().contains("fleet"))
+            .collect();
+        assert_eq!(
+            fleet_lines.len(),
+            1,
+            "the seed must carry exactly one line about the fleet view, got {fleet_lines:#?}"
+        );
+        let line = fleet_lines[0];
+        for required in [
+            "The deck may ask you for a fleet view",
+            "its request says how",
+        ] {
+            assert!(
+                line.contains(required),
+                "the fleet-view line must say {required:?}, got {line:?}"
+            );
+        }
+        let words: std::collections::HashSet<&str> = seed
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .collect();
+        for component in crate::fleet_view::COMPONENTS {
+            assert!(
+                !words.contains(component.name),
+                "the seed must not carry the fleet-view catalog, found component {:?}",
+                component.name
+            );
+        }
+        for banned in [
+            crate::fleet_view::CATALOG_ID,
+            "A2UI",
+            "createSurface",
+            "fleet catalog",
+            "fleet send",
+        ] {
+            assert!(
+                !seed.contains(banned),
+                "the seed must leave the fleet view's format to the request, found {banned:?}"
+            );
+        }
+    }
+
     /// PRD #220: the flag-ON cycler wiring. `dispatcher_index()` is index
     /// arithmetic over two independently-gated options, which is exactly what
     /// breaks silently — and the only other coverage is the credential-gated e2e
@@ -43773,17 +43952,15 @@ mod tests {
             String::new(),
             vec![make_orchestration("a")],
         );
-        // Both experimental options on, independent of the ambient env flag.
-        f.show_issue_dispatch = true;
         f.show_dispatcher = true;
 
-        // "No mode" + 1 orchestration + schedule + schedule: issues + dispatcher.
-        assert_eq!(f.mode_option_count(), 5);
+        // "No mode" + 1 orchestration + schedule + dispatcher.
+        assert_eq!(f.mode_option_count(), 4);
         let last = f.mode_option_count() - 1;
         assert_eq!(
             f.dispatcher_index(),
             last,
-            "dispatcher must be the LAST cycler slot, after schedule: issues"
+            "dispatcher must be the LAST cycler slot, after schedule"
         );
         assert_eq!(f.mode_option_name(last), DISPATCHER_MODE_NAME);
 
@@ -43801,7 +43978,7 @@ mod tests {
         // dispatcher is unreachable.
         f.show_dispatcher = false;
         f.selection_index = 0;
-        assert_eq!(f.mode_option_count(), 4);
+        assert_eq!(f.mode_option_count(), 3);
         assert!(!f.is_dispatcher_selected());
     }
 
@@ -43815,7 +43992,6 @@ mod tests {
             String::new(),
             vec![],
         );
-        f.show_issue_dispatch = true;
         f.show_dispatcher = true;
         f.selection_index = f.dispatcher_index();
         assert!(
@@ -43857,7 +44033,6 @@ mod tests {
             new_tab_per_fire: false,
             enabled,
             shape: None,
-            issue_dispatch: None,
         }
     }
 
@@ -44009,11 +44184,9 @@ mod tests {
     fn each_authoring_option_seeds_the_text_the_daemon_composes_for_its_kind() {
         let dir = PathBuf::from("/tmp/picked repo");
         let mut form = NewPaneFormState::new(dir.clone(), String::new(), String::new(), vec![]);
-        form.show_issue_dispatch = true;
         form.show_dispatcher = true;
         let cases = [
             (form.schedule_index(), AuthoringKind::Schedule),
-            (form.issue_dispatch_index(), AuthoringKind::ScheduleIssues),
             (form.dispatcher_index(), AuthoringKind::Dispatcher),
         ];
         for (selection_index, kind) in cases {
@@ -44041,11 +44214,9 @@ mod tests {
     fn each_authoring_option_names_its_kind_to_the_daemon() {
         let dir = PathBuf::from("/tmp/picked repo");
         let mut form = NewPaneFormState::new(dir, String::new(), String::new(), vec![]);
-        form.show_issue_dispatch = true;
         form.show_dispatcher = true;
         for (selection_index, kind) in [
             (form.schedule_index(), AuthoringKind::Schedule),
-            (form.issue_dispatch_index(), AuthoringKind::ScheduleIssues),
             (form.dispatcher_index(), AuthoringKind::Dispatcher),
         ] {
             form.selection_index = selection_index;
@@ -46277,9 +46448,11 @@ mod tests {
         assert!(pc.denials.lock().unwrap().is_empty());
     }
 
-    /// Scenario: A request waits while another dialog is open, while a held
-    /// restore still waits for its own review, and while the daemon reads the
-    /// orchestration as approved it opens nothing at all.
+    /// Scenario: A request waits while another dialog is open, and the footer
+    /// says "1 approval waiting" (issue #2511) until it opens on its own once
+    /// the dialog closes; it waits while a held restore still waits for its
+    /// own review, and while the daemon reads the orchestration as approved it
+    /// opens nothing at all.
     #[test]
     fn request_tui_004_a_request_waits_for_the_deck_to_be_free() {
         let tmp = tempdir().expect("tempdir");
@@ -46287,14 +46460,62 @@ mod tests {
         let pc = Arc::new(TrustingPaneController::new(tmp.path(), &config));
         let snapshot = requesting(&pc.view, 9, 1);
 
+        // Every footer says it, the modes that draw their own bar too
+        // (Greptile, PR #2525); Rename keeps its Save/Cancel clickable.
+        for mode in [UiMode::Filter, UiMode::Rename] {
+            let mut ui = default_ui();
+            ui.mode = mode;
+            poll_trust_requests(&mut ui, &snapshot, pc.as_ref());
+            assert!(ui.trust_prompt.is_none(), "waits behind {mode:?}");
+            let rows = draw_sized(&mut ui, 120, 40);
+            assert!(
+                rows.last()
+                    .is_some_and(|row| row.contains("1 approval waiting")),
+                "{mode:?}'s footer says a request is waiting: {rows:#?}"
+            );
+            if mode == UiMode::Filter {
+                // A filter long enough to reach the badge keeps its end
+                // visible: no badge rather than one over the typing.
+                ui.filter_text = "x".repeat(47) + "END";
+                let rows = draw_sized(&mut ui, 80, 24);
+                let last = rows.last().expect("a footer");
+                assert!(
+                    last.contains("END"),
+                    "the filter's end stays visible: {last:?}"
+                );
+                assert!(!last.contains("approval waiting"), "{last:?}");
+            }
+            if mode == UiMode::Rename {
+                for action in [Action::SaveRename, Action::CancelRename] {
+                    assert!(
+                        ui.button_rects.iter().any(|(a, _)| {
+                            std::mem::discriminant(a) == std::mem::discriminant(&action)
+                        }),
+                        "Rename's {action:?} is still clickable beside the badge"
+                    );
+                }
+            }
+        }
+
         let mut ui = default_ui();
         ui.mode = UiMode::Help;
         poll_trust_requests(&mut ui, &snapshot, pc.as_ref());
         assert!(ui.trust_prompt.is_none(), "waits behind another dialog");
         assert_eq!(ui.mode, UiMode::Help);
+        let rows = draw_sized(&mut ui, 120, 40);
+        assert!(
+            rows.last()
+                .is_some_and(|row| row.contains("1 approval waiting")),
+            "the footer says a request is waiting: {rows:#?}"
+        );
         ui.mode = UiMode::Normal;
         poll_trust_requests(&mut ui, &snapshot, pc.as_ref());
         assert_eq!(ui.mode, UiMode::TrustPrompt, "opens once the deck is free");
+        let rows = draw_sized(&mut ui, 120, 40);
+        assert!(
+            !rows.join("\n").contains("approval waiting"),
+            "no badge while the review is open"
+        );
 
         let mut ui = default_ui();
         *pc.approved.lock().unwrap() = true;
@@ -46942,80 +47163,6 @@ mod tests {
         );
     }
 
-    /// Pane controller like `OpenTabPC` (unique `mock-pane-N` ids, records every
-    /// `focus_pane`) but it ALSO reports the last-focused pane back through
-    /// `focused_pane_id()` — the live process-wide focus a real controller
-    /// exposes. `OpenTabPC` leaves `focused_pane_id()` at the trait default
-    /// (`None`), which makes `TabManager::capture_focus_on_switch_out` a no-op
-    /// (it returns early on `None`), so it can't exercise a switch-out focus
-    /// capture. This mock can.
-    struct FocusEchoPC {
-        next: std::sync::Mutex<u32>,
-        focused: std::sync::Mutex<Vec<String>>,
-    }
-    impl FocusEchoPC {
-        fn new() -> Self {
-            Self {
-                next: std::sync::Mutex::new(0),
-                focused: std::sync::Mutex::new(Vec::new()),
-            }
-        }
-    }
-    impl crate::pane::PaneController for FocusEchoPC {
-        fn create_pane(
-            &self,
-            _cmd: Option<&str>,
-            _cwd: Option<&str>,
-        ) -> Result<String, crate::pane::PaneError> {
-            let mut n = self.next.lock().unwrap();
-            let id = format!("mock-pane-{n}");
-            *n += 1;
-            Ok(id)
-        }
-        fn write_to_pane(&self, _id: &str, _text: &str) -> Result<(), crate::pane::PaneError> {
-            Ok(())
-        }
-        fn close_pane(&self, _id: &str) -> Result<(), crate::pane::PaneError> {
-            Ok(())
-        }
-        fn rename_pane(
-            &self,
-            _id: &str,
-            name: &str,
-        ) -> Result<crate::pane::RenameOutcome, crate::pane::PaneError> {
-            Ok(crate::pane::RenameOutcome::applied(name))
-        }
-        fn focus_pane(&self, id: &str) -> Result<(), crate::pane::PaneError> {
-            self.focused.lock().unwrap().push(id.to_string());
-            Ok(())
-        }
-        /// Echo the last `focus_pane` target as the live focused pane — the
-        /// signal `capture_focus_on_switch_out` reads on the way out of a tab.
-        fn focused_pane_id(&self) -> Option<String> {
-            self.focused.lock().unwrap().last().cloned()
-        }
-        fn list_panes(&self) -> Result<Vec<crate::pane::PaneInfo>, crate::pane::PaneError> {
-            Ok(Vec::new())
-        }
-        fn resize_pane(
-            &self,
-            _id: &str,
-            _direction: crate::pane::PaneDirection,
-            _amount: u16,
-        ) -> Result<(), crate::pane::PaneError> {
-            Ok(())
-        }
-        fn name(&self) -> &str {
-            "focus-echo-mock"
-        }
-        fn is_available(&self) -> bool {
-            true
-        }
-        fn as_any(&self) -> &dyn std::any::Any {
-            self
-        }
-    }
-
     /// Scenario: a daemon `KIND_STREAM_REJECT` for the FOCUSED pane while in
     /// PaneInput must surface honest feedback and leave PaneInput — for both a
     /// key- and a paste-triggered rejection (the daemon rejects them
@@ -47117,861 +47264,6 @@ mod tests {
             Some(crate::inbox_display::INPUT_REJECTED_SIGNAL_KEY_REFUSED),
             "the refusal shown in the shared words"
         );
-    }
-
-    // -----------------------------------------------------------------------
-    // The command-entry lock on Orchestration tabs
-    // -----------------------------------------------------------------------
-
-    /// Exhaustive match over every `UiMode` variant, returning `mode`
-    /// unchanged — a compile-time guard so the cross product below cannot
-    /// silently go stale if a new `UiMode` variant is added without updating
-    /// the list this function is applied to.
-    fn assert_exhaustive_ui_mode(mode: UiMode) -> UiMode {
-        match mode {
-            UiMode::Normal
-            | UiMode::Filter
-            | UiMode::Help
-            | UiMode::Rename
-            | UiMode::DirPicker
-            | UiMode::NewPaneForm
-            | UiMode::PaneInput
-            | UiMode::StarPrompt
-            | UiMode::ConfigGenPrompt
-            | UiMode::QuitConfirm
-            | UiMode::StopConfirm
-            | UiMode::ScheduledTasks
-            | UiMode::CloseConfirm
-            | UiMode::HostMetrics
-            | UiMode::Upgrade
-            | UiMode::InboxAttention
-            | UiMode::RestartNotice
-            | UiMode::CopyMode
-            | UiMode::TrustPrompt
-            | UiMode::InterruptedWork
-            | UiMode::AntigravityNotice => mode,
-        }
-    }
-
-    /// Every `UiMode` variant, run through [`assert_exhaustive_ui_mode`] so
-    /// the list can't quietly drop a variant a future edit adds to the enum.
-    fn all_ui_modes() -> Vec<UiMode> {
-        [
-            UiMode::Normal,
-            UiMode::Filter,
-            UiMode::Help,
-            UiMode::Rename,
-            UiMode::DirPicker,
-            UiMode::NewPaneForm,
-            UiMode::PaneInput,
-            UiMode::StarPrompt,
-            UiMode::ConfigGenPrompt,
-            UiMode::QuitConfirm,
-            UiMode::StopConfirm,
-            UiMode::ScheduledTasks,
-            UiMode::CloseConfirm,
-            UiMode::HostMetrics,
-            UiMode::Upgrade,
-            UiMode::InboxAttention,
-            UiMode::RestartNotice,
-            UiMode::CopyMode,
-            UiMode::TrustPrompt,
-            UiMode::InterruptedWork,
-            UiMode::AntigravityNotice,
-        ]
-        .into_iter()
-        .map(assert_exhaustive_ui_mode)
-        .collect()
-    }
-
-    /// Two-role `orchestrator` (start) / `worker` orchestration config, shared
-    /// by the lock tests below.
-    fn lock_test_orch_config(name: &str) -> OrchestrationConfig {
-        OrchestrationConfig {
-            default: false,
-            name: name.to_string(),
-            roles: vec![
-                OrchestrationRoleConfig {
-                    agent: None,
-                    name: "orchestrator".to_string(),
-                    command: "cat".to_string(),
-                    start: true,
-                    description: None,
-                    prompt_template: None,
-                    clear: false,
-                },
-                OrchestrationRoleConfig {
-                    agent: None,
-                    name: "worker".to_string(),
-                    command: "cat".to_string(),
-                    start: false,
-                    description: None,
-                    prompt_template: None,
-                    clear: false,
-                },
-            ],
-        }
-    }
-
-    /// Dispatches a real `Action::SpawnPane` opening a fresh orchestration
-    /// (via [`lock_test_orch_config`]) against `tm`, making it the active tab.
-    /// Shared setup for the lock tests below.
-    #[allow(clippy::too_many_arguments)]
-    fn spawn_lock_test_orchestration(
-        tm: &mut TabManager,
-        pc: &dyn crate::pane::PaneController,
-        ui: &mut UiState,
-        state: &SharedState,
-        snapshot: &AppState,
-        frame_area: Rect,
-        tmp_dir: &std::path::Path,
-        name: &str,
-    ) {
-        // PRD #1885: approved, so the tab opens without the trust prompt.
-        crate::project_trust::approve_orchestration_for_test(tmp_dir, &lock_test_orch_config(name));
-        let req = NewPaneRequest {
-            dir: tmp_dir.to_path_buf(),
-            name: name.to_string(),
-            command: String::new(),
-            orchestration_config: Some(lock_test_orch_config(name)),
-            seed_prompt: None,
-            authoring_kind: None,
-        };
-        let _ = dispatch_action(
-            Action::SpawnPane(Box::new(req)),
-            ui,
-            pc,
-            state,
-            tm,
-            snapshot,
-            &[],
-            None,
-            frame_area,
-        );
-    }
-
-    /// Scenario: Table-driven unit test of the pure `scope_orchestration_chord`
-    /// function, scoping `ToggleOrchestrationLock`, over the full cross product of `is_orchestration_tab`
-    /// (true/false) x every `UiMode` variant x the action being
-    /// `ToggleOrchestrationLock`, some other action (`Quit`), or `None`.
-    /// Confirms `ToggleOrchestrationLock` survives ONLY at
-    /// `(is_orchestration_tab = true, UiMode::Normal)`, that every other action
-    /// passes through completely untouched in every cell (including
-    /// `(false, non-Normal)`, ruling out a blanket "drop the action"
-    /// implementation), and that `None` in always yields `None` out. This is a
-    /// mechanism test only — it proves nothing about a real pane on its own;
-    /// that real-pane proof is `orchestration/lock/009`'s job.
-    #[spec("orchestration/lock/001")]
-    #[test]
-    fn lock_001_scope_command_entry_lock_claims_only_when_orchestration_and_normal_mode() {
-        let modes = all_ui_modes();
-        // The helper under test, fixed to the chord this test is about.
-        let scope_command_entry_lock = |action, is_orchestration_tab, mode| {
-            scope_orchestration_chord(
-                action,
-                Action::ToggleOrchestrationLock,
-                is_orchestration_tab,
-                mode,
-            )
-        };
-
-        for is_orchestration_tab in [true, false] {
-            for &mode in &modes {
-                let claims = is_orchestration_tab && mode == UiMode::Normal;
-
-                let lock_result = scope_command_entry_lock(
-                    Some(Action::ToggleOrchestrationLock),
-                    is_orchestration_tab,
-                    mode,
-                );
-                if claims {
-                    assert!(
-                        matches!(lock_result, Some(Action::ToggleOrchestrationLock)),
-                        "ToggleOrchestrationLock should survive at \
-                         (is_orchestration_tab={is_orchestration_tab}, mode={mode:?}), \
-                         got {lock_result:?}"
-                    );
-                } else {
-                    assert!(
-                        lock_result.is_none(),
-                        "ToggleOrchestrationLock should be un-resolved (None) at \
-                         (is_orchestration_tab={is_orchestration_tab}, mode={mode:?}), \
-                         got {lock_result:?}"
-                    );
-                }
-
-                // Every OTHER action must pass through completely untouched in
-                // EVERY cell, including (false, non-Normal) — this is the
-                // assertion that rules out implementing the scoping as a
-                // blanket "drop the action" rather than one scoped
-                // specifically to ToggleOrchestrationLock.
-                let other_result =
-                    scope_command_entry_lock(Some(Action::Quit), is_orchestration_tab, mode);
-                assert!(
-                    matches!(other_result, Some(Action::Quit)),
-                    "a non-ToggleOrchestrationLock action must pass through \
-                     untouched at (is_orchestration_tab={is_orchestration_tab}, \
-                     mode={mode:?}), got {other_result:?}"
-                );
-
-                // None in, None out, in every cell.
-                let none_result = scope_command_entry_lock(None, is_orchestration_tab, mode);
-                assert!(
-                    none_result.is_none(),
-                    "None must pass through as None at \
-                     (is_orchestration_tab={is_orchestration_tab}, mode={mode:?}), \
-                     got {none_result:?}"
-                );
-            }
-        }
-    }
-
-    /// Scenario: Dispatch a real `Action::SpawnPane` opening a fresh
-    /// orchestration and assert the deck-global command-entry lock starts
-    /// LOCKED. Locked-by-default is load-bearing rather than an opinionated
-    /// default — a lock you must remember to engage protects nothing.
-    #[spec("orchestration/lock/002")]
-    #[test]
-    fn lock_002_new_orchestration_tab_starts_locked() {
-        let frame_area = Rect::new(0, 0, 200, 50);
-        let tmp = tempdir().expect("tempdir");
-        let pc = Arc::new(CapturingPaneController::new());
-        let mut tm = TabManager::new(pc.clone());
-        let mut ui = default_ui();
-        let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
-        let snapshot = AppState::default();
-
-        spawn_lock_test_orchestration(
-            &mut tm,
-            pc.as_ref(),
-            &mut ui,
-            &state,
-            &snapshot,
-            frame_area,
-            tmp.path(),
-            "lock-default",
-        );
-
-        assert!(
-            matches!(tm.active_tab(), Tab::Orchestration { .. }),
-            "expected a real orchestration tab to be active"
-        );
-        assert!(
-            ui.command_entry_locked,
-            "a freshly opened orchestration tab must observe the deck-global \
-             command-entry lock LOCKED — only the orchestrator pane accepts \
-             direct input until Ctrl+e unlocks it"
-        );
-    }
-
-    /// Scenario: Confirm `Ctrl+e` resolves to `Action::ToggleOrchestrationLock`
-    /// through the production `key_action_for_mode` seam from `UiMode::Normal`
-    /// (command mode, the only mode the chord is claimed in), then dispatch the
-    /// action twice against a real orchestration tab and confirm the deck-global
-    /// `ui.command_entry_locked` flips locked -> unlocked -> locked. The full
-    /// `is_orchestration_tab x mode` matrix is `orchestration/lock/001`'s job,
-    /// not this test's.
-    #[spec("orchestration/lock/003")]
-    #[test]
-    fn lock_003_ctrl_e_toggles_the_lock() {
-        let frame_area = Rect::new(0, 0, 200, 50);
-        let tmp = tempdir().expect("tempdir");
-        let pc = Arc::new(CapturingPaneController::new());
-        let mut tm = TabManager::new(pc.clone());
-        let mut ui = default_ui();
-        let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
-        let snapshot = AppState::default();
-
-        spawn_lock_test_orchestration(
-            &mut tm,
-            pc.as_ref(),
-            &mut ui,
-            &state,
-            &snapshot,
-            frame_area,
-            tmp.path(),
-            "lock-toggle",
-        );
-
-        // Ctrl+e must resolve to the toggle action from Normal (command) mode
-        // using the DEFAULT keybinding config (no user remap involved).
-        let kb = KeybindingConfig::default();
-        let ctrl_e = KeyEvent::new(KeyCode::Char('e'), KeyModifiers::CONTROL);
-        let resolved = key_action_for_mode(&kb, UiMode::Normal, &ctrl_e);
-        assert!(
-            matches!(resolved, Some(Action::ToggleOrchestrationLock)),
-            "Ctrl+e must resolve to Action::ToggleOrchestrationLock from \
-             Normal (command) mode"
-        );
-
-        let _ = dispatch_action(
-            Action::ToggleOrchestrationLock,
-            &mut ui,
-            pc.as_ref(),
-            &state,
-            &mut tm,
-            &snapshot,
-            &[],
-            None,
-            frame_area,
-        );
-        assert!(
-            !ui.command_entry_locked,
-            "the first Ctrl+e toggle should UNLOCK the deck-global lock"
-        );
-
-        let _ = dispatch_action(
-            Action::ToggleOrchestrationLock,
-            &mut ui,
-            pc.as_ref(),
-            &state,
-            &mut tm,
-            &snapshot,
-            &[],
-            None,
-            frame_area,
-        );
-        assert!(
-            ui.command_entry_locked,
-            "the second Ctrl+e toggle should RE-LOCK the deck-global lock"
-        );
-    }
-
-    /// Scenario: Spawn orchestration tab A, toggle the lock while A is active,
-    /// then spawn a brand-new orchestration tab B and confirm B observes the
-    /// SAME now-unlocked deck-global value rather than defaulting back to
-    /// locked. Switch back to A and confirm it observes the same unlocked value
-    /// too. Then toggle FROM tab B and confirm tab A observes THAT change as
-    /// well — toggling on any Orchestration tab changes what every Orchestration
-    /// tab observes, so unlocking never has to be repeated per tab.
-    #[spec("orchestration/lock/004")]
-    #[test]
-    fn lock_004_toggle_is_deck_global_across_orchestration_tabs() {
-        let frame_area = Rect::new(0, 0, 200, 50);
-        let tmp = tempdir().expect("tempdir");
-        let pc = Arc::new(CapturingPaneController::new());
-        let mut tm = TabManager::new(pc.clone());
-        let mut ui = default_ui();
-        let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
-        let snapshot = AppState::default();
-
-        // Tab A: spawn (starts LOCKED, the deck-global default), then toggle it
-        // via the real toggle action.
-        spawn_lock_test_orchestration(
-            &mut tm,
-            pc.as_ref(),
-            &mut ui,
-            &state,
-            &snapshot,
-            frame_area,
-            tmp.path(),
-            "lock-shared-a",
-        );
-        let idx_a = tm.active_index();
-        assert!(
-            ui.command_entry_locked,
-            "tab A must start locked — the deck-global default"
-        );
-        let _ = dispatch_action(
-            Action::ToggleOrchestrationLock,
-            &mut ui,
-            pc.as_ref(),
-            &state,
-            &mut tm,
-            &snapshot,
-            &[],
-            None,
-            frame_area,
-        );
-        assert!(
-            !ui.command_entry_locked,
-            "toggling on tab A should unlock the deck-global lock"
-        );
-
-        // Tab B: a brand-new orchestration tab must ADOPT the current
-        // deck-global value (unlocked) rather than resetting to locked — there
-        // is no per-tab field left for it to default from.
-        spawn_lock_test_orchestration(
-            &mut tm,
-            pc.as_ref(),
-            &mut ui,
-            &state,
-            &snapshot,
-            frame_area,
-            tmp.path(),
-            "lock-shared-b",
-        );
-        let idx_b = tm.active_index();
-        assert_ne!(idx_a, idx_b, "tab B must be a distinct tab from tab A");
-        assert!(
-            !ui.command_entry_locked,
-            "a newly opened orchestration tab must ADOPT the current \
-             deck-global value (unlocked, set by tab A's toggle) rather than \
-             defaulting back to locked"
-        );
-
-        // Switch back to A: still unlocked — one shared value, unaffected by
-        // which tab happens to be active.
-        assert!(tm.switch_to(idx_a), "switching back to tab A must succeed");
-        assert!(
-            !ui.command_entry_locked,
-            "tab A must observe the same unlocked deck-global value after \
-             spawning tab B — there is no per-tab state left to diverge"
-        );
-
-        // Toggle FROM tab B, then switch back to A: A must observe the change
-        // too.
-        assert!(tm.switch_to(idx_b), "switching to tab B must succeed");
-        let _ = dispatch_action(
-            Action::ToggleOrchestrationLock,
-            &mut ui,
-            pc.as_ref(),
-            &state,
-            &mut tm,
-            &snapshot,
-            &[],
-            None,
-            frame_area,
-        );
-        assert!(
-            ui.command_entry_locked,
-            "toggling on tab B should re-lock the deck-global lock"
-        );
-        assert!(tm.switch_to(idx_a), "switching back to tab A must succeed");
-        assert!(
-            ui.command_entry_locked,
-            "tab A must observe tab B's toggle — toggling on ANY Orchestration \
-             tab must change what every Orchestration tab observes"
-        );
-    }
-
-    /// Scenario: Deck-global storage moves WHERE the lock value lives, not WHERE
-    /// it reaches. Set the deck-global lock ENGAGED (the strongest case) and
-    /// confirm `gate_pane_input_key` passes an `Action::ForwardToPane` through
-    /// UNCHANGED on the always-present Dashboard tab — the gate must still match
-    /// only `Tab::Orchestration`, never widening onto other tab types now that
-    /// the lock it reads is deck-global.
-    #[spec("orchestration/lock/005")]
-    #[test]
-    fn lock_005_dashboard_stays_ungated_when_deck_locked() {
-        let pc = Arc::new(CapturingPaneController::new());
-        let tm = TabManager::new(pc.clone()); // tab 0 = Dashboard, always present
-        let mut ui = default_ui();
-
-        // The strongest case: the deck-global lock is engaged.
-        ui.command_entry_locked = true;
-
-        // An EMPTY status map is the neutral value for the carve-out's
-        // parameter. No pane reports `WaitingForInput`, so the carve-out cannot
-        // fire and the pass-through asserted below can only come from the
-        // tab-kind match — which is exactly this test's claim, unweakened.
-        let no_status: HashMap<&str, SessionStatus> = HashMap::new();
-
-        assert!(
-            matches!(tm.active_tab(), Tab::Dashboard { .. }),
-            "expected the always-present Dashboard tab to be active"
-        );
-        let gated = gate_pane_input_key(
-            Action::ForwardToPane(vec![b'x']),
-            &ui,
-            &tm,
-            pc.as_ref(),
-            &no_status,
-        );
-        match gated {
-            Action::ForwardToPane(bytes) => assert_eq!(
-                bytes,
-                vec![b'x'],
-                "a Dashboard tab must never gate ForwardToPane, even while the \
-                 deck-global lock is engaged"
-            ),
-            other => panic!(
-                "expected ForwardToPane to pass through unchanged on a \
-                 Dashboard tab, got {other:?}"
-            ),
-        }
-    }
-
-    /// Scenario: While a locked non-orchestrator pane's live status is
-    /// `WaitingForInput`, `gate_pane_input_key` must pass an
-    /// `Action::ForwardToPane` through UNCHANGED instead of dropping it — the
-    /// agent has stopped and asked, so a keystroke answering it is a response to
-    /// a request, not an unsolicited intrusion. Spawns a real two-role
-    /// orchestration (deck LOCKED, the default) with a focus-echoing pane
-    /// controller, then walks both edges on the SAME worker pane: no recorded
-    /// status (dropped) -> `WaitingForInput` (passes through) -> `Working`
-    /// (dropped again, proving the hole doesn't outlive the status that opened
-    /// it). Also pins that the orchestrator pane's own input stays unaffected by
-    /// ANY status, and that an unlocked deck ignores `WaitingForInput` entirely.
-    #[spec("orchestration/lock/006")]
-    #[test]
-    fn lock_006_waiting_for_input_carve_out() {
-        let frame_area = Rect::new(0, 0, 200, 50);
-        let tmp = tempdir().expect("tempdir");
-        let pc = Arc::new(FocusEchoPC::new());
-        let mut tm = TabManager::new(pc.clone());
-        let mut ui = default_ui();
-        let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
-        let snapshot = AppState::default();
-
-        spawn_lock_test_orchestration(
-            &mut tm,
-            pc.as_ref(),
-            &mut ui,
-            &state,
-            &snapshot,
-            frame_area,
-            tmp.path(),
-            "lock-waiting",
-        );
-        assert!(
-            ui.command_entry_locked,
-            "a freshly opened orchestration tab must start locked"
-        );
-
-        let Tab::Orchestration {
-            role_pane_ids,
-            start_role_index,
-            ..
-        } = tm.active_tab()
-        else {
-            panic!("expected a real orchestration tab to be active");
-        };
-        let orchestrator_id = role_pane_ids[*start_role_index].clone();
-        let worker_id = role_pane_ids
-            .iter()
-            .find(|id| id.as_str() != orchestrator_id.as_str())
-            .cloned()
-            .expect("lock_test_orch_config has one non-orchestrator worker role");
-
-        // Focus the worker explicitly rather than relying on incidental mock
-        // behaviour — `FocusEchoPC` genuinely echoes it back.
-        pc.focus_pane(&worker_id).expect("focus worker pane");
-
-        let no_status: HashMap<&str, SessionStatus> = HashMap::new();
-        let gated = gate_pane_input_key(
-            Action::ForwardToPane(vec![b'x']),
-            &ui,
-            &tm,
-            pc.as_ref(),
-            &no_status,
-        );
-        assert!(
-            matches!(gated, Action::Continue),
-            "baseline: a locked worker pane with no recorded status must still \
-             be gated, got {gated:?}"
-        );
-
-        let mut waiting_status: HashMap<&str, SessionStatus> = HashMap::new();
-        waiting_status.insert(worker_id.as_str(), SessionStatus::WaitingForInput);
-        let gated = gate_pane_input_key(
-            Action::ForwardToPane(vec![b'x']),
-            &ui,
-            &tm,
-            pc.as_ref(),
-            &waiting_status,
-        );
-        match gated {
-            Action::ForwardToPane(bytes) => assert_eq!(
-                bytes,
-                vec![b'x'],
-                "a locked worker pane reporting WaitingForInput must pass a \
-                 keystroke through UNCHANGED — the agent stopped and asked, so \
-                 answering it is a response, not an intrusion"
-            ),
-            other => panic!(
-                "expected ForwardToPane to pass through unchanged while the \
-                 focused pane is WaitingForInput, got {other:?}"
-            ),
-        }
-
-        // Re-engage: the SAME pane, now Working — the carve-out must not
-        // outlive the status that opened it.
-        let mut working_status: HashMap<&str, SessionStatus> = HashMap::new();
-        working_status.insert(worker_id.as_str(), SessionStatus::Working);
-        let gated = gate_pane_input_key(
-            Action::ForwardToPane(vec![b'x']),
-            &ui,
-            &tm,
-            pc.as_ref(),
-            &working_status,
-        );
-        assert!(
-            matches!(gated, Action::Continue),
-            "the gate must RE-ENGAGE the instant the worker's status clears \
-             from WaitingForInput — got {gated:?} while status was Working"
-        );
-
-        // The orchestrator pane's own input is unaffected either way — never
-        // gated, waiting or not. Repeated here WITH a status attached (the
-        // closest status the carve-out reasons about) to prove the never-gated
-        // rule doesn't get reordered behind the new check.
-        pc.focus_pane(&orchestrator_id)
-            .expect("focus orchestrator pane");
-        let mut orch_waiting: HashMap<&str, SessionStatus> = HashMap::new();
-        orch_waiting.insert(orchestrator_id.as_str(), SessionStatus::WaitingForInput);
-        let gated = gate_pane_input_key(
-            Action::ForwardToPane(vec![b'x']),
-            &ui,
-            &tm,
-            pc.as_ref(),
-            &orch_waiting,
-        );
-        assert!(
-            matches!(gated, Action::ForwardToPane(_)),
-            "the orchestrator pane's own input must never be gated, regardless \
-             of its status, got {gated:?}"
-        );
-
-        // Unlocked deck: WaitingForInput is irrelevant when the lock itself is
-        // off — there is nothing to carve a hole out of.
-        pc.focus_pane(&worker_id).expect("focus worker pane");
-        ui.command_entry_locked = false;
-        let gated = gate_pane_input_key(
-            Action::ForwardToPane(vec![b'x']),
-            &ui,
-            &tm,
-            pc.as_ref(),
-            &waiting_status,
-        );
-        assert!(
-            matches!(gated, Action::ForwardToPane(_)),
-            "an unlocked deck must pass ForwardToPane through regardless of \
-             WaitingForInput, got {gated:?}"
-        );
-    }
-
-    /// Scenario: `build_pane_status` joins session values into a
-    /// `pane_id`-keyed map with NO dedupe, so when two sessions share a
-    /// `pane_id` the surviving value is whichever iteration order reaches last
-    /// — and a `HashMap` cannot even REPRESENT the collision, so the ambiguity
-    /// is already gone by the time the carve-out reads it. This test spawns a
-    /// real locked orchestration and focuses its worker pane (so the tab-kind
-    /// and lock guards ahead of the carve-out are exercised for real), then
-    /// builds two synthetic `AppState`s — one with a SINGLE `WaitingForInput`
-    /// session on the worker's `pane_id`, one with TWO sessions sharing it
-    /// (`Working` and `WaitingForInput`) — and resolves each through
-    /// `build_pane_status_for_gate` before handing the result to
-    /// `gate_pane_input_key`. Ambiguous must DENY the exemption; unambiguous
-    /// must still grant it, so failing closed can't be bought by breaking the
-    /// carve-out outright.
-    #[spec("orchestration/lock/007")]
-    #[test]
-    fn lock_007_ambiguous_status_fails_closed() {
-        let frame_area = Rect::new(0, 0, 200, 50);
-        let tmp = tempdir().expect("tempdir");
-        let pc = Arc::new(FocusEchoPC::new());
-        let mut tm = TabManager::new(pc.clone());
-        let mut ui = default_ui();
-        let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
-        let snapshot = AppState::default();
-
-        spawn_lock_test_orchestration(
-            &mut tm,
-            pc.as_ref(),
-            &mut ui,
-            &state,
-            &snapshot,
-            frame_area,
-            tmp.path(),
-            "lock-ambiguous",
-        );
-        assert!(
-            ui.command_entry_locked,
-            "a freshly opened orchestration tab must start locked"
-        );
-
-        let Tab::Orchestration {
-            role_pane_ids,
-            start_role_index,
-            ..
-        } = tm.active_tab()
-        else {
-            panic!("expected a real orchestration tab to be active");
-        };
-        let orchestrator_id = role_pane_ids[*start_role_index].clone();
-        let worker_id = role_pane_ids
-            .iter()
-            .find(|id| id.as_str() != orchestrator_id.as_str())
-            .cloned()
-            .expect("lock_test_orch_config has one non-orchestrator worker role");
-
-        pc.focus_pane(&worker_id).expect("focus worker pane");
-
-        // Two sessions collide on the SAME pane_id, disagreeing on
-        // WaitingForInput-ness: the locked, focused worker's real session is
-        // Working, while a colliding session says WaitingForInput.
-        let mut real = make_session(SessionStatus::Working);
-        real.session_id = "sess-real-working".into();
-        real.pane_id = Some(worker_id.clone());
-
-        let mut duplicate = make_session(SessionStatus::WaitingForInput);
-        duplicate.session_id = "sess-duplicate-waiting".into();
-        duplicate.pane_id = Some(worker_id.clone());
-
-        let mut collision_state = AppState::default();
-        collision_state
-            .sessions
-            .insert(real.session_id.clone(), real);
-        collision_state
-            .sessions
-            .insert(duplicate.session_id.clone(), duplicate);
-
-        let ambiguous_status = build_pane_status_for_gate(&collision_state);
-        assert_ne!(
-            ambiguous_status.get(worker_id.as_str()),
-            Some(&SessionStatus::WaitingForInput),
-            "a pane_id with two disagreeing sessions must not resolve to \
-             WaitingForInput for the gate — that is the fact the carve-out \
-             needs in order to fail closed"
-        );
-        let gated = gate_pane_input_key(
-            Action::ForwardToPane(vec![b'x']),
-            &ui,
-            &tm,
-            pc.as_ref(),
-            &ambiguous_status,
-        );
-        assert!(
-            matches!(gated, Action::Continue),
-            "an ambiguous pane_id (colliding sessions disagreeing on \
-             WaitingForInput) must DENY the exemption and drop the keystroke — \
-             fail closed, not fail open — got {gated:?}"
-        );
-
-        // The unambiguous case must still work, through the SAME resolver.
-        let mut clean = make_session(SessionStatus::WaitingForInput);
-        clean.session_id = "sess-clean-waiting".into();
-        clean.pane_id = Some(worker_id.clone());
-        let mut clean_state = AppState::default();
-        clean_state.sessions.insert(clean.session_id.clone(), clean);
-
-        let single_status = build_pane_status_for_gate(&clean_state);
-        assert_eq!(
-            single_status.get(worker_id.as_str()),
-            Some(&SessionStatus::WaitingForInput),
-            "a single, unambiguous WaitingForInput session must still resolve \
-             to WaitingForInput for the gate"
-        );
-        let gated = gate_pane_input_key(
-            Action::ForwardToPane(vec![b'x']),
-            &ui,
-            &tm,
-            pc.as_ref(),
-            &single_status,
-        );
-        match gated {
-            Action::ForwardToPane(bytes) => assert_eq!(
-                bytes,
-                vec![b'x'],
-                "a single, unambiguous WaitingForInput session must still pass \
-                 the keystroke through unchanged"
-            ),
-            other => panic!(
-                "expected the unambiguous WaitingForInput carve-out to still \
-                 pass ForwardToPane through unchanged, got {other:?}"
-            ),
-        }
-    }
-
-    /// Scenario: A single, unambiguous session on a locked worker pane reports
-    /// `WaitingForInput`, but that status was written by a producer carrying no
-    /// `agent_id`. The gate must still deny the carve-out and drop the
-    /// keystroke, and must allow it once an identified producer asserts the
-    /// same status.
-    #[spec("orchestration/lock/013")]
-    #[test]
-    fn lock_013_untagged_status_provenance_fails_closed() {
-        let frame_area = Rect::new(0, 0, 200, 50);
-        let tmp = tempdir().expect("tempdir");
-        let pc = Arc::new(FocusEchoPC::new());
-        let mut tm = TabManager::new(pc.clone());
-        let mut ui = default_ui();
-        let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
-        let snapshot = AppState::default();
-
-        spawn_lock_test_orchestration(
-            &mut tm,
-            pc.as_ref(),
-            &mut ui,
-            &state,
-            &snapshot,
-            frame_area,
-            tmp.path(),
-            "lock-untagged",
-        );
-
-        let Tab::Orchestration {
-            role_pane_ids,
-            start_role_index,
-            ..
-        } = tm.active_tab()
-        else {
-            panic!("expected a real orchestration tab to be active");
-        };
-        let orchestrator_id = role_pane_ids[*start_role_index].clone();
-        let worker_id = role_pane_ids
-            .iter()
-            .find(|id| id.as_str() != orchestrator_id.as_str())
-            .cloned()
-            .expect("lock_test_orch_config has one non-orchestrator worker role");
-
-        pc.focus_pane(&worker_id).expect("focus worker pane");
-
-        // ONE session, genuinely WaitingForInput — the shape that earns the
-        // carve-out. The only thing wrong with it is where the status came from.
-        let mut waiting = make_session(SessionStatus::WaitingForInput);
-        waiting.session_id = "sess-waiting".into();
-        waiting.pane_id = Some(worker_id.clone());
-        let mut untagged_state = AppState::default();
-        untagged_state
-            .sessions
-            .insert(waiting.session_id.clone(), waiting);
-        untagged_state
-            .untagged_status_panes
-            .insert(worker_id.clone());
-
-        let untagged_status = build_pane_status_for_gate(&untagged_state);
-        assert_ne!(
-            untagged_status.get(worker_id.as_str()),
-            Some(&SessionStatus::WaitingForInput),
-            "a status written by a producer that named no generation must not \
-             resolve to WaitingForInput for the gate"
-        );
-        let gated = gate_pane_input_key(
-            Action::ForwardToPane(vec![b'x']),
-            &ui,
-            &tm,
-            pc.as_ref(),
-            &untagged_status,
-        );
-        assert!(
-            matches!(gated, Action::Continue),
-            "an unidentified producer must not be able to open the lock by \
-             reporting WaitingForInput — fail closed, got {gated:?}"
-        );
-
-        // Clearing the mark — what a real, identified hook does — restores it.
-        untagged_state.untagged_status_panes.remove(&worker_id);
-        let tagged_status = build_pane_status_for_gate(&untagged_state);
-        let gated = gate_pane_input_key(
-            Action::ForwardToPane(vec![b'x']),
-            &ui,
-            &tm,
-            pc.as_ref(),
-            &tagged_status,
-        );
-        match gated {
-            Action::ForwardToPane(bytes) => assert_eq!(
-                bytes,
-                vec![b'x'],
-                "an identified WaitingForInput report must still pass through"
-            ),
-            other => panic!(
-                "expected the carve-out to hold for an identified producer, \
-                 got {other:?}"
-            ),
-        }
     }
 
     /// Issue #478: the synchronous client's response read is bounded by the
@@ -53733,9 +53025,9 @@ mod config_drift_tests {
             Tab::Orchestration { id, .. } => *id,
             _ => panic!("tab {index} is not an orchestration tab"),
         };
-        assert!(ui.config_drift_tabs.contains(&id_of(drifted)));
+        assert!(ui.is_config_drift_tab(id_of(drifted)));
         assert!(
-            !ui.config_drift_tabs.contains(&id_of(clean)),
+            !ui.is_config_drift_tab(id_of(clean)),
             "only the rebuilt tab may carry the marker"
         );
         let (status, _) = ui.status_message.as_ref().expect("status line set");
@@ -53758,7 +53050,7 @@ mod config_drift_tests {
                 } => Some(orchestration_tab_label(
                     name,
                     status,
-                    ui.config_drift_tabs.contains(id),
+                    ui.is_config_drift_tab(*id),
                 )),
                 _ => None,
             })
@@ -53772,7 +53064,7 @@ mod config_drift_tests {
     fn surfacing_without_an_orchestration_tab_records_the_warning_unmarked() {
         let mut ui = UiState::new(DashboardConfig::default(), KeybindingConfig::default());
         surface_orchestration_config_drift(&mut ui, None, "w".to_string());
-        assert!(ui.config_drift_tabs.is_empty());
+        assert!(ui.orchestration_tabs.values().all(|tab| !tab.config_drift));
         let (status, _) = ui.status_message.as_ref().expect("status line set");
         assert!(!status.contains(CONFIG_DRIFT_TAB_MARKER), "{status}");
         assert_eq!(ui.session_warnings, vec!["w".to_string()]);
@@ -54225,3 +53517,8 @@ mod restart_surface_tests;
 #[cfg(all(test, unix))]
 #[path = "ui_restart_keystroke_tests.rs"]
 mod restart_keystroke_tests;
+
+/// Issue #797: the orchestrator remit re-arm and the per-tab state it keeps.
+#[cfg(test)]
+#[path = "ui_remit_rearm_tests.rs"]
+mod remit_rearm_tests;

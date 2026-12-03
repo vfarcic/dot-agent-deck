@@ -271,7 +271,7 @@ fn existing_plugin_artifacts() -> Vec<PathBuf> {
 /// file at its pin, so it writes its own template. Only a daemon built with
 /// this check keeps from downgrading: one built before it writes its own
 /// template as it always did.
-const PLUGIN_TEMPLATE_REVISION: u32 = 4;
+const PLUGIN_TEMPLATE_REVISION: u32 = 11;
 
 /// Render the plugin JavaScript with `BINARY_PATH` pinned to `binary_path`.
 ///
@@ -778,15 +778,21 @@ const sessionPayload = (event, directory) => {{
   const info = props.info ?? {{}};
   const status = props.status ?? {{}};
   const cwd = info.directory ?? props.directory ?? directory ?? process.cwd();
+  const rawId = props.sessionID ?? info.id;
   return {{
     session_id: normalizeSessionId(
-      defaultSessionId(props.sessionID ?? info.id),
+      defaultSessionId(rawId),
       cwd
     ),
+    // Issue #2495: the root session's own id, which `opencode --session`
+    // resumes by; `session_id` is the folder's first session's.
+    ...(typeof rawId === "string" && rawId && idFits(rawId) ? {{ agent_session: rawId }} : {{}}),
     event: event?.type ?? "session.unknown",
     status: status.type,
     cwd,
     ...(event?.type === "session.error" ? errorFields(props.error) : {{}}),
+    // Issue #2542: a turn OpenCode 2.x started by itself (v2StartedItself).
+    ...(props.turnOrigin === "harness" ? {{ turn_origin: "harness" }} : {{}}),
   }};
 }};
 
@@ -1541,6 +1547,8 @@ const reportTool = (eventName, sessionID, tool, args, callID, directory) => {
   ensureSessionRegistered(sessionId, directory);
   sendEvent({
     session_id: sessionId,
+    // Issue #2495: the root session's own id (see `sessionPayload`).
+    ...(typeof sessionID === "string" && sessionID && idFits(sessionID) ? { agent_session: sessionID } : {}),
     event: eventName,
     tool_name: tool,
     tool_input: args,
@@ -1825,6 +1833,38 @@ const v2RecordStepEnded = (data, failed) => {
 // ended again, so a real idle event and an execution end cannot both end it.
 const v2Busy = new Set();
 
+// Issue #2542: per session, the inbox items OpenCode queued and has not yet
+// delivered into a turn, inbox id → item type. Measured on 2.2.7: a typed
+// prompt is queued as `user`, and the report of a background command that
+// finished as `synthetic` (`<shell id=… state="completed" …>`, which OpenCode
+// writes itself); each is queued before the `session.execution.started` of
+// the turn it opens and delivered after it. A turn that starts while every
+// item queued for it is `synthetic` is one OpenCode started by itself, and its
+// busy report says so (`turn_origin`), so the deck keeps it in the chain of
+// turns that started the command rather than counting a new turn. A turn
+// opened with no item queued, or with any other kind among them, is reported
+// as before.
+const v2Queued = new Map();
+const MAX_V2_QUEUED_ITEMS = 32;
+const v2NoteQueued = (data) => {
+  const key = sessionKey(data?.sessionID);
+  if (key === undefined || !idFits(data?.inboxID)) return;
+  const items = v2Queued.get(key) ?? new Map();
+  rememberBounded(items, data.inboxID, typeof data.item?.type === "string" ? data.item.type : "", MAX_V2_QUEUED_ITEMS);
+  rememberBounded(v2Queued, key, items);
+};
+const v2ForgetQueued = (data) => {
+  const key = sessionKey(data?.sessionID);
+  const items = key === undefined ? undefined : v2Queued.get(key);
+  if (!items) return;
+  items.delete(data?.inboxID);
+  if (!items.size) v2Queued.delete(key);
+};
+const v2StartedItself = (sessionID) => {
+  const items = v2Queued.get(sessionKey(sessionID));
+  return !!items && items.size > 0 && Array.from(items.values()).every((type) => type === "synthetic");
+};
+
 // Measured on 2.2.5: no `session.created` reaches the plugin, so whether a
 // session is a subagent's child is asked of OpenCode (`session.get`, at most
 // V2_ANCESTRY_MS) the first time it reports, before its report is made.
@@ -1896,7 +1936,14 @@ const v2TranslateOne = (event, directory) => {
     case "session.execution.started":
       return v2Busy.has(sessionID)
         ? undefined
-        : { type: "session.status", properties: { sessionID, status: { type: "busy" } } };
+        : {
+            type: "session.status",
+            properties: {
+              sessionID,
+              status: { type: "busy" },
+              ...(v2StartedItself(sessionID) ? { turnOrigin: "harness" } : {}),
+            },
+          };
     case "session.execution.failed": {
       // Issue #714: the same error fields 1.x's `session.error` carried, so
       // the deck classifies a quota or credit refusal the same way. 2.x
@@ -2007,6 +2054,11 @@ const v2HandleEvent = async (event, ctx, replier) => {
     else if (data.sessionID) rememberBounded(v2Busy, data.sessionID);
   } else if (type === "session.idle" || type === "session.deleted") {
     v2Busy.delete(data.sessionID);
+    if (type === "session.deleted") v2Queued.delete(sessionKey(data.sessionID));
+  } else if (type === "session.inbox.enqueued") {
+    v2NoteQueued(data);
+  } else if (type === "session.inbox.delivered" || type === "session.inbox.cancelled") {
+    v2ForgetQueued(data);
   } else if (type === "session.step.started") {
     v2RecordStepStarted(data);
   } else if (type === "session.step.ended") {
@@ -2156,10 +2208,10 @@ const v2Call = (call) => async () => {
   }
 };
 // Record which deck message ids an OpenCode inbox item carries.
-const v2NotePending = (inboxID, text) => {
+const v2NotePending = (inboxID, text, sessionID) => {
   const receiver = serverReceiver();
   if (!receiver || !inboxID) return;
-  const ids = inboxIdsIn(text).filter((id) => receiver.of(id).length > 0);
+  const ids = inboxIdsOf(receiver, text, sessionID, inboxID).filter((id) => receiver.of(id).length > 0);
   if (ids.length) {
     inboxRemember(miniPending, inboxID, [...new Set([...(miniPending.get(inboxID) ?? []), ...ids])]);
   }
@@ -2295,7 +2347,7 @@ const v2MiniDeliver = async (ctx, message, generation) => {
       sessionID,
       v2Call(async () => {
         const item = await ctx.session.prompt({ sessionID, text });
-        if (item?.id) v2NotePending(item.id, text);
+        if (item?.id) v2NotePending(item.id, text, sessionID);
         return item;
       }),
       () => generation === inboxGeneration() && miniTarget === sessionID,
@@ -2356,7 +2408,7 @@ const observeInboxV2 = (event) => {
     }
     if (!receiver) return;
     if (type === "session.inbox.enqueued") {
-      if (data.item?.type === "user") v2NotePending(data.inboxID, data.item.payload?.text);
+      if (data.item?.type === "user") v2NotePending(data.inboxID, data.item.payload?.text, data.sessionID);
     } else if (type === "session.inbox.delivered") {
       // OpenCode took the item into a turn: every attempt it carries is
       // committed.
@@ -2633,8 +2685,9 @@ fn inbox_js(chunk: &str) -> String {
 /// the receiver.
 const INBOX_SHARED_JS: &str = r#"// PRD #1666: dot-agent-deck's inbox. The deck hands its messages to a
 // watcher this plugin runs (`dot-agent-deck inbox wait --stream
-// --adapter-integration 2`), one JSON line each, as attempts: `{id, a, e, d}`
-// and the framed text. The plugin starts each as a prompt with OpenCode's own
+// --adapter-integration 3`), one JSON line each, as attempts: `{id, a, e, d}`
+// and the framed text (issue #2620: or, marked `verbatim`, a user's press as
+// it is, handed to OpenCode as an ordinary user message with no framing). The plugin starts each as a prompt with OpenCode's own
 // client and tells the deck where each attempt stands — still held, handed to
 // OpenCode, started on (its commit), or positively not handed — and the
 // watcher records the receipts the deck reads back. It never touches what the
@@ -2747,7 +2800,64 @@ const inboxLastSelection = (messages) => {
   }
   return undefined;
 };
-const inboxText = (message) => INBOX_FRAMING + "\n\n" + message.text;
+// What a hand-over gives OpenCode for one message: the framing and its
+// block, or, for a press marked `verbatim` (issue #2620), exactly its text.
+const inboxText = (message) =>
+  message?.verbatim === true ? message.text : INBOX_FRAMING + "\n\n" + message.text;
+// What a doorbell substitution gives OpenCode for `messages`: each verbatim
+// press as it is, then the framing and the other blocks, if any.
+const inboxJoin = (messages) => {
+  const plain = messages.filter((m) => m?.verbatim === true).map((m) => m.text);
+  const framed = messages.filter((m) => m?.verbatim !== true);
+  if (framed.length) plain.push(INBOX_FRAMING + framed.map((m) => "\n\n" + m.text).join(""));
+  return plain.join("\n\n");
+};
+// The deck message ids a prompt's `text` is the hand-over of: the blocks it
+// carries, and (issue #2620) the verbatim presses `receiver` handed to
+// `sessionID` whose text it is exactly, since such a press carries no block
+// naming its id. `key` is OpenCode's id for the message: the first message
+// that matches a press is its hand-over, and no later one is.
+const inboxIdsOf = (receiver, text, sessionID, key) => [
+  ...new Set([...inboxIdsIn(text), ...(receiver?.verbatimIds?.(text, sessionID, key) ?? [])]),
+];
+// Issue #2620 (PR #2639 review): the first message whose text matches a
+// handed verbatim press binds it for good (`verbatimIds`), so only a part of a
+// USER message may be offered: an assistant echoing the press's text while it
+// is handed over must not take the binding the user message needs. A part
+// event names its message, not the message's role, so `role` learns each role
+// from `message.updated`, a text part whose message's role is not known yet
+// is kept until it is, and a part of any other role than `user` is dropped.
+// `bind` is called with each user text part, at once or when its role is
+// learned. Both records stay bounded (INBOX_MAX_TRACKED).
+const inboxUserParts = () => {
+  const roles = new Map();
+  const parked = new Map();
+  return {
+    role: (info, bind) => {
+      if (!info?.id || typeof info.role !== "string") return;
+      inboxRemember(roles, info.id, info.role);
+      const parts = parked.get(info.id);
+      parked.delete(info.id);
+      if (info.role === "user") for (const part of parts?.values() ?? []) bind(part);
+    },
+    part: (part, bind) => {
+      if (part?.type !== "text" || !part.messageID) return;
+      const role = roles.get(part.messageID);
+      if (role === "user") {
+        bind(part);
+        return;
+      }
+      if (role !== undefined) return;
+      const parts = parked.get(part.messageID) ?? new Map();
+      parts.set(part.id ?? "", part);
+      inboxRemember(parked, part.messageID, parts);
+    },
+    removed: (messageID) => {
+      roles.delete(messageID);
+      parked.delete(messageID);
+    },
+  };
+};
 "#;
 
 /// PRD #1666 S8: what both plugins share after the receiver: the call that
@@ -2865,6 +2975,8 @@ let miniQueue = Promise.resolve();
 const intercepted = new Map();
 // Every mode: the user messages this process saw (`inboxObserveUsers`).
 const inboxUsers = new Map();
+// Every mode: the text parts that may bind a verbatim press (`inboxUserParts`).
+const inboxParts = inboxUserParts();
 
 const inboxGeneration = () => globalThis[INBOX_GENERATION] ?? 0;
 const serverReceiver = () => globalThis[INBOX_RECEIVER];
@@ -2974,6 +3086,17 @@ const inboxAck = (assistant) => {
   }
 };
 
+// A user message's text part: the deck messages it is the hand-over of
+// wait for that message's answer.
+const inboxBindPart = (part) => {
+  const receiver = serverReceiver();
+  if (!receiver) return;
+  const ids = inboxIdsOf(receiver, part.text, part.sessionID, part.messageID).filter((id) => receiver.of(id).length > 0);
+  if (ids.length) {
+    inboxRemember(miniPending, part.messageID, [...new Set([...(miniPending.get(part.messageID) ?? []), ...ids])]);
+  }
+};
+
 const observeInbox = (event) => {
   try {
     const receiver = serverReceiver();
@@ -2987,18 +3110,15 @@ const observeInbox = (event) => {
       }
       for (const ref of intercepted.get(properties.messageID) ?? []) receiver.lost(ref);
     }
+    if (type === "message.removed" && properties?.messageID) inboxParts.removed(properties.messageID);
     inboxObserveUsers(inboxUsers, event, intercepted, miniPending);
     if (type === "session.created") {
       const info = properties?.info;
       if (info?.id && !info.parentID) bindMiniTarget(info.id);
     } else if (type === "message.part.updated") {
-      const part = properties?.part;
-      if (part?.type !== "text" || !part.messageID || !receiver) return;
-      const ids = inboxIdsIn(part.text).filter((id) => receiver.of(id).length > 0);
-      if (ids.length) {
-        inboxRemember(miniPending, part.messageID, [...new Set([...(miniPending.get(part.messageID) ?? []), ...ids])]);
-      }
+      inboxParts.part(properties?.part, inboxBindPart);
     } else if (type === "message.updated") {
+      inboxParts.role(properties?.info, inboxBindPart);
       if (properties?.info?.role === "assistant") inboxAck(properties.info);
     } else if (type === "session.idle" || (type === "session.status" && properties?.status?.type === "idle")) {
       const sessionID = properties?.sessionID;
@@ -3071,7 +3191,7 @@ const interceptDoorbell = async (input, output, v2 = false) => {
         receiver.calling(ref);
         receiver.session(ref, input?.sessionID ?? output?.message?.sessionID);
       }
-      const content = INBOX_FRAMING + ready.map((m) => "\n\n" + m.text).join("");
+      const content = inboxJoin(ready);
       part.text = part.text.replace(match[0], () => content);
       const messageID = input?.messageID ?? output?.message?.id;
       if (messageID) inboxRemember(intercepted, messageID, refs);
@@ -3257,9 +3377,9 @@ const setup = async (api) => {
         await inboxSleep(20);
       }
     };
-    const notePending = (inboxID, text) => {
+    const notePending = (inboxID, text, sessionID) => {
       if (!inboxID) return;
-      const ids = inboxIdsIn(text).filter((id) => receiver.of(id).length > 0);
+      const ids = inboxIdsOf(receiver, text, sessionID, inboxID).filter((id) => receiver.of(id).length > 0);
       if (ids.length) inboxRemember(pending, inboxID, [...new Set([...(pending.get(inboxID) ?? []), ...ids])]);
     };
     let receiver;
@@ -3282,7 +3402,7 @@ const setup = async (api) => {
           async () => {
             try {
               const item = await api.client.session.prompt({ sessionID, text });
-              notePending(item?.id ?? item?.data?.id, text);
+              notePending(item?.id ?? item?.data?.id, text, sessionID);
               return item;
             } catch (error) {
               const status = error?.status ?? error?.response?.status ?? error?.cause?.status;
@@ -3315,7 +3435,7 @@ const setup = async (api) => {
       } catch (_) {}
     };
     on("session.inbox.enqueued", (data) => {
-      if (data.item?.type === "user") notePending(data.inboxID, data.item.payload?.text);
+      if (data.item?.type === "user") notePending(data.inboxID, data.item.payload?.text, data.sessionID);
     });
     on("session.inbox.delivered", (data) => {
       const refs = [];
@@ -3460,6 +3580,8 @@ const setup = async (api) => {
         for (const ref of receiver.inSession(data.sessionID)) receiver.lost(ref);
       });
     }
+    const opened = shownSession();
+    if (opened) reportOpenedSession(rootOf(opened), process.cwd());
     receiver.start();
     return () => {
       instance.active = false;
@@ -3486,6 +3608,22 @@ const hookBinary = () => {
   return typeof override === "string" && isAbsoluteOverride(override) ? override : BINARY_PATH;
 };
 
+// Issue #2495: the session the TUI opened at start (`opencode --session <id>`,
+// `--continue`), reported to the deck before any prompt with its raw id as
+// `agent_session`, so the deck can confirm that a restore reopened the
+// conversation it asked for. The callers pass the root of the shown session;
+// the home screen (a fresh start, or an id that names no session) reports
+// nothing.
+const reportOpenedSession = (sessionID, cwd) => {
+  if (typeof sessionID !== "string" || !sessionID) return;
+  try {
+    const child = spawn(hookBinary(), ["hook", "--agent", "opencode"], { stdio: ["pipe", "ignore", "ignore"] });
+    child.on("error", () => {});
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(JSON.stringify({ session_id: sessionID, agent_session: sessionID, event: "session.created", cwd }));
+  } catch (_) {}
+};
+
 "#;
 
 const TUI_INBOX_JS: &str = r#"// One live instance per process: a second copy of this file (another
@@ -3502,6 +3640,13 @@ const tui = async (api) => {
     // Which OpenCode user message carries which deck message ids.
     const pending = new Map();
     const users = new Map();
+    const parts = inboxUserParts();
+    const bindPart = (part) => {
+      const ids = inboxIdsOf(receiver, part.text, part.sessionID, part.messageID).filter((id) => receiver.of(id).length > 0);
+      if (ids.length) {
+        inboxRemember(pending, part.messageID, [...new Set([...(pending.get(part.messageID) ?? []), ...ids])]);
+      }
+    };
 
     const sessionOf = (id) => {
       try {
@@ -3615,6 +3760,7 @@ const tui = async (api) => {
     api.event.on("message.updated", (event) => {
       try {
         const info = event?.properties?.info;
+        parts.role(info, bindPart);
         if (info?.role === "user") {
           lastSeen = inboxSelectionOf(info) ?? lastSeen;
           inboxObserveUsers(users, { type: "message.updated", properties: { info } });
@@ -3636,6 +3782,7 @@ const tui = async (api) => {
           for (const ref of receiver.of(id)) receiver.lost(ref);
         }
         inboxObserveUsers(users, event, pending);
+        if (event?.properties?.messageID) parts.removed(event.properties.messageID);
       } catch (_) {}
     });
     for (const type of ["session.status", "session.idle"]) {
@@ -3652,18 +3799,15 @@ const tui = async (api) => {
     }
     api.event.on("message.part.updated", (event) => {
       try {
-        const part = event?.properties?.part;
-        if (part?.type !== "text" || !part.messageID) return;
-        const ids = inboxIdsIn(part.text).filter((id) => receiver.of(id).length > 0);
-        if (ids.length) {
-          inboxRemember(pending, part.messageID, [...new Set([...(pending.get(part.messageID) ?? []), ...ids])]);
-        }
+        parts.part(event?.properties?.part, bindPart);
       } catch (_) {}
     });
     api.lifecycle?.onDispose?.(() => {
       instance.active = false;
       receiver.stop();
     });
+    const opened = shownSession();
+    if (opened) reportOpenedSession(rootOf(opened), process.cwd());
     receiver.start();
   } catch (_) {}
 };
@@ -3944,7 +4088,7 @@ fn template_integration(file: &Path) -> Option<u32> {
 /// PRD #1666 §11: whether the plugin file at `file` is a template below the
 /// deck's integration floor, which a component would be refused for.
 fn below_floor(file: &Path) -> bool {
-    template_integration(file).is_some_and(|n| n < crate::inbox_hub::ADAPTER_INTEGRATION)
+    template_integration(file).is_some_and(|n| n < crate::inbox_hub::ADAPTER_INTEGRATION_FLOOR)
 }
 
 /// [`auto_install_to`], adding each root it could not write to `failed`.
@@ -6765,6 +6909,40 @@ exit 0
         serde_json::from_str(stdout.lines().last().unwrap_or("null")).unwrap()
     }
 
+    /// A `sleep` duration of about `seconds` that no other test process
+    /// on the machine uses: `<seconds>.<this process's id, seven digits>`.
+    /// A driver that counts its held children by `sleep`'s command line
+    /// counts only its own with it, though another run of the same test,
+    /// in this tier or another worktree's, holds children at the same time.
+    #[cfg(unix)]
+    fn hold_duration(seconds: u32) -> String {
+        format!("{seconds}.{:07}", std::process::id() % 10_000_000)
+    }
+
+    /// A JavaScript expression counting the running `sleep <duration>`
+    /// processes. `pgrep -fx` prints only their ids, so the count does not
+    /// read the whole process table, which on a busy machine outgrew
+    /// `execSync`'s 1 MiB buffer (`ENOBUFS`); `execFileSync` runs no shell,
+    /// so the count does not see its own command line; pgrep's exit 1 is
+    /// "none".
+    #[cfg(unix)]
+    fn count_holds_js(duration: &str) -> String {
+        let pattern = format!("sleep {}", duration.replace('.', "\\\\."));
+        format!(
+            r#"(() => {{ try {{ return execFileSync("pgrep", ["-fx", "{pattern}"]).toString().split(String.fromCharCode(10)).filter((l) => l.trim()).length; }} catch (e) {{ if (e.status === 1) return 0; throw e; }} }})()"#
+        )
+    }
+
+    /// Whether `pgrep` can be run, which [`count_holds_js`] needs.
+    #[cfg(unix)]
+    fn pgrep_available() -> bool {
+        std::process::Command::new("pgrep")
+            .arg("-x")
+            .arg("dot-agent-deck-no-such-process")
+            .output()
+            .is_ok()
+    }
+
     fn node_available() -> bool {
         std::process::Command::new("node")
             .arg("--version")
@@ -8440,7 +8618,10 @@ process.exit(0);
             );
             if intercepts {
                 assert!(
-                    calls.contains("--adapter-integration 2 --rx 3"),
+                    calls.contains(&format!(
+                        "--adapter-integration {} --rx 3",
+                        crate::inbox_hub::ADAPTER_INTEGRATION
+                    )),
                     "{argv}: the fetch binds its attempts to the receiver: {calls}"
                 );
             }
@@ -8890,6 +9071,152 @@ check(inboxIdsIn("[dot-agent-deck message " + A + " from x]\nhead"), [A], "an un
         );
     }
 
+    /// Issue #2620: a press marked verbatim reaches OpenCode as exactly its
+    /// text, alone or ahead of the framed blocks a doorbell fetch brought
+    /// with it, and the prompt carrying that text is recognised as its
+    /// hand-over (it has no block naming its id) only once the plugin handed
+    /// it over, in the session it went to, with exactly that text, and only
+    /// the first such message. An unmarked message is framed as before.
+    #[cfg(unix)]
+    #[test]
+    fn opencode_a_verbatim_press_is_the_users_text_and_is_recognised_by_it() {
+        if std::process::Command::new("node")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            eprintln!("SKIP: node is not available");
+            return;
+        }
+        let script = format!(
+            "{}\n{}",
+            inbox_js(""),
+            r#"
+const check = (actual, expected, what) => {
+  if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+    console.error(what + ": " + JSON.stringify(actual) + " != " + JSON.stringify(expected));
+    process.exit(1);
+  }
+};
+const A = "m-k3xzq2ab-0000000000000001";
+const B = "m-k3xzq2ab-0000000000000002";
+const block = "[dot-agent-deck message " + B + " from x]\nwork\n[end of dot-agent-deck message " + B + "]";
+const press = { id: A, a: 1, e: 1, text: "/review the PR\nsecond line", verbatim: true };
+const inbox = { id: B, a: 1, e: 1, text: block };
+check(inboxText(press), press.text, "a verbatim press is its text");
+check(inboxText(inbox), INBOX_FRAMING + "\n\n" + block, "an inbox message is framed");
+check(inboxJoin([press]), press.text, "a doorbell fetch of a press alone");
+check(inboxJoin([inbox, press]), press.text + "\n\n" + INBOX_FRAMING + "\n\n" + block,
+  "the press first, then the framed blocks");
+const receiver = inboxReceiver({ agent: "opencode", active: () => true });
+receiver.take([press, inbox]);
+check(inboxIdsOf(receiver, press.text, "s-1", "msg-human"), [],
+  "a press not yet handed over is not acknowledged by a person's turn with its text");
+receiver.calling(press);
+receiver.session(press, "s-1");
+check(inboxIdsOf(receiver, press.text, "s-2", "msg-other"), [], "a message in another session is not its hand-over");
+check(inboxIdsOf(receiver, "  " + press.text + "\n", "s-1", "msg-space"), [], "text that differs in whitespace is not");
+check(inboxIdsOf(receiver, "/review the PR", "s-1", "msg-short"), [], "a different text is not");
+check(inboxIdsOf(receiver, press.text, "s-1", "msg-1"), [A], "the prompt carrying the press's text is its hand-over");
+check(inboxIdsOf(receiver, press.text, "s-1", "msg-1"), [A], "and stays it");
+check(inboxIdsOf(receiver, press.text, "s-1", "msg-2"), [], "a later message with the same text is not");
+check(inboxIdsOf(receiver, INBOX_FRAMING + "\n\n" + block), [B], "blocks still name their ids");
+check(inboxReceiver({ agent: "opencode", active: () => true }).verbatimIds(press.text), [],
+  "a receiver that holds no press recognises nothing");
+"#
+        );
+        let output = std::process::Command::new("node")
+            .arg("-e")
+            .arg(&script)
+            .output()
+            .expect("run node");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    /// PR #2639 review (Qodo): while a verbatim press is handed over, the
+    /// assistant can emit the press's own text. Only a USER message's text
+    /// part may bind the press, since the first message to match binds it
+    /// for good: an assistant part, whether its role was known before the
+    /// part or learned after it, binds nothing, and the real user message,
+    /// whose part may also arrive before its role, still confirms the press.
+    #[cfg(unix)]
+    #[test]
+    fn opencode_an_assistant_echoing_a_press_does_not_take_its_confirmation() {
+        if std::process::Command::new("node")
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            eprintln!("SKIP: node is not available");
+            return;
+        }
+        let script = format!(
+            "{}\n{}",
+            inbox_js(""),
+            r#"
+const check = (actual, expected, what) => {
+  if (JSON.stringify(actual) !== JSON.stringify(expected)) {
+    console.error(what + ": " + JSON.stringify(actual) + " != " + JSON.stringify(expected));
+    process.exit(1);
+  }
+};
+const A = "m-k3xzq2ab-0000000000000001";
+const press = { id: A, a: 1, e: 1, text: "Review the PR", verbatim: true };
+const receiver = inboxReceiver({ agent: "opencode", active: () => true });
+receiver.take([press]);
+receiver.calling(press);
+receiver.session(press, "s-1");
+const parts = inboxUserParts();
+const bound = [];
+const bind = (part) => {
+  const ids = inboxIdsOf(receiver, part.text, part.sessionID, part.messageID);
+  if (ids.length) bound.push([part.messageID, ids]);
+};
+const text = (messageID, id) => ({ id, type: "text", messageID, sessionID: "s-1", text: press.text });
+
+parts.role({ id: "a-1", sessionID: "s-1", role: "assistant" }, bind);
+parts.part(text("a-1", "p-1"), bind);
+check(bound, [], "an assistant part whose role was known binds the press");
+parts.part(text("a-2", "p-2"), bind);
+parts.role({ id: "a-2", sessionID: "s-1", role: "assistant" }, bind);
+check(bound, [], "an assistant part whose role came after it binds the press");
+parts.part({ id: "p-3", type: "reasoning", messageID: "u-0", sessionID: "s-1", text: press.text }, bind);
+parts.role({ id: "u-0", sessionID: "s-1", role: "user" }, bind);
+check(bound, [], "a part that is not text binds the press");
+
+parts.part(text("u-1", "p-4"), bind);
+check(bound, [], "a part whose role is not known yet binds at once");
+parts.role({ id: "u-1", sessionID: "s-1", role: "user" }, bind);
+check(bound, [["u-1", [A]]], "the user message does not confirm the press once its role is known");
+parts.part(text("u-1", "p-4"), bind);
+check(bound, [["u-1", [A]], ["u-1", [A]]], "a later update of the user's part stays its hand-over");
+
+const later = inboxUserParts();
+const removed = [];
+later.part(text("u-9", "p-9"), (part) => removed.push(part.messageID));
+later.removed("u-9");
+later.role({ id: "u-9", sessionID: "s-1", role: "user" }, (part) => removed.push(part.messageID));
+check(removed, [], "a part of a removed message is still bound");
+for (let i = 0; i < 4 * INBOX_MAX_TRACKED; i++) later.part(text("x" + i, "p"), () => {});
+for (let i = 0; i < 4 * INBOX_MAX_TRACKED; i++) later.role({ id: "y" + i, role: "assistant" }, () => {});
+"#
+        );
+        let output = std::process::Command::new("node")
+            .arg("-e")
+            .arg(&script)
+            .output()
+            .expect("run node");
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
     /// Run `body` under Node against the generated plugin, its binary pinned to
     /// a recorder, and answer the payloads the plugin sent — or `None` (after a
     /// `SKIP:`) when Node is not available. `node_args` go before the driver.
@@ -9065,6 +9392,62 @@ check(inboxIdsIn("[dot-agent-deck message " + A + " from x]\nhead"), [A], "an un
                 )
             })
             .collect()
+    }
+
+    /// Issue #2495: the plugin files a later session in a folder under the
+    /// folder's first one (`session_id`), but every root-session report also
+    /// carries the session's own id as `agent_session`, which is what
+    /// `opencode --session` resumes. A subagent's child session reports no
+    /// `agent_session` of its own.
+    #[cfg(unix)]
+    #[test]
+    fn opencode_plugin_reports_each_root_sessions_own_id() {
+        let Some(payloads) = run_plugin_driver(
+            r#"
+const hooks = await plugin({ directory: "/work" });
+const send = (type, properties) => hooks.event({ event: { type, properties } });
+await send("session.created", { sessionID: "ses_first", info: { id: "ses_first", directory: "/work" } });
+await send("session.status", { sessionID: "ses_first", status: { type: "busy" } });
+await send("session.created", { sessionID: "ses_second", info: { id: "ses_second", directory: "/work" } });
+await send("session.status", { sessionID: "ses_second", status: { type: "busy" } });
+await hooks["tool.execute.before"]({ sessionID: "ses_second", tool: "bash", callID: "c1" }, { args: { command: "ls" } });
+await send("session.created", { sessionID: "child", info: { id: "child", parentID: "ses_second", directory: "/work" } });
+await send("session.status", { sessionID: "child", status: { type: "busy" } });
+await send("session.status", { sessionID: "ses_second", status: { type: "idle" } });
+"#,
+            &[],
+        ) else {
+            return;
+        };
+        let rows: Vec<(String, String, String)> = payloads
+            .iter()
+            .filter(|p| p["event"] == "session.status" || p["event"] == "tool.execute.before")
+            .map(|p| {
+                (
+                    p["event"].as_str().unwrap_or("").to_string(),
+                    p["session_id"].as_str().unwrap_or("").to_string(),
+                    p["agent_session"].as_str().unwrap_or("").to_string(),
+                )
+            })
+            .collect();
+        let row = |e: &str, s: &str, own: &str| (e.to_string(), s.to_string(), own.to_string());
+        assert_eq!(
+            rows,
+            [
+                row("session.status", "ses_first", "ses_first"),
+                row("session.status", "ses_first", "ses_second"),
+                row("tool.execute.before", "ses_first", "ses_second"),
+                row("session.status", "ses_first", "ses_second"),
+            ],
+            "{payloads:#?}"
+        );
+        assert!(
+            payloads
+                .iter()
+                .filter(|p| p["subagent_id"] == "child")
+                .all(|p| p.get("agent_session").is_none()),
+            "{payloads:#?}"
+        );
     }
 
     /// Scenario: OpenCode 1.x compacts a session (the sequence measured on
@@ -9723,6 +10106,7 @@ await send("server.instance.disposed", {});
     fn opencode_plugin_ancestry_lookup_never_delays_the_idle_report_and_is_bounded() {
         let Some(payloads) = run_plugin_driver(
             r#"
+import { createRequire, syncBuiltinESMExports } from "module";
 const calls = [];
 let aborted = 0;
 const client = { session: { get: ({ path, signal }) => {
@@ -9737,12 +10121,34 @@ const assistant = (sessionID, id) =>
   send("message.updated", { sessionID, info: { id, sessionID, role: "assistant" } });
 const part = (sessionID, messageID, id, text) =>
   send("message.part.updated", { sessionID, part: { id, sessionID, messageID, type: "text", text } });
+// The idle report must not wait for the lookup: it returns within 1000 ms of
+// its own work. That work includes a synchronous run of the recorder through
+// `execFileSync`, whose time is the machine's (on macOS the first launch of
+// the freshly written recorder pays a one-time assessment of about 2.4 s),
+// not the plugin's (issue #2585). So the plugin's `execFileSync` is timed and
+// that time is left out of the bound, as in the sibling
+// `..._stays_bounded_when_the_client_ignores_abort`. A report that waited on
+// the lookup waits on a promise, not inside `execFileSync`, so it still
+// counts in full.
+const childProcess = createRequire(import.meta.url)("child_process");
+const realExecFileSync = childProcess.execFileSync;
+let inChildren = 0;
+childProcess.execFileSync = (...args) => {
+  const began = Date.now();
+  try {
+    return realExecFileSync(...args);
+  } finally {
+    inChildren += Date.now() - began;
+  }
+};
+syncBuiltinESMExports();
 for (let turn = 0; turn < 3; turn++) {
   await assistant("hang", "hang-a" + turn);
   await part("hang", "hang-a" + turn, "hang-t" + turn, "HANG_REPLY");
   const started = Date.now();
+  const childrenBefore = inChildren;
   await send("session.status", { sessionID: "hang", status: { type: "idle" } });
-  const took = Date.now() - started;
+  const took = Date.now() - started - (inChildren - childrenBefore);
   if (took > 1000) throw new Error("the idle report waited " + took + " ms for the lookup");
 }
 const asked = (id) => calls.filter((c) => c === id).length;
@@ -11001,8 +11407,8 @@ await wait(1500);
     fn the_template_revision_is_bumped_with_the_template() {
         use sha2::Digest;
         const RECORDED: (u32, &str) = (
-            4,
-            "ac67f367b4351adcd47456191f5d7196eb883ba6948b7826030681310eb4abd6",
+            11,
+            "e65f8c799eafa0f5cca3f70627108ad7da7cd0c756aa41ef06cb261decfffab4",
         );
         let digest = sha2::Sha256::digest(plugin_template("/opt/dot-agent-deck").as_bytes());
         let digest: String = digest.iter().map(|b| format!("{b:02x}")).collect();
@@ -12478,6 +12884,109 @@ process.exit(0);
         }
     }
 
+    /// Issue #2495: OpenCode's TUI half reports the session it opened at
+    /// start (`opencode --session <id>`), before any prompt, so the deck can
+    /// confirm that a restore reopened that conversation: the root of the
+    /// shown session, as both `session_id` and `agent_session`, on OpenCode 2's
+    /// TUI API and on 1.x's. The home screen (a fresh start, or an id that
+    /// names no session) reports nothing.
+    #[cfg(unix)]
+    #[test]
+    fn opencode_tui_reports_the_session_it_opened_at_start() {
+        if !node_available() {
+            eprintln!("SKIP: node is not available");
+            return;
+        }
+        for v2 in [true, false] {
+            for opened in [Some("child"), Some("rootA"), None] {
+                let dir = tempfile::tempdir().unwrap();
+                let hooks = dir.path().join("hooks.log");
+                let recorder = dir.path().join("recorder.sh");
+                crate::test_isolation::write_script(
+                    &recorder,
+                    format!(
+                        "#!/bin/sh\ncase \"$1\" in\n  hook) cat >> '{h}'; echo >> '{h}' ;;\n  *) cat > /dev/null ;;\nesac\n",
+                        h = hooks.display()
+                    ),
+                )
+                .unwrap();
+                {
+                    use std::os::unix::fs::PermissionsExt as _;
+                    std::fs::set_permissions(&recorder, std::fs::Permissions::from_mode(0o755))
+                        .unwrap();
+                }
+                let plugin = dir.path().join("tui.mjs");
+                let template = if v2 {
+                    tui_v2_template(&recorder.to_string_lossy())
+                } else {
+                    tui_plugin_template(&recorder.to_string_lossy())
+                };
+                std::fs::write(&plugin, template).unwrap();
+                let route = match (v2, opened) {
+                    (true, Some(id)) => format!(r#"{{ type: "session", sessionID: "{id}" }}"#),
+                    (true, None) => r#"{ type: "home" }"#.to_string(),
+                    (false, Some(id)) => {
+                        format!(r#"{{ name: "session", params: {{ sessionID: "{id}" }} }}"#)
+                    }
+                    (false, None) => r#"{ name: "home", params: {} }"#.to_string(),
+                };
+                let driver = dir.path().join("driver.mjs");
+                std::fs::write(
+                    &driver,
+                    format!(
+                        r#"const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const sessions = {{ child: {{ id: "child", parentID: "rootA" }}, rootA: {{ id: "rootA" }} }};
+const route = {route};
+const api = {{
+  data: {{ session: {{ get: (id) => sessions[id] }}, on: () => () => {{}} }},
+  state: {{ session: {{ get: (id) => sessions[id], messages: () => [] }} }},
+  keymap: {{ mode: {{ current: () => "base" }} }},
+  mode: {{ current: () => "normal" }},
+  ui: {{ router: {{ current: () => route, navigate: () => {{}} }}, dialog: {{ open: false }} }},
+  route: {{ current: route, navigate: () => {{}} }},
+  client: {{ session: {{ create: async () => ({{ id: "fresh" }}), prompt: async () => ({{}}), promptAsync: async () => ({{}}) }} }},
+  event: {{ on: () => {{}} }},
+  lifecycle: {{ onDispose: () => {{}} }},
+}};
+const {{ default: mod }} = await import("{plugin}");
+const cleanup = await (mod.setup ?? mod.tui)(api);
+// Wait on the report, not on the clock: until the recorder has written a
+// line, or a bound when none is expected.
+const {{ existsSync, readFileSync }} = await import("node:fs");
+const written = () => existsSync("{hooks}") && readFileSync("{hooks}", "utf8").trim().length > 0;
+for (let n = 0; n < (EXPECT ? 500 : 30) && !written(); n++) await sleep(20);
+await sleep(100);
+if (typeof cleanup === "function") cleanup();
+console.log("null");
+process.exit(0);
+"#,
+                        plugin = plugin.display(),
+                        hooks = hooks.display(),
+                    )
+                    .replace("EXPECT", if opened.is_some() { "true" } else { "false" }),
+                )
+                .unwrap();
+                run_inbox_driver(&driver);
+                let reports: Vec<serde_json::Value> = std::fs::read_to_string(&hooks)
+                    .unwrap_or_default()
+                    .lines()
+                    .filter(|line| !line.trim().is_empty())
+                    .map(|line| serde_json::from_str(line).unwrap())
+                    .collect();
+                let expected: Vec<serde_json::Value> = match opened {
+                    Some(_) => vec![serde_json::json!({
+                        "session_id": "rootA",
+                        "agent_session": "rootA",
+                        "event": "session.created",
+                        "cwd": std::env::current_dir().unwrap(),
+                    })],
+                    None => Vec::new(),
+                };
+                assert_eq!(reports, expected, "v2={v2} opened={opened:?}");
+            }
+        }
+    }
+
     /// OpenCode 2.x's TUI half, driven with a fake 2.x TUI API: a message the
     /// deck hands over while a subagent's session is on screen waits for the
     /// open dialog to close, then starts in that session's root (shown
@@ -12567,11 +13076,12 @@ process.exit(0);
     #[cfg(unix)]
     #[test]
     fn opencode_v2_tui_holds_a_form_and_replies_with_the_decks_answer() {
-        if !node_available() {
-            eprintln!("SKIP: node is not available");
+        if !node_available() || !pgrep_available() {
+            eprintln!("SKIP: node or pgrep is not available");
             return;
         }
         let dir = tempfile::tempdir().unwrap();
+        let hold = hold_duration(37);
         let awaits = dir.path().join("awaits.log");
         let acks = dir.path().join("acks.log");
         let recorder = dir.path().join("recorder.sh");
@@ -12588,7 +13098,7 @@ if [ "$1" = "await-answer" ]; then
       printf '%s\n' '{{"kind":"form","request_id":"frm_1","body":{{"sessionID":"child","answer":{{"ok":true}}}}}}'
       IFS= read -r ack
       printf '%s\n' "$ack" >> '{acks}';;
-    *) exec sleep 37;;
+    *) exec sleep {hold};;
   esac
   exit 0
 fi
@@ -12598,6 +13108,7 @@ exit 0
                 awaits = awaits.display(),
                 acks = acks.display(),
                 calls = dir.path().join("calls.log").display(),
+                hold = hold,
             ),
         )
         .unwrap();
@@ -12611,7 +13122,7 @@ exit 0
         std::fs::write(
             &driver,
             format!(
-                r#"import {{ execSync }} from "child_process";
+                r#"import {{ execFileSync }} from "child_process";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const replies = [];
 const handlers = new Map();
@@ -12637,12 +13148,13 @@ emit("form.created", {{ form: {{ id: "frm_2", sessionID: "rootA", title: "Later"
 await sleep(400);
 emit("form.replied", {{ id: "frm_2", sessionID: "rootA", answer: {{ x: "typed" }} }});
 await sleep(400);
-const sleepers = execSync("ps -eo args").toString().split(String.fromCharCode(10)).filter((l) => l.includes("sleep 37")).length;
+const sleepers = {count};
 cleanup?.();
 console.log(JSON.stringify({{ replies, sleepers }}));
 process.exit(0);
 "#,
-                plugin = plugin.display()
+                plugin = plugin.display(),
+                count = count_holds_js(&hold),
             ),
         )
         .unwrap();
@@ -12804,18 +13316,20 @@ process.exit(0);
     #[cfg(unix)]
     #[test]
     fn opencode_v2_tui_caps_the_forms_it_holds_at_once() {
-        if !node_available() {
-            eprintln!("SKIP: node is not available");
+        if !node_available() || !pgrep_available() {
+            eprintln!("SKIP: node or pgrep is not available");
             return;
         }
         let dir = tempfile::tempdir().unwrap();
+        let hold = hold_duration(39);
         let calls = dir.path().join("calls.log");
         let recorder = dir.path().join("recorder.sh");
         crate::test_isolation::write_script(
             &recorder,
             format!(
-                "#!/bin/sh\necho \"$1\" >> '{calls}'\nif [ \"$1\" = \"await-answer\" ]; then\n  IFS= read -r input\n  exec sleep 39\nfi\ncat > /dev/null\nexit 0\n",
+                "#!/bin/sh\necho \"$1\" >> '{calls}'\nif [ \"$1\" = \"await-answer\" ]; then\n  IFS= read -r input\n  exec sleep {hold}\nfi\ncat > /dev/null\nexit 0\n",
                 calls = calls.display(),
+                hold = hold,
             ),
         )
         .unwrap();
@@ -12829,7 +13343,7 @@ process.exit(0);
         std::fs::write(
             &driver,
             format!(
-                r#"import {{ execSync }} from "child_process";
+                r#"import {{ execFileSync }} from "child_process";
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const handlers = new Map();
 const api = {{
@@ -12846,7 +13360,7 @@ const cleanup = await mod.setup(api);
 for (let n = 1; n <= 20; n++) {{
   handlers.get("form.created")?.({{ type: "form.created", data: {{ form: {{ id: "frm_" + n, sessionID: "s1", title: "Q" + n, fields: [{{ key: "ok", type: "boolean" }}] }} }} }});
 }}
-const count = () => execSync("ps -eo args").toString().split(String.fromCharCode(10)).filter((l) => l.includes("sleep 39")).length;
+const count = () => {count};
 // Poll rather than sleep a fixed time: on a loaded box sixteen children can
 // take longer than any fixed wait to start, and unloading before they have
 // started makes them look never spawned (issue #2095's gate run). The extra
@@ -12863,7 +13377,8 @@ await until(() => count() === 0, 30000);
 console.log(JSON.stringify({{ held, after: count() }}));
 process.exit(0);
 "#,
-                plugin = plugin.display()
+                plugin = plugin.display(),
+                count = count_holds_js(&hold),
             ),
         )
         .unwrap();
@@ -12966,6 +13481,59 @@ await emit("location.shutdown", {});"#,
         assert!(
             matches!((busy, start, idle), (Some(b), Some(c), Some(i)) if b < c && c < i),
             "busy, then compacting, then idle: {seq:?}"
+        );
+    }
+
+    /// Scenario: OpenCode 2.x runs a typed turn that starts two background
+    /// commands, then starts a turn by itself when one of them finishes (the
+    /// sequence measured on 2.2.7: the command's report queued as a
+    /// `synthetic` inbox item before the turn starts, delivered after). Only
+    /// that turn's busy report carries `turn_origin: "harness"`; a typed turn,
+    /// a turn whose queue also holds a typed prompt, a compaction and a
+    /// subagent's own turn do not (issue #2542).
+    #[cfg(unix)]
+    #[test]
+    fn opencode_v2_marks_a_turn_it_started_itself() {
+        let Some((payloads, _)) = run_v2_driver(
+            r#"parents.c9 = "s1";
+await sleep(50);
+const turn = async (items) => {
+  for (const [id, type] of items) await emit("session.inbox.enqueued", { sessionID: "s1", inboxID: id, item: { type, payload: { text: "x" } } });
+  await emit("session.execution.started", { sessionID: "s1" });
+  for (const [id] of items) await emit("session.inbox.delivered", { sessionID: "s1", inboxID: id });
+  await emit("session.execution.succeeded", { sessionID: "s1" });
+};
+await turn([["typed", "user"]]);
+await emit("shell.exited", { id: "sh1", exit: 0, status: "exited" });
+await turn([["wake", "synthetic"]]);
+await turn([["typed2", "user"]]);
+await turn([["wake2", "synthetic"], ["typed3", "user"]]);
+await turn([["compact", "compaction"]]);
+await emit("session.execution.started", { sessionID: "s1" });
+await emit("session.execution.succeeded", { sessionID: "s1" });
+await emit("session.inbox.enqueued", { sessionID: "c9", inboxID: "child", item: { type: "synthetic" } });
+await emit("session.execution.started", { sessionID: "c9" });
+await emit("session.execution.succeeded", { sessionID: "c9" });
+await emit("location.shutdown", {});"#,
+        ) else {
+            return;
+        };
+        let busy: Vec<Option<&str>> = payloads
+            .iter()
+            .filter(|p| p["event"] == "session.status" && p["status"] == "busy")
+            .map(|p| p["turn_origin"].as_str())
+            .collect();
+        assert_eq!(
+            busy,
+            [None, Some("harness"), None, None, None, None],
+            "only the turn OpenCode started itself is marked: {payloads:#?}"
+        );
+        assert!(
+            payloads
+                .iter()
+                .filter(|p| p["event"] != "session.status")
+                .all(|p| p.get("turn_origin").is_none()),
+            "{payloads:#?}"
         );
     }
 

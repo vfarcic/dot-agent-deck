@@ -1,0 +1,182 @@
+import { expect, test, type Page } from "@playwright/test";
+import type { FleetControlRequest, FleetViews } from "../src/test/fleetView";
+import type { FleetDelivery } from "../src/types";
+
+interface FleetHook {
+  snapshot(): FleetViews;
+  push(next: FleetViews): void;
+  calls(): { requests: { dispatcherPaneId: string; force: boolean }[]; controls: FleetControlRequest[] };
+}
+
+declare global {
+  interface Window { __dadFixtureFleetView: FleetHook }
+}
+
+async function dashboard(page: Page, experimental: boolean) {
+  await page.addInitScript(() => {
+    window.localStorage.setItem("dot-agent-deck.overview.mode", "table");
+  });
+  await page.goto(`/?fixture=1&state=docs&fleet-view=1${experimental ? "&experimental=1" : ""}`);
+  await expect(page.getByRole("complementary", { name: "Primary navigation" })).toBeVisible();
+  await page.getByTestId("open-overview").click();
+  await expect(page.getByRole("radiogroup", { name: "Dashboard view" })).toBeVisible();
+}
+
+async function calls(page: Page) {
+  return page.evaluate(() => (window as Window & { __dadFixtureFleetView: FleetHook }).__dadFixtureFleetView.calls());
+}
+
+/// Scenario: load the Fleet-capable fixture without experimental enabled and switch between Table and Cards. Fleet is absent and no agent is asked to compose a view.
+test("desktop/fleet-view/014 — Fleet is hidden without the flag and Table/Cards ask no agent", async ({ page }) => {
+  await dashboard(page, false);
+  await expect(page.getByRole("radio", { name: "Fleet", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("radiogroup", { name: "Dashboard view" }).getByRole("radio")).toHaveText(["Table", "Cards"]);
+  await page.getByRole("radio", { name: "Cards", exact: true }).click();
+  await page.getByRole("radio", { name: "Table", exact: true }).click();
+  // Polling/listing can happen while Table is shown; neither may compose.
+  expect(await page.evaluate(() => typeof (window as Window & { __dadFixtureFleetView?: FleetHook }).__dadFixtureFleetView?.calls)).toBe("function");
+  expect(await calls(page)).toEqual({ requests: [], controls: [] });
+});
+
+/// Scenario: enable experimental and open Fleet. The saved round-three decisions and composition time appear, exactly one non-forced request is logged, and Refresh adds a forced request. The unowned agent is drawn in a Table row below the composition, and a pushed not-answering listing preserves the view and usable buttons.
+test("desktop/fleet-view/015 — open, refresh, unowned rows and not-answering are visible", async ({ page }) => {
+  await dashboard(page, true);
+  await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Decisions", exact: true })).toBeVisible();
+  const fixture = await page.evaluate(() => {
+    const hook = (window as Window & { __dadFixtureFleetView: FleetHook }).__dadFixtureFleetView;
+    const row = hook.snapshot().dispatchers[0];
+    return { pane: row.dispatcherPaneId, composed: row.view!.composedAt };
+  });
+  const dispatcher = page.getByTestId(`fleet-view-dispatcher-${fixture.pane}`);
+  const time = new Date(fixture.composed).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "UTC" });
+  // Browser contexts below use UTC, so the deck's local HH:MM is deterministic.
+  await expect(dispatcher.getByTestId("fleet-view-header")).toContainText(new RegExp(`composed ${time}`, "i"));
+  await expect.poll(() => calls(page)).toEqual({ requests: [{ dispatcherPaneId: fixture.pane, force: false }], controls: [] });
+  await dispatcher.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect.poll(() => calls(page)).toEqual({ requests: [{ dispatcherPaneId: fixture.pane, force: false }, { dispatcherPaneId: fixture.pane, force: true }], controls: [] });
+  await expect(page.getByTestId("fleet-view-unowned").locator(".overview-row")).not.toHaveCount(0);
+  await page.evaluate(() => {
+    const hook = (window as Window & { __dadFixtureFleetView: FleetHook }).__dadFixtureFleetView;
+    const next = hook.snapshot();
+    next.dispatchers[0].notAnswering = true;
+    next.dispatchers[0].askedAt = "2026-11-28T13:19:00Z";
+    hook.push(next);
+  });
+  await expect(dispatcher.getByTestId("fleet-view-header")).toContainText(/not answering/i);
+  await expect(dispatcher.getByTestId("fleet-view-header")).toContainText(/asked 13:19/i);
+  await expect(dispatcher.getByRole("heading", { name: "Decisions", exact: true })).toBeVisible();
+  await expect(dispatcher.getByRole("button", { name: "Hold #2523", exact: true })).toBeEnabled();
+});
+
+/// Scenario: open Fleet, make the fixture dispatcher busy and press the round-three Hold prompt. Exactly its displayed text, source id and revision reach the fixture dispatcher once; the receipt says it was typed into its input box and waits because the dispatcher is busy, with that same text, its time and a Cancel, and a pushed acknowledgement changes it to delivered.
+test("desktop/fleet-view/016 — a PromptButton sends its label exactly and shows delivery", async ({ page }) => {
+  await dashboard(page, true);
+  await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+  const button = page.getByRole("button", { name: "Hold #2523", exact: true });
+  await expect(button).toBeVisible();
+  const label = await button.textContent();
+  // The fixture deck types a press, as a daemon that advertises typed presses
+  // does: into an idle dispatcher at once, so make it busy first and the
+  // receipt shows the press waiting before a pushed acknowledgement.
+  await page.evaluate(() => {
+    const hook = (window as Window & { __dadFixtureFleetView: FleetHook }).__dadFixtureFleetView;
+    const next = hook.snapshot();
+    next.dispatchers[0].status = "working";
+    hook.push(next);
+  });
+  const before = await page.evaluate(() => {
+    const row = (window as Window & { __dadFixtureFleetView: FleetHook }).__dadFixtureFleetView.snapshot().dispatchers[0];
+    return { pane: row.dispatcherPaneId, revision: row.view!.revision, viewId: row.view!.viewId };
+  });
+  await button.click();
+  await expect.poll(async () => (await calls(page)).controls.length).toBe(1);
+  const request = (await calls(page)).controls[0];
+  expect(request).toEqual({ dispatcherPaneId: before.pane, revision: before.revision, viewId: before.viewId, sourceComponentId: "d-ren-2523-hold", text: label, values: {}, requestId: expect.any(String) });
+  expect(request.requestId.length).toBeGreaterThan(0);
+  const delivery = page.getByTestId("fleet-view-delivery-d-ren-2523-hold");
+  await expect(delivery).toHaveAttribute("data-typed-state", "waiting");
+  await expect(delivery).toContainText(/typed into its input box/i);
+  await expect(delivery).toContainText(/Waiting: the dispatcher is busy/);
+  await expect(delivery).toContainText(label!);
+  await expect(delivery).toContainText(/\d\d:\d\d/);
+  await expect(page.getByTestId("fleet-view-cancel-d-ren-2523-hold")).toBeVisible();
+  await page.evaluate((requestId) => {
+    const hook = (window as Window & { __dadFixtureFleetView: FleetHook }).__dadFixtureFleetView;
+    const next = hook.snapshot();
+    // The listing as the deck sends it carries the typed ledger, which the test-local contract leaves out.
+    const pressed = next.dispatchers[0].deliveries.find((candidate) => candidate.requestId === requestId)! as FleetDelivery;
+    pressed.state = "delivered";
+    pressed.typedState = "delivered";
+    delete pressed.waitReason;
+    hook.push(next);
+  }, request.requestId);
+  await expect(delivery).toHaveAttribute("data-typed-state", "delivered");
+  await expect(delivery).toContainText(/typed into its input box · Delivered/);
+  await expect(delivery).not.toContainText(/Waiting/);
+  await expect(delivery).toContainText(label!);
+  await expect(page.getByTestId("fleet-view-cancel-d-ren-2523-hold")).toHaveCount(0);
+  expect((await calls(page)).controls).toHaveLength(1);
+});
+
+for (const width of [375, 1440]) {
+  /// Scenario: open Fleet in a narrow or wide browser and push a version-two Item through the existing fixture. Its summary and message field are visible, its details expand and collapse without horizontal overflow, and pressing an action keeps its sibling at exactly the same horizontal and vertical position.
+  test(`desktop/fleet-view/029 — Item details and deck message at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 1000 });
+    await dashboard(page, true);
+    await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+    const pane = await page.evaluate(() => {
+      const hook = window.__dadFixtureFleetView;
+      const next = hook.snapshot();
+      const row = next.dispatchers[0];
+      Object.assign(row.view!, { catalogVersion: 2 });
+      row.view!.messages = [
+        { version: "1.0", createSurface: { surfaceId: "fleet", catalogId: "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json" } },
+        { version: "1.0", updateComponents: { surfaceId: "fleet", components: [
+          { id: "root", component: "Column", children: ["item"] },
+          { id: "item", component: "Item", reference: "reference", summary: "A browser-visible decision", recommendation: "Hold until review completes", actions: ["hold", "start"], details: ["detail"] },
+          { id: "reference", component: "DeckRef", kind: "issue", repo: "o/r", number: 7 },
+          { id: "hold", component: "PromptButton", agent: "dispatcher", text: "Hold this browser item" },
+          { id: "start", component: "PromptButton", agent: "dispatcher", text: "Start" },
+          { id: "detail", component: "Text", text: "BROWSER-ITEM-DETAIL: review evidence stays here." },
+        ] } },
+      ];
+      row.checkedRefs = { reference: { type: "reference", kind: "issue", field: "reference", claim: "o/r#7", repo: "o/r", number: 7, url: "https://github.com/o/r/issues/7", result: { status: "checked", title: "Browser checked decision", state: "open", stale: false } } };
+      hook.push(next);
+      return row.dispatcherPaneId;
+    });
+    const dispatcher = page.getByTestId(`fleet-view-dispatcher-${pane}`);
+    await expect(dispatcher.getByText("A browser-visible decision", { exact: true })).toBeVisible();
+    const field = dispatcher.getByRole("textbox", { name: "Message the dispatcher" });
+    await field.scrollIntoViewIfNeeded();
+    await expect(field).toBeVisible();
+    const detail = dispatcher.getByText("BROWSER-ITEM-DETAIL: review evidence stays here.", { exact: true });
+    await expect(detail).toBeHidden();
+    const toggle = dispatcher.getByRole("button", { name: /details/i });
+    await toggle.click();
+    await expect(detail).toBeVisible();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await toggle.click();
+    await expect(detail).toBeHidden();
+    await expect(toggle).toHaveAttribute("aria-expanded", "false");
+    const hold = dispatcher.getByRole("button", { name: "Hold this browser item", exact: true });
+    const sibling = dispatcher.getByRole("button", { name: "Start", exact: true });
+    await hold.scrollIntoViewIfNeeded();
+    // Compare document coordinates: a receipt may extend the page and change
+    // the scroll offset, which is unrelated to movement within the actions row.
+    const position = () => sibling.evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      return { x: rect.x + window.scrollX, y: rect.y + window.scrollY };
+    });
+    const before = await position();
+    await hold.click();
+    await expect(hold).toHaveAttribute("aria-pressed", "true");
+    await expect(sibling).toBeDisabled();
+    const after = await position();
+    expect(after.x, `the sibling keeps its x after a press at ${width}px`).toBeCloseTo(before.x, 1);
+    expect(after.y, `the sibling keeps its y after a press at ${width}px`).toBeCloseTo(before.y, 1);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  });
+}
+
+test.use({ timezoneId: "UTC" });

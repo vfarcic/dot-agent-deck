@@ -134,7 +134,7 @@ const DESKTOP_SRC: &str = "desktop/src";
 /// layer. That is why `Option<String>` and `Vec<String>` still have no way in —
 /// they resolve to `String`, which is absent — and why there is no row for each
 /// container shape.
-const ALLOWED_FIELD_TYPES: [(&str, FieldKind, &str); 32] = [
+const ALLOWED_FIELD_TYPES: [(&str, FieldKind, &str); 34] = [
     (
         "u32",
         FieldKind::Scalar,
@@ -373,6 +373,15 @@ const ALLOWED_FIELD_TYPES: [(&str, FieldKind, &str); 32] = [
          representable",
     ),
     (
+        "ReadAloudRoute",
+        FieldKind::Scalar,
+        "a closed enum serialised as one token: `auto`, `chat_audio` or \
+         `audio_speech` — which of the two routes beside the Commands endpoint \
+         reading's provider voice is asked on (issue #2538). Same folding \
+         deserializer and same MAX_VOICE_TOKEN_BYTES bound as its neighbours, \
+         so no text is representable",
+    ),
+    (
         "ReadingConsent",
         FieldKind::Scalar,
         "a closed enum serialised as one token: `off` or `on` — whether \
@@ -481,6 +490,15 @@ const ALLOWED_FIELD_TYPES: [(&str, FieldKind, &str); 32] = [
          `commands_endpoint` would be two spellings waiting to drift",
     ),
     (
+        "ReadAloudSettings",
+        FieldKind::Section,
+        "a section struct — reading's provider voice (issue #2538) — whose own \
+         fields this check walks: the ReadAloudRoute, and an Option<ModelId> \
+         each for the model and the voice name, a voice name being the same \
+         kind of short server-defined identifier. It has no endpoint and no \
+         key: the server and the credential are the Commands connection's",
+    ),
+    (
         "IntentSettings",
         FieldKind::Section,
         "a section struct — the command stage — whose own fields this check \
@@ -561,7 +579,7 @@ const KEYLESS_MEMBERS: [&str; 3] = ["clear", "key", "length"];
 /// name scan on this side would repeat the mistake #827 is about: `endpoint:
 /// string` passes any name check and is a free-text field. A diff here is the
 /// review prompt.
-const PINNED_TS_FIELDS: [(&str, &str, &str); 33] = [
+const PINNED_TS_FIELDS: [(&str, &str, &str); 37] = [
     ("DesktopSettingsDto", "version", "number"),
     (
         "DesktopSettingsDto",
@@ -627,10 +645,19 @@ const PINNED_TS_FIELDS: [(&str, &str, &str); 33] = [
     ("VoiceSettingsDto", "speech", "string"),
     // PRD #1497 D4: a closed token (`VOICE_READING_CONSENT`) — whether reading
     // may be turned on, never a reply or a summary.
+    // Issue #2538: reading's provider voice, a nested interface pinned below.
+    ("VoiceSettingsDto", "read_aloud", "VoiceReadAloudDto"),
     ("VoiceSettingsDto", "reading", "string"),
     // PRD #1497, decision 5 of 2026-10-09: a closed token
     // (`VOICE_READING_NOTICE`) — whether the notice was shown, never its text.
     ("VoiceSettingsDto", "reading_notice", "string"),
+    // Issue #2538. A closed token (`VOICE_READ_ALOUD_ROUTES`) and two
+    // identifiers whose Rust counterpart is an `Option<ModelId>` each: which
+    // model reads aloud and the voice name it is asked for, `null` for the
+    // route's default. No endpoint and no key: both are the Commands stage's.
+    ("VoiceReadAloudDto", "route", "string"),
+    ("VoiceReadAloudDto", "model", "string | null"),
+    ("VoiceReadAloudDto", "voice", "string | null"),
     ("QuestionSettingsDto", "notify", "number"),
     // PRD #802's provider work. One interface for both stages, because both
     // hold the same three values and a second copy would be a second place to
@@ -693,11 +720,15 @@ const PINNED_TS_FIELDS: [(&str, &str, &str); 33] = [
 /// exists to force: the guard reddened on the merge that brought #827's pin and
 /// #819's deletion together, which is the mechanism working rather than failing.
 ///
-/// Issue #1045 renamed the desktop's "workflow" to the TUI's "orchestration", so
-/// the role-order key moved to `ORCHESTRATION_STORAGE_KEY`. The old one stays
-/// pinned as `LEGACY_WORKFLOW_STORAGE_KEY` because `App.tsx` still reads it once,
-/// to migrate a saved order, and then removes it.
-const PINNED_STORAGE_KEYS: [(&str, &str, bool); 9] = [
+/// Issue #824 retired the role order (`ORCHESTRATION_STORAGE_KEY`, and the
+/// pre-#1045 `LEGACY_WORKFLOW_STORAGE_KEY`): nothing reads or writes either any
+/// more, and both stay pinned only because `App.tsx`'s one-shot startup cleanup
+/// removes them, and a `removeItem` names a key like any other access. Delete
+/// both entries with that cleanup. The agent profiles key
+/// (`LEGACY_PROFILES_KEY`, in `src/lib/roleCommands.ts`) is read only by the
+/// role-commands editor's migration banner and removed only by its Forget; the
+/// app no longer writes it. Delete it with the banner.
+const PINNED_STORAGE_KEYS: [(&str, &str, bool); 8] = [
     (
         "FIXTURE_SETTINGS_KEY",
         "dot-agent-deck.desktop-settings",
@@ -718,13 +749,9 @@ const PINNED_STORAGE_KEYS: [(&str, &str, bool); 9] = [
         "dot-agent-deck.desktop.workflow-preview.v1",
         true,
     ),
+    // Issue #824: read only by the migration banner, removed by its Forget.
     (
-        "PROMPTS_STORAGE_KEY",
-        "dot-agent-deck.desktop.prompts.v1",
-        true,
-    ),
-    (
-        "STORAGE_KEY",
+        "LEGACY_PROFILES_KEY",
         "dot-agent-deck.desktop.agent-profiles.v1",
         true,
     ),
@@ -1562,6 +1589,7 @@ pub struct VoiceSettings {
             "EndpointSettingsDto",
             "RemoteEndpointDto",
             "VoiceSettingsDto",
+            "VoiceReadAloudDto",
             "QuestionSettingsDto",
             "VoiceStageDto",
             "VoiceIntentStageDto",
@@ -1625,6 +1653,8 @@ pub struct VoiceSettings {
             "function normalizeVoiceIntentStage(value: unknown): VoiceIntentStageDto ",
             // And the speech stage's, for the same reason (issue #1458).
             "function normalizeVoiceTranscriptionStage(value: unknown): VoiceTranscriptionStageDto ",
+            // And reading's provider voice, for the same reason (issue #2538).
+            "function normalizeVoiceReadAloud(value: unknown): VoiceReadAloudDto ",
         ] {
             let body = block_after(&source, signature)
                 .unwrap_or_else(|| panic!("no `{signature}` in {BRIDGE_TS}"));
@@ -1772,7 +1802,7 @@ pub struct VoiceSettings {
     #[test]
     fn the_localstorage_scan_reads_the_key_expression_it_is_handed() {
         let source = r#"
-window.localStorage.setItem(PROMPTS_STORAGE_KEY, JSON.stringify({ prompts }));
+window.localStorage.setItem(OVERVIEW_COLUMNS_STORAGE_KEY, JSON.stringify({ columns }));
 const raw = window.localStorage.getItem("dot-agent-deck.desktop.api-key.v1");
 window.localStorage.removeItem(`${base}.${mode}`);
 window.localStorage.clear();
@@ -1791,7 +1821,7 @@ localStorage.setItem(modeScopedKey("dot-agent-deck.desktop.new.v1"), token);
                 .map(|(line, op, arg)| (*line, op.as_str(), arg.as_str()))
                 .collect::<Vec<_>>(),
             vec![
-                (2, "setItem", "PROMPTS_STORAGE_KEY"),
+                (2, "setItem", "OVERVIEW_COLUMNS_STORAGE_KEY"),
                 (3, "getItem", "\"dot-agent-deck.desktop.api-key.v1\""),
                 (4, "removeItem", "`${base}.${mode}`"),
                 (
@@ -1813,7 +1843,7 @@ localStorage.setItem(modeScopedKey("dot-agent-deck.desktop.new.v1"), token);
         for (_, _, argument) in &keyed {
             assert_eq!(
                 pinned.contains(argument.as_str()),
-                argument == "PROMPTS_STORAGE_KEY",
+                argument == "OVERVIEW_COLUMNS_STORAGE_KEY",
                 "unexpected verdict for {argument}"
             );
         }
@@ -1901,7 +1931,7 @@ const { setItem } = window.localStorage;
  * never reads localStorage — see PRD #803.
  */
 // window.localStorage.setItem(ROGUE_KEY, secret);
-window.localStorage.getItem(PROMPTS_STORAGE_KEY);
+window.localStorage.getItem(OVERVIEW_COLUMNS_STORAGE_KEY);
 "#;
         let masked = mask_comments(prose);
         assert!(
@@ -1914,7 +1944,7 @@ window.localStorage.getItem(PROMPTS_STORAGE_KEY);
             vec![StorageUse::Keyed {
                 line: 7,
                 op: "getItem".to_string(),
-                argument: "PROMPTS_STORAGE_KEY".to_string()
+                argument: "OVERVIEW_COLUMNS_STORAGE_KEY".to_string()
             }]
         );
 

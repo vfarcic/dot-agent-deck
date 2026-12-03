@@ -24,7 +24,7 @@
 //!   id suffix.
 //! - `list --json` prints the daemon's list as it answered it: `{"items":
 //!   [...], "incomplete": bool}`, each item carrying `id`, `kind` (`unit`,
-//!   `orchestration`, `issue_dispatch` or `agent`), `name`, `branch`,
+//!   `orchestration` or `agent`), `name`, `branch`,
 //!   `worktree`, `launcher`, `last_entry {kind, ts_ms}` and `reports`
 //!   (`report_id`, `kept_until_ms`). `--no-git` leaves out the Git and pull
 //!   request facts, so no `gh` runs.

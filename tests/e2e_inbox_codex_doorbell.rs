@@ -1049,8 +1049,8 @@ const PREPARED: &[(&str, &str)] = &[("RUST_LOG", "doorbell=debug,composer_probe=
 
 /// The first directory from `/` down to `dir` on a filesystem outside the
 /// export rule's allow-list, where the deck refuses whatever the test sets up
-/// below it: a container's overlayfs root, such as the RWX sandbox's. Read
-/// by `statfs(2)`, apart from the rule.
+/// below it: a container's overlayfs root. Read by
+/// `statfs(2)`, apart from the rule.
 fn host_filesystem_refusal(dir: &Path) -> Option<PathBuf> {
     use dot_agent_deck::composer_probe::path_rule::ALLOWED_FILESYSTEMS;
     use std::os::unix::ffi::OsStrExt;

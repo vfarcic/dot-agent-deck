@@ -25,6 +25,16 @@
 //!   a `MERGED` state and a `/pull/` URL), which is read as that pull request.
 //!   The same lookup reads an issue's labels (round 2, D13), bounded by
 //!   [`MAX_LABELS`] and [`MAX_LABEL_NAME_CHARS`]; no second call is made.
+//! * PRD #2557: a pull request's lookup also reads `mergeable`,
+//!   `mergeStateStatus` and `labels` (bounded as an issue's are), and the
+//!   daemon computes the pull request's verdict from it ([`verdict`]);
+//! * PRD #2557: the CI of a repository's default branch, one GraphQL call
+//!   ([`gh_main_ci_args`]) reading the status rollup of that branch's newest
+//!   commit, under the same budget, backoff and timeout as the lookups above.
+//!
+//! What is looked up is the union of what each producer wants
+//! ([`WantedSource`]): the card projection's, and the fleet view's. Each
+//! producer replaces only its own part ([`ReferenceChecks::set_wanted`]).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
@@ -41,13 +51,21 @@ use crate::pull_request::{
     GhFailure, GhFailureReason, JobPool, LookupAnswer, LookupEntry, failure_backoff, fetch_due,
     origin_repo, resolve_due, run_gh,
 };
-use crate::pull_request_info::{PullRequestChecks, PullRequestReview, PullRequestState};
+use crate::pull_request_info::{
+    MainCiResult, MainCiState, PullRequestChecks, PullRequestChecksState, PullRequestMergeState,
+    PullRequestReview, PullRequestState, PullRequestVerdict,
+};
 use crate::untrusted_text::escape_control_and_bidi;
 
 /// The `--json` fields of a pull request lookup. `headRefName` and `url` are
-/// ones the branch badge's parser requires.
-pub const PR_VIEW_FIELDS: &str =
-    "number,state,isDraft,reviewDecision,url,headRefName,statusCheckRollup,title";
+/// ones the branch badge's parser requires; `mergeable`, `mergeStateStatus`
+/// and `labels` are PRD #2557's.
+pub const PR_VIEW_FIELDS: &str = "number,state,isDraft,reviewDecision,url,headRefName,statusCheckRollup,title,mergeable,mergeStateStatus,labels";
+
+/// The labels that make a pull request's verdict `needs_person`: a person,
+/// not an agent, has to read it before it merges. Matched without regard to
+/// case.
+pub const NEEDS_PERSON_LABELS: &[&str] = &["needs-human-eye"];
 
 /// The `--json` fields of an issue lookup.
 pub const ISSUE_VIEW_FIELDS: &str = "number,state,title,url,labels";
@@ -81,6 +99,17 @@ pub struct RefAnswer {
     pub title: Option<String>,
     /// An issue's labels, bounded ([`labels_of`]); empty for a pull request.
     pub labels: Vec<IssueLabel>,
+    /// PRD #2557: a pull request's labels, bounded as an issue's are; empty
+    /// for an issue. Kept apart from [`Self::labels`] so the cards' issue
+    /// labels keep their meaning.
+    pub pull_request_labels: Vec<IssueLabel>,
+    /// PRD #2557: whether a pull request merges into its base; `None` for an
+    /// issue, or while GitHub has not computed it.
+    pub merge_state: Option<PullRequestMergeState>,
+    /// PRD #2557: the deck's word for a pull request ([`verdict`]); `None`
+    /// for an issue, and for a pull request read through the issue lookup,
+    /// which has no CI or review to judge by.
+    pub verdict: Option<PullRequestVerdict>,
     /// The page GitHub names for it — for an issue number that is a pull
     /// request, the pull request's.
     pub url: String,
@@ -140,6 +169,13 @@ fn label_color(value: Option<&serde_json::Value>) -> Option<String> {
 /// dropped while its label stays. A `labels` value that is not a list reads
 /// as none rather than failing the lookup.
 pub fn labels_of(json: &str) -> Vec<IssueLabel> {
+    let mut labels = every_label_of(json);
+    labels.truncate(MAX_LABELS);
+    labels
+}
+
+/// Every label [`labels_of`] reads, before it keeps at most [`MAX_LABELS`].
+fn every_label_of(json: &str) -> Vec<IssueLabel> {
     let Ok(Labelled { labels }) = serde_json::from_str::<Labelled>(json) else {
         return Vec::new();
     };
@@ -159,8 +195,25 @@ pub fn labels_of(json: &str) -> Vec<IssueLabel> {
                 color: label_color(label.get("color")),
             })
         })
-        .take(MAX_LABELS)
         .collect()
+}
+
+/// Whether `label` is one of [`NEEDS_PERSON_LABELS`].
+fn needs_person_label(label: &IssueLabel) -> bool {
+    NEEDS_PERSON_LABELS
+        .iter()
+        .any(|wanted| label.name.eq_ignore_ascii_case(wanted))
+}
+
+/// A pull request's labels as its answer keeps them: at most [`MAX_LABELS`],
+/// the [`NEEDS_PERSON_LABELS`] first so the cap never hides the label its
+/// verdict reads, the rest in `gh`'s order.
+fn pull_request_labels_kept(all: &[IssueLabel]) -> Vec<IssueLabel> {
+    let (mut kept, rest): (Vec<IssueLabel>, Vec<IssueLabel>) =
+        all.iter().cloned().partition(needs_person_label);
+    kept.extend(rest);
+    kept.truncate(MAX_LABELS);
+    kept
 }
 
 /// The page a lookup of `asked` answered with `url`, as its canonical
@@ -194,8 +247,98 @@ fn answered_page(
     Ok(page.url())
 }
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Mergeability {
+    #[serde(default)]
+    mergeable: Option<String>,
+    #[serde(default)]
+    merge_state_status: Option<String>,
+}
+
+/// What `gh pr view --json mergeable,mergeStateStatus` says about whether a
+/// pull request merges: `mergeStateStatus` when GitHub computed it, else
+/// `dirty` when `mergeable` reads `CONFLICTING`, else `None` (`UNKNOWN`,
+/// absent, or a value this build does not know).
+pub fn merge_state_of(json: &str) -> Option<PullRequestMergeState> {
+    let m = serde_json::from_str::<Mergeability>(json).ok()?;
+    let from_status = match m.merge_state_status.as_deref() {
+        Some("CLEAN") => Some(PullRequestMergeState::Clean),
+        Some("BEHIND") => Some(PullRequestMergeState::Behind),
+        Some("BLOCKED") => Some(PullRequestMergeState::Blocked),
+        Some("DIRTY") => Some(PullRequestMergeState::Dirty),
+        Some("DRAFT") => Some(PullRequestMergeState::Draft),
+        Some("HAS_HOOKS") => Some(PullRequestMergeState::HasHooks),
+        Some("UNSTABLE") => Some(PullRequestMergeState::Unstable),
+        _ => None,
+    };
+    from_status.or_else(|| {
+        (m.mergeable.as_deref() == Some("CONFLICTING")).then_some(PullRequestMergeState::Dirty)
+    })
+}
+
+/// PRD #2557: the deck's word for a pull request, from its own lookup. First
+/// match wins:
+///
+/// 1. `merged`, 2. `closed` — terminal, whatever else is true;
+/// 3. `draft` — not offered for merging yet;
+/// 4. `conflicts` — GitHub reports it `DIRTY` (or `CONFLICTING`); nothing
+///    merges until that is fixed;
+/// 5. `ci_failing` — a check failed, even while others still run;
+/// 6. `changes_requested` — a reviewer asked for changes;
+/// 7. `ci_running` — a check has not finished;
+/// 8. `needs_person` — it carries one of [`NEEDS_PERSON_LABELS`];
+/// 9. `needs_review` — a review is required, or GitHub reports the merge
+///    `BLOCKED` for a reason the deck does not read;
+/// 10. `ready_to_merge` — none of the above: approved or no review required,
+///     CI green or absent, no conflict.
+pub fn verdict(
+    state: PullRequestState,
+    merge_state: Option<PullRequestMergeState>,
+    ci: Option<&PullRequestChecks>,
+    review: Option<PullRequestReview>,
+    labels: &[IssueLabel],
+) -> PullRequestVerdict {
+    use PullRequestVerdict as V;
+    match state {
+        PullRequestState::Merged => return V::Merged,
+        PullRequestState::Closed => return V::Closed,
+        PullRequestState::Draft => return V::Draft,
+        PullRequestState::Open | PullRequestState::Unknown => {}
+    }
+    if merge_state == Some(PullRequestMergeState::Draft) {
+        return V::Draft;
+    }
+    if merge_state == Some(PullRequestMergeState::Dirty) {
+        return V::Conflicts;
+    }
+    let ci_state = ci.map(|c| c.state);
+    if ci_state == Some(PullRequestChecksState::Failing) {
+        return V::CiFailing;
+    }
+    if review == Some(PullRequestReview::ChangesRequested) {
+        return V::ChangesRequested;
+    }
+    if ci_state == Some(PullRequestChecksState::Pending) || ci.is_some_and(|c| c.pending > 0) {
+        return V::CiRunning;
+    }
+    if labels.iter().any(needs_person_label) {
+        return V::NeedsPerson;
+    }
+    if matches!(
+        review,
+        Some(PullRequestReview::ReviewRequired | PullRequestReview::Unknown)
+    ) || merge_state == Some(PullRequestMergeState::Blocked)
+    {
+        return V::NeedsReview;
+    }
+    V::ReadyToMerge
+}
+
 /// Read `gh pr view --json` [`PR_VIEW_FIELDS`] output for pull request
-/// `asked`, answered at `now`.
+/// `asked`, answered at `now`. `mergeable`, `mergeStateStatus` and `labels`
+/// are optional: a reply without them (an older `gh`) reads as unknown
+/// mergeability and no labels.
 pub fn parse_pr_reference(
     json: &str,
     asked: &ResolvedReference,
@@ -210,12 +353,28 @@ pub fn parse_pr_reference(
         ));
     }
     let url = answered_page(&pr.url, asked, true)?;
+    let merge_state = merge_state_of(json);
+    // The verdict reads every label gh returned; only the kept list is
+    // bounded (review finding of 2026-11-28: a `needs-human-eye` past the
+    // twentieth label read as ready to merge).
+    let every_label = every_label_of(json);
+    let verdict = verdict(
+        pr.state,
+        merge_state,
+        pr.checks.as_ref(),
+        pr.review,
+        &every_label,
+    );
+    let pull_request_labels = pull_request_labels_kept(&every_label);
     Ok(RefAnswer {
         state: pr.state,
         ci: pr.checks,
         review: pr.review,
         title: title_of(json),
         labels: Vec::new(),
+        pull_request_labels,
+        merge_state,
+        verdict: Some(verdict),
         url,
         checked_at: now,
     })
@@ -265,6 +424,9 @@ pub fn parse_issue_reference(
         } else {
             Vec::new()
         },
+        pull_request_labels: Vec::new(),
+        merge_state: None,
+        verdict: None,
         url,
         checked_at: now,
     })
@@ -294,25 +456,51 @@ pub async fn look_up(reference: &ResolvedReference) -> Result<RefAnswer, GhFailu
 }
 
 /// What the projection reads: each probed folder's GitHub `origin`
-/// (`None`: it has none), and each looked-up reference's lookup state.
+/// (`None`: it has none), each looked-up reference's lookup state, and each
+/// looked-up repository's default-branch CI (PRD #2557), keyed by
+/// [`main_ci_key`].
 #[derive(Debug, Clone, Default)]
 pub struct ReferenceView {
     pub origins: HashMap<String, Option<String>>,
     pub answers: HashMap<ResolvedReference, LookupEntry<RefAnswer>>,
+    pub main_ci: HashMap<String, LookupEntry<MainCiAnswer>>,
 }
 
-/// What the projection needed: the folders of agents that reported a `#N`
-/// reference, and the references it could resolve.
+/// What a producer needed: the folders of agents that reported a `#N`
+/// reference, the references it could resolve, and (PRD #2557) the
+/// repositories whose default-branch CI it shows, keyed by [`main_ci_key`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WantedRefs {
     pub cwds: BTreeSet<String>,
     pub refs: HashSet<ResolvedReference>,
+    pub main_ci: HashSet<String>,
+}
+
+impl WantedRefs {
+    /// Add everything `other` wants to this set.
+    pub fn extend(&mut self, other: &WantedRefs) {
+        self.cwds.extend(other.cwds.iter().cloned());
+        self.refs.extend(other.refs.iter().cloned());
+        self.main_ci.extend(other.main_ci.iter().cloned());
+    }
+}
+
+/// PRD #2557: who wants a set of references looked up. Each producer
+/// replaces only its own set ([`ReferenceChecks::set_wanted`]), and the
+/// monitor looks up their union, so one producer never erases what another
+/// still shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum WantedSource {
+    /// The card projection (issue #2418).
+    Cards,
+    /// The fleet view's deck-checked references (PRD #2557).
+    FleetView,
 }
 
 #[derive(Default)]
 struct Shared {
     view: ReferenceView,
-    wanted: WantedRefs,
+    wanted: std::collections::BTreeMap<WantedSource, WantedRefs>,
 }
 
 /// The cache both halves share. In memory only.
@@ -340,24 +528,36 @@ impl ReferenceChecks {
         self.lock().view.clone()
     }
 
-    /// Record what a projection needed, waking the monitor when it changed.
-    pub fn set_wanted(&self, wanted: WantedRefs) {
+    /// Record what `source` needs now, replacing only `source`'s earlier
+    /// set, and wake the monitor when the union changed.
+    pub fn set_wanted(&self, source: WantedSource, wanted: WantedRefs) {
         let changed = {
             let mut shared = self.lock();
-            let changed = shared.wanted != wanted;
-            if changed {
-                shared.wanted = wanted;
+            let before = union_of(&shared.wanted);
+            if wanted == WantedRefs::default() {
+                shared.wanted.remove(&source);
+            } else {
+                shared.wanted.insert(source, wanted);
             }
-            changed
+            union_of(&shared.wanted) != before
         };
         if changed {
             self.wake.notify_one();
         }
     }
 
-    fn wanted(&self) -> WantedRefs {
-        self.lock().wanted.clone()
+    /// What every producer wants, together: what the monitor looks up.
+    pub fn wanted(&self) -> WantedRefs {
+        union_of(&self.lock().wanted)
     }
+}
+
+fn union_of(by_source: &std::collections::BTreeMap<WantedSource, WantedRefs>) -> WantedRefs {
+    let mut all = WantedRefs::default();
+    for wanted in by_source.values() {
+        all.extend(wanted);
+    }
+    all
 }
 
 /// The projection's half: what reference field `field` (`claim`, of kind
@@ -430,6 +630,9 @@ pub fn check_reference(
                 checked_at: answer.checked_at,
                 stale: entry.is_stale(),
                 labels: answer.labels.clone(),
+                merge_state: answer.merge_state,
+                verdict: answer.verdict,
+                pull_request_labels: answer.pull_request_labels.clone(),
             }
         }
         // Review A3: the card says why in fixed words; what `gh` printed
@@ -463,6 +666,199 @@ pub fn unavailable_detail(reason: GhFailureReason) -> &'static str {
 pub const REASON_UNRECOGNISED: &str = "unrecognised";
 
 const NO_ORIGIN: &str = "no GitHub origin for this agent's folder";
+
+// ---------------------------------------------------------------------------
+// Default-branch CI (PRD #2557)
+// ---------------------------------------------------------------------------
+
+/// The GraphQL query of a default-branch CI lookup: the default branch's
+/// name, its newest commit and GitHub's rollup of every check on that
+/// commit. One call, whichever workflows the repository runs.
+pub const MAIN_CI_QUERY: &str = "query($owner:String!,$name:String!){repository(owner:$owner,name:$name){defaultBranchRef{name target{... on Commit{oid committedDate statusCheckRollup{state}}}}}}";
+
+/// The longest branch name a default-branch CI answer carries, in
+/// characters. Git allows longer; GitHub's default branches are short.
+const MAX_BRANCH_CHARS: usize = 255;
+
+/// The key a repository's default-branch CI is wanted and cached under:
+/// `owner/name` in lowercase, since GitHub names are case-insensitive.
+/// `None` for anything that is not a repository slug.
+pub fn main_ci_key(repo: &str) -> Option<String> {
+    let repo = repo.trim();
+    crate::github_names::is_repo_slug(repo).then(|| repo.to_ascii_lowercase())
+}
+
+/// The arguments of the `gh api graphql` call that reads `repo_slug`'s
+/// default-branch CI. `None` when `repo_slug` is not a repository slug.
+pub fn gh_main_ci_args(repo_slug: &str) -> Option<Vec<String>> {
+    let key = main_ci_key(repo_slug)?;
+    let (owner, name) = key.split_once('/')?;
+    Some(vec![
+        "api".into(),
+        "graphql".into(),
+        "-f".into(),
+        format!("query={MAIN_CI_QUERY}"),
+        "-f".into(),
+        format!("owner={owner}"),
+        "-f".into(),
+        format!("name={name}"),
+    ])
+}
+
+/// What a default-branch CI lookup found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MainCiAnswer {
+    pub branch: String,
+    pub commit: String,
+    pub state: MainCiState,
+    pub url: String,
+    pub committed_at: Option<DateTime<Utc>>,
+    pub checked_at: DateTime<Utc>,
+}
+
+impl LookupAnswer for MainCiAnswer {
+    // A branch moves on: its CI is read again every interval, like an open
+    // pull request's.
+    fn is_terminal(&self) -> bool {
+        false
+    }
+
+    fn still_settling(&self) -> bool {
+        false
+    }
+
+    fn same_subject(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct GqlMainCi {
+    data: Option<GqlData>,
+}
+
+#[derive(serde::Deserialize)]
+struct GqlData {
+    repository: Option<GqlRepository>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GqlRepository {
+    default_branch_ref: Option<GqlBranch>,
+}
+
+#[derive(serde::Deserialize)]
+struct GqlBranch {
+    name: String,
+    target: Option<GqlCommit>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GqlCommit {
+    oid: Option<String>,
+    #[serde(default)]
+    committed_date: Option<String>,
+    #[serde(default)]
+    status_check_rollup: Option<GqlRollup>,
+}
+
+#[derive(serde::Deserialize)]
+struct GqlRollup {
+    state: Option<String>,
+}
+
+/// Read the [`MAIN_CI_QUERY`] answer for `repo`, answered at `now`. A
+/// repository GitHub does not know, one with no default branch (empty), a
+/// commit id that is not hex, or a rollup state this build does not know is
+/// an error. The URL is built from `repo` and the commit id, never taken from
+/// the answer.
+pub fn parse_main_ci(json: &str, repo: &str, now: DateTime<Utc>) -> Result<MainCiAnswer, String> {
+    let key = main_ci_key(repo).ok_or_else(|| "not a repository".to_string())?;
+    let answer: GqlMainCi =
+        serde_json::from_str(json).map_err(|e| format!("could not parse gh output: {e}"))?;
+    let branch = answer
+        .data
+        .and_then(|d| d.repository)
+        .ok_or_else(|| "gh answered no repository".to_string())?
+        .default_branch_ref
+        .ok_or_else(|| "the repository has no default branch".to_string())?;
+    let commit = branch
+        .target
+        .ok_or_else(|| "the default branch names no commit".to_string())?;
+    let oid = commit
+        .oid
+        .filter(|oid| (7..=64).contains(&oid.len()) && oid.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(|| "gh answered a commit id that is not hex".to_string())?
+        .to_ascii_lowercase();
+    let state = match commit
+        .status_check_rollup
+        .and_then(|rollup| rollup.state)
+        .as_deref()
+    {
+        None => MainCiState::None,
+        Some("SUCCESS") => MainCiState::Passing,
+        Some("FAILURE" | "ERROR") => MainCiState::Failing,
+        Some("PENDING" | "EXPECTED") => MainCiState::Running,
+        Some(_) => return Err("gh answered a check state this build does not know".into()),
+    };
+    let name = escape_control_and_bidi(branch.name.trim());
+    if name.is_empty() {
+        return Err("gh answered an empty branch name".into());
+    }
+    Ok(MainCiAnswer {
+        branch: name.chars().take(MAX_BRANCH_CHARS).collect(),
+        url: format!("https://github.com/{key}/commit/{oid}"),
+        commit: oid,
+        state,
+        committed_at: commit
+            .committed_date
+            .and_then(|at| DateTime::parse_from_rfc3339(&at).ok())
+            .map(|at| at.with_timezone(&Utc)),
+        checked_at: now,
+    })
+}
+
+/// Look `repo`'s default-branch CI up with `gh`, on the daemon's host.
+pub async fn look_up_main_ci(repo: &str) -> Result<MainCiAnswer, GhFailure> {
+    let args = gh_main_ci_args(repo)
+        .ok_or_else(|| GhFailure::error(format!("not a repository: {repo}")))?;
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    let stdout = run_gh("gh api graphql", None, &args).await?;
+    parse_main_ci(&String::from_utf8_lossy(&stdout), repo, Utc::now()).map_err(GhFailure::error)
+}
+
+/// The projection's half for a default-branch CI reference: what `repo`'s
+/// CI checks out as, given `view`. Records the repository in `wanted`.
+pub fn check_main_ci(repo: &str, view: &ReferenceView, wanted: &mut WantedRefs) -> MainCiResult {
+    let Some(key) = main_ci_key(repo) else {
+        return MainCiResult::Unavailable {
+            reason: REASON_UNRECOGNISED.to_string(),
+            detail: Some("not a GitHub owner/name repository".to_string()),
+        };
+    };
+    wanted.main_ci.insert(key.clone());
+    let Some(entry) = view.main_ci.get(&key) else {
+        return MainCiResult::Pending;
+    };
+    match (&entry.value, &entry.last_failure) {
+        (Some(answer), _) => MainCiResult::Checked {
+            branch: answer.branch.clone(),
+            commit: answer.commit.clone(),
+            state: answer.state,
+            url: answer.url.clone(),
+            committed_at: answer.committed_at,
+            checked_at: answer.checked_at,
+            stale: entry.is_stale(),
+        },
+        (None, Some(failure)) => MainCiResult::Unavailable {
+            reason: failure.reason.as_str().to_string(),
+            detail: Some(unavailable_detail(failure.reason).to_string()),
+        },
+        (None, None) => MainCiResult::Pending,
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Admission (review A1/R4)
@@ -615,10 +1011,10 @@ impl Budget {
 /// here, before the job releases its lane permit, so a lookup waiting for
 /// that permit sees it. A lookup already running when the cooldown starts
 /// finishes.
-async fn gated(
+async fn gated<A>(
     cooldown: Cooldown,
-    lookup: impl std::future::Future<Output = Result<RefAnswer, GhFailure>>,
-) -> Option<Result<RefAnswer, GhFailure>> {
+    lookup: impl std::future::Future<Output = Result<A, GhFailure>>,
+) -> Option<Result<A, GhFailure>> {
     if cooldown.active(Instant::now()) {
         return None;
     }
@@ -629,28 +1025,68 @@ async fn gated(
     Some(result)
 }
 
-/// The reference monitor's bookkeeping, without I/O: which wanted references
-/// to look up at a given moment ([`Self::plan`]) and what a finished lookup
-/// changes ([`Self::finished`]).
+/// What the scheduler can key a lookup by: a reference, or (PRD #2557) a
+/// repository whose default-branch CI is wanted. `order` breaks ties between
+/// lookups due at the same moment, so the order is deterministic.
+trait LookupKey: Clone + Eq + std::hash::Hash {
+    fn order(&self, other: &Self) -> std::cmp::Ordering;
+}
+
+impl LookupKey for ResolvedReference {
+    fn order(&self, other: &Self) -> std::cmp::Ordering {
+        (&self.repo, self.kind.as_str(), self.number).cmp(&(
+            &other.repo,
+            other.kind.as_str(),
+            other.number,
+        ))
+    }
+}
+
+impl LookupKey for String {
+    fn order(&self, other: &Self) -> std::cmp::Ordering {
+        self.cmp(other)
+    }
+}
+
+/// The reference monitor's bookkeeping, without I/O: which wanted keys to
+/// look up at a given moment ([`Self::plan`]) and what a finished lookup
+/// changes ([`Self::finished`]). One scheduler per kind of lookup; the
+/// default-branch CI's shares the references' [`Budget`]
+/// ([`Self::sharing_budget`]), so both spend one daemon-wide allowance and
+/// one rate limit pauses both.
 #[derive(Debug)]
-struct Scheduler {
-    budget: Budget,
-    /// Entries of references no card names any more, with when they left.
-    retired: HashMap<ResolvedReference, (LookupEntry<RefAnswer>, Instant)>,
-    /// When each wanted reference was first wanted: how long a reference
-    /// never looked up has been waiting.
-    first_wanted: HashMap<ResolvedReference, Instant>,
+struct Scheduler<K = ResolvedReference, A = RefAnswer> {
+    budget: Arc<Mutex<Budget>>,
+    /// Entries of keys no producer wants any more, with when they left.
+    retired: HashMap<K, (LookupEntry<A>, Instant)>,
+    /// When each wanted key was first wanted: how long a key never looked up
+    /// has been waiting.
+    first_wanted: HashMap<K, Instant>,
     interval: Duration,
 }
 
-impl Scheduler {
+impl<K: LookupKey, A: LookupAnswer> Scheduler<K, A> {
     fn new(now: Instant, interval: Duration) -> Self {
         Self {
-            budget: Budget::new(now),
+            budget: Arc::new(Mutex::new(Budget::new(now))),
             retired: HashMap::new(),
             first_wanted: HashMap::new(),
             interval,
         }
+    }
+
+    /// A scheduler for another kind of lookup, spending this one's budget.
+    fn sharing_budget<K2: LookupKey, A2: LookupAnswer>(&self) -> Scheduler<K2, A2> {
+        Scheduler {
+            budget: self.budget.clone(),
+            retired: HashMap::new(),
+            first_wanted: HashMap::new(),
+            interval: self.interval,
+        }
+    }
+
+    fn budget(&self) -> MutexGuard<'_, Budget> {
+        self.budget.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Move the entries of `answers` no card wants into the retired ones,
@@ -660,13 +1096,13 @@ impl Scheduler {
     /// says whether a lookup is still unfinished, and `queued` how many are.
     fn plan(
         &mut self,
-        answers: &mut HashMap<ResolvedReference, LookupEntry<RefAnswer>>,
-        wanted: &HashSet<ResolvedReference>,
-        running: impl Fn(&ResolvedReference) -> bool,
+        answers: &mut HashMap<K, LookupEntry<A>>,
+        wanted: &HashSet<K>,
+        running: impl Fn(&K) -> bool,
         mut queued: usize,
         now: Instant,
-    ) -> Vec<ResolvedReference> {
-        let gone: Vec<ResolvedReference> = answers
+    ) -> Vec<K> {
+        let gone: Vec<K> = answers
             .keys()
             .filter(|r| !wanted.contains(*r))
             .cloned()
@@ -690,7 +1126,7 @@ impl Scheduler {
             // The entries that protect nothing go first — no answer, and no
             // failure still inside its backoff — then the oldest.
             let interval = self.interval;
-            let mut by_worth: Vec<(bool, Instant, ResolvedReference)> = self
+            let mut by_worth: Vec<(bool, Instant, K)> = self
                 .retired
                 .iter()
                 .map(|(r, (entry, since))| {
@@ -702,7 +1138,7 @@ impl Scheduler {
                     (protects, *since, r.clone())
                 })
                 .collect();
-            by_worth.sort_by_key(|(protects, since, _)| (*protects, *since));
+            by_worth.sort_by(|a, b| (a.0, a.1).cmp(&(b.0, b.1)).then_with(|| a.2.order(&b.2)));
             let excess = self.retired.len() - MAX_RETIRED;
             for (_, _, reference) in by_worth.into_iter().take(excess) {
                 self.retired.remove(&reference);
@@ -710,7 +1146,7 @@ impl Scheduler {
         }
         self.first_wanted.retain(|r, _| wanted.contains(r));
 
-        let mut due: Vec<(Instant, ResolvedReference)> = Vec::new();
+        let mut due: Vec<(Instant, K)> = Vec::new();
         for reference in wanted {
             let since = *self.first_wanted.entry(reference.clone()).or_insert(now);
             let entry = answers.entry(reference.clone()).or_insert_with(|| {
@@ -724,18 +1160,10 @@ impl Scheduler {
                 due.push((entry.fetched_at.unwrap_or(since), reference.clone()));
             }
         }
-        due.sort_by(|a, b| {
-            a.0.cmp(&b.0).then_with(|| {
-                (&a.1.repo, a.1.kind.as_str(), a.1.number).cmp(&(
-                    &b.1.repo,
-                    b.1.kind.as_str(),
-                    b.1.number,
-                ))
-            })
-        });
+        due.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.order(&b.1)));
         let mut start = Vec::new();
         for (_, reference) in due {
-            if queued >= MAX_QUEUED_LOOKUPS || !self.budget.take(now) {
+            if queued >= MAX_QUEUED_LOOKUPS || !self.budget().take(now) {
                 break;
             }
             queued += 1;
@@ -753,12 +1181,8 @@ impl Scheduler {
     /// for its permits ([`gated`]). It ran no `gh`, so its token is
     /// refunded, and its entry is left as it was — still due, in its place —
     /// for the first pass after the cooldown.
-    fn deferred(
-        &mut self,
-        answers: &mut HashMap<ResolvedReference, LookupEntry<RefAnswer>>,
-        reference: &ResolvedReference,
-    ) {
-        self.budget.refund();
+    fn deferred(&mut self, answers: &mut HashMap<K, LookupEntry<A>>, reference: &K) {
+        self.budget().refund();
         if let Some(entry) = answers.get_mut(reference) {
             entry.in_flight = false;
         }
@@ -770,13 +1194,13 @@ impl Scheduler {
     /// log.
     fn finished(
         &mut self,
-        answers: &mut HashMap<ResolvedReference, LookupEntry<RefAnswer>>,
-        reference: &ResolvedReference,
-        result: Result<RefAnswer, GhFailure>,
+        answers: &mut HashMap<K, LookupEntry<A>>,
+        reference: &K,
+        result: Result<A, GhFailure>,
         now: Instant,
     ) -> Option<String> {
         if matches!(&result, Err(f) if f.reason == GhFailureReason::RateLimited) {
-            self.budget.rate_limited(now);
+            self.budget().rate_limited(now);
         }
         let entry = match answers.get_mut(reference) {
             Some(entry) => entry,
@@ -803,6 +1227,65 @@ impl Scheduler {
     }
 }
 
+/// The two producers that share the lookup queue and budget — references and
+/// (PRD #2557) default-branch CI — take turns at the first pick of a free
+/// slot: whichever planned first and started something hands the first pick
+/// to the other on the next pass. References alone could otherwise take every
+/// slot a finished lookup frees, so a deck with more open references than the
+/// queue holds never checked its default-branch CI (round 10 of the
+/// 2026-11-28 review). Neither producer gets more than the shared queue bound
+/// and budget allow; a producer with nothing due leaves every slot to the
+/// other.
+#[derive(Debug, Default)]
+struct SharedTurns {
+    ci_first: bool,
+}
+
+impl SharedTurns {
+    /// One pass of both schedulers over the shared queue (`queued` lookups
+    /// unfinished), in this pass's order. Returns what each starts now.
+    #[allow(clippy::too_many_arguments)]
+    fn plan(
+        &mut self,
+        refs: &mut Scheduler,
+        ci: &mut Scheduler<String, MainCiAnswer>,
+        view: &mut ReferenceView,
+        wanted: &WantedRefs,
+        ref_running: impl Fn(&ResolvedReference) -> bool,
+        ci_running: impl Fn(&String) -> bool,
+        queued: usize,
+        now: Instant,
+    ) -> (Vec<ResolvedReference>, Vec<String>) {
+        if self.ci_first {
+            let ci_due = ci.plan(&mut view.main_ci, &wanted.main_ci, ci_running, queued, now);
+            let ref_due = refs.plan(
+                &mut view.answers,
+                &wanted.refs,
+                ref_running,
+                queued + ci_due.len(),
+                now,
+            );
+            if !ci_due.is_empty() {
+                self.ci_first = false;
+            }
+            (ref_due, ci_due)
+        } else {
+            let ref_due = refs.plan(&mut view.answers, &wanted.refs, ref_running, queued, now);
+            let ci_due = ci.plan(
+                &mut view.main_ci,
+                &wanted.main_ci,
+                ci_running,
+                queued + ref_due.len(),
+                now,
+            );
+            if !ref_due.is_empty() {
+                self.ci_first = true;
+            }
+            (ref_due, ci_due)
+        }
+    }
+}
+
 /// The daemon's background task that resolves the folders and looks up the
 /// references the card projection wants ([`ReferenceChecks`]). Runs until
 /// aborted; its jobs, and the children they run, go with it. Every `git` and
@@ -819,29 +1302,38 @@ pub async fn run_reference_monitor(
         interval,
         permits,
         |reference: ResolvedReference| async move { look_up(&reference).await },
+        |repo: String| async move { look_up_main_ci(&repo).await },
     )
     .await;
 }
 
 /// [`run_reference_monitor`] over `checks`, with `lookup` the call that
-/// checks one reference: [`look_up`] in the daemon, a stand-in in tests.
-/// `lookup`'s future does no work until it is first polled, which is after
-/// its job holds its permits.
-async fn monitor_references<L, F>(
+/// checks one reference ([`look_up`] in the daemon, a stand-in in tests) and
+/// `main_ci_lookup` the one that checks a repository's default-branch CI
+/// ([`look_up_main_ci`]). Each future does no work until it is first polled,
+/// which is after its job holds its permits.
+async fn monitor_references<L, F, M, G>(
     checks: &ReferenceChecks,
     interval: Duration,
     permits: Arc<tokio::sync::Semaphore>,
     lookup: L,
+    main_ci_lookup: M,
 ) where
     L: Fn(ResolvedReference) -> F,
     F: std::future::Future<Output = Result<RefAnswer, GhFailure>> + Send + 'static,
+    M: Fn(String) -> G,
+    G: std::future::Future<Output = Result<MainCiAnswer, GhFailure>> + Send + 'static,
 {
     let lane = Arc::new(tokio::sync::Semaphore::new(REFERENCE_LANE_PERMITS));
     let mut probes: JobPool<String, Option<String>> =
         JobPool::with_lane(permits.clone(), lane.clone());
     let mut lookups: JobPool<ResolvedReference, Option<Result<RefAnswer, GhFailure>>> =
+        JobPool::with_lane(permits.clone(), lane.clone());
+    let mut ci_lookups: JobPool<String, Option<Result<MainCiAnswer, GhFailure>>> =
         JobPool::with_lane(permits, lane);
-    let mut scheduler = Scheduler::new(Instant::now(), interval);
+    let mut scheduler: Scheduler = Scheduler::new(Instant::now(), interval);
+    let mut ci_scheduler: Scheduler<String, MainCiAnswer> = scheduler.sharing_budget();
+    let mut turns = SharedTurns::default();
     let mut probed_at: HashMap<String, Instant> = HashMap::new();
     let mut ticker = tokio::time::interval(interval.min(Duration::from_secs(5)));
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -875,6 +1367,25 @@ async fn monitor_references<L, F>(
                     }
                 }
             },
+            Some((repo, outcome)) = ci_lookups.next() => match outcome {
+                None => ci_scheduler.deferred(&mut checks.lock().view.main_ci, &repo),
+                Some(result) => {
+                    let logged = ci_scheduler.finished(
+                        &mut checks.lock().view.main_ci,
+                        &repo,
+                        result,
+                        Instant::now(),
+                    );
+                    if let Some(detail) = logged {
+                        warn!(
+                            repo = %escape_control_and_bidi(&repo),
+                            error = %escape_control_and_bidi(&detail),
+                            "checking a repository's default-branch CI failed; the \
+                             fleet view says so until a later lookup succeeds"
+                        );
+                    }
+                }
+            },
         }
         let now = Instant::now();
         let wanted = checks.wanted();
@@ -901,24 +1412,43 @@ async fn monitor_references<L, F>(
             );
         }
 
-        // References: a lookup a card stopped naming is not cancelled, so a
-        // call it makes is recorded rather than wasted.
-        let due = scheduler.plan(
-            &mut checks.lock().view.answers,
-            &wanted.refs,
+        // References and default-branch CI (PRD #2557): one budget, queue
+        // bound and refresh policy, with the first pick of a free slot
+        // alternating between them ([`SharedTurns`]). A lookup a producer
+        // stopped wanting is not cancelled, so a call it makes is recorded
+        // rather than wasted; an entry no producer wants any more is dropped
+        // from the view.
+        let (ref_due, ci_due) = turns.plan(
+            &mut scheduler,
+            &mut ci_scheduler,
+            &mut checks.lock().view,
+            &wanted,
             |reference| lookups.is_running(reference),
-            lookups.len(),
+            |repo| ci_lookups.is_running(repo),
+            lookups.len() + ci_lookups.len(),
             now,
         );
-        for reference in due {
+        for reference in ref_due {
             debug!(
                 repo = %escape_control_and_bidi(&reference.repo),
                 kind = reference.kind.as_str(),
                 number = reference.number,
                 "checking a reference an agent reported"
             );
-            let job = gated(scheduler.budget.cooldown.clone(), lookup(reference.clone()));
+            let job = gated(
+                scheduler.budget().cooldown.clone(),
+                lookup(reference.clone()),
+            );
             lookups.spawn(reference, job);
+        }
+
+        for repo in ci_due {
+            debug!(repo = %escape_control_and_bidi(&repo), "checking a default-branch CI");
+            let job = gated(
+                ci_scheduler.budget().cooldown.clone(),
+                main_ci_lookup(repo.clone()),
+            );
+            ci_lookups.spawn(repo, job);
         }
     }
 }
@@ -1161,6 +1691,9 @@ mod tests {
             review: None,
             title: Some("T".into()),
             labels: Vec::new(),
+            pull_request_labels: Vec::new(),
+            merge_state: None,
+            verdict: None,
             url: "https://github.com/o/r/pull/5".into(),
             checked_at: at(),
         };
@@ -1291,6 +1824,9 @@ mod tests {
             review: None,
             title: None,
             labels: Vec::new(),
+            pull_request_labels: Vec::new(),
+            merge_state: None,
+            verdict: None,
             url: "https://github.com/o/r/pull/1".into(),
             checked_at: at(),
         };
@@ -1458,6 +1994,9 @@ mod tests {
             review: None,
             title: None,
             labels: Vec::new(),
+            pull_request_labels: Vec::new(),
+            merge_state: None,
+            verdict: None,
             url: key.url(),
             checked_at: at(),
         };
@@ -1556,10 +2095,14 @@ mod tests {
         let refs: HashSet<ResolvedReference> = (1..=MAX_QUEUED_LOOKUPS as u64)
             .map(|n| resolved("o/r", ReferenceKind::Issue, n))
             .collect();
-        checks.set_wanted(WantedRefs {
-            cwds: BTreeSet::new(),
-            refs: refs.clone(),
-        });
+        checks.set_wanted(
+            WantedSource::Cards,
+            WantedRefs {
+                cwds: BTreeSet::new(),
+                refs: refs.clone(),
+                main_ci: HashSet::new(),
+            },
+        );
         let monitor = {
             let (checks, permits) = (checks.clone(), permits.clone());
             let (started, answer) = (started.clone(), answer.clone());
@@ -1575,6 +2118,11 @@ mod tests {
                             answer.acquire().await.expect("never closed").forget();
                             failed(GhFailureReason::RateLimited)
                         }
+                    },
+                    |_repo: String| {
+                        std::future::ready(Err::<MainCiAnswer, _>(GhFailure::error(
+                            "no default-branch CI is wanted here".into(),
+                        )))
                     },
                 )
                 .await;
@@ -1641,10 +2189,14 @@ mod tests {
         // A newly named reference wakes the monitor; nothing starts.
         let mut more = refs.clone();
         more.insert(resolved("o/r", ReferenceKind::Issue, 99));
-        checks.set_wanted(WantedRefs {
-            cwds: BTreeSet::new(),
-            refs: more,
-        });
+        checks.set_wanted(
+            WantedSource::Cards,
+            WantedRefs {
+                cwds: BTreeSet::new(),
+                refs: more,
+                main_ci: HashSet::new(),
+            },
+        );
         branch_jobs_run(permits.clone()).await;
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(started.load(Ordering::SeqCst), REFERENCE_LANE_PERMITS);
@@ -1664,7 +2216,7 @@ mod tests {
             .collect();
         let due = scheduler.plan(&mut answers, &held, |_| false, 0, start);
         assert_eq!(due.len(), MAX_QUEUED_LOOKUPS);
-        let tokens = scheduler.budget.tokens;
+        let tokens = scheduler.budget().tokens;
         scheduler.finished(
             &mut answers,
             &due[0],
@@ -1675,7 +2227,7 @@ mod tests {
             scheduler.deferred(&mut answers, reference);
         }
         assert_eq!(
-            scheduler.budget.tokens,
+            scheduler.budget().tokens,
             tokens + MAX_QUEUED_LOOKUPS as u32 - 1,
             "a lookup that never ran is refunded"
         );
@@ -1723,7 +2275,7 @@ mod tests {
         scheduler.finished(&mut answers, &key, failed(GhFailureReason::Error), start);
         // The budget is spent, so none of the references below is looked up.
         let rotate_at = start + Duration::from_secs(1);
-        while scheduler.budget.take(rotate_at) {}
+        while scheduler.budget().take(rotate_at) {}
         let sets = MAX_RETIRED / 32 + 2;
         for set in 0..sets {
             let wanted: HashSet<ResolvedReference> = (0..32)
@@ -1766,6 +2318,9 @@ mod tests {
             review: None,
             title: None,
             labels: Vec::new(),
+            pull_request_labels: Vec::new(),
+            merge_state: None,
+            verdict: None,
             url: kept.url(),
             checked_at: at(),
         };
@@ -1809,6 +2364,9 @@ mod tests {
             review: None,
             title: None,
             labels: Vec::new(),
+            pull_request_labels: Vec::new(),
+            merge_state: None,
+            verdict: None,
             url: shown.url(),
             checked_at: at(),
         };
@@ -1856,6 +2414,690 @@ mod tests {
             );
         }
         assert_eq!(wanted.refs.len(), 1);
+    }
+
+    fn pr_json_with(extra: serde_json::Value) -> String {
+        let mut pr = serde_json::json!({"number": 7, "state": "OPEN", "isDraft": false,
+            "reviewDecision": "APPROVED", "url": "https://github.com/o/r/pull/7",
+            "headRefName": "b", "title": "T",
+            "statusCheckRollup": [{"__typename": "CheckRun", "name": "ci",
+                "status": "COMPLETED", "conclusion": "SUCCESS"}]});
+        for (k, v) in extra.as_object().unwrap() {
+            pr[k] = v.clone();
+        }
+        pr.to_string()
+    }
+
+    /// PRD #2557: a pull request's lookup reads whether it merges into its
+    /// base (DIRTY, BEHIND, CLEAN and the rest), falling back to
+    /// `mergeable`, and an older reply without either reads as unknown.
+    #[test]
+    fn a_pull_request_lookup_reads_its_merge_state() {
+        let asked = resolved("o/r", ReferenceKind::PullRequest, 7);
+        let state = |extra: serde_json::Value| {
+            parse_pr_reference(&pr_json_with(extra), &asked, at())
+                .unwrap()
+                .merge_state
+        };
+        use PullRequestMergeState as M;
+        for (status, want) in [
+            ("DIRTY", Some(M::Dirty)),
+            ("BEHIND", Some(M::Behind)),
+            ("CLEAN", Some(M::Clean)),
+            ("BLOCKED", Some(M::Blocked)),
+            ("UNSTABLE", Some(M::Unstable)),
+            ("HAS_HOOKS", Some(M::HasHooks)),
+            ("DRAFT", Some(M::Draft)),
+            ("UNKNOWN", None),
+            ("SOMETHING_NEW", None),
+        ] {
+            assert_eq!(
+                state(serde_json::json!({"mergeStateStatus": status, "mergeable": "MERGEABLE"})),
+                want,
+                "{status}"
+            );
+        }
+        assert_eq!(
+            state(serde_json::json!({"mergeStateStatus": "UNKNOWN", "mergeable": "CONFLICTING"})),
+            Some(M::Dirty),
+            "CONFLICTING reads as a conflict while the status is not computed"
+        );
+        assert_eq!(state(serde_json::json!({})), None, "an older gh");
+        assert_eq!(
+            state(serde_json::json!({"mergeStateStatus": null, "mergeable": null})),
+            None
+        );
+    }
+
+    /// PRD #2557: a pull request keeps its own labels, bounded as an
+    /// issue's are, apart from the cards' issue labels.
+    #[test]
+    fn a_pull_request_lookup_keeps_its_labels_apart() {
+        let asked = resolved("o/r", ReferenceKind::PullRequest, 7);
+        let mut labels: Vec<serde_json::Value> = vec![
+            serde_json::json!({"name": "needs-human-eye", "color": "ededed"}),
+            serde_json::json!({"name": "esc\u{1b}[31m"}),
+        ];
+        labels.extend((0..30).map(|n| serde_json::json!({"name": format!("l{n}")})));
+        let answer = parse_pr_reference(
+            &pr_json_with(serde_json::json!({"labels": labels})),
+            &asked,
+            at(),
+        )
+        .unwrap();
+        assert!(answer.labels.is_empty(), "the issue labels stay empty");
+        assert_eq!(answer.pull_request_labels.len(), MAX_LABELS);
+        assert_eq!(answer.pull_request_labels[0].name, "needs-human-eye");
+        assert_eq!(
+            answer.pull_request_labels[0].color.as_deref(),
+            Some("ededed")
+        );
+        assert!(!answer.pull_request_labels[1].name.contains('\u{1b}'));
+        assert_eq!(answer.verdict, Some(PullRequestVerdict::NeedsPerson));
+        let none = parse_pr_reference(&pr_json_with(serde_json::json!({})), &asked, at()).unwrap();
+        assert!(none.pull_request_labels.is_empty());
+        // The issue lookup carries no verdict and no pull request labels.
+        let issue = parse_issue_reference(
+            r#"{"number": 7, "state": "OPEN", "url": "https://github.com/o/r/pull/7",
+                "labels": [{"name": "needs-human-eye"}]}"#,
+            &resolved("o/r", ReferenceKind::Issue, 7),
+            at(),
+        )
+        .unwrap();
+        assert_eq!(issue.verdict, None);
+        assert!(issue.pull_request_labels.is_empty());
+    }
+
+    /// Review finding of 2026-11-28: the verdict read the labels after the
+    /// display cap, so `needs-human-eye` as the twenty-first label of a
+    /// clean, approved, green pull request read as ready to merge.
+    #[test]
+    fn a_needs_person_label_past_the_cap_still_decides_the_verdict() {
+        let asked = resolved("o/r", ReferenceKind::PullRequest, 7);
+        let mut labels: Vec<serde_json::Value> = (0..MAX_LABELS)
+            .map(|n| serde_json::json!({"name": format!("l{n}")}))
+            .collect();
+        labels.push(serde_json::json!({"name": "needs-human-eye", "color": "d73a4a"}));
+        labels.push(serde_json::json!({"name": "after"}));
+        let answer = parse_pr_reference(
+            &pr_json_with(serde_json::json!({"labels": labels})),
+            &asked,
+            at(),
+        )
+        .unwrap();
+        assert_eq!(answer.verdict, Some(PullRequestVerdict::NeedsPerson));
+        // The kept list shows the label the verdict read, within the cap.
+        assert_eq!(answer.pull_request_labels.len(), MAX_LABELS);
+        assert_eq!(answer.pull_request_labels[0].name, "needs-human-eye");
+        assert_eq!(answer.pull_request_labels[1].name, "l0");
+        // The same labels without it: the verdict the rest of the reply gives.
+        let without: Vec<serde_json::Value> = (0..MAX_LABELS + 2)
+            .map(|n| serde_json::json!({"name": format!("l{n}")}))
+            .collect();
+        let clean = parse_pr_reference(
+            &pr_json_with(serde_json::json!({"labels": without})),
+            &asked,
+            at(),
+        )
+        .unwrap();
+        assert_eq!(clean.verdict, Some(PullRequestVerdict::ReadyToMerge));
+    }
+
+    /// One verdict case: what it shows, the verdict wanted, and the state,
+    /// merge state, CI, review and labels that give it.
+    type Case<'a> = (
+        &'a str,
+        PullRequestVerdict,
+        PullRequestState,
+        Option<PullRequestMergeState>,
+        Option<&'a PullRequestChecks>,
+        Option<PullRequestReview>,
+        &'a [IssueLabel],
+    );
+
+    /// PRD #2557: the verdict's precedence, one rung at a time — each case
+    /// carries everything that would trigger the rungs below it.
+    #[test]
+    fn the_verdict_follows_its_documented_precedence() {
+        use PullRequestMergeState as M;
+        use PullRequestVerdict as V;
+        let checks = |state, pending| PullRequestChecks {
+            state,
+            passing: 1,
+            failing: u32::from(state == PullRequestChecksState::Failing),
+            pending,
+            skipped: 0,
+        };
+        let failing = checks(PullRequestChecksState::Failing, 1);
+        let running = checks(PullRequestChecksState::Pending, 1);
+        let green = checks(PullRequestChecksState::Passing, 0);
+        let person = [IssueLabel {
+            name: "Needs-Human-Eye".into(),
+            color: None,
+        }];
+        let open = PullRequestState::Open;
+        let review = Some(PullRequestReview::ReviewRequired);
+        let changes = Some(PullRequestReview::ChangesRequested);
+        let approved = Some(PullRequestReview::Approved);
+        let cases: [Case; 13] = [
+            (
+                "merged wins over everything",
+                V::Merged,
+                PullRequestState::Merged,
+                Some(M::Dirty),
+                Some(&failing),
+                changes,
+                &person,
+            ),
+            (
+                "closed",
+                V::Closed,
+                PullRequestState::Closed,
+                Some(M::Dirty),
+                Some(&failing),
+                changes,
+                &person,
+            ),
+            (
+                "draft",
+                V::Draft,
+                PullRequestState::Draft,
+                Some(M::Dirty),
+                Some(&failing),
+                changes,
+                &person,
+            ),
+            (
+                "draft by merge state",
+                V::Draft,
+                open,
+                Some(M::Draft),
+                Some(&failing),
+                changes,
+                &person,
+            ),
+            (
+                "conflicts",
+                V::Conflicts,
+                open,
+                Some(M::Dirty),
+                Some(&failing),
+                changes,
+                &person,
+            ),
+            (
+                "ci failing, even while another runs",
+                V::CiFailing,
+                open,
+                Some(M::Blocked),
+                Some(&failing),
+                changes,
+                &person,
+            ),
+            (
+                "changes requested",
+                V::ChangesRequested,
+                open,
+                Some(M::Blocked),
+                Some(&running),
+                changes,
+                &person,
+            ),
+            (
+                "ci running",
+                V::CiRunning,
+                open,
+                Some(M::Blocked),
+                Some(&running),
+                review,
+                &person,
+            ),
+            (
+                "needs a person",
+                V::NeedsPerson,
+                open,
+                Some(M::Blocked),
+                Some(&green),
+                review,
+                &person,
+            ),
+            (
+                "needs review",
+                V::NeedsReview,
+                open,
+                Some(M::Clean),
+                Some(&green),
+                review,
+                &[],
+            ),
+            (
+                "blocked for a reason the deck does not read",
+                V::NeedsReview,
+                open,
+                Some(M::Blocked),
+                Some(&green),
+                approved,
+                &[],
+            ),
+            (
+                "ready, behind main",
+                V::ReadyToMerge,
+                open,
+                Some(M::Behind),
+                Some(&green),
+                approved,
+                &[],
+            ),
+            (
+                "ready, no checks and no review required",
+                V::ReadyToMerge,
+                open,
+                None,
+                None,
+                None,
+                &[],
+            ),
+        ];
+        for (what, want, state, merge, ci, review, labels) in cases {
+            assert_eq!(verdict(state, merge, ci, review, labels), want, "{what}");
+        }
+        // The verdict a pull request lookup computes, end to end.
+        let asked = resolved("o/r", ReferenceKind::PullRequest, 7);
+        let answer = parse_pr_reference(
+            &pr_json_with(serde_json::json!({"mergeStateStatus": "DIRTY"})),
+            &asked,
+            at(),
+        )
+        .unwrap();
+        assert_eq!(answer.verdict, Some(V::Conflicts));
+        let answer = parse_pr_reference(
+            &pr_json_with(serde_json::json!({"mergeStateStatus": "CLEAN"})),
+            &asked,
+            at(),
+        )
+        .unwrap();
+        assert_eq!(answer.verdict, Some(V::ReadyToMerge));
+        assert_eq!(
+            serde_json::to_value(V::CiFailing).unwrap(),
+            serde_json::json!("ci_failing")
+        );
+        let newer: V = serde_json::from_str(r#""on_fire""#).unwrap();
+        assert_eq!(newer, V::Unknown);
+    }
+
+    #[test]
+    fn the_pull_request_lookup_asks_for_mergeability_and_labels() {
+        let fields: Vec<&str> = PR_VIEW_FIELDS.split(',').collect();
+        for field in [
+            "mergeable",
+            "mergeStateStatus",
+            "labels",
+            "headRefName",
+            "url",
+        ] {
+            assert!(fields.contains(&field), "{field}");
+        }
+    }
+
+    /// PRD #2557: each producer replaces only its own set; the monitor reads
+    /// the union, and the cards' set alone behaves as before.
+    #[test]
+    fn producers_want_references_without_erasing_each_other() {
+        let checks = ReferenceChecks::default();
+        let one = |n| resolved("o/r", ReferenceKind::PullRequest, n);
+        let cards = WantedRefs {
+            cwds: BTreeSet::from(["/w".to_string()]),
+            refs: HashSet::from([one(1), one(2)]),
+            main_ci: HashSet::new(),
+        };
+        checks.set_wanted(WantedSource::Cards, cards.clone());
+        assert_eq!(checks.wanted(), cards, "the cards alone: their own set");
+        let fleet = WantedRefs {
+            cwds: BTreeSet::new(),
+            refs: HashSet::from([one(2), one(3)]),
+            main_ci: HashSet::from(["o/r".to_string()]),
+        };
+        checks.set_wanted(WantedSource::FleetView, fleet);
+        let all = checks.wanted();
+        assert_eq!(all.refs, HashSet::from([one(1), one(2), one(3)]));
+        assert_eq!(all.cwds, BTreeSet::from(["/w".to_string()]));
+        assert_eq!(all.main_ci, HashSet::from(["o/r".to_string()]));
+        // The cards' projection replacing its set does not erase the
+        // fleet view's.
+        checks.set_wanted(WantedSource::Cards, WantedRefs::default());
+        let all = checks.wanted();
+        assert_eq!(all.refs, HashSet::from([one(2), one(3)]));
+        assert!(all.cwds.is_empty());
+        checks.set_wanted(WantedSource::FleetView, WantedRefs::default());
+        assert_eq!(checks.wanted(), WantedRefs::default());
+    }
+
+    /// A set that leaves the union as it was does not wake the monitor; one
+    /// that changes it does.
+    #[tokio::test]
+    async fn only_a_change_to_the_union_wakes_the_monitor() {
+        let checks = ReferenceChecks::default();
+        let one = resolved("o/r", ReferenceKind::Issue, 1);
+        let wanted = WantedRefs {
+            refs: HashSet::from([one]),
+            ..WantedRefs::default()
+        };
+        checks.set_wanted(WantedSource::Cards, wanted.clone());
+        let woke = || async {
+            tokio::time::timeout(Duration::from_millis(50), checks.wake.notified())
+                .await
+                .is_ok()
+        };
+        assert!(woke().await, "the first set wakes it");
+        checks.set_wanted(WantedSource::FleetView, wanted.clone());
+        assert!(!woke().await, "the same reference from a second producer");
+        checks.set_wanted(WantedSource::Cards, WantedRefs::default());
+        assert!(!woke().await, "still wanted by the fleet view");
+        checks.set_wanted(WantedSource::FleetView, WantedRefs::default());
+        assert!(woke().await, "nothing wanted any more");
+    }
+
+    fn main_ci_json(rollup: serde_json::Value) -> String {
+        serde_json::json!({"data": {"repository": {"defaultBranchRef": {"name": "main",
+            "target": {"oid": "ABCDEF0123456789abcdef0123456789abcdef01",
+                "committedDate": "2026-11-28T09:00:00Z", "statusCheckRollup": rollup}}}}})
+        .to_string()
+    }
+
+    /// PRD #2557: the default branch's CI, from one GraphQL call.
+    #[test]
+    fn a_default_branch_ci_lookup_reads_the_rollup() {
+        for (rollup, want) in [
+            (
+                serde_json::json!({"state": "SUCCESS"}),
+                MainCiState::Passing,
+            ),
+            (
+                serde_json::json!({"state": "FAILURE"}),
+                MainCiState::Failing,
+            ),
+            (serde_json::json!({"state": "ERROR"}), MainCiState::Failing),
+            (
+                serde_json::json!({"state": "PENDING"}),
+                MainCiState::Running,
+            ),
+            (
+                serde_json::json!({"state": "EXPECTED"}),
+                MainCiState::Running,
+            ),
+            (serde_json::Value::Null, MainCiState::None),
+        ] {
+            let answer = parse_main_ci(&main_ci_json(rollup.clone()), "O/R", at()).unwrap();
+            assert_eq!(answer.state, want, "{rollup}");
+            assert_eq!(answer.branch, "main");
+            assert_eq!(answer.commit, "abcdef0123456789abcdef0123456789abcdef01");
+            assert_eq!(
+                answer.url,
+                "https://github.com/o/r/commit/abcdef0123456789abcdef0123456789abcdef01"
+            );
+            assert_eq!(
+                answer.committed_at,
+                Some("2026-11-28T09:00:00Z".parse().unwrap())
+            );
+            assert_eq!(answer.checked_at, at());
+        }
+        for bad in [
+            main_ci_json(serde_json::json!({"state": "ON_FIRE"})),
+            r#"{"data": {"repository": null}}"#.to_string(),
+            r#"{"data": {"repository": {"defaultBranchRef": null}}}"#.to_string(),
+            r#"{"data": {"repository": {"defaultBranchRef": {"name": "main", "target": {"oid": "not hex!"}}}}}"#.to_string(),
+            "not json".to_string(),
+        ] {
+            assert!(parse_main_ci(&bad, "o/r", at()).is_err(), "{bad}");
+        }
+        assert!(parse_main_ci(&main_ci_json(serde_json::Value::Null), "not a repo", at()).is_err());
+        let args = gh_main_ci_args("Owner/Repo").unwrap();
+        assert_eq!(args[..3], ["api", "graphql", "-f"]);
+        assert_eq!(args[3], format!("query={MAIN_CI_QUERY}"));
+        assert_eq!(args[4..], ["-f", "owner=owner", "-f", "name=repo"]);
+        assert!(gh_main_ci_args("../etc").is_none());
+    }
+
+    /// PRD #2557: what a `main-ci` reference reads as, from the cache, and
+    /// what it adds to the wanted set.
+    #[test]
+    fn a_default_branch_ci_is_pending_checked_stale_or_unavailable() {
+        let mut view = ReferenceView::default();
+        let mut wanted = WantedRefs::default();
+        assert_eq!(
+            check_main_ci("O/R", &view, &mut wanted),
+            MainCiResult::Pending
+        );
+        assert_eq!(wanted.main_ci, HashSet::from(["o/r".to_string()]));
+        assert!(matches!(
+            check_main_ci("nope", &view, &mut wanted),
+            MainCiResult::Unavailable { reason, .. } if reason == REASON_UNRECOGNISED
+        ));
+        let mut entry = LookupEntry::<MainCiAnswer>::default();
+        entry.record(
+            parse_main_ci(
+                &main_ci_json(serde_json::json!({"state": "FAILURE"})),
+                "o/r",
+                at(),
+            )
+            .unwrap(),
+            Instant::now(),
+        );
+        view.main_ci.insert("o/r".into(), entry.clone());
+        assert!(matches!(
+            check_main_ci("o/r", &view, &mut wanted),
+            MainCiResult::Checked {
+                state: MainCiState::Failing,
+                stale: false,
+                ..
+            }
+        ));
+        entry.record_failure(GhFailure {
+            reason: GhFailureReason::RateLimited,
+            detail: "secret gh output".into(),
+        });
+        view.main_ci.insert("o/r".into(), entry);
+        assert!(matches!(
+            check_main_ci("o/r", &view, &mut wanted),
+            MainCiResult::Checked { stale: true, .. }
+        ));
+        let mut failed = LookupEntry::<MainCiAnswer>::default();
+        failed.record_failure(GhFailure {
+            reason: GhFailureReason::NotFound,
+            detail: "secret gh output".into(),
+        });
+        view.main_ci.insert("o/r".into(), failed);
+        let result = check_main_ci("o/r", &view, &mut wanted);
+        assert!(
+            matches!(&result, MainCiResult::Unavailable { reason, .. } if reason == "not_found")
+        );
+        assert!(!serde_json::to_string(&result).unwrap().contains("secret"));
+        let wire = serde_json::to_value(MainCiResult::Pending).unwrap();
+        assert_eq!(wire, serde_json::json!({"status": "pending"}));
+    }
+
+    /// Round 10 of the 2026-11-28 review (Greptile P1): with the shared
+    /// queue saturated by ~50 open references, a due default-branch CI
+    /// lookup still starts within a bounded number of passes, rather than
+    /// losing every freed slot to the references; and references still take
+    /// every slot the CI lookup does not need.
+    #[test]
+    fn a_due_main_ci_lookup_is_not_starved_by_references() {
+        let interval = Duration::from_secs(60);
+        let start = Instant::now();
+        let mut refs: Scheduler = Scheduler::new(start, interval);
+        let mut ci: Scheduler<String, MainCiAnswer> = refs.sharing_budget();
+        let mut turns = SharedTurns::default();
+        let mut view = ReferenceView::default();
+        let mut wanted = WantedRefs {
+            refs: (1..=50u64)
+                .map(|n| resolved("o/r", ReferenceKind::Issue, n))
+                .collect(),
+            ..WantedRefs::default()
+        };
+        let mut running: Vec<ResolvedReference> = Vec::new();
+        let (first, none) = turns.plan(
+            &mut refs,
+            &mut ci,
+            &mut view,
+            &wanted,
+            |_| false,
+            |_| false,
+            0,
+            start,
+        );
+        assert_eq!(first.len(), MAX_QUEUED_LOOKUPS, "references fill the queue");
+        assert!(none.is_empty());
+        running.extend(first);
+
+        // The CI lookup becomes due while the queue is full of references.
+        wanted.main_ci.insert("o/r".to_string());
+        let mut ci_started_at = None;
+        let mut refs_started_after_ci = 0;
+        for pass in 1..=6u32 {
+            let now = start + LOOKUP_REFILL_EVERY * pass;
+            // One reference lookup finishes each pass, freeing one slot.
+            let done = running.remove(0);
+            refs.finished(
+                &mut view.answers,
+                &done,
+                failed(GhFailureReason::Error),
+                now,
+            );
+            let queued = running.len() + usize::from(ci_started_at.is_some());
+            let held = running.clone();
+            let (ref_due, ci_due) = turns.plan(
+                &mut refs,
+                &mut ci,
+                &mut view,
+                &wanted,
+                |r| held.contains(r),
+                |_| ci_started_at.is_some(),
+                queued,
+                now,
+            );
+            assert!(
+                ref_due.len() + ci_due.len() <= MAX_QUEUED_LOOKUPS - queued,
+                "never past the shared queue bound"
+            );
+            if !ci_due.is_empty() {
+                assert_eq!(ci_due, ["o/r"]);
+                assert!(ci_started_at.is_none(), "one CI lookup at a time");
+                ci_started_at = Some(pass);
+            } else if ci_started_at.is_some() {
+                refs_started_after_ci += ref_due.len();
+            }
+            running.extend(ref_due);
+        }
+        let at = ci_started_at.expect("the due main-CI lookup must get a freed slot");
+        assert!(
+            at <= 2,
+            "within two freed slots, not after every reference: pass {at}"
+        );
+        assert!(
+            refs_started_after_ci > 0,
+            "references take the slots the CI lookup does not need"
+        );
+
+        // With no CI wanted, references take every freed slot, as before.
+        let mut refs: Scheduler = Scheduler::new(start, interval);
+        let mut ci: Scheduler<String, MainCiAnswer> = refs.sharing_budget();
+        let mut turns = SharedTurns::default();
+        let mut view = ReferenceView::default();
+        wanted.main_ci.clear();
+        let (first, _) = turns.plan(
+            &mut refs,
+            &mut ci,
+            &mut view,
+            &wanted,
+            |_| false,
+            |_| false,
+            0,
+            start,
+        );
+        let mut running = first;
+        for pass in 1..=4u32 {
+            let now = start + LOOKUP_REFILL_EVERY * pass;
+            let done = running.remove(0);
+            refs.finished(
+                &mut view.answers,
+                &done,
+                failed(GhFailureReason::Error),
+                now,
+            );
+            let held = running.clone();
+            let (ref_due, ci_due) = turns.plan(
+                &mut refs,
+                &mut ci,
+                &mut view,
+                &wanted,
+                |r| held.contains(r),
+                |_| false,
+                running.len(),
+                now,
+            );
+            assert!(ci_due.is_empty());
+            assert_eq!(ref_due.len(), 1, "the freed slot goes to a reference");
+            running.extend(ref_due);
+        }
+    }
+
+    /// PRD #2557: default-branch CI lookups spend the references' budget,
+    /// so one cannot run past the daemon-wide allowance by being the other
+    /// kind.
+    #[test]
+    fn default_branch_ci_shares_the_reference_budget() {
+        let interval = Duration::from_secs(60);
+        let start = Instant::now();
+        let mut refs: Scheduler = Scheduler::new(start, interval);
+        let mut ci: Scheduler<String, MainCiAnswer> = refs.sharing_budget();
+        let mut answers = HashMap::new();
+        let wanted: HashSet<ResolvedReference> = (1..=LOOKUP_BURST as u64)
+            .map(|n| resolved("o/r", ReferenceKind::Issue, n))
+            .collect();
+        let mut started = 0;
+        while started < LOOKUP_BURST as usize {
+            let due = refs.plan(&mut answers, &wanted, |_| false, 0, start);
+            assert!(!due.is_empty());
+            for reference in due {
+                refs.finished(
+                    &mut answers,
+                    &reference,
+                    failed(GhFailureReason::Error),
+                    start,
+                );
+                started += 1;
+            }
+        }
+        let mut ci_answers = HashMap::new();
+        let repos = HashSet::from(["o/r".to_string()]);
+        assert!(
+            ci.plan(&mut ci_answers, &repos, |_| false, 0, start)
+                .is_empty(),
+            "the shared bucket is empty"
+        );
+        let later = start + LOOKUP_REFILL_EVERY;
+        assert_eq!(
+            ci.plan(&mut ci_answers, &repos, |_| false, 0, later),
+            ["o/r"]
+        );
+        // A rate limit on a CI lookup pauses the references too.
+        ci.finished(
+            &mut ci_answers,
+            &"o/r".to_string(),
+            Err(GhFailure {
+                reason: GhFailureReason::RateLimited,
+                detail: "x".into(),
+            }),
+            later,
+        );
+        let much_later = later + LOOKUP_REFILL_EVERY * 4;
+        let more: HashSet<ResolvedReference> =
+            HashSet::from([resolved("o/r", ReferenceKind::Issue, 999)]);
+        assert!(
+            refs.plan(&mut answers, &more, |_| false, 0, much_later)
+                .is_empty()
+        );
     }
 
     #[test]

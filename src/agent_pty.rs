@@ -741,7 +741,7 @@ pub fn is_own_context_path(project_dir: &str, context_path: &str) -> bool {
         .is_some()
 }
 
-/// PRD #120 (H1/M1/L2): wire-boundary validation for the live
+/// Wire-boundary validation for the live
 /// [`OrchestrationSurface`] broadcast, mirroring [`validate_tab_membership`]
 /// for the reconnect path. The receive path
 /// (`EventSubscription::next_event` → `AppState::queue_orchestration_surface`
@@ -894,9 +894,10 @@ pub enum AgentPtyError {
     #[error("working directory {0:?} is not a directory")]
     CwdNotADirectory(String),
     /// A spawn's working directory lies inside a directory this daemon is
-    /// removing (issue #1612): an abandoned issue-dispatch worktree that
+    /// removing (issue #1612): a worktree that
     /// [`AgentPtyRegistry::hold_dir_for_removal`] found unused and is about to
-    /// delete. Started, the child would have its working directory deleted
+    /// delete (a dispatched unit's on close, or an interrupted item's on
+    /// reclaim). Started, the child would have its working directory deleted
     /// under it, so it is refused before the PTY is opened. The payload is the
     /// path as given.
     #[error("working directory {0:?} is being removed")]
@@ -1429,6 +1430,64 @@ fn force_kill_and_wait(pty: &mut AgentPty) {
     crate::platform::proc::force_kill_child_and_wait(&mut pty.child, &pty.process_group);
 }
 
+/// PRD #1790 round 7: what a spawn on this thread forked, as
+/// [`spawn_with_dir`] saw it right after `spawn_command` returned: the
+/// child's pid and its start time, read before anything could reap it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Forked {
+    /// No child was started: the spawn failed before `spawn_command`, or
+    /// `spawn_command` failed, which leaves no child (a child whose `exec`
+    /// failed has exited and been reaped by the time it returns).
+    Nothing,
+    /// A child was started, named by pid and start time when both were read.
+    Child(Option<crate::platform::proc::SessionMember>),
+}
+
+thread_local! {
+    static FORK_WATCH: std::cell::Cell<Option<Forked>> = const { std::cell::Cell::new(None) };
+}
+
+/// PRD #1790 round 7: watches the spawns this thread runs while it is held,
+/// so a caller whose spawn returned an error can tell whether a child was
+/// started all the same. A spawn that fails after its fork kills and reaps
+/// the child it started, but not what that child already moved out of its
+/// process group.
+pub(crate) struct ForkWatch(());
+
+impl ForkWatch {
+    /// Start watching. Dropping the watch stops it.
+    pub(crate) fn arm() -> Self {
+        FORK_WATCH.with(|watch| watch.set(Some(Forked::Nothing)));
+        ForkWatch(())
+    }
+
+    /// What the spawns since [`Self::arm`] forked; the last one wins.
+    pub(crate) fn forked(self) -> Forked {
+        FORK_WATCH
+            .with(|watch| watch.get())
+            .unwrap_or(Forked::Nothing)
+    }
+
+    /// Record a fork, when a watch is armed on this thread.
+    fn note(pid: Option<u32>) {
+        FORK_WATCH.with(|watch| {
+            if watch.get().is_some() {
+                let member = pid.and_then(|pid| {
+                    crate::platform::proc::process_start_of(pid)
+                        .map(|start| crate::platform::proc::SessionMember { pid, start })
+                });
+                watch.set(Some(Forked::Child(member)));
+            }
+        });
+    }
+}
+
+impl Drop for ForkWatch {
+    fn drop(&mut self) {
+        FORK_WATCH.with(|watch| watch.set(None));
+    }
+}
+
 /// RAII guard that owns a freshly-spawned child between the `spawn_command`
 /// call and the point at which ownership is handed off to an [`AgentPty`].
 /// If the guard is dropped while still holding the child (e.g. because a
@@ -1538,11 +1597,17 @@ pub fn spawn(opts: SpawnOptions<'_>) -> Result<AgentPty, AgentPtyError> {
 ///   descriptor closes ([`linux_fd_cwd`]).
 /// * **Every other Unix:** the pathname is re-`stat`ed immediately before
 ///   `spawn_command` and must match `dir`'s identity, or the spawn is refused.
-///   **That narrows the window without closing it**: a rename-and-replace
-///   between that `stat` and the child's `chdir` still lands the agent in the
-///   replacement. Closing it needs control of the exec that portable-pty 0.8.1
-///   does not give (no caller `pre_exec`, and `close_random_fds` closes every
-///   inherited descriptor above 2) — the follow-up options are in issue #1233.
+///   That alone narrows the window without closing it — portable-pty 0.8.1
+///   gives a caller no `pre_exec`, and `close_random_fds` closes every
+///   inherited descriptor above 2, so the child can only `chdir` by pathname.
+///   So the child also runs through the deck's own trampoline first
+///   ([`crate::enter_verified`], issue #1396 item 1): after that pathname
+///   `chdir` it `stat`s `.` and execs the agent only when `.` is `dir`, so a
+///   rename-and-replace between the parent's `stat` and the child's `chdir`
+///   ends the child with a refusal on the pane instead of running the agent
+///   in the replacement. That refusal comes from the child, after
+///   `spawn` has returned `Ok`: the window is closed, but a swap inside it is
+///   reported by the pane, not by the start.
 /// * **Both:** a pathname that is not a directory at spawn time is refused,
 ///   never silently replaced by `$HOME` — which is what portable-pty's
 ///   `as_command` does with a cwd that fails its `is_dir()` filter.
@@ -1573,6 +1638,27 @@ pub fn spawn_in(
     spawn_with_dir(opts, Some(dir))
 }
 
+#[cfg(all(test, target_os = "linux"))]
+thread_local! {
+    /// Test seam (issue #1396 item 1): make this thread's prepared starts on
+    /// Linux take the other-Unix route — pathname `chdir` plus
+    /// [`crate::enter_verified`]'s trampoline — so the route macOS runs is
+    /// exercised by the Linux suite too.
+    static FORCE_PATHNAME_ENTRY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether a prepared start's child enters its directory by pathname, checked
+/// by [`crate::enter_verified`]'s trampoline (every Unix but Linux), rather than
+/// through the held descriptor (Linux).
+#[cfg(unix)]
+fn enters_by_pathname() -> bool {
+    #[cfg(all(test, target_os = "linux"))]
+    if FORCE_PATHNAME_ENTRY.with(std::cell::Cell::get) {
+        return true;
+    }
+    !cfg!(target_os = "linux")
+}
+
 /// Where a prepared start's child enters — see [`spawn_in`] for the per-platform
 /// rules. Called immediately before `spawn_command`, so the other-Unix
 /// comparison is as late as the parent can make it.
@@ -1598,30 +1684,29 @@ fn prepared_spawn_cwd(
     }
 
     #[cfg(target_os = "linux")]
-    {
+    if !enters_by_pathname() {
         use std::os::fd::{AsFd as _, AsRawFd as _};
-        linux_fd_cwd(dir.as_fd().as_raw_fd(), dir.identity(), &|via_fd| {
+        return linux_fd_cwd(dir.as_fd().as_raw_fd(), dir.identity(), &|via_fd| {
             std::fs::metadata(via_fd)
                 .ok()
                 .filter(|m| m.is_dir())
                 .as_ref()
                 .and_then(crate::prep_token::inode_identity)
-        })
+        });
     }
 
-    #[cfg(not(target_os = "linux"))]
-    {
-        let identity = by_path
-            .ok()
-            .as_ref()
-            .and_then(crate::prep_token::inode_identity);
-        if identity != Some(dir.identity()) {
-            return Err(AgentPtyError::PreparedDirChanged(
-                "the prepared working directory was replaced after it was verified",
-            ));
-        }
-        Ok(path.into())
+    // The other-Unix route: the pathname, re-checked here and again by the
+    // child's trampoline once it is in the directory ([`spawn_in`]).
+    let identity = by_path
+        .ok()
+        .as_ref()
+        .and_then(crate::prep_token::inode_identity);
+    if identity != Some(dir.identity()) {
+        return Err(AgentPtyError::PreparedDirChanged(
+            "the prepared working directory was replaced after it was verified",
+        ));
     }
+    Ok(path.into())
 }
 
 /// PRD #1666 G6: the directory a Pi child's relative agent dir is resolved
@@ -1630,9 +1715,9 @@ fn prepared_spawn_cwd(
 /// open: it creates and writes everything relative to its descriptor
 /// ([`crate::orchestrator_ext::materialize_beneath`]), so a rename-and-replace
 /// of the pathname, before or after this check, cannot redirect a write into
-/// another directory. Only on Linux does the child enter that object too; on
-/// other Unix it enters the pathname after an identity check, with the
-/// stat-to-chdir window [`spawn_in`] documents. A start that cannot enter its directory
+/// another directory. The child enters that object too, or does not run: on
+/// Linux through the descriptor, on other Unix by pathname with the child's
+/// own identity check before the agent is exec'd ([`spawn_in`]). A start that cannot enter its directory
 /// ([`prepared_spawn_cwd`]) is refused here, as the spawn will refuse it, and
 /// nothing is written. Otherwise `cwd`, or the daemon's own directory for a
 /// child that inherits it.
@@ -1692,8 +1777,8 @@ const EXEC_FROM_CWD_SCRIPT: &str = r#"exec "$0" "$@""#;
 /// would sit in the verified directory object while executing whatever the
 /// pathname named by then. Here the only lookup of the program that counts is
 /// the child's own `exec`, and it runs after the `chdir`, relative to the
-/// directory that `chdir` entered — on Linux the verified object itself, and on
-/// every other Unix whatever the pathname named at that `chdir`, so program and
+/// directory that `chdir` entered — the verified object itself (on every Unix
+/// but Linux the trampoline refuses any other, [`spawn_in`]), so program and
 /// working directory can never come from two different directories. The
 /// parent's `exists()` is only the decision to rewrite, made against the same
 /// cwd string portable-pty uses.
@@ -1708,8 +1793,7 @@ const EXEC_FROM_CWD_SCRIPT: &str = r#"exec "$0" "$@""#;
 /// relative candidate such as `bin/<program>` is checked against the spawning
 /// process's own cwd. It then hands that relative candidate to `Command::new`
 /// with `current_dir` set to the cwd string, so the child's exec resolves it
-/// against the directory the child entered: on Linux the verified object, on
-/// every other Unix whatever the pathname named at the `chdir`. The file that
+/// against the directory the child entered, the verified object. The file that
 /// passed the check and the file exec'd can therefore differ, and when the
 /// latter does not exist the exec fails inside the child rather than failing
 /// the spawn. The rewrite does not fire for it (the cwd join does not exist),
@@ -1721,7 +1805,7 @@ const EXEC_FROM_CWD_SCRIPT: &str = r#"exec "$0" "$@""#;
 /// an already-started PTY, so before rewriting, [`probe_program_in_child_cwd`]
 /// requires the target to be a regular file the daemon's effective ids may
 /// execute, asked of the directory the child will enter — `dir`, the held
-/// descriptor, on Linux, and the cwd pathname elsewhere. A failure is a spawn
+/// descriptor. A failure is a spawn
 /// error carrying the probe's errno (`EACCES` for a non-regular target, as
 /// `execve` answers for a directory) and no program bytes.
 ///
@@ -1946,7 +2030,7 @@ fn spawn_with_dir(
     // PRD #20 blocker-3: apply the Wrapper integration strategy at the COMMON
     // spawn boundary. Every launch path that reaches a real child — fresh/plain
     // new-pane, plain RESTORE, orchestration role, scheduler single/role,
-    // issue-dispatch single/role, and respawn — funnels through here, so a
+    // dispatch single/role, and respawn — funnels through here, so a
     // Wrapper-strategy agent (Codex) is wrapped into
     // `dot-agent-deck wrap --agent <name> -- <command>` exactly once regardless
     // of which path created it. Prefer the caller's resolved identity (finding
@@ -2091,6 +2175,22 @@ fn spawn_with_dir(
     for knob in crate::inbox_watcher::TEST_KNOBS {
         cmd.env_remove(knob);
     }
+    // PRD #1790 stage 3 (audit S4): a one-shot resume request, on the same
+    // rule. A daemon started from a launcher that still carried one (a
+    // restore's wrapper, say) would otherwise hand it to every agent it
+    // spawns, and with the shim on their `PATH` the first of them to start
+    // the named agent would be resumed into a conversation meant for another
+    // pane. The restore spawn is the one caller that supplies a request, in
+    // `opts.env` below. A Start over's fresh-start request likewise (audit
+    // S2, round 4): an inherited one could spend another launch's token, put
+    // its chosen conversation id on an unrelated Claude Code, or ride along
+    // with a restore's own resume request.
+    for key in crate::telemetry::shim::RESUME_ENV_KEYS
+        .into_iter()
+        .chain(crate::telemetry::shim::FRESH_ENV_KEYS)
+    {
+        cmd.env_remove(key);
+    }
 
     for (k, v) in &opts.env {
         // PRD #127 C2: `SHELL` in `opts.env` is a wrapper-choice override only
@@ -2153,18 +2253,25 @@ fn spawn_with_dir(
     // closed or the daemon restarts).
     #[allow(unused_mut)]
     let mut prepared_launch: Option<Option<PreparedLaunchFolder>> = None;
+    // Issue #1396 item 1: the argv the agent's own image runs with, which a
+    // trampoline start's `cmd` no longer is once it is wrapped.
+    #[allow(unused_mut)]
+    let mut agent_argv: Option<Vec<std::ffi::OsString>> = None;
     // Issue #1233 item 2: as late as the parent can decide it. See `spawn_in`.
     #[cfg(unix)]
     if let Some(dir) = verified_dir {
         let cwd = prepared_spawn_cwd(opts.cwd, dir)?;
         prepared_launch = Some(prepared_launch_folder(opts.cwd, dir));
-        // Probe the program against the held descriptor where the child enters
-        // it (Linux), and by pathname where the child does too.
-        #[cfg(target_os = "linux")]
-        let probe_dir = Some(std::os::fd::AsFd::as_fd(dir));
-        #[cfg(not(target_os = "linux"))]
-        let probe_dir = None;
-        exec_program_from_child_cwd(&mut cmd, &cwd, probe_dir)?;
+        // Probe the program against the held descriptor: the directory the
+        // child enters, or refuses to run in, on every Unix.
+        exec_program_from_child_cwd(&mut cmd, &cwd, Some(std::os::fd::AsFd::as_fd(dir)))?;
+        // Issue #1396 item 1: where the child can only `chdir` by pathname, it
+        // passes through the trampoline that checks it arrived in `dir`.
+        if enters_by_pathname() {
+            agent_argv = Some(cmd.get_argv().clone());
+            crate::enter_verified::wrap(&mut cmd, &cwd, dir.identity())
+                .map_err(AgentPtyError::Spawn)?;
+        }
         cmd.cwd(cwd);
     }
     #[cfg(not(unix))]
@@ -2172,7 +2279,7 @@ fn spawn_with_dir(
         match *never {}
     }
 
-    let argv = cmd.get_argv().clone();
+    let argv = agent_argv.unwrap_or_else(|| cmd.get_argv().clone());
     let pathname_start = prepared_launch.is_none();
     let (launch_dir, launch_dir_moved_from) = match prepared_launch {
         Some(Some(PreparedLaunchFolder::At(path))) => (Some(path), None),
@@ -2196,6 +2303,7 @@ fn spawn_with_dir(
         .slave
         .spawn_command(cmd)
         .map_err(|e| AgentPtyError::Spawn(e.to_string()))?;
+    ForkWatch::note(child.process_id());
     let (launch_dir, launch_dir_moved_from) = if pathname_start {
         confirm_launch_dir(launch_dir, launch_identity, child.process_id())
     } else {
@@ -2212,6 +2320,11 @@ fn spawn_with_dir(
     // single-process kill (logged) instead of failing an otherwise-healthy spawn.
     let child_pid = child.process_id();
     let process_group = crate::platform::proc::AgentProcessGroup::adopt(child_pid);
+    // Issue #1897: and into its own cgroup, where the daemon has a delegated
+    // subtree, as early as the spawn allows. Infallible and a no-op elsewhere.
+    if let Some(pid) = child_pid {
+        crate::run_cgroup::place(pid, run_id_of(&opts.env));
+    }
 
     // Wrap the freshly-spawned child in an RAII guard *before* any fallible
     // step below: a failure in `take_writer` / `try_clone_reader` (or a
@@ -2265,6 +2378,17 @@ fn spawn_with_dir(
         launch_dir,
         launch_dir_moved_from,
     })
+}
+
+/// The run id the spawn's environment gives the agent, if any: the last
+/// non-blank [`crate::telemetry::shim::RUN_ID_ENV`], as the agent would read
+/// it.
+fn run_id_of(env: &[(String, String)]) -> Option<&str> {
+    env.iter()
+        .rev()
+        .find(|(k, _)| k == crate::telemetry::shim::RUN_ID_ENV)
+        .map(|(_, v)| v.as_str())
+        .filter(|v| !v.is_empty())
 }
 
 /// Cap on the per-agent scrollback buffer (bytes). Keeps reattach affordable
@@ -2662,7 +2786,7 @@ impl AgentBus {
         let mut scanner = crate::release_scanner::ReleaseScanner::new(
             rows,
             cols,
-            crate::release_scanner::HEADER_RECOGNISERS,
+            crate::release_scanner::SHELL_HEADER_RECOGNISERS,
         )
         .ok()?;
         scanner.feed(&bytes);
@@ -4423,7 +4547,7 @@ pub struct RunningAgent {
     /// starts unblocked.
     pub quota_block: Option<u64>,
     /// Issue #1496: the authoring kind this agent was started as — a
-    /// dispatcher, a schedule or a schedule-issues agent — set by the
+    /// dispatcher or a schedule agent — set by the
     /// `StartAgent` handler once it has accepted such a start
     /// ([`AgentPtyRegistry::set_authoring_kind`]). `None` for every other
     /// agent. Per record, so a respawn — a new record with a new prompt —
@@ -4824,7 +4948,7 @@ pub struct AgentRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub orchestrator_context_path: Option<String>,
     /// Issue #1496: the authoring kind this agent was started as — a
-    /// dispatcher, a schedule or a schedule-issues agent — copied from
+    /// dispatcher or a schedule agent — copied from
     /// [`RunningAgent::authoring_kind`]. A client reads it to say what kind of
     /// agent a dashboard card is, which it cannot tell from anything else on
     /// the record: an authoring agent is an ordinary dashboard pane.
@@ -6400,7 +6524,7 @@ impl PaneWriter {
         bytes: Vec<u8>,
         claim: Arc<crate::doorbell_txn::JobClaim>,
     ) -> Option<DeckJob> {
-        self.queue_deck_job_as(bytes, claim, ByteSource::Deck)
+        self.queue_deck_job_as(bytes, claim, ByteSource::Deck, None)
     }
 
     /// [`Self::queue_deck_job`] for ring transaction `ring`'s job: its bytes
@@ -6411,7 +6535,23 @@ impl PaneWriter {
         claim: Arc<crate::doorbell_txn::JobClaim>,
         ring: crate::composer_probe::epoch::DeckJobId,
     ) -> Option<DeckJob> {
-        self.queue_deck_job_as(bytes, claim, ByteSource::Ring(ring))
+        self.queue_deck_job_as(bytes, claim, ByteSource::Ring(ring), None)
+    }
+
+    /// Issue #2620 (review R4): [`Self::queue_ring_job`] for a typed press,
+    /// which starts only if `admitted` still says yes when the writer comes
+    /// to it, on the writer thread, in the same serialization as the write
+    /// it would make: a press whose agent turned busy, or whose Fleet view
+    /// was replaced, while the job waited for the writer writes nothing
+    /// ([`DeckLineRefusal::AdmissionLost`]).
+    pub(crate) fn queue_typed_job(
+        &self,
+        bytes: Vec<u8>,
+        claim: Arc<crate::doorbell_txn::JobClaim>,
+        ring: crate::composer_probe::epoch::DeckJobId,
+        admitted: TypedAdmissionCheck,
+    ) -> Option<DeckJob> {
+        self.queue_deck_job_as(bytes, claim, ByteSource::Ring(ring), Some(admitted))
     }
 
     fn queue_deck_job_as(
@@ -6419,6 +6559,7 @@ impl PaneWriter {
         bytes: Vec<u8>,
         claim: Arc<crate::doorbell_txn::JobClaim>,
         source: ByteSource,
+        admitted: Option<TypedAdmissionCheck>,
     ) -> Option<DeckJob> {
         let (tx, done) = oneshot::channel();
         let (refused_tx, refused) = oneshot::channel();
@@ -6435,7 +6576,12 @@ impl PaneWriter {
                     if gate.status().fenced {
                         return Err(DeckLineRefusal::Fenced);
                     }
-                    deck_line_starts(ctx)
+                    deck_line_starts(ctx)?;
+                    match admitted.as_ref().map(|admitted| admitted()) {
+                        Some(TypedAdmission::Lapsed) => Err(DeckLineRefusal::AdmissionLost),
+                        Some(TypedAdmission::Contended) => Err(DeckLineRefusal::AdmissionContended),
+                        Some(TypedAdmission::Holds) | None => Ok(()),
+                    }
                 },
                 refused_tx,
             )),
@@ -6447,6 +6593,13 @@ impl PaneWriter {
             refused,
             left: false,
         })
+    }
+
+    /// Issue #2620: whether a fence holds the pane's input now (a check of
+    /// the input box is running): a deck line queued now would be refused
+    /// at the writer ([`DeckLineRefusal::Fenced`]).
+    pub(crate) fn fenced(&self) -> bool {
+        self.gate.gate.status().fenced
     }
 
     /// PRD #1666 part 3 (Q35-16, core §12.1): where the bytes the PTY took
@@ -6939,7 +7092,35 @@ pub(crate) enum DeckLineRefusal {
     /// PRD #1666 part 3 (Q35-20, CX-H): a fence holds the pane's input
     /// while a check runs: the deck's own line is held back with a person's.
     Fenced,
+    /// Issue #2620 (review R4): a typed press's admission no longer holds
+    /// when the writer comes to its job ([`PaneWriter::queue_typed_job`]).
+    AdmissionLost,
+    /// Issue #2620 (review R8): the writer could not read a typed press's
+    /// admission without waiting on a lock, so it wrote nothing of the job;
+    /// the caller reads it again off the writer thread and may queue the job
+    /// again ([`TypedAdmission::Contended`]).
+    AdmissionContended,
 }
+
+/// Issue #2620 (review R8): what a typed press's admission check read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TypedAdmission {
+    /// The press is still admitted as it was when the driver admitted it.
+    Holds,
+    /// It is not: the agent moved on, or a Fleet view was replaced.
+    Lapsed,
+    /// What it reads was locked at that instant, so it could not tell; it
+    /// did not wait. A job is not started on it, and the caller asks again.
+    Contended,
+}
+
+/// Issue #2620 (reviews R4, R8): whether a typed press is still admitted,
+/// asked on the PTY writer thread right before each of its jobs (the paste,
+/// the Enter), and by the typing task before each. It never blocks: it reads
+/// with `try_` locks once and answers [`TypedAdmission::Contended`] when one
+/// is held, rather than waiting or retrying, so neither the writer thread nor
+/// a runtime worker is held by it. Retrying is the async caller's.
+pub(crate) type TypedAdmissionCheck = Arc<dyn Fn() -> TypedAdmission + Send + Sync>;
 
 /// The deck line's start condition (core §4.8): the written stream where a
 /// line may start, and the generation not retired.
@@ -9137,6 +9318,12 @@ pub struct AgentPtyRegistry {
     /// per daemon, since the provider limit it spreads is the account's. See
     /// [`crate::role_start_pacing`].
     role_start_pacer: crate::role_start_pacing::RoleStartPacer,
+    /// PRD #1790 stage 3: the panes a restore is waiting on, each with the
+    /// first attested session its agent reported: `(agent id, session)`.
+    /// Keyed by the pane id the restore mints before it spawns, so a hook
+    /// that lands before the spawn returns is not missed. See
+    /// [`Self::watch_restore_session`].
+    restore_watches: Mutex<HashMap<String, Option<(String, String)>>>,
     /// Issue #424 F1 + PRD #1631: what each pane's input box is holding — the
     /// human-input sequence [`Self::user_typed_since_question`] reads, and each
     /// pane's input stream, whose paste framing and turn clock
@@ -9238,6 +9425,10 @@ pub struct AgentPtyRegistry {
     /// PRD #2374: the agent cards' reports, delivery state and revisions.
     /// See [`crate::agent_cards`].
     agent_cards: crate::agent_cards::CardStore,
+    /// PRD #2557: the fleet views dispatchers composed.
+    fleet_views: crate::fleet_view_store::FleetViewStore,
+    /// Issue #2620: the presses queued to be typed into agents' input boxes.
+    typed_deliveries: crate::typed_delivery::TypedDeliveryStore,
     /// Issue #424 (reviewer blocker 3 / auditor MEDIUM): where a daemon-side
     /// delivery failure is REPORTED, so the report is durable state on the
     /// pane's card rather than bytes typed into the agent's input buffer.
@@ -9463,7 +9654,7 @@ mod segment_driver;
 #[cfg(all(test, target_os = "linux"))]
 #[path = "agent_pty_release_oracle_tests.rs"]
 mod release_oracle_tests;
-pub use doorbell_ring::{RingOutcome, RingReport};
+pub use doorbell_ring::{RingOutcome, RingReport, TypeOutcome, TypedScreen, press_paste};
 pub use segment_driver::watch_input_held;
 #[cfg(feature = "e2e")]
 pub(crate) use segment_driver::{ProbeAsk, ProbeOutcome};
@@ -9533,6 +9724,40 @@ fn test_spawn_delay() -> Option<Duration> {
 #[cfg(not(feature = "e2e"))]
 fn test_spawn_delay() -> Option<Duration> {
     None
+}
+
+/// TEST knob, read only by a build with the `e2e` feature (PRD #1790 round
+/// 7): the path of a file that arms the refusal, after its fork, of the next
+/// spawn a restore starts. That spawn removes the file, waits up to 30
+/// seconds for the path the file names (when it names one) to exist, and is
+/// refused, its child killed as a refused spawn's is.
+pub const ENV_TEST_RESTORE_SPAWN_FAILS_AFTER_FORK: &str =
+    "DOT_AGENT_DECK_TEST_RESTORE_SPAWN_FAILS_AFTER_FORK";
+
+#[cfg(feature = "e2e")]
+fn restore_spawn_refused_after_fork_for_test() -> bool {
+    let Some(armed) = std::env::var_os(ENV_TEST_RESTORE_SPAWN_FAILS_AFTER_FORK) else {
+        return false;
+    };
+    let Ok(wait_for) = std::fs::read_to_string(&armed) else {
+        return false;
+    };
+    if std::fs::remove_file(&armed).is_err() {
+        return false;
+    }
+    let wait_for = wait_for.trim();
+    if !wait_for.is_empty() {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !std::path::Path::new(wait_for).exists() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+    true
+}
+
+#[cfg(not(feature = "e2e"))]
+fn restore_spawn_refused_after_fork_for_test() -> bool {
+    false
 }
 
 /// PRD #1666 part 3, round 5: the replacement's abort fault point: `Fail`
@@ -11231,6 +11456,176 @@ pub enum DispatchDirRefusal {
     BeingRemoved(PathBuf),
 }
 
+/// PRD #1790 round 6 (B2): the authority over every numeric signal the
+/// registry sends one restored agent's child, held by that child
+/// ([`UnderAuthority`]) wherever it is: in the registry, or checked out of it
+/// by a close, a retried close or a shutdown. Each of those signals is sent
+/// with the authority held, its pid read in the same hold. A restore's stop
+/// holds it across its identity-checked sweep and then retires it
+/// ([`Self::retire_after`]), so a concurrent teardown either signalled
+/// before the sweep began or finds the signals retired and sends nothing.
+/// That is an order, not an identity check: a signal sent before the sweep
+/// goes to the pid the child holds, unchecked, as an ordinary teardown's
+/// does.
+#[cfg(unix)]
+#[derive(Debug, Default)]
+pub(crate) struct SignalAuthority {
+    retired: std::sync::Mutex<bool>,
+    /// The same, for an ordinary pid read, which never waits for a sweep.
+    retired_seen: AtomicBool,
+}
+
+#[cfg(unix)]
+impl SignalAuthority {
+    fn hold(&self) -> std::sync::MutexGuard<'_, bool> {
+        self.retired.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Run `sweep` with the authority held, then retire every numeric
+    /// signal of the child before letting it go. Answers the sweep's answer.
+    pub(crate) fn retire_after<T>(&self, sweep: impl FnOnce() -> T) -> T {
+        let mut held = self.hold();
+        let out = sweep();
+        *held = true;
+        self.retired_seen.store(true, Ordering::SeqCst);
+        out
+    }
+
+    /// Whether the signals are retired, without waiting for the authority.
+    fn retired(&self) -> bool {
+        self.retired_seen.load(Ordering::SeqCst)
+    }
+}
+
+/// PRD #1790 round 6 (B2): a child whose numeric signals go through a
+/// [`SignalAuthority`]. Every registry teardown signal reaches it through
+/// `signal_child_pgroup_or_fallback`, which asks for the signal while it
+/// reads the pid; this child sends it itself, holding the authority
+/// (nothing once retired), and answers no pid. Its own `kill` is held the
+/// same way. An ordinary pid read answers the pid until the signals are
+/// retired, and none after. Waiting for and reaping go to the child it
+/// wraps.
+#[cfg(unix)]
+#[derive(Debug)]
+struct UnderAuthority {
+    child: Box<dyn portable_pty::Child + Send + Sync>,
+    authority: Arc<SignalAuthority>,
+}
+
+#[cfg(unix)]
+impl UnderAuthority {
+    fn signal(&self, signal: libc::c_int) -> bool {
+        let retired = self.authority.hold();
+        if *retired {
+            tracing::debug!(signal, "the child's signals are retired; nothing was sent");
+            return true;
+        }
+        match self.child.process_id() {
+            Some(pid) => {
+                crate::platform::proc::signal_group(pid, signal, "under-restore-authority")
+            }
+            None => true,
+        }
+    }
+}
+
+/// The stand-in [`AgentPtyRegistry::put_signals_under_authority`] holds for
+/// the moment it wraps a child, under the registry lock: nothing reads it.
+#[cfg(unix)]
+#[derive(Debug)]
+struct NoChild;
+
+#[cfg(unix)]
+impl portable_pty::ChildKiller for NoChild {
+    fn kill(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+
+    fn clone_killer(&self) -> Box<dyn portable_pty::ChildKiller + Send + Sync> {
+        Box::new(NoChild)
+    }
+}
+
+#[cfg(unix)]
+impl portable_pty::Child for NoChild {
+    fn try_wait(&mut self) -> std::io::Result<Option<portable_pty::ExitStatus>> {
+        Ok(None)
+    }
+
+    fn wait(&mut self) -> std::io::Result<portable_pty::ExitStatus> {
+        Err(std::io::Error::other("no child"))
+    }
+
+    fn process_id(&self) -> Option<u32> {
+        None
+    }
+}
+
+/// [`UnderAuthority`]'s killer, held by the same authority.
+#[cfg(unix)]
+#[derive(Debug)]
+struct KillerUnderAuthority {
+    killer: Box<dyn portable_pty::ChildKiller + Send + Sync>,
+    authority: Arc<SignalAuthority>,
+}
+
+#[cfg(unix)]
+impl portable_pty::ChildKiller for KillerUnderAuthority {
+    fn kill(&mut self) -> std::io::Result<()> {
+        let retired = self.authority.hold();
+        if *retired {
+            return Ok(());
+        }
+        self.killer.kill()
+    }
+
+    fn clone_killer(&self) -> Box<dyn portable_pty::ChildKiller + Send + Sync> {
+        Box::new(KillerUnderAuthority {
+            killer: self.killer.clone_killer(),
+            authority: Arc::clone(&self.authority),
+        })
+    }
+}
+
+#[cfg(unix)]
+impl portable_pty::ChildKiller for UnderAuthority {
+    fn kill(&mut self) -> std::io::Result<()> {
+        let retired = self.authority.hold();
+        if *retired {
+            return Ok(());
+        }
+        self.child.kill()
+    }
+
+    fn clone_killer(&self) -> Box<dyn portable_pty::ChildKiller + Send + Sync> {
+        Box::new(KillerUnderAuthority {
+            killer: self.child.clone_killer(),
+            authority: Arc::clone(&self.authority),
+        })
+    }
+}
+
+#[cfg(unix)]
+impl portable_pty::Child for UnderAuthority {
+    fn try_wait(&mut self) -> std::io::Result<Option<portable_pty::ExitStatus>> {
+        self.child.try_wait()
+    }
+
+    fn wait(&mut self) -> std::io::Result<portable_pty::ExitStatus> {
+        self.child.wait()
+    }
+
+    fn process_id(&self) -> Option<u32> {
+        if crate::platform::proc::answer_signal_request(|signal| self.signal(signal)) {
+            return None;
+        }
+        if self.authority.retired() {
+            return None;
+        }
+        self.child.process_id()
+    }
+}
+
 /// PRD #1589 test seam: a child that has already exited and needs nothing to
 /// reap it — the process behind [`AgentPtyRegistry::insert_idle_member_for_test`].
 #[cfg(test)]
@@ -11376,7 +11771,7 @@ fn path_within(path: &std::path::Path, dir: &std::path::Path) -> bool {
 
 /// Issue #1612: the working directories a spawn with these options roots
 /// itself in — its `cwd`, and an orchestration role's orchestration cwd, which
-/// is the worktree every role of an issue-dispatched orchestration shares.
+/// is the worktree every role of a dispatched orchestration shares.
 ///
 /// A relative one is resolved against the daemon's working directory, which is
 /// what the child's `chdir` resolves it against, so it matches a hold on the
@@ -11385,9 +11780,9 @@ fn path_within(path: &std::path::Path, dir: &std::path::Path) -> bool {
 /// then on the agent's record (Qodo on PR #1642). A spawn with no `cwd`
 /// records nothing for it: portable-pty starts it in its `HOME` on Unix, and in
 /// its `USERPROFILE` on Windows, or the daemon's own working directory when that
-/// is not a directory. The only directories held for removal are abandoned
-/// issue-dispatch worktrees inside the daemon's clones, which are none of those
-/// unless the daemon or its environment was pointed into one.
+/// is not a directory. The directories held for removal are dispatched units'
+/// worktrees and interrupted items' worktrees, which are none of those unless
+/// the daemon or its environment was pointed into one.
 ///
 /// PRD #1790 stage 2: each directory that resolves through a symlink or a
 /// `..` to another spelling is recorded in that canonical spelling too, so a
@@ -11632,6 +12027,7 @@ impl AgentPtyRegistry {
             shutting_down: AtomicBool::new(false),
             admission_frozen: AtomicBool::new(false),
             role_start_pacer: crate::role_start_pacing::RoleStartPacer::default(),
+            restore_watches: Mutex::new(HashMap::new()),
             pane_input: Arc::new(Mutex::new(PaneInputState::default())),
             held_display: Arc::new(Notify::new()),
             pty_write_stall_bound_ms: AtomicU64::new(PTY_WRITE_STALL_BOUND.as_millis() as u64),
@@ -11663,6 +12059,8 @@ impl AgentPtyRegistry {
                 crate::dispatched_units::DispatchedUnits::default(),
             ),
             agent_cards: crate::agent_cards::CardStore::default(),
+            fleet_views: crate::fleet_view_store::FleetViewStore::default(),
+            typed_deliveries: crate::typed_delivery::TypedDeliveryStore::default(),
             delivery_notice_sink: Mutex::new(None),
             status_signal_sink: Mutex::new(None),
             delegations: crate::lock_rank::RankedMutex::new(DelegationTracker::default()),
@@ -11979,12 +12377,63 @@ impl AgentPtyRegistry {
         session: &str,
         agent: &crate::event::AgentType,
     ) {
+        // #2492: the Codex wrapper's own `SessionStart` carries the pane's
+        // `<pane>-session`, never a conversation (the journal drops it too,
+        // `crate::work_tracking::is_resumable_session`); taken as the first
+        // report, it failed every wrapped Codex restore as a mismatch.
+        if let Some(pane) = pane
+            && session != format!("{pane}-session")
+        {
+            self.note_restore_session(pane, agent_id, session);
+        }
         let inner = self.inner.lock();
         let reserved =
             !inner.agents.contains_key(agent_id) && inner.pending_spawns.contains_key(agent_id);
         self.work
             .session_seen(agent_id, pane, session, agent, reserved);
         drop(inner);
+    }
+
+    /// PRD #1790 stage 3: start recording the first attested session the
+    /// agent in `pane` reports ([`Self::session_seen`]), for a restore that
+    /// is about to spawn into it. Ended by [`Self::unwatch_restore_session`].
+    pub fn watch_restore_session(&self, pane: &str) {
+        self.restore_watches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(pane.to_string(), None);
+    }
+
+    /// PRD #1790 stage 3: the first attested session the agent in the watched
+    /// `pane` reported, as `(agent id, session)`; `None` until one did, or
+    /// for a pane no restore watches.
+    pub fn restore_session_seen(&self, pane: &str) -> Option<(String, String)> {
+        self.restore_watches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(pane)
+            .cloned()
+            .flatten()
+    }
+
+    /// PRD #1790 stage 3: stop watching `pane`.
+    pub fn unwatch_restore_session(&self, pane: &str) {
+        self.restore_watches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(pane);
+    }
+
+    /// Keep the first session reported in a watched pane; later ones and
+    /// unwatched panes change nothing.
+    fn note_restore_session(&self, pane: &str, agent_id: &str, session: &str) {
+        let mut watches = self
+            .restore_watches
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(slot @ None) = watches.get_mut(pane) {
+            *slot = Some((agent_id.to_string(), session.to_string()));
+        }
     }
 
     /// TEST: the agent ids of the spawns the registry holds a reservation
@@ -15803,6 +16252,14 @@ impl AgentPtyRegistry {
                 spool.to_string_lossy().into_owned(),
             ));
         }
+        // PRD #1790 round 7: a restore's launch nonce goes to this
+        // generation's launch record and nowhere else: taken out of the
+        // environment before the fork, so the agent does not see it and a
+        // respawn replaying `spawn_env` does not carry it.
+        let launch_nonce =
+            overlay_value(&opts.env, crate::launch_records::ENV_LAUNCH_NONCE).map(str::to_string);
+        opts.env
+            .retain(|(k, _)| k != crate::launch_records::ENV_LAUNCH_NONCE);
         // PRD #211: an agent that reports its status through OSC 7501 is asked
         // to on every pane the deck starts, whatever the pane's command, so
         // one started from a shell there reports it too. The daemon reads it
@@ -16095,8 +16552,12 @@ impl AgentPtyRegistry {
         // the lock is released.
         let _abandoned_turns = ReleaseAbandonedTurns(self);
         // PRD #1666 part 3, round 5 test seam: a panic after the fork and
-        // before the record is published, with the reservation armed.
-        let _ = self.fault_point(FAULT_SPAWN_BEFORE_PUBLISH);
+        // before the record is published, with the reservation armed. PRD
+        // #1790 round 7: `Fail` there, or in an e2e build a restore's spawn
+        // armed by `ENV_TEST_RESTORE_SPAWN_FAILS_AFTER_FORK`, refuses the
+        // spawn after its fork the way a shutdown below does.
+        let refused_after_fork = self.fault_point(FAULT_SPAWN_BEFORE_PUBLISH)
+            || (launch_nonce.is_some() && restore_spawn_refused_after_fork_for_test());
         let mut inner = self.inner.lock();
         // Issue #454: hand ownership over from the reservation to `agents`
         // WITHOUT releasing the lock in between — each early return below gives
@@ -16120,6 +16581,12 @@ impl AgentPtyRegistry {
         if self.shutting_down.load(Ordering::SeqCst) {
             reservation.abandon_locked(&mut inner);
             return Err(AgentPtyError::Spawn("registry is shutting down".into()));
+        }
+        if refused_after_fork {
+            reservation.abandon_locked(&mut inner);
+            return Err(AgentPtyError::Spawn(
+                "refused after the fork for a test".into(),
+            ));
         }
         // PRD #1487 audit A2: the same re-check for a restart's reservation,
         // and atomic with the insert for the same reason. A spawn that was
@@ -16438,6 +16905,10 @@ impl AgentPtyRegistry {
                 launch_dir_moved_from,
                 display_name.clone(),
                 tab_membership.clone(),
+                // PRD #1790 stage 3: the child's identity, so a restore can
+                // tell whether this agent is gone.
+                child.process_id().map(|pid| (pid, child_started)),
+                launch_nonce.clone(),
             )
         });
         let agent = RunningAgent {
@@ -16564,7 +17035,17 @@ impl AgentPtyRegistry {
         // (file I/O, so after the registry lock is released).
         if let (
             Some(work),
-            Some((command, shell, agent_type, cwd, cwd_moved_from, name, membership)),
+            Some((
+                command,
+                shell,
+                agent_type,
+                cwd,
+                cwd_moved_from,
+                name,
+                membership,
+                identity,
+                launch_nonce,
+            )),
         ) = (&work, &launch_record)
         {
             self.work.launch_recorded(
@@ -16578,6 +17059,9 @@ impl AgentPtyRegistry {
                     cwd_moved_from: cwd_moved_from.as_deref(),
                     name: name.as_deref(),
                     membership: membership.as_ref(),
+                    pid: identity.map(|(pid, _)| pid),
+                    pid_start: identity.and_then(|(_, started)| started),
+                    launch_nonce: launch_nonce.as_deref(),
                 },
             );
         }
@@ -16690,6 +17174,10 @@ impl AgentPtyRegistry {
             );
             return;
         };
+        // Issue #2620: an empty read applied at the keymap re-read is bound
+        // against the screen as it stands then.
+        let weak = Arc::downgrade(&bus);
+        observer.read_screen_with(Box::new(move || weak.upgrade()?.clean_frame()));
         let mut inner = self.inner.lock();
         match inner.agents.get_mut(id) {
             Some(agent) => agent.composer = Some(observer),
@@ -19581,6 +20069,29 @@ impl AgentPtyRegistry {
             })
     }
 
+    /// PRD #1790 round 6 (B2): put every numeric signal this registry sends
+    /// `id`'s child under a new [`SignalAuthority`], and answer that child's
+    /// pid and start time as it was spawned ([`RunningAgent::child_started`])
+    /// with the authority, read in the same hold of the registry. The
+    /// authority goes with the child wherever a teardown takes it. `None`
+    /// when `id` is not a running agent now.
+    #[cfg(unix)]
+    pub(crate) fn put_signals_under_authority(
+        &self,
+        id: &str,
+    ) -> Option<(u32, Option<u64>, Arc<SignalAuthority>)> {
+        let mut inner = self.inner.lock();
+        let agent = inner.agents.get_mut(id)?;
+        let pid = agent.child.process_id()?;
+        let authority = Arc::new(SignalAuthority::default());
+        let child = std::mem::replace(&mut agent.child, Box::new(NoChild));
+        agent.child = Box::new(UnderAuthority {
+            child,
+            authority: Arc::clone(&authority),
+        });
+        Some((pid, agent.child_started, authority))
+    }
+
     /// PRD #1666 part 3, round 5-wake: the pid of `id`'s child and when that
     /// child started, read as it was spawned ([`RunningAgent::child_started`]),
     /// so a caller can tell the child from a later process reusing its pid.
@@ -21940,6 +22451,16 @@ impl AgentPtyRegistry {
         &self.agent_cards
     }
 
+    /// PRD #2557: the fleet views' store.
+    pub fn fleet_views(&self) -> &crate::fleet_view_store::FleetViewStore {
+        &self.fleet_views
+    }
+
+    /// Issue #2620: the presses queued to be typed into agents' input boxes.
+    pub fn typed_deliveries(&self) -> &crate::typed_delivery::TypedDeliveryStore {
+        &self.typed_deliveries
+    }
+
     pub fn dispatched_units(
         &self,
     ) -> crate::lock_rank::RankedGuard<
@@ -23624,8 +24145,8 @@ mod spawn_tests {
     use std::time::Duration;
 
     // ---------------------------------------------------------------------
-    // PRD #120 — validate_orchestration_surface (the live-surface wire path
-    // analogue of validate_tab_membership). H1/M1/L2 coverage.
+    // validate_orchestration_surface (the live-surface wire path analogue of
+    // validate_tab_membership).
     // ---------------------------------------------------------------------
 
     fn surface_role(role_index: usize, role_name: &str) -> OrchestrationSurfaceRole {
@@ -24526,8 +25047,19 @@ mod spawn_tests {
             reviewer.last_output
         );
 
-        // Every attached client was told, once, with the same record.
+        // Every attached client was told, once, with the same record. The
+        // ending is recorded before it is announced, so the loop above can
+        // see it first: wait (bounded) for the announcement, then take what
+        // else was sent.
         let mut announced = Vec::new();
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while announced.is_empty() {
+            match tokio::time::timeout_at(deadline, rx.recv()).await {
+                Ok(Ok(crate::event::BroadcastMsg::RoleEnded(role))) => announced.push(role),
+                Ok(Ok(_)) => {}
+                Ok(Err(_)) | Err(_) => break,
+            }
+        }
         while let Ok(msg) = rx.try_recv() {
             if let crate::event::BroadcastMsg::RoleEnded(role) = msg {
                 announced.push(role);
@@ -26404,6 +26936,141 @@ mod spawn_tests {
         assert_eq!(moved_from, None);
     }
 
+    /// Take the other-Unix (macOS) prepared-start route on this thread when the
+    /// suite runs on Linux, where the route is otherwise the descriptor's, for
+    /// as long as the returned guard lives; dropping it, a panic included,
+    /// restores the route the thread had.
+    #[must_use]
+    fn take_the_pathname_route() -> PathnameRoute {
+        #[cfg(target_os = "linux")]
+        let previous = FORCE_PATHNAME_ENTRY.with(|force| force.replace(true));
+        #[cfg(not(target_os = "linux"))]
+        let previous = false;
+        PathnameRoute { previous }
+    }
+
+    /// The guard [`take_the_pathname_route`] returns.
+    struct PathnameRoute {
+        #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+        previous: bool,
+    }
+
+    impl Drop for PathnameRoute {
+        fn drop(&mut self) {
+            #[cfg(target_os = "linux")]
+            FORCE_PATHNAME_ENTRY.with(|force| force.set(self.previous));
+        }
+    }
+
+    /// The route guard restores what the thread had, so a forced route never
+    /// outlives the test that took it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_pathname_route_ends_with_its_guard() {
+        assert!(!enters_by_pathname(), "the Linux default is the descriptor");
+        {
+            let _route = take_the_pathname_route();
+            assert!(enters_by_pathname());
+        }
+        assert!(
+            !enters_by_pathname(),
+            "the guard must restore the descriptor route"
+        );
+    }
+
+    /// Scenario: verify a project directory for a prepared start, then — after
+    /// the deck's last check and before the PTY spawns the child — swap the
+    /// directory for a symlink to another one. The agent must not run in the
+    /// directory swapped in: the child refuses, and writes nothing anywhere.
+    ///
+    /// Issue #1396 item 1. On macOS, without the trampoline, the child
+    /// `chdir`s by pathname, follows the symlink and writes its marker in
+    /// `elsewhere`; this is that reproduction. On Linux it runs the same
+    /// route through [`FORCE_PATHNAME_ENTRY`].
+    #[cfg(unix)]
+    #[test]
+    fn spawn_in_never_runs_the_agent_in_a_directory_swapped_in_after_its_check() {
+        let _route = take_the_pathname_route();
+        let root = tempfile::tempdir().expect("create tempdir");
+        let dir = root.path().join("d");
+        std::fs::create_dir(&dir).expect("create the project dir");
+        let elsewhere = root.path().join("elsewhere");
+        std::fs::create_dir(&elsewhere).expect("create the directory swapped in");
+        let old = root.path().join("d.old");
+        let verified =
+            crate::project_resolve::VerifiedProjectDir::open(&dir).expect("verify the project dir");
+
+        let (swap_dir, swap_old, swap_to) = (dir.clone(), old.clone(), elsewhere.clone());
+        BEFORE_SPAWN_COMMAND.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                std::fs::rename(&swap_dir, &swap_old).expect("move the verified directory away");
+                std::os::unix::fs::symlink(&swap_to, &swap_dir)
+                    .expect("put a symlink to another directory at the verified path");
+            }));
+        });
+
+        let path = dir.to_str().expect("utf-8 tempdir");
+        let pty = spawn_in(marker_writer(path), &verified).expect("spawn should start the child");
+        let mut child = pty.child;
+        let status = child.wait().expect("wait should succeed");
+
+        assert!(
+            !elsewhere.join("marker").exists(),
+            "the agent ran in the directory swapped in after the deck checked the project \
+             directory (issue #1396 item 1)"
+        );
+        assert!(
+            !old.join("marker").exists(),
+            "the agent must not run at all once its directory was swapped"
+        );
+        assert_eq!(
+            status.exit_code(),
+            u32::from(crate::enter_verified::EXIT_REFUSED),
+            "the child must be the trampoline's refusal: {status:?}"
+        );
+    }
+
+    /// Scenario: a prepared start on the other-Unix route whose directory is
+    /// left alone runs its command there, through the trampoline, with the
+    /// command's arguments intact.
+    ///
+    /// Issue #1396 item 1: the control for the refusal above.
+    #[cfg(unix)]
+    #[test]
+    fn spawn_in_runs_the_agent_in_its_verified_directory_through_the_trampoline() {
+        let _route = take_the_pathname_route();
+        let root = tempfile::tempdir().expect("create tempdir");
+        let dir = root.path().join("d");
+        std::fs::create_dir(&dir).expect("create the project dir");
+        let verified =
+            crate::project_resolve::VerifiedProjectDir::open(&dir).expect("verify the project dir");
+        let path = dir.to_str().expect("utf-8 tempdir");
+        let pty = spawn_in(
+            SpawnOptions {
+                command: Some("printf '%s|%s' \"$0\" one > marker"),
+                cwd: Some(path),
+                env: vec![("SHELL".into(), "/bin/sh".into())],
+                ..SpawnOptions::default()
+            },
+            &verified,
+        )
+        .expect("spawn should succeed");
+        assert_eq!(
+            pty.argv.first().map(|arg| arg.as_os_str()),
+            Some(std::ffi::OsStr::new("/bin/sh")),
+            "the recorded argv is the agent's, not the trampoline's: {:?}",
+            pty.argv
+        );
+        let mut child = pty.child;
+        let status = child.wait().expect("wait should succeed");
+        assert!(status.success(), "the command failed: {status:?}");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("marker")).expect("the command ran in the directory"),
+            "/bin/sh|one",
+            "argv[0] is the command's own first word, as portable-pty sets it"
+        );
+    }
+
     /// PRD #1790 (G2): the launch folder of a prepared start names the
     /// verified directory: the requested path while it still names it;
     /// after a rename-and-replace, the directory's current path (Linux, from
@@ -27315,6 +27982,77 @@ mod spawn_tests {
             status.exit_code(),
             0,
             "child saw DOT_AGENT_DECK_VIA_DAEMON — agent_pty::spawn must scrub it"
+        );
+    }
+
+    /// PRD #1790 stage 3 (audit S4, round-4 S2): a resume request or a
+    /// Start over's fresh-start request in the daemon's own environment
+    /// reaches no spawned agent, whether or not the spawn's `PATH` leads with
+    /// a shim directory (telemetry on or off); a request the spawn itself
+    /// supplies, as a restore or a start over does, does, and a restore does
+    /// not carry an inherited fresh-start request beside its own.
+    #[test]
+    fn spawn_scrubs_an_inherited_resume_request_and_keeps_an_explicit_one() {
+        let _g = ENV_TEST_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let resume = crate::telemetry::shim::RESUME_ENV_KEYS;
+        let fresh = crate::telemetry::shim::FRESH_ENV_KEYS;
+        let keys: Vec<&str> = resume.iter().chain(fresh.iter()).copied().collect();
+        let prior: Vec<Option<String>> = keys.iter().map(|k| std::env::var(k).ok()).collect();
+        // SAFETY: see `ENV_TEST_LOCK` for the threads that exist here. The
+        // prior values are restored before the lock is released.
+        unsafe {
+            for family in [resume, fresh] {
+                std::env::set_var(family[0], "claude");
+                std::env::set_var(family[1], "01234567-89ab-4cde-8fab-0123456789ab");
+                std::env::set_var(family[2], "inherited-token");
+            }
+        }
+        // Exit 1 when any resume variable is set, 2 when any fresh one is,
+        // 3 for both, else 0.
+        let probe = "sh -c 'r=${DOT_AGENT_DECK_RESUME_AGENT:+1}${DOT_AGENT_DECK_RESUME_SESSION:+1}${DOT_AGENT_DECK_RESUME_TOKEN:+1}; f=${DOT_AGENT_DECK_FRESH_AGENT:+1}${DOT_AGENT_DECK_FRESH_SESSION:+1}${DOT_AGENT_DECK_FRESH_TOKEN:+1}; exit $(( ${r:+1}+0 + ${f:+2}+0 ))'";
+        let status_of = |env: Vec<(String, String)>| {
+            let pty = spawn(SpawnOptions {
+                command: Some(probe),
+                env,
+                ..SpawnOptions::default()
+            })
+            .expect("spawn should succeed");
+            let mut child = pty.child;
+            child.wait().expect("wait should succeed").exit_code()
+        };
+        let path = std::env::var("PATH").unwrap_or_default();
+        let shim_path = vec![("PATH".to_string(), format!("/state/telemetry/bin:{path}"))];
+        let without_shim = status_of(Vec::new());
+        let with_shim = status_of(shim_path.clone());
+        let mut restore_env = shim_path.clone();
+        restore_env.push((resume[2].to_string(), "restore-token".to_string()));
+        let restore = status_of(restore_env);
+        let mut start_over_env = shim_path;
+        start_over_env.push((fresh[2].to_string(), "start-over-token".to_string()));
+        let start_over = status_of(start_over_env);
+        unsafe {
+            for (key, value) in keys.iter().zip(prior) {
+                match value {
+                    Some(v) => std::env::set_var(key, v),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+        assert_eq!(
+            without_shim, 0,
+            "telemetry off: an inherited request reached the child"
+        );
+        assert_eq!(
+            with_shim, 0,
+            "telemetry on: an inherited request reached the child"
+        );
+        assert_eq!(
+            restore, 1,
+            "a restore carries its own resume request and no inherited fresh-start one"
+        );
+        assert_eq!(
+            start_over, 2,
+            "a start over carries its own fresh-start request and no inherited resume one"
         );
     }
 

@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 const { invoke } = vi.hoisted(() => ({ invoke: vi.fn(async () => undefined) }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 
-import { writeClipboardText } from "./clipboard";
+import { readClipboardText, writeClipboardText } from "./clipboard";
 
 describe("writeClipboardText", () => {
   afterEach(() => {
@@ -135,5 +135,20 @@ describe("writeClipboardText when writes finish out of order (issue 1705)", () =
     failures.get("B2")!();
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(texts()).toEqual(["A2", "B2", "B2"]);
+  });
+});
+describe("readClipboardText (issue 1964)", () => {
+  afterEach(() => {
+    delete window.__TAURI_INTERNALS__;
+    invoke.mockReset();
+    invoke.mockImplementation(async () => undefined);
+  });
+
+  it("reads the operating system's clipboard through the clipboard plugin", async () => {
+    window.__TAURI_INTERNALS__ = {};
+    invoke.mockImplementation((async () => "update available") as never);
+
+    await expect(readClipboardText()).resolves.toBe("update available");
+    expect(invoke).toHaveBeenCalledWith("plugin:clipboard-manager|read_text");
   });
 });

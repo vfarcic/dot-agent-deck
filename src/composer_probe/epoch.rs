@@ -22,8 +22,10 @@
 //! [`DeckJobId::ring`], Q35-21). One with no job named
 //! ([`Writer::UnnamedDeck`], which only tests write) counts as foreign. Exempt reports
 //! don't move it: a whole focus or SGR mouse report while the agent has that
-//! report mode on (D3), and a whole DA1 or OSC 10/11 reply to a query the
-//! ledger keeps (D3′). A CPR reply is never exempt (OQ3). Whether an op is
+//! report mode on (D3), and a whole DA1, DA2, DECRQM or OSC 10/11 reply to a query the
+//! ledger keeps (D3′), and a whole CPR reply to one too unless it has a
+//! modified F3's shape (`CSI 1 ; m R`, `m` ≥ 2), which OQ3 refused for every
+//! CPR reply until issue #2467 ([`QueryKind::exempt_reply`]). Whether an op is
 //! one whole report is read from the input framing at the op's start, kept
 //! in enqueue order: a withdrawn job leaves that framing ahead of what the
 //! PTY took, which Q35-15/16's physical tracker corrects.
@@ -155,6 +157,17 @@ pub struct InputEpoch {
     owner: Option<DeckJobId>,
     /// `epoch` couldn't advance. Sticky: touched, and nothing applies.
     exhausted: bool,
+    /// Issue #2620: the epoch at which a probe's own read last proved the box
+    /// empty ([`Self::apply`]). Only a probe's read sets it: the reconciles
+    /// that also make a box untouched infer emptiness from what the agent
+    /// reported, they do not read the box.
+    read_empty_at: Option<u64>,
+    /// Issue #2620: what the screen's composer showed on the frame the probe
+    /// behind `read_empty_at` was admitted on ([`Self::bind_read_empty`]),
+    /// `None` when no view was bound to it. The read proves the box empty
+    /// only while the screen still shows exactly that
+    /// ([`Self::read_empty_showing`]).
+    read_empty_shown: Option<crate::doorbell_screen::ComposerShown>,
 }
 
 /// What a probe saw, for [`InputEpoch::apply`] (R3 §3.4).
@@ -217,8 +230,44 @@ impl InputEpoch {
             && !obs.retired;
         if applies {
             self.observed = self.epoch;
+            self.read_empty_at = Some(self.epoch);
+            self.read_empty_shown = None;
         }
         applies
+    }
+
+    /// Issue #2620: bind the empty read [`Self::apply`] just applied to what
+    /// the screen's composer showed on the frame its probe was admitted on.
+    /// Ignored unless that read still stands ([`Self::read_empty`]).
+    pub fn bind_read_empty(&mut self, shown: Option<crate::doorbell_screen::ComposerShown>) {
+        if self.read_empty() {
+            self.read_empty_shown = shown;
+        }
+    }
+
+    /// Issue #2620: whether a probe read the box empty and nothing has entered
+    /// it since: the probe's own byte is still the last op, applied
+    /// ([`Self::apply`]). This is the probe's answer about the input buffer
+    /// itself, which outranks what the screen draws in the box: an agent can
+    /// draw text there that is not input (Claude Code's dim next-prompt
+    /// suggestion), and the screen cannot tell that apart from a draft
+    /// without a measured style.
+    pub fn read_empty(&self) -> bool {
+        !self.exhausted && self.observed == self.epoch && self.read_empty_at == Some(self.epoch)
+    }
+
+    /// Issue #2620: [`Self::read_empty`], on a screen whose composer shows
+    /// `shown`: the read stands and was bound to exactly that view
+    /// ([`Self::bind_read_empty`]). The input epoch alone cannot say the box
+    /// is still what the probe read: an agent can put text into its own box
+    /// (a restored draft) with no input, and its screen then shows something
+    /// else. A read bound to no view proves nothing on a screen that shows
+    /// text; a suggestion that changes to another needs a fresh probe.
+    pub fn read_empty_showing(
+        &self,
+        shown: Option<&crate::doorbell_screen::ComposerShown>,
+    ) -> bool {
+        self.read_empty() && shown.is_some() && self.read_empty_shown.as_ref() == shown
     }
 
     /// PRD #211 (PR #2370 review, Greptile P1): the agent's own report says
@@ -289,7 +338,11 @@ impl ReportModes {
         match report {
             Report::FocusIn | Report::FocusOut => self.focus,
             Report::SgrMouse => self.tracking.is_some() && self.encoding == Some(1006),
-            Report::Cpr { .. } | Report::Da1 | Report::OscColour { .. } => false,
+            Report::Cpr { .. }
+            | Report::Da1
+            | Report::Da2
+            | Report::Decrpm { .. }
+            | Report::OscColour { .. } => false,
         }
     }
 }
@@ -362,19 +415,29 @@ pub(super) fn sync_begin(token: &Token<'_>, csi: &Csi<'_>) -> bool {
         && !token.in_paste
 }
 
-/// A whole CPR or DA1 query.
+/// A whole CPR, DA1, DA2 or private DECRQM query.
 fn csi_query(csi: &Csi<'_>) -> Option<QueryKind> {
-    if !csi.intermediates.is_empty() {
-        return None;
-    }
     let mut params = csi.params();
     let first = params.next().map(|p| (p.value(), p.subparams().count()));
     if params.next().is_some() {
         return None;
     }
+    if csi.intermediates == b"$" {
+        return match (csi.private, csi.final_byte, first) {
+            (Some(b'?'), b'p', Some((Some(mode), 1))) => {
+                let mode = u16::try_from(mode).ok()?;
+                Some(QueryKind::Decrqm { mode })
+            }
+            _ => None,
+        };
+    }
+    if !csi.intermediates.is_empty() {
+        return None;
+    }
     match (csi.private, csi.final_byte, first) {
         (None | Some(b'?'), b'n', Some((Some(6), 1))) => Some(QueryKind::Cpr),
         (None, b'c', None | Some((Some(0), 1))) => Some(QueryKind::Da1),
+        (Some(b'>'), b'c', None | Some((Some(0), 1))) => Some(QueryKind::Da2),
         _ => None,
     }
 }
@@ -612,7 +675,7 @@ impl std::fmt::Debug for Recheck {
 
 /// Q35-21 (A-20d-1a): an `Armed` empty read's settlement, decided under R6
 /// and waiting for a keymap read taken after it ([`Live::parked`]).
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Parked {
     ticket: u64,
     probe: Probe,
@@ -635,11 +698,19 @@ struct Credit {
     drained: Option<Instant>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Probe {
     number: u64,
     job: DeckJobId,
     e0: Option<u64>,
+    /// Issue #2620: what the screen's composer showed on the frame the probe
+    /// was admitted on ([`GenerationInput::segment_shown`]), bound to its
+    /// empty read when that applies only if the frame it applies on shows
+    /// the same ([`bound_view`]).
+    shown: Option<crate::doorbell_screen::ComposerShown>,
+    /// The agent type `shown` was read for, which the frame the read
+    /// applies on is read for too.
+    agent: Option<crate::event::AgentType>,
 }
 
 /// What a probe's settlement did to the schedule and the epoch (Q35-20).
@@ -938,7 +1009,12 @@ impl Live {
                     wake();
                 }
             }
-            (Some(Decision::Armed), Some(true)) if claim_mine => self.apply_empty(epoch, probe),
+            // Applied here, with no frame read since the decision, the read
+            // binds no view ([`bound_view`]); every production generation
+            // with segments re-reads its keymap at settlement, the arm above.
+            (Some(Decision::Armed), Some(true)) if claim_mine => {
+                self.apply_empty(epoch, probe, None)
+            }
             // Q147b: the read is of the box as the probe's own byte found
             // it. An op entering the input after that byte (a person's key
             // held behind the check, or typed after it) isn't in it, so the
@@ -969,24 +1045,63 @@ impl Live {
     }
 }
 
+/// Issue #2620: the composer view an empty read is bound to, from `admitted`,
+/// what the screen showed on the frame its probe was admitted on, and
+/// `applied`, what it shows on a frame read after the read was decided:
+/// `admitted` only when the two are the same view. An agent can empty its
+/// box itself between the admission frame and its read of the probe's byte
+/// (the deck cannot tell output before the agent read that byte from output
+/// after it) and later put the same draft back with no input: the read was
+/// then of a box the screen did not show, and a view bound from the
+/// admission frame alone would let a press be typed into the restored draft.
+/// A frame that shows anything else, or no composer, or no frame at all,
+/// binds nothing: the read proves nothing about a screen showing text, and
+/// the next admission asks a probe again. Equal views at both frames do not
+/// prove the composer stayed unchanged in between: a draft emptied and put
+/// back before the read applies is not seen.
+pub fn bound_view(
+    admitted: Option<crate::doorbell_screen::ComposerShown>,
+    applied: Option<&crate::doorbell_screen::ComposerShown>,
+) -> Option<crate::doorbell_screen::ComposerShown> {
+    admitted.filter(|shown| Some(shown) == applied)
+}
+
 impl Live {
     /// An empty read the deck may apply: the epoch's apply rule (R3 §3.4),
     /// which refuses a read the epoch has moved past, then the schedule's
-    /// empty.
-    fn apply_empty(&mut self, epoch: &mut InputEpoch, probe: Probe) {
+    /// empty. Issue #2620: an applied read is bound to the view its probe
+    /// was admitted on only when `frame`, read after its decision, shows the
+    /// same ([`bound_view`]).
+    fn apply_empty(
+        &mut self,
+        epoch: &mut InputEpoch,
+        probe: Probe,
+        frame: Option<&crate::doorbell_screen::Grid>,
+    ) {
+        let mut bound = false;
         let applied = probe.e0.map(|e0| {
-            epoch.apply(&Observation {
+            let applied = epoch.apply(&Observation {
                 probe: probe.job,
                 admitted_at: e0,
                 read_empty: true,
                 retired: false,
-            })
+            });
+            if applied {
+                let now = frame.and_then(|grid| {
+                    crate::doorbell_screen::ComposerShown::of(probe.agent.as_ref(), grid)
+                });
+                let view = bound_view(probe.shown.clone(), now.as_ref());
+                bound = view.is_some();
+                epoch.bind_read_empty(view);
+            }
+            applied
         });
         tracing::debug!(
             target: "composer_probe",
             number = probe.number,
             e0 = ?probe.e0,
             ?applied,
+            bound,
             epoch = epoch.epoch(),
             observed = epoch.observed(),
             last_foreign = epoch.last_foreign(),
@@ -1029,7 +1144,7 @@ fn plan_locked(state: &mut State, writer: Writer, bytes: &[u8], plan: Option<Pla
     };
     let exempt = whole.filter(|&report| {
         state.modes.enabled(report)
-            || QueryKind::answered_by(report).is_some_and(|k| state.ledger.exempts(k))
+            || QueryKind::exempt_reply(report).is_some_and(|k| state.ledger.exempts(k))
     });
     // A person's keys and a voice answer's are the planner's; the deck's own
     // bytes open no segment and are never native.
@@ -1361,7 +1476,7 @@ impl GenerationInput {
         // A retired generation's ledger is empty, so nothing passes.
         let mut guard = self.state.lock_recovering();
         let passes = whole_report(&guard.framing, bytes)
-            .and_then(QueryKind::answered_by)
+            .and_then(QueryKind::exempt_reply)
             .is_some_and(|kind| guard.ledger.passes_ahead(kind, trigger));
         if passes {
             let accepted = enqueue_locked(&mut guard, writer, bytes);
@@ -1760,6 +1875,41 @@ impl GenerationInput {
         self.state.lock_recovering().epoch.touched()
     }
 
+    /// Issue #2620: [`InputEpoch::read_empty`] now.
+    pub fn read_empty(&self) -> bool {
+        self.state.lock_recovering().epoch.read_empty()
+    }
+
+    /// Issue #2620: [`InputEpoch::read_empty_showing`] now.
+    pub fn read_empty_showing(
+        &self,
+        shown: Option<&crate::doorbell_screen::ComposerShown>,
+    ) -> bool {
+        self.state.lock_recovering().epoch.read_empty_showing(shown)
+    }
+
+    /// Issue #2620: what the screen's composer showed on the frame probe
+    /// `number` was admitted on, read for `agent`, which its empty read is
+    /// bound to when it applies on a frame that shows the same
+    /// ([`bound_view`], [`InputEpoch::bind_read_empty`]). Set before the
+    /// probe is queued; a probe no longer open is left alone.
+    pub fn segment_shown(
+        &self,
+        number: u64,
+        shown: Option<crate::doorbell_screen::ComposerShown>,
+        agent: Option<crate::event::AgentType>,
+    ) {
+        let mut state = self.state.lock_recovering();
+        if let Some(probe) = state
+            .live
+            .as_mut()
+            .and_then(|live| live.probes.iter_mut().find(|p| p.number == number))
+        {
+            probe.shown = shown;
+            probe.agent = agent;
+        }
+    }
+
     /// PRD #1666 part 3 (Q35-20): attach the generation's segments, which
     /// wait for `agent`'s return path, beside its records. Once, after the
     /// records, and never after retirement.
@@ -1838,11 +1988,14 @@ impl GenerationInput {
     /// apply rule, then the schedule's empty); held, it is a failed check,
     /// counted unless the probe's lapse was counted already (R-D-U2-02).
     /// A read parked after `through` waits for a re-read of its own. How
-    /// many settled.
+    /// many settled. Issue #2620: `frame` is the screen read with the keymap,
+    /// after every one of them parked, which a read that applies is bound
+    /// against ([`bound_view`]).
     pub fn settle_keymap_recheck(
         &self,
         through: u64,
         keymap: Result<(), super::keymap::Hold>,
+        frame: Option<&crate::doorbell_screen::Grid>,
         now: Instant,
     ) -> usize {
         let mut guard = self.state.lock_recovering();
@@ -1856,7 +2009,8 @@ impl GenerationInput {
         let (due, waiting): (Vec<Parked>, Vec<Parked>) =
             live.parked.drain(..).partition(|p| p.ticket <= through);
         live.parked = waiting;
-        for parked in &due {
+        let settled = due.len();
+        for parked in due {
             let probe = parked.probe;
             tracing::debug!(
                 target: "composer_probe",
@@ -1866,12 +2020,12 @@ impl GenerationInput {
                 "empty read settled after its keymap re-read"
             );
             match keymap {
-                Ok(()) => live.apply_empty(&mut state.epoch, probe),
+                Ok(()) => live.apply_empty(&mut state.epoch, probe, frame),
                 Err(_) if live.lapse_counted == Some(probe.number) => {}
                 Err(_) => live.schedule.failed(now),
             }
         }
-        due.len()
+        settled
     }
 
     /// Whether the generation has segments attached (and hasn't retired).
@@ -2180,6 +2334,8 @@ impl GenerationInput {
             number,
             job,
             e0: None,
+            shown: None,
+            agent: None,
         });
         // A superseded lapsed probe's ending.
         for ended in live.segments.take_ended() {
@@ -3282,6 +3438,8 @@ mod tests {
             last_foreign: 0,
             owner: None,
             exhausted: false,
+            read_empty_at: None,
+            read_empty_shown: None,
         };
         assert_eq!(e.record(Some(probe)), u64::MAX);
         assert!(!e.exhausted);
@@ -3293,6 +3451,134 @@ mod tests {
             read_empty: true,
             retired: false,
         }));
+    }
+
+    /// Scenario: Settle a probe that read a new box empty, then let a person's key and an agent's submit report move and reconcile the box, then settle a probe that read it non-empty. Only the probe's own empty read, still the last op, says the box itself is empty; an untouched box no probe read, a reconcile, and a non-empty read do not.
+    #[spec("fleet-view/typed/021")]
+    #[test]
+    fn typed_021_only_a_probe_read_says_the_box_itself_is_empty() {
+        let mut e = InputEpoch::default();
+        assert!(!e.touched() && !e.read_empty(), "no probe read a new box");
+        let probe = DeckJobId(1);
+        let at = e.epoch();
+        e.record(Some(probe));
+        assert!(e.apply(&Observation {
+            probe,
+            admitted_at: at,
+            read_empty: true,
+            retired: false,
+        }));
+        assert!(!e.touched() && e.read_empty(), "the probe read it empty");
+        let key = e.record(None);
+        assert!(e.touched() && !e.read_empty(), "a key entered since");
+        assert!(e.reconcile_last_foreign(key));
+        assert!(
+            !e.touched() && !e.read_empty(),
+            "a reconcile infers the box is empty, it does not read it"
+        );
+        let probe = DeckJobId(2);
+        let at = e.epoch();
+        e.record(Some(probe));
+        assert!(!e.apply(&Observation {
+            probe,
+            admitted_at: at,
+            read_empty: false,
+            retired: false,
+        }));
+        assert!(
+            e.touched() && !e.read_empty(),
+            "the probe read it non-empty"
+        );
+    }
+
+    /// Scenario: Settle a probe that read the box empty while the screen's composer showed a dim suggestion, then ask whether the read stands for screens that show the same suggestion, a restored draft in the box, another suggestion, or no composer. Only the view the probe was admitted on keeps the read; a read bound to no view proves nothing about a screen that shows text.
+    #[spec("fleet-view/typed/021")]
+    #[test]
+    fn typed_021_an_empty_read_stands_only_for_the_view_it_was_bound_to() {
+        use crate::doorbell_screen::ComposerShown;
+        let suggestion = ComposerShown::for_test("Delete the file", true, false);
+        let draft = ComposerShown::for_test("USER-RESTORED-DRAFT", false, false);
+        let same_text_not_dim = ComposerShown::for_test("Delete the file", false, false);
+        let other = ComposerShown::for_test("Run the tests", true, false);
+        let mut e = InputEpoch::default();
+        let probe = DeckJobId(1);
+        let at = e.epoch();
+        e.record(Some(probe));
+        assert!(e.apply(&Observation {
+            probe,
+            admitted_at: at,
+            read_empty: true,
+            retired: false,
+        }));
+        assert!(
+            e.read_empty() && !e.read_empty_showing(Some(&suggestion)),
+            "a read bound to no view proves nothing about a screen that shows text"
+        );
+        e.bind_read_empty(Some(suggestion.clone()));
+        assert!(e.read_empty_showing(Some(&suggestion)), "the same view");
+        for (shown, why) in [
+            (Some(&draft), "a restored draft"),
+            (Some(&same_text_not_dim), "the same text, no longer dim"),
+            (Some(&other), "another suggestion"),
+            (None, "no composer"),
+        ] {
+            assert!(
+                e.read_empty() && !e.read_empty_showing(shown),
+                "{why}: the input epoch still says untouched, the view does not"
+            );
+        }
+        e.record(None);
+        assert!(
+            !e.read_empty_showing(Some(&suggestion)),
+            "a key entered since"
+        );
+        e.bind_read_empty(Some(suggestion.clone()));
+        assert!(
+            !e.read_empty_showing(Some(&suggestion)),
+            "a bind with no standing read binds nothing"
+        );
+    }
+
+    /// Scenario: A probe is admitted while the composer shows a draft, the agent empties its box before reading the check so the probe reads it empty, and the read applies while the screen shows the empty box; later the agent puts the same draft back. The read binds no view, so it proves nothing about the restored draft, while a dim suggestion still on screen when the read applies stays bound.
+    #[spec("fleet-view/typed/021")]
+    #[test]
+    fn typed_021_an_empty_read_binds_only_a_view_the_frame_it_applies_on_still_shows() {
+        use crate::doorbell_screen::ComposerShown;
+        let draft = ComposerShown::for_test("USER-DRAFT", false, false);
+        let emptied = ComposerShown::for_test("", false, false);
+        let suggestion = ComposerShown::for_test("Delete the file", true, false);
+        assert_eq!(
+            bound_view(Some(suggestion.clone()), Some(&suggestion)),
+            Some(suggestion.clone()),
+            "the same suggestion before and after the check"
+        );
+        for (applied, why) in [
+            (Some(&emptied), "the box the agent emptied"),
+            (Some(&suggestion), "another view"),
+            (None, "no composer, or no Clean frame"),
+        ] {
+            assert_eq!(bound_view(Some(draft.clone()), applied), None, "{why}");
+        }
+        assert_eq!(
+            bound_view(None, Some(&draft)),
+            None,
+            "nothing recorded at admission"
+        );
+        let mut e = InputEpoch::default();
+        let probe = DeckJobId(1);
+        let at = e.epoch();
+        e.record(Some(probe));
+        assert!(e.apply(&Observation {
+            probe,
+            admitted_at: at,
+            read_empty: true,
+            retired: false,
+        }));
+        e.bind_read_empty(bound_view(Some(draft.clone()), Some(&emptied)));
+        assert!(
+            e.read_empty() && !e.read_empty_showing(Some(&draft)),
+            "the same draft put back: the input epoch still says untouched, the binding does not"
+        );
     }
 
     /// Scenario: Hand the output classifier the exact `?2026h` token read outside and inside a bracketed paste, which the output grammar never reports but the marker grammar excludes. Only the token outside a paste is a frame.
@@ -3440,6 +3726,8 @@ mod tests {
                     number: 0,
                     job: DeckJobId(0),
                     e0: None,
+                    shown: None,
+                    agent: None,
                 },
             });
         }
@@ -3449,7 +3737,7 @@ mod tests {
             "no lapse retry while an empty read is parked"
         );
         let through = input.keymap_recheck_due().expect("parked");
-        input.settle_keymap_recheck(through, Ok(()), later);
+        input.settle_keymap_recheck(through, Ok(()), None, later);
         assert!(!input.settling());
         assert!(input.lapse_due(0, later), "due again once it settled");
     }
@@ -3597,6 +3885,8 @@ mod tests {
                 number,
                 job: DeckJobId(number),
                 e0: None,
+                shown: None,
+                agent: None,
             });
             live.reads.push_back((key, BoxRead::Empty));
             live.settle_probe(epoch, records, (number, key, Some(Decision::Armed)), now);
@@ -3624,14 +3914,14 @@ mod tests {
         // The second parks while the first re-read is reading the keymap.
         settle_empty(&input, 2);
         assert_eq!(wakes.load(Ordering::SeqCst), 2);
-        assert_eq!(input.settle_keymap_recheck(through, Ok(()), now), 1);
+        assert_eq!(input.settle_keymap_recheck(through, Ok(()), None, now), 1);
         assert_eq!(failures(&input), 0, "the first applied");
         assert!(input.settling(), "the second waits for its own re-read");
         assert!(!input.probe_due(now));
         let second = input.keymap_recheck_due().expect("the second");
         assert!(second > through);
         assert_eq!(
-            input.settle_keymap_recheck(second, Err(KeymapHold::Changed), now),
+            input.settle_keymap_recheck(second, Err(KeymapHold::Changed), None, now),
             1
         );
         assert_eq!(failures(&input), 1, "a held keymap is a failed check");
@@ -3643,7 +3933,7 @@ mod tests {
         let through = input.keymap_recheck_due().expect("parked");
         input.retire();
         assert_eq!(
-            input.settle_keymap_recheck(through, Ok(()), now),
+            input.settle_keymap_recheck(through, Ok(()), None, now),
             0,
             "a retired generation's parked read settles nothing"
         );

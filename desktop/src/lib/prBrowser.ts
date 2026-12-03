@@ -148,3 +148,14 @@ export type CardReferenceTarget = { deckId: string; instanceId: string; cardKey:
  * elsewhere, where a card's reference badge opens nothing.
  */
 export const OpenCardReference = createContext<((target: CardReferenceTarget) => string | undefined) | undefined>(undefined);
+
+/**
+ * Issue #2616 — an issue, pull request or default branch CI a dispatcher's
+ * Fleet view names, at the address the deck checked: the dispatcher's deck,
+ * pane and agent, and the component the view names it with. The shell opens
+ * it only while that dispatcher's listing still holds that checked fact.
+ */
+export type FleetReferenceTarget = { deckId: string; dispatcherPaneId: string; agentId: string; componentId: string; kind: "pull_request" | "issue" | "main_ci"; number?: number; url: string };
+
+/** Issue #2616 — open a {@link FleetReferenceTarget} in the in-app browser. Provided by the shell, which owns the browser; answers `undefined` when it opened, or why not. */
+export const OpenFleetReference = createContext<((target: FleetReferenceTarget) => string | undefined) | undefined>(undefined);

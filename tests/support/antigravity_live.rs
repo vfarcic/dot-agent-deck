@@ -13,7 +13,7 @@ pub fn antigravity_test_model() -> String {
     std::env::var("DOT_AGENT_DECK_ANTIGRAVITY_TEST_MODEL")
         .ok()
         .filter(|s| !s.trim().is_empty())
-        .unwrap_or_else(|| "gemini-3.8-flash-low".into())
+        .unwrap_or_else(|| "gemini-4-hydrogen-low".into())
 }
 
 fn host_token() -> PathBuf {

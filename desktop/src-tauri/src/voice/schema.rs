@@ -49,8 +49,8 @@ pub const TOOL_NAME: &str = "run_deck_action";
 /// bare *"go back"* fits `close_agent_view` on the agent screen and `open_deck`
 /// on the overview, and both rows' descriptions say so for their own screen.
 ///
-/// `claude-haiku-4-5` read those qualifiers. `gpt-5-mini` — the default since
-/// PRD #802's one-key work — read the instruction literally and answered
+/// `claude-haiku-4-5` read those qualifiers. `gpt-5-mini` — the default from
+/// PRD #802's one-key work until issue #1820 — read the instruction literally and answered
 /// `open_deck` on the agent screen in **seven of eight** measured runs, which
 /// the `close-agent-view-back` fixture caught. With the tie-break it failed
 /// once in six, and the Anthropic preset was re-measured across it and did not
@@ -168,7 +168,9 @@ pub const TOOL_INSTRUCTIONS: &str = "Pick the Agent Deck action the user asked f
     `new_agent_form`, when present, is the New \
     agent dialog's form: `modes` are the Mode chips it offers and `agent_types` \
     the agents whose default command it can put in Command, and a `mode_ref` or `agent_type_ref` param \
-    names one of THOSE. \
+    names one of THOSE. An utterance that is only one of those `modes` \
+    chooses that chip (`choose_mode`), even when an agent could be called the same: the form is what \
+    the user is looking at. \
     `orchestrations` lists the orchestrations among those agents by `title`, with \
     their roles; an `orchestration_ref` param names one of them. When the user refers to a daemon, a directory or an \
     orchestration by its position or by what kind of thing it is rather than by a \
@@ -179,7 +181,7 @@ pub const TOOL_INSTRUCTIONS: &str = "Pick the Agent Deck action the user asked f
     stopping. An action that stops something only ASKS: the app shows a \
     confirmation and the user confirms by hand, so pick it whenever the user \
     asked to stop, however urgently. A request to start something — launch, start, \
-    create, run — is answered by an action that starts or opens it, however urgently it is said. Write no prose; the app writes what the \
+    create, run, begin, kick off, execute — is answered by an action that starts or opens it, however urgently it is said. Write no prose; the app writes what the \
     user reads.";
 
 /// The description of the answer's `steps` field (PRD #1184): how to answer
@@ -399,8 +401,143 @@ pub fn tool_schema(table: &CommandTable, screen: Screen) -> Value {
     })
 }
 
+/// PR #2491 (2026-11-25) — the rows whose meaning the agent dashboard's state
+/// changes, and what each is told about it while the dashboard is declared.
+const NEEDS_YOU_ROW: &str = "filter_needs_you_cards";
+const OVERVIEW_MODE_ROW: &str = "set_overview_mode";
+const CLEAR_DASHBOARD_FILTER_ROW: &str = "clear_dashboard_filter";
+
+/// PR #2491 (2026-11-25) — with the agent dashboard declared, each row whose
+/// meaning its state changes ends with a sentence saying what that state is
+/// right now and what the words it shares with another row therefore mean.
+///
+/// **Why on the rows and not only beside them.** With the state only as
+/// `dashboard` beside the table ([`super::prompt::commands_state`]), the
+/// model still read "show all cards" said with Needs you only on as
+/// `set_overview_mode` in 5 of 5 runs on the Table view, and "show every
+/// agent" as `clear_dashboard_filter` in 5 of 5 (2026-11-25, the shipping
+/// model): it reads a row's own description more than a field after the
+/// table. The sentences are the app's own words about its own state, so they
+/// travel in the trusted table like the `callable` flags.
+pub fn annotate_dashboard(
+    commands: &mut [AnnotatedCommand],
+    dashboard: Option<&super::VoiceDashboard>,
+) {
+    let Some(dashboard) = dashboard else { return };
+    for command in commands.iter_mut() {
+        let note = match (
+            command.id.as_str(),
+            dashboard.needs_you_only,
+            dashboard.view,
+        ) {
+            (NEEDS_YOU_ROW, true, _) => Some(
+                "RIGHT NOW Needs you only is ON: the dashboard lists only the agents that need the \
+                 user. So \"show all cards\", \"show all\", \"show every card\" and \"show every \
+                 agent\" are THIS row with `needs_you` = \"off\", whichever view shows.",
+            ),
+            (OVERVIEW_MODE_ROW, true, _) => Some(
+                "RIGHT NOW Needs you only is ON. So \"show all cards\", \"show every card\" and \
+                 \"show all\" are NOT this row: they are `filter_needs_you_cards` with `needs_you` = \
+                 \"off\". Only words that name a view without asking for all of them (\"show the \
+                 cards\", \"switch to cards\", \"show the table\") are this row.",
+            ),
+            (OVERVIEW_MODE_ROW, false, super::DashboardView::Table) => Some(
+                "RIGHT NOW the Table view shows and Needs you only is off. So \"show all cards\" is \
+                 THIS row with `view` = \"cards\".",
+            ),
+            (CLEAR_DASHBOARD_FILTER_ROW, true, _) => Some(
+                "RIGHT NOW Needs you only is ON. So \"show every agent\", \"show all\" and \"show \
+                 all cards\" are NOT this row: they are `filter_needs_you_cards` with `needs_you` = \
+                 \"off\".",
+            ),
+            _ => None,
+        };
+        if let Some(note) = note {
+            command.description = format!("{}\n\n{note}", command.description);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    /// Scenario: with the agent dashboard declared with Needs you only on, the
+    /// Needs you only row says "show all cards", "show all" and "show every
+    /// agent" are it with "off", and the view row and the clear-filter row
+    /// say those words are not theirs; with it off on the Table view, the
+    /// view row says "show all cards" is it; with nothing declared, no row
+    /// changes (PR #2491, 2026-11-25: `desktop/agent-cards/120`).
+    #[test]
+    fn schema_annotate_dashboard_tells_the_three_rows_what_the_state_means() {
+        use crate::voice::{DashboardView, VoiceDashboard};
+        let table = crate::voice::table::table();
+        let plain = annotate(table, Screen::Overview);
+        let description = |commands: &[AnnotatedCommand], id: &str| {
+            commands
+                .iter()
+                .find(|command| command.id == id)
+                .expect(id)
+                .description
+                .clone()
+        };
+        let mut undeclared = plain.clone();
+        annotate_dashboard(&mut undeclared, None);
+        assert_eq!(undeclared, plain);
+
+        let mut on = plain.clone();
+        annotate_dashboard(
+            &mut on,
+            Some(&VoiceDashboard {
+                view: DashboardView::Table,
+                needs_you_only: true,
+            }),
+        );
+        let needs_you = description(&on, "filter_needs_you_cards");
+        assert!(
+            needs_you.ends_with("are THIS row with `needs_you` = \"off\", whichever view shows."),
+            "{needs_you}"
+        );
+        assert!(needs_you.contains("\"show every agent\""), "{needs_you}");
+        assert!(
+            description(&on, "set_overview_mode")
+                .contains("RIGHT NOW Needs you only is ON. So \"show all cards\"")
+        );
+        assert!(description(&on, "clear_dashboard_filter").contains(
+            "\"show every agent\", \"show all\" and \"show all cards\" are NOT this row"
+        ));
+        let changed = on
+            .iter()
+            .zip(&plain)
+            .filter(|(after, before)| after.description != before.description)
+            .count();
+        assert_eq!(changed, 3, "only the three rows change");
+
+        let mut off = plain.clone();
+        annotate_dashboard(
+            &mut off,
+            Some(&VoiceDashboard {
+                view: DashboardView::Table,
+                needs_you_only: false,
+            }),
+        );
+        assert!(
+            description(&off, "set_overview_mode")
+                .ends_with("So \"show all cards\" is THIS row with `view` = \"cards\".")
+        );
+        assert_eq!(
+            description(&off, "filter_needs_you_cards"),
+            description(&plain, "filter_needs_you_cards")
+        );
+        let mut cards_off = plain.clone();
+        annotate_dashboard(
+            &mut cards_off,
+            Some(&VoiceDashboard {
+                view: DashboardView::Cards,
+                needs_you_only: false,
+            }),
+        );
+        assert_eq!(cards_off, plain);
+    }
+
     use super::*;
     use crate::voice::table::{CommandTable, table};
 
@@ -430,6 +567,7 @@ mod tests {
                 "show_interrupted_reports".to_string(),
                 "next_interrupted_reports".to_string(),
                 "previous_interrupted_reports".to_string(),
+                "restore_interrupted".to_string(),
                 "switch_deck".to_string(),
                 "voice_off".to_string(),
                 "list_commands".to_string(),
@@ -466,6 +604,7 @@ mod tests {
                 "start_new_agent".to_string(),
                 "discard_new_agent".to_string(),
                 "approve_project_commands".to_string(),
+                "show_approval_request".to_string(),
                 "star_repo".to_string(),
                 "remind_star_later".to_string(),
                 "dismiss_star_prompt".to_string(),
@@ -477,18 +616,52 @@ mod tests {
                 "retry_inbox_message".to_string(),
                 "cancel_inbox_message".to_string(),
                 "set_overview_mode".to_string(),
+                "refresh_fleet_view".to_string(),
+                "press_fleet_control".to_string(),
+                "send_fleet_control_again".to_string(),
+                "press_fleet_control_again".to_string(),
+                "dismiss_fleet_uncertain".to_string(),
+                "pick_fleet_choice".to_string(),
+                "unpick_fleet_choice".to_string(),
+                "clear_fleet_choice".to_string(),
+                "message_fleet_dispatcher".to_string(),
+                "restore_fleet_message".to_string(),
+                "dismiss_fleet_message_warning".to_string(),
+                "cancel_fleet_press".to_string(),
+                "check_fleet_message_again".to_string(),
+                "send_fleet_message_again".to_string(),
+                "open_fleet_reference".to_string(),
+                "toggle_fleet_item".to_string(),
                 "show_agent_card".to_string(),
                 "next_agent_card".to_string(),
                 "previous_agent_card".to_string(),
                 "next_needs_you_card".to_string(),
                 "filter_needs_you_cards".to_string(),
-                "close_agent_card".to_string(),
+                "show_card_tab".to_string(),
+                "show_terminal_tab".to_string(),
                 "open_card_tree".to_string(),
                 "close_card_tree".to_string(),
                 "open_card_pull_request".to_string(),
                 "open_card_issue".to_string(),
                 "run_card_action".to_string(),
-                "reply_to_agent_card".to_string(),
+                "cancel_card_press".to_string(),
+                "run_card_action_batch".to_string(),
+                "select_agent_card".to_string(),
+                "unselect_agent_card".to_string(),
+                "clear_card_selection".to_string(),
+                "run_card_action_on_selection".to_string(),
+                "open_card_actions_editor".to_string(),
+                "add_card_action".to_string(),
+                "edit_card_action".to_string(),
+                "remove_card_action".to_string(),
+                "refresh_card_actions".to_string(),
+                "choose_card_action_icon".to_string(),
+                "ask_before_sending_card_action".to_string(),
+                "send_card_action_without_asking".to_string(),
+                "offer_card_action_on_every_card".to_string(),
+                "offer_card_action_when_agents_choose".to_string(),
+                "show_card_action_on_the_card".to_string(),
+                "show_card_action_only_in_the_card_tab".to_string(),
                 "none".to_string(),
             ]
         );
@@ -556,6 +729,7 @@ mod tests {
                 "show_interrupted_reports",
                 "next_interrupted_reports",
                 "previous_interrupted_reports",
+                "restore_interrupted",
                 "switch_deck",
                 "voice_off",
                 "list_commands",
@@ -592,6 +766,7 @@ mod tests {
                 "start_new_agent",
                 "discard_new_agent",
                 "approve_project_commands",
+                "show_approval_request",
                 "star_repo",
                 "remind_star_later",
                 "dismiss_star_prompt",
@@ -603,18 +778,52 @@ mod tests {
                 "retry_inbox_message",
                 "cancel_inbox_message",
                 "set_overview_mode",
+                "refresh_fleet_view",
+                "press_fleet_control",
+                "send_fleet_control_again",
+                "press_fleet_control_again",
+                "dismiss_fleet_uncertain",
+                "pick_fleet_choice",
+                "unpick_fleet_choice",
+                "clear_fleet_choice",
+                "message_fleet_dispatcher",
+                "restore_fleet_message",
+                "dismiss_fleet_message_warning",
+                "cancel_fleet_press",
+                "check_fleet_message_again",
+                "send_fleet_message_again",
+                "open_fleet_reference",
+                "toggle_fleet_item",
                 "show_agent_card",
                 "next_agent_card",
                 "previous_agent_card",
                 "next_needs_you_card",
                 "filter_needs_you_cards",
-                "close_agent_card",
+                "show_card_tab",
+                "show_terminal_tab",
                 "open_card_tree",
                 "close_card_tree",
                 "open_card_pull_request",
                 "open_card_issue",
                 "run_card_action",
-                "reply_to_agent_card",
+                "cancel_card_press",
+                "run_card_action_batch",
+                "select_agent_card",
+                "unselect_agent_card",
+                "clear_card_selection",
+                "run_card_action_on_selection",
+                "open_card_actions_editor",
+                "add_card_action",
+                "edit_card_action",
+                "remove_card_action",
+                "refresh_card_actions",
+                "choose_card_action_icon",
+                "ask_before_sending_card_action",
+                "send_card_action_without_asking",
+                "offer_card_action_on_every_card",
+                "offer_card_action_when_agents_choose",
+                "show_card_action_on_the_card",
+                "show_card_action_only_in_the_card_tab",
                 "none"
             ]
         );
@@ -792,6 +1001,7 @@ mod tests {
                 ("show_interrupted_reports".to_string(), false),
                 ("next_interrupted_reports".to_string(), false),
                 ("previous_interrupted_reports".to_string(), false),
+                ("restore_interrupted".to_string(), false),
                 ("switch_deck".to_string(), true),
                 ("voice_off".to_string(), true),
                 ("list_commands".to_string(), true),
@@ -837,6 +1047,9 @@ mod tests {
                 // PRD #1885: callable where its dialog opens; the app answers
                 // that nothing is waiting when no review is open.
                 ("approve_project_commands".to_string(), true),
+                // Issue #2511: the "approval waiting" marker's click; the app
+                // answers that none is waiting when none is.
+                ("show_approval_request".to_string(), true),
                 // PRD #2174: the star reminder's buttons, on every screen the
                 // app opens on; the app answers that it is not showing.
                 ("star_repo".to_string(), true),
@@ -851,18 +1064,52 @@ mod tests {
                 ("retry_inbox_message".to_string(), true),
                 ("cancel_inbox_message".to_string(), true),
                 ("set_overview_mode".to_string(), false),
+                ("refresh_fleet_view".to_string(), false),
+                ("press_fleet_control".to_string(), false),
+                ("send_fleet_control_again".to_string(), false),
+                ("press_fleet_control_again".to_string(), false),
+                ("dismiss_fleet_uncertain".to_string(), false),
+                ("pick_fleet_choice".to_string(), false),
+                ("unpick_fleet_choice".to_string(), false),
+                ("clear_fleet_choice".to_string(), false),
+                ("message_fleet_dispatcher".to_string(), false),
+                ("restore_fleet_message".to_string(), false),
+                ("dismiss_fleet_message_warning".to_string(), false),
+                ("cancel_fleet_press".to_string(), false),
+                ("check_fleet_message_again".to_string(), false),
+                ("send_fleet_message_again".to_string(), false),
+                ("open_fleet_reference".to_string(), false),
+                ("toggle_fleet_item".to_string(), false),
                 ("show_agent_card".to_string(), false),
                 ("next_agent_card".to_string(), false),
                 ("previous_agent_card".to_string(), false),
                 ("next_needs_you_card".to_string(), false),
                 ("filter_needs_you_cards".to_string(), false),
-                ("close_agent_card".to_string(), false),
+                ("show_card_tab".to_string(), false),
+                ("show_terminal_tab".to_string(), false),
                 ("open_card_tree".to_string(), false),
                 ("close_card_tree".to_string(), false),
                 ("open_card_pull_request".to_string(), false),
                 ("open_card_issue".to_string(), false),
                 ("run_card_action".to_string(), false),
-                ("reply_to_agent_card".to_string(), false),
+                ("cancel_card_press".to_string(), false),
+                ("run_card_action_batch".to_string(), false),
+                ("select_agent_card".to_string(), false),
+                ("unselect_agent_card".to_string(), false),
+                ("clear_card_selection".to_string(), false),
+                ("run_card_action_on_selection".to_string(), false),
+                ("open_card_actions_editor".to_string(), false),
+                ("add_card_action".to_string(), false),
+                ("edit_card_action".to_string(), false),
+                ("remove_card_action".to_string(), false),
+                ("refresh_card_actions".to_string(), false),
+                ("choose_card_action_icon".to_string(), false),
+                ("ask_before_sending_card_action".to_string(), false),
+                ("send_card_action_without_asking".to_string(), false),
+                ("offer_card_action_on_every_card".to_string(), false),
+                ("offer_card_action_when_agents_choose".to_string(), false),
+                ("show_card_action_on_the_card".to_string(), false),
+                ("show_card_action_only_in_the_card_tab".to_string(), false),
             ]
         );
         assert_eq!(
@@ -887,6 +1134,7 @@ mod tests {
                 ("show_interrupted_reports".to_string(), true),
                 ("next_interrupted_reports".to_string(), true),
                 ("previous_interrupted_reports".to_string(), true),
+                ("restore_interrupted".to_string(), true),
                 ("switch_deck".to_string(), true),
                 // Callable everywhere: stopping must never be unavailable,
                 // and neither must the phrase that lists what can be said.
@@ -930,6 +1178,9 @@ mod tests {
                 ("start_new_agent".to_string(), false),
                 ("discard_new_agent".to_string(), false),
                 ("approve_project_commands".to_string(), true),
+                // Issue #2511: the "approval waiting" marker's click; the app
+                // answers that none is waiting when none is.
+                ("show_approval_request".to_string(), true),
                 // PRD #2174: the star reminder's buttons, on every screen the
                 // app opens on; the app answers that it is not showing.
                 ("star_repo".to_string(), true),
@@ -947,18 +1198,52 @@ mod tests {
                 ("cancel_inbox_message".to_string(), false),
                 // PRD #2374: the agent cards, on the dashboard only.
                 ("set_overview_mode".to_string(), true),
+                ("refresh_fleet_view".to_string(), true),
+                ("press_fleet_control".to_string(), true),
+                ("send_fleet_control_again".to_string(), true),
+                ("press_fleet_control_again".to_string(), true),
+                ("dismiss_fleet_uncertain".to_string(), true),
+                ("pick_fleet_choice".to_string(), true),
+                ("unpick_fleet_choice".to_string(), true),
+                ("clear_fleet_choice".to_string(), true),
+                ("message_fleet_dispatcher".to_string(), true),
+                ("restore_fleet_message".to_string(), true),
+                ("dismiss_fleet_message_warning".to_string(), true),
+                ("cancel_fleet_press".to_string(), true),
+                ("check_fleet_message_again".to_string(), true),
+                ("send_fleet_message_again".to_string(), true),
+                ("open_fleet_reference".to_string(), true),
+                ("toggle_fleet_item".to_string(), true),
                 ("show_agent_card".to_string(), true),
-                ("next_agent_card".to_string(), true),
-                ("previous_agent_card".to_string(), true),
+                ("next_agent_card".to_string(), false),
+                ("previous_agent_card".to_string(), false),
                 ("next_needs_you_card".to_string(), true),
                 ("filter_needs_you_cards".to_string(), true),
-                ("close_agent_card".to_string(), true),
+                ("show_card_tab".to_string(), false),
+                ("show_terminal_tab".to_string(), false),
                 ("open_card_tree".to_string(), true),
                 ("close_card_tree".to_string(), true),
                 ("open_card_pull_request".to_string(), true),
                 ("open_card_issue".to_string(), true),
                 ("run_card_action".to_string(), true),
-                ("reply_to_agent_card".to_string(), true),
+                ("cancel_card_press".to_string(), true),
+                ("run_card_action_batch".to_string(), true),
+                ("select_agent_card".to_string(), true),
+                ("unselect_agent_card".to_string(), true),
+                ("clear_card_selection".to_string(), true),
+                ("run_card_action_on_selection".to_string(), true),
+                ("open_card_actions_editor".to_string(), true),
+                ("add_card_action".to_string(), true),
+                ("edit_card_action".to_string(), true),
+                ("remove_card_action".to_string(), true),
+                ("refresh_card_actions".to_string(), true),
+                ("choose_card_action_icon".to_string(), true),
+                ("ask_before_sending_card_action".to_string(), true),
+                ("send_card_action_without_asking".to_string(), true),
+                ("offer_card_action_on_every_card".to_string(), true),
+                ("offer_card_action_when_agents_choose".to_string(), true),
+                ("show_card_action_on_the_card".to_string(), true),
+                ("show_card_action_only_in_the_card_tab".to_string(), true),
             ]
         );
         assert_eq!(
@@ -982,6 +1267,7 @@ mod tests {
                 ("show_interrupted_reports".to_string(), false),
                 ("next_interrupted_reports".to_string(), false),
                 ("previous_interrupted_reports".to_string(), false),
+                ("restore_interrupted".to_string(), false),
                 ("switch_deck".to_string(), false),
                 ("voice_off".to_string(), true),
                 ("list_commands".to_string(), true),
@@ -1006,10 +1292,11 @@ mod tests {
                 ("next_page".to_string(), false),
                 ("previous_page".to_string(), false),
                 // Scrolling the dashboard: `overview` with the New agent dialog closed (issue #1492).
-                ("scroll_down".to_string(), false),
-                ("scroll_up".to_string(), false),
-                ("scroll_to_top".to_string(), false),
-                ("scroll_to_bottom".to_string(), false),
+                // Issue #1673: the four scrolls move the open pane.
+                ("scroll_down".to_string(), true),
+                ("scroll_up".to_string(), true),
+                ("scroll_to_top".to_string(), true),
+                ("scroll_to_bottom".to_string(), true),
                 // PRD #1401: `open_pr` is the dashboard's and the agent screen's, the hand-off the browser's own.
                 ("open_pr".to_string(), true),
                 ("open_pr_in_browser".to_string(), false),
@@ -1022,7 +1309,10 @@ mod tests {
                 ("choose_deck".to_string(), false),
                 ("start_new_agent".to_string(), false),
                 ("discard_new_agent".to_string(), false),
-                ("approve_project_commands".to_string(), false),
+                // PRD #1885 / issue #2511: a review the deck asked for opens
+                // over the pane once the user asks for it from the marker.
+                ("approve_project_commands".to_string(), true),
+                ("show_approval_request".to_string(), true),
                 ("star_repo".to_string(), true),
                 ("remind_star_later".to_string(), true),
                 ("dismiss_star_prompt".to_string(), true),
@@ -1035,18 +1325,52 @@ mod tests {
                 ("retry_inbox_message".to_string(), false),
                 ("cancel_inbox_message".to_string(), false),
                 ("set_overview_mode".to_string(), false),
-                ("show_agent_card".to_string(), false),
-                ("next_agent_card".to_string(), false),
-                ("previous_agent_card".to_string(), false),
-                ("next_needs_you_card".to_string(), false),
+                ("refresh_fleet_view".to_string(), false),
+                ("press_fleet_control".to_string(), false),
+                ("send_fleet_control_again".to_string(), false),
+                ("press_fleet_control_again".to_string(), false),
+                ("dismiss_fleet_uncertain".to_string(), false),
+                ("pick_fleet_choice".to_string(), false),
+                ("unpick_fleet_choice".to_string(), false),
+                ("clear_fleet_choice".to_string(), false),
+                ("message_fleet_dispatcher".to_string(), false),
+                ("restore_fleet_message".to_string(), false),
+                ("dismiss_fleet_message_warning".to_string(), false),
+                ("cancel_fleet_press".to_string(), false),
+                ("check_fleet_message_again".to_string(), false),
+                ("send_fleet_message_again".to_string(), false),
+                ("open_fleet_reference".to_string(), false),
+                ("toggle_fleet_item".to_string(), false),
+                ("show_agent_card".to_string(), true),
+                ("next_agent_card".to_string(), true),
+                ("previous_agent_card".to_string(), true),
+                ("next_needs_you_card".to_string(), true),
                 ("filter_needs_you_cards".to_string(), false),
-                ("close_agent_card".to_string(), false),
+                ("show_card_tab".to_string(), true),
+                ("show_terminal_tab".to_string(), true),
                 ("open_card_tree".to_string(), false),
                 ("close_card_tree".to_string(), false),
                 ("open_card_pull_request".to_string(), false),
                 ("open_card_issue".to_string(), false),
-                ("run_card_action".to_string(), false),
-                ("reply_to_agent_card".to_string(), false),
+                ("run_card_action".to_string(), true),
+                ("cancel_card_press".to_string(), true),
+                ("run_card_action_batch".to_string(), false),
+                ("select_agent_card".to_string(), false),
+                ("unselect_agent_card".to_string(), false),
+                ("clear_card_selection".to_string(), false),
+                ("run_card_action_on_selection".to_string(), false),
+                ("open_card_actions_editor".to_string(), true),
+                ("add_card_action".to_string(), true),
+                ("edit_card_action".to_string(), true),
+                ("remove_card_action".to_string(), true),
+                ("refresh_card_actions".to_string(), true),
+                ("choose_card_action_icon".to_string(), true),
+                ("ask_before_sending_card_action".to_string(), true),
+                ("send_card_action_without_asking".to_string(), true),
+                ("offer_card_action_on_every_card".to_string(), true),
+                ("offer_card_action_when_agents_choose".to_string(), true),
+                ("show_card_action_on_the_card".to_string(), true),
+                ("show_card_action_only_in_the_card_tab".to_string(), true),
             ]
         );
     }

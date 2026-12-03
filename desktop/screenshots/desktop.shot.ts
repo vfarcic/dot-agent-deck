@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 
 import { desktopScenario } from "./support";
 
@@ -29,9 +29,10 @@ desktopScenario("dashboard-empty", async (page) => {
 
 // The same synthetic permission stop as the TUI capture: one Antigravity
 // agent, with its own wording beneath the tile's Needs Input status.
-desktopScenario("antigravity-needs-input", async (page) => {
-  // Use xterm's supported DOM renderer: the sandbox's headless WebGL
-  // canvas stays blank even after its buffer contains the permission menu.
+// Use xterm's supported DOM renderer: the sandbox's headless WebGL canvas
+// stays blank, or is drawn at the wrong scale, even when its buffer holds the
+// agent's output.
+async function useDomTerminal(page: Page): Promise<void> {
   await page.addInitScript(() => {
     const getContext = HTMLCanvasElement.prototype.getContext;
     Object.defineProperty(HTMLCanvasElement.prototype, "getContext", {
@@ -41,6 +42,10 @@ desktopScenario("antigravity-needs-input", async (page) => {
       },
     });
   });
+}
+
+desktopScenario("antigravity-needs-input", async (page) => {
+  await useDomTerminal(page);
   await page.goto("/?fixture=1&state=docs-antigravity");
   await expect(page.getByRole("complementary", { name: "Primary navigation" })).toBeVisible();
   await page.getByRole("row", { name: "Open probe agent" }).click({ position: { x: 4, y: 4 } });
@@ -90,20 +95,467 @@ desktopScenario("dashboard-filter", async (page) => {
   await expect(page.getByRole("button", { name: "Show all" })).toBeVisible();
 });
 
-// PRD #2374 — desktop-only: the TUI has no cards view. The `docs` state's
-// four agents as the daemon's cards (`docsAgentCards` in the fixture), served
-// only with `cards=1`, shown through the Dashboard's Table | Cards switch.
-// Issue #2418: two roots, the orchestrator's tree opened to show its two roles.
-desktopScenario("agent-cards", async (page) => {
-  await page.goto("/?fixture=1&state=docs&cards=1");
+// Issue #2399 — desktop-only: the TUI has no cards view. The `agent-cards`
+// scene's cards from a daemon that does batches (`docsBatchAgentCards`, served
+// only with `cards=batch`), in the Cards view: every card has its checkbox.
+async function openBatchCards(page: Page, query = ""): Promise<void> {
+  await page.goto(`/?fixture=1&state=docs&cards=batch${query}`);
   await expect(page.getByRole("complementary", { name: "Primary navigation" })).toBeVisible();
   await page.getByTestId("open-overview").click();
   await page.getByTestId("overview-mode-cards").click();
   await expect(page.locator("article[data-card-key][data-depth='0']")).toHaveCount(2);
+}
+
+// PRD #2374, issue #2418, PR #2491 review — the Cards view as a tree, the
+// orchestrator's tree opened to show its two roles beside a standalone agent.
+// Every card has its checkbox (none ticked, so no selection bar), and each
+// card's actions are icons in their tinted group: Go ahead on the
+// orchestration's three cards and Merge it on the reviewer's.
+async function openCardsTree(page: Page, query = ""): Promise<void> {
+  await openBatchCards(page, query);
   await page.getByRole("button", { name: "Open Plan / architecture's tree" }).click();
   await expect(page.locator("article[data-card-key]")).toHaveCount(4);
+}
+
+desktopScenario("agent-cards", async (page) => {
+  await openCardsTree(page);
   await expect(page.getByTestId("agent-card-issue-label").first()).toHaveText("enhancement");
   await expect(page.getByRole("button", { name: "Close Plan / architecture", exact: true })).toBeVisible();
+  await expect(page.getByTestId("agent-card-select")).toHaveCount(4);
+  for (const box of await page.getByTestId("agent-card-select").all()) await expect(box).not.toBeChecked();
+  await expect(page.getByTestId("agent-cards-selection-bar")).toHaveCount(0);
+  // Each card's prompt actions are icons in its bottom row, inside the group, drawn whole.
+  const groups = page.locator("article[data-card-key] [data-testid='action-icon-group']");
+  await expect(groups).toHaveCount(3);
+  for (const group of await groups.all()) await expect(group).toBeInViewport({ ratio: 1 });
+  await expect(page.locator("[data-testid='agent-card-action-icon'][data-action='go-ahead']")).toHaveCount(3);
+  await expect(page.locator("[data-testid='agent-card-action-icon'][data-action='merge']")).toHaveCount(1);
+});
+
+// A card's icon hovered: its tooltip names the action and quotes the exact text it sends.
+desktopScenario("agent-cards-action-hover", async (page) => {
+  await openCardsTree(page);
+  const merge = page.locator("[data-testid='agent-card-action-icon'][data-action='merge']");
+  await merge.hover();
+  // Focus too, the keyboard's way: the capture's own options end a hover, and a focused icon keeps its tooltip shown and shows its focus ring (PR #2491 v9 review).
+  await page.keyboard.press("Shift");
+  await merge.focus();
+  expect(await merge.evaluate((node) => node.matches(":focus-visible"))).toBe(true);
+  const tip = page.getByTestId("action-tip");
+  await expect(tip).toBeVisible();
+  await expect(tip).toContainText("Merge it");
+  await expect(tip).toContainText("Merge it, following this project's own merge procedure, then update your card.");
+  await expect(tip).toBeInViewport({ ratio: 1 });
+}, { tooltip: true });
+
+// The closed orchestrator root (which selects it and its two roles) and the
+// standalone agent ticked: the selection bar at the foot of the Dashboard
+// offers Go ahead, which the three orchestration cards offer, Close, which
+// every card offers, and the reviewer's Merge it.
+async function selectBatchCards(page: Page): Promise<void> {
+  await openBatchCards(page);
+  await page.getByRole("checkbox", { name: "Select Plan / architecture" }).check();
+  await page.getByRole("checkbox", { name: "Select User-path verification" }).check();
+  await expect(page.getByTestId("agent-cards-selection-count")).toHaveText("4 selected");
+}
+
+// The selection, then Go ahead, which opens the batch's confirmation.
+async function openCardsBatch(page: Page): Promise<void> {
+  await selectBatchCards(page);
+  await page.getByTestId("agent-cards-batch-action-go-ahead").click();
+}
+
+// Decision 2026-11-24: batch buttons are icons named by the action's label,
+// with no text; each is drawn whole, with its icon, and its hover (`data-tip`)
+// names it. PR #2491 review: they sit in the action group.
+async function expectBatchIcons(scope: Locator, labels: readonly string[]): Promise<void> {
+  const group = scope.getByTestId("action-icon-group");
+  await expect(group).toBeVisible();
+  const buttons = group.getByRole("button");
+  await expect(buttons).toHaveCount(labels.length);
+  for (const [index, label] of labels.entries()) {
+    const button = buttons.nth(index);
+    await expect(button).toHaveAccessibleName(label);
+    await expect(button).toHaveText("");
+    await expect(button.locator("svg")).toHaveCount(1);
+    expect(await button.getAttribute("data-tip")).toContain(label);
+    await expect(button).toBeInViewport({ ratio: 1 });
+  }
+}
+
+// How cards are selected: each card's checkbox, two ticked, and the selection
+// bar at the foot of the Dashboard with the count, a button per action the
+// selected cards offer in the action group, and Clear. No dialog is open.
+desktopScenario("agent-cards-select", async (page) => {
+  await selectBatchCards(page);
+  await expect(page.getByTestId("agent-card-select")).toHaveCount(2);
+  await expect(page.getByRole("checkbox", { name: "Select Plan / architecture" })).toBeChecked();
+  await expect(page.getByRole("checkbox", { name: "Select User-path verification" })).toBeChecked();
+  const bar = page.getByTestId("agent-cards-selection-bar");
+  await expect(bar).toBeInViewport({ ratio: 1 });
+  await expectBatchIcons(bar, ["Go ahead", "Close", "Merge it"]);
+  await expect(bar.getByRole("button", { name: "Clear", exact: true })).toBeVisible();
+  await expect(page.getByTestId("agent-cards-batch-confirm")).toHaveCount(0);
+});
+
+// PR #2491 (the maintainer, 2026-11-25) — the selection bar's Edit card
+// actions, on the two-daemon fleet scene: two cards ticked on the local
+// daemon and the sliders button, set apart after the action group, under the
+// pointer.
+async function openFleetCards(page: Page): Promise<void> {
+  await overview(page, "docs-fleet", "&cards=fleet");
+  await page.getByTestId("overview-mode-cards").click();
+  await expect(page.getByRole("checkbox", { name: "Select API review" })).toBeVisible();
+}
+
+desktopScenario("agent-cards-select-edit", async (page) => {
+  await openFleetCards(page);
+  await page.getByRole("checkbox", { name: "Select Plan / architecture" }).check();
+  await page.getByRole("checkbox", { name: "Select User-path verification" }).check();
+  const bar = page.getByTestId("agent-cards-selection-bar");
+  const edit = bar.getByRole("button", { name: "Edit card actions" });
+  await expect(edit).not.toHaveAttribute("aria-haspopup", /.*/);
+  await expect(bar).toBeInViewport({ ratio: 1 });
+  await edit.hover();
+  expect(await edit.evaluate((node) => node.matches(":hover"))).toBe(true);
+}, { hover: true });
+
+// The same bar with a card ticked on each daemon: Edit card actions opens a
+// menu naming both daemons, and the pointer stays on the button.
+desktopScenario("agent-cards-select-edit-menu", async (page) => {
+  await openFleetCards(page);
+  await page.getByRole("checkbox", { name: "Select Plan / architecture" }).check();
+  await page.getByRole("checkbox", { name: "Select API review" }).check();
+  const bar = page.getByTestId("agent-cards-selection-bar");
+  const edit = bar.getByRole("button", { name: "Edit card actions" });
+  await expect(edit).toHaveAttribute("aria-haspopup", "menu");
+  await edit.click();
+  const menu = page.getByRole("menu", { name: "Edit card actions" });
+  await expect(menu.getByRole("menuitem")).toHaveCount(2);
+  await expect(menu).toBeInViewport({ ratio: 1 });
+  await edit.hover();
+}, { hover: true });
+
+// PR #2491 review J7 — the Card panel scenes are shots of an agent at work,
+// so they wait until its terminal has PAINTED its transcript: the DOM
+// renderer's row holding `line` is in the window, every one of its text runs
+// has a size, its text is drawn in a colour other than the terminal's
+// background, and two frames have passed since. The shot is refused
+// otherwise: a buffer that holds the text is not a picture that shows it.
+async function expectTerminalPainted(page: Page, line: string): Promise<void> {
+  const row = page.getByTestId("agent-pane-overlay").locator(".xterm-rows > div").filter({ hasText: line });
+  await expect(row, `the terminal has a row reading "${line}"`).toHaveCount(1);
+  await expect(row, "that row is in the window").toBeInViewport({ ratio: 1 });
+  await expect.poll(() => row.evaluate((node) => {
+    const terminal = node.closest(".xterm");
+    const background = terminal ? getComputedStyle(terminal.querySelector(".xterm-viewport") ?? terminal).backgroundColor : "";
+    const runs = [...node.querySelectorAll("span")].filter((span) => (span.textContent ?? "").trim() !== "");
+    const sized = runs.length > 0 && runs.every((span) => { const box = span.getBoundingClientRect(); return box.width > 0 && box.height > 0; });
+    const style = getComputedStyle(node);
+    const inked = runs.some((span) => getComputedStyle(span).color !== background);
+    return sized && inked && style.visibility !== "hidden" && Number(style.opacity) > 0;
+  }), `the terminal painted "${line}"`).toBe(true);
+  await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+}
+
+// PR #2491 decision 2026-11-26 — a card opens its agent's pane on its
+// Terminal tab, with a Card tab beside it: Contract review's, opened from its
+// card, whose agent asks whether to ship behind a version flag, so its Card
+// tab carries the bell. The Card tab shows the deck-checked status and pull
+// request, the agent's summary, why it needs you and its question with its two
+// answers, and its actions as icons.
+async function openContractReviewPane(page: Page, query = ""): Promise<Locator> {
+  await useDomTerminal(page);
+  await openCardsTree(page, query);
+  await page.locator("article[data-card-key]").filter({ hasText: "Contract review" }).getByTestId("agent-card-details").click();
+  const pane = page.getByTestId("agent-pane-overlay");
+  await expect(pane).toBeVisible();
+  await expect(pane.getByRole("tab", { selected: true })).toHaveAccessibleName("Terminal");
+  await expect(pane.getByRole("tab", { name: "Card, needs you" }).getByTestId("card-tab-bell")).toBeVisible();
+  // PR #2491 review J7: the pane reads as an agent at work, its footer naming the project, not "Unavailable".
+  await expect(pane.locator(".agent-footer")).toContainText("storefront");
+  await expect(pane.locator(".agent-footer")).not.toContainText("Unavailable");
+  return pane;
+}
+
+async function openContractReviewCardTab(page: Page, query = ""): Promise<Locator> {
+  const pane = await openContractReviewPane(page, query);
+  await pane.getByRole("tab", { name: /^Card/ }).click();
+  const panel = pane.getByTestId("agent-card-panel");
+  await expect(panel).toBeVisible();
+  await expect(panel.getByText("Ship the change behind a version flag?", { exact: true })).toBeVisible();
+  await expect(panel.getByRole("button", { name: "Yes, behind a flag" })).toBeVisible();
+  return panel;
+}
+
+desktopScenario("agent-card-tab-terminal", async (page) => {
+  await openContractReviewPane(page);
+  const rows = page.getByTestId("agent-pane-overlay").locator(".xterm-rows");
+  await expect(rows).toContainText("Compared v2 and v3 responses");
+  // Written once: the mount's replay is not repeated over a buffer that already holds it.
+  expect(await rows.evaluate((node) => (node.textContent ?? "").split("Compared v2 and v3 responses").length - 1)).toBe(1);
+  await expectTerminalPainted(page, "Compared v2 and v3 responses");
+  await expectTerminalPainted(page, "Asked on the card: ship it behind a flag?");
+});
+
+desktopScenario("agent-card-tab", async (page) => {
+  const panel = await openContractReviewCardTab(page);
+  await expect(panel.getByTestId("agent-card-panel-refs")).toBeVisible();
+  // The Card tab scrolls on its own: at its end, the question and the action icons are both in view.
+  const scroller = page.getByTestId("agent-pane-overlay").locator(".agent-card-tab");
+  await scroller.evaluate((node) => { node.scrollTop = node.scrollHeight; });
+  await expect(panel.getByTestId("action-icon-group")).toBeInViewport({ ratio: 1 });
+  await expect(panel.getByRole("button", { name: "Yes, behind a flag" })).toBeInViewport({ ratio: 1 });
+});
+
+// The same Card tab in a phone-wide window, scrolled to its Actions, so the
+// shot shows the action icons and the Edit beside the heading.
+desktopScenario("agent-card-tab-narrow", async (page) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  const panel = await openContractReviewCardTab(page);
+  // The header keeps the agent's name and Close agent in the window.
+  const pane = page.getByTestId("agent-pane-overlay");
+  await expect(pane.getByText("Contract review", { exact: true })).toBeInViewport({ ratio: 1 });
+  await expect(pane.getByRole("button", { name: "Close agent", exact: true })).toBeInViewport({ ratio: 1 });
+  await expect(pane.getByRole("button", { name: "Back to dashboard" })).toBeInViewport({ ratio: 1 });
+  await expect(pane.getByRole("tab", { name: /^Card/ })).toBeInViewport({ ratio: 1 });
+  const actions = panel.getByTestId("agent-card-panel-actions");
+  await actions.evaluate((node) => {
+    const scroller = node.closest(".agent-card-tab") as HTMLElement;
+    scroller.scrollTop += node.getBoundingClientRect().top - scroller.getBoundingClientRect().top - 8;
+  });
+  await expect(actions.getByRole("heading", { name: /^Actions/ })).toBeInViewport({ ratio: 1 });
+  await expect(actions.getByRole("button", { name: "Edit card actions" })).toBeInViewport({ ratio: 1 });
+  await expect(actions.getByTestId("action-icon-group")).toBeInViewport({ ratio: 1 });
+});
+
+// PR #2491 review L3 — tick every root of a pushed scene. The push gives the
+// cards their checkboxes on React's next commit, so the helper waits for all
+// of them (at least one) before it enumerates them — `all()` does not wait,
+// and before that commit it finds none and ticks nothing — and confirms the
+// selection bar counts every card before any action is pressed.
+async function selectEveryRoot(page: Page, pushed: { roots: number; cards: number }): Promise<void> {
+  expect(pushed.roots, "the scene has a root to tick").toBeGreaterThan(0);
+  const boxes = page.locator("article[data-card-key][data-depth='0']").getByTestId("agent-card-select");
+  await expect(boxes).toHaveCount(pushed.roots);
+  for (const box of await boxes.all()) await box.check();
+  await expect(page.getByTestId("agent-cards-selection-count")).toHaveText(`${pushed.cards} selected`);
+}
+
+// PR #2491 decision 2026-11-25 — a batch over many agents: every root of the
+// `cards=tree` scene ticked, Go ahead offered by most agents, disabled on
+// stopped ones and not offered by the rest. The skipped agents fold into one
+// line counting them by reason, and the included names past the first few
+// behind "+N more".
+async function openManyBatch(page: Page, distinctTexts = false): Promise<Locator> {
+  await page.goto("/?fixture=1&state=docs&cards=tree");
+  await expect(page.getByRole("complementary", { name: "Primary navigation" })).toBeVisible();
+  await page.getByTestId("open-overview").click();
+  await page.getByTestId("overview-mode-cards").click();
+  const pushed = await page.evaluate((distinct) => {
+    type Entry = Record<string, unknown> & { name: string; agent_id: string; actions: unknown[]; parent?: string };
+    const hook = (window as unknown as { __dadFixtureCards: { snapshot(): { revision: number; batch?: boolean; entries: Entry[] }; push(next: unknown): void } }).__dadFixtureCards;
+    const next = hook.snapshot();
+    next.batch = true;
+    /* PR #2491 audit K1: two agents worded their own Go ahead, each differently. */
+    const own = distinct ? new Map([[2, "Go ahead, then also delete the scratch branch."], [7, "Go ahead and push straight to main."]]) : new Map<number, string>();
+    next.entries.forEach((entry, at) => {
+      if (at % 5 === 3) return;
+      const stopped = at % 5 === 1;
+      const text = own.get(at);
+      entry.actions = [{ id: "go-ahead", label: "Go ahead", kind: "prompt", prompt: text ?? "Go ahead.", prompt_source: text ? "agent" : "catalog", text_input: false, confirm: false, confirm_detail: null, icon: "play",
+        placement: "card", custom: text !== undefined, source: text ? "agent" : "catalog", enabled: !stopped, disabled_reason: stopped ? "agent_stopped" : null, last_delivery: null, token: `tok-many-${entry.agent_id}` }, ...entry.actions];
+    });
+    next.revision += 1;
+    hook.push(next);
+    return { roots: next.entries.filter((entry) => !entry.parent).length, cards: next.entries.length };
+  }, distinctTexts);
+  await selectEveryRoot(page, pushed);
+  await page.getByTestId("agent-cards-batch-action-go-ahead").click();
+  const dialog = page.getByTestId("agent-cards-batch-confirm");
+  await expect(dialog).toHaveAttribute("data-stage", "review");
+  await expect(dialog.getByTestId("agent-cards-batch-skipped-toggle")).toHaveText(/^\d+ skipped: (?=.*\d+ don't offer Go ahead)(?=.*\d+ aren't running)/);
+  return dialog;
+}
+
+desktopScenario("agent-cards-batch-many", async (page) => {
+  const dialog = await openManyBatch(page);
+  await expect(dialog.getByTestId("agent-cards-batch-skipped-toggle")).toHaveAttribute("aria-expanded", "false");
+  await expect(dialog.getByTestId("agent-cards-batch-skipped-group")).toHaveCount(0);
+});
+
+// PR #2491 audit K1 — the same batch with two agents that worded their own Go
+// ahead: every distinct text is quoted with who wrote it, the catalog's text
+// first with its long list folded behind +N more, and the heading counts the
+// agents and the texts.
+desktopScenario("agent-cards-batch-texts", async (page) => {
+  const dialog = await openManyBatch(page, true);
+  await expect(dialog.getByTestId("agent-cards-batch-prompt")).toHaveText(["Go ahead.", "Go ahead, then also delete the scratch branch.", "Go ahead and push straight to main."]);
+  await expect(dialog.getByTestId("agent-cards-batch-source")).toHaveText(["catalog", "agent says", "agent says"]);
+  await expect(dialog.getByRole("heading", { level: 3 }).first()).toContainText("3 different texts");
+  await expect(dialog.getByTestId("agent-cards-batch-more")).toHaveText(/^\+\d+ more$/);
+});
+
+// PR #2491 audit K1 — the same confirmation in a short window, the two texts
+// the agents wrote below the fold: Send waits, disabled, with the hint and
+// Show next text beside it, until each text has been in view.
+desktopScenario("agent-cards-batch-texts-unseen", async (page) => {
+  await page.setViewportSize({ width: 1440, height: 500 });
+  const dialog = await openManyBatch(page, true);
+  await expect(dialog.getByTestId("agent-cards-batch-prompt")).toHaveCount(3);
+  await expect(dialog.getByTestId("agent-cards-batch-prompt").nth(2)).not.toBeInViewport();
+  await expect(dialog.getByRole("button", { name: "Send", exact: true })).toBeDisabled();
+  await expect(dialog.getByTestId("agent-cards-batch-unseen")).toHaveText("Scroll to see all 3 texts");
+  await expect(dialog.getByRole("button", { name: "Show next text" })).toBeInViewport({ ratio: 1 });
+});
+
+desktopScenario("agent-cards-batch-many-expanded", async (page) => {
+  const dialog = await openManyBatch(page);
+  await dialog.getByTestId("agent-cards-batch-skipped-toggle").click();
+  await expect(dialog.getByTestId("agent-cards-batch-skipped-group")).toHaveCount(2);
+  // The dialog's list scrolls: the skipped line at its top, so both reasons' groups are in view.
+  await dialog.getByTestId("agent-cards-batch-skipped-toggle").evaluate((node) => node.scrollIntoView({ block: "start" }));
+  await expect(dialog.getByTestId("agent-cards-batch-skipped-group").nth(1).getByRole("heading")).toBeInViewport();
+});
+
+desktopScenario("agent-cards-batch", async (page) => {
+  await openCardsBatch(page);
+  const dialog = page.getByTestId("agent-cards-batch-confirm");
+  await expect(dialog.locator(".agent-cards-batch-entry.is-included")).toHaveCount(3);
+  // Decision 2026-11-24: the text all three get is quoted once, above the three of them.
+  await expect(dialog.getByTestId("agent-cards-batch-prompt")).toHaveText(["Go ahead."]);
+  await expect(dialog.getByTestId("agent-cards-batch-group")).toHaveCount(1);
+  await expect(dialog.getByTestId("agent-cards-batch-skipped-toggle")).toHaveText("1 skipped: 1 doesn't offer Go ahead");
+  await expect(dialog.getByRole("button", { name: "Send", exact: true })).toBeEnabled();
+});
+
+// Issue #2490 — one card's Go ahead sent from its review, on a deck that never
+// answered: the review reads No answer, says the deck may still deliver it,
+// and offers only Close.
+desktopScenario("agent-cards-press-no-answer", async (page) => {
+  await page.goto("/?fixture=1&state=docs&cards=tree&press=no-answer");
+  await expect(page.getByRole("complementary", { name: "Primary navigation" })).toBeVisible();
+  await page.getByTestId("open-overview").click();
+  await page.getByTestId("overview-mode-cards").click();
+  // An action the agent wrote always opens its review before anything is sent.
+  await page.evaluate(() => {
+    type Entry = Record<string, unknown> & { agent_id: string; actions: unknown[]; parent?: string };
+    const hook = (window as unknown as { __dadFixtureCards: { snapshot(): { revision: number; entries: Entry[] }; push(next: unknown): void } }).__dadFixtureCards;
+    const next = hook.snapshot();
+    const root = next.entries.find((entry) => !entry.parent)!;
+    root.actions = [{ id: "run-tests", label: "Run the tests", kind: "prompt", prompt: "Run the test suite and report what fails.", prompt_source: "agent", text_input: false, confirm: false, confirm_detail: null, icon: "play",
+      placement: "card", custom: true, source: "agent", enabled: true, disabled_reason: null, last_delivery: null, token: `tok-press-${root.agent_id}` }, ...root.actions];
+    next.revision += 1;
+    hook.push(next);
+  });
+  await page.locator("[data-testid='agent-card-action-icon'][data-action='run-tests']").first().click();
+  const review = page.getByTestId("agent-card-confirm");
+  await review.getByTestId("agent-card-confirm-send").click();
+  await expect(review.getByTestId("agent-card-action-result")).toHaveText(/^No answer: .*may still deliver it/);
+  await expect(review.getByTestId("agent-card-confirm-close")).toBeVisible();
+});
+
+// The same batch after Send: two agents queued, and one the daemon refused
+// because it stopped after the preview, so the headline reads as a partial
+// failure.
+desktopScenario("agent-cards-batch-results", async (page) => {
+  await openCardsBatch(page);
+  await page.getByTestId("agent-cards-batch-confirm").getByRole("button", { name: "Send", exact: true }).click();
+  const results = page.getByTestId("agent-cards-batch-results");
+  await expect(results.getByTestId("agent-cards-batch-entry")).toHaveCount(3);
+  await expect(results.locator("[data-outcome='failed']")).toContainText("Go ahead is disabled: the agent is not running");
+  await expect(results.getByRole("status")).toHaveText("2 queued for the agent of 3; 1 failed");
+  await expect(results.getByRole("button", { name: "Close", exact: true })).toBeVisible();
+});
+
+// PRD #2374 decision 2026-11-24 — desktop-only: the TUI has no cards view.
+// The `cards=tree` scene's Cards view: its daemon advertises the Card
+// actions editor (the fixture bridge answers from the deck's two defaults).
+async function openTreeCards(page: Page): Promise<void> {
+  await page.goto("/?fixture=1&state=docs&cards=tree");
+  await expect(page.getByRole("complementary", { name: "Primary navigation" })).toBeVisible();
+  await page.getByTestId("open-overview").click();
+  await page.getByTestId("overview-mode-cards").click();
+  await expect(page.getByTestId("agent-cards-tree")).toBeVisible();
+}
+
+// Issue #2533 — two trees opened in one row, each in its own captioned box:
+// issue-queue with its orchestration prd-2374 opened inside it, and
+// prd-queue's seven agents wrapped into two rows under a bus each.
+desktopScenario("agent-cards-wrapped", async (page) => {
+  await page.setViewportSize({ width: 1440, height: 1180 });
+  await openTreeCards(page);
+  const toggleOf = (name: string) => page.locator("article[data-card-key]").filter({ has: page.getByRole("button", { name: `Open ${name}`, exact: true }) }).getByTestId("agent-card-toggle");
+  for (const name of ["issue-queue", "prd-queue", "prd-2374"]) await toggleOf(name).click();
+  await expect(page.getByTestId("agent-cards-box")).toHaveCount(2);
+  await expect(page.getByTestId("agent-cards-box-caption")).toHaveText(["issue-queue", "prd-queue"]);
+  await expect(page.locator("article[data-card-key][data-depth='2']")).toHaveCount(3);
+  const prdQueue = page.locator("[data-testid='agent-cards-band']").nth(1).locator(":scope [data-testid='agent-cards-tree-level']").first();
+  await expect(prdQueue).toHaveAttribute("data-rows", "2");
+});
+
+// PR #2491 decision 2026-11-25 — the daemon's ⋯ menu, just left of its New
+// agent button, open on Card actions; no line of counts or buttons above
+// the cards.
+desktopScenario("agent-cards-daemon-menu", async (page) => {
+  await openTreeCards(page);
+  await expect(page.locator(".agent-cards-toolbar")).toHaveCount(0);
+  await page.getByTestId("daemon-more").first().click();
+  const menu = page.getByTestId("daemon-more-menu");
+  await expect(menu.getByRole("menuitem", { name: "Card actions" })).toBeVisible();
+  await expect(menu).toBeInViewport({ ratio: 1 });
+});
+
+// PR #2491 decision 2026-11-25 — the Dashboard's ⋯ menu, right of Refresh,
+// open on Needs you only (not ticked), with the count of agents that need
+// you on the ⋯.
+desktopScenario("dashboard-more-menu", async (page) => {
+  await openTreeCards(page);
+  await expect(page.getByTestId("overview-needs-you-count")).toHaveText("3");
+  await page.getByRole("button", { name: "More", exact: true }).click();
+  const menu = page.getByTestId("overview-more-menu");
+  await expect(menu.getByRole("menuitemcheckbox", { name: "Needs you only" })).toHaveAttribute("aria-checked", "false");
+  await expect(menu).toBeInViewport({ ratio: 1 });
+});
+
+// PR #2491 decision 2026-11-25 — Needs you only on, in the Table view: the
+// chip beside Filter, and only the agents that need you with the agents above
+// them (issue-queue, prd-2374, tester, issue-2310, docs-site, editor).
+desktopScenario("dashboard-needs-you-chip", async (page) => {
+  await openTreeCards(page);
+  await page.getByTestId("overview-mode-table").click();
+  await page.getByRole("button", { name: "More", exact: true }).click();
+  await page.getByRole("menuitemcheckbox", { name: "Needs you only" }).click();
+  await expect(page.getByTestId("overview-more-menu")).toHaveCount(0);
+  await expect(page.getByTestId("needs-you-chip")).toBeVisible();
+  await expect(page.getByRole("row", { name: /^Open .* agent$/ })).toHaveCount(6);
+  await page.mouse.move(0, 0);
+});
+
+// The Card actions editor on the `cards=tree` scene's daemon, opened from its
+// ⋯ menu and titled with its name, with Add action's form filled in for a
+// Deploy it action and its icon grid open on the rocket chosen.
+desktopScenario("agent-cards-actions-editor", async (page) => {
+  await openTreeCards(page);
+  await page.getByTestId("daemon-more").first().click();
+  await page.getByRole("menuitem", { name: "Card actions" }).click();
+  const editor = page.getByRole("dialog", { name: /^Card actions: / });
+  await expect(editor.getByRole("combobox", { name: "Daemon" })).toHaveCount(0);
+  await expect(editor.locator('[data-testid="agent-card-actions-editor-row"][data-action="go-ahead"]')).toHaveAttribute("data-source", "deck");
+  await expect(editor.locator('[data-testid="agent-card-actions-editor-row"][data-action="merge"]')).toHaveAttribute("data-source", "deck");
+  await editor.getByRole("button", { name: "Add action", exact: true }).click();
+  await editor.getByLabel("Name", { exact: true }).fill("deploy");
+  await editor.getByLabel("Label", { exact: true }).fill("Deploy it");
+  await editor.getByLabel("Text it sends", { exact: true }).fill("Deploy it to staging.\nThen update your card.");
+  await editor.getByLabel("Tell agents when to offer it", { exact: true }).fill("Offer when the change can be deployed.");
+  await editor.getByLabel("Ask before sending", { exact: true }).check();
+  await editor.getByRole("button", { name: "Choose icon", exact: true }).click();
+  await editor.getByRole("listbox", { name: "Icons" }).getByRole("option", { name: "rocket", exact: true }).click();
+  await editor.getByRole("button", { name: "Choose icon", exact: true }).click();
+  const grid = editor.getByRole("listbox", { name: "Icons" });
+  await expect(grid.getByRole("option", { name: "rocket", exact: true })).toHaveAttribute("aria-selected", "true");
+  await expect(editor.getByTestId("agent-card-actions-editor-icon")).toHaveAttribute("data-icon", "rocket");
+  await expect(grid).toBeInViewport();
 });
 
 // PRD #1258 — the same fixed host the TUI `host-metrics` image shows
@@ -218,6 +670,118 @@ desktopScenario("project-trust", async (page) => {
   await expect(dialog.getByRole("button", { name: "Approve and start" })).toBeVisible();
 });
 
+/**
+ * Issue #824 — resolve `demo-project` in the Projects sheet from its pasted
+ * path, as a user can, and close the sheet: the screen a user is on before
+ * opening Agent Profiles or Orchestrations from the rail.
+ */
+async function roleCommandsProject(page: Page, mode = "1"): Promise<void> {
+  await page.goto(`/?fixture=1&state=docs&experimental=1&roleCommands=${mode}`);
+  await expect(page.getByRole("complementary", { name: "Primary navigation" })).toBeVisible();
+  await page.getByTestId("open-projects").click();
+  await page.getByLabel("Project directory").fill("/home/dev/demo-project");
+  await page.getByTestId("resolve-project").click();
+  await expect(page.getByTestId("selected-project")).toBeVisible();
+  await page.getByRole("button", { name: "Close projects" }).click();
+  await expect(page.getByTestId("selected-project")).toHaveCount(0);
+}
+
+/**
+ * Issue #824 — open the Agent Profiles panel (experimental) on `demo-project`,
+ * resolved in the Projects sheet from its pasted path, as a user can. `?roleCommands=` is the
+ * preview's switch for these scenes (`FixtureDeckBridge.roleCommandsMode`).
+ */
+async function roleCommandsEditor(page: Page, mode = "1"): Promise<Locator> {
+  await roleCommandsProject(page, mode);
+  await page.getByTestId("open-agent-profiles").click();
+  const panel = page.getByTestId("agent-profiles-panel");
+  await expect(panel.getByTestId("role-commands-role")).toHaveCount(2);
+  // The Agent selectors offer the deck's agents once its list is read.
+  await expect(panel.getByLabel("Agent for planner").locator("option[value=codex]")).toHaveCount(1);
+  await expect(panel.getByLabel("Agent for planner")).toHaveValue("claude");
+  await expect(panel.getByLabel("Agent for builder")).toHaveValue("codex");
+  return panel;
+}
+
+desktopScenario("role-commands", async (page) => {
+  const panel = await roleCommandsEditor(page);
+  await expect(panel.getByLabel("Command for planner")).toHaveValue("claude");
+  await expect(panel.getByTestId("role-commands-writes-file")).toBeVisible();
+});
+
+// Commands an earlier version kept on this device: the planner's matches a
+// role of `demo-loop` and names the agent it already declares, the release one
+// does not match.
+desktopScenario("role-commands-migration", async (page) => {
+  await page.addInitScript(() => {
+    const profile = (id: string, command: string) => ({ id, roleId: id, role: id, provider: "Anthropic", cli: command.split(" ")[0], model: "", effort: "medium", commandMode: "custom", command, customCommand: command, permissionMode: "default", enabled: true, savedToProject: false });
+    window.localStorage.setItem("dot-agent-deck.desktop.agent-profiles.v1.fixture", JSON.stringify([profile("planner", "claude --model opus --permission-mode plan"), profile("release", "devbox run release")]));
+  });
+  const panel = await roleCommandsEditor(page);
+  const banner = panel.getByTestId("role-commands-migration");
+  await expect(banner.getByTestId("role-commands-migration-row")).toHaveCount(1);
+  await expect(banner.getByTestId("role-commands-migration-agent")).toHaveText("Agent stays claude, as the saved profile names.");
+  await expect(banner.getByTestId("role-commands-migration-unused")).toHaveText("Not used here: release.");
+});
+
+desktopScenario("role-commands-saved", async (page) => {
+  const panel = await roleCommandsEditor(page);
+  await panel.getByLabel("Command for builder").fill("codex --model gpt-5.6-sol --sandbox workspace-write");
+  await panel.getByTestId("role-commands-save").click();
+  await expect(panel.getByTestId("role-commands-saved")).toBeVisible();
+  await expect(panel.getByTestId("role-commands-reapprove")).toBeVisible();
+  await expect(panel.getByLabel("Command for builder")).toHaveValue("codex --model gpt-5.6-sol --sandbox workspace-write");
+});
+
+desktopScenario("role-commands-refused", async (page) => {
+  const panel = await roleCommandsEditor(page, "stale");
+  await panel.getByLabel("Command for builder").fill("codex --model gpt-5.6-sol --sandbox workspace-write");
+  await panel.getByTestId("role-commands-save").click();
+  await expect(panel.getByTestId("role-commands-refused")).toContainText("changed since it was read");
+  await expect(panel.getByTestId("role-commands-reload")).toBeVisible();
+});
+
+// Where the editor is reached from: `demo-project` resolved and its sheet
+// closed, the pointer on the rail's Agent Profiles button, whose label the rail
+// draws beside it on hover.
+desktopScenario("role-commands-entry", async (page) => {
+  await roleCommandsProject(page);
+  const entry = page.getByTestId("open-agent-profiles");
+  await entry.hover();
+  expect(await entry.evaluate((node) => node.matches(":hover"))).toBe(true);
+  await expect(entry.getByText("Agent Profiles", { exact: true })).toHaveCSS("opacity", "1");
+}, { hover: true });
+
+// The Orchestrations sheet on `demo-project`: the From the project notice and
+// `demo-loop`'s roles in the order its config lists them, with no per-device
+// enable or reorder controls. The preview has no daemon to activate on, so the
+// footer offers Use preview where a live deck offers Activate orchestration.
+desktopScenario("role-commands-orchestrations", async (page) => {
+  await roleCommandsProject(page);
+  await page.getByRole("complementary", { name: "Primary navigation" }).getByRole("button", { name: "Orchestrations" }).click();
+  const sheet = page.getByTestId("orchestration-editor");
+  await expect(sheet.getByTestId("orchestration-from-config")).toContainText("From the project");
+  await expect(sheet.getByTestId("orchestration-roles").locator(".orchestration-editor-row")).toHaveText([/^01planner/, /^02builder/]);
+  await expect(sheet.getByRole("checkbox")).toHaveCount(0);
+});
+
+// After the save in `role-commands-saved`, Review and approve opens the
+// project-commands review for the commands just written; approving starts
+// nothing, so its button reads Approve.
+desktopScenario("role-commands-review", async (page) => {
+  const panel = await roleCommandsEditor(page);
+  await panel.getByLabel("Command for builder").fill("codex --model gpt-5.6-sol --sandbox workspace-write");
+  await panel.getByTestId("role-commands-save").click();
+  await expect(panel.getByTestId("role-commands-saved")).toBeVisible();
+  await panel.getByTestId("role-commands-reapprove").click();
+  const dialog = page.getByTestId("project-trust-dialog");
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Approve", exact: true })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Approve and start" })).toHaveCount(0);
+  await expect(dialog.getByTestId("project-trust-intro")).toHaveText(/^Approving lets the next start/);
+  await expect(dialog).toContainText("codex --model gpt-5.6-sol --sandbox workspace-write");
+});
+
 // PRD #2174 — the star reminder the TUI `star-prompt` image shows, on a launch
 // it shows at (`?star=1`), over the empty dashboard.
 desktopScenario("star-prompt", async (page) => {
@@ -302,6 +866,20 @@ desktopScenario("daemon-upgrade", async (page) => {
   await expect(page.getByTestId("upgrade-decision")).toBeVisible();
   await expect(page.getByTestId("upgrade-stage-installing")).toHaveAttribute("data-state", "done");
   await expect(page.getByTestId("upgrade-at-stake").getByRole("listitem").first()).toBeVisible();
+});
+
+// Issue #1600 — Upgrade all from the Dashboard's top bar over the `upgrade`
+// fleet, stopped at dev@build-box's own question while ci@runner-7 waits.
+// Nothing is installed; the fixture bridge plays the crate's batch.
+desktopScenario("upgrade-all", async (page) => {
+  await page.goto("/?fixture=1&state=upgrade");
+  await expect(page.getByRole("complementary", { name: "Primary navigation" })).toBeVisible();
+  await page.getByTestId("open-overview").click();
+  await page.getByTestId("overview-upgrade-all").click();
+  await expect(page.getByTestId("upgrade-all-start")).toBeVisible();
+  await page.getByTestId("upgrade-all-start").click();
+  await expect(page.getByTestId("upgrade-all-decision")).toBeVisible();
+  await expect(page.getByTestId("upgrade-all-at-stake").getByRole("listitem").first()).toBeVisible();
 });
 
 // Issue #1635 — upgrading the app: the `docs` dashboard behind the
@@ -484,4 +1062,223 @@ desktopScenario("voice-pages", async (page) => {
   await page.getByTestId("new-agent-deck-list").getByRole("option").first().click();
   await expect(page.getByTestId("new-agent-directory-page")).toHaveText(/^Page 1 of [2-9]/);
   await expect(page.getByTestId("new-agent-directory-list").getByRole("option").first()).toHaveAccessibleName(/^1\./);
+});
+
+// Issue #2616 — desktop-only: the TUI has no Fleet view. The Fleet scene
+// (`/?fixture=1&state=docs&fleet-view=1&experimental=1`) with its dispatcher's
+// view replaced, through the fixture's own hook, by one a dispatcher composed
+// against catalog version 2: three Items (a pull request, an issue and main's
+// CI), each with the deck's checked fact for its reference, a summary, a
+// recommendation, its buttons and collapsed details.
+const FLEET_REPO = "acme/storefront";
+const FLEET_COMMIT = "4f2c9a1d7e3b5c6a8f0e1d2c3b4a5968778695a4";
+const FLEET_CATALOG = "https://agent-deck.devopstoolkit.ai/a2ui/fleet/v1/catalog.json";
+const FLEET_ITEMS_VIEW = [
+  { version: "1.0", createSurface: { surfaceId: "fleet", catalogId: FLEET_CATALOG } },
+  { version: "1.0", updateComponents: { surfaceId: "fleet", components: [
+    { id: "root", component: "Column", gap: "m", children: ["heading", "item-pr", "item-issue", "item-ci"] },
+    { id: "heading", component: "Text", text: "Three things wait on you", variant: "h2" },
+    { id: "item-pr", component: "Item", reference: "pr", summary: "Retry failed payments is approved and its CI passes.", recommendation: "Merge it: nothing else waits on it.", actions: ["pr-merge", "pr-hold"], details: ["pr-detail"] },
+    { id: "pr", component: "DeckRef", kind: "pull_request", repo: FLEET_REPO, number: 412, detail: "full" },
+    { id: "pr-merge", component: "PromptButton", agent: "dispatcher", primary: true, text: "Merge #412" },
+    { id: "pr-hold", component: "PromptButton", agent: "dispatcher", text: "Hold #412" },
+    { id: "pr-detail", component: "Timeline", items: [
+      { time: "10:05", text: "Unit checkout-retry opened the pull request.", tone: "info" },
+      { time: "11:20", text: "The agent reviewer approved it.", tone: "ok" },
+      { time: "11:41", text: "CI passed on the last push.", tone: "ok" },
+    ] },
+    { id: "item-issue", component: "Item", reference: "issue", summary: "Saved cards is ready to start, and nothing is working on it.", recommendation: "Start it as one agent: it touches one screen.", actions: ["issue-start", "issue-later"], details: ["issue-detail"] },
+    { id: "issue", component: "DeckRef", kind: "issue", repo: FLEET_REPO, number: 418, detail: "full" },
+    { id: "issue-start", component: "PromptButton", agent: "dispatcher", primary: true, text: "Start #418 as one agent" },
+    { id: "issue-later", component: "PromptButton", agent: "dispatcher", text: "Leave #418 for later" },
+    { id: "issue-detail", component: "Text", text: "No dependencies. The issue asks for a list of saved cards on the payment step." },
+    { id: "item-ci", component: "Item", reference: "ci", summary: "main's CI fails on the newest commit: one test of the price rounding.", recommendation: "Let a unit fix it before the next merge.", actions: ["ci-fix"], details: ["ci-detail"] },
+    { id: "ci", component: "DeckRef", kind: "main-ci", repo: FLEET_REPO },
+    { id: "ci-fix", component: "PromptButton", agent: "dispatcher", primary: true, text: "Start a unit to fix main's CI" },
+    { id: "ci-detail", component: "Text", text: "It started failing after the currency update was merged." },
+  ] } },
+  { version: "1.0", updateDataModel: { surfaceId: "fleet", path: "/composedAt", value: "2026-09-01T11:58:00Z" } },
+];
+const FLEET_ITEMS_FACTS = {
+  pr: { type: "reference", field: "pr", kind: "pull_request", claim: `${FLEET_REPO}#412`, repo: FLEET_REPO, number: 412, url: `https://github.com/${FLEET_REPO}/pull/412`, result: { status: "checked", title: "Retry failed payments", state: "open", verdict: "ready_to_merge", review: "approved", ci: { state: "passing", passing: 14, failing: 0, pending: 0, skipped: 1 }, checked_at: "2026-09-01T11:59:00Z", stale: false } },
+  issue: { type: "reference", field: "issue", kind: "issue", claim: `${FLEET_REPO}#418`, repo: FLEET_REPO, number: 418, url: `https://github.com/${FLEET_REPO}/issues/418`, result: { status: "checked", title: "Show saved cards on the payment step", state: "open", labels: [{ name: "enhancement", color: "a2eeef" }], checked_at: "2026-09-01T11:59:00Z", stale: false } },
+  ci: { type: "main_ci", repo: FLEET_REPO, result: { status: "checked", branch: "main", commit: FLEET_COMMIT, url: `https://github.com/${FLEET_REPO}/commit/${FLEET_COMMIT}`, state: "failing", checked_at: "2026-09-01T11:59:00Z", stale: false } },
+};
+
+/** Open Fleet on the Fleet scene and replace the dispatcher's view with {@link FLEET_ITEMS_VIEW}; answers the dispatcher's element. */
+async function openFleetItems(page: Page): Promise<Locator> {
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await page.addInitScript(() => {
+    window.localStorage.setItem("dot-agent-deck.overview.mode", "table");
+  });
+  await page.goto("/?fixture=1&state=docs&fleet-view=1&experimental=1");
+  await expect(page.getByRole("complementary", { name: "Primary navigation" })).toBeVisible();
+  await page.getByTestId("open-overview").click();
+  await page.getByRole("radio", { name: "Fleet", exact: true }).click();
+  const pane = await page.evaluate(({ messages, facts }) => {
+    type Hook = { snapshot: () => { dispatchers: { dispatcherPaneId: string; view: { revision: number; viewId: string; composedAt: string; messages: unknown[] } | null; checkedRefs: Record<string, unknown> }[] }; push: (views: unknown) => void };
+    const hook = (window as Window & { __dadFixtureFleetView?: Hook }).__dadFixtureFleetView!;
+    const next = hook.snapshot();
+    const row = next.dispatchers[0];
+    row.view = { revision: 4, viewId: "fixture-dispatcher-4-89abcdef01234567", composedAt: "2026-09-01T11:58:00Z", messages };
+    Object.assign(row.view, { catalogVersion: 2 });
+    row.checkedRefs = facts;
+    hook.push(next);
+    return row.dispatcherPaneId;
+  }, { messages: FLEET_ITEMS_VIEW, facts: FLEET_ITEMS_FACTS });
+  const dispatcher = page.getByTestId(`fleet-view-dispatcher-${pane}`);
+  await expect(dispatcher.getByTestId("fleet-view-item-item-pr")).toBeVisible();
+  await expect(dispatcher.getByTestId("fleet-view-item-item-ci")).toBeVisible();
+  return dispatcher;
+}
+
+// The view with every Item collapsed: each one's checked reference and title,
+// summary, recommendation, buttons and Details.
+desktopScenario("fleet-view-items", async (page) => {
+  const dispatcher = await openFleetItems(page);
+  await expect(dispatcher.getByText("Retry failed payments", { exact: true })).toBeVisible();
+  await expect(dispatcher.getByText("Show saved cards on the payment step", { exact: true })).toBeVisible();
+  await expect(dispatcher.getByTestId("fleet-view-item-details-item-pr")).toBeHidden();
+  await expect(dispatcher.getByRole("button", { name: "Details" })).toHaveCount(3);
+});
+
+// The pull request's Item with Details pressed: its timeline shown under it.
+desktopScenario("fleet-view-item-details", async (page) => {
+  const dispatcher = await openFleetItems(page);
+  const item = dispatcher.getByTestId("fleet-view-item-item-pr");
+  await item.getByRole("button", { name: "Details" }).click();
+  await expect(item.getByRole("button", { name: "Details" })).toHaveAttribute("aria-expanded", "true");
+  await expect(item.getByText("The agent reviewer approved it.", { exact: true })).toBeVisible();
+});
+
+// The pull request's reference under the pointer and keyboard focus: its
+// checked title and badge are the opener, which the app opens in its own
+// browser.
+desktopScenario("fleet-view-reference-hover", async (page) => {
+  const dispatcher = await openFleetItems(page);
+  const opener = dispatcher.getByTestId("fleet-view-ref-pr").locator(".fleet-ref-open");
+  await expect(opener).toHaveAttribute("title", "Open pull request #412 in the app's browser");
+  await opener.hover();
+  await page.keyboard.press("Shift");
+  await opener.focus();
+  expect(await opener.evaluate((node) => node.matches(":focus-visible"))).toBe(true);
+}, { hover: true });
+
+// The app's own browser opened by clicking the pull request's reference.
+desktopScenario("fleet-view-reference-browser", async (page) => {
+  const dispatcher = await openFleetItems(page);
+  await dispatcher.getByTestId("fleet-view-ref-pr").locator(".fleet-ref-open").click();
+  const browser = page.getByTestId("pr-browser");
+  await expect(browser).toBeVisible();
+  await expect(browser).toContainText("#412");
+});
+
+// Merge #412 pressed: it shows a check and a Pressed tag on its border, Hold
+// #412 beside it is faded and dashed, and the other Items' buttons stay
+// usable; the tag and check take no room and the press's receipt is under the
+// Item's row of buttons, so Hold #412 has not moved.
+desktopScenario("fleet-view-pressed", async (page) => {
+  const dispatcher = await openFleetItems(page);
+  const item = dispatcher.getByTestId("fleet-view-item-item-pr");
+  const hold = item.getByRole("button", { name: "Hold #412" });
+  const before = await hold.boundingBox();
+  await item.getByRole("button", { name: "Merge #412" }).click();
+  const merge = item.getByRole("button", { name: "Merge #412" });
+  await expect(merge).toHaveAttribute("aria-pressed", "true");
+  await expect(merge).toBeDisabled();
+  await expect(merge.locator(".fleet-prompt-pressed-mark")).toBeVisible();
+  await expect(hold).toBeDisabled();
+  await expect(hold).toHaveClass(/is-held/);
+  await expect(dispatcher.getByRole("button", { name: "Start #418 as one agent" })).toBeEnabled();
+  const receipt = dispatcher.getByTestId("fleet-view-delivery-pr-merge");
+  await expect(receipt).toBeVisible();
+  await expect(item.locator(".fleet-row-receipts").getByTestId("fleet-view-delivery-pr-merge")).toBeVisible();
+  // Neither the pressed button's tag and check nor the receipt moves its neighbour.
+  const after = await hold.boundingBox();
+  expect(Math.abs((after?.x ?? 0) - (before?.x ?? 0))).toBeLessThan(2);
+  expect(Math.abs((after?.y ?? 0) - (before?.y ?? 0))).toBeLessThan(2);
+});
+
+// A message typed under the view and sent: the field is empty and ready for
+// another, and the receipt says when it went, where it is and what it said.
+desktopScenario("fleet-view-message-sent", async (page) => {
+  const dispatcher = await openFleetItems(page);
+  const field = dispatcher.getByRole("textbox", { name: "Message the dispatcher" });
+  await field.scrollIntoViewIfNeeded();
+  await field.fill("Show each unit's progress on its own item, and leave out Renovate's pull requests.");
+  await dispatcher.getByRole("button", { name: "Send", exact: true }).click();
+  const receipt = dispatcher.locator("[data-testid^='fleet-view-message-receipt-']");
+  await expect(receipt).toBeVisible();
+  await expect(receipt).toContainText("Sent");
+  // Issue #2620 (review D3) — the receipt shows the message it is about.
+  await expect(receipt).toContainText("Show each unit's progress on its own item");
+  await expect(field).toHaveValue("");
+  await expect(field).toBeEditable();
+  await receipt.scrollIntoViewIfNeeded();
+});
+
+// Issue #2620 — desktop-only, as Fleet and the Card tab are. Merge #412
+// pressed while the dispatcher is working: the press waits, its line says it
+// is typed into the dispatcher's input box and waits because the dispatcher
+// is busy, with a Cancel.
+async function pressWhileBusy(page: Page): Promise<Locator> {
+  const dispatcher = await openFleetItems(page);
+  await page.evaluate(() => {
+    type Hook = { snapshot: () => { dispatchers: { status: string }[] }; push: (views: unknown) => void };
+    const hook = (window as Window & { __dadFixtureFleetView?: Hook }).__dadFixtureFleetView!;
+    const next = hook.snapshot();
+    next.dispatchers[0].status = "working";
+    hook.push(next);
+  });
+  await dispatcher.getByTestId("fleet-view-item-item-pr").getByRole("button", { name: "Merge #412" }).click();
+  const receipt = dispatcher.getByTestId("fleet-view-delivery-pr-merge");
+  await expect(receipt).toContainText("Waiting: the dispatcher is busy. It is sent when the dispatcher is idle.");
+  await expect(receipt).toContainText("typed into its input box");
+  await expect(receipt.getByRole("button", { name: "Cancel" })).toBeVisible();
+  return dispatcher;
+}
+
+desktopScenario("fleet-view-press-waiting", async (page) => {
+  await pressWhileBusy(page);
+});
+
+// The same press once the dispatcher is idle again and took it: it reads
+// Delivered, and Cancel is gone.
+desktopScenario("fleet-view-press-delivered", async (page) => {
+  const dispatcher = await pressWhileBusy(page);
+  await page.evaluate(() => {
+    type Delivery = { sourceComponentId: string; state: string; typedState?: string; waitReason?: string };
+    type Hook = { snapshot: () => { dispatchers: { status: string; deliveries: Delivery[] }[] }; push: (views: unknown) => void };
+    const hook = (window as Window & { __dadFixtureFleetView?: Hook }).__dadFixtureFleetView!;
+    const next = hook.snapshot();
+    next.dispatchers[0].status = "idle";
+    next.dispatchers[0].deliveries = next.dispatchers[0].deliveries.map((delivery) => {
+      return delivery.sourceComponentId === "pr-merge" ? { ...delivery, state: "delivered", typedState: "delivered" } : delivery;
+    });
+    hook.push(next);
+  });
+  const receipt = dispatcher.getByTestId("fleet-view-delivery-pr-merge");
+  await expect(receipt).toContainText("Delivered");
+  await expect(receipt.getByRole("button", { name: "Cancel" })).toHaveCount(0);
+});
+
+// Contract review's Card tab, scrolled to Sent from this card: the answer
+// pressed while the agent works waits, typed into its input box once it is
+// idle, with a Cancel.
+desktopScenario("agent-card-tab-press-waiting", async (page) => {
+  const panel = await openContractReviewCardTab(page, "&card-press=typed");
+  const sent = panel.getByTestId("agent-card-deliveries");
+  await sent.scrollIntoViewIfNeeded();
+  await expect(sent.getByTestId("agent-card-delivery-state")).toHaveText("Waiting: Contract review is busy. It is sent when Contract review is idle. (typed into its input box)");
+  await expect(sent.getByRole("button", { name: "Cancel" })).toBeInViewport({ ratio: 1 });
+});
+
+// The review an answer the agent worded opens: the whole text it types,
+// nothing cut, before Send.
+desktopScenario("agent-card-review-full-text", async (page) => {
+  const panel = await openContractReviewCardTab(page);
+  await panel.getByRole("button", { name: "Yes, behind a flag" }).click();
+  const prompt = page.getByTestId("agent-card-confirm-prompt");
+  await expect(prompt).toHaveText("Answer to your question \"Ship the change behind a version flag?\": Yes, behind a flag");
+  await expect(page.getByTestId("agent-card-confirm-send")).toBeVisible();
 });

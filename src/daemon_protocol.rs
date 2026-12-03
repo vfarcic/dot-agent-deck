@@ -126,9 +126,15 @@ pub use crate::hook_binary::{
 
 // Issue #1674: the kept-worktree report `AttachResponse::kept_worktree` and
 // `BroadcastMsg::WorktreeKept` carry, re-exported as a wire type so a client
-// names it through the protocol module rather than `issue_dispatch_run`, which
-// also holds the daemon's dispatch and worktree logic.
-pub use crate::issue_dispatch_run::KeptWorktree;
+// names it through the protocol module rather than `crate::worktree`, which
+// also holds the daemon's worktree logic.
+pub use crate::worktree::KeptWorktree;
+// Issue #824: the element type of `AttachRequest::SetProjectRoleCommands`'s
+// `roles`, re-exported as a wire type so a client names it through the
+// protocol module rather than `project_config_write`, which also holds the
+// daemon's file-writing logic (and which the desktop's project boundary does
+// not let it import).
+pub use crate::project_config_write::RoleCommandEdit;
 
 use crate::agent_pty::{AgentPtyRegistry, AgentRecord, SpawnOptions};
 use crate::agent_pty::{DOT_AGENT_DECK_PANE_ID, is_valid_pane_id_env};
@@ -986,6 +992,20 @@ pub const CAP_PROJECT_TRUST: &str = "project-trust";
 /// every platform: neither the raise nor the dispatch arm is `#[cfg]`-gated.
 pub const CAP_TRUST_REQUESTS: &str = "trust-requests";
 
+/// Capability string for issue #824's write of a project orchestration's role
+/// `command` and `agent` values into its `.dot-agent-deck.toml`:
+/// [`AttachRequest::SetProjectRoleCommands`].
+///
+/// A new request variant that every sender withholds until the daemon names
+/// this (CLAUDE.md rule 18's second rung), so no [`PROTOCOL_VERSION`] bump: an
+/// older daemon has no such variant and would refuse it with the generic
+/// `malformed request: …`. The reply reuses the existing optional
+/// [`AttachResponse::project_trust`]. Held by
+/// [`crate::daemon_client::DaemonClient::set_project_role_commands`], so no
+/// call site checks it itself. Advertised on every platform: the dispatch arm
+/// is not `#[cfg]`-gated.
+pub const CAP_PROJECT_ROLE_COMMANDS: &str = "project-role-commands";
+
 /// Issue #2330: one pending in-deck approval request — an attempt to start
 /// `orchestration` of `project` was refused because its text (the one
 /// `digest` names) is not the approved text, and the daemon asks a client to
@@ -1297,6 +1317,24 @@ pub const CAP_AGENT_CARDS: &str = "agent-cards";
 /// otherwise draws every card as a root. Advertised on every platform.
 pub const CAP_AGENT_CARDS_TREE: &str = "agent-cards-tree";
 
+/// Capability string for issue #2399's batch card actions:
+/// [`AttachRequest::InvokeCardActionBatch`], one request that previews or
+/// executes one action on many cards. Withheld by its one sender,
+/// [`crate::daemon_client::DaemonClient::invoke_card_action_batch`], unless
+/// the `Hello` on the same connection named this, so no [`PROTOCOL_VERSION`]
+/// bump: an older daemon is sent nothing, and a client offers no batch
+/// against it. Advertised on every platform: the arm is not `#[cfg]`-gated.
+pub const CAP_AGENT_CARDS_BATCH: &str = "agent-cards-batch";
+
+/// Capability string for the desktop's card-action editor (issue #2399, PR
+/// #2491 scope extension): a request that reads the user catalog's actions
+/// with where each came from, and adds, updates, removes, hides or restores
+/// one, writing the daemon's own user config. Withheld by its sender unless
+/// the `Hello` on the same connection named this, so no [`PROTOCOL_VERSION`]
+/// bump: [`AttachRequest::CardCatalogEdit`]. Advertised on every platform: the
+/// arm is not `#[cfg]`-gated.
+pub const CAP_AGENT_CARDS_CATALOG_EDIT: &str = "agent-cards-catalog-edit";
+
 /// Capability string for [`AttachRequest::AgentOpened`] (issue #2454): a
 /// client tells the daemon the user opened an agent's pane, which deals with
 /// the `waiting`, `done` or `failed` reason the agent's card report raised.
@@ -1306,6 +1344,50 @@ pub const CAP_AGENT_CARDS_TREE: &str = "agent-cards-tree";
 /// the agent publishes again, as before. Advertised on every platform: the
 /// arm is not `#[cfg]`-gated.
 pub const CAP_AGENT_OPENED: &str = "agent-opened";
+
+/// Capability string for PRD #2557's fleet view:
+/// [`AttachRequest::ListFleetViews`], [`AttachRequest::RequestFleetView`] and
+/// [`AttachRequest::FleetControl`]. Each is withheld by its
+/// [`crate::daemon_client::DaemonClient`] method unless the `Hello` on the
+/// same connection named this, so no [`PROTOCOL_VERSION`] bump: an older
+/// daemon is sent nothing, and a client shows no Fleet mode for it.
+/// Advertised on every platform: none of the three arms is `#[cfg]`-gated.
+/// The daemon's side is not behind the experimental flag; only the desktop's
+/// Fleet segment is (CLAUDE.md rule 9).
+pub const CAP_FLEET_VIEW: &str = "fleet-view";
+
+/// Capability string for issue #2616's catalog versions: the daemon reads
+/// [`AttachRequest::RequestFleetView`]'s `catalog_version`, names it in the
+/// request it sends the dispatcher and validates the dispatcher's next view
+/// against it, and [`crate::fleet_view_store::FleetViewSnapshot`] carries
+/// the version a stored view was validated against. A client sends the
+/// field only to a daemon that advertises this
+/// ([`crate::daemon_client::DaemonClient::request_fleet_view`]); an older
+/// daemon would ignore it and validate against version 1 anyway, so the
+/// gate is about saying only what is heard. Additive: no
+/// [`PROTOCOL_VERSION`] bump. Advertised on every platform.
+pub const CAP_FLEET_VIEW_CATALOG_VERSIONS: &str = "fleet-view-catalog-versions";
+
+/// Capability string for issue #2616's "Message the dispatcher" field:
+/// [`AttachRequest::SendFleetViewMessage`]. Withheld by
+/// [`crate::daemon_client::DaemonClient::send_fleet_view_message`] unless
+/// the `Hello` on the same connection named this, so no
+/// [`PROTOCOL_VERSION`] bump: an older daemon is sent nothing. Advertised on
+/// every platform: the arm is not `#[cfg]`-gated.
+pub const CAP_FLEET_VIEW_MESSAGE: &str = "fleet-view-message";
+
+/// Capability string for issue #2620's typed delivery:
+/// [`AttachRequest::TypedPress`], [`AttachRequest::TypedCardActionBatch`] and
+/// [`AttachRequest::CancelTypedPress`], which deliver what the user pressed
+/// or wrote (a Fleet control, a message from Fleet, an agent card's action)
+/// by typing it into the agent's input box rather than posting it to the
+/// agent's inbox. Withheld by
+/// [`crate::daemon_client::DaemonClient::typed_press`] and its siblings
+/// unless the `Hello` on the same connection named this, so no
+/// [`PROTOCOL_VERSION`] bump: an older daemon is sent nothing, and a client
+/// falls back to the inbox verbs, whose meaning is unchanged. Advertised on
+/// every platform: none of the three arms is `#[cfg]`-gated.
+pub const CAP_TYPED_PRESSES: &str = "typed-presses";
 
 /// Capability string for [`AttachRequest::ListOutcomes`] (PRD #1666 part 3,
 /// round 5, plan D10): the deck's recovery rows — reports and dispatch results
@@ -1324,6 +1406,17 @@ pub const CAP_DECK_OUTCOMES: &str = "deck-outcomes";
 /// Advertised on every platform: none of the four arms is `#[cfg]`-gated, and
 /// reclaim runs Git, which every platform has.
 pub const CAP_INTERRUPTED_WORK: &str = "interrupted-work";
+
+/// Capability string for PRD #1790 stage 3's restore verbs:
+/// [`AttachRequest::RestoreInterrupted`] and
+/// [`AttachRequest::StartOverInterrupted`]. Each is withheld by
+/// [`crate::daemon_client::DaemonClient`] unless a fresh `Hello` on the
+/// connection that carries it named this and [`CAP_INTERRUPTED_WORK`], so no
+/// [`PROTOCOL_VERSION`] bump. Advertised on Unix only: a restore resumes an
+/// agent through the launch shim, which has no Windows form. Advertised
+/// whatever the experimental flag says: restore is not behind the flag in any
+/// client (issue #2494), and nothing in the daemon reads it.
+pub const CAP_RESTORE_AGENTS: &str = "restore-agents";
 
 /// Capability string for [`AttachRequest::AddressedMessage`] (issue #1947):
 /// message an orchestration's orchestrator, or a folder's one standalone
@@ -1495,8 +1588,11 @@ fn invalid_client_id_message() -> String {
 /// not `#[cfg]`-gated, and neither is issue #1555's
 /// [`CAP_SUBSCRIBE_EVENTS_WITH_SNAPSHOT`] nor PRD #1497's [`CAP_TURN_REPLIES`].
 /// PRD #1487's [`CAP_RESTART_DAEMON`] is on both lists: its dispatch arm is
-/// not `#[cfg]`-gated either. PRD #1258's [`CAP_HOST_METRICS`] is on the Unix
+/// not `#[cfg]`-gated either, and neither is issue #824's
+/// [`CAP_PROJECT_ROLE_COMMANDS`]. PRD #1258's [`CAP_HOST_METRICS`] is on the Unix
 /// list only: its dispatch arm refuses the verb elsewhere.
+/// Issue #2620's [`CAP_TYPED_PRESSES`] is on both lists: none of its three
+/// arms is `#[cfg]`-gated.
 #[cfg(unix)]
 pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_LIST_PROJECTS,
@@ -1531,11 +1627,19 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_KEEP_WORKTREE,
     CAP_PROJECT_TRUST,
     CAP_TRUST_REQUESTS,
+    CAP_PROJECT_ROLE_COMMANDS,
     CAP_AGENT_CARDS,
     CAP_AGENT_CARDS_TREE,
+    CAP_AGENT_CARDS_BATCH,
+    CAP_AGENT_CARDS_CATALOG_EDIT,
     CAP_INTERRUPTED_WORK,
+    CAP_RESTORE_AGENTS,
     CAP_REARM_ORCHESTRATOR,
     CAP_AGENT_OPENED,
+    CAP_FLEET_VIEW,
+    CAP_FLEET_VIEW_CATALOG_VERSIONS,
+    CAP_FLEET_VIEW_MESSAGE,
+    CAP_TYPED_PRESSES,
 ];
 #[cfg(not(unix))]
 pub const DAEMON_CAPABILITIES: &[&str] = &[
@@ -1565,11 +1669,18 @@ pub const DAEMON_CAPABILITIES: &[&str] = &[
     CAP_KEEP_WORKTREE,
     CAP_PROJECT_TRUST,
     CAP_TRUST_REQUESTS,
+    CAP_PROJECT_ROLE_COMMANDS,
     CAP_AGENT_CARDS,
     CAP_AGENT_CARDS_TREE,
+    CAP_AGENT_CARDS_BATCH,
+    CAP_AGENT_CARDS_CATALOG_EDIT,
     CAP_INTERRUPTED_WORK,
     CAP_REARM_ORCHESTRATOR,
     CAP_AGENT_OPENED,
+    CAP_FLEET_VIEW,
+    CAP_FLEET_VIEW_CATALOG_VERSIONS,
+    CAP_FLEET_VIEW_MESSAGE,
+    CAP_TYPED_PRESSES,
 ];
 
 // ---------------------------------------------------------------------------
@@ -1903,7 +2014,7 @@ pub const CONTRACT_BREAKS: &[&str] = &[
     // now reads: `PrepareOrchestration` with `PROJECT_ERR_NOT_APPROVED`, the
     // prepared start's re-read, `delegate` (every delegate, since it hands the
     // worker the role's current prompt text), `pane restart`, `pane spawn`,
-    // `dispatch`, and a scheduled fire, Run now or issue dispatch. Every one of
+    // `dispatch`, and a scheduled fire or Run now. Every one of
     // those requests, and its refusal channel, is unchanged on the wire, and
     // the requests that read and grant an approval are capability-gated
     // (`CAP_PROJECT_TRUST`). What changed is which requests are refused, which
@@ -1921,6 +2032,14 @@ pub const CONTRACT_BREAKS: &[&str] = &[
     // a stale one, where an older daemon kept the latest.
     // `changelog.d/1395.breaking.md` is its fragment.
     "1395-fixed-path-context-mirror-retired",
+    // Issue #2485 (the update limit raised from 3 to 20, with a looping note
+    // from the fourth update on) is deliberately NOT listed, although it has
+    // the #2260 shape. The maintainer reclassified it on 2026-11-25, before any
+    // release carried an entry for it: neither pairing misbehaves. An older
+    // daemon keeps refusing the fourth update, as the unit it started was told,
+    // and an older client receives updates with an extra sentence. Listing it
+    // would only make the desktop refuse every mixed-version connection. Its
+    // fragment is `changelog.d/2485.feature.md`.
 ];
 
 /// What comparing this build's [`CONTRACT_BREAKS`] against a peer's found.
@@ -2090,6 +2209,27 @@ pub const PROJECT_ERR_NOT_APPROVED: &str = "not-approved";
 /// text that is no longer what the config says, so nothing was approved. The
 /// remedy is to fetch the trust state again and show the user the new text.
 pub const PROJECT_ERR_TRUST_TEXT_CHANGED: &str = "trust-text-changed";
+
+/// Issue #824: an [`AttachRequest::SetProjectRoleCommands`] could not replace
+/// the project's `.dot-agent-deck.toml`, so nothing was written: a read-only
+/// file or folder, a full disk, a file that cannot be swapped in one step, or
+/// a symlinked config, which is refused rather than written through. The
+/// sentence after the code names the reason and never quotes file content.
+pub const PROJECT_ERR_CONFIG_WRITE_FAILED: &str = "config-write-failed";
+
+/// Issue #824: an [`AttachRequest::SetProjectRoleCommands`] named a role the
+/// orchestration has but its own `[[orchestrations]]` block does not list —
+/// one inherited only through `extends` — so nothing was written. The
+/// sentence names the role (the client's own value). A role the block lists
+/// as a patch entry is written there instead.
+pub const PROJECT_ERR_ROLE_NOT_IN_BLOCK: &str = "role-not-in-block";
+
+/// Issue #824: an [`AttachRequest::SetProjectRoleCommands`] that cannot be
+/// written as asked — an empty or over-long value, a control character, too
+/// many or duplicate roles, a role the orchestration does not have, or a file
+/// layout the write does not edit (an inline `roles = [...]` array) — so
+/// nothing was written.
+pub const PROJECT_ERR_INVALID_ROLE_COMMANDS: &str = "invalid";
 
 /// Issue #1233 item 4: the daemon did not finish a
 /// [`AttachRequest::PrepareOrchestration`] within
@@ -2303,7 +2443,7 @@ const CLIENT_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 /// long as it needs, while here a human is holding `Ctrl+W` and waiting for a
 /// dialog. So it gets a deadline, and blowing it degrades the wording rather
 /// than dropping the warning (see
-/// [`crate::issue_dispatch_run::kept_worktree_preview`]).
+/// [`crate::worktree::kept_worktree_preview`]).
 ///
 /// 300 ms against a measured 0–40 ms for `git status --porcelain` on this
 /// repo's own worktree is two orders of magnitude of headroom for a cold page
@@ -2463,7 +2603,7 @@ pub enum AttachRequest {
         seed: Option<String>,
         /// PRD #1223 M7: start an AUTHORING agent — the daemon composes that
         /// kind's seed from [`crate::authoring_seeds`] (the text the TUI types
-        /// into its own `schedule` / `schedule: issues` / `dispatcher` agents,
+        /// into its own `schedule` / `dispatcher` agents,
         /// with this start's `cwd` as the directory it names) and posts it to
         /// the agent's inbox. `None` is today's start, unchanged.
         ///
@@ -2489,8 +2629,7 @@ pub enum AttachRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         authoring_kind: Option<crate::authoring_seeds::AuthoringKind>,
         /// Issue #1496: this start is an AUTHORING agent whose seed the CLIENT
-        /// delivers itself — the TUI's `schedule` / `schedule: issues` /
-        /// `dispatcher` options, which type their own seed once the agent is
+        /// delivers itself — the TUI's `schedule` / `dispatcher` options, which type their own seed once the agent is
         /// ready. The daemon composes and delivers nothing for it; it only
         /// records the kind once it has accepted the start, as it does for
         /// `authoring_kind`, so [`crate::agent_pty::AgentRecord::authoring_kind`]
@@ -2625,6 +2764,45 @@ pub enum AttachRequest {
         ids: Vec<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         all: bool,
+        /// The calling agent's pane claim. Absent: a person.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caller: Option<CallerClaim>,
+    },
+    /// PRD #1790 stage 3: bring an interrupted item's agents back with their
+    /// conversations — `agents` names their attempts, empty for every agent
+    /// of the item a restore is offered for — each posted `mode`'s restart
+    /// note once it confirmed its conversation; with `dry_run`, every check
+    /// and nothing started. Refused for an agent caller. Answered, once each
+    /// agent confirmed or was stopped, with
+    /// [`AttachResponse::interrupted_restore`]; every refusal is a report on
+    /// an `ok` response. See [`crate::agent_restore`].
+    ///
+    /// **Withheld unless the daemon advertises [`CAP_RESTORE_AGENTS`]** on the
+    /// connection that carries it, so no [`PROTOCOL_VERSION`] bump.
+    RestoreInterrupted {
+        id: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        agents: Vec<String>,
+        mode: crate::interrupted_work::RestoreMode,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
+        /// The calling agent's pane claim. Absent: a person.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        caller: Option<CallerClaim>,
+    },
+    /// PRD #1790 stage 3: start an interrupted item's agent (`agent`, its
+    /// attempt) over, without its conversation, in the folder it ran in, a
+    /// dispatched unit's saved task posted as its first message; with
+    /// `dry_run`, every check and nothing started. Refused for an agent
+    /// caller. Answered with [`AttachResponse::interrupted_start_over`].
+    ///
+    /// **Withheld unless the daemon advertises [`CAP_RESTORE_AGENTS`]** on the
+    /// connection that carries it, so no [`PROTOCOL_VERSION`] bump.
+    StartOverInterrupted {
+        id: String,
+        agent: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        dry_run: bool,
         /// The calling agent's pane claim. Absent: a person.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         caller: Option<CallerClaim>,
@@ -3349,8 +3527,8 @@ pub enum AttachRequest {
         filter: Option<String>,
     },
     /// PRD #1223 M2: what a new-agent form needs to know about this deck — its
-    /// configured default command, the agent registry it was built with, its
-    /// experimental-flag state and the authoring kinds it can compose.
+    /// configured default command, the agent registry it was built with and
+    /// the authoring kinds it can compose.
     /// **Read-only.** The reply rides back on
     /// [`AttachResponse::new_agent_options`]; the shape is
     /// [`crate::new_agent_options::NewAgentOptions`].
@@ -3411,6 +3589,41 @@ pub enum AttachRequest {
         path: String,
         orchestration: String,
         digest: String,
+    },
+    /// Issue #824: write the `command` (and, when sent, `agent`) of each of
+    /// `roles` into orchestration `orchestration` of the project config in
+    /// `path`, keeping every comment, blank line and key order of the file
+    /// ([`crate::project_config_write`]). Role order is never written.
+    ///
+    /// Refused, with the file's bytes unchanged, with
+    /// [`PROJECT_ERR_STALE_REVISION`] when the file no longer hashes to
+    /// `expected_revision` (checked at the read and again just before the
+    /// file is replaced), [`PROJECT_ERR_NOT_APPROVED`] unless the
+    /// orchestration's current text is the approved text (PRD #1885: only text
+    /// the user approved can be edited), [`PROJECT_ERR_ROLE_NOT_IN_BLOCK`] for
+    /// a role the orchestration's own block does not list,
+    /// [`PROJECT_ERR_CONFIG_WRITE_FAILED`] when the file cannot be replaced or
+    /// is a symlink, [`PROJECT_ERR_INVALID_ROLE_COMMANDS`] for a request that
+    /// cannot be written as asked, and [`PROJECT_ERR_UNRESOLVED`] as
+    /// [`Self::ProjectTrustState`] is. On success the reply's
+    /// [`AttachResponse::project_trust`] is the trust view of the new text —
+    /// its `config_revision` the new revision, its state `changed` when a byte
+    /// moved — which the client approves with [`Self::ApproveProjectTrust`].
+    /// An `ok` reply with no `project_trust` means the file WAS written but
+    /// its new text could not be read back: the client reads it again with
+    /// [`Self::ProjectTrustState`] rather than reporting nothing saved.
+    ///
+    /// The hook socket has no such verb. **Withheld unless the daemon
+    /// advertises [`CAP_PROJECT_ROLE_COMMANDS`]**: an older daemon has no such
+    /// variant.
+    SetProjectRoleCommands {
+        /// An absolute path to the directory holding `.dot-agent-deck.toml`.
+        path: String,
+        orchestration: String,
+        /// The [`crate::project_trust::ProjectTrustView::config_revision`] the
+        /// client last read.
+        expected_revision: String,
+        roles: Vec<crate::project_config_write::RoleCommandEdit>,
     },
     /// Issue #2330: the user declined in-deck approval request `id`
     /// ([`TrustRequest`]), shown with text `digest`. A request with that id
@@ -3600,6 +3813,50 @@ pub enum AttachRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         text: Option<String>,
     },
+    /// Issue #2399: one action on many cards. `mode` `preview` sends nothing
+    /// and answers, per entry, whether it is included — with the exact text
+    /// it would get, and the definition `token` and daemon `instance_id` an
+    /// execution must send back — or skipped and why. `execute` sends to the
+    /// entries the user confirmed, each through exactly the single press
+    /// [`Self::InvokeCardAction`] performs (instance, card, token, admission
+    /// caps, delivery and the card's `recent_deliveries`), so an entry whose
+    /// action changed since its preview fails alone and the others still go.
+    /// `request_id` names the batch; a repeat of an execution sends nothing
+    /// again while the batch is remembered (up to
+    /// [`crate::agent_cards::REQUEST_ID_MEMORY`], sooner when newer batches
+    /// need the room), and is answered with what the first execution
+    /// answered. That answer is the one the daemon kept: for an answer too
+    /// large to remember whole, a shortened one (each entry's message cut
+    /// short, or each entry [`crate::agent_cards::BATCH_UNKNOWN`]), which the
+    /// first execution's caller is given too.
+    /// The reply rides back on [`AttachResponse::card_action_batch`]. A
+    /// refusal of the whole request (`ok: false`) comes only before any entry
+    /// ran; an execution that started answers per entry, an entry the daemon
+    /// cannot account for being [`crate::agent_cards::BATCH_UNKNOWN`].
+    /// **Withheld unless the daemon advertises [`CAP_AGENT_CARDS_BATCH`]** on
+    /// the connection that carries it, so no [`PROTOCOL_VERSION`] bump.
+    InvokeCardActionBatch {
+        mode: crate::agent_cards::CardBatchMode,
+        action_id: String,
+        request_id: String,
+        #[serde(default)]
+        entries: Vec<crate::agent_cards::CardBatchEntry>,
+    },
+    /// Issue #2399 (PR #2491 scope extension): the desktop's card-action
+    /// editor. With no `edit` it reads the user catalog's actions with where
+    /// each came from and writes nothing; with one it applies that one change
+    /// to the `[catalog]` actions of **the daemon's own user config**
+    /// ([`crate::config::user_config_path`]) — the request names no file and
+    /// no key outside one action — and answers the catalog as it is after the
+    /// write. A refused edit is `ok: false` with the reason, nothing written.
+    /// The reply rides back on [`AttachResponse::card_catalog_edit`].
+    /// **Withheld unless the daemon advertises
+    /// [`CAP_AGENT_CARDS_CATALOG_EDIT`]** on the connection that carries it,
+    /// so no [`PROTOCOL_VERSION`] bump.
+    CardCatalogEdit {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edit: Option<crate::card_catalog::CatalogActionEdit>,
+    },
     /// Issue #2454: the user opened the agent in `pane_id` — its pane in the
     /// desktop app's overlay or full window, or in the TUI. That deals with
     /// the `waiting`, `done` or `failed` reason its card report raised, so
@@ -3613,6 +3870,130 @@ pub enum AttachRequest {
         pane_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         agent_id: Option<String>,
+    },
+    /// PRD #2557: every live dispatcher's latest fleet view, with the deck's
+    /// facts for what it names, its request state and the controls pressed,
+    /// and the agents that belong to no dispatcher. **Read-only: sends
+    /// nothing to any agent.** The reply rides back on
+    /// [`AttachResponse::fleet_views`]. **Withheld unless the daemon
+    /// advertises [`CAP_FLEET_VIEW`]** on the connection that carries it, so
+    /// no [`PROTOCOL_VERSION`] bump.
+    ListFleetViews,
+    /// PRD #2557: ask the dispatcher in `dispatcher_pane_id` for a fresh view
+    /// — only if `force` (the user pressed Refresh), or it has none, or its
+    /// view is older than the max age, and only when no unanswered request
+    /// younger than the answer timeout is outstanding
+    /// ([`crate::fleet_view_store::request`]). The reply rides back on
+    /// [`AttachResponse::fleet_view_request`]. Withheld like
+    /// [`Self::ListFleetViews`].
+    RequestFleetView {
+        dispatcher_pane_id: String,
+        #[serde(default)]
+        force: bool,
+        /// Issue #2616: the catalog version the asking app draws. Omitted, the
+        /// daemon asks for version 1. Sent only to a daemon advertising
+        /// [`CAP_FLEET_VIEW_CATALOG_VERSIONS`]; additive, so no
+        /// [`PROTOCOL_VERSION`] bump.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        catalog_version: Option<u32>,
+    },
+    /// Issue #2616: the client says the user wrote `text` in the "Message
+    /// the dispatcher" field under the fleet view of the dispatcher in
+    /// `dispatcher_pane_id`: send it to that dispatcher only, marked as the
+    /// user's message from Fleet, and track it in its
+    /// delivery ledger. `request_id` names the send, so a repeat answers the
+    /// first send's message id and sends nothing again
+    /// ([`crate::fleet_view_store::message`]). The reply rides back on
+    /// [`AttachResponse::fleet_view_message`]. **Withheld unless the daemon
+    /// advertises [`CAP_FLEET_VIEW_MESSAGE`]**, so no [`PROTOCOL_VERSION`]
+    /// bump.
+    SendFleetViewMessage {
+        dispatcher_pane_id: String,
+        /// The agent id of the dispatcher the field was drawn for (audit of
+        /// issue #2616, finding S1): the daemon refuses the message unless
+        /// that agent is still the dispatcher in `dispatcher_pane_id`.
+        /// Required: the variant is new in the same unreleased change, so no
+        /// sender predates it.
+        expected_agent_id: String,
+        text: String,
+        request_id: String,
+    },
+    /// Issue #2620: the user pressed or wrote `press`: type exactly its text
+    /// into the receiving agent's input box and submit it, once the agent is
+    /// idle and its input box is proved empty, rather than posting it to the
+    /// agent's inbox. Each source is checked as the inbox verb it replaces
+    /// checks it ([`Self::FleetControl`], [`Self::SendFleetViewMessage`],
+    /// [`Self::InvokeCardAction`]). An agent the deck cannot type into gets
+    /// the press through its inbox, and the answer says so
+    /// ([`crate::typed_delivery::Route::Inbox`]). `request_id` names the
+    /// press, so a repeat answers the first press's result and queues
+    /// nothing again. The reply rides back on
+    /// [`AttachResponse::typed_press`]. **Withheld unless the daemon
+    /// advertises [`CAP_TYPED_PRESSES`]**, so no [`PROTOCOL_VERSION`] bump.
+    ///
+    /// The daemon does not authenticate who sends it: any process running as
+    /// the same OS user can, the boundary `docs/develop/hook-provenance.md`
+    /// records for the attach stream. So a typed press does not prove that a
+    /// person pressed anything, and does not keep one orchestration's agents
+    /// from pressing another's controls; the checks above bind it to the
+    /// view, card and generation it names, not to its sender.
+    TypedPress {
+        request_id: String,
+        press: crate::typed_delivery::PressSource,
+    },
+    /// Issue #2620: [`Self::InvokeCardActionBatch`], with each executed
+    /// entry delivered as a [`Self::TypedPress`] of a card action would
+    /// deliver it. The reply rides back on [`AttachResponse::card_action_batch`].
+    /// Withheld like [`Self::TypedPress`].
+    TypedCardActionBatch {
+        mode: crate::agent_cards::CardBatchMode,
+        action_id: String,
+        request_id: String,
+        #[serde(default)]
+        entries: Vec<crate::agent_cards::CardBatchEntry>,
+    },
+    /// Issue #2620: cancel the typed delivery `delivery_id` while it still
+    /// waits; nothing of it has been typed. Refused once the deck has started
+    /// typing it. The reply rides back on [`AttachResponse::typed_press`].
+    /// Withheld like [`Self::TypedPress`].
+    CancelTypedPress {
+        delivery_id: String,
+    },
+    /// Issue #2620 (review D1): what the deck answered the
+    /// [`Self::TypedPress`] named `request_id`, with its delivery's state
+    /// now, while the deck remembers that id. A lookup only: it queues,
+    /// types and posts nothing, so a client whose press lost its answer can
+    /// ask about it without any risk of sending it twice. An id the deck
+    /// holds no answer for reads `outcome`
+    /// [`crate::typed_delivery::OUTCOME_UNKNOWN`]. The reply rides back on
+    /// [`AttachResponse::typed_press`]. Withheld like [`Self::TypedPress`].
+    TypedPressStatus {
+        request_id: String,
+    },
+    /// PRD #2557: the user pressed control `source_component_id` in revision
+    /// `revision` of a dispatcher's view: send exactly `text` to that
+    /// dispatcher's inbox. `request_id` names the press, so a repeat answers
+    /// the first press's message id and sends nothing again
+    /// ([`crate::fleet_view_store::control`]). The reply rides back on
+    /// [`AttachResponse::fleet_control`]. Withheld like
+    /// [`Self::ListFleetViews`].
+    FleetControl {
+        dispatcher_pane_id: String,
+        revision: u64,
+        /// The listing's `view_id` of the view the control was pressed in;
+        /// the daemon refuses a control without it, or naming a view it no
+        /// longer shows. Optional on the wire only so the field is additive.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        view_id: Option<String>,
+        source_component_id: String,
+        text: String,
+        /// What the user chose or typed, by input path, for every
+        /// placeholder of a PromptButton's text; the daemon fills the
+        /// template with them and requires exactly `text`
+        /// ([`crate::fleet_view::ValidatedView::check_control`]).
+        #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        values: std::collections::BTreeMap<String, crate::fleet_view::ControlValue>,
+        request_id: String,
     },
     /// PRD #1666 part 3 (Q35-14b, OQ10): the `e2e` build's control of an
     /// installed generation's arm page: `operation` `publish` or `withdraw`
@@ -4317,7 +4698,7 @@ pub struct AttachResponse {
     /// that is forward-compatible; the `PROTOCOL_VERSION` bump this shipped
     /// with is owed to the new REQUEST variant beside it, not to this.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kept_worktree: Option<crate::issue_dispatch_run::KeptWorktree>,
+    pub kept_worktree: Option<crate::worktree::KeptWorktree>,
     /// Issue #1958: the other answer to
     /// [`AttachRequest::DispatchWorktreeClosePreview`] — the dispatched
     /// worktree the daemon has recorded for the panes being closed, whatever
@@ -4579,6 +4960,41 @@ pub struct AttachResponse {
     /// refusal is `ok: true` with `outcome: "refused"`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card_action: Option<crate::agent_cards::CardActionResult>,
+    /// Issue #2399: the answer to [`AttachRequest::InvokeCardActionBatch`],
+    /// one outcome per entry; an entry that fails leaves `ok` true. Additive
+    /// and optional; the request is capability-gated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_action_batch: Option<crate::agent_cards::CardBatchResult>,
+    /// Issue #2399 (PR #2491 scope extension): the answer to
+    /// [`AttachRequest::CardCatalogEdit`], the editable catalog after the
+    /// edit (or as read). Additive and optional; the request is
+    /// capability-gated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_catalog_edit: Option<crate::card_catalog::EditableCardCatalog>,
+    /// PRD #2557: the answer to [`AttachRequest::ListFleetViews`]. Additive
+    /// and optional; the request is capability-gated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fleet_views: Option<crate::fleet_view_store::FleetViewList>,
+    /// PRD #2557: the answer to [`AttachRequest::RequestFleetView`]. Additive
+    /// and optional; the request is capability-gated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fleet_view_request: Option<crate::fleet_view_store::FleetViewRequestResult>,
+    /// PRD #2557: the answer to [`AttachRequest::FleetControl`]; a refusal is
+    /// `ok: false` with the reason. Additive and optional; the request is
+    /// capability-gated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fleet_control: Option<crate::fleet_view_store::FleetControlResult>,
+    /// Issue #2616: the answer to [`AttachRequest::SendFleetViewMessage`]:
+    /// the inbox message the user's message went in. A refusal is `ok: false` with
+    /// the reason. Additive and optional; the request is capability-gated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fleet_view_message: Option<crate::fleet_view_store::FleetControlResult>,
+    /// Issue #2620: the answer to [`AttachRequest::TypedPress`] and
+    /// [`AttachRequest::CancelTypedPress`]; a refusal is `outcome`
+    /// `refused` with its code. Additive and optional; the requests are
+    /// capability-gated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typed_press: Option<crate::typed_delivery::TypedPressResult>,
     /// PRD #1666 part 3 (Q35-15): the `e2e` build's answer to
     /// [`AttachRequest::E2eComposerControl`]'s `fence-status`. Compiled into
     /// that build alone, which is the only one that can ask for it.
@@ -4656,6 +5072,15 @@ pub struct AttachResponse {
     /// Additive and optional, and its request is capability-gated.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interrupted_dismiss: Option<crate::interrupted_work::DismissOutcome>,
+    /// PRD #1790 stage 3: the answer to [`AttachRequest::RestoreInterrupted`].
+    /// Additive and optional, and its request is capability-gated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interrupted_restore: Option<crate::interrupted_work::RestoreOutcome>,
+    /// PRD #1790 stage 3: the answer to
+    /// [`AttachRequest::StartOverInterrupted`]. Additive and optional, and its
+    /// request is capability-gated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interrupted_start_over: Option<crate::interrupted_work::StartOverOutcome>,
 }
 
 /// PRD #1487: this daemon process's identity for [`AttachResponse::instance_id`]
@@ -4923,7 +5348,7 @@ impl AttachResponse {
             // compile time like `build_version`, so it rides every hello
             // reply — including the static `daemon hello` CLI probe. Additive
             // and optional; a future option B classifies on this field.
-            daemon_version: Some(env!("DAD_VERSION").to_string()),
+            daemon_version: Some(crate::build_id::local_daemon_version()),
             // Issue #801: the contract signal rides every hello reply, including
             // the static `daemon hello` CLI probe — a compile-time constant with
             // no registry to consult, exactly like the two fields above it.
@@ -5017,7 +5442,7 @@ pub async fn serve_attach(
     // resolve against an empty registry rather than needing a real one.
     let dummy_scheduler = Arc::new(crate::scheduler::Scheduler::with_stderr_notifier());
     let dummy_reuse = crate::spawn::new_reuse_registry();
-    let dummy_worktrees = crate::issue_dispatch_run::new_worktree_registry();
+    let dummy_worktrees = crate::worktree::new_worktree_registry();
     serve_attach_with_counter(
         listener,
         registry,
@@ -5050,7 +5475,7 @@ pub async fn serve_attach_with_counter(
     shutdown: Option<Arc<tokio::sync::Notify>>,
     scheduler: Arc<crate::scheduler::Scheduler>,
     reuse_registry: crate::spawn::ReuseRegistry,
-    worktree_registry: crate::issue_dispatch_run::WorktreeRegistry,
+    worktree_registry: crate::worktree::WorktreeRegistry,
 ) -> io::Result<()> {
     // PRD #1487: a server started this way records no install, so a
     // `restart-daemon` it is sent can drain (`ClientSpawns`) but never resolves
@@ -5086,7 +5511,7 @@ pub async fn serve_attach_with_restart(
     shutdown: Option<Arc<tokio::sync::Notify>>,
     scheduler: Arc<crate::scheduler::Scheduler>,
     reuse_registry: crate::spawn::ReuseRegistry,
-    worktree_registry: crate::issue_dispatch_run::WorktreeRegistry,
+    worktree_registry: crate::worktree::WorktreeRegistry,
     restart: Arc<crate::daemon_restart::RestartControl>,
 ) -> io::Result<()> {
     use std::sync::atomic::Ordering;
@@ -5225,7 +5650,7 @@ pub async fn run_attach_server_with_counter(
     info!("Attach protocol listening on {}", path.display());
     let dummy_scheduler = Arc::new(crate::scheduler::Scheduler::with_stderr_notifier());
     let dummy_reuse = crate::spawn::new_reuse_registry();
-    let dummy_worktrees = crate::issue_dispatch_run::new_worktree_registry();
+    let dummy_worktrees = crate::worktree::new_worktree_registry();
     serve_attach_with_counter(
         listener,
         registry,
@@ -6622,7 +7047,7 @@ pub(crate) async fn stop_agent_request(
     registry: &Arc<AgentPtyRegistry>,
     state: &SharedState,
     event_tx: &broadcast::Sender<BroadcastMsg>,
-    worktree_registry: &crate::issue_dispatch_run::WorktreeRegistry,
+    worktree_registry: &crate::worktree::WorktreeRegistry,
 ) -> (
     Result<Option<String>, String>,
     Option<crate::agent_pty::PaneCleanupHold>,
@@ -6636,8 +7061,8 @@ pub(crate) async fn stop_agent_request(
     // that role would still resolve the dead pane.
     // Capture the agent's record once, BEFORE close_agent removes it.
     // `pane_id_env` cleans up the daemon's per-pane role maps; the
-    // record's cwd/orchestration-cwd is how the PRD #120 M2.4 close
-    // watcher matches a dispatched issue agent to its worktree.
+    // record's cwd/orchestration-cwd is how the close watcher matches a
+    // dispatched agent to its worktree.
     //
     // Issue #454: read it through `agent_record_any`, NOT
     // `agent_records`. The latter filters out an agent whose child has
@@ -6699,7 +7124,7 @@ pub(crate) async fn stop_agent_request(
         .map(|hold| hold.pane_id().to_string());
     let dispatched_worktree = stopping_record
         .as_ref()
-        .and_then(crate::issue_dispatch_run::worktree_of_record);
+        .and_then(crate::worktree::worktree_of_record);
     // Issue #1958 (F1): a keep is latched HERE, before anything is
     // stopped and whatever else still runs in the tree, by taking the
     // registry entry. The deck's cleanups of a dispatched tree — a
@@ -6725,9 +7150,9 @@ pub(crate) async fn stop_agent_request(
     // removal is not undone, and the cleanup that owns it reports what
     // it did.
     let kept_on_request = if keep_worktree {
-        let kept = dispatched_worktree.as_deref().and_then(|worktree| {
-            crate::issue_dispatch_run::keep_on_request(worktree_registry, worktree)
-        });
+        let kept = dispatched_worktree
+            .as_deref()
+            .and_then(|worktree| crate::worktree::keep_on_request(worktree_registry, worktree));
         if kept.is_none() && dispatched_worktree.is_some() {
             tracing::info!(
                 agent_id = %id,
@@ -6759,8 +7184,8 @@ pub(crate) async fn stop_agent_request(
     .await;
     let outcome = match close_outcome {
         Ok(()) => {
-            // PRD #120 M2.4 + S1: if this agent was dispatched into a
-            // per-issue worktree, the tab close is its cleanup trigger.
+            // If this agent was dispatched into a worktree, the tab close
+            // is its cleanup trigger.
             // But a multi-role orchestration shares ONE worktree across
             // every role pane, so removing it on the first role's close
             // would nuke it under still-live siblings. `close_agent` has
@@ -6770,11 +7195,8 @@ pub(crate) async fn stop_agent_request(
             // preserved) and drop the registry entry. The child is already
             // reaped, so the worktree is no longer a live cwd. No-op for
             // ordinary agents and for earlier sibling-role closes.
-            // PRD #220: the removal POLICY travels with the registry
-            // entry, because this handler serves both producers and sees
-            // only a path — issue-dispatch needs the force removal its
-            // slot-reclaim model depends on, while a PRD #220 dispatch
-            // sibling must keep uncommitted work. See `RemovalPolicy`.
+            // PRD #220: a dispatched worktree that holds uncommitted work
+            // is kept. See `RemovalPolicy::KeepIfDirty`.
             //
             // Cleanup runs DETACHED, and the close is answered without
             // waiting for it. The agent is already stopped by this point,
@@ -6813,7 +7235,7 @@ pub(crate) async fn stop_agent_request(
                     let kept = if keep_worktree {
                         kept_on_request
                     } else {
-                        crate::issue_dispatch_run::cleanup_after_stop(
+                        crate::worktree::cleanup_after_stop(
                             &registry.agent_records_for_worktree_cleanup(),
                             &worktree_registry,
                             &worktree,
@@ -6986,7 +7408,7 @@ async fn handle_connection(
     shutdown: Option<Arc<tokio::sync::Notify>>,
     scheduler: Arc<crate::scheduler::Scheduler>,
     reuse_registry: crate::spawn::ReuseRegistry,
-    worktree_registry: crate::issue_dispatch_run::WorktreeRegistry,
+    worktree_registry: crate::worktree::WorktreeRegistry,
     restart: Arc<crate::daemon_restart::RestartControl>,
     host_metrics: Arc<crate::host_metrics::HostMetricsCache>,
     follow_on_frame: Option<(u8, Vec<u8>)>,
@@ -8250,6 +8672,58 @@ async fn handle_connection(
             };
             write_resp(&mut stream, &resp).await?
         }
+        AttachRequest::RestoreInterrupted {
+            id,
+            agents,
+            mode,
+            dry_run,
+            caller,
+        } => {
+            // PRD #1790 stage 3: every check again, then start, confirm and
+            // deliver, or stop and refuse — see `crate::agent_restore`.
+            let outcome = crate::agent_restore::restore(
+                crate::agent_restore::Daemon {
+                    registry: &registry,
+                    state: &state,
+                    event_tx: &event_tx,
+                },
+                id,
+                agents,
+                mode,
+                dry_run,
+                caller.as_ref(),
+            )
+            .await;
+            let resp = AttachResponse {
+                interrupted_restore: Some(outcome),
+                ..AttachResponse::ok()
+            };
+            write_resp(&mut stream, &resp).await?
+        }
+        AttachRequest::StartOverInterrupted {
+            id,
+            agent,
+            dry_run,
+            caller,
+        } => {
+            let outcome = crate::agent_restore::start_over(
+                crate::agent_restore::Daemon {
+                    registry: &registry,
+                    state: &state,
+                    event_tx: &event_tx,
+                },
+                id,
+                agent,
+                dry_run,
+                caller.as_ref(),
+            )
+            .await;
+            let resp = AttachResponse {
+                interrupted_start_over: Some(outcome),
+                ..AttachResponse::ok()
+            };
+            write_resp(&mut stream, &resp).await?
+        }
         AttachRequest::CloseAgents {
             selector,
             caller,
@@ -8478,6 +8952,135 @@ async fn handle_connection(
                 .await;
             write_resp(&mut stream, &AttachResponse::ok()).await?
         }
+        AttachRequest::ListFleetViews => {
+            let resp = match crate::fleet_view_store::list(&registry, &state).await {
+                Ok(list) => AttachResponse {
+                    fleet_views: Some(list),
+                    ..AttachResponse::ok()
+                },
+                Err(stalled) => AttachResponse::err(format!("list-fleet-views: {stalled}")),
+            };
+            write_resp(&mut stream, &resp).await?
+        }
+        AttachRequest::RequestFleetView {
+            dispatcher_pane_id,
+            force,
+            catalog_version,
+        } => {
+            let resp = match crate::fleet_view_store::request(
+                &registry,
+                &state,
+                &dispatcher_pane_id,
+                force,
+                catalog_version,
+            )
+            .await
+            {
+                Ok(result) => AttachResponse {
+                    fleet_view_request: Some(result),
+                    ..AttachResponse::ok()
+                },
+                Err(reason) => AttachResponse::err(format!("request-fleet-view: {reason}")),
+            };
+            write_resp(&mut stream, &resp).await?
+        }
+        AttachRequest::FleetControl {
+            dispatcher_pane_id,
+            revision,
+            view_id,
+            source_component_id,
+            text,
+            values,
+            request_id,
+        } => {
+            let request = crate::fleet_view_store::FleetControlRequest {
+                dispatcher_pane_id,
+                revision,
+                view_id,
+                source_component_id,
+                text,
+                values,
+                request_id,
+            };
+            let resp = match crate::fleet_view_store::control(&registry, &state, request).await {
+                Ok(result) => AttachResponse {
+                    fleet_control: Some(result),
+                    ..AttachResponse::ok()
+                },
+                Err(reason) => AttachResponse::err(format!("fleet-control: {reason}")),
+            };
+            write_resp(&mut stream, &resp).await?
+        }
+        AttachRequest::SendFleetViewMessage {
+            dispatcher_pane_id,
+            expected_agent_id,
+            text,
+            request_id,
+        } => {
+            let request = crate::fleet_view_store::FleetMessageRequest {
+                dispatcher_pane_id,
+                expected_agent_id,
+                text,
+                request_id,
+            };
+            let resp = match crate::fleet_view_store::message(&registry, &state, request).await {
+                Ok(result) => AttachResponse {
+                    fleet_view_message: Some(result),
+                    ..AttachResponse::ok()
+                },
+                Err(reason) => AttachResponse::err(format!("send-fleet-view-message: {reason}")),
+            };
+            write_resp(&mut stream, &resp).await?
+        }
+        AttachRequest::TypedPress { request_id, press } => {
+            let request = crate::typed_delivery::TypedPressRequest { request_id, press };
+            let result = crate::typed_delivery_daemon::press(&registry, &state, request).await;
+            let resp = AttachResponse {
+                typed_press: Some(result),
+                ..AttachResponse::ok()
+            };
+            write_resp(&mut stream, &resp).await?
+        }
+        AttachRequest::TypedCardActionBatch {
+            mode,
+            action_id,
+            request_id,
+            entries,
+        } => {
+            let resp = match crate::typed_delivery_daemon::card_batch(
+                &registry,
+                &state,
+                mode,
+                &request_id,
+                &action_id,
+                &entries,
+            )
+            .await
+            {
+                Ok(result) => AttachResponse {
+                    card_action_batch: Some(result),
+                    ..AttachResponse::ok()
+                },
+                Err(reason) => AttachResponse::err(format!("typed-card-action-batch: {reason}")),
+            };
+            write_resp(&mut stream, &resp).await?
+        }
+        AttachRequest::CancelTypedPress { delivery_id } => {
+            let result = crate::typed_delivery_daemon::cancel(&registry, &delivery_id);
+            let resp = AttachResponse {
+                typed_press: Some(result),
+                ..AttachResponse::ok()
+            };
+            write_resp(&mut stream, &resp).await?
+        }
+        AttachRequest::TypedPressStatus { request_id } => {
+            let result = crate::typed_delivery_daemon::status(&registry, &request_id).await;
+            let resp = AttachResponse {
+                typed_press: Some(result),
+                ..AttachResponse::ok()
+            };
+            write_resp(&mut stream, &resp).await?
+        }
         AttachRequest::AgentCardCatalog => {
             let catalog = registry.agent_cards().catalog();
             let resp = AttachResponse {
@@ -8530,6 +9133,83 @@ async fn handle_connection(
             let resp = AttachResponse {
                 card_action: Some(result),
                 ..AttachResponse::ok()
+            };
+            write_resp(&mut stream, &resp).await?
+        }
+        AttachRequest::CardCatalogEdit { edit } => {
+            // The daemon's own user config, never a path from the client.
+            let path = crate::config::user_config_path();
+            let edits = edit.is_some();
+            let result = tokio::task::spawn_blocking(move || {
+                crate::card_catalog::edit_user_catalog_at(&path, edit.as_ref())
+            })
+            .await;
+            let resp = match result {
+                Ok(Ok(catalog)) => {
+                    if edits {
+                        // The next card read resolves the file just written.
+                        registry.agent_cards().forget_catalog();
+                    }
+                    AttachResponse {
+                        card_catalog_edit: Some(catalog),
+                        ..AttachResponse::ok()
+                    }
+                }
+                Ok(Err(reason)) => AttachResponse::err(reason),
+                Err(_) => AttachResponse::err("the catalog edit did not finish"),
+            };
+            write_resp(&mut stream, &resp).await?
+        }
+        AttachRequest::InvokeCardActionBatch {
+            mode,
+            action_id,
+            request_id,
+            entries,
+        } => {
+            // Each close entry is the same stop a single press's close sends.
+            // The batch runs on a task of its own, so the maker owns its
+            // handles.
+            let close = {
+                let registry = Arc::clone(&registry);
+                let state = state.clone();
+                let event_tx = event_tx.clone();
+                let worktree_registry = worktree_registry.clone();
+                move || {
+                    let registry = Arc::clone(&registry);
+                    let state = state.clone();
+                    let event_tx = event_tx.clone();
+                    let worktree_registry = worktree_registry.clone();
+                    move |id: String, keep: bool| async move {
+                        let (outcome, hold) = stop_agent_request(
+                            &id,
+                            keep,
+                            &registry,
+                            &state,
+                            &event_tx,
+                            &worktree_registry,
+                        )
+                        .await;
+                        drop(hold);
+                        outcome
+                    }
+                }
+            };
+            let resp = match crate::agent_cards::invoke_batch(
+                &registry,
+                &state,
+                mode,
+                &request_id,
+                &action_id,
+                &entries,
+                close,
+            )
+            .await
+            {
+                Ok(result) => AttachResponse {
+                    card_action_batch: Some(result),
+                    ..AttachResponse::ok()
+                },
+                Err(refusal) => AttachResponse::err(format!("invoke-card-action-batch: {refusal}")),
             };
             write_resp(&mut stream, &resp).await?
         }
@@ -8700,7 +9380,6 @@ async fn handle_connection(
                 crate::daemon::schedule_callback_factory(
                     registry.clone(),
                     reuse_registry.clone(),
-                    worktree_registry.clone(),
                     event_tx.clone(),
                     state.clone(),
                 ),
@@ -8736,7 +9415,7 @@ async fn handle_connection(
         // no registry entry, and answers `ok = true` with `kept_worktree: None`
         // when the close would leave nothing.
         AttachRequest::DispatchWorktreeClosePreview { pane_ids } => {
-            let kept = crate::issue_dispatch_run::kept_worktree_preview(
+            let kept = crate::worktree::kept_worktree_preview(
                 &registry.agent_records(),
                 &worktree_registry,
                 &pane_ids,
@@ -8757,7 +9436,7 @@ async fn handle_connection(
                 .filter_map(|pane| registry.agent_id_for_pane_any(pane))
                 .filter_map(|id| registry.agent_record_any(&id))
                 .collect();
-            resp.dispatched_worktree = crate::issue_dispatch_run::dispatched_worktree_of_panes(
+            resp.dispatched_worktree = crate::worktree::dispatched_worktree_of_panes(
                 &owners,
                 &worktree_registry,
                 &pane_ids,
@@ -9090,6 +9769,55 @@ async fn handle_connection(
                                      commands or prompts changed since they were shown, so \
                                      nothing was approved; show the new text and ask again"
                                 )))
+                            }
+                        }
+                    })
+                    .await,
+                ),
+            };
+            write_resp(&mut stream, &resp).await?
+        }
+        // Issue #824: write a project orchestration's role commands, on the
+        // bounded project pool, under one project permit.
+        AttachRequest::SetProjectRoleCommands {
+            path,
+            orchestration,
+            expected_revision,
+            roles,
+        } => {
+            let checked = validate_project_path(&path).and_then(|()| {
+                crate::project_config_write::validate_edits(&expected_revision, &roles)
+                    .map_err(|e| e.refusal())
+            });
+            let resp = match checked {
+                Err(message) => AttachResponse::err(message),
+                Ok(()) => role_commands_reply(
+                    crate::project_resolve::run_bounded(move || {
+                        let dir = trust_config_dir(&path)?;
+                        let store = crate::project_trust::TrustStore::default_location();
+                        match crate::project_config_write::set_role_commands(
+                            &store,
+                            &dir,
+                            &orchestration,
+                            &expected_revision,
+                            &roles,
+                        ) {
+                            Ok(_) => {
+                                tracing::info!(
+                                    project = %dir.display(),
+                                    orchestration = %orchestration,
+                                    roles = roles.len(),
+                                    "a client wrote role commands into the project config"
+                                );
+                                Ok(role_commands_written(&dir, || {
+                                    trust_view_now(&dir, &orchestration)
+                                }))
+                            }
+                            Err(e) => {
+                                if let crate::project_config_write::WriteError::Store(reason) = &e {
+                                    warn!(reason = %reason, "role-command write: the approval store could not be used");
+                                }
+                                Err(crate::project_trust::TrustError::Config(e.refusal()))
                             }
                         }
                     })
@@ -9652,6 +10380,70 @@ fn trust_view_now(
     view.config_revision = Some(revision);
     Ok(view)
 }
+
+/// Issue #824 (Qodo): what a [`AttachRequest::SetProjectRoleCommands`] that
+/// wrote the file answers — the trust view of the new text, or, when that text
+/// could not be read back, only that the write happened.
+#[derive(Debug)]
+enum RoleCommandsWritten {
+    View(crate::project_trust::ProjectTrustView),
+    /// The file was replaced, but reading it back failed. The reply must not
+    /// be a refusal: a client would tell the user nothing was saved.
+    Unread,
+}
+
+/// Issue #824 (Qodo): read the new text back after a role-command write that
+/// succeeded. A failing read is logged and becomes [`RoleCommandsWritten::Unread`]
+/// rather than a refusal, because the file was already written.
+fn role_commands_written(
+    dir: &std::path::Path,
+    reread: impl FnOnce() -> Result<
+        crate::project_trust::ProjectTrustView,
+        crate::project_trust::TrustError,
+    >,
+) -> RoleCommandsWritten {
+    match reread() {
+        Ok(view) => RoleCommandsWritten::View(view),
+        Err(e) => {
+            warn!(
+                project = %dir.display(),
+                reason = ?e,
+                "role-command write: the file was written, but its new text could not be read back"
+            );
+            RoleCommandsWritten::Unread
+        }
+    }
+}
+
+/// Issue #824: the reply to [`AttachRequest::SetProjectRoleCommands`]. A
+/// refusal and a written view answer as [`project_trust_reply`] does; a write
+/// whose new text could not be read back answers `ok` with no
+/// [`AttachResponse::project_trust`], so the client knows it was written and
+/// reads the project again.
+fn role_commands_reply(
+    outcome: Result<
+        Result<RoleCommandsWritten, crate::project_trust::TrustError>,
+        crate::project_resolve::ProjectResolveError,
+    >,
+) -> AttachResponse {
+    match outcome {
+        Ok(Ok(RoleCommandsWritten::Unread)) => AttachResponse::ok(),
+        Ok(Ok(RoleCommandsWritten::View(view))) => project_trust_reply(Ok(Ok(view))),
+        Ok(Err(e)) => project_trust_reply(Ok(Err(e))),
+        // The blocking write did not finish as a task (it panicked or was
+        // cancelled), so whether the file was replaced is not known. Said
+        // without a refusal code, which a client words as "nothing was saved".
+        Err(e) => {
+            warn!(reason = %e, "role-command write could not complete");
+            AttachResponse::err(ROLE_COMMANDS_OUTCOME_UNKNOWN)
+        }
+    }
+}
+
+/// Issue #824 (Qodo): a role-command write that did not finish as a task. No
+/// refusal code leads it, because nothing says the file was left alone.
+const ROLE_COMMANDS_OUTCOME_UNKNOWN: &str =
+    "the daemon could not finish the write, so whether the file changed is not known";
 
 /// PRD #1885: the reply to a trust request.
 fn project_trust_reply(
@@ -11439,6 +12231,78 @@ mod tests {
         assert_ne!(second.config_revision, first.config_revision);
         assert_eq!(second.config_revision, relisted.config_revision);
         assert_eq!(second.roles[0].text.command, "sh ./agent.sh");
+    }
+
+    /// Issue #824 (Qodo). Scenario: a role-command write replaced the file,
+    /// then reading the new text back failed. The reply is `ok` with no trust
+    /// view, never a refusal: a client that read a refusal would tell the user
+    /// nothing was saved while the file holds the new commands.
+    #[test]
+    fn a_role_command_write_whose_reread_fails_answers_ok_without_a_view() {
+        let dir = std::path::Path::new("/project");
+        let written = role_commands_written(dir, || {
+            Err(crate::project_trust::TrustError::Config(format!(
+                "{PROJECT_ERR_UNRESOLVED}: that project's config could not be read"
+            )))
+        });
+        assert!(
+            matches!(written, RoleCommandsWritten::Unread),
+            "{written:?}"
+        );
+        let resp = role_commands_reply(Ok(Ok(written)));
+        assert!(resp.ok, "{resp:?}");
+        assert_eq!(resp.error, None);
+        assert_eq!(resp.project_trust, None);
+    }
+
+    /// Issue #824 (Qodo). Scenario: the write and its read-back both succeed,
+    /// or the write is refused before anything is written. The first answers
+    /// the new text's view; the second answers the refusal code, as before.
+    #[test]
+    fn a_role_command_write_answers_its_view_or_its_refusal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = crate::project_resolve::canonicalize_project_dir(tmp.path()).unwrap();
+        std::fs::write(
+            dir.join(crate::project_config::CONFIG_FILE_NAME),
+            "[[orchestrations]]\nname = \"team\"\n\n[[orchestrations.roles]]\nname = \"orchestrator\"\ncommand = \"cat\"\nstart = true\n",
+        )
+        .unwrap();
+        let written = role_commands_written(&dir, || trust_view_now(&dir, "team"));
+        let resp = role_commands_reply(Ok(Ok(written)));
+        assert!(resp.ok, "{resp:?}");
+        let view = resp.project_trust.expect("a view of the new text");
+        assert_eq!(view.roles[0].text.command, "cat");
+
+        let refused = role_commands_reply(Ok(Err(crate::project_trust::TrustError::Config(
+            format!("{PROJECT_ERR_STALE_REVISION}: the project config changed"),
+        ))));
+        assert!(!refused.ok);
+        assert!(
+            refused
+                .error
+                .as_deref()
+                .is_some_and(|e| e.starts_with(PROJECT_ERR_STALE_REVISION)),
+            "{refused:?}"
+        );
+    }
+
+    /// Issue #824 (Qodo). Scenario: the blocking write did not finish as a
+    /// task, so nothing says whether the file changed. The reply carries no
+    /// refusal code a client words as "nothing was saved".
+    #[test]
+    fn a_role_command_write_that_did_not_finish_names_no_refusal_code() {
+        let resp = role_commands_reply(Err(crate::project_resolve::ProjectResolveError::Internal));
+        assert!(!resp.ok);
+        let error = resp.error.expect("an error");
+        assert_eq!(error, ROLE_COMMANDS_OUTCOME_UNKNOWN);
+        for code in [
+            PROJECT_ERR_UNRESOLVED,
+            PROJECT_ERR_STALE_REVISION,
+            PROJECT_ERR_CONFIG_WRITE_FAILED,
+            PROJECT_ERR_INVALID_ROLE_COMMANDS,
+        ] {
+            assert!(!error.starts_with(code), "{error}");
+        }
     }
     use spec::spec;
 
@@ -16491,7 +17355,7 @@ mod tests {
                         None,
                         Arc::new(crate::scheduler::Scheduler::with_stderr_notifier()),
                         crate::spawn::new_reuse_registry(),
-                        crate::issue_dispatch_run::new_worktree_registry(),
+                        crate::worktree::new_worktree_registry(),
                         restart,
                     )
                     .await;

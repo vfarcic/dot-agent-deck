@@ -1,0 +1,165 @@
+{
+  "about": "PRD #2557: the one placeholder grammar of a PromptButton's text, read by the daemon's unit test (src/fleet_view.rs, `placeholders` and `fill_placeholders`) and the desktop's vitest (desktop/src/lib/fleet-placeholders.test.ts). A `{/path}` run is a placeholder only when its path is valid (`/` then letters, digits, `-`, `_` and single `/`s, at most 64 characters, not ending in `/`); every other brace run is literal text sent as it is. `placeholders` lists the paths in order; `filled` is the text the button sends with `values`, or null while a placeholder it needs is empty.",
+  "cases": [
+    {
+      "name": "one placeholder",
+      "text": "Merge {/pr} now",
+      "placeholders": [
+        "/pr"
+      ],
+      "values": {
+        "/pr": "#1"
+      },
+      "filled": "Merge #1 now"
+    },
+    {
+      "name": "a file path in braces is literal",
+      "text": "Tail {/tmp/a.log} please",
+      "placeholders": [],
+      "values": {},
+      "filled": "Tail {/tmp/a.log} please"
+    },
+    {
+      "name": "a space in braces is literal",
+      "text": "Open {/x y} first",
+      "placeholders": [],
+      "values": {},
+      "filled": "Open {/x y} first"
+    },
+    {
+      "name": "adjacent placeholders, nested path",
+      "text": "{/a}{/b/c}",
+      "placeholders": [
+        "/a",
+        "/b/c"
+      ],
+      "values": {
+        "/a": "1",
+        "/b/c": "2"
+      },
+      "filled": "12"
+    },
+    {
+      "name": "a trailing slash is literal",
+      "text": "see {/a/} here",
+      "placeholders": [],
+      "values": {},
+      "filled": "see {/a/} here"
+    },
+    {
+      "name": "a double slash is literal",
+      "text": "see {//a} here",
+      "placeholders": [],
+      "values": {},
+      "filled": "see {//a} here"
+    },
+    {
+      "name": "a bare slash is literal",
+      "text": "see {/} here",
+      "placeholders": [],
+      "values": {},
+      "filled": "see {/} here"
+    },
+    {
+      "name": "a brace inside runs to the first close",
+      "text": "x {/a{/b} y {/ok}",
+      "placeholders": [
+        "/ok"
+      ],
+      "values": {
+        "/ok": "z"
+      },
+      "filled": "x {/a{/b} y z"
+    },
+    {
+      "name": "an unclosed brace is literal",
+      "text": "open {/a and no close",
+      "placeholders": [],
+      "values": {},
+      "filled": "open {/a and no close"
+    },
+    {
+      "name": "a path at the length limit",
+      "text": "{/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}",
+      "placeholders": [
+        "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "values": {
+        "/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": "v"
+      },
+      "filled": "v"
+    },
+    {
+      "name": "a path past the length limit is literal",
+      "text": "{/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}",
+      "placeholders": [],
+      "values": {},
+      "filled": "{/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa}"
+    },
+    {
+      "name": "a non-ASCII path is literal",
+      "text": "{/café}",
+      "placeholders": [],
+      "values": {},
+      "filled": "{/café}"
+    },
+    {
+      "name": "a brace without a slash is literal",
+      "text": "{x} then {/ok}",
+      "placeholders": [
+        "/ok"
+      ],
+      "values": {
+        "/ok": "y"
+      },
+      "filled": "{x} then y"
+    },
+    {
+      "name": "dashes and underscores",
+      "text": "Run {/to-do/item_1}",
+      "placeholders": [
+        "/to-do/item_1"
+      ],
+      "values": {
+        "/to-do/item_1": "it"
+      },
+      "filled": "Run it"
+    },
+    {
+      "name": "a list joins as a, b and c",
+      "text": "Close {/picks}",
+      "placeholders": [
+        "/picks"
+      ],
+      "values": {
+        "/picks": [
+          "a",
+          "b",
+          "c"
+        ]
+      },
+      "filled": "Close a, b and c"
+    },
+    {
+      "name": "a repeated placeholder fills twice",
+      "text": "{/a} and {/a}",
+      "placeholders": [
+        "/a",
+        "/a"
+      ],
+      "values": {
+        "/a": "x"
+      },
+      "filled": "x and x"
+    },
+    {
+      "name": "an empty placeholder cannot be filled",
+      "text": "Do {/a}",
+      "placeholders": [
+        "/a"
+      ],
+      "values": {},
+      "filled": null
+    }
+  ]
+}

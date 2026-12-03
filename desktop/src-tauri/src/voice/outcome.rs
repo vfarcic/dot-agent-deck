@@ -195,6 +195,25 @@ pub const FILTER_DASHBOARD_ROW: &str = "filter_dashboard";
 /// A resolved agent is named in a note of its own ("Agent: tester."), the way
 /// an optional param's value is, so a wrong one is audible.
 pub const OPEN_PR_ROW: &str = "open_pr";
+/// Issue #2616 — the Fleet view's dispatcher rows: a message dictated to a
+/// dispatcher, the restoration of one that was not sent, and the dismissal of
+/// a message field's Not confirmed warning. Their `agent` is optional, because
+/// with one dispatcher on screen the user names none and the Fleet view
+/// addresses the only one it shows.
+///
+/// Named for what no column carries: a dispatcher the user DID name that
+/// matches nothing or several REFUSES the row instead of being dropped, since
+/// dropping it would send (or restore) to the sole dispatcher shown rather
+/// than the one the user asked for. One that resolves is named in a note of
+/// its own ("Agent: …."), the way [`OPEN_PR_ROW`]'s is, so a wrong one is
+/// audible.
+const FLEET_DISPATCHER_ROWS: [&str; 5] = [
+    "message_fleet_dispatcher",
+    "restore_fleet_message",
+    "dismiss_fleet_message_warning",
+    "check_fleet_message_again",
+    "send_fleet_message_again",
+];
 /// PR #1672 — the Host button's row: a daemon's Host figures, a read-only
 /// popover on the agent dashboard (PRD #1258).
 ///
@@ -374,14 +393,34 @@ fn readings_of<'t>(
 ///   anything: the chooser sets the form's directory, and the user still
 ///   presses Start.
 ///
+/// - `close` → `open_deck` (issue #2138; fixture `open-deck-back`), anywhere
+///   the Daemons screen can be opened: a bare "go back" on the agent
+///   dashboard was answered with `close` in 3 of 9 full runs on `main`, although
+///   `close`'s own description says a callable `open_deck` wins for those
+///   words, and refused, since nothing was open over the dashboard. Both votes
+///   of the meaning check read them as `open_deck` every time. The Daemons
+///   screen stops nothing and loses nothing; with it hidden, the reading is
+///   refused as `open_deck` itself would be, and the hidden-screen `close`
+///   below still answers a bare "go back".
+/// - `filter_dashboard` → `filter_directories` (issue #2138; fixture
+///   `filter-directories-leading-dot`), anywhere the directory listing is:
+///   "filter .git" over the listing was answered with the dashboard's filter
+///   and refused. Both rows only narrow a list; the directory filter takes
+///   the same `text` value, held to the transcript as it always is.
+///
 /// A row's readings are tried in order and the first the meaning check
 /// answers `yes` for wins. The reading still has to pass every gate a pick of
 /// it would — screen, `requires`, the flag, its own guards — because it is
 /// answered exactly as one.
-const UNGROUNDED_READS_AS: [(&str, &[Reading]); 4] = [
+const UNGROUNDED_READS_AS: [(&str, &[Reading]); 6] = [
     (
         "clear_dashboard_filter",
         &[("open_overview", ReadWhere::Anywhere)],
+    ),
+    ("close", &[("open_deck", ReadWhere::Anywhere)]),
+    (
+        "filter_dashboard",
+        &[("filter_directories", ReadWhere::Anywhere)],
     ),
     (
         "stop_agent",
@@ -878,9 +917,6 @@ impl VoiceOutcome {
         }
     }
 
-    /// The action exists and needs names the voice settings withhold (PRD
-    /// #1223, audit finding A1) — [`VoiceOutcome::unavailable`]'s shape with
-    /// [`LABELS_WITHHELD_HINT`] in place of the row's own hint.
     /// Issue #1198 — a pick of the row whose screen the experimental flag
     /// hides, refused with [`DECK_HIDDEN_HINT`] rather than dispatched.
     fn hidden_by_flag(transcript: Transcript, row: &CommandRow) -> Self {
@@ -912,6 +948,9 @@ impl VoiceOutcome {
         }
     }
 
+    /// The action exists and needs names the voice settings withhold (PRD
+    /// #1223, audit finding A1) — [`VoiceOutcome::unavailable`]'s shape with
+    /// [`LABELS_WITHHELD_HINT`] in place of the row's own hint.
     fn labels_withheld(transcript: Transcript, row: &CommandRow) -> Self {
         Self::Unavailable {
             sentence: format!("Not here — {LABELS_WITHHELD_HINT}."),
@@ -1043,7 +1082,9 @@ pub async fn handle_utterance(
 ///
 /// **The request**: the backend is handed no agents, no decks and neither
 /// dialog declaration, so `prompt::data_turn` is `None` and the request is the
-/// instructions and response schema, the command table and the transcript —
+/// instructions and response schema, the command table (with the agent
+/// dashboard's state beside it when declared, which names nothing observed)
+/// and the transcript —
 /// plus what every request carries, the model name, the token ceiling and, for
 /// an off-machine endpoint, the key. **The table**: every
 /// row that [`needs_labels`] is `callable: false` with
@@ -1128,6 +1169,7 @@ pub async fn handle_utterance_with_dictation(
         new_agent,
         dictation,
         VoiceReadingState::default(),
+        None,
         transcript,
         labels,
         show_deck,
@@ -1136,7 +1178,9 @@ pub async fn handle_utterance_with_dictation(
 }
 
 /// [`handle_utterance_with_dictation`], with reading mode and the app's own
-/// speech declared too (PRD #1497) — which is what `desktop_voice_resolve`
+/// speech declared too (PRD #1497), and the agent dashboard's state (PR
+/// #2491, 2026-11-25: [`super::VoiceDashboard`], which the command model and
+/// the meaning check are both told) — which is what `desktop_voice_resolve`
 /// calls.
 ///
 /// Reading's switches and the way of silencing the app are answered by
@@ -1144,7 +1188,7 @@ pub async fn handle_utterance_with_dictation(
 /// and while the app was speaking (`reading.speaking`), nothing else is
 /// answered at all: every other utterance is [`VoiceOutcome::Dropped`], with
 /// no backend call (D8).
-// Twelve: each piece of live state from its own owner, for
+// Thirteen: each piece of live state from its own owner, for
 // `handle_utterance_with`'s reason.
 #[allow(clippy::too_many_arguments)]
 pub async fn handle_utterance_with_modes(
@@ -1157,6 +1201,7 @@ pub async fn handle_utterance_with_modes(
     new_agent: Option<&VoiceNewAgent>,
     dictation: Option<&VoiceDictationTarget>,
     reading: VoiceReadingState,
+    dashboard: Option<&super::VoiceDashboard>,
     transcript: Transcript,
     labels: LabelSharing,
     show_deck: bool,
@@ -1206,6 +1251,7 @@ pub async fn handle_utterance_with_modes(
         decks,
         directories,
         new_agent,
+        dashboard,
         transcript,
         labels,
         show_deck,
@@ -1246,6 +1292,7 @@ pub async fn handle_utterance_after_local_intercepts(
         decks,
         directories,
         new_agent,
+        None,
         transcript,
         LabelSharing::Shared,
         true,
@@ -1256,7 +1303,7 @@ pub async fn handle_utterance_after_local_intercepts(
 /// Everything [`handle_utterance_with_modes`] does once no intercept answered
 /// the utterance; [`handle_utterance_after_local_intercepts`] is its door for
 /// tests.
-// Ten: `handle_utterance_with`'s reason.
+// Eleven: `handle_utterance_with`'s reason.
 #[allow(clippy::too_many_arguments)]
 async fn after_local_intercepts(
     resolver: &dyn IntentResolver,
@@ -1266,6 +1313,7 @@ async fn after_local_intercepts(
     decks: &[VoiceDeck],
     directories: Option<&VoiceDirectories>,
     new_agent: Option<&VoiceNewAgent>,
+    dashboard: Option<&super::VoiceDashboard>,
     transcript: Transcript,
     labels: LabelSharing,
     show_deck: bool,
@@ -1278,7 +1326,10 @@ async fn after_local_intercepts(
         backend,
     };
 
-    let commands = annotate_for(table, screen, directories, new_agent, labels, show_deck);
+    let mut commands = annotate_for(table, screen, directories, new_agent, labels, show_deck);
+    // PR #2491 (2026-11-25): the rows whose meaning the dashboard's state
+    // changes say what it is right now.
+    super::schema::annotate_dashboard(&mut commands, dashboard);
     // Every deck, including the ones a new agent cannot start on (issue
     // #1491): the Daemon selector switches to any of them, so the model has
     // to see them all to answer `switch_deck` with the one the user meant.
@@ -1308,7 +1359,9 @@ async fn after_local_intercepts(
         screen,
         directories,
         new_agent,
-    ));
+    )
+    .dashboard(dashboard)
+    .daemons_screen(show_deck));
     let mut ballot = Ballot::new([
         resolver.judge_meaning(classification.clone()),
         resolver.judge_meaning(classification),
@@ -1323,6 +1376,8 @@ async fn after_local_intercepts(
             decks: if withheld { &[] } else { decks },
             directories: directories.filter(|_| !withheld),
             new_agent: new_agent.filter(|_| !withheld),
+            // App state in its own words, never a label: sent either way.
+            dashboard,
         }))
         .await;
     // Taken before anything is rendered: what the user waited for is the
@@ -1529,7 +1584,8 @@ async fn settle_step(
         screen,
         context.directories,
         context.new_agent,
-    ));
+    )
+    .daemons_screen(context.show_deck));
     let mut ballot = Ballot::new([
         context.resolver.judge_meaning(classification.clone()),
         context.resolver.judge_meaning(classification),
@@ -2064,15 +2120,34 @@ fn decide(picked: &Picked<'_>, judged: &Judged<'_>) -> VoiceOutcome {
             // when there is a value to forgive, so a start with none never
             // waits on it.
             let alone = judged.alone(target);
-            let carries_a_value = answer.params.values().any(|value| {
+            // A value for a param the pick does NOT declare is dropped by
+            // every dispatch ([`settle`]'s param loop), so on its own it
+            // names no deck the start would drop — but it may still be what
+            // the user named: "start the billing orchestration" answered with
+            // `mode` = "billing" asks for an orchestration the form may not
+            // hold. So it is forgiven on the same terms a restated deck is:
+            // a start the meaning check reads as the request alone, naming no
+            // target, with no daemon the app knows said. "Start the
+            // orchestration" over the form came back as `open_new_agent` with
+            // `mode` = "Orch: build" or "the orchestration" in 3 of 18 replays
+            // on `gpt-6-luna` and was refused, although both votes listed the
+            // start (issue #2138; PR #2598 review, Greptile P1 and Qodo).
+            let declares = |name: &str| row.params.iter().any(|spec| spec.name == name);
+            let carries_a_value = answer.params.iter().any(|(name, value)| {
                 !value.trim().is_empty()
-                    && !restates_the_forms_deck(
-                        value,
-                        alone && judged.names_no_target(),
-                        transcript.text(),
-                        decks,
-                        new_agent,
-                    )
+                    && if declares(name) {
+                        !restates_the_forms_deck(
+                            value,
+                            alone && judged.names_no_target(),
+                            transcript.text(),
+                            decks,
+                            new_agent,
+                        )
+                    } else {
+                        !(alone
+                            && judged.names_no_target()
+                            && !names_a_known_deck(transcript.text(), decks))
+                    }
             });
             if carries_a_value {
                 return VoiceOutcome::unavailable(transcript, row);
@@ -2222,7 +2297,7 @@ fn decide(picked: &Picked<'_>, judged: &Judged<'_>) -> VoiceOutcome {
                 continue;
             }
             return VoiceOutcome::ParamMissing {
-                sentence: heard(&transcript, spec.kind.missing_phrase()),
+                sentence: heard(&transcript, missing_phrase_for(spec.kind, row)),
                 transcript,
                 action: row.id.clone(),
                 param: spec.name.clone(),
@@ -2306,9 +2381,37 @@ fn decide(picked: &Picked<'_>, judged: &Judged<'_>) -> VoiceOutcome {
             // silent, which matters because a voice-only user cannot change
             // the deck once the dialog is open (#1263).
             Ok(param) => {
+                // Issue #2616 (audit round 2, N3): a Fleet message is sent at
+                // once, with no confirmation, so it never goes on a pick the
+                // model made between dispatchers the user's words cannot tell
+                // apart — such as one's unique id for a name both show. Audit
+                // round 3 (N5): nothing else the user says tells them apart
+                // either, a daemon included, so the field is the way.
+                if FLEET_DISPATCHER_ROWS.contains(&row.id.as_str())
+                    && param.kind == ParamKind::AgentRef
+                    && let Some(name) =
+                        fleet_dispatcher_shared_name(&param, transcript.text(), agents, decks)
+                {
+                    return VoiceOutcome::ParamUnresolved {
+                        sentence: heard(
+                            &transcript,
+                            &format!(
+                                "more than one dispatcher is called \u{201c}{}\u{201d}, so {}",
+                                safe_message(&name),
+                                shared_dispatcher_way(&row.id)
+                            ),
+                        ),
+                        action: row.id.clone(),
+                        param: spec.name.clone(),
+                        spoken: spoken.to_string(),
+                        transcript,
+                        nothing_matched: false,
+                    };
+                }
                 if row.id == FILTER_DASHBOARD_ROW
                     || row.id == OPEN_PR_ROW
                     || row.id == SHOW_HOST_METRICS_ROW
+                    || FLEET_DISPATCHER_ROWS.contains(&row.id.as_str())
                 {
                     notes.push(facet_note(&param));
                 } else if spec.optional {
@@ -2353,7 +2456,10 @@ fn decide(picked: &Picked<'_>, judged: &Judged<'_>) -> VoiceOutcome {
             // was asked for, so that deck is dispatched and named instead
             // ([`implied_param`]) — the report says what the dialog shows.
             Err(unmet)
-                if spec.optional && row.id != OPEN_PR_ROW && row.id != SHOW_HOST_METRICS_ROW =>
+                if spec.optional
+                    && row.id != OPEN_PR_ROW
+                    && row.id != SHOW_HOST_METRICS_ROW
+                    && !FLEET_DISPATCHER_ROWS.contains(&row.id.as_str()) =>
             {
                 let implied = implied_param(spec, decks);
                 notes.push(unmet.dropped_note(
@@ -2688,7 +2794,7 @@ fn unnamed_pr_agent(
             names: Vec::new(),
         }),
         AgentRefMatch::None => Err(Box::new(VoiceOutcome::ParamMissing {
-            sentence: heard(transcript, spec.kind.missing_phrase()),
+            sentence: heard(transcript, missing_phrase_for(spec.kind, row)),
             transcript: transcript.clone(),
             action: row.id.clone(),
             param: spec.name.clone(),
@@ -2762,6 +2868,86 @@ fn mentioned(label: &str, transcript: &str, decks: &[VoiceDeck]) -> bool {
         .any(|word| !elsewhere.contains(word) && heard.word(word))
 }
 
+/// Issue #2616 (audit round 3, N5) — what a refusal of a shared dispatcher
+/// name tells the user to do instead, for the [`FLEET_DISPATCHER_ROWS`] row
+/// `row`: act in the field under the dispatcher they mean, which is drawn
+/// under exactly one.
+fn shared_dispatcher_way(row: &str) -> &'static str {
+    match row {
+        "restore_fleet_message" => {
+            "nothing was restored: press Restore message, or type the message, in the field under the dispatcher you mean"
+        }
+        "dismiss_fleet_message_warning" => {
+            "nothing was cleared: choose \u{201c}I checked, clear this\u{201d} in the field under the dispatcher you mean, or type there"
+        }
+        "check_fleet_message_again" => {
+            "nothing was checked: press Check again in the field under the dispatcher you mean"
+        }
+        "send_fleet_message_again" => {
+            "nothing was sent: press Send again under the dispatcher you mean"
+        }
+        _ => "nothing was sent: type the message into the field under the dispatcher you mean",
+    }
+}
+
+/// Issue #2616 (audit round 2, N3) — for a [`FLEET_DISPATCHER_ROWS`] row's
+/// resolved agent, a name it shows that the user said and that another
+/// dispatcher in reach shows too, or `None`.
+///
+/// Every agent answers to its id ([`spoken_names`]), so a model that returns
+/// one dispatcher's unique id for "tell Mercury …" resolves that dispatcher
+/// even while two show Mercury, and nothing in the user's words chose it.
+/// A dispatcher on another daemon counts too, whatever daemon the user named
+/// (audit round 3, N5): the words that name a daemon cannot be told apart from
+/// the dispatcher's name or the message itself, so naming one chooses nothing.
+fn fleet_dispatcher_shared_name(
+    param: &ResolvedParam,
+    transcript: &str,
+    agents: &[DesktopAgent],
+    decks: &[VoiceDeck],
+) -> Option<String> {
+    use dot_agent_deck::authoring_seeds::AuthoringKind;
+    let holding = decks.iter().find(|deck| deck.holds_agents);
+    let mut sets: Vec<(Option<&VoiceDeck>, &[DesktopAgent])> = vec![(holding, agents)];
+    sets.extend(
+        decks
+            .iter()
+            .filter(|deck| !deck.holds_agents && !deck.agents.0.is_empty())
+            .map(|deck| (Some(deck), deck.agents.0.as_slice())),
+    );
+    let at = match &param.deck_id {
+        None => 0,
+        Some(id) => sets
+            .iter()
+            .position(|(deck, _)| deck.is_some_and(|deck| &deck.id == id))?,
+    };
+    let (_, target_set) = sets[at];
+    let target = target_set.iter().find(|agent| agent.id == param.value)?;
+    let shown = |agent: &DesktopAgent| -> Vec<String> {
+        spoken_names(agent)
+            .into_iter()
+            .filter(|name| name != &agent.id)
+            .map(|name| normalize(&name))
+            .filter(|name| !name.is_empty())
+            .collect()
+    };
+    let names = shown(target);
+    spoken_names(target)
+        .into_iter()
+        .filter(|name| name != &target.id && said(name, transcript))
+        .find(|name| {
+            let name = normalize(name);
+            names.contains(&name)
+                && sets.iter().enumerate().any(|(index, (_, set))| {
+                    set.iter().any(|agent| {
+                        !(index == at && agent.id == target.id)
+                            && matches!(agent.authoring_kind, Some(AuthoringKind::Dispatcher))
+                            && shown(agent).contains(&name)
+                    })
+                })
+        })
+}
+
 /// Whether the user SAID `spoken`: it has a content word ([`content_words`])
 /// and every one of them is [`Heard`] in the transcript.
 fn said(spoken: &str, transcript: &str) -> bool {
@@ -2772,8 +2958,8 @@ fn said(spoken: &str, transcript: &str) -> bool {
 
 /// Whether `value`, answered with a pick that `unavailable_redirects` hands to
 /// the New agent dialog's start, only restates the form: it is the deck the
-/// form already describes, the meaning check found the utterance to be a
-/// request for the start and nothing else that names no target (`bare`:
+/// form already describes, or no daemon and no word that names anything, the
+/// meaning check found the utterance to be a request for the start and nothing else that names no target (`bare`:
 /// [`Judged::alone`] and [`Judged::names_no_target`], each from both votes),
 /// and the transcript names no daemon the app knows
 /// ([`names_a_known_deck`]). "Start agent" read over an open dialog came back
@@ -2804,11 +2990,20 @@ fn restates_the_forms_deck(
     let Some(form) = new_agent.and_then(|dialog| dialog.form.as_ref()) else {
         return false;
     };
+    // A value that is no daemon and made only of words that name nothing
+    // ([`content_words`]: "Start orchestration", "the run" — the start's own
+    // words echoed) names nothing the start could drop either (issue #2138:
+    // fixture `start-orchestration-button-label`, answered `open_new_agent`
+    // with `deck` = "Start orchestration" and refused in 2 of 3 full runs on
+    // `gpt-6-luna`). A value with a word of its own — a daemon misheard as
+    // "built box" — still refuses, whatever the classifier said (PR #2598
+    // review, Qodo).
     bare && !names_a_known_deck(transcript, decks)
-        && matches!(
-            resolve_new_agent_deck_ref(value, decks),
-            DeckRefMatch::One { id, .. } if id == form.deck_id
-        )
+        && match resolve_new_agent_deck_ref(value, decks) {
+            DeckRefMatch::One { id, .. } => id == form.deck_id,
+            DeckRefMatch::None => content_words(value).is_empty(),
+            DeckRefMatch::Ambiguous(_) => false,
+        }
 }
 
 /// Whether a run of up to three adjacent words of `transcript` resolves to one
@@ -3472,7 +3667,7 @@ fn resolve_param(
         // PRD #2374 — the dashboard's view and the cards' Needs you filter:
         // the app's own closed sets, each held to the transcript by its names
         // as a dashboard facet is, so a view or state nobody said is refused.
-        ParamKind::OverviewMode => choice_param(resolve_fixed(spoken, &OVERVIEW_MODES))
+        ParamKind::OverviewMode => choice_param(resolve_fixed(spoken, overview_modes(row)))
             .and_then(|found| heard_facet(found, spec.kind, transcript, decks)),
         ParamKind::NeedsYouFilter => choice_param(resolve_fixed(spoken, &NEEDS_YOU_FILTER))
             .and_then(|found| heard_facet(found, spec.kind, transcript, decks)),
@@ -4788,6 +4983,17 @@ fn report(row: &CommandRow, params: &[ResolvedParam]) -> String {
     out
 }
 
+/// [`ParamKind::missing_phrase`] for a param of `row`: PRD #2557 — the
+/// dashboard's views are asked about without the fleet while `row`'s dashboard
+/// does not offer it ([`CommandRow::offers_fleet_view`]), in the words a build
+/// without the Fleet view used.
+fn missing_phrase_for(kind: ParamKind, row: &CommandRow) -> &'static str {
+    if kind == ParamKind::OverviewMode && !row.offers_fleet_view {
+        return "I could not tell whether you wanted the table or the cards";
+    }
+    kind.missing_phrase()
+}
+
 impl ParamKind {
     /// What to say when the model picked an action and supplied no value for
     /// this param.
@@ -4814,7 +5020,9 @@ impl ParamKind {
             }
             ParamKind::AgentKind => "I could not tell which kind of agent you meant",
             ParamKind::AgentStatus => "I could not tell which status you meant",
-            ParamKind::OverviewMode => "I could not tell whether you wanted the table or the cards",
+            ParamKind::OverviewMode => {
+                "I could not tell whether you wanted the table, the cards or the fleet"
+            }
             ParamKind::NeedsYouFilter => {
                 "I could not tell whether to show only the cards that need you or every card"
             }
@@ -5365,7 +5573,7 @@ fn resolve_agent_ref_reading(
         return (agent_ref_match(&known, agents), false);
     }
     // Spelled the way every name below is, so punctuation splits a reference
-    // exactly where it splits a name ("deploy@build-box", "schedule: issues").
+    // exactly where it splits a name ("deploy@build-box", "Orch: billing-run").
     let mut said = words(&normalize(&spoken_text(spoken)));
     let sequence = word_sequence(spoken);
     if names_another_daemon(&sequence, agents, decks, false) {
@@ -6527,6 +6735,18 @@ pub enum DirRefMatch {
 /// dialog closed, no deck chosen, no listing loaded — there is nothing to
 /// resolve against and the answer is [`DirRefMatch::None`], never the entries of
 /// a listing the user has since left.
+///
+/// **A reference that matches nothing is tried once more without its filler**
+/// (issue #1820): the articles and the words for a directory, so "the service
+/// directory" is read as "service" and "the billing folder" as "billing". It is
+/// a second attempt rather than the first, so a reference that already matches
+/// keeps the answer it had: "the billing folder" beside both `billing` and
+/// `billing-service` is still `billing`, which the whole reference names.
+/// A reference that still matches nothing is compared run together
+/// ([`match_run_together`]).
+/// `gpt-6-luna` handed the user's words back as the value for `open-dir-by-one-word`
+/// and `open-dir-by-its-last-word` (2026-11-26), two fixtures `gpt-5-mini`
+/// passed in both of its runs that day.
 pub fn resolve_dir_ref(spoken: &str, directories: Option<&VoiceDirectories>) -> DirRefMatch {
     let Some(directories) = directories else {
         return DirRefMatch::None;
@@ -6535,13 +6755,73 @@ pub fn resolve_dir_ref(spoken: &str, directories: Option<&VoiceDirectories>) -> 
     if reference.is_empty() {
         return DirRefMatch::None;
     }
-    let reference_words = words(&reference);
+    let found = match_dir_ref(&reference, directories);
+    if found != DirRefMatch::None {
+        return found;
+    }
+    let bare = reference
+        .split(' ')
+        .filter(|word| !DIR_REF_FILLER.contains(word))
+        .collect::<Vec<_>>()
+        .join(" ");
+    if !bare.is_empty() && bare != reference {
+        let found = match_dir_ref(&bare, directories);
+        if found != DirRefMatch::None {
+            return found;
+        }
+    }
+    match_run_together(&bare, directories)
+}
+
+/// The last try for a directory reference, a name spoken or transcribed run
+/// together ("BillingService" for `billing-service`, issue #1820): the
+/// reference and each name compared with case and every character but letters
+/// and digits removed. Only an exact match counts, and two of them are
+/// ambiguous.
+fn match_run_together(reference: &str, directories: &VoiceDirectories) -> DirRefMatch {
+    let compact = |value: &str| -> String {
+        value
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .flat_map(char::to_lowercase)
+            .collect()
+    };
+    let reference = compact(reference);
+    if reference.is_empty() {
+        return DirRefMatch::None;
+    }
+    let hits: Vec<_> = directories
+        .entries
+        .iter()
+        .filter(|entry| compact(&entry.name) == reference)
+        .collect();
+    match hits.as_slice() {
+        [] => DirRefMatch::None,
+        [one] => DirRefMatch::One {
+            path: one.path.clone(),
+            name: one.name.clone(),
+        },
+        _ => DirRefMatch::Ambiguous(
+            hits.iter()
+                .map(|entry| Candidate::new(&entry.path, &entry.name))
+                .collect(),
+        ),
+    }
+}
+
+/// The words a directory reference may carry around the name without naming
+/// anything: an article, or the noun for a directory.
+const DIR_REF_FILLER: [&str; 6] = ["the", "a", "an", "dir", "directory", "folder"];
+
+/// [`resolve_dir_ref`]'s two passes for one normalized, non-empty reference.
+fn match_dir_ref(reference: &str, directories: &VoiceDirectories) -> DirRefMatch {
+    let reference_words = words(reference);
 
     let mut exact = Vec::new();
     let mut loose = Vec::new();
     for entry in &directories.entries {
         let names = dir_names(&entry.name);
-        if names.iter().any(|name| normalize(name) == reference) {
+        if names.iter().any(|name| normalize(name) == *reference) {
             exact.push(entry);
         } else if names.iter().any(|name| word_subset(&reference_words, name)) {
             // How many of the spoken words this child's best name shares.
@@ -6698,11 +6978,11 @@ pub enum ChoiceMatch {
 
 /// Resolve a spoken mode against the Mode chips the New agent form OFFERS
 /// (PRD #1223) — never a list of modes this crate knows, because the row varies
-/// by the deck's capabilities, its experimental flag and whether the directory
+/// by the deck's capabilities and whether the directory
 /// is a project, and a chip that is not offered must be refused.
 ///
 /// A chip answers to its label with the punctuation spoken as a space
-/// (`schedule: issues` is "schedule issues"); an `Orch: <name>` chip also to
+/// (`Orch: billing-run` is "orch billing run"); an `Orch: <name>` chip also to
 /// its bare name and to "<name> orchestration", because nobody says "orch
 /// colon"; and `No mode` also to "plain agent", which is what it starts.
 pub fn resolve_mode_ref(spoken: &str, modes: &[VoiceChoice]) -> ChoiceMatch {
@@ -6729,9 +7009,9 @@ pub(super) fn mode_names(choice: &VoiceChoice) -> Vec<String> {
 /// Two routes, because a model is one of them. The model's own answer may
 /// name the withheld chip — resolved over offered and withheld together, a
 /// withheld winner is refused. Or the model may have answered with the
-/// nearest OFFERED chip: measured on `gpt-5-mini`, "set the mode to schedule
-/// issues" on a deck with its flag off came back as `schedule` three runs in a
-/// row, whatever the row's description said. So the TRANSCRIPT is checked too:
+/// nearest OFFERED chip: measured on `gpt-5-mini`, a request for a withheld
+/// chip whose name held an offered chip's name came back as that offered chip
+/// three runs in a row, whatever the row's description said. So the TRANSCRIPT is checked too:
 /// when it contains a withheld chip's words, and the chip the answer resolved
 /// to is a strict part of that withheld one, the user asked for the withheld
 /// chip and is told so. Nothing here ever resolves TO a withheld chip.
@@ -6793,7 +7073,7 @@ pub(super) fn agent_type_names(choice: &VoiceChoice) -> Vec<String> {
 /// PRD #2374 — the agent dashboard's two views: the id the webview's
 /// `overviewMode` holds, the label a report names it by ("Showing the
 /// cards."), and the names a user calls each by.
-const OVERVIEW_MODES: [(&str, &str, &[&str]); 2] = [
+const OVERVIEW_MODES: [(&str, &str, &[&str]); 3] = [
     (
         "table",
         "the table",
@@ -6804,7 +7084,28 @@ const OVERVIEW_MODES: [(&str, &str, &[&str]); 2] = [
         "the cards",
         &["cards", "card", "card view", "cards view", "grid"],
     ),
+    // PRD #2557: the dispatchers' Fleet view. Last, so
+    // [`overview_modes`] can leave it off while the view is hidden.
+    (
+        "fleet",
+        "the fleet",
+        &["fleet", "fleet view", "the fleet", "dispatcher view"],
+    ),
 ];
+
+/// PRD #2557 — the views `row` can switch the dashboard to: [`OVERVIEW_MODES`]
+/// while its dashboard offers the Fleet view ([`CommandRow::offers_fleet_view`]),
+/// and the table and the cards alone while that view is hidden, so a fleet the
+/// model supplied resolves to no view, as before the Fleet view existed.
+fn overview_modes(
+    row: &CommandRow,
+) -> &'static [(&'static str, &'static str, &'static [&'static str])] {
+    if row.offers_fleet_view {
+        &OVERVIEW_MODES
+    } else {
+        &OVERVIEW_MODES[..OVERVIEW_MODES.len() - 1]
+    }
+}
 
 /// PRD #2374 — the cards' Needs you filter: `on` shows only the cards that
 /// need the user, `off` every card. The names are what the user says about
@@ -6831,9 +7132,8 @@ const NEEDS_YOU_FILTER: [(&str, &str, &[&str]); 2] = [
 
 /// The agent dashboard filter's kinds (issue #1496): the id the frontend's
 /// `DashboardFilter.kinds` holds, the label its filter line shows, and the
-/// names a user calls each by. A mode is its mode tab's name, so
-/// `schedule-issues` is the `schedule: issues` tab and `schedule` is not it.
-const DASHBOARD_KINDS: [(&str, &str, &[&str]); 5] = [
+/// names a user calls each by. A mode is its mode tab's name.
+const DASHBOARD_KINDS: [(&str, &str, &[&str]); 4] = [
     (
         "orchestration",
         "Orchestration roles",
@@ -6854,11 +7154,6 @@ const DASHBOARD_KINDS: [(&str, &str, &[&str]); 5] = [
         "schedule",
         "Schedule",
         &["schedule", "schedules", "scheduled"],
-    ),
-    (
-        "schedule-issues",
-        "Schedule: issues",
-        &["schedule: issues", "schedule issues", "issues"],
     ),
 ];
 
@@ -7045,14 +7340,15 @@ const CHOICE_FILLER: [&str; 10] = [
 ///
 /// The general word-subset rule accepts a name whose words are all in the
 /// reference, so "the tester" reaches `tester`. Over a closed set that varies
-/// by deck that rule is wrong in exactly the case that matters: on a deck whose
-/// experimental flag is off there is no `schedule: issues` chip, and "schedule
-/// issues" is a word-superset of the `schedule` chip that IS there — so the
-/// user who asked for the one chip that is not offered would silently get the
-/// other one. So the reference may exceed a name only by [`CHOICE_FILLER`]
-/// words: "the schedule mode" is `schedule`, and "schedule issues" matches
-/// nothing and is refused as not offered. The other direction — a reference
-/// that is PART of a name, "issues" for `schedule: issues` — is unchanged.
+/// by deck that rule is wrong in exactly the case that matters: a reference
+/// naming a chip that is not offered, such as "billing run nightly" beside an
+/// `Orch: billing-run` chip, is a word-superset of the chip that IS there — so
+/// the user who asked for the one chip that is not offered would silently get
+/// the other one. So the reference may exceed a name only by
+/// [`CHOICE_FILLER`] words: "the billing run orchestration" is
+/// `Orch: billing-run`, and "billing run nightly" matches nothing and is
+/// refused as not offered. The other direction — a reference that is PART of
+/// a name, "billing" for `Orch: billing-run` — is unchanged.
 ///
 /// Punctuation other than `_` and `-` (which [`normalize`] already spaces) is
 /// spoken as a space.
@@ -7353,7 +7649,7 @@ pub(super) fn spoken_names(agent: &DesktopAgent) -> Vec<String> {
 }
 
 /// What the deck knows about an agent besides the names it shows for it
-/// (issue #1495): its **mode** (`dispatcher`, `schedule: issues`), its **agent
+/// (issue #1495): its **mode** (`dispatcher`, `schedule`), its **agent
 /// type** as people say it ("Claude Code", "Codex"), the name of its working
 /// **directory**, and for an orchestration role the orchestration's config
 /// **name**, its run **title** and the run's own directory's name. Each is a
@@ -7458,7 +7754,7 @@ pub(super) fn directory_name(path: &str) -> Option<&str> {
 }
 
 /// `value` with every character that is not a letter, a digit, a space, `-`
-/// or `_` spelled as a space — so `schedule: issues` is two words, and
+/// or `_` spelled as a space — so `Orch: review` is two words, and
 /// `deploy@build-box` three, the way they are said.
 fn spoken_text(value: &str) -> String {
     // A control or bidi character is DROPPED, as the model is shown it
@@ -9733,6 +10029,65 @@ mod tests {
         }
     }
 
+    /// Scenario (issue #1820): the command model hands back the user's own
+    /// words, "the service directory", "the billing folder" or
+    /// "BillingService", for a listed `billing-service`. With the filler words
+    /// dropped, or compared run together, they name it; a reference the whole
+    /// of which already matches keeps that answer.
+    #[test]
+    fn voice_outcome_dir_ref_drops_filler_only_when_nothing_matched() {
+        let level = listing(&["billing-service", "docs", "infra"], true);
+        for said in ["the service directory", "the billing folder", "dir billing"] {
+            assert_eq!(
+                resolve_dir_ref(said, Some(&level)),
+                DirRefMatch::One {
+                    path: "/home/dev/code/billing-service".to_string(),
+                    name: "billing-service".to_string(),
+                },
+                "{said}"
+            );
+        }
+        // Filler alone names nothing.
+        assert_eq!(
+            resolve_dir_ref("the folder", Some(&level)),
+            DirRefMatch::None
+        );
+        // A name run together is compared with its separators removed.
+        for said in [
+            "BillingService",
+            "billingservice",
+            "the BillingService folder",
+        ] {
+            assert_eq!(
+                resolve_dir_ref(said, Some(&level)),
+                DirRefMatch::One {
+                    path: "/home/dev/code/billing-service".to_string(),
+                    name: "billing-service".to_string(),
+                },
+                "{said}"
+            );
+        }
+        // Two names that are the same run together are ambiguous.
+        let twins = listing(&["billing-service", "billing.service", "docs"], true);
+        assert_eq!(
+            resolve_dir_ref("BillingService", Some(&twins)).ambiguous_labels(),
+            Some(vec![
+                "billing-service".to_string(),
+                "billing.service".to_string()
+            ])
+        );
+        // `billing` is named by the whole reference, so the retry never runs
+        // and `billing-service` does not make it ambiguous.
+        let both = listing(&["billing", "billing-service"], true);
+        assert_eq!(
+            resolve_dir_ref("the billing folder", Some(&both)),
+            DirRefMatch::One {
+                path: "/home/dev/code/billing".to_string(),
+                name: "billing".to_string(),
+            }
+        );
+    }
+
     #[test]
     fn voice_outcome_dir_ref_is_none_for_a_name_not_on_screen() {
         let code = code_dir();
@@ -10252,10 +10607,11 @@ mod tests {
 
     /// Scenario: "scroll down", "scroll up", "scroll to the top" and "scroll
     /// to the bottom" on the agent dashboard dispatch the dashboard's scroll
-    /// (issue #1492). They are not available on the Daemons screen, over an
-    /// agent's pane, or while the New agent dialog covers the dashboard.
+    /// (issue #1492), and over an open agent's pane the same rows, which the
+    /// app sends to the pane (issue #1673). They are not available on the
+    /// Daemons screen, or while the New agent dialog covers the dashboard.
     #[tokio::test]
-    async fn voice_outcome_scrolls_dispatch_on_the_dashboard_only() {
+    async fn voice_outcome_scrolls_dispatch_on_the_dashboard_and_an_agent_pane() {
         let dialog = VoiceNewAgent { form: None };
         for (said, id, invoke, sentence) in [
             (
@@ -10291,15 +10647,20 @@ mod tests {
                 },
                 "{said}"
             );
-            for screen in [Screen::Deck, Screen::Agent] {
-                assert!(
-                    matches!(
-                        run_with(&resolver, screen, None, said).await,
-                        VoiceOutcome::Unavailable { .. }
-                    ),
-                    "{said} on {screen:?}"
-                );
-            }
+            assert!(
+                matches!(
+                    run_with(&resolver, Screen::Agent, None, said).await,
+                    VoiceOutcome::Dispatch { ref action, .. } if action == id
+                ),
+                "{said} over an agent's pane"
+            );
+            assert!(
+                matches!(
+                    run_with(&resolver, Screen::Deck, None, said).await,
+                    VoiceOutcome::Unavailable { .. }
+                ),
+                "{said} on the Daemons screen"
+            );
             let under_dialog = handle_utterance(
                 &resolver,
                 table(),
@@ -11676,6 +12037,51 @@ mod tests {
         );
     }
 
+    /// Scenario: the model answers two sentences with a neighbour of the row
+    /// they ask for — "go back" on the dashboard with `close`, and "filter
+    /// .git" over the directory listing with the dashboard's filter —
+    /// and the meaning check refuses the pick and answers the right row
+    /// `yes`. Each runs that row. With the meaning check refusing both, the
+    /// pick is refused and nothing runs.
+    #[tokio::test]
+    async fn voice_outcome_a_refused_neighbour_is_read_as_the_row_the_words_ask_for() {
+        let said = "go back";
+        let resolver = StubResolver::new()
+            .answering(said, IntentAnswer::new(CLOSE_ROW))
+            .judging(said, CLOSE_ROW, false)
+            .judging(said, "open_deck", true);
+        let outcome = run_with(&resolver, Screen::Overview, None, said).await;
+        assert!(
+            matches!(&outcome, VoiceOutcome::Dispatch { action, .. } if action == "open_deck"),
+            "{outcome:?}"
+        );
+        let resolver = StubResolver::new()
+            .answering(said, IntentAnswer::new(CLOSE_ROW))
+            .judging(said, CLOSE_ROW, false)
+            .judging(said, "open_deck", false);
+        let outcome = run_with(&resolver, Screen::Overview, None, said).await;
+        assert!(
+            matches!(&outcome, VoiceOutcome::ActionUngrounded { action, .. } if action == CLOSE_ROW),
+            "{outcome:?}"
+        );
+
+        let code = code_dir();
+        let said = "filter .git";
+        let resolver = StubResolver::new()
+            .answering(
+                said,
+                IntentAnswer::new("filter_dashboard").with_param("text", ".git"),
+            )
+            .judging(said, "filter_dashboard", false)
+            .judging(said, "filter_directories", true);
+        let outcome = run_with(&resolver, Screen::Overview, Some(&code), said).await;
+        assert!(
+            matches!(&outcome, VoiceOutcome::Dispatch { action, sentence, .. }
+                if action == "filter_directories" && sentence == "Filtering by “.git”."),
+            "{outcome:?}"
+        );
+    }
+
     #[tokio::test]
     async fn voice_outcome_directory_rows_are_unavailable_with_the_dialog_closed() {
         // On the overview itself — the right screen — but with nothing
@@ -11773,8 +12179,11 @@ mod tests {
         }
     }
 
-    /// A form on a project directory of a deck whose flag is off: no
-    /// `schedule: issues` chip, one orchestration, and the deck's registry.
+    /// A form on a project directory: one orchestration, the deck's registry,
+    /// and one withheld chip, `schedule: weekly`. No real mode is named that:
+    /// it stands in for a withheld chip whose words contain an offered chip's
+    /// (`schedule`), the case [`withheld_mode_named`] and the filler rule in
+    /// [`resolve_choice`] exist for.
     fn new_agent_form() -> VoiceNewAgent {
         VoiceNewAgent {
             form: Some(crate::voice::VoiceNewAgentForm {
@@ -11791,7 +12200,7 @@ mod tests {
                     choice("opencode", "OpenCode"),
                     choice("pi", "Pi"),
                 ],
-                withheld_modes: vec![choice("schedule-issues", "schedule: issues")],
+                withheld_modes: vec![choice("schedule-weekly", "schedule: weekly")],
                 mode_paging: None,
             }),
         }
@@ -11820,15 +12229,15 @@ mod tests {
         // A mode this form does not offer is refused, never approximated.
         assert_eq!(resolve_mode_ref("workspace", modes), ChoiceMatch::None);
         assert_eq!(resolve_mode_ref("", modes), ChoiceMatch::None);
-        // The case the filler rule exists for: `schedule: issues` is not
-        // offered on this deck, and "schedule issues" must NOT quietly become
+        // The case the filler rule exists for: `schedule: weekly` is not
+        // offered on this deck, and "schedule weekly" must NOT quietly become
         // the `schedule` chip that is.
         assert_eq!(
-            resolve_mode_ref("schedule issues", modes),
+            resolve_mode_ref("schedule weekly", modes),
             ChoiceMatch::None
         );
         assert_eq!(
-            resolve_mode_ref("schedule: issues", modes),
+            resolve_mode_ref("schedule: weekly", modes),
             ChoiceMatch::None
         );
         assert_eq!(one("the schedule mode"), "schedule");
@@ -11884,16 +12293,16 @@ mod tests {
         let modes = vec![
             choice("none", "No mode"),
             choice("schedule", "schedule"),
-            choice("schedule_issues", "schedule: issues"),
+            choice("schedule_weekly", "schedule: weekly"),
         ];
         let one = |said: &str| match resolve_mode_ref(said, &modes) {
             ChoiceMatch::One { id, .. } => id,
             other => panic!("{said:?}: {other:?}"),
         };
-        assert_eq!(one("schedule issues"), "schedule_issues");
-        assert_eq!(one("the schedule issues mode"), "schedule_issues");
+        assert_eq!(one("schedule weekly"), "schedule_weekly");
+        assert_eq!(one("the schedule weekly mode"), "schedule_weekly");
         assert_eq!(one("schedule"), "schedule");
-        assert_eq!(one("issues"), "schedule_issues");
+        assert_eq!(one("weekly"), "schedule_weekly");
     }
 
     #[test]
@@ -12004,23 +12413,22 @@ mod tests {
 
     #[tokio::test]
     async fn voice_outcome_choose_mode_refuses_a_chip_the_form_does_not_offer() {
-        // `schedule: issues` is shown only when the deck's experimental flag
-        // is on; this form's deck has it off, so the chip is not there.
+        // This form withholds `schedule: weekly`, so the chip is not there.
         let resolver = StubResolver::new().answering(
-            "mode schedule issues",
-            IntentAnswer::new("choose_mode").with_param("mode", "schedule issues"),
+            "mode schedule weekly",
+            IntentAnswer::new("choose_mode").with_param("mode", "schedule weekly"),
         );
         let form = new_agent_form();
         let outcome = run_form(
             &resolver,
             Screen::Overview,
             Some(&form),
-            "mode schedule issues",
+            "mode schedule weekly",
         )
         .await;
         assert_eq!(
             outcome.sentence(),
-            "Heard: \u{201c}mode schedule issues\u{201d} — no mode the New agent form offers matches \u{201c}schedule: issues\u{201d}."
+            "Heard: \u{201c}mode schedule weekly\u{201d} — no mode the New agent form offers matches \u{201c}schedule: weekly\u{201d}."
         );
         assert!(matches!(outcome, VoiceOutcome::ParamUnresolved { .. }));
     }
@@ -12032,7 +12440,7 @@ mod tests {
     async fn voice_outcome_choose_mode_refuses_a_substituted_chip_the_transcript_contradicts() {
         let resolver = StubResolver::new()
             .answering(
-                "set the mode to schedule issues",
+                "set the mode to schedule weekly",
                 IntentAnswer::new("choose_mode").with_param("mode", "schedule"),
             )
             .answering(
@@ -12044,12 +12452,12 @@ mod tests {
             &resolver,
             Screen::Overview,
             Some(&form),
-            "set the mode to schedule issues",
+            "set the mode to schedule weekly",
         )
         .await;
         assert_eq!(
             refused.sentence(),
-            "Heard: \u{201c}set the mode to schedule issues\u{201d} — no mode the New agent form offers matches \u{201c}schedule: issues\u{201d}."
+            "Heard: \u{201c}set the mode to schedule weekly\u{201d} — no mode the New agent form offers matches \u{201c}schedule: weekly\u{201d}."
         );
         // The plain request is untouched: `schedule` is offered, and nothing
         // withheld is in what was said.
@@ -12072,29 +12480,29 @@ mod tests {
             choice("dispatcher", "dispatcher"),
             choice("schedule", "schedule"),
         ];
-        let withheld = vec![choice("schedule-issues", "schedule: issues")];
+        let withheld = vec![choice("schedule-weekly", "schedule: weekly")];
         // The transcript names the withheld chip, but the answer is an
         // unrelated offered one: the model's pick stands (it is not a
         // substitution of the withheld chip).
         assert_eq!(
             withheld_mode_named(
                 "dispatcher",
-                "make it a dispatcher, not schedule issues",
+                "make it a dispatcher, not schedule weekly",
                 &offered,
                 &withheld
             ),
             None
         );
         assert_eq!(
-            withheld_mode_named("schedule", "schedule issues please", &offered, &withheld),
-            Some("schedule: issues".to_string())
+            withheld_mode_named("schedule", "schedule weekly please", &offered, &withheld),
+            Some("schedule: weekly".to_string())
         );
         assert_eq!(
             withheld_mode_named("schedule", "schedule it", &offered, &withheld),
             None
         );
         assert_eq!(
-            withheld_mode_named("schedule", "schedule issues", &offered, &[]),
+            withheld_mode_named("schedule", "schedule weekly", &offered, &[]),
             None
         );
     }
@@ -13213,6 +13621,216 @@ mod tests {
     }
 
     // -- dispatch ----------------------------------------------------------
+
+    /// Scenario: Fleet shows one dispatcher and the user dictates a message
+    /// or clears its message warning without naming an agent. Native resolution
+    /// dispatches with no target, preserving message text only for a send.
+    #[tokio::test]
+    async fn voice_outcome_fleet_message_unnamed_dispatcher_is_optional() {
+        for (action, invoke, said) in [
+            (
+                "message_fleet_dispatcher",
+                "messageFleetDispatcher",
+                "tell the dispatcher start the next issue",
+            ),
+            (
+                "dismiss_fleet_message_warning",
+                "dismissFleetMessageWarning",
+                "I checked, clear the dispatcher message warning",
+            ),
+        ] {
+            for target in [None, Some("")] {
+                let mut answer = IntentAnswer::new(action);
+                if action == "message_fleet_dispatcher" {
+                    answer = answer.with_param("text", "start the next issue");
+                }
+                if let Some(target) = target {
+                    answer = answer.with_param("agent", target);
+                }
+                let resolver = StubResolver::new().answering(said, answer);
+                let agents = vec![agent(
+                    "release-dispatcher",
+                    Some("Release dispatcher"),
+                    "claude_code",
+                )];
+                let outcome = run(&resolver, Screen::Overview, &agents, said).await;
+                assert!(
+                    matches!(&outcome, VoiceOutcome::Dispatch { action: actual, invoke: actual_invoke, params, .. }
+                    if actual == action && actual_invoke == invoke
+                    && !params.iter().any(|param| param.name == "agent")
+                    && (action != "message_fleet_dispatcher" || params.iter().any(|param| param.name == "text" && param.value == "start the next issue"))),
+                    "an unnamed single dispatcher must receive {action} with no agent: {outcome:?}"
+                );
+            }
+        }
+    }
+
+    /// Scenario: name the release dispatcher in a spoken message or warning
+    /// dismissal. Native resolution preserves that target rather than using
+    /// the sole-dispatcher fallback, and only a send carries message text.
+    #[tokio::test]
+    async fn voice_outcome_fleet_message_named_dispatcher_resolves() {
+        for (action, said) in [
+            (
+                "message_fleet_dispatcher",
+                "tell Release dispatcher start the next issue",
+            ),
+            (
+                "dismiss_fleet_message_warning",
+                "I checked, clear Release dispatcher message warning",
+            ),
+        ] {
+            let mut answer = IntentAnswer::new(action).with_param("agent", "Release dispatcher");
+            if action == "message_fleet_dispatcher" {
+                answer = answer.with_param("text", "start the next issue");
+            }
+            let resolver = StubResolver::new().answering(said, answer);
+            let agents = vec![agent(
+                "release-dispatcher",
+                Some("Release dispatcher"),
+                "claude_code",
+            )];
+            let outcome = run(&resolver, Screen::Overview, &agents, said).await;
+            assert!(
+                matches!(&outcome, VoiceOutcome::Dispatch { action: actual, params, .. }
+                if actual == action
+                && params.iter().any(|param| param.name == "agent" && param.value == "release-dispatcher")
+                && (action != "message_fleet_dispatcher" || params.iter().any(|param| param.name == "text" && param.value == "start the next issue"))),
+                "a named dispatcher must retain its resolved target for {action}: {outcome:?}"
+            );
+        }
+    }
+
+    /// Scenario: a message, restore or warning dismissal names an unknown or
+    /// ambiguous agent while one dispatcher is available. Resolution refuses
+    /// rather than dropping the target and falling back to that dispatcher.
+    #[tokio::test]
+    async fn voice_outcome_fleet_message_unknown_or_ambiguous_target_is_not_dropped() {
+        let agents = vec![
+            agent(
+                "release-dispatcher",
+                Some("Release dispatcher"),
+                "claude_code",
+            ),
+            agent("first-reviewer", Some("Reviewer"), "claude_code"),
+            agent("second-reviewer", Some("Reviewer"), "claude_code"),
+        ];
+        for action in [
+            "message_fleet_dispatcher",
+            "restore_fleet_message",
+            "dismiss_fleet_message_warning",
+        ] {
+            for target in ["Missing dispatcher", "Reviewer"] {
+                let said = format!("{action} {target}");
+                let mut answer = IntentAnswer::new(action).with_param("agent", target);
+                if action == "message_fleet_dispatcher" {
+                    answer = answer.with_param("text", "start the next issue");
+                }
+                let resolver = StubResolver::new().answering(&said, answer);
+                let outcome = run(&resolver, Screen::Overview, &agents, &said).await;
+                assert!(
+                    matches!(
+                        &outcome,
+                        VoiceOutcome::ParamUnresolved { .. } | VoiceOutcome::ParamAmbiguous { .. }
+                    ),
+                    "a supplied unresolved target must refuse for {action}, {target}: {outcome:?}"
+                );
+                assert!(
+                    outcome
+                        .sentence()
+                        .to_lowercase()
+                        .contains(&target.to_lowercase()),
+                    "the refusal must identify the target: {outcome:?}"
+                );
+            }
+        }
+    }
+
+    /// Scenario: two on-screen dispatchers share Mercury and a message or
+    /// restore names it, with a daemon qualification, a daemon also named
+    /// Mercury, or a daemon named only in the message body. Either model id
+    /// refuses and asks the user to type under their intended dispatcher;
+    /// a single Mercury still resolves.
+    #[tokio::test]
+    async fn voice_outcome_fleet_message_duplicate_name_cannot_be_chosen_by_model_id() {
+        let mut agents = vec![
+            agent("1", Some("Mercury"), "claude_code"),
+            agent("2", Some("Mercury"), "claude_code"),
+        ];
+        for dispatcher in &mut agents {
+            dispatcher.authoring_kind =
+                Some(dot_agent_deck::authoring_seeds::AuthoringKind::Dispatcher);
+        }
+        let mut violations = Vec::new();
+        for action in ["message_fleet_dispatcher", "restore_fleet_message"] {
+            for (index, target) in ["1", "2"].into_iter().enumerate() {
+                for scenario in [
+                    "same-deck",
+                    "unqualified",
+                    "qualified",
+                    "daemon-name-collision",
+                    "body-mention",
+                ] {
+                    let daemon = if target == "1" {
+                        "local deck"
+                    } else {
+                        "build box"
+                    };
+                    let destination = if scenario == "qualified" {
+                        format!("Mercury on {daemon}")
+                    } else {
+                        "Mercury".to_string()
+                    };
+                    let text = if scenario == "body-mention" {
+                        "inspect build box logs"
+                    } else {
+                        "start the next issue"
+                    };
+                    let said = if action == "message_fleet_dispatcher" {
+                        format!("tell {destination} {text}")
+                    } else {
+                        format!("restore {destination} message")
+                    };
+                    let mut answer = IntentAnswer::new(action).with_param("agent", target);
+                    if action == "message_fleet_dispatcher" {
+                        answer = answer.with_param("text", text);
+                    }
+                    let resolver = StubResolver::new().answering(&said, answer.clone());
+                    if scenario == "same-deck" {
+                        let control =
+                            run(&resolver, Screen::Overview, &agents[index..=index], &said).await;
+                        assert!(
+                            matches!(&control, VoiceOutcome::Dispatch { .. }),
+                            "control: a unique Mercury still resolves: {control:?}"
+                        );
+                    }
+                    let outcome = if scenario == "same-deck" {
+                        run(&resolver, Screen::Overview, &agents, &said).await
+                    } else {
+                        let mut decks = two_daemons(vec![agents[1].clone()]);
+                        if scenario == "daemon-name-collision" {
+                            decks[1].label = "Mercury".to_string();
+                        }
+                        run_on(&said, answer, &agents[..1], &decks).await
+                    };
+                    let sentence = outcome.sentence().to_lowercase();
+                    if !matches!(&outcome, VoiceOutcome::ParamUnresolved { .. })
+                        || !sentence.contains("more than one dispatcher is called")
+                        || !sentence.contains("type")
+                    {
+                        violations.push(format!(
+                            "{scenario}, {action}, model target {target}, {said:?}: {outcome:?}"
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(
+            violations.is_empty(),
+            "shared spoken names must refuse and ask the user to type under the intended dispatcher:\n{}",
+            violations.join("\n")
+        );
+    }
 
     #[tokio::test]
     async fn voice_outcome_dispatches_a_callable_action_with_a_resolved_param() {
@@ -14363,6 +14981,7 @@ mod tests {
             must_not_say: Vec::new(),
             action_words: Vec::new(),
             unavailable_redirects: None,
+            offers_fleet_view: true,
         };
         let param = |name: &str, label: &str| ResolvedParam {
             name: name.to_string(),
@@ -14407,6 +15026,37 @@ mod tests {
         );
     }
 
+    /// Scenario (PRD #2557, round 18): the dashboard's view switch resolves
+    /// the table, the cards and the fleet while the Fleet view is shown, and
+    /// only the table and the cards while it is hidden; its clarification
+    /// names the fleet in the first case only.
+    #[test]
+    fn voice_outcome_overview_modes_follow_the_fleet_view() {
+        let ids = |show_fleet_view: bool| -> Vec<&str> {
+            let row = crate::voice::table::table_for(show_fleet_view)
+                .row("set_overview_mode")
+                .expect("the view switch");
+            overview_modes(row).iter().map(|(id, _, _)| *id).collect()
+        };
+        assert_eq!(ids(true), ["table", "cards", "fleet"]);
+        assert_eq!(ids(false), ["table", "cards"]);
+
+        let phrase = |show_fleet_view: bool| {
+            let row = crate::voice::table::table_for(show_fleet_view)
+                .row("set_overview_mode")
+                .expect("the view switch");
+            missing_phrase_for(ParamKind::OverviewMode, row)
+        };
+        assert_eq!(
+            phrase(false),
+            "I could not tell whether you wanted the table or the cards"
+        );
+        assert_eq!(
+            phrase(true),
+            "I could not tell whether you wanted the table, the cards or the fleet"
+        );
+    }
+
     /// A spaced placeholder renders, because the table ACCEPTS one.
     ///
     /// `table::placeholders` trims the name, so `{ agent }` passes the
@@ -14433,6 +15083,7 @@ mod tests {
             must_not_say: Vec::new(),
             action_words: Vec::new(),
             unavailable_redirects: None,
+            offers_fleet_view: true,
         };
         let param = ResolvedParam {
             name: "agent".to_string(),
@@ -19023,7 +19674,7 @@ mod tests {
     /// included — whose control has a voice row, with that row. `docs/develop/voice-first-design.md`
     /// section 5 has the rule; the labels left out on purpose are listed there
     /// with their reasons.
-    const CONTROL_LABELS: [ControlLabel; 38] = [
+    const CONTROL_LABELS: [ControlLabel; 37] = [
         // PRD #2174 — the star reminder's three buttons, each its own row.
         // Shown at startup over the dashboard, never over the New agent form.
         ControlLabel {
@@ -19173,13 +19824,6 @@ mod tests {
             over_the_form: true,
         },
         ControlLabel {
-            source: "{ kind: \"schedule-issues\", label: \"schedule: issues\" }",
-            file: NEW_AGENT_TS,
-            said: "schedule issues",
-            row: "choose_mode",
-            over_the_form: true,
-        },
-        ControlLabel {
             source: "{ kind: \"dispatcher\", label: \"dispatcher\" }",
             file: NEW_AGENT_TS,
             said: "dispatcher",
@@ -19201,7 +19845,7 @@ mod tests {
             over_the_form: false,
         },
         ControlLabel {
-            source: "<span>Open daemons</span>",
+            source: "aria-label=\"Open daemons\"",
             file: AGENT_OVERVIEW_TSX,
             said: "Open daemons",
             row: "open_deck",
@@ -19326,7 +19970,7 @@ mod tests {
     /// vocabulary which has to follow it — and the row that control invokes
     /// is held to the meaning check rather than exempt from it. Whether the
     /// label said aloud is read as that row is the meaning check's judgement
-    /// (PRD #1733) and is measured by the phrase fixtures; the words the model
+    /// (PRD #1733), recorded in the phrase fixtures; the words the model
     /// reads each row by are pinned by
     /// `voice_outcome_label_phrasings_are_in_the_rows_prompt`.
     #[test]
@@ -19801,6 +20445,94 @@ mod tests {
             matches!(elsewhere, VoiceOutcome::Unavailable { .. }),
             "another deck must not start the form: {elsewhere:?}"
         );
+        // Issue #2138: a `deck` that is no daemon at all — the utterance
+        // itself, echoed — names nothing the start could drop, for a start
+        // that names no target; one that names a target still refuses.
+        let no_daemon = start(
+            "Start orchestration",
+            IntentAnswer::new("open_new_agent").with_param("deck", "Start orchestration"),
+            form.clone(),
+            decks(),
+            true,
+            bare,
+        )
+        .await;
+        let VoiceOutcome::Dispatch { invoke, .. } = &no_daemon else {
+            panic!("a deck that is no daemon: expected a dispatch, got {no_daemon:?}");
+        };
+        assert_eq!(invoke, "startNewAgent");
+        let named = start(
+            "start the orchestration on the gpu box",
+            IntentAnswer::new("open_new_agent").with_param("deck", "gpu box"),
+            form.clone(),
+            decks(),
+            true,
+            [Some(true), Some(false)],
+        )
+        .await;
+        assert!(
+            matches!(named, VoiceOutcome::Unavailable { .. }),
+            "a daemon the user named, known or not, must not start the form: {named:?}"
+        );
+        // A deck value with a word of its own — a daemon misheard — refuses
+        // even when the classifier read the start as naming no target (PR
+        // #2598 review, Qodo).
+        let misheard = start(
+            "start the agent on built box",
+            IntentAnswer::new("open_new_agent").with_param("deck", "built box"),
+            form.clone(),
+            decks(),
+            true,
+            bare,
+        )
+        .await;
+        assert!(
+            matches!(misheard, VoiceOutcome::Unavailable { .. }),
+            "a misheard daemon must not start the form's: {misheard:?}"
+        );
+        // Issue #2138: a value for a param the pick does not declare is
+        // forgiven for a start that is the request alone and names no target:
+        // "Start the orchestration" answered as `open_new_agent` with a
+        // `mode` (a param that row does not have) presses Start.
+        for mode in ["Orch: build", "the orchestration"] {
+            let undeclared = start(
+                "Start the orchestration",
+                IntentAnswer::new("open_new_agent").with_param("mode", mode),
+                form.clone(),
+                decks(),
+                true,
+                bare,
+            )
+            .await;
+            let VoiceOutcome::Dispatch { invoke, .. } = &undeclared else {
+                panic!("mode {mode:?}: expected a dispatch, got {undeclared:?}");
+            };
+            assert_eq!(invoke, "startNewAgent", "mode {mode:?}");
+        }
+        // PR #2598 review (Greptile P1, Qodo): it is still what the user may
+        // have named, so a start that names a target, or that is not the
+        // request alone, is refused — the form's own chip is not started in
+        // place of the orchestration the user named.
+        for (alone, names_target) in [
+            (true, [Some(true), Some(false)]),
+            (false, bare),
+            (true, [None, None]),
+        ] {
+            let named = start(
+                "start the billing orchestration",
+                IntentAnswer::new("open_new_agent").with_param("mode", "billing"),
+                form.clone(),
+                decks(),
+                alone,
+                names_target,
+            )
+            .await;
+            assert!(
+                matches!(named, VoiceOutcome::Unavailable { .. }),
+                "an orchestration the user named must not start the form's \
+                 (only: {alone}, names_target: {names_target:?}): {named:?}"
+            );
+        }
         // The echo is forgiven only for a start that names no target (final
         // review FR-1; PR #1788 review: Greptile P1, Qodo twice): a user who
         // named a daemon, a machine or the agent to start is not starting the
@@ -20064,6 +20796,7 @@ mod tests {
             None,
             typing.then_some(&target),
             reading,
+            None,
             Transcript::new(said),
             LabelSharing::Shared,
             true,

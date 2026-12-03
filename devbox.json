@@ -3,7 +3,7 @@
   "packages": {
     "vals":                         "0.51.1",
     "go-task":                      "3.53.1",
-    "git":                          "2.56.0",
+    "git":                          "2.56.1",
     "upcloud-cli":                  "3.37.0",
     "openstackclient":              "10.5.0",
     "gh":                           "2.105.0",
@@ -58,6 +58,11 @@
       "agent-release":      ["claude --model sonnet"],
       "pi-big":             ["pi --model anthropic/claude-opus-4-8 --thinking high --approve"],
       "pi-sol":             ["pi --provider openai-codex --model gpt-6.1-sol --thinking high --approve"],
+      "pi-release":         ["pi --provider openai-codex --model gpt-6.1-sol --thinking low --approve"],
+      "agy-neon": [
+        "AGY_NEON_SETTINGS=$(jq -cn --arg ws \"$PWD\" --arg real \"$(pwd -P)\" '{modelProvider: \"gemini\", trustedWorkspaces: ([$ws, $real] | unique)}')",
+        "AGY_CLI_DISABLE_AUTO_UPDATE=true agy --settings \"$AGY_NEON_SETTINGS\" --model gemini-4-neon-high --dangerously-skip-permissions"
+      ],
       "oc-big":             ["OPENCODE_CONFIG_CONTENT='{\"model\":\"openai/gpt-6.1-sol\",\"agent\":{\"build\":{\"model\":\"openai/gpt-6.1-sol\",\"variant\":\"xhigh\"}}}' opencode --standalone"],
       "oc-release":         ["OPENCODE_CONFIG_CONTENT='{\"model\":\"openai/gpt-6.1-sol\",\"agent\":{\"build\":{\"model\":\"openai/gpt-6.1-sol\",\"variant\":\"xhigh\"}}}' opencode --standalone"],
       "oc-kimi":            ["OPENCODE_CONFIG_CONTENT='{\"model\":\"openrouter/moonshotai/kimi-k2.6\",\"agent\":{\"build\":{\"model\":\"openrouter/moonshotai/kimi-k2.6\"}}}' opencode --standalone"],

@@ -1989,6 +1989,7 @@ pub(crate) mod tests {
                 repeat: false,
                 caps,
             }),
+            verbatim: false,
         }
     }
 

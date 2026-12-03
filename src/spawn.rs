@@ -26,9 +26,7 @@
 //!
 //! Tab reuse / `new_tab_per_fire` / mid-interaction deliver-on-idle are Phase
 //! 2B; [`SpawnRequest`] carries the task `name` so 2B can key a reuse registry
-//! on it without reshaping this API. The returned [`SpawnHandle`] is designed
-//! with PRD #120 in mind (stable handle + a tab-closed callback seam) so #120
-//! needs additions, not breaking changes.
+//! on it without reshaping this API.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -88,16 +86,17 @@ pub struct SpawnRequest {
     /// `git worktree add`, instead of burning a create/remove/branch-delete cycle
     /// and surfacing as "failed to spawn agent".
     ///
-    /// `None` (the scheduler and issue-dispatch producers) keeps the
-    /// config-derived behaviour untouched.
+    /// `None` (the scheduler's fires) keeps the config-derived behaviour
+    /// untouched.
     pub resolved_target: Option<SpawnTarget>,
     /// Compose the ORCHESTRATOR CONTEXT (roles + delegation protocol + this
     /// request's prompt as a task) instead of delivering `prompt` verbatim, and
     /// declare whether a human is attending the pane it opens.
     ///
-    /// `Some` only for PRD #220 `dispatch`. Without it a dispatched
-    /// orchestration's orchestrator is never told that it IS one, so it works
-    /// alone while every worker waits for a delegation that cannot arrive.
+    /// `Some(Unattended)` from every production producer: PRD #220 `dispatch`
+    /// and, since issue #222, a scheduled fire. Without it an orchestrator
+    /// started that way is never told that it IS one, so it works alone while
+    /// every worker waits for a delegation that cannot arrive.
     ///
     /// Issue #703 folded the [`crate::orchestrator_context::Attendance`] into
     /// this field rather than adding a
@@ -105,16 +104,9 @@ pub struct SpawnRequest {
     /// composing a context without saying who is watching the pane is exactly
     /// the gap that let a dispatched coordinator inherit an interactive
     /// template's "STOP and wait for approval" step. `None` keeps its own
-    /// meaning — deliver the prompt verbatim, compose nothing — so a path that
-    /// composes nothing is never asked a question it has no answer for.
-    ///
-    /// Deliberately NOT enabled for the scheduler (#127) or issue-dispatch (#120),
-    /// even though both have the identical defect and the composition is now shared.
-    /// Turning it on there changes what lands in a SHIPPED feature's pane: the
-    /// orchestrator receives a one-line pointer instead of the prompt text, and
-    /// three #120/#127 e2e tests assert that text arriving verbatim (a `cat`-based
-    /// stub never reads the file). That is #222's job to do deliberately, with those
-    /// tests updated as part of it — not a side effect of the dispatcher PR.
+    /// meaning — deliver the prompt verbatim, compose nothing. No production
+    /// path passes it any more; tests that exercise the spawn's mechanics
+    /// without a context use it.
     ///
     /// **`Some` also makes the context a PRECONDITION of the spawn** (issue
     /// #1065): if it cannot be published, [`spawn`] returns
@@ -219,12 +211,7 @@ pub struct SpawnedAgent {
     pub role_name: Option<String>,
 }
 
-/// PRD #120 seam: a callback to run when this spawn's tab closes (e.g. per-issue
-/// worktree cleanup). Phase 2A stores it; close-detection wiring is deferred.
-pub type TabClosedCallback = Box<dyn FnOnce() + Send + 'static>;
-
-/// Stable handle returned by [`spawn`]. Minimal but extensible: PRD #120 should
-/// add fields/methods here rather than change the existing shape.
+/// Stable handle returned by [`spawn`].
 pub struct SpawnHandle {
     /// Scheduled task name (reuse-registry key for Phase 2B).
     pub task_name: String,
@@ -254,17 +241,6 @@ pub struct SpawnHandle {
     /// PRD #1589: the dispatched-unit record this spawn registered, when it was
     /// started through [`spawn_dispatched_unit`]. `None` otherwise.
     pub unit_id: Option<String>,
-    /// PRD #120 cleanup seam. `None` until a caller registers one via
-    /// [`SpawnHandle::on_tab_closed`].
-    pub on_tab_closed: Option<TabClosedCallback>,
-}
-
-impl SpawnHandle {
-    /// Register a tab-closed cleanup callback (PRD #120). Phase 2A only stores
-    /// it — the close-detection that fires it lands with #120 / Phase 2B.
-    pub fn on_tab_closed(&mut self, cb: TabClosedCallback) {
-        self.on_tab_closed = Some(cb);
-    }
 }
 
 /// Isolated config lookup for a spawn target directory (PRD Risk: the scheduler
@@ -302,7 +278,7 @@ pub enum SpawnTarget {
     ///
     /// `inherited` (issue #1602) is `Some` when `command` is the command of the
     /// pane that dispatched this unit, and says how that pane ran it. `None` —
-    /// all the scheduler and issue-dispatch paths ever pass — keeps the
+    /// all the scheduler's fires ever pass — keeps the
     /// single-agent policy: the type derived from the command, and `/bin/sh`
     /// for a command line.
     SingleAgent {
@@ -346,7 +322,7 @@ pub struct InheritedLaunch {
 /// agent, and both arrive as the same `dispatch` call into the same repo. Only
 /// the user knows which, so `dispatch` asks and passes the answer down. Absent
 /// (`None`), [`decide_target`]'s config-derived behaviour is unchanged, which is
-/// what keeps the scheduler and issue-dispatch paths exactly as they were.
+/// what keeps the scheduler's fires exactly as they were.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SpawnShapeOverride {
     /// Force a single agent even when the dir defines `[[orchestrations]]`.
@@ -716,7 +692,7 @@ pub async fn refuse_unless_approved(
     notifier: &dyn Notifier,
 ) -> Result<(), SpawnError> {
     // Issue #2330: what a client's review says asked for the approval. Every
-    // caller of this is a scheduled task (a fire, Run now, an issue dispatch).
+    // caller of this is a scheduled task (a fire or Run now).
     let asked_by = format!("scheduled task '{task_name}'");
     let Some(refusal) =
         approval_refusal_asked_by(config_dir, orchestration, task_name, &asked_by, None).await
@@ -819,8 +795,8 @@ async fn spawn_with_unit(
         None => {
             let cfg = load_config_for_dir(dir);
             // Issue #704: when the config left the choice to file order, say so.
-            // This path has no user in front of it — a cron tick or an
-            // issue-dispatch fire — so the daemon log is the only place the
+            // This path has no user in front of it — a cron tick or a Run
+            // now — so the daemon log is the only place the
             // record can land. `dispatch` (which does have a caller) puts the
             // same sentence in its reply, and `--list-targets` / `validate` show
             // it to the config's author before either ever fires.
@@ -935,7 +911,7 @@ async fn spawn_with_unit(
             // already-attached TUI (the daemon otherwise only hydrates its
             // agents at TUI startup). Reuses the existing hook-event broadcast
             // — no new broadcast variant. The ORCHESTRATION branch below surfaces
-            // its tab LIVE too (PRD #120) but needs the structural membership a
+            // its tab LIVE too but needs the structural membership a
             // flat `SessionStart` can't carry, so it rides the typed
             // [`BroadcastMsg::OrchestrationSurface`] variant instead of this
             // synthetic-`SessionStart` path.
@@ -1031,7 +1007,6 @@ async fn spawn_with_unit(
                 delivery_agent_id: id,
                 orchestration_id: None,
                 unit_id,
-                on_tab_closed: None,
             })
         }
         SpawnTarget::Orchestration {
@@ -1116,9 +1091,8 @@ async fn spawn_with_unit(
                     })?;
                     (prepared.prompt, Some(prepared.context_path))
                 }
-                // #120 / #127: unchanged — the prompt is delivered verbatim, and
-                // nothing is composed, so there is nothing to refuse. See
-                // `compose_orchestrator_context` for why this is not flipped here.
+                // Nothing to compose, so nothing to refuse: the prompt is
+                // delivered verbatim (see `compose_orchestrator_context`).
                 None => (req.prompt.clone(), None),
             };
             // PR #1735 review: the composed prompt is what the orchestrator's
@@ -1244,7 +1218,7 @@ async fn spawn_with_unit(
                 // orchestration is not a usable product: the orchestrator has been
                 // handed a context file naming roles that do not exist, its
                 // delegations to them cannot route, and the caller
-                // (`handle_dispatch`, `issue_dispatch_run`) has no way to surface
+                // (`handle_dispatch`, a scheduled fire) has no way to surface
                 // a tab for it — the `OrchestrationSurface` broadcast below is
                 // never reached. See the issue and the PR for the full argument.
                 let id = match id {
@@ -1439,7 +1413,7 @@ async fn spawn_with_unit(
             if let Some(guard) = publish_guard.as_mut() {
                 guard.release_orchestration_title_claim(&identity);
             }
-            // PRD #120: surface this orchestration LIVE to any already-attached
+            // Surface this orchestration LIVE to any already-attached
             // TUI. Unlike the single-agent card above (a synthetic
             // `SessionStart`), a multi-role tab can only be rebuilt from the
             // structural membership the TUI's partition / open-orchestration
@@ -1549,7 +1523,6 @@ async fn spawn_with_unit(
                 delivery_agent_id,
                 orchestration_id: Some(orchestration_id),
                 unit_id,
-                on_tab_closed: None,
             })
         }
     }
@@ -2238,12 +2211,12 @@ pub(crate) fn surface_attach_stopped_agent(
 /// Issue #960: the run-identifying tab label for a DAEMON-SPAWNED orchestration,
 /// or `None` when there is nothing to add to the canonical `name`.
 ///
-/// PRD #120 S1: disambiguate concurrent dispatched orchestration tabs. The
-/// daemon-initiated path carries no user-typed title, so N concurrent issue
-/// dispatches would all paint identically-labelled tabs (the shared
-/// orchestration `name`, e.g. `issue-work`) — indistinguishable in the tab
-/// strip. Append the per-spawn identity: the cwd basename, which for issue
-/// dispatch is the per-issue worktree `issue-<n>`. `name` stays the PREFIX so
+/// Disambiguate concurrent daemon-started orchestration tabs. The
+/// daemon-initiated path carries no user-typed title, so N concurrent
+/// dispatches of one orchestration would all paint identically-labelled tabs
+/// (the shared orchestration `name`, e.g. `team`) — indistinguishable in the
+/// tab strip. Append the per-spawn identity: the cwd basename, which for a
+/// dispatched unit is its worktree, `<repo>-dispatch-<name>`. `name` stays the PREFIX so
 /// the canonical label reads first and survives the tab strip's
 /// trailing-ellipsis truncation. When the basename already equals `name` (an
 /// unnamed orchestration whose name resolved to its own cwd basename) there's
@@ -2268,7 +2241,7 @@ fn dispatched_orchestration_display_title(name: &str, cwd: &str) -> Option<Strin
         .map(|b| format!("{name} · {b}"))
 }
 
-/// PRD #120: surface a freshly-spawned ORCHESTRATION to attached TUIs by
+/// Surface a freshly-spawned ORCHESTRATION to attached TUIs by
 /// publishing its structural membership through the daemon's existing
 /// `BroadcastMsg` fan-out as a typed [`BroadcastMsg::OrchestrationSurface`].
 ///
@@ -2339,6 +2312,18 @@ fn surface_spawned_orchestration(
 /// therefore produce ids that differ only in the counter, which is exactly what
 /// the counter is for.
 pub(crate) fn next_pane_id(task_name: &str, role_index: Option<usize>) -> String {
+    next_pane_id_keeping(task_name, "", role_index)
+}
+
+/// [`next_pane_id`] with `kept` placed after the name and before the counter,
+/// never truncated: the name gives way first (PRD #1790 round 7, a restored
+/// pane's random part). `kept` must be made of `[A-Za-z0-9_-]` and short
+/// enough to leave the counter its room.
+pub(crate) fn next_pane_id_keeping(
+    task_name: &str,
+    kept: &str,
+    role_index: Option<usize>,
+) -> String {
     let n = PANE_COUNTER.fetch_add(1, Ordering::SeqCst);
     let sanitized: String = task_name
         .chars()
@@ -2351,8 +2336,8 @@ pub(crate) fn next_pane_id(task_name: &str, role_index: Option<usize>) -> String
         })
         .collect();
     let suffix = match role_index {
-        Some(idx) => format!("-{n}-r{idx}"),
-        None => format!("-{n}"),
+        Some(idx) => format!("{kept}-{n}-r{idx}"),
+        None => format!("{kept}-{n}"),
     };
     // Every byte here is ASCII (the prefix is a literal, the counter and role
     // index are decimal, and the sanitizer maps every non-`[A-Za-z0-9_-]` char
@@ -2380,7 +2365,7 @@ pub(crate) fn next_pane_id(task_name: &str, role_index: Option<usize>) -> String
 /// The recognizer for the producer directly above it, and deliberately kept
 /// beside it so the two cannot drift. It answers one narrow question: is this
 /// id one the DAEMON's own spawn path produced for a role of an orchestration
-/// (`dispatch --orchestration`, a scheduled fire, issue dispatch)? That is the
+/// (`dispatch --orchestration`, a scheduled fire)? That is the
 /// population issue #770 is about — those agents can outlive the daemon that
 /// spawned them, and the daemon that comes up next holds no
 /// [`crate::state::AppState::pane_role_map`] entry for them, so their
@@ -2444,6 +2429,22 @@ pub struct ReuseEntry {
     /// [`SpawnHandle::kind`], so it is the shape that was opened rather than the
     /// one that was requested.
     pub kind: SpawnKind,
+    /// Issue #222: the task an orchestration tab's orchestrator was handed in
+    /// its composed context, `None` for a single agent. The orchestrator is
+    /// re-armed with that task after a compaction or `/clear`, so a fire whose
+    /// prompt differs must not be posted into the tab: the re-arm would later
+    /// tell the orchestrator to carry out the old task again. Such a fire
+    /// opens a fresh tab instead ([`ReuseEntry::serves`]).
+    pub task: Option<String>,
+}
+
+impl ReuseEntry {
+    /// Whether a fire whose prompt is `prompt` may be posted into this tab:
+    /// always for a single agent, and for an orchestration only when its
+    /// orchestrator's context already carries `prompt` as its task.
+    pub fn serves(&self, prompt: &str) -> bool {
+        self.task.as_deref().is_none_or(|task| task == prompt)
+    }
 }
 
 /// Daemon-owned, in-memory reuse registry keyed by scheduled task `name`
@@ -2568,32 +2569,35 @@ pub async fn spawn_or_reuse(
     // Snapshot the reuse decision under the lock (don't hold it across awaits).
     let decision = {
         let map = reuse.lock().unwrap();
-        let existing = map.get(&req.task_name).map(|e| ExistingTab {
-            pane_id: e.delivery_pane_id.clone(),
-            kind: Some(e.kind.clone()),
-            // PRD #127 C3: gate reuse on the liveness of the SPECIFIC pane the
-            // prompt is delivered into (orchestrator role / single-agent pane),
-            // NOT "any agent for the task" — otherwise we'd re-deliver into a
-            // dead orchestrator pane while a sibling role pane is still alive.
-            //
-            // Issue #617 (finding 2): and on that pane's live agent being one
-            // THIS task spawned. `ReuseEntry` has always stored `agent_ids` and
-            // this decision never consulted them, so a recycled `pane_id_env`
-            // read as "the tab is still alive". Consulting them costs one
-            // `contains` and turns the answer into an identity the delivery can
-            // be bound to.
-            //
-            // The cost, stated plainly: a tab whose agent is legitimately
-            // RESTARTED in place (a new registry agent on the same pane, not
-            // recorded in this entry) is no longer recognised as reusable, and
-            // the next fire opens a fresh tab instead of re-delivering into it.
-            // That is a visible behaviour change and it is the safe direction —
-            // an extra tab, versus a scheduled prompt submitted into a process
-            // that never ran this task.
-            live_agent_id: registry
-                .pane_current_agent_id(&e.delivery_pane_id)
-                .filter(|live| e.agent_ids.iter().any(|recorded| recorded == live)),
-        });
+        let existing = map
+            .get(&req.task_name)
+            .filter(|e| e.serves(&req.prompt))
+            .map(|e| ExistingTab {
+                pane_id: e.delivery_pane_id.clone(),
+                kind: Some(e.kind.clone()),
+                // PRD #127 C3: gate reuse on the liveness of the SPECIFIC pane the
+                // prompt is delivered into (orchestrator role / single-agent pane),
+                // NOT "any agent for the task" — otherwise we'd re-deliver into a
+                // dead orchestrator pane while a sibling role pane is still alive.
+                //
+                // Issue #617 (finding 2): and on that pane's live agent being one
+                // THIS task spawned. `ReuseEntry` has always stored `agent_ids` and
+                // this decision never consulted them, so a recycled `pane_id_env`
+                // read as "the tab is still alive". Consulting them costs one
+                // `contains` and turns the answer into an identity the delivery can
+                // be bound to.
+                //
+                // The cost, stated plainly: a tab whose agent is legitimately
+                // RESTARTED in place (a new registry agent on the same pane, not
+                // recorded in this entry) is no longer recognised as reusable, and
+                // the next fire opens a fresh tab instead of re-delivering into it.
+                // That is a visible behaviour change and it is the safe direction —
+                // an extra tab, versus a scheduled prompt submitted into a process
+                // that never ran this task.
+                live_agent_id: registry
+                    .pane_current_agent_id(&e.delivery_pane_id)
+                    .filter(|live| e.agent_ids.iter().any(|recorded| recorded == live)),
+            });
         decide_reuse(
             new_tab_per_fire,
             existing,
@@ -2619,15 +2623,25 @@ pub async fn spawn_or_reuse(
         }
         ReuseDecision::SpawnFresh => {
             let task_name = req.task_name.clone();
+            // Issue #222: what an orchestration's composed context will carry.
+            let composed_task = req
+                .compose_orchestrator_context
+                .is_some()
+                .then(|| req.prompt.clone());
             // detach_delivery = false (no effect since PRD #1666; see `spawn`).
             let handle = spawn(req, registry, notifier, event_tx, false, state).await?;
             // Record the tab for reuse only when the task opts into reuse.
             if !new_tab_per_fire {
+                let task = match handle.kind {
+                    SpawnKind::Orchestration { .. } => composed_task,
+                    SpawnKind::SingleAgent => None,
+                };
                 let entry = ReuseEntry {
                     agent_ids: handle.agents.iter().map(|a| a.id.clone()).collect(),
                     delivery_pane_id: handle.delivery_pane_id.clone(),
                     // What was actually opened, not what was asked for.
                     kind: handle.kind.clone(),
+                    task,
                 };
                 reuse.lock().unwrap().insert(task_name, entry);
             }
@@ -2951,7 +2965,7 @@ mod tests {
     }
 
     /// `None` must leave the config-derived behaviour byte-for-byte unchanged —
-    /// that is what keeps the scheduler and issue-dispatch producers untouched.
+    /// that is what keeps the scheduler's fires untouched.
     #[test]
     fn shape_override_absent_matches_plain_decide_target() {
         let cfg = two_orchestration_config();
@@ -3771,7 +3785,7 @@ mod tests {
         let state: crate::state::SharedState =
             Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
         let (event_tx, _keep) = broadcast::channel(1024);
-        let worktrees = crate::issue_dispatch_run::new_worktree_registry();
+        let worktrees = crate::worktree::new_worktree_registry();
         let mut events = event_tx.subscribe();
         let (reached, release) = registry.pause_at_for_test(pause);
         let spawned = {
@@ -4363,15 +4377,13 @@ mod tests {
         registry.shutdown_all();
     }
 
-    /// Issue #1065's boundary: a producer that composes NOTHING
-    /// (`compose_orchestrator_context: None` — the #120 issue-dispatch and #127
-    /// scheduler paths) is untouched by the refusal.
+    /// Issue #1065's boundary: a request that composes NOTHING
+    /// (`compose_orchestrator_context: None`) is untouched by the refusal.
     ///
-    /// Those paths deliver `prompt` verbatim and never publish a context, so
-    /// there is no precondition for them to fail. Pinned because the obvious
-    /// over-reach of this fix — refusing whenever a context file is absent —
-    /// would break two shipped features that correctly have no context file at
-    /// all. Same occupied `.dot-agent-deck` as the refusal test above, so the
+    /// Such a request delivers `prompt` verbatim and never publishes a context,
+    /// so there is no precondition for it to fail. Pinned because the obvious
+    /// over-reach of that fix — refusing whenever a context file is absent —
+    /// would refuse a spawn that correctly has no context file at all. Same occupied `.dot-agent-deck` as the refusal test above, so the
     /// ONLY difference between green here and refused there is the field.
     #[cfg(unix)]
     #[tokio::test]
@@ -4386,8 +4398,7 @@ mod tests {
         let mut req = unpublishable_orchestration_request(dir.path(), None);
         req.compose_orchestrator_context = None;
 
-        // `detach_delivery: true` is what the #120 issue-dispatch producer passes
-        // (no effect since PRD #1666). The assertion is about the spawn being
+        // `detach_delivery: true` (no effect since PRD #1666). The assertion is about the spawn being
         // ALLOWED.
         let handle = spawn(req, &registry, &notifier, None, true, None)
             .await
@@ -4539,6 +4550,27 @@ mod tests {
     }
 
     // --- Phase 2B reuse decision (M2.2) ---
+
+    /// Issue #222: a single agent's tab takes any prompt; an orchestration's
+    /// takes only the task its orchestrator's context carries, since a
+    /// compaction re-arms the orchestrator with that task.
+    #[test]
+    fn an_orchestration_tab_serves_only_the_task_its_context_carries() {
+        let entry = |kind, task: Option<&str>| ReuseEntry {
+            agent_ids: vec!["1".into()],
+            delivery_pane_id: "p".into(),
+            kind,
+            task: task.map(str::to_string),
+        };
+        assert!(entry(SpawnKind::SingleAgent, None).serves("anything"));
+        let team = || SpawnKind::Orchestration {
+            name: "team".into(),
+        };
+        assert!(entry(team(), Some("digest the news")).serves("digest the news"));
+        assert!(!entry(team(), Some("digest the news")).serves("summarise the issues"));
+        // A tab whose context carries no task holds nothing to re-arm.
+        assert!(entry(team(), None).serves("anything"));
+    }
 
     #[test]
     fn decide_reuse_new_tab_per_fire_always_spawns_fresh() {
@@ -5268,6 +5300,7 @@ mod tests {
                 agent_ids: vec![original.clone()],
                 delivery_pane_id: PANE.to_string(),
                 kind: SpawnKind::SingleAgent,
+                task: None,
             },
         );
         let req = SpawnRequest {

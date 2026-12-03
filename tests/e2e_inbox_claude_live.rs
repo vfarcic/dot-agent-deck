@@ -636,7 +636,6 @@ fn claude_facts_admit_installed_release() -> Result<(), String> {
 /// Scenario: On the installed Claude Code release, capture the pid of the scratch pane's armed waiter and kill that process, then post a task after the waiter disconnects. The token-led doorbell must wake interactive Haiku, whose submit hook injects and acknowledges the task and shows an envelope label before the sentinel is written; if the deck's Claude Code facts are not Go the test reports SKIP saying so.
 #[spec("inbox/claude/014")]
 #[test]
-#[ignore = "quarantined: vfarcic, #2461"]
 #[cfg(target_os = "linux")]
 fn claude_014_live_killed_waiter_falls_back_to_injection() {
     skip_unless!(common::check_claude_available());
@@ -690,10 +689,91 @@ fn claude_057_live_an_armed_waiter_that_never_takes_the_mail_is_rung_past() {
     );
 }
 
+/// A model the provider no longer serves. Claude Code starts on it when it is
+/// given on the command line (it refuses it from `/model`), and every turn run
+/// on it ends on the provider's error, which Claude Code reports with
+/// `StopFailure` instead of `Stop` (`scheduler/idle-worker/032` uses it too).
+const RETIRED_CLAUDE_MODEL: &str = "claude-3-7-sonnet-20250219";
+
+/// The card status `record()` reports, lowercased.
+fn live_status(claude: &Claude) -> String {
+    claude.record()["live"]["status"]
+        .as_str()
+        .unwrap_or("")
+        .to_ascii_lowercase()
+}
+
+/// How many times message `id` has been handed to the agent.
+fn deliveries(claude: &Claude, id: &str) -> u64 {
+    claude.listing()["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|m| m["id"] == id)
+        .and_then(|m| m["deliveries"].as_u64())
+        .unwrap_or(0)
+}
+
+/// Scenario: Run interactive Claude Code idle in its deck pane on a model the provider rejects, so every turn ends on the provider's error, as a turn does when the API is overloaded. Post a task without typing into the pane: Claude Code's own wake hands it over and the turn fails, so the card reads Error (the control: an idle pane is woken). Then post a second task, still typing nothing: it must be handed to Claude Code too, so that a pane whose last turn ended on an API error is still woken for the next message, and Claude Code's transcript must show it took delivery 1.1 as its own wake (issue #2385). SKIP below Claude Code 2.1.328, where the deck writes no such wake-up.
+#[spec("inbox/claude/058")]
+#[test]
+#[cfg(target_os = "linux")]
+fn claude_058_live_a_turn_ended_by_an_api_error_still_wakes_for_the_next_message() {
+    skip_unless!(common::check_claude_available());
+    // Below the measured release the deck writes no `StopFailure` waiter on
+    // purpose, so the second message is meant to wait there.
+    let release = match installed_claude_release() {
+        Ok(release) => release,
+        Err(why) => {
+            skip_unless!(Err(why));
+            return;
+        }
+    };
+    let minimum = dot_agent_deck::hooks_manage::CLAUDE_STOP_FAILURE_REWAKE_MIN;
+    if dot_agent_deck::hooks_manage::parse_claude_version(&release).is_none_or(|v| v < minimum) {
+        skip_unless!(Err(format!(
+            "Claude Code {release} is below {minimum:?}, where the deck writes no StopFailure waiter"
+        )));
+        return;
+    }
+    let claude = Claude::launch(&common::capability_export_command(&format!(
+        "exec claude --model {RETIRED_CLAUDE_MODEL} --permission-mode {CLAUDE_PERMISSION_MODE} \
+         --allowedTools Bash Read Write"
+    )));
+
+    // Control: an idle pane is woken, and the turn ends on the provider's error.
+    let first = claude.post(&claude.directive("api-error-first-5b1e07.txt"));
+    assert!(
+        common::wait_until(budget(), || deliveries(&claude, &first) >= 1
+            && live_status(&claude) == "error"),
+        "the first task must be handed over and its turn end on the provider's error; {}",
+        claude.evidence()
+    );
+    eprintln!(
+        "after the failed turn: status={} armed={} first_deliveries={}",
+        live_status(&claude),
+        claude.listing()["armed"],
+        deliveries(&claude, &first)
+    );
+
+    // The user's symptom: the next message must still reach the agent.
+    let next = claude.post(&claude.directive("api-error-next-5b1e07.txt"));
+    assert!(
+        common::wait_until(budget(), || deliveries(&claude, &next) >= 1),
+        "a pane whose last turn ended on an API error must still be woken for the next \
+         message, but it was never handed over (status {}, armed {}); {}",
+        live_status(&claude),
+        claude.listing()["armed"],
+        claude.evidence()
+    );
+    // The wake is Claude Code's own: delivery 1.1 as a `user` entry, and no
+    // other attempt.
+    claude.assert_witnessed(&next, true);
+}
+
 /// Scenario: Run interactive Haiku in a project whose own `UserPromptSubmit` hook blocks the first prompt carrying a deck doorbell line, kill the scratch pane's waiter, and post a directive task naming a sentinel (SKIP when the deck's Claude Code facts are not Go). The doorbell rings and that prompt is blocked, so Claude runs no turn and puts the line back in its input box; the card must read Idle again with the doorbell held as awaiting a prompt. Pressing Enter in the pane sends the line, Haiku writes the sentinel once, and the task is acknowledged with two deliveries.
 #[spec("inbox/claude/053")]
 #[test]
-#[ignore = "quarantined: vfarcic, #2461"]
 #[cfg(target_os = "linux")]
 fn claude_053_live_a_blocked_doorbell_prompt_is_not_acknowledged_and_is_handed_over_again() {
     skip_unless!(common::check_claude_available());
@@ -1169,7 +1249,6 @@ fn doorbell_010_live_left_opens_overview_and_the_line_is_not_typed_there() {
 /// Scenario: In a pane the deck installs its editor helper into, disable native delivery, leave a unique human draft in interactive Haiku's input box, and queue a sentinel task past the accelerated stall threshold. Repeat with a partly deleted draft: for both, a check reads the box non-empty, and for five seconds after it the draft is exact and unsent with zero deliveries, the deck has typed nothing but its check's byte, and the card shows the draft hold and a stall diagnostic. Repeat with a prompt recalled from history with Up: the deck refuses that screen, writes no check and types nothing, and the card says it cannot check the box. Each time the user then moves to the end and clears the whole draft; the next check reads the box empty and the doorbell delivers the original task once.
 #[spec("inbox/doorbell/010")]
 #[test]
-#[ignore = "quarantined: vfarcic, #2461"]
 #[cfg(target_os = "linux")]
 fn doorbell_010_live_kept_draft_stays_held() {
     skip_unless!(installed::checkable());
@@ -2017,7 +2096,6 @@ fn ctrl_c_trial(claude: &Claude, trial: usize) -> bool {
 /// Scenario: In a pane the deck installs its editor helper into, complete a doorbell-delivered control task in real interactive Haiku, send a prompt of your own, then recall it with Up and press Enter, which submits it again, while native delivery is disabled. Once that turn ends, post another sentinel task: a check must read the box empty and the doorbell type the task without another keypress.
 #[spec("inbox/doorbell/010")]
 #[test]
-#[ignore = "quarantined: vfarcic, #2461"]
 #[cfg(target_os = "linux")]
 fn doorbell_010_live_history_enter_recovers_the_doorbell() {
     skip_unless!(installed::checkable());

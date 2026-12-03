@@ -201,9 +201,8 @@ filter = 'test(=probe_026_empty_settlement_and_read_only_epoch_control)'
 success-output = "immediate"
 
 # The same for `inbox/probe/046`, whose supported-export branch runs only on a
-# supported temp filesystem (GitHub Actions' lane 1, and RWX's under
-# scripts/rwx-export-root.sh), so a passing run shows
-# which branch it passed.
+# supported temp filesystem (GitHub Actions' lane 1, for one), so a passing run
+# shows which branch it passed.
 [[profile.default.overrides]]
 filter = 'test(=probe_046_attached_dashboard_shows_clears_and_retires_held_typing)'
 success-output = "immediate"
@@ -291,6 +290,27 @@ slow-timeout = { period = "60s", terminate-after = 40 }
 # function names; update them with any rename.
 [[profile.default.overrides]]
 filter = 'test(=doorbell_010_live_history_enter_recovers_the_doorbell) | test(=claude_014_live_killed_waiter_falls_back_to_injection)'
+slow-timeout = { period = "60s", terminate-after = 8 }
+
+# Issue #2505: `status/waiting/008`'s task-notification case starts a real
+# Haiku Claude, waits out a 20-ping background command and the turn Claude Code
+# opens to report it, then a 150-ping one (about 150s) before its last checks.
+# Its first passing lane-2 run took 162s (2026-11-26), close enough to the 180s
+# default that a slow start would kill it before its own messages. 6 x 60s.
+# The filter tracks the test function name; update it with any rename.
+[[profile.default.overrides]]
+filter = 'test(=status_waiting_008_real_claude_task_notification_turn_keeps_waiting)'
+slow-timeout = { period = "60s", terminate-after = 6 }
+
+# Issue #2542: `status/waiting/009`'s self-wake case is the same shape on a real
+# OpenCode: a 20-ping and a 150-ping background command, and the turn OpenCode
+# starts by itself to report the short one, after the agent's own start-up.
+# Its first passing runs took 170s and 171s (2026-11-28); 8 x 60s leaves a slow
+# OpenCode start-up and tool call room (PR #2580 review). The test's daemon
+# lifetime cap (`opencode_background_fixture`, 600s) must stay above this
+# window. The filter tracks the test function name.
+[[profile.default.overrides]]
+filter = 'test(=status_waiting_009_real_opencode_self_wake_turn_keeps_waiting)'
 slow-timeout = { period = "60s", terminate-after = 8 }
 
 # PRD #1631: `codex/hooks/001` drives one real interactive Codex turn, behind
@@ -417,6 +437,25 @@ slow-timeout = { period = "60s", terminate-after = 6 }
 filter = 'test(close_verb_008_real_dispatcher_closes_its_reported_single_unit)'
 slow-timeout = { period = "60s", terminate-after = 15 }
 
+# PRD #2557: `fleet-view/live/001` (direct and launcher cases) and `/006` each start a real Haiku
+# dispatcher, compose a guided version-two Item, and either press its control
+# or send a message. Each gets 900s, matching its pinned pane/daemon lifetime
+# without raising the orphan-reaper floor, and the test's waits are cut to fit
+# under it: the shared setup's dashboard and form steps 150s, ready 90s, two
+# settles 30s each, prompt submission 20s load-scaled to at most 120s, the idle
+# listing 15s, request 45s, composition 120s and reference check 20s (620s);
+# the press adds delivery 45s, effect 60s and repaint 90s, the message settle
+# 30s, delivery 45s and revised view 120s. Both come to 815s, leaving 85s for
+# spawns and setup (the constants in tests/e2e_fleet_view_live.rs). Keep
+# filters with function names.
+[[profile.default.overrides]]
+filter = 'test(fleet_view_live_001_)'
+slow-timeout = { period = "60s", terminate-after = 15 }
+
+[[profile.default.overrides]]
+filter = 'test(fleet_view_live_006_real_dispatcher_revises_the_view_after_a_user_message)'
+slow-timeout = { period = "60s", terminate-after = 15 }
+
 # PRD #1790 stage 2: `journal/interrupted/028` waits up to 240s for a real
 # interactive Haiku unit's one Bash command, then restarts the daemon (up to
 # 30s), and drives a fresh TUI through the list and a reclaim. The default
@@ -425,6 +464,23 @@ slow-timeout = { period = "60s", terminate-after = 15 }
 [[profile.default.overrides]]
 filter = 'test(interrupted_028_a_real_agents_unit_is_listed_and_reclaimed_after_a_restart)'
 slow-timeout = { period = "60s", terminate-after = 8 }
+
+# PRD #2557: `fleet-view/live/002`-`005` drive real Codex, OpenCode, Pi and
+# Devin dispatchers through the compose-and-press steps of `fleet-view/live/001`.
+# The default 3 x 60s window would kill a slow run before its assertion prints
+# the dispatcher's screen; 900s matches the file's pinned pane/daemon lifetime,
+# which is not raised past the orphan-reaper floor, so the test's waits are cut
+# to fit under it: the dashboard 45s, the agent's own setup at most 120s
+# (Codex's hook-trust probe, or Devin's four nudges), ready 45s, the seed and
+# the decision 60s each, three settles 25s each, the compose request 30s, the
+# composed view 240s, the pressed control's delivery 60s and its effect on disk
+# 105s: 840s, leaving 60s for spawns and setup (the constants in
+# tests/e2e_fleet_view_agents_live.rs). The slowest valid run, Devin's, took
+# 363s. Keyed by the BINARY name, so keep it in lockstep with a rename of the
+# file.
+[[profile.default.overrides]]
+filter = 'binary(e2e_fleet_view_agents_live)'
+slow-timeout = { period = "60s", terminate-after = 15 }
 
 # Issue #2260: `dispatch/return/030` adds a second unit turn (the update)
 # after the real dispatch and report. Its phase waits are dispatcher ready
@@ -579,21 +635,6 @@ filter = 'test(version_001_injected_build_env_reaches_the_binary)'
 priority = 25
 slow-timeout = { period = "120s", terminate-after = 20 }
 
-# `devin/live/001` boots a THIRD-PARTY interactive TUI (the Devin CLI) inside a
-# pane and must wait for it to become ready before it can type anything —
-# keystrokes sent before that are silently dropped. Standalone the whole test is
-# ~11s and highly repeatable (four consecutive runs within 0.1s of each other),
-# but in a full `cargo test-e2e` run it shares the machine with every other
-# real-agent PTY test, and Devin's startup — which authenticates over the
-# network before drawing its UI — is the part that stretches. Measured: ~11s
-# alone, killed at the default 3 x 60s under full-suite contention. Its internal
-# waits are budgeted to ~345s so a genuinely stuck run still fails on its own
-# assertion, naming the stage that hung, instead of being killed with no
-# diagnostics; this window sits just above that budget and is still bounded.
-[[profile.default.overrides]]
-filter = 'test(devin_live_001_real_interactive_turn_drives_the_card_live)'
-slow-timeout = { period = "60s", terminate-after = 6 }
-
 # PRD #386, PR #390 maintainer review (Finding 4): `status/shell-activity/006`
 # reproduces a real Claude Bash call crossing Claude Code's 120s default
 # tool-call cap, so its own declared waits already budget far past the
@@ -738,25 +779,6 @@ slow-timeout = { period = "60s", terminate-after = 4 }
 [[profile.default.overrides]]
 filter = 'test(orchestration_012_real_agent_reflows_across_a_zoom_round_trip)'
 slow-timeout = { period = "60s", terminate-after = 9 }
-
-# Issues #1491 and #1492:
-# `voice_desktop_phrases_001_phrase_fixtures_match_the_default_backend`
-# (desktop crate, `desktop/src-tauri/tests/voice_phrase_fixtures.rs`) is ONE
-# test that sends every fixture in `phrase_fixtures.toml` to the real Commands
-# backend one after another, at about a second each, so its wall clock grows
-# with the manifest. Both issues met the default 3 x 60s killing it, which cost
-# the run its per-fixture summary: #1491 at 168 fixtures (166s and 181s locally)
-# and #1492 at 177 (188.7s with plain `cargo test`, ~1.07s a fixture). The
-# manifest held 246 when the two met, so ~263s before any slow answer, each of
-# which can add the backend's own 15s timeout. It reaches a model only with
-# `DOT_AGENT_DECK_REQUIRE_REAL_E2E=1` and a developer's key; otherwise it
-# validates the manifest and returns at once. 8 x 60s = 480s is still bounded,
-# so a backend that hangs on every fixture is killed.
-#
-# The filter tracks the TEST FUNCTION name, so a rename must update it.
-[[profile.default.overrides]]
-filter = 'test(voice_desktop_phrases_001_phrase_fixtures_match_the_default_backend)'
-slow-timeout = { period = "60s", terminate-after = 8 }
 
 # `voice_desktop_phrases_006_a_named_start_target_is_read_by_the_real_judge`
 # (same file) sends 16 sentences x 10 pairs x 2 votes = 320 requests to the
@@ -959,3 +981,13 @@ slow-timeout = { period = "60s", terminate-after = 5 }
 [[profile.default.overrides]]
 filter = 'test(/^doorbell_010_live_(kept_draft|spaces_only|spaces_moved_back|blanks_enter|reviewer_sequence)/)'
 slow-timeout = { period = "60s", terminate-after = 5 }
+
+# Two real turns plus startup, restart and receipt in the agent-restore tests.
+# 14 x 60 s = 840 s. The test derives every per-step wait from one 780-second
+# budget (`TEST_BUDGET` in tests/e2e_agent_restore_live.rs), so a slow run
+# fails a step with its own diagnostics before this bound kills it; the 60 s
+# left covers the harness's own bounds and teardown. Both daemon lifetimes
+# have a 900-second cap, beyond this 840-second bound.
+[[profile.default.overrides]]
+filter = 'test(/^journal_restore_(01[67]|048|07[23]|081)_/)'
+slow-timeout = { period = "60s", terminate-after = 14 }

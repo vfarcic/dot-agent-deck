@@ -149,14 +149,78 @@ export function sanitizeText(value: string): string {
   return value.replace(UNSAFE_DISPLAY_CHARS, "");
 }
 
+/** The bidi formatting marks `src/untrusted_text.rs::is_bidi_format_char` names. */
+const BIDI_FORMAT_CHAR = /^[\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]$/;
+/** A control character, as Rust's `char::is_control` judges one (general category Cc). */
+const CONTROL_CHAR = /^\p{Cc}$/u;
+
+/**
+ * Issue #824 re-review N2: the webview's mirror of
+ * `src/untrusted_text.rs::escape_control_and_bidi`, the escape the deck's
+ * review applies to config text before the app shows it. Every control
+ * character is shown as Rust's `char::escape_default` writes it (`\t`, `\r`,
+ * `\n`, otherwise `\u{1b}`), and every bidi formatting mark as its
+ * `\u{202e}` escape; nothing else is touched. For text that does not come
+ * through that review, such as what an earlier version of this app stored on
+ * this device, shown beside text that did.
+ */
+export function escapeControlAndBidi(value: string): string {
+  let out = "";
+  for (const char of value) {
+    if (CONTROL_CHAR.test(char)) {
+      if (char === "\t") out += "\\t";
+      else if (char === "\r") out += "\\r";
+      else if (char === "\n") out += "\\n";
+      else out += `\\u{${(char.codePointAt(0) ?? 0).toString(16)}}`;
+    } else if (BIDI_FORMAT_CHAR.test(char)) {
+      out += `\\u{${(char.codePointAt(0) ?? 0).toString(16)}}`;
+    } else {
+      out += char;
+    }
+  }
+  return out;
+}
+
 /**
  * Clamp to `max` characters, counted by code point so a surrogate pair is never
  * split into a lone half. An elision marker is appended when anything was cut,
  * so a truncated value never passes itself off as complete.
  */
 export function clampText(value: string, max: number): string {
-  const chars = Array.from(value);
-  return chars.length <= max ? value : `${chars.slice(0, max).join("")}…`;
+  const { head, cut } = codePointPrefix(value, max);
+  return cut ? `${head}…` : value;
+}
+
+/**
+ * The first `max` code points of `value`, and whether anything followed them.
+ * Only the prefix is walked and copied, so the cost is bounded by `max`
+ * whatever the length of `value` (a malformed view can carry megabytes).
+ */
+export function codePointPrefix(value: string, max: number): { head: string; cut: boolean } {
+  /* At most `value.length` code points: no longer than `max` UTF-16 units means nothing to cut. */
+  if (value.length <= max) return { head: value, cut: false };
+  let count = 0;
+  let end = 0;
+  for (const char of value) {
+    if (count === max) return { head: value.slice(0, end), cut: true };
+    count += 1;
+    end += char.length;
+  }
+  return { head: value, cut: false };
+}
+
+/**
+ * `process`, then clamp to `max` code points, with `process` given only the
+ * first `max + margin` code points of `value`: a whole-string pass (a filter,
+ * a sanitiser) never runs over more than that, however long `value` is. The
+ * margin leaves room for what `process` drops and for a lookaround at the
+ * cut. When anything was cut, before or after `process`, the elision marker
+ * is appended, so a bounded value never passes itself off as complete.
+ */
+export function clampAfter(value: string, max: number, process: (head: string) => string, margin: number): string {
+  const { head, cut } = codePointPrefix(value, max + margin);
+  const kept = codePointPrefix(process(head), max);
+  return cut || kept.cut ? `${kept.head}…` : kept.head;
 }
 
 /** Sanitise, then clamp. The display copy of any daemon-supplied string. */

@@ -1,4 +1,5 @@
 import { expect, test, type Locator, type Page } from "@playwright/test";
+import { nextControl, previousControl } from "./support/host";
 
 import { openOverview, showAllColumns } from "./support/overview";
 
@@ -109,8 +110,8 @@ test.describe("overview row opens the agent pane", () => {
 
     const resting = await ring();
     await row.focus();
-    await page.keyboard.press("Tab");
-    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press(nextControl(page));
+    await page.keyboard.press(previousControl(page));
     await expect(row).toBeFocused();
     await expect.poll(ring).not.toBe(resting);
     expect(await ring()).toMatch(/^solid /);

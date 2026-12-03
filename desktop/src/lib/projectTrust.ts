@@ -27,6 +27,12 @@ export const NOT_APPROVED_BEFORE = "not approved before";
 export const CHANGED_SINCE_APPROVAL = "changed since you approved it";
 /** The sentence above the roles, the TUI prompt's. */
 export const TRUST_INTRO = "Starting it runs these commands and gives these prompts to its agents. Approve only what you trust.";
+/**
+ * The sentence above the roles in the review after a role-commands save
+ * (issue #824), whose Approve starts nothing: approving is what lets a later
+ * start run them.
+ */
+export const TRUST_INTRO_APPROVE_ONLY = "Approving lets the next start of this orchestration run these commands and give these prompts to its agents. Approve only what you trust.";
 /** The approve button, the TUI's `a approve and start`. */
 export const APPROVE_AND_START = "Approve and start";
 /** The approve button while the approval is under way. */
@@ -95,6 +101,21 @@ export function requestAnsweredElsewhereNotice(orchestration: string): string {
   return `The approval request for orchestration '${orchestration}' was answered elsewhere.`;
 }
 
+/**
+ * Issue #2511 — the marker saying requests are waiting while something the user
+ * is in holds their review back, the TUI's words (`approvals_waiting_label` in
+ * `src/trust_prompt.rs`).
+ */
+export function approvalsWaitingLabel(count: number): string {
+  return count === 1 ? "1 approval waiting" : `${count} approvals waiting`;
+}
+
+/** The marker's second word, saying what clicking it does. */
+export const REVIEW_WAITING = "Review";
+
+/** What voice's "show the approval" answers with no request waiting. */
+export const NO_APPROVAL_WAITING = "No approval is waiting.";
+
 /** The deck a review is for, as the dialog labels it. */
 export const DECK_LABEL = "Daemon";
 /** A role's `start` flag, in the TUI prompt's words (`src/trust_prompt.rs`). */
@@ -110,7 +131,7 @@ export const CLEAR_FALSE = "false — keeps running between tasks";
 const NOT_APPROVED_CODE = "not-approved";
 export const TRUST_TEXT_CHANGED_CODE = "trust-text-changed";
 
-/** One role as the dialog shows it. Every string is already escaped. */
+/** One role as the dialog shows it. Every string but `edit`'s is already escaped. */
 export interface ProjectTrustRole {
   name: string;
   /** `changed` or `new` relative to the stored approval. */
@@ -125,6 +146,25 @@ export interface ProjectTrustRole {
   description?: string[];
   /** One string per line. */
   prompt?: string[];
+  /** Issue #824: the role as the role-commands editor edits it, NOT escaped (`DesktopRoleEditable`). */
+  edit?: RoleEditable;
+}
+
+/**
+ * Issue #824 — one role's name and command exactly as the config holds them,
+ * beside the escaped twins the dialog shows. Escaping cannot be undone (a tab
+ * and a literal backslash-t show the same), so the role-commands editor edits
+ * and sends these, never the display strings.
+ */
+export interface RoleEditable {
+  /** The name the config spells: the identity a save names. Never rendered. */
+  name: string;
+  /**
+   * The command as the config spells it, when it can be shown as written:
+   * absent when it holds a line break, another control character than tab
+   * or a text-direction character, and such a role is edited in the file.
+   */
+  command?: string;
 }
 
 /** The deck's view of one orchestration's commands and prompts. */
@@ -185,8 +225,14 @@ function messageOf(cause: unknown): string {
   return cause instanceof Error ? cause.message : String(cause);
 }
 
-/** What asking first decided. `review` means the dialog is now showing, and nothing has started. */
-export type TrustCheck = { kind: "approved" } | { kind: "review" } | { kind: "refused"; reason: string };
+/**
+ * What asking first decided. `review` means the dialog is now showing, and
+ * nothing has started. `approved` carries the deck's view it answered with,
+ * whose `configRevision` is the revision of the text it found approved: a
+ * caller that resolved the project earlier launches with that one (issue
+ * #824 re-review R1), since a save may have moved the file since.
+ */
+export type TrustCheck = { kind: "approved"; view: ProjectTrustView } | { kind: "review" } | { kind: "refused"; reason: string };
 
 /** What starts once the shown text is approved: given the deck's view of what it approved. */
 export type ApprovedStart = (approved: ProjectTrustView) => Promise<void> | void;
@@ -201,6 +247,12 @@ interface ReviewRequest {
 export interface ReviewDisplay {
   deckName?: string;
   request?: ReviewRequest;
+  /**
+   * Issue #824 — the review the role-commands editor offers after a save:
+   * approving records the approval and starts nothing, so its button is
+   * Approve rather than Approve and start.
+   */
+  approveOnly?: boolean;
 }
 
 /** The review on screen: what it shows, and what approving it starts. */
@@ -212,6 +264,8 @@ export interface ShownReview {
   deckName?: string;
   /** Issue #2330 — set when the deck asked for this review: Deny declines the request, and approving starts nothing. */
   request?: ReviewRequest;
+  /** Issue #824 — approving starts nothing: the role-commands editor's review after a save. */
+  approveOnly?: boolean;
   view: ProjectTrustView;
   start: ApprovedStart;
   busy: boolean;
@@ -334,11 +388,11 @@ export function useProjectTrustReview(runtime: ProjectTrustRuntime) {
       return { kind: "refused", reason: `Nothing was started: the orchestration's approval could not be checked (${messageOf(cause)}).` };
     }
     if (answer.kind === "unsupported") return { kind: "refused", reason: answer.reason };
-    if (answer.state === "approved") return { kind: "approved" };
-    if (!mounted.current) return { kind: "refused", reason: RUNTIME_CANNOT_REVIEW };
     const { kind: _kind, ...view } = answer;
+    if (view.state === "approved") return { kind: "approved", view };
+    if (!mounted.current) return { kind: "refused", reason: RUNTIME_CANNOT_REVIEW };
     reviewsShown += 1;
-    show({ id: reviewsShown, target, ...(display?.deckName === undefined ? {} : { deckName: display.deckName }), ...(display?.request === undefined ? {} : { request: display.request }), view, start, busy: false });
+    show({ id: reviewsShown, target, ...(display?.deckName === undefined ? {} : { deckName: display.deckName }), ...(display?.request === undefined ? {} : { request: display.request }), ...(display?.approveOnly ? { approveOnly: true } : {}), view, start, busy: false });
     return { kind: "review" };
   }, [runtime, show]);
 

@@ -15,11 +15,12 @@ set -euo pipefail
 #      rejected with `GH006` under this ruleset unless the RELEASE_TOKEN secret
 #      is set to an admin PAT. Applying this without that secret breaks the very
 #      next release, exactly as it did for v0.35.6 (CLAUDE.md rule 8).
-#   2. REQUIRED_APPROVALS=1 needs a second maintainer to be useful. Nobody can
-#      approve their own pull request, so while there is one collaborator every
-#      pull request that person opens is unmergeable without a bypass. Onboard
-#      the second maintainer (MAINTAINERS.md) before applying with approvals=1,
-#      or apply with REQUIRED_APPROVALS=0 to require a PR but not a review.
+#   2. REQUIRED_APPROVALS=1 needs a second approving actor to be useful. Nobody
+#      can approve their own pull request, so without one every pull request is
+#      unmergeable without a bypass. Today that actor is the agent reviewer
+#      (pr-review-batch.yml, with PR_REVIEW_LIVE set); have it voting before
+#      applying with approvals=1, or apply with REQUIRED_APPROVALS=0 to require
+#      a PR but not a review.
 #   3. `apply` sends a full `PUT`, so it REPLACES the ruleset rather than
 #      merging into it: every rule and bypass actor that payload() does not
 #      emit is deleted, and the call still reports success. Anything configured
@@ -41,11 +42,11 @@ RULESET_NAME="${RULESET_NAME:-main-protected}"
 # collaborator list is the maintainer list (MAINTAINERS.md).
 #
 # `.github/CODEOWNERS` exists but is not a second gate: it holds a single
-# pathless rule (`* @vfarcic @prageethw`) and `require_code_owner_review` stays
-# false below, so any maintainer's approval satisfies this count. It is there
+# pathless rule (`* @vfarcic`) and `require_code_owner_review` stays false
+# below, so a code owner's approval is not required; any approval counts. It is there
 # purely as a ROUTER — GitHub omits the author when auto-requesting review from
-# code owners, so the pathless rule requests the other maintainer on every pull
-# request without anyone remembering a flag. What was deliberately rejected is
+# code owners, so the rule requests the owner's review on a pull request someone
+# else opens, and nobody's on the owner's own. What was deliberately rejected is
 # *per-path* ownership: with one shared maintainer set there is nothing to
 # route, and a hardcoded path list goes stale silently on every rename.
 REQUIRED_APPROVALS="${REQUIRED_APPROVALS:-1}"
@@ -78,8 +79,7 @@ ADMIN_BYPASS_MODE="${ADMIN_BYPASS_MODE:-always}"
 #
 # Defaults on. While REQUIRED_APPROVALS=0 there is nothing to bypass, so enabling
 # it early is inert — and the alternative is remembering this at the exact moment
-# a second maintainer is onboarded, which is precisely when attention is
-# elsewhere. Set RENOVATE_BYPASS=false to leave it out and review every
+# approvals are raised to 1, which is precisely when attention is elsewhere. Set RENOVATE_BYPASS=false to leave it out and review every
 # dependency bump by hand instead.
 RENOVATE_BYPASS="${RENOVATE_BYPASS:-true}"
 # `gh api /apps/renovate --jq .id` -> 2740 (the public Renovate app).
@@ -127,17 +127,10 @@ RENOVATE_APP_ID="${RENOVATE_APP_ID:-2740}"
 # fifth name a fork's CI must produce, and the ALLOW_NO_REQUIRED_CHECKS escape
 # hatch covers that case unchanged.
 #
-# COMMA-separated, because a context name can contain spaces: RWX posts its
-# status as `RWX: linux` (`.rwx/ci.yml`, docs/develop/rwx.md), which is the
-# Linux verdict of a pull request whose `.github/ci-backend` says `rwx` and a
-# seconds-long pass otherwise, so it is requirable either way. `build-macos`
+# COMMA-separated, because a context name can contain spaces. `build-macos`
 # stays listed although it no longer runs on pull requests: a job skipped by its
 # own `if:` satisfies a required check, and it gates a merge-queue run.
-#
-# Apply this only after `.rwx/ci.yml` is on `main`: a pull request whose branch
-# lacks it gets no RWX run, so `RWX: linux` never reports and it cannot merge
-# until it merges `main`.
-REQUIRED_CHECKS="${REQUIRED_CHECKS-build,build-macos,build-windows,security,e2e-deterministic,RWX: linux}"
+REQUIRED_CHECKS="${REQUIRED_CHECKS-build,build-macos,build-windows,security,e2e-deterministic}"
 
 # Acknowledge that an empty REQUIRED_CHECKS is intended. Without this set to
 # `true`, an empty (or whitespace-only) REQUIRED_CHECKS is a hard error rather
@@ -229,15 +222,15 @@ required_status_checks_rule_json() {
     [ -n "$ctx" ] && trimmed+=("$ctx")
   done
   set -- ${trimmed[@]+"${trimmed[@]}"}
-  # The list was space-separated until `RWX: linux` (a name with a space) made
-  # it comma-separated. An old-style value, such as `build security`, would now
-  # be ONE required context that no job reports, which leaves every PR waiting
-  # forever. A context with a space in it carries a `:` here (`RWX: linux`), so
-  # one entry made of several colon-free words is that old style: refuse it.
+  # The list was space-separated once. An old-style value, such as
+  # `build security`, would now be ONE required context that no job reports,
+  # which leaves every PR waiting forever. A context with a space in it that
+  # carries a `:` (`service: check`) is accepted; one entry made of several
+  # colon-free words is that old style: refuse it.
   if [ "$#" -eq 1 ] && [[ "$1" == *[[:space:]]* ]] && [[ "$1" != *:* ]]; then
     echo >&2
     echo "error: REQUIRED_CHECKS='$1' reads as ONE context named '$1'." >&2
-    echo "The list is comma-separated (a context name can contain a space, e.g. 'RWX: linux')," >&2
+    echo "The list is comma-separated (a context name can contain a space, e.g. 'service: check')," >&2
     echo "so a space-separated list must be rewritten with commas, e.g.:" >&2
     echo "  REQUIRED_CHECKS='$(printf '%s' "$1" | tr -s '[:space:]' ',')' $0 apply" >&2
     return 1

@@ -5,8 +5,9 @@
  * writes from Rust through the operating system's own clipboard, so it does
  * not depend on whether a given webview lets the page use
  * `navigator.clipboard` (`desktop/src-tauri/Cargo.toml` has why that is not
- * the same answer on every platform). The capability grants that one command
- * and no read.
+ * the same answer on every platform). The capability grants that command and
+ * `read_text`, which `readClipboardText` below uses for the terminal's paste
+ * on macOS (issue #1964).
  *
  * The command is invoked by name through `@tauri-apps/api/core`, which the app
  * already depends on, rather than through `@tauri-apps/plugin-clipboard-manager`:
@@ -18,6 +19,21 @@
  */
 export async function writeClipboardText(text: string): Promise<void> {
   return write(text, false);
+}
+
+/**
+ * Issue #1964 — the operating system clipboard's text, as every other
+ * application reads it: the clipboard-manager plugin's `read_text`, which
+ * reads from Rust (`arboard`, `NSPasteboard` on macOS). Rejects when the
+ * clipboard holds no text or cannot be read.
+ *
+ * Only inside the app: a plain browser has no plugin, and its callers leave
+ * the paste to the webview there instead of calling this.
+ */
+export async function readClipboardText(): Promise<string> {
+  pluginInvoke ??= import("@tauri-apps/api/core").then((core) => core.invoke);
+  const invoke = await pluginInvoke;
+  return invoke<string>("plugin:clipboard-manager|read_text");
 }
 
 /*

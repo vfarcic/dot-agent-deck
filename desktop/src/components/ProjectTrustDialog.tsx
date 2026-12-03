@@ -24,6 +24,7 @@ import {
   START_LABEL,
   START_TRUE,
   TRUST_INTRO,
+  TRUST_INTRO_APPROVE_ONLY,
   TRUST_TITLE,
   trustStateWords,
   type ShownReview,
@@ -60,6 +61,10 @@ import { VOICE_ACTIONS } from "../lib/voiceActions";
  * `Esc` does nothing for {@link REQUEST_KEYS_ARM_MS} after it is drawn, and a
  * held key's repeats never answer it: a key typed into whatever was open
  * before cannot decline it by accident (the star reminder's guard).
+ *
+ * **A review after a save** (issue #824, `review.approveOnly`) is the one the
+ * role-commands editor offers for the commands it just wrote: its approve
+ * button is **Approve**, because approving starts nothing.
  */
 export function ProjectTrustDialog({ review, onApprove, onCancel }: { review: ShownReview; onApprove: (token: string) => void; onCancel: () => string | void }) {
   const { view } = review;
@@ -154,7 +159,7 @@ export function ProjectTrustDialog({ review, onApprove, onCancel }: { review: Sh
         {view.configDir && <div className="trust-field"><span className="trust-label">Config in:</span> <span className="trust-value">{view.configDir}</span></div>}
         <div className="trust-field"><span className="trust-label">Orchestration:</span> <span className="trust-value" data-testid="project-trust-orchestration">{view.orchestration}</span></div>
         <div className="trust-field"><span className="trust-label">State:</span> <strong className="trust-mark" data-testid="project-trust-state">{trustStateWords(view)}</strong></div>
-        <p className="trust-intro">{TRUST_INTRO}</p>
+        <p className="trust-intro" data-testid="project-trust-intro">{review.approveOnly ? TRUST_INTRO_APPROVE_ONLY : TRUST_INTRO}</p>
         {view.roles.map((role, index) => (
           <div className="trust-role" key={`${index}-${role.name}`} data-testid="project-trust-role">
             <div className="trust-field"><span className="trust-label">Role:</span> <strong className="trust-value">{role.name}</strong>{role.change && <strong className="trust-mark" data-testid="project-trust-role-change"> {role.change}</strong>}</div>
@@ -173,7 +178,7 @@ export function ProjectTrustDialog({ review, onApprove, onCancel }: { review: Sh
       {review.error && <p className="trust-error" role="alert" data-testid="project-trust-error">{review.error}</p>}
       <div>
         <button className="button secondary" disabled={asked !== undefined && review.busy} onClick={() => VOICE_ACTIONS.cancelProjectCommands.run({ cancelProjectCommands: onCancel })}>{asked === undefined ? CANCEL : DENY}</button>
-        <button className="button danger" disabled={review.busy} onClick={() => VOICE_ACTIONS.approveProjectCommands.run({ approveProjectCommands: approveHere })}>{review.busy ? APPROVING : asked === undefined ? APPROVE_AND_START : APPROVE}</button>
+        <button className="button danger" disabled={review.busy} onClick={() => VOICE_ACTIONS.approveProjectCommands.run({ approveProjectCommands: approveHere })}>{review.busy ? APPROVING : asked === undefined && !review.approveOnly ? APPROVE_AND_START : APPROVE}</button>
       </div>
     </section>
   </div>;

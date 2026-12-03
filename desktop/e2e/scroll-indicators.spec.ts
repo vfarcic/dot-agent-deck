@@ -1,4 +1,5 @@
 import { expect, test, type Page } from "@playwright/test";
+import { pressLeavingFocus } from "./support/host";
 import { selectOverview, ROW_EDGE } from "./support/overview";
 
 /**
@@ -106,16 +107,32 @@ test.describe("scroll indicators", () => {
     await expect.poll(top).toBe(0);
 
     await region.focus();
-    await page.keyboard.press("ArrowDown");
-    await expect.poll(top).toBeGreaterThan(0);
+    // Held until the dashboard moves, as a person's key press is held, rather
+    // than Playwright's tap of about a millisecond. In WebKit on a macOS host
+    // the focused region scrolls while an arrow key is down, and a tap pressed
+    // just after focus moved scrolled it in 4 of 10 runs (issue #2277).
+    await page.keyboard.down("ArrowDown");
+    await expect.poll(top, { intervals: [20] }).toBeGreaterThan(0);
+    await page.keyboard.up("ArrowDown");
+    // Held, it can reach the bottom before the key is let go (twice in three
+    // full runs on GitHub's macOS runner), where End below has nowhere to
+    // move it, so the dashboard goes back to the top first.
+    await settled();
+    await region.evaluate((element) => element.scrollTo({ top: 0, behavior: "instant" }));
+    await expect.poll(top).toBe(0);
 
     // Settings leaves the dashboard's rows mounted, so this is the stand-down
     // for an open dialog rather than the handler being absent. First with
-    // focus left on the rail button that opened it, outside the sheet.
-    await page.getByTestId("open-settings").click();
+    // focus left on the rail button that opened it, outside the sheet: where
+    // the click leaves it in Chromium and in WebKit on Linux; WebKit on macOS
+    // does not focus a button on click, so there it is pressed from the
+    // keyboard instead (`e2e/support/host.ts`, issue #2277).
+    await pressLeavingFocus(page, page.getByTestId("open-settings"));
     await expect(page.getByTestId("open-settings")).toBeFocused();
     await page.waitForTimeout(500);
     const fromRail = await top();
+    // Otherwise End below could not move it, stood down or not.
+    expect(fromRail).toBeLessThan(room - 1);
     await page.keyboard.press("End");
     await page.keyboard.press("PageDown");
     await page.waitForTimeout(500);

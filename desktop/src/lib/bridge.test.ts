@@ -609,11 +609,11 @@ describe("TauriDeckBridge", () => {
     const deckStep = [{ deckId: "deck-local" }, { deckId: "deck-build", reason: "No daemon is listening on the configured socket." }];
     bridge.declareVoiceScreen("overview", undefined, undefined, deckStep);
     await bridge.resolveVoice("new agent on the build box");
-    expect(invoke).toHaveBeenLastCalledWith("desktop_voice_resolve", { utterance: "new agent on the build box", screen: "overview", directories: null, newAgent: null, deckStep, endpoints: null, dictation: null, reading: null });
+    expect(invoke).toHaveBeenLastCalledWith("desktop_voice_resolve", { utterance: "new agent on the build box", screen: "overview", directories: null, newAgent: null, deckStep, endpoints: null, dictation: null, reading: null, dashboard: null });
 
     bridge.declareVoiceScreen("overview");
     await bridge.resolveVoice("new agent");
-    expect(invoke).toHaveBeenLastCalledWith("desktop_voice_resolve", { utterance: "new agent", screen: "overview", directories: null, newAgent: null, deckStep: null, endpoints: null, dictation: null, reading: null });
+    expect(invoke).toHaveBeenLastCalledWith("desktop_voice_resolve", { utterance: "new agent", screen: "overview", directories: null, newAgent: null, deckStep: null, endpoints: null, dictation: null, reading: null, dashboard: null });
   });
 
   /**
@@ -630,7 +630,7 @@ describe("TauriDeckBridge", () => {
     const endpoints = { remote: [{ id: "newbox01", host: "new-box", port: 22 }], selection: "local" };
     bridge.declareVoiceScreen("deck", undefined, undefined, undefined, endpoints);
     await bridge.resolveVoice("switch deck to the new box");
-    expect(invoke).toHaveBeenLastCalledWith("desktop_voice_resolve", { utterance: "switch deck to the new box", screen: "deck", directories: null, newAgent: null, deckStep: null, endpoints, dictation: null, reading: null });
+    expect(invoke).toHaveBeenLastCalledWith("desktop_voice_resolve", { utterance: "switch deck to the new box", screen: "deck", directories: null, newAgent: null, deckStep: null, endpoints, dictation: null, reading: null, dashboard: null });
   });
 
   /**
@@ -648,11 +648,11 @@ describe("TauriDeckBridge", () => {
     const dictation = { deckId: "deck-local", agentId: "coder" };
     bridge.declareVoiceScreen("agent", undefined, undefined, undefined, undefined, dictation);
     await bridge.resolveVoice("run the tests");
-    expect(invoke).toHaveBeenLastCalledWith("desktop_voice_resolve", { utterance: "run the tests", screen: "agent", directories: null, newAgent: null, deckStep: null, endpoints: null, dictation, reading: null });
+    expect(invoke).toHaveBeenLastCalledWith("desktop_voice_resolve", { utterance: "run the tests", screen: "agent", directories: null, newAgent: null, deckStep: null, endpoints: null, dictation, reading: null, dashboard: null });
 
     bridge.declareVoiceScreen("agent");
     await bridge.resolveVoice("type on");
-    expect(invoke).toHaveBeenLastCalledWith("desktop_voice_resolve", { utterance: "type on", screen: "agent", directories: null, newAgent: null, deckStep: null, endpoints: null, dictation: null, reading: null });
+    expect(invoke).toHaveBeenLastCalledWith("desktop_voice_resolve", { utterance: "type on", screen: "agent", directories: null, newAgent: null, deckStep: null, endpoints: null, dictation: null, reading: null, dashboard: null });
   });
 
   /**
@@ -668,11 +668,27 @@ describe("TauriDeckBridge", () => {
     const reading = { reading: true, speaking: true };
     bridge.declareVoiceScreen("agent", undefined, undefined, undefined, undefined, undefined, reading);
     await bridge.resolveVoice("stop");
-    expect(invoke).toHaveBeenLastCalledWith("desktop_voice_resolve", { utterance: "stop", screen: "agent", directories: null, newAgent: null, deckStep: null, endpoints: null, dictation: null, reading });
+    expect(invoke).toHaveBeenLastCalledWith("desktop_voice_resolve", { utterance: "stop", screen: "agent", directories: null, newAgent: null, deckStep: null, endpoints: null, dictation: null, reading, dashboard: null });
 
     bridge.declareVoiceScreen("agent");
     await bridge.resolveVoice("stop");
-    expect(invoke).toHaveBeenLastCalledWith("desktop_voice_resolve", { utterance: "stop", screen: "agent", directories: null, newAgent: null, deckStep: null, endpoints: null, dictation: null, reading: null });
+    expect(invoke).toHaveBeenLastCalledWith("desktop_voice_resolve", { utterance: "stop", screen: "agent", directories: null, newAgent: null, deckStep: null, endpoints: null, dictation: null, reading: null, dashboard: null });
+  });
+
+  /** Scenario (PR #2491, 2026-11-25): the agent dashboard's view and Needs you only, declared with an utterance on it, are sent with that utterance, and not with the next one declared without them. */
+  it("sends the declared dashboard with the utterance it was declared for", async () => {
+    const { TauriDeckBridge } = await import("./bridge");
+    const bridge = new TauriDeckBridge();
+    invoke.mockResolvedValue({ outcome: { kind: "no_match", sentence: "", transcript: "" } });
+
+    const dashboard = { view: "table" as const, needsYouOnly: true };
+    bridge.declareVoiceScreen("overview", undefined, undefined, undefined, undefined, undefined, undefined, dashboard);
+    await bridge.resolveVoice("show all cards");
+    expect(invoke).toHaveBeenLastCalledWith("desktop_voice_resolve", { utterance: "show all cards", screen: "overview", directories: null, newAgent: null, deckStep: null, endpoints: null, dictation: null, reading: null, dashboard });
+
+    bridge.declareVoiceScreen("overview");
+    await bridge.resolveVoice("show all cards");
+    expect(invoke).toHaveBeenLastCalledWith("desktop_voice_resolve", { utterance: "show all cards", screen: "overview", directories: null, newAgent: null, deckStep: null, endpoints: null, dictation: null, reading: null, dashboard: null });
   });
 
   /**
@@ -755,12 +771,12 @@ describe("TauriDeckBridge", () => {
     const { TauriDeckBridge } = await import("./bridge");
     const bridge = new TauriDeckBridge();
 
-    invoke.mockResolvedValueOnce({ showDeck: true, showProjects: false, showPrompts: true, showOrchestrations: false, showAgentProfiles: true, showAgentDetails: true });
-    await expect(bridge.desktopFeatures()).resolves.toEqual({ showDeck: true, showProjects: false, showPrompts: true, showOrchestrations: false, showAgentProfiles: true, showAgentDetails: true });
+    invoke.mockResolvedValueOnce({ showDeck: true, showProjects: false, showOrchestrations: false, showAgentProfiles: true, showAgentDetails: true, showFleetView: true });
+    await expect(bridge.desktopFeatures()).resolves.toEqual({ showDeck: true, showProjects: false, showOrchestrations: false, showAgentProfiles: true, showAgentDetails: true, showFleetView: true });
     expect(invoke).toHaveBeenLastCalledWith("desktop_features");
 
     invoke.mockResolvedValueOnce({ showDeck: "yes", showProjects: 1 });
-    await expect(bridge.desktopFeatures()).resolves.toEqual({ showDeck: false, showProjects: false, showPrompts: false, showOrchestrations: false, showAgentProfiles: false, showAgentDetails: false });
+    await expect(bridge.desktopFeatures()).resolves.toEqual({ showDeck: false, showProjects: false, showOrchestrations: false, showAgentProfiles: false, showAgentDetails: false, showFleetView: false });
     await bridge.dispose();
   });
 
@@ -1528,9 +1544,9 @@ describe("TauriDeckBridge", () => {
   it("carries the daemon's recorded authoring kind through unchanged, and absence as absence", async () => {
     const { mapDesktopSnapshot } = await import("./bridge");
     const reported = structuredClone(snapshot);
-    reported.agents[0].authoringKind = "schedule-issues";
+    reported.agents[0].authoringKind = "schedule";
 
-    expect(mapDesktopSnapshot(reported).agents[0]?.authoringKind).toBe("schedule-issues");
+    expect(mapDesktopSnapshot(reported).agents[0]?.authoringKind).toBe("schedule");
     expect(mapDesktopSnapshot(structuredClone(snapshot)).agents[0]?.authoringKind).toBeUndefined();
   });
 
@@ -1748,6 +1764,72 @@ describe("TauriDeckBridge", () => {
     const carried = mapDesktopSnapshot(structuredClone(snapshot), { ...mapped, branch: "main" });
     expect(carried.branch).toBeUndefined();
   });
+
+  /** Scenario: the person's restore confirmation targets a specific daemon process, interrupted item and attempt. The bridge passes Continue and Only as distinct wire values and returns that process's final outcome. */
+  it.each(["continue", "only"] as const)("journal/restore/009 sends one %s restore to the named daemon", async (mode) => {
+    const { TauriDeckBridge } = await import("./bridge");
+    const bridge = new TauriDeckBridge();
+    const target = { deckId: "deck-remote", instance: "restore-process" };
+    const answer = { dry_run: false, restored: [{ attempt: "restore-desktop/8", agent_id: "41", pane_id: "pane-41", name: "restore-second", first_message_posted: true, recorded: true }], refused: [] };
+    const reply = { outcome: "answered", instance: target.instance, answer };
+    invoke.mockResolvedValueOnce(reply);
+    expect(await bridge.interruptedWorkRestore(target, "w-abcdefgh-0000000000000003", ["restore-desktop/8"], mode, false)).toEqual(reply);
+    expect(invoke.mock.calls).toEqual([["interrupted_work_restore", {
+      deckId: "deck-remote", instanceId: "restore-process",
+      id: "w-abcdefgh-0000000000000003", agents: ["restore-desktop/8"], mode, dryRun: false,
+    }]]);
+  });
+
+  /** Scenario: Start over sends the one displayed attempt to the selected daemon, without a resume mode, caller identity or session id. Its final answer comes back with the daemon process it belongs to. */
+  it("journal/restore/009 sends one Start-over bridge request", async () => {
+    const { TauriDeckBridge } = await import("./bridge");
+    const bridge = new TauriDeckBridge();
+    const target = { deckId: "deck-remote", instance: "restore-process" };
+    const reply = { outcome: "answered", instance: target.instance, answer: { dry_run: false, started: { attempt: "restore-desktop/8", agent_id: "41", pane_id: "pane-41", name: "restore-second", first_message_posted: true, recorded: true }, refused: null } };
+    invoke.mockResolvedValueOnce(reply);
+    expect(await bridge.interruptedWorkStartOver(target, "w-abcdefgh-0000000000000003", "restore-desktop/8", false)).toEqual(reply);
+    expect(invoke.mock.calls).toEqual([["interrupted_work_start_over", {
+      deckId: "deck-remote", instanceId: "restore-process",
+      id: "w-abcdefgh-0000000000000003", agent: "restore-desktop/8", dryRun: false,
+    }]]);
+  });
+
+  /** Scenario: a dry run reports the attempts a restore would bring back or that Start over would start one, while starting no pane. A newer daemon's additional outcome fields survive the webview envelope. */
+  it("journal/restore/009 preserves dry-run and additive outcome fields", async () => {
+    const { TauriDeckBridge } = await import("./bridge");
+    const bridge = new TauriDeckBridge();
+    const target = { deckId: "deck-remote", instance: "restore-process" };
+    // Deliberately generic metadata: no open-PR field is committed yet.
+    const restored = { outcome: "answered", instance: target.instance, answer: {
+      dry_run: true, restored: [], refused: [], would_restore: ["restore-desktop/8"],
+      future_metadata: { value: "from a newer daemon" },
+    } };
+    invoke.mockResolvedValueOnce(restored);
+    expect(await bridge.interruptedWorkRestore(target, "w", ["restore-desktop/8"], "only", true)).toEqual(restored);
+    const started = { outcome: "answered", instance: target.instance, answer: {
+      dry_run: true, started: null, refused: null, would_start: true,
+      future_metadata: { value: "from a newer daemon" },
+    } };
+    invoke.mockResolvedValueOnce(started);
+    expect(await bridge.interruptedWorkStartOver(target, "w", "restore-desktop/8", true)).toEqual(started);
+    expect(invoke.mock.calls).toEqual([
+      ["interrupted_work_restore", { deckId: target.deckId, instanceId: target.instance, id: "w", agents: ["restore-desktop/8"], mode: "only", dryRun: true }],
+      ["interrupted_work_start_over", { deckId: target.deckId, instanceId: target.instance, id: "w", agent: "restore-desktop/8", dryRun: true }],
+    ]);
+  });
+
+  /** Scenario: a daemon with no restore capability answers unsupported, and an unreadable bridge reply is handled as unsupported instead of being mistaken for a completed restore. */
+  it("journal/restore/009 reads unsupported and malformed restore replies safely", async () => {
+    const { TauriDeckBridge } = await import("./bridge");
+    const bridge = new TauriDeckBridge();
+    const target = { deckId: "deck-remote", instance: "restore-process" };
+    for (const raw of [{ outcome: "unsupported" }, { ok: true }, null, { outcome: "answered", instance: "restore-process", answer: {} }]) {
+      invoke.mockResolvedValueOnce(raw);
+      expect(await bridge.interruptedWorkRestore(target, "w", ["restore-desktop/8"], "only", false)).toEqual({ outcome: "unsupported" });
+      invoke.mockResolvedValueOnce(raw);
+      expect(await bridge.interruptedWorkStartOver(target, "w", "restore-desktop/8", false)).toEqual({ outcome: "unsupported" });
+    }
+  });
 });
 
 describe("FixtureDeckBridge scenarios", () => {
@@ -1783,13 +1865,13 @@ describe("FixtureDeckBridge scenarios", () => {
     const { createDeckBridge } = await import("./bridge");
     const bridge = createDeckBridge("fixture");
 
-    await expect(bridge.desktopFeatures()).resolves.toEqual({ showDeck: false, showProjects: false, showPrompts: false, showOrchestrations: false, showAgentProfiles: false, showAgentDetails: false });
+    await expect(bridge.desktopFeatures()).resolves.toEqual({ showDeck: false, showProjects: false, showOrchestrations: false, showAgentProfiles: false, showAgentDetails: false, showFleetView: false });
 
     window.history.replaceState({}, "", "/?fixture=1&experimental=1");
-    await expect(bridge.desktopFeatures()).resolves.toEqual({ showDeck: true, showProjects: true, showPrompts: true, showOrchestrations: true, showAgentProfiles: true, showAgentDetails: true });
+    await expect(bridge.desktopFeatures()).resolves.toEqual({ showDeck: true, showProjects: true, showOrchestrations: true, showAgentProfiles: true, showAgentDetails: true, showFleetView: true });
 
     window.history.replaceState({}, "", "/?fixture=1&experimental=0");
-    await expect(bridge.desktopFeatures()).resolves.toEqual({ showDeck: false, showProjects: false, showPrompts: false, showOrchestrations: false, showAgentProfiles: false, showAgentDetails: false });
+    await expect(bridge.desktopFeatures()).resolves.toEqual({ showDeck: false, showProjects: false, showOrchestrations: false, showAgentProfiles: false, showAgentDetails: false, showFleetView: false });
   });
 
   /**
@@ -2069,20 +2151,23 @@ describe("FixtureDeckBridge scenarios", () => {
   });
 
   /**
-   * Scenario (PRD #1223 M7): the fleet preview's remote deck has its own
-   * experimental flag on and the local deck's is off, and both list the three
-   * authoring kinds. An authoring start on the remote deck adds the agent and
+   * Scenario (PRD #1223 M7): both of the fleet preview's decks list the three
+   * authoring kinds, and neither reports a flag the dialog would read (issue
+   * #193). An authoring start on the remote deck adds the agent and
    * records its command; played as an older deck, the same start is refused
    * in the crate's own words and adds nothing.
    */
-  it("answers each fixture deck's own flag and refuses an authoring start on an older one", async () => {
+  it("lists every authoring kind on each fixture deck and refuses an authoring start on an older one", async () => {
     const { FIXTURE_DAEMON_ID, FIXTURE_REMOTE_DAEMON_ID } = await import("../data/fixture");
     window.history.replaceState({}, "", "/?fixture=1&state=fleet");
     const { createDeckBridge } = await import("./bridge");
     const bridge = createDeckBridge("fixture");
     await bridge.connect();
-    expect(await bridge.newAgentOptions(FIXTURE_REMOTE_DAEMON_ID)).toMatchObject({ experimental: true, authoringKinds: ["schedule", "schedule-issues", "dispatcher"] });
-    expect(await bridge.newAgentOptions(FIXTURE_DAEMON_ID)).toMatchObject({ experimental: false });
+    for (const deckId of [FIXTURE_REMOTE_DAEMON_ID, FIXTURE_DAEMON_ID]) {
+      const options = await bridge.newAgentOptions(deckId);
+      expect(options).toMatchObject({ authoringKinds: ["schedule", "dispatcher"] });
+      expect(options).not.toHaveProperty("experimental");
+    }
     const started = await bridge.runAction({ type: "start_agent", deckId: FIXTURE_REMOTE_DAEMON_ID, command: "claude", cwd: "/home/build/scratch", displayName: "scratch", authoringKind: "dispatcher" });
     expect(started.agentId).toBeDefined();
     // Issue #1496: recorded on the agent, as the live daemon records it.
@@ -3967,7 +4052,8 @@ describe("desktop settings hold no credential (issue 827)", () => {
       // it are gone rather than carried. The sentinel assertion above is what
       // proves the value went; this pins the key set it was rebuilt to.
       if (normalized.voice) {
-        expect(Object.keys(normalized.voice).sort()).toEqual(["activation", "intent", "labels", "reading", "reading_notice", "speech", "transcription"]);
+        expect(Object.keys(normalized.voice).sort()).toEqual(["activation", "intent", "labels", "read_aloud", "reading", "reading_notice", "speech", "transcription"]);
+        expect(Object.keys(normalized.voice.read_aloud).sort()).toEqual(["model", "route", "voice"]);
         // Each stage is rebuilt to its own declared keys, so a key smuggled
         // one level down is gone with the rest. `endpoint` and `model` ARE
         // declared and are carried verbatim — deliberately, because coercing

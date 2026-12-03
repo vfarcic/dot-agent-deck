@@ -375,8 +375,11 @@ impl BackgroundTrack {
             }
             EventType::Thinking | EventType::ToolStart => {
                 // Issue #1757: only the step from an ended turn to a new one
-                // starts a turn.
-                if self.turn_ended {
+                // starts a turn. Issue #2505: a turn Claude Code opens itself
+                // to report a finished background job continues the chain
+                // that started the job, so a command started earlier in that
+                // chain is still this turn's when it ends.
+                if self.turn_ended && !crate::injected_prompt::opens_harness_turn(event) {
                     self.turn_started_ms = now_ms;
                 }
                 self.turn_ended = false;
@@ -604,12 +607,12 @@ pub fn placeholder_session_id(pane_id: &str) -> String {
     format!("pane-{pane_id}")
 }
 
-/// PRD #120 L1: cap on [`AppState::pending_orchestration_surfaces`]. The render
+/// Cap on [`AppState::pending_orchestration_surfaces`]. The render
 /// loop drains the queue one surface per frame, so a daemon flooding surface
 /// events faster than it drains can't grow the Vec unbounded — beyond this the
 /// OLDEST queued surface is dropped (the newer dispatch is the more relevant one
-/// to build). Sized well above any realistic concurrent-dispatch burst (a fire's
-/// `max_per_run` issue dispatches is single/low-double digits).
+/// to build). Sized well above any realistic burst of concurrent dispatches and
+/// scheduled fires.
 const MAX_PENDING_ORCHESTRATION_SURFACES: usize = 64;
 
 /// PRD #1666 part 2 (G-fix7d): cap on [`AppState::replaced_processes`]. Each
@@ -1996,6 +1999,16 @@ pub struct AppState {
     /// it. Forgotten with the pane, so it does not grow by one entry per pane
     /// id ever seen.
     pane_event_epochs: HashMap<String, u64>,
+    /// Issue #2620 (reviews R2, R3): per pane, per agent generation, the
+    /// latest [`Self::pane_event_epochs`] value at which a change left that
+    /// generation not idle by its own hooks ([`Self::agent_doorbell_idle`]):
+    /// a turn under way. Typed delivery's one-press-per-turn gate reads it
+    /// ([`Self::agent_busy_epoch`]). Forgotten with the pane's epochs.
+    pane_busy_epochs: HashMap<String, HashMap<String, u64>>,
+    /// Issue #2620 (review R7): per pane, per agent generation, when the
+    /// change [`Self::pane_busy_epochs`] records was applied
+    /// ([`Self::agent_busy_at`]). Forgotten with the pane's epochs.
+    pane_busy_at: HashMap<String, HashMap<String, std::time::Instant>>,
     /// Issue #2347: per pane, the Claude Code prompt whose `Thinking` started
     /// the turn the card now shows, while nothing else has arrived from the
     /// pane since ([`Self::admit_prompt_not_taken`]). Daemon-side only.
@@ -2155,22 +2168,18 @@ pub struct AppState {
     /// event carrying no `agent_id` — i.e. by a producer that named no
     /// generation (issue #398, Greptile PR #443 finding #2).
     ///
-    /// Status is ordinarily just a display signal, but PRD #393 made one value
-    /// AUTHORITY-BEARING: a pane reporting `WaitingForInput` earns the
-    /// command-entry lock's carve-out and receives keystrokes that are
-    /// otherwise dropped. Before #398 an untagged report could not reach a
-    /// tagged session at all — it minted a rival, and
-    /// [`crate::ui::build_pane_status_for_gate`] then denied the pane for being
-    /// ambiguous. Removing the duplicate removed that incidental protection
-    /// too, so the denial is made explicit and intentional here rather than
+    /// Status is ordinarily just a display signal, but the deck also ACTS on
+    /// one value: a worker pane reporting `WaitingForInput` opens a waiting
+    /// episode that can notify its orchestrator
+    /// ([`Self::open_waiting_episode`]). Before #398 an untagged report could
+    /// not reach a tagged session at all — it minted a rival. Removing the
+    /// duplicate removed that incidental protection too, so the refusal to act
+    /// on an untagged status is made explicit and intentional here rather than
     /// being a side effect of a bug.
     ///
-    /// Only the GATE consults this. Cards, borders and tab colours keep showing
-    /// an untagged report as they always have — being unable to name a
+    /// Only that action consults this. Cards, borders and tab colours keep
+    /// showing an untagged report as they always have — being unable to name a
     /// generation makes a status untrustworthy to ACT on, not wrong to display.
-    /// Fails closed for legacy setups: a deck whose hooks are entirely pre-F9
-    /// gets no carve-out and reaches its panes with `Ctrl+d`, `Ctrl+e`, which is
-    /// the same trade [`crate::ui::build_pane_status_for_gate`] already makes.
     ///
     /// See #401 for the underlying reason a status report cannot be trusted on
     /// identity alone: the hook socket is unauthenticated.
@@ -2271,8 +2280,8 @@ pub struct AppState {
     ///
     /// Daemon-only, like the map it belongs to.
     pub orchestration_superseded_contexts: HashMap<OrchestrationIdentity, Vec<std::path::PathBuf>>,
-    /// PRD #120: orchestrations the daemon spawned WHILE this TUI is attached
-    /// (the issue-dispatch path), queued for the TUI event loop to build into
+    /// Orchestrations the daemon spawned WHILE this TUI is attached (`dispatch
+    /// --orchestration`, a scheduled fire), queued for the TUI event loop to build into
     /// live tabs. The daemon publishes a
     /// [`BroadcastMsg::OrchestrationSurface`]; the event subscriber records it
     /// here (it has no access to the `TabManager` / pane controller), and the
@@ -2336,7 +2345,7 @@ pub struct AppState {
     /// message, so an older keep would only ever be overwritten unseen, and
     /// holding a queue of them would invite the unbounded growth
     /// `pending_orchestration_surfaces` needs a cap for.
-    pub pending_worktree_kept: Option<crate::issue_dispatch_run::KeptWorktree>,
+    pub pending_worktree_kept: Option<crate::worktree::KeptWorktree>,
     /// Issue #1965: orchestration roles whose agent exited, as the daemon
     /// announced them (`BroadcastMsg::RoleEnded`), for the render loop to put
     /// on their cards. Bounded at [`MAX_PENDING_ENDED_ROLES`]; the oldest goes
@@ -2532,6 +2541,12 @@ impl DoorbellAdmission {
     /// change to what the pane's cards present does.
     pub fn still_holds(&self, now: &DoorbellAdmission) -> bool {
         now.epoch == self.epoch && now.readiness >= self.readiness
+    }
+
+    /// An admission at `epoch`, for a test that needs one without an agent.
+    #[cfg(test)]
+    pub(crate) fn for_test(epoch: u64, readiness: ReadinessLevel) -> Self {
+        DoorbellAdmission { epoch, readiness }
     }
 }
 
@@ -2955,8 +2970,8 @@ pub const MAX_WORKER_RESPONSE_TIMEOUT_MS: u64 = MAX_WORKER_RESPONSE_TIMEOUT_MINU
 /// 3. [`DEFAULT_WORKER_RESPONSE_TIMEOUT_MINUTES`].
 ///
 /// The orchestration cwd is preferred because that is where the
-/// `.dot-agent-deck.toml` *defining* the orchestration lives; PRD #120's
-/// issue-dispatch clones give worker panes their own divergent cwds. Reading
+/// `.dot-agent-deck.toml` *defining* the orchestration lives, and a worker
+/// pane's own cwd can differ from it. Reading
 /// the file per delegation (as `lookup_orchestration_role` already does) means
 /// an edited timeout takes effect on the next delegate without a respawn.
 ///
@@ -4999,6 +5014,9 @@ impl AppState {
         // command's `ShellBusy` says nothing about the agent moving on) — and
         // the pane's status before it, to see the turn start.
         let may_start_turn = !event.is_daemon_synthetic();
+        // Issue #2505: a turn Claude Code opens itself to report a finished
+        // background job is not the agent moving on from its report.
+        let harness_turn = crate::injected_prompt::opens_harness_turn(&event);
         let status_before = pane_id.as_deref().and_then(|pane| self.pane_status(pane));
         let applied = self.apply_event_reporting(event, attested_agent);
         let Some(pane_id) = pane_id else {
@@ -5067,7 +5085,8 @@ impl AppState {
                     // such a pause, keeps that record; one entered from work
                     // does not.
                     self.pauses_after_turn_end.insert(pane_id.clone(), began_at);
-                } else if status_after.as_ref().is_some_and(is_turn_in_progress)
+                } else if !harness_turn
+                    && status_after.as_ref().is_some_and(is_turn_in_progress)
                     && let Some(agent_id) = live_agent_id.as_deref()
                 {
                     registry
@@ -5219,8 +5238,8 @@ impl AppState {
     ///   hold). The hook socket is unauthenticated, so a report that cannot
     ///   name the live generation does not get to start a notice about it;
     /// * the status was not set by an untagged producer
-    ///   ([`Self::untagged_status_panes`]) — the command-entry lock refuses to
-    ///   act on such a status, and so does this;
+    ///   ([`Self::untagged_status_panes`]), which cannot name the generation
+    ///   it speaks for;
     /// * the pane is an orchestration role pane with an outstanding commission
     ///   made to THIS agent — the delegation, not the status, is what makes this
     ///   orchestrator's business, and a later agent in the pane of a worker that
@@ -8733,6 +8752,38 @@ impl AppState {
     /// whose readiness is short of what its agent needs. It is read from the
     /// generation's own reports alone, never from how long its card or
     /// process has existed.
+    /// Issue #2620: how many times the doorbell's view of `pane_id` (its
+    /// agent's status and idleness) has changed, the epoch
+    /// [`DoorbellAdmission::epoch`] carries, read whatever the agent's state.
+    pub fn pane_event_epoch(&self, pane_id: &str) -> u64 {
+        self.pane_event_epochs.get(pane_id).copied().unwrap_or(0)
+    }
+
+    /// Issue #2620 (reviews R2, R3): the latest pane event epoch
+    /// ([`Self::pane_event_epoch`]) at which generation `agent_id` in
+    /// `pane_id` was not idle by its own hooks, or 0 if never since the
+    /// pane's epochs began. A press that reached the agent at epoch `e` has
+    /// had its turn once this is past `e` and the agent is idle again.
+    pub fn agent_busy_epoch(&self, agent_id: &str, pane_id: &str) -> u64 {
+        self.pane_busy_epochs
+            .get(pane_id)
+            .and_then(|agents| agents.get(agent_id))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Issue #2620 (review R7): when generation `agent_id` in `pane_id` was
+    /// last seen not idle by its own hooks ([`Self::agent_busy_epoch`]'s
+    /// change), if it was since the pane's epochs began. A native press
+    /// whose submission was approved at `t` has had its turn once this is
+    /// after `t` and the agent is idle again.
+    pub fn agent_busy_at(&self, agent_id: &str, pane_id: &str) -> Option<std::time::Instant> {
+        self.pane_busy_at
+            .get(pane_id)
+            .and_then(|agents| agents.get(agent_id))
+            .copied()
+    }
+
     pub fn doorbell_admission(&self, agent_id: &str, pane_id: &str) -> Option<DoorbellAdmission> {
         (self.agent_doorbell_idle(agent_id, pane_id)
             && self.pane_writable(pane_id) == Writable::Live)
@@ -9210,6 +9261,8 @@ impl AppState {
         self.untagged_status_panes.remove(pane_id);
         self.waiting_superseded_sessions.remove(pane_id);
         self.pane_event_epochs.remove(pane_id);
+        self.pane_busy_epochs.remove(pane_id);
+        self.pane_busy_at.remove(pane_id);
         self.pane_doorbell_ready.remove(pane_id);
         self.prompt_turns.remove(pane_id);
     }
@@ -9744,14 +9797,14 @@ impl AppState {
         self.managed_pane_ids.insert(pane_id.to_string());
     }
 
-    /// PRD #120: record a daemon-spawned orchestration for the render loop to
+    /// Record a daemon-spawned orchestration for the render loop to
     /// build into a live tab. Called from the event subscriber, which receives
     /// the [`BroadcastMsg::OrchestrationSurface`] but cannot touch the
     /// `TabManager` / pane controller (those live on the TUI render thread).
     pub fn queue_orchestration_surface(&mut self, surface: OrchestrationSurface) {
         // PRD #1666 part 2 (G-fix6): the surface came on the stream open now.
         let learned_from = self.stream_incarnation.clone();
-        // PRD #120 L1: bound the queue. If it's already at the cap, drop the
+        // Bound the queue. If it's already at the cap, drop the
         // OLDEST entry to make room — a flood can't grow it unbounded, and the
         // freshest dispatch is the one most worth surfacing. Log the drop so it
         // stays observable.
@@ -9770,7 +9823,7 @@ impl AppState {
     /// Issue #717: record a worktree a close left on disk, for the render loop
     /// to put on the status line. Last-writer-wins for the reason in the
     /// field's docs.
-    pub fn queue_worktree_kept(&mut self, kept: crate::issue_dispatch_run::KeptWorktree) {
+    pub fn queue_worktree_kept(&mut self, kept: crate::worktree::KeptWorktree) {
         self.pending_worktree_kept = Some(kept);
     }
 
@@ -9921,6 +9974,8 @@ impl AppState {
         // at 0 cannot satisfy an admission captured for the previous agent:
         // the doorbell's writer re-checks the agent that owns the pane.
         self.pane_event_epochs.remove(pane_id);
+        self.pane_busy_epochs.remove(pane_id);
+        self.pane_busy_at.remove(pane_id);
         self.pane_doorbell_ready.remove(pane_id);
         self.prompt_turns.remove(pane_id);
         if !self
@@ -9951,7 +10006,7 @@ impl AppState {
     }
 
     /// Issue #717: take the pending kept-worktree report, if any.
-    pub fn take_worktree_kept(&mut self) -> Option<crate::issue_dispatch_run::KeptWorktree> {
+    pub fn take_worktree_kept(&mut self) -> Option<crate::worktree::KeptWorktree> {
         self.pending_worktree_kept.take()
     }
 
@@ -11093,7 +11148,7 @@ impl AppState {
     /// `AttachRequest::StartAgent` handler — the path a TUI-initiated (`Ctrl+N`)
     /// orchestration takes, and the ONLY path that went through it. An
     /// orchestration the daemon spawns *itself* (`dispatch --orchestration`, a
-    /// scheduled fire, issue dispatch) reaches `AgentPtyRegistry::spawn_agent`
+    /// scheduled fire) reaches `AgentPtyRegistry::spawn_agent`
     /// directly via [`crate::spawn::spawn`] and so never touched this state: its
     /// orchestrator was absent from `orchestrator_pane_ids`, and every
     /// `dot-agent-deck delegate` that orchestrator ran was dropped at the first
@@ -11168,8 +11223,8 @@ impl AppState {
     ///
     /// Called under the state write lock, so the check and the claim are one
     /// step: two concurrent starts of one title cannot both pass. The daemon's
-    /// own spawn paths ([`crate::spawn::spawn`] — dispatch, a scheduled fire,
-    /// issue dispatch) are admitted through this same check by
+    /// own spawn paths ([`crate::spawn::spawn`] — dispatch, a scheduled fire)
+    /// are admitted through this same check by
     /// [`Self::claim_dispatched_orchestration_title`], which suffixes a taken
     /// title rather than refusing (issue #1339). What this does NOT cover: a
     /// legacy client that sends no per-tab token is scoped by `(name, cwd)`, so
@@ -11227,7 +11282,7 @@ impl AppState {
     }
 
     /// Issue #1339: admit an orchestration the daemon spawns ITSELF (dispatch,
-    /// a scheduled fire, issue dispatch — [`crate::spawn::spawn`]) under a run
+    /// a scheduled fire — [`crate::spawn::spawn`]) under a run
     /// title no other live orchestration in `cwd` holds, and hold it for the
     /// spawn until [`Self::release_orchestration_title_claim`]. Returns the
     /// title the run must be stamped with (`None`: its canonical name).
@@ -11297,7 +11352,7 @@ impl AppState {
     }
 
     /// Issue #962: record the title an orchestration the daemon spawned ITSELF
-    /// is flying under (dispatch, a scheduled fire, issue dispatch — see
+    /// is flying under (dispatch, a scheduled fire — see
     /// [`crate::spawn::spawn`]), or restore it after a re-created pane put the
     /// identity back. No uniqueness check and no claim: a fresh spawn has
     /// already been admitted by [`Self::claim_dispatched_orchestration_title`]
@@ -11353,8 +11408,8 @@ impl AppState {
     /// Issue #962: the whole title record `identity` holds — title AND the
     /// orchestration cwd it is keyed under — for a path that must put it back
     /// later exactly as it was. The cwd matters: a re-create path knows only
-    /// the target pane's own cwd, which for an issue-dispatch clone is not the
-    /// orchestration's directory, and restoring under it would miskey the
+    /// the target pane's own cwd, which need not be the orchestration's
+    /// directory, and restoring under it would miskey the
     /// uniqueness check (Qodo, PR #1336).
     pub fn orchestration_title_record(
         &self,
@@ -11882,6 +11937,8 @@ impl AppState {
         self.pane_inboxes.remove(pane_id);
         self.pane_project_config.remove(pane_id);
         self.pane_event_epochs.remove(pane_id);
+        self.pane_busy_epochs.remove(pane_id);
+        self.pane_busy_at.remove(pane_id);
         self.pane_doorbell_ready.remove(pane_id);
         self.prompt_turns.remove(pane_id);
         self.pane_role_map.remove(pane_id);
@@ -11960,8 +12017,8 @@ impl AppState {
     /// PRD #126 + #140: the **orchestration** cwd for `orchestrator_pane_id` —
     /// the directory whose `.dot-agent-deck.toml` defines the orchestration, used
     /// to resolve `worker_response_timeout_minutes` before falling back to the
-    /// worker's own cwd (they diverge for PRD #120's issue-dispatch clones, which
-    /// is exactly why that fallback order exists).
+    /// worker's own cwd (the two can differ, which is why that fallback order
+    /// exists).
     ///
     /// Before PRD #140 this came straight out of `pane_orchestration_map`, whose
     /// value was a `(name, orchestration_cwd)` tuple. #140 replaced that value
@@ -13961,10 +14018,31 @@ impl AppState {
         {
             self.apply_antigravity_call_change(change);
         }
-        if let (Some(pane_id), Some(before)) = (&pane_id, doorbell_view_before)
-            && self.doorbell_view(pane_id) != before
-        {
-            *self.pane_event_epochs.entry(pane_id.clone()).or_default() += 1;
+        if let (Some(pane_id), Some(before)) = (&pane_id, doorbell_view_before) {
+            let after = self.doorbell_view(pane_id);
+            if after != before {
+                let epoch = {
+                    let epoch = self.pane_event_epochs.entry(pane_id.clone()).or_default();
+                    *epoch += 1;
+                    *epoch
+                };
+                let busy: Vec<String> = after
+                    .iter()
+                    .filter_map(|(_, agent, ..)| agent.clone())
+                    .filter(|agent| !self.agent_doorbell_idle(agent, pane_id))
+                    .collect();
+                if !busy.is_empty() {
+                    let at = std::time::Instant::now();
+                    let epochs = self.pane_busy_epochs.entry(pane_id.clone()).or_default();
+                    for agent in &busy {
+                        epochs.insert(agent.clone(), epoch);
+                    }
+                    let times = self.pane_busy_at.entry(pane_id.clone()).or_default();
+                    for agent in busy {
+                        times.insert(agent, at);
+                    }
+                }
+            }
         }
         // PRD #1666 §2.8: a card-surfacing start's inbox is the pane's from
         // this point of the stream, drawn on the card the start drew.
@@ -14754,8 +14832,8 @@ impl AppState {
         // `HashMap` by `pane_id`, so WHICH of the two statuses survived was
         // decided by `HashMap` iteration order and could differ between runs,
         // and the deck rendered two cards for one pane. The three consumers of
-        // that join (PRD #333 tab colour, PRD #373 focus steering, pane
-        // borders) each read an arbitrary one of the two.
+        // that join (PRD #333 tab colour, pane borders) each read an arbitrary
+        // one of the two.
         //
         // That shape is not malformed input. It is what PRD #110 deliberately
         // preserves for pre-F9 hook scripts, and what any producer emits when
@@ -18037,7 +18115,8 @@ mod tests {
     /// deals with the `done` its card report raised. Moving between two busy
     /// statuses inside one turn does not, nor does answering a permission
     /// prompt inside it, nor a daemon-synthesized `ShellBusy`, which says a
-    /// command is running, not that the agent moved on.
+    /// command is running, not that the agent moved on. Nor does a turn Claude
+    /// Code opens itself with a `<task-notification>` (issue #2505).
     #[test]
     fn the_agent_starting_its_next_turn_deals_with_its_card_report() {
         let registry = Arc::new(AgentPtyRegistry::new());
@@ -18147,6 +18226,22 @@ mod tests {
         registry.agent_cards().publish("pane", &agent, done());
         state.apply_event_watching_waiting(event(EventType::ToolStart, 19), &registry);
         assert_eq!(dealt_with(), Some(false));
+        // Issue #2505: a turn Claude Code opens itself to report a finished
+        // background job is not the agent moving on; the next typed prompt is.
+        state.apply_event_watching_waiting(event(EventType::Idle, 20), &registry);
+        let mut notification = event(EventType::Thinking, 21);
+        notification.user_prompt = Some(
+            "<task-notification>\n<task-id>b7x2k</task-id>\n<status>completed</status>".into(),
+        );
+        state.apply_event_watching_waiting(notification, &registry);
+        assert_eq!(state.pane_status("pane"), Some(SessionStatus::Thinking));
+        state.apply_event_watching_waiting(event(EventType::ToolStart, 22), &registry);
+        assert_eq!(dealt_with(), Some(false), "a task-notification turn");
+        state.apply_event_watching_waiting(event(EventType::Idle, 23), &registry);
+        let mut typed = event(EventType::Thinking, 24);
+        typed.user_prompt = Some("carry on".into());
+        state.apply_event_watching_waiting(typed, &registry);
+        assert_eq!(dealt_with(), Some(true), "the next typed prompt");
     }
 
     /// Issue #447 (Qodo, #1347): the waiting watch's record of the hook sessions
@@ -20666,6 +20761,17 @@ mod tests {
             .expect("the slow worker reaches its restart")
             .unwrap();
         let fast_dispatch = dispatch(fast);
+        // The fast worker has asked for its turn once its old agent's episode
+        // is closed: it finds the turn held by the slow worker and closes it
+        // before waiting. Only then is the slow one let go, so the fast one is
+        // not still on its way there, as it can be on a loaded runner.
+        tokio::time::timeout(spacing * 4, async {
+            while registry.waiting_notice_is_current(fast, episode) {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the fast worker asks for its turn while the slow one holds it");
         go.send(()).unwrap();
         // The fast worker is in its paced wait once the slow one has its fresh
         // agent, and keeps its old agent until the wait is over.
@@ -21708,8 +21814,8 @@ mod tests {
     }
 
     /// Greptile PR #443 finding #2. Adoption gave an untagged producer a route
-    /// to a real session's status, and `WaitingForInput` is authority-bearing
-    /// (PRD #393). The pane is therefore marked, and a later TAGGED frame
+    /// to a real session's status, and the deck acts on `WaitingForInput`
+    /// (`open_waiting_episode`). The pane is therefore marked, and a later TAGGED frame
     /// clears the mark so one legacy event cannot poison the pane for good.
     #[test]
     fn untagged_status_marks_the_pane_and_a_tagged_frame_clears_it() {
@@ -22267,6 +22373,179 @@ mod tests {
         let work = state
             .pane_background_of(CLI_PANE)
             .expect("the carried-over command is still background work");
+        assert_eq!((work.commands, awaited_of(Some(work))), (1, 0));
+    }
+
+    /// Scenario: Drive a daemon-owned Claude Code pane through a turn that starts a long background command and ends while it runs, so the card reads Waiting. Claude Code then opens a turn of its own with a `<task-notification>` prompt about another job and ends it while the long command still runs: the card still reads Waiting, and reads Idle once the command exits. A typed prompt, and a deck message Claude Code also delivers as a `<task-notification>`, start a new chain instead, so the same carried-over command leaves the card Idle with its background line.
+    #[spec("status/waiting/001")]
+    #[test]
+    fn status_waiting_001_a_task_notification_turn_continues_the_chain() {
+        let mut state = AppState::default();
+        let _ownership =
+            install_ownership(&mut state, StubOwnership::owning(CLI_PANE, CLI_AGENT_ID));
+        state.register_pane(CLI_PANE.into());
+        let frame = |event_type: &str, prompt: Option<&str>| {
+            serde_json::from_value::<AgentEvent>(serde_json::json!({
+                "session_id": "conversation", "pane_id": CLI_PANE, "agent_id": CLI_AGENT_ID,
+                "agent_type": "claude_code", "event_type": event_type, "timestamp": Utc::now(),
+                "user_prompt": prompt
+            }))
+            .unwrap()
+        };
+        // As Claude Code 2.1.322 submits it, cut by the hook to 200 bytes.
+        let notification = "<task-notification>\n<task-id>b7x2k</task-id>\n\
+            <tool-use-id>toolu_01</tool-use-id>\n<status>completed</status>\n\
+            <summary>Background command \"Run the desktop tests\" completed (exit code 0)";
+        let tick = || std::thread::sleep(std::time::Duration::from_millis(5));
+        let waiting = waiting_status_1757();
+        // Turn A starts the long command and ends while it runs.
+        let start_chain = |state: &mut AppState, session: i32| {
+            tick();
+            state.apply_event(frame("thinking", Some("merge the PR")));
+            tick();
+            state.observe_command_sessions(
+                CLI_PANE,
+                CLI_AGENT_ID,
+                &[session].into_iter().collect(),
+            );
+            state.apply_event(frame("idle", None));
+        };
+        // A later turn opened by `prompt` reads the result and ends.
+        let later_turn = |state: &mut AppState, prompt: AgentEvent| {
+            tick();
+            state.apply_event(prompt);
+            tick();
+            state.apply_event(frame("tool_start", None));
+            state.apply_event(frame("tool_end", None));
+            tick();
+            state.apply_event(frame("idle", None));
+        };
+
+        state.apply_event(frame("session_start", None));
+        start_chain(&mut state, 3001);
+        assert_eq!(state.pane_status_of(CLI_PANE), Some(waiting.clone()));
+        // Turns B and C: Claude Code wakes the agent about its other jobs.
+        for _ in 0..2 {
+            later_turn(&mut state, frame("thinking", Some(notification)));
+            assert_eq!(
+                state.pane_status_of(CLI_PANE),
+                Some(waiting.clone()),
+                "a task-notification turn continues the chain that started the command"
+            );
+            let work = state.pane_background_of(CLI_PANE).expect("the command");
+            assert_eq!((work.commands, awaited_of(Some(work))), (1, 1));
+        }
+        // The long command exits.
+        state.observe_command_sessions(CLI_PANE, CLI_AGENT_ID, &HashSet::new());
+        state.apply_event(frame("shell_idle", None));
+        assert_eq!(state.pane_status_of(CLI_PANE), Some(SessionStatus::Idle));
+        assert_eq!(state.pane_background_of(CLI_PANE), None);
+
+        // Control: a typed prompt starts a new chain.
+        start_chain(&mut state, 3002);
+        assert_eq!(state.pane_status_of(CLI_PANE), Some(waiting.clone()));
+        later_turn(&mut state, frame("thinking", Some("what is left?")));
+        assert_eq!(
+            state.pane_status_of(CLI_PANE),
+            Some(SessionStatus::Idle),
+            "a typed prompt's turn leaves the earlier command an earlier turn's"
+        );
+        let work = state.pane_background_of(CLI_PANE).expect("the command");
+        assert_eq!((work.commands, awaited_of(Some(work))), (1, 0));
+        state.observe_command_sessions(CLI_PANE, CLI_AGENT_ID, &HashSet::new());
+        state.apply_event(frame("shell_idle", None));
+
+        // Control: a deck message, which Claude Code also wakes with a
+        // `<task-notification>`, is a new chain too, whatever its prompt reads.
+        start_chain(&mut state, 3003);
+        assert_eq!(state.pane_status_of(CLI_PANE), Some(waiting));
+        let mut deck_message = frame("thinking", Some(notification));
+        deck_message.metadata.insert(
+            crate::inbox_prompt::DECK_MESSAGE_METADATA_KEY.into(),
+            String::new(),
+        );
+        later_turn(&mut state, deck_message);
+        assert_eq!(
+            state.pane_status_of(CLI_PANE),
+            Some(SessionStatus::Idle),
+            "a deck message's turn starts a new chain"
+        );
+    }
+
+    /// Scenario: Drive a daemon-owned OpenCode pane through a typed turn that starts a long background command and ends while it runs, so the card reads Waiting. OpenCode then starts a turn of its own, a busy report with no prompt that the hook CLI marked as OpenCode's own, and ends it while the long command still runs: the card still reads Waiting, and Idle once the command exits. The same prompt-less busy report without the mark, as a plugin from before the fix sends it, starts a new chain, so the carried-over command leaves the card Idle with its background line (issue #2542).
+    #[spec("status/waiting/001")]
+    #[test]
+    fn status_waiting_001_an_opencode_turn_it_started_itself_continues_the_chain() {
+        let mut state = AppState::default();
+        let _ownership =
+            install_ownership(&mut state, StubOwnership::owning(CLI_PANE, CLI_AGENT_ID));
+        state.register_pane(CLI_PANE.into());
+        let frame = |event_type: &str, prompt: Option<&str>, marked: bool| {
+            let mut event = serde_json::from_value::<AgentEvent>(serde_json::json!({
+                "session_id": "conversation", "pane_id": CLI_PANE, "agent_id": CLI_AGENT_ID,
+                "agent_type": "open_code", "event_type": event_type, "timestamp": Utc::now(),
+                "user_prompt": prompt
+            }))
+            .unwrap();
+            if marked {
+                event.metadata.insert(
+                    crate::event::HARNESS_TURN_METADATA_KEY.into(),
+                    crate::event::HARNESS_TURN_OPENCODE_SYNTHETIC.into(),
+                );
+            }
+            event
+        };
+        let tick = || std::thread::sleep(std::time::Duration::from_millis(5));
+        let waiting = waiting_status_1757();
+        // As the deck's plugin reports a typed turn on OpenCode 2.x: the busy
+        // status, then the prompt.
+        let start_chain = |state: &mut AppState, session: i32| {
+            tick();
+            state.apply_event(frame("thinking", None, false));
+            state.apply_event(frame("thinking", Some("start the tests"), false));
+            tick();
+            state.observe_command_sessions(
+                CLI_PANE,
+                CLI_AGENT_ID,
+                &[session].into_iter().collect(),
+            );
+            state.apply_event(frame("idle", None, false));
+        };
+        // A turn OpenCode starts with a busy status and no prompt, and ends.
+        let later_turn = |state: &mut AppState, marked: bool| {
+            tick();
+            state.apply_event(frame("thinking", None, marked));
+            tick();
+            state.apply_event(frame("idle", None, false));
+        };
+
+        state.apply_event(frame("session_start", None, false));
+        start_chain(&mut state, 4001);
+        assert_eq!(state.pane_status_of(CLI_PANE), Some(waiting.clone()));
+        for _ in 0..2 {
+            later_turn(&mut state, true);
+            assert_eq!(
+                state.pane_status_of(CLI_PANE),
+                Some(waiting.clone()),
+                "a turn OpenCode started itself continues the chain that started the command"
+            );
+            let work = state.pane_background_of(CLI_PANE).expect("the command");
+            assert_eq!((work.commands, awaited_of(Some(work))), (1, 1));
+        }
+        state.observe_command_sessions(CLI_PANE, CLI_AGENT_ID, &HashSet::new());
+        state.apply_event(frame("shell_idle", None, false));
+        assert_eq!(state.pane_status_of(CLI_PANE), Some(SessionStatus::Idle));
+
+        // Control: the same turn unmarked is a new chain.
+        start_chain(&mut state, 4002);
+        assert_eq!(state.pane_status_of(CLI_PANE), Some(waiting));
+        later_turn(&mut state, false);
+        assert_eq!(
+            state.pane_status_of(CLI_PANE),
+            Some(SessionStatus::Idle),
+            "an unmarked prompt-less turn leaves the earlier command an earlier turn's"
+        );
+        let work = state.pane_background_of(CLI_PANE).expect("the command");
         assert_eq!((work.commands, awaited_of(Some(work))), (1, 0));
     }
 

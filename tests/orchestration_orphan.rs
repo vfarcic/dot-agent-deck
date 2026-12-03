@@ -606,7 +606,7 @@ async fn start_server(
     let client_count = Arc::new(AtomicUsize::new(0));
     let scheduler = Arc::new(dot_agent_deck::scheduler::Scheduler::with_stderr_notifier());
     let reuse = dot_agent_deck::spawn::new_reuse_registry();
-    let worktrees = dot_agent_deck::issue_dispatch_run::new_worktree_registry();
+    let worktrees = dot_agent_deck::worktree::new_worktree_registry();
     let registry_for_task = registry.clone();
     let handle = tokio::spawn(async move {
         let _ = serve_attach_with_counter(

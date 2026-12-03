@@ -152,8 +152,8 @@ impl fmt::Display for Screen {
 ///
 /// [`ParamKind::AgentKind`] and [`ParamKind::AgentStatus`] are the agent
 /// dashboard filter's two closed sets (issue #1496): what kind of agent a row
-/// is (an orchestration role, a single agent, or one of the dispatcher,
-/// schedule and schedule: issues modes) and what it is doing (working,
+/// is (an orchestration role, a single agent, or one of the dispatcher and
+/// schedule modes) and what it is doing (working,
 /// thinking, needs input, waiting, idle, blocked, error). They are this app's own
 /// vocabulary rather than names it observed, so they resolve against a fixed
 /// list, and an [`ParamKind::AgentTypeRef`] on a row that is not the New agent
@@ -166,8 +166,9 @@ impl fmt::Display for Screen {
 /// transcript by its names. [`ParamKind::CardAction`] is the label of one of a
 /// card's actions as the user said it, held to the transcript as filter text
 /// is; the webview matches it against that card's actions. [`ParamKind::ReplyText`]
-/// is a reply to a card's agent, held to the transcript as a command is and
-/// taken from the transcript's own slice, so the words sent are the user's.
+/// is a reply to a card's agent, or (issue #2616) a message to a Fleet
+/// dispatcher, held to the transcript as a command is and taken from the
+/// transcript's own slice, so the words sent are the user's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ParamKind {
@@ -561,6 +562,13 @@ pub struct CommandRow {
     /// another row, and taking no required param or exactly the redirecting
     /// row's params by name and kind ([`TableError::UnknownUnavailableRedirect`]).
     pub unavailable_redirects: Option<String>,
+    /// PRD #2557 — whether the agent dashboard this row speaks of offers the
+    /// Fleet view. `true` as parsed; `false` in every row of [`table_for`]'s
+    /// table for a window whose `show_desktop_fleet_view()` is off, where
+    /// [`ParamKind::OverviewMode`] then neither resolves nor names the fleet.
+    /// Not a column: what a row says about Fleet is the presentation gate's
+    /// to decide, never the table author's.
+    pub offers_fleet_view: bool,
 }
 
 /// How a row's ACTION is held against the transcript before it dispatches
@@ -916,6 +924,7 @@ impl CommandTable {
                 must_not_say,
                 action_words,
                 unavailable_redirects: row.unavailable_redirects,
+                offers_fleet_view: true,
             });
         }
 
@@ -986,7 +995,7 @@ fn required(value: Option<String>, id: &str, field: &'static str) -> Result<Stri
 }
 
 /// A text's words, lowercased, with every non-alphanumeric character spoken as
-/// a space — so `billing.api`, `billing-api` and `schedule: issues` are the
+/// a space — so `billing.api`, `billing-api` and `Orch: review` are the
 /// words a transcriber writes for them. The one tokenisation the word checks
 /// share: the parser's own-words check here, and `outcome`'s transcript
 /// checks.
@@ -1254,6 +1263,87 @@ pub fn table() -> &'static CommandTable {
     })
 }
 
+/// PRD #2557 — the rows only the agent dashboard's Fleet view serves: its
+/// Refresh, its buttons and its choices, and (issue #2616) its message field,
+/// its checked references and its Items' details. While the Fleet view is hidden
+/// (`show_desktop_fleet_view()` off) [`table_for`] leaves them out, so neither
+/// the discovery overlay nor the Commands backend sees them.
+pub const FLEET_VIEW_ROWS: [&str; 16] = [
+    "refresh_fleet_view",
+    "press_fleet_control",
+    "send_fleet_control_again",
+    "press_fleet_control_again",
+    "dismiss_fleet_uncertain",
+    "pick_fleet_choice",
+    "unpick_fleet_choice",
+    "clear_fleet_choice",
+    "message_fleet_dispatcher",
+    "restore_fleet_message",
+    "dismiss_fleet_message_warning",
+    "cancel_fleet_press",
+    "check_fleet_message_again",
+    "send_fleet_message_again",
+    "open_fleet_reference",
+    "toggle_fleet_item",
+];
+
+/// The row that switches the dashboard's view, whose wording names the Fleet
+/// view as one of them.
+const OVERVIEW_MODE_ROW: &str = "set_overview_mode";
+
+/// [`OVERVIEW_MODE_ROW`]'s `description` while the Fleet view is hidden: the
+/// two views the dashboard then has, in the words it had before PRD #2557.
+/// `commands.toml` holds the wording with the fleet, the one a window showing
+/// it reads; graduating the Fleet view deletes this and [`table_for`].
+const OVERVIEW_MODE_DESCRIPTION_WITHOUT_FLEET: &str = r#"Switch the agent dashboard between its two views: the table (one row per agent)
+and the cards (one card per agent, the agents each one started in a tree under it, showing what
+each agent is doing and what it needs). Use when the user asks to show cards, the card view, switch to
+cards, show the table, the list view, or back to the table. Set `view` to "table" or "cards".
+Showing the dashboard itself is `open_overview`; filtering its rows is `filter_dashboard`. Read
+`dashboard` beside this table: while `dashboard.needs_you_only` is true, "show all cards", "show
+every card" and "show all" are NOT this one: they turn Needs you only off,
+which is `filter_needs_you_cards` with `needs_you` = "off". While it is false and `dashboard.view` is
+"table", "show all cards" means this row with `view` = "cards"."#;
+
+/// [`OVERVIEW_MODE_ROW`]'s `asks_to` while the Fleet view is hidden.
+const OVERVIEW_MODE_ASKS_TO_WITHOUT_FLEET: &str =
+    "switch the agent dashboard between the table and the cards";
+
+/// The table voice offers and resolves against in a window that does, or does
+/// not, show the agent dashboard's Fleet view (PRD #2557).
+///
+/// `show_fleet_view` is an argument rather than a read of the flag, so the
+/// command seams in `lib.rs` are where `features::show_desktop_fleet_view()`
+/// is called (CLAUDE.md rule 9: gate at the seam), as [`super::schema::hidden_by_flag`]
+/// takes `show_deck`. With it on this is [`table`], unchanged. With it off it
+/// is the table a build without the Fleet view had: no [`FLEET_VIEW_ROWS`],
+/// and [`OVERVIEW_MODE_ROW`] describing two views, with every row's
+/// [`CommandRow::offers_fleet_view`] false. It is a presentation gate: it
+/// decides what voice offers, sends to the Commands backend and resolves, and
+/// changes nothing about what any row does.
+pub fn table_for(show_fleet_view: bool) -> &'static CommandTable {
+    if show_fleet_view {
+        return table();
+    }
+    static WITHOUT_FLEET_VIEW: OnceLock<CommandTable> = OnceLock::new();
+    WITHOUT_FLEET_VIEW.get_or_init(|| CommandTable {
+        commands: table()
+            .rows()
+            .iter()
+            .filter(|row| !FLEET_VIEW_ROWS.contains(&row.id.as_str()))
+            .map(|row| {
+                let mut row = row.clone();
+                row.offers_fleet_view = false;
+                if row.id == OVERVIEW_MODE_ROW {
+                    row.description = OVERVIEW_MODE_DESCRIPTION_WITHOUT_FLEET.to_string();
+                    row.asks_to = OVERVIEW_MODE_ASKS_TO_WITHOUT_FLEET.to_string();
+                }
+                row
+            })
+            .collect(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1374,6 +1464,11 @@ mod tests {
                     "previousInterruptedReports",
                     vec!["overview"]
                 ),
+                (
+                    "restore_interrupted",
+                    "askRestoreInterrupted",
+                    vec!["overview"]
+                ),
                 ("switch_deck", "switchDeck", vec!["deck", "overview"]),
                 // No screens: see the row's own comment — stopping must never
                 // be unavailable.
@@ -1417,21 +1512,26 @@ mod tests {
                 // Scrolling the agent dashboard, which no longer pages (issue
                 // #1492) — `overview`, plus `requires = ["new_agent_dialog_closed"]`.
                 // PRD #1401: and the page of a pull request open in the app.
+                // Issue #1673: and an open agent's pane.
                 (
                     "scroll_down",
                     "scrollDown",
-                    vec!["overview", "pull_request"]
+                    vec!["overview", "agent", "pull_request"]
                 ),
-                ("scroll_up", "scrollUp", vec!["overview", "pull_request"]),
+                (
+                    "scroll_up",
+                    "scrollUp",
+                    vec!["overview", "agent", "pull_request"]
+                ),
                 (
                     "scroll_to_top",
                     "scrollToTop",
-                    vec!["overview", "pull_request"]
+                    vec!["overview", "agent", "pull_request"]
                 ),
                 (
                     "scroll_to_bottom",
                     "scrollToBottom",
-                    vec!["overview", "pull_request"]
+                    vec!["overview", "agent", "pull_request"]
                 ),
                 // PRD #1401 — an agent's pull request in the app's own browser.
                 ("open_pr", "openPullRequest", vec!["overview", "agent"]),
@@ -1462,7 +1562,13 @@ mod tests {
                 (
                     "approve_project_commands",
                     "approveProjectCommands",
-                    vec!["deck", "overview"],
+                    vec!["deck", "overview", "agent", "pull_request"],
+                ),
+                // Issue #2511: the "approval waiting" marker's click.
+                (
+                    "show_approval_request",
+                    "showApprovalRequest",
+                    vec!["deck", "overview", "agent", "pull_request"],
                 ),
                 // PRD #2174: the star reminder's three buttons, on every
                 // screen the app opens on.
@@ -1512,18 +1618,81 @@ mod tests {
                     "cancel_inbox_message",
                     "confirmCancelInboxMessage",
                     vec!["deck"]
-                ), // PRD #2374: the agent cards, on the dashboard only.
+                ), // PRD #2374: the agent cards, on the dashboard and, since PR #2491, the agent pane.
                 ("set_overview_mode", "setOverviewMode", vec!["overview"]),
-                ("show_agent_card", "showAgentCard", vec!["overview"]),
-                ("next_agent_card", "nextAgentCard", vec!["overview"]),
-                ("previous_agent_card", "previousAgentCard", vec!["overview"]),
-                ("next_needs_you_card", "nextNeedsYouCard", vec!["overview"]),
+                // PRD #2557: the Fleet view's Refresh and its buttons.
+                ("refresh_fleet_view", "refreshFleetView", vec!["overview"]),
+                ("press_fleet_control", "pressFleetControl", vec!["overview"]),
+                (
+                    "send_fleet_control_again",
+                    "sendFleetControlAgain",
+                    vec!["overview"]
+                ),
+                (
+                    "press_fleet_control_again",
+                    "pressFleetControlAgain",
+                    vec!["overview"]
+                ),
+                (
+                    "dismiss_fleet_uncertain",
+                    "dismissFleetUncertain",
+                    vec!["overview"]
+                ),
+                ("pick_fleet_choice", "pickFleetChoice", vec!["overview"]),
+                ("unpick_fleet_choice", "unpickFleetChoice", vec!["overview"]),
+                ("clear_fleet_choice", "clearFleetChoice", vec!["overview"]),
+                // Issue #2616: the Fleet view's message field, references and Items.
+                (
+                    "message_fleet_dispatcher",
+                    "messageFleetDispatcher",
+                    vec!["overview"]
+                ),
+                (
+                    "restore_fleet_message",
+                    "restoreFleetMessage",
+                    vec!["overview"]
+                ),
+                (
+                    "dismiss_fleet_message_warning",
+                    "dismissFleetMessageWarning",
+                    vec!["overview"]
+                ),
+                ("cancel_fleet_press", "cancelFleetPress", vec!["overview"]),
+                (
+                    "check_fleet_message_again",
+                    "checkFleetMessageAgain",
+                    vec!["overview"]
+                ),
+                (
+                    "send_fleet_message_again",
+                    "sendFleetMessageAgain",
+                    vec!["overview"]
+                ),
+                (
+                    "open_fleet_reference",
+                    "openFleetReference",
+                    vec!["overview"]
+                ),
+                ("toggle_fleet_item", "toggleFleetItem", vec!["overview"]),
+                (
+                    "show_agent_card",
+                    "showAgentCard",
+                    vec!["overview", "agent"]
+                ),
+                ("next_agent_card", "nextAgentCard", vec!["agent"]),
+                ("previous_agent_card", "previousAgentCard", vec!["agent"]),
+                (
+                    "next_needs_you_card",
+                    "nextNeedsYouCard",
+                    vec!["overview", "agent"]
+                ),
                 (
                     "filter_needs_you_cards",
                     "toggleNeedsYouFilter",
                     vec!["overview"]
                 ),
-                ("close_agent_card", "closeAgentCard", vec!["overview"]),
+                ("show_card_tab", "showCardTab", vec!["agent"]),
+                ("show_terminal_tab", "showTerminalTab", vec!["agent"]),
                 ("open_card_tree", "openCardTree", vec!["overview"]),
                 ("close_card_tree", "closeCardTree", vec!["overview"]),
                 (
@@ -1532,8 +1701,93 @@ mod tests {
                     vec!["overview"]
                 ),
                 ("open_card_issue", "openCardIssue", vec!["overview"]),
-                ("run_card_action", "runCardAction", vec!["overview"]),
-                ("reply_to_agent_card", "replyToAgentCard", vec!["overview"]),
+                (
+                    "run_card_action",
+                    "runCardAction",
+                    vec!["overview", "agent"]
+                ),
+                (
+                    "cancel_card_press",
+                    "cancelCardPress",
+                    vec!["overview", "agent"]
+                ),
+                (
+                    "run_card_action_batch",
+                    "runCardActionBatch",
+                    vec!["overview"]
+                ),
+                ("select_agent_card", "selectAgentCard", vec!["overview"]),
+                ("unselect_agent_card", "unselectAgentCard", vec!["overview"]),
+                (
+                    "clear_card_selection",
+                    "clearCardSelection",
+                    vec!["overview"]
+                ),
+                (
+                    "run_card_action_on_selection",
+                    "runSelectionBatch",
+                    vec!["overview"]
+                ),
+                (
+                    "open_card_actions_editor",
+                    "openCardActionsEditor",
+                    vec!["overview", "agent"]
+                ),
+                (
+                    "add_card_action",
+                    "addCardAction",
+                    vec!["overview", "agent"]
+                ),
+                (
+                    "edit_card_action",
+                    "editCardAction",
+                    vec!["overview", "agent"]
+                ),
+                (
+                    "remove_card_action",
+                    "removeCardAction",
+                    vec!["overview", "agent"]
+                ),
+                (
+                    "refresh_card_actions",
+                    "refreshCardActions",
+                    vec!["overview", "agent"]
+                ),
+                (
+                    "choose_card_action_icon",
+                    "chooseCardActionIcon",
+                    vec!["overview", "agent"]
+                ),
+                (
+                    "ask_before_sending_card_action",
+                    "askBeforeSendingCardAction",
+                    vec!["overview", "agent"]
+                ),
+                (
+                    "send_card_action_without_asking",
+                    "sendCardActionWithoutAsking",
+                    vec!["overview", "agent"]
+                ),
+                (
+                    "offer_card_action_on_every_card",
+                    "offerCardActionOnEveryCard",
+                    vec!["overview", "agent"]
+                ),
+                (
+                    "offer_card_action_when_agents_choose",
+                    "offerCardActionWhenAgentsChoose",
+                    vec!["overview", "agent"]
+                ),
+                (
+                    "show_card_action_on_the_card",
+                    "showCardActionOnCard",
+                    vec!["overview", "agent"]
+                ),
+                (
+                    "show_card_action_only_in_the_card_tab",
+                    "showCardActionOnlyInCardTab",
+                    vec!["overview", "agent"]
+                ),
             ]
         );
     }
@@ -2369,7 +2623,11 @@ mod tests {
                 "list_commands",
                 "reading_on",
                 "reading_off",
-                "hush_reading"
+                "hush_reading",
+                // Issue #2511: the "approval waiting" marker shows over every
+                // screen, and the review it opens is answered where it opens.
+                "approve_project_commands",
+                "show_approval_request"
             ]
         );
         // And every OTHER row still has both cases, which is what keeps the
@@ -2395,9 +2653,9 @@ mod tests {
         // out of the callability tie-break's reach, since `open_deck` is
         // callable there and claims the phrase (see `schema::TOOL_INSTRUCTIONS`).
         //
-        // Pinned here rather than left to the phrase fixtures because those
-        // need a credential and run in no CI, so dropping the word would go
-        // unnoticed until somebody next spent a key on the suite.
+        // Pinned here rather than left to the phrase fixtures because no test
+        // sends those to a model since issue #2138, and the live tests that
+        // remain need a credential and run in no CI.
         for id in ["open_deck", "close"] {
             let row = super::table().row(id).expect("a shipped row");
             assert!(
@@ -2453,6 +2711,8 @@ mod tests {
                 // PRD #1885: the review dialog's approve, where it opens (the
                 // Runs screen); with none open the app says so.
                 "approve_project_commands",
+                // Issue #2511: the "approval waiting" marker's click.
+                "show_approval_request",
                 // PRD #2174: the star reminder's buttons; with none showing
                 // the app says so.
                 "star_repo",
@@ -2487,6 +2747,7 @@ mod tests {
                 "show_interrupted_reports",
                 "next_interrupted_reports",
                 "previous_interrupted_reports",
+                "restore_interrupted",
                 "switch_deck",
                 "voice_off",
                 "list_commands",
@@ -2505,6 +2766,8 @@ mod tests {
                 "open_pr",
                 // PRD #1885: over the New agent dialog.
                 "approve_project_commands",
+                // Issue #2511: the "approval waiting" marker's click.
+                "show_approval_request",
                 // PRD #2174: the star reminder's buttons.
                 "star_repo",
                 "remind_star_later",
@@ -2517,20 +2780,52 @@ mod tests {
                 "stop_agent",
                 "generate_config",
                 "close_orchestration",
-                // PRD #2374: the agent cards, on the dashboard only.
+                // PRD #2374: the agent cards, on the dashboard. PR #2491
+                // decision 2026-11-25: moving between agents and the Card
+                // panel are the agent pane's, below.
                 "set_overview_mode",
+                "refresh_fleet_view",
+                "press_fleet_control",
+                "send_fleet_control_again",
+                "press_fleet_control_again",
+                "dismiss_fleet_uncertain",
+                "pick_fleet_choice",
+                "unpick_fleet_choice",
+                "clear_fleet_choice",
+                "message_fleet_dispatcher",
+                "restore_fleet_message",
+                "dismiss_fleet_message_warning",
+                "cancel_fleet_press",
+                "check_fleet_message_again",
+                "send_fleet_message_again",
+                "open_fleet_reference",
+                "toggle_fleet_item",
                 "show_agent_card",
-                "next_agent_card",
-                "previous_agent_card",
                 "next_needs_you_card",
                 "filter_needs_you_cards",
-                "close_agent_card",
                 "open_card_tree",
                 "close_card_tree",
                 "open_card_pull_request",
                 "open_card_issue",
                 "run_card_action",
-                "reply_to_agent_card"
+                "cancel_card_press",
+                "run_card_action_batch",
+                "select_agent_card",
+                "unselect_agent_card",
+                "clear_card_selection",
+                "run_card_action_on_selection",
+                "open_card_actions_editor",
+                "add_card_action",
+                "edit_card_action",
+                "remove_card_action",
+                "refresh_card_actions",
+                "choose_card_action_icon",
+                "ask_before_sending_card_action",
+                "send_card_action_without_asking",
+                "offer_card_action_on_every_card",
+                "offer_card_action_when_agents_choose",
+                "show_card_action_on_the_card",
+                "show_card_action_only_in_the_card_tab"
             ]
         );
         assert_eq!(
@@ -2550,8 +2845,17 @@ mod tests {
                 "reading_on",
                 "reading_off",
                 "hush_reading",
+                // Issue #1673: the open pane's output, as PageUp / PageDown.
+                "scroll_down",
+                "scroll_up",
+                "scroll_to_top",
+                "scroll_to_bottom",
                 // PRD #1401: the open pane's agent's pull request, or the named agent's.
                 "open_pr",
+                // Issue #2511: a review a deck asked for, opened over the pane
+                // from the "approval waiting" marker, and the marker's click.
+                "approve_project_commands",
+                "show_approval_request",
                 // PRD #2174: the star reminder's buttons, which the reminder
                 // follows to the agent screen when the app opens on one.
                 "star_repo",
@@ -2562,7 +2866,31 @@ mod tests {
                 // Issue #1402: ask to close the agent shown in the pane.
                 "stop_agent",
                 // PRD #2119: ask the pane's agent to generate the config.
-                "generate_config"
+                "generate_config",
+                // PR #2491 decision 2026-11-25: the pane's Card tab (2026-11-26), the
+                // moves between agents, another agent's card and its actions.
+                "show_agent_card",
+                "next_agent_card",
+                "previous_agent_card",
+                "next_needs_you_card",
+                "show_card_tab",
+                "show_terminal_tab",
+                "run_card_action",
+                "cancel_card_press",
+                // PR #2491 review T1: the Card actions editor, which the Card
+                // panel's Edit opens over the pane, and its form's rows.
+                "open_card_actions_editor",
+                "add_card_action",
+                "edit_card_action",
+                "remove_card_action",
+                "refresh_card_actions",
+                "choose_card_action_icon",
+                "ask_before_sending_card_action",
+                "send_card_action_without_asking",
+                "offer_card_action_on_every_card",
+                "offer_card_action_when_agents_choose",
+                "show_card_action_on_the_card",
+                "show_card_action_only_in_the_card_tab"
             ]
         );
         // PRD #1401 — over the pull request browser: the rows callable
@@ -2582,7 +2910,11 @@ mod tests {
                 "scroll_up",
                 "scroll_to_top",
                 "scroll_to_bottom",
-                "open_pr_in_browser"
+                "open_pr_in_browser",
+                // Issue #2511: the marker over the browser, and the review it
+                // opens over it.
+                "approve_project_commands",
+                "show_approval_request"
             ]
         );
     }
@@ -3500,9 +3832,10 @@ mod tests {
     }
 
     /// Issue #1492: scrolling the agent dashboard, which no longer splits into
-    /// pages while voice is on. Pinned by value: no params, `overview` only,
-    /// and callable only while the New agent dialog is closed, since the
-    /// dashboard is what they scroll and the dialog covers it. Each one's
+    /// pages while voice is on. Pinned by value: no params, the dashboard, an
+    /// open agent's pane (issue #1673) and a pull request open in the app, and
+    /// callable only while the New agent dialog is closed, since the dashboard
+    /// is what they scroll and the dialog covers it. Each one's
     /// description names its direction's word, which is what the meaning
     /// check reads it by.
     #[test]
@@ -3532,10 +3865,10 @@ mod tests {
                 .unwrap_or_else(|| panic!("{id} is in the table"));
             assert_eq!(row.invoke, invoke, "{id}");
             // PRD #1401: and over a pull request open in the app, whose page
-            // they scroll.
+            // they scroll. Issue #1673: and over an open agent's pane.
             assert_eq!(
                 row.screens,
-                vec![Screen::Overview, Screen::PullRequest],
+                vec![Screen::Overview, Screen::Agent, Screen::PullRequest],
                 "{id}"
             );
             assert_eq!(
@@ -3554,7 +3887,7 @@ mod tests {
                 "{id}: under the New agent dialog"
             );
             assert!(!row.callable(Screen::Deck, None, None), "{id}");
-            assert!(!row.callable(Screen::Agent, None, None), "{id}");
+            assert!(row.callable(Screen::Agent, None, None), "{id}");
             assert!(row.callable(Screen::PullRequest, None, None), "{id}");
         }
     }
@@ -3689,6 +4022,64 @@ mod tests {
         assert!(table.row("open_agent").is_some());
         assert!(table.row("open_Agent").is_none());
         assert!(table.row(NO_MATCH_ACTION).is_none());
+    }
+
+    /// Scenario (PRD #2557, round 18): the table voice uses in a window
+    /// without the Fleet view has none of its rows, and the view switch
+    /// describes and refuses with two views and no word of the fleet; every
+    /// other row is the shipped one, in the shipped order. With the Fleet view
+    /// shown it is the shipped table itself.
+    #[test]
+    fn voice_table_for_a_hidden_fleet_view_is_the_table_without_it() {
+        let full = super::table();
+        assert!(std::ptr::eq(table_for(true), full));
+        for id in FLEET_VIEW_ROWS {
+            assert!(full.row(id).is_some(), "{id} is a shipped row");
+        }
+
+        let hidden = table_for(false);
+        for id in FLEET_VIEW_ROWS {
+            assert!(hidden.row(id).is_none(), "{id} is offered without Fleet");
+        }
+        let switch = hidden.row(OVERVIEW_MODE_ROW).expect("the view switch");
+        for text in [&switch.description, &switch.asks_to, &switch.try_saying] {
+            assert!(!text.to_lowercase().contains("fleet"), "{text}");
+        }
+        assert!(switch.description.contains("between its two views"));
+        assert!(hidden.rows().iter().all(|row| !row.offers_fleet_view));
+        assert!(full.rows().iter().all(|row| row.offers_fleet_view));
+
+        let others = |table: &CommandTable| -> Vec<CommandRow> {
+            table
+                .rows()
+                .iter()
+                .filter(|row| !FLEET_VIEW_ROWS.contains(&row.id.as_str()))
+                .filter(|row| row.id != OVERVIEW_MODE_ROW)
+                .map(|row| CommandRow {
+                    offers_fleet_view: true,
+                    ..row.clone()
+                })
+                .collect()
+        };
+        assert_eq!(others(hidden), others(full));
+    }
+
+    /// Scenario (PRD #2557): every shipped row whose id or registry entry
+    /// names the fleet is one [`table_for`] leaves out while the Fleet view is
+    /// hidden, so a Fleet row added later cannot reach a window without it by
+    /// being left off the list.
+    #[test]
+    fn voice_table_every_fleet_row_is_gated() {
+        for row in super::table().rows() {
+            let names_fleet =
+                row.id.contains("fleet") || row.invoke.to_lowercase().contains("fleet");
+            assert_eq!(
+                names_fleet,
+                FLEET_VIEW_ROWS.contains(&row.id.as_str()),
+                "{}",
+                row.id
+            );
+        }
     }
 }
 

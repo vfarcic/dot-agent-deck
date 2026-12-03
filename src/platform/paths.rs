@@ -940,6 +940,30 @@ fn repair_advice(installed: &Path) -> String {
     )
 }
 
+/// Whether `dir` is a directory named `deps`, where cargo puts test harness
+/// binaries (`target/<profile>/deps/`).
+pub(crate) fn in_deps_dir(dir: &Path) -> bool {
+    dir.file_name() == Some(std::ffi::OsStr::new("deps"))
+}
+
+/// Whether `exe` is a cargo test harness rather than the deck: it lives in a
+/// `deps` directory AND its file stem ends in cargo's `-<16 hex digits>`
+/// metadata hash (`dot_agent_deck-3f…`). Both are required, so a real deck
+/// that merely sits in a directory called `deps` is not mistaken for one.
+/// Shared by [`crate::wrap`]'s wrapper rewrite and
+/// [`crate::enter_verified`]'s trampoline, which both need the deck cargo
+/// built beside a harness instead (issue #533, issue #1396).
+pub(crate) fn is_cargo_test_harness(exe: &Path) -> bool {
+    exe.parent().is_some_and(in_deps_dir)
+        && exe
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .and_then(|stem| stem.rsplit_once('-'))
+            .is_some_and(|(_, hash)| {
+                hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+            })
+}
+
 /// The file name step 2a and 2b look for: the crate's own package name plus the
 /// platform's executable suffix (`.exe` on Windows, empty elsewhere).
 ///
@@ -1668,9 +1692,11 @@ fn untrusted_writer(_path: &Path, _writers: &TrustedWriters) -> Option<String> {
     None
 }
 
-/// `gid`'s name for a message, or the number when it has none.
+/// `gid`'s name for a message, or the number when it has none. Also used
+/// outside this module by the strict config writer's folder check
+/// (`config::folder_mode_refusal`) and its tests.
 #[cfg(unix)]
-fn group_label(gid: u32) -> String {
+pub(crate) fn group_label(gid: u32) -> String {
     group_record(gid)
         .map(|(name, _)| format!("`{}`", String::from_utf8_lossy(&name)))
         .unwrap_or_else(|| gid.to_string())
@@ -1693,7 +1719,7 @@ fn private_group(uid: u32) -> Option<u32> {
         uid,
         &group,
         &members,
-        &accounts_with_primary_group(gid),
+        &accounts_with_primary_group(gid)?,
     )
     .then_some(gid)
 }
@@ -1730,9 +1756,14 @@ fn is_private_group(
 
 /// The uid of every account the account database enumerates whose primary
 /// group is `gid`. An account a directory service does not enumerate (LDAP or
-/// SSSD with enumeration off, the usual default) is not seen.
+/// SSSD with enumeration off, the usual default) is not seen. `None` when the
+/// scan fails part-way: `getpwent` answers null both at the end of the list
+/// and on an error, and only `errno` tells them apart, so a null with an
+/// `errno` other than none or `ENOENT` (which glibc's backends can leave at
+/// the end) is a failure, and a list cut short by one is not answered as
+/// though it were whole.
 #[cfg(unix)]
-fn accounts_with_primary_group(gid: u32) -> Vec<u32> {
+fn accounts_with_primary_group(gid: u32) -> Option<Vec<u32>> {
     // `getpwent` walks one process-wide cursor, so this crate's callers take
     // turns on it; nothing else in the crate enumerates accounts.
     static ENUMERATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -1742,20 +1773,39 @@ fn accounts_with_primary_group(gid: u32) -> Vec<u32> {
     let mut uids = Vec::new();
     // SAFETY: `setpwent`/`endpwent` take no arguments. Each non-null record
     // `getpwent` returns is valid until the next call, and is read before it.
-    unsafe {
+    let complete = unsafe {
         libc::setpwent();
-        loop {
+        let complete = loop {
+            clear_errno();
             let entry = libc::getpwent();
             if entry.is_null() {
-                break;
+                let errno = std::io::Error::last_os_error().raw_os_error();
+                break matches!(errno, None | Some(0) | Some(libc::ENOENT));
             }
             if (*entry).pw_gid == gid {
                 uids.push((*entry).pw_uid);
             }
-        }
+        };
         libc::endpwent();
-    }
-    uids
+        complete
+    };
+    complete.then_some(uids)
+}
+
+/// Set this thread's `errno` to 0, so a call that reports an error only
+/// through it can be told apart from one that succeeded.
+#[cfg(unix)]
+fn clear_errno() {
+    // SAFETY: each returns this thread's `errno`, which is writable.
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    unsafe {
+        *libc::__errno_location() = 0
+    };
+    // SAFETY: as above.
+    #[cfg(any(target_os = "macos", target_os = "ios", target_os = "freebsd"))]
+    unsafe {
+        *libc::__error() = 0
+    };
 }
 
 /// Run one `get*_r` lookup with a buffer that grows on `ERANGE`. `call` returns
@@ -1871,9 +1921,16 @@ fn group_record(gid: u32) -> Option<(Vec<u8>, Vec<Vec<u8>>)> {
         let mut members = Vec::new();
         let mut cursor = record.gr_mem;
         // SAFETY: `gr_mem` is a NULL-terminated array of C strings in `buf`.
+        // Its entries are read unaligned: macOS was seen to place the array at
+        // an address that is not a multiple of 8, and an aligned `buf` does
+        // not settle where in it the array goes.
         unsafe {
-            while !cursor.is_null() && !(*cursor).is_null() {
-                members.push(std::ffi::CStr::from_ptr(*cursor).to_bytes().to_vec());
+            while !cursor.is_null() {
+                let member = cursor.read_unaligned();
+                if member.is_null() {
+                    break;
+                }
+                members.push(std::ffi::CStr::from_ptr(member).to_bytes().to_vec());
                 cursor = cursor.add(1);
             }
         }
@@ -2587,6 +2644,24 @@ pub fn resolve_attach_socket_path() -> ResolvedEndpoint {
         )
     }
 }
+
+/// Issue #2531: where every test process's `DOT_AGENT_DECK_STATE_DIR` points
+/// from before `main`, so a test that opens a state store without choosing its
+/// own directory gets an error instead of the developer's real state directory.
+///
+/// Beneath `/dev/null`, a character device, so a `create_dir_all`, an `open`
+/// and a `stat` through it all fail with `ENOTDIR`: nothing can be created
+/// there, by the test or by another local user, and nothing is left behind.
+/// The same choice, and the same reasons, as the unreachable `XDG_RUNTIME_DIR`
+/// the test constructors already set (issue #1473).
+///
+/// Set by the lib unit tests' constructor (`src/test_isolation.rs`) and by
+/// `tests/common/child_lifetime_bound.rs`, which every integration-test crate
+/// that builds an agent registry or runs a daemon includes (linkage-check rule
+/// 10). Production code never reads it.
+#[cfg(unix)]
+#[doc(hidden)]
+pub const TEST_UNREACHABLE_STATE_DIR: &str = "/dev/null/dot-agent-deck-test-no-real-state";
 
 /// Per-user state directory (detached-daemon log, spawn mutex). Resolution
 /// order on Unix:

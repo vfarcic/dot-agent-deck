@@ -1,6 +1,6 @@
 ---
 name: dispatch-base
-description: 'Bring the base that every dispatched unit is cut from up to date before the first `dot-agent-deck dispatch` of a batch in this repo, and check the base `dispatch` reports afterwards. Fetches, fast-forwards `main` when there is no local work to move, and otherwise leaves the checkout alone and reports which precondition failed and how far `HEAD` is from `origin/main`. Use whenever you are about to run `dot-agent-deck dispatch` in this repo for any reason: an ad-hoc "start X as a separate line of work" in a dispatcher pane, `/issue-queue`, `/prd-queue`, `/pr-review-queue`, `/code-cleanup`, or any other skill that dispatches. Those skills point here instead of carrying their own copy.'
+description: 'Bring the base that every dispatched unit is cut from up to date before the first `dot-agent-deck dispatch` of a batch in this repo, check the base `dispatch` reports afterwards, and check the disk before every dispatch. Fetches, fast-forwards `main` when there is no local work to move, and otherwise leaves the checkout alone and reports which precondition failed and how far `HEAD` is from `origin/main`. Use whenever you are about to run `dot-agent-deck dispatch` in this repo for any reason: an ad-hoc "start X as a separate line of work" in a dispatcher pane, `/issue-queue`, `/prd-queue`, `/pr-review-queue`, `/code-cleanup`, or any other skill that dispatches. Those skills point here instead of carrying their own copy.'
 user-invocable: true
 ---
 
@@ -10,19 +10,17 @@ This is where the base step for **every** dispatch in this repo is defined: an a
 
 ## `HEAD` is the base, and nothing else is
 
-**`dispatch` has no base or branch option.** It resolves the caller's **`HEAD`** to a commit once, then runs `git worktree add <dir> -b agent/dispatch-<name> <that sha>` **in the caller's own working directory** (`resolve_dispatch_base` and `create_dispatch_worktree` in `src/dispatch.rs`, feeding `create_worktree_from` in `src/issue_dispatch_run.rs`), and reports that same sha in its `cut from <branch> at <sha>` reply. So whatever the dispatcher checkout has checked out at dispatch time is the base every unit inherits, and no flag overrides it.
+**`dispatch` has no base or branch option.** It resolves the caller's **`HEAD`** to a commit once, then runs `git worktree add <dir> -b agent/dispatch-<name> <that sha>` **in the caller's own working directory** (`resolve_dispatch_base` and `create_dispatch_worktree` in `src/dispatch.rs`, feeding `create_worktree_from` in `src/worktree.rs`), and reports that same sha in its `cut from <branch> at <sha>` reply. So whatever the dispatcher checkout has checked out at dispatch time is the base every unit inherits, and no flag overrides it.
 
 **Updating the local `main` ref while another branch is checked out changes nothing for a unit.** `git fetch origin main:main` and `git branch -f main origin/main` move a ref that `dispatch` never reads. Only what `HEAD` points at counts.
 
-**What getting that wrong cost, on 2026-10-10.** A dispatcher pane was asked to dispatch PRDs #1631, #1401 and #1258 while its checkout was on `prd/1487-shared-daemon-upgrade`. The agent ran `git fetch origin main:main`, took that as the base, and dispatched. All three units were cut from the feature branch, 19 commits behind `origin/main` and carrying one commit that was not on `main`; #1631's unit lacked #1617, the PR its PRD builds on, while its task said #1617 was present. All three were stopped, their worktrees and branches deleted, and the batch re-dispatched. `dispatch`'s own reply had said `cut from prd/1487-shared-daemon-upgrade at 0935e2a7`, which is why [step 4](#step-4--after-dispatch-read-the-base-dispatch-reports) exists.
-
-**What a stale `main` cost, on 2026-08-30.** Two units were dispatched from a local `main` at `820ba40`, six commits behind `origin/main` at `83d9bf3`. One of those six was `daf94f0`, the commit that introduces `desktop/`, and both units had been dispatched to work on the desktop app. They were cut from a tree with no `desktop/` directory, could not have done anything, and were re-dispatched after a pull with not one original commit between them. **A unit cannot discover this about itself.** It sees a valid checkout, finds the code its task names missing, and reasonably concludes that the *task* is stale rather than its base.
+**A unit cannot discover a wrong base about itself.** It sees a valid checkout, finds the code its task names missing, and reasonably concludes that the *task* is stale rather than its base. The two dispatches that cut units from a feature branch and from a stale `main` are recorded in [`docs/develop/dispatcher-mode.md`](../../../docs/develop/dispatcher-mode.md#incidents-behind-the-dispatch-skills-rules).
 
 ## When to run it
 
 **Once before the first dispatch of a batch, never between two.** A batch is every unit dispatched for one request: one ad-hoc ask, or one queue run. Updating mid-batch splits it across two bases, and the units already started keep the old one. A later, separate request is a new batch and runs this again.
 
-A dispatching skill may say otherwise for its own flow. `/issue-queue` re-runs it before every dispatch when its bug-fix units merge their own PRs, because there the loop itself moves `main` between dispatches; that exception, and why, is in its step 0.
+A dispatching skill may say otherwise for its own flow. `/issue-queue` re-runs it before every dispatch when its non-feature units merge their own PRs, because there the loop itself moves `main` between dispatches; that exception, and why, is in its step 0.
 
 **An ad-hoc run of dispatches ends the way the queue runs do.** Once every unit of the request has finished (its PR merged, closed or waiting for a person, or the unit stopped without one), follow [`code-cleanup`](../code-cleanup/SKILL.md)'s "At the end of a dispatch run": it dispatches the cleanup modes that are due, starting with a second pass of this skill, since the run's merges have moved `origin/main`. The runner can skip it; that section says when.
 
@@ -58,7 +56,7 @@ When step 3 declines to move, the base is `HEAD` as step 1 left it: record `git 
 **When the base cannot be brought up to date, do not touch the checkout.** Three of the four cases below are precondition failures and the fourth is the merge itself refusing. Say which one it was, with the distance from `origin/main`, in these terms:
 
 - **Tracked changes present**: name the files. They are invisible to the units either way: a unit's copy is made from the last commit ([`docs/dispatcher-mode.md`](../../../docs/dispatcher-mode.md)), so uncommitted work never reaches one. Committing or stashing is the user's to do, not yours. **Untracked files are deliberately not a blocker**, which is why `--untracked-files=no` is in step 1: a fast-forward that would clobber one fails cleanly by itself, and counting them would refuse on nearly every real checkout.
-- **`HEAD` is not `main`**: every unit is cut from *that* branch and carries its unmerged work into every PR the batch produces. Name the branch and its distance from `origin/main`. This is the sharpest of the four, because nothing about it looks wrong: a feature branch dispatches exactly as smoothly as `main` does. It is the 2026-10-10 case above.
+- **`HEAD` is not `main`**: every unit is cut from *that* branch and carries its unmerged work into every PR the batch produces. Name the branch and its distance from `origin/main`. This is the sharpest of the four, because nothing about it looks wrong: a feature branch dispatches exactly as smoothly as `main` does. It is how three units were once cut from a feature branch ([the incident](../../../docs/develop/dispatcher-mode.md#incidents-behind-the-dispatch-skills-rules)).
 - **`HEAD` is ahead of `origin/main`**: there is nothing to fast-forward *to*, and the commits that put it ahead are inherited by every unit's branch and turn up in every unit's PR. Report the count; pushing or moving is the user's call.
 - **The merge command itself fails although every precondition passed**: a fast-forward that would clobber a file `origin/main` newly tracks is the concrete case. Report the git error and do not dispatch. **Decide on the exit status, never on the output**: git writes `Updating <old>..<new>` to stdout and the refusal to stderr, so captured output of a refusal can end in that line, *after* `Aborting`, reading exactly like a successful fast-forward. `--ff-only` never partially applies, so the checkout is unchanged and there is nothing to undo.
 
@@ -98,6 +96,35 @@ git reflog show --format='%h %gs' "$branch" | tail -1          # "<sha> branch: 
 On a build older than the fix for issue #1643, the clause was a probe of `HEAD` read just before a `git worktree add` that read `HEAD` again, so the two could differ if `HEAD` moved in between; the reflog sha is the base there. A current build cuts the worktree from the sha it reports, so the clause is the base.
 
 Catching it here costs one stopped unit, before the unit has spent any time working from the wrong tree.
+
+## Before each dispatch, check the disk
+
+**This step runs before every dispatch, not once per batch** like the base step above (#2114, Q7). Every unit builds its own multi-GB `target/` tree, so a dispatching skill or an ad-hoc dispatch runs it each time; `/issue-queue`, `/prd-queue`, `/pr-review-queue` and `/code-cleanup` point here.
+
+**Keep the review reports first.** `/verify-pr` writes its report to `target/verify-pr/pr-<n>-report.md` inside the unit's worktree, the tree this sweep and a worktree removal both delete. Copy every such report out of the trees before either, into this checkout's gitignored `.dot-agent-deck/verify-pr/`:
+
+```bash
+mkdir -p .dot-agent-deck/verify-pr
+git worktree list --porcelain | sed -n 's/^worktree //p' | while read -r w; do
+  for f in "$w"/target/verify-pr/*.md; do
+    [ -e "$f" ] || continue   # no report in this tree
+    cp "$f" ".dot-agent-deck/verify-pr/$(basename "$w")-$(basename "$f")"
+  done
+done
+```
+
+Each copy is named after its worktree and overwritten on every run, so a re-verified PR's newer report replaces the older one, and a failed copy prints its error rather than passing silently.
+
+**Sweep idle build trees: `cargo xtask clean-targets --apply --min-idle 120 --min-size 60`** (issue #2107), from the checkout you dispatch from. It deletes the `target/` of any worktree of this repository that is at least 60 GiB and that nothing has written to for two hours, and keeps any tree a process holds or a build is running in; the worktree, its branch and its uncommitted work are untouched, so it needs no confirmation. Say in your progress what it deleted. It runs whether or not the disk is short, because a tree grows without bound otherwise: one reached 319 GB on the box while no filesystem was near full. [`docs/develop/target-cleanup.md`](../../../docs/develop/target-cleanup.md) has its checks and why these thresholds.
+
+**A finished unit's worktree is NOT reclaimed automatically — check `df -h /` before each dispatch, and ACT on what it says.** Measured 2026-09-19 on a 914G disk: a 13-unit loop at parallelism 3 reached **46G free (95%)** with **292G held by five finished units' `target/` trees**, while only three units were actually running.
+
+**The threshold is one unit's worth of headroom, and on this repo that is ~90G** — the largest `target/` observed in that loop was 108G and the median around 70G. So:
+
+- **Below ~100G free: do not dispatch.** Reclaim first, starting with `cargo xtask clean-targets --apply`, which deletes every idle tree whatever its size (default `--min-idle` 30 minutes), then `df -h /` again; it needs no confirmation for the same reason as the sweep above. Starting a build into that is what produces CLAUDE.md rule 14's misleading `linking with 'cc' failed` or `SIGKILL` on `rustc`, and the unit blames its own issue rather than the disk.
+- **If that is not enough, reclaim by removing FINISHED units' worktrees**, which is safe and reversible: `git worktree remove` keeps the branch, so an open PR is untouched. Verify first, per worktree, that `git rev-list --count origin/<branch>..<branch>` is `0` and `git status --porcelain` is empty, untracked files included — then nothing exists locally that is not already pushed. `git worktree remove` also deletes ignored files, so check that nothing ignored outside `target/` is still needed (`git status --porcelain --ignored`, a unit's `.dot-agent-deck/` notes above all), and that a review unit's report has been read (it is in `.dot-agent-deck/verify-pr/` after the copy above).
+- **It is the runner's call.** Removing a worktree is a deletion on their box; show them the list with sizes and the verification above, and ask. If they decline, **pause the dispatching rather than dispatching into the pressure**, and say that is what you are doing.
+- `cargo xtask clean-e2e-tmp --apply` reclaims e2e temp roots too, but that is typically single-digit GB and will not by itself clear a unit's worth.
 
 ## Report the base as a distance from `origin/main`
 

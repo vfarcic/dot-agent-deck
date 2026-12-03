@@ -1,4 +1,3 @@
-use std::collections::HashSet;
 use std::path::Path;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -494,6 +493,12 @@ pub struct DesktopConnection {
     /// the wire, like [`Self::build_stamp_mismatch_only`]: the dialog branches
     /// on it to decide whether a control EXISTS.
     pub listing_options: bool,
+    /// PRD #2557: whether the deck's daemon advertises `fleet-view`, so the
+    /// dashboard may offer its Fleet mode (behind the experimental flag) and
+    /// the webview may list, request and act on fleet views. `false` for an
+    /// older daemon and a deck that is not answering. Always on the wire, like
+    /// [`Self::listing_options`].
+    pub fleet_view: bool,
     /// Whether to offer **Upgrade** for this deck (PRD #1487 D8), from
     /// `daemon_upgrade::upgrade_offer` over the handshake's daemon version —
     /// the one place the newer-only rule lives, so the webview never compares
@@ -877,7 +882,7 @@ pub struct DesktopAgent {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt_keys: Option<DesktopPromptKeys>,
     /// Issue #1496: the authoring kind this agent was started as —
-    /// `dispatcher`, `schedule` or `schedule-issues` — **as the daemon recorded
+    /// `dispatcher` or `schedule` — **as the daemon recorded
     /// it** (`AgentRecord::authoring_kind`), whichever client started it. The
     /// dashboard's kind filter reads it: an authoring agent is otherwise an
     /// ordinary dashboard pane, with nothing in `tab` to tell it apart.
@@ -1456,9 +1461,9 @@ pub enum DesktopAction {
         display_name: Option<String>,
         rows: Option<u16>,
         cols: Option<u16>,
-        /// PRD #1223 M7: start an AUTHORING agent — the TUI's `schedule`,
-        /// `schedule: issues` or `dispatcher` option — whose seed the deck
-        /// composes and delivers once the agent is ready. Absent is a plain
+        /// PRD #1223 M7: start an AUTHORING agent — the TUI's `schedule` or
+        /// `dispatcher` option — whose seed the deck composes and delivers
+        /// once the agent is ready. Absent is a plain
         /// agent, byte for byte what this action sent before.
         ///
         /// The crate's own closed enum rather than a string, so a kind this
@@ -1473,10 +1478,9 @@ pub enum DesktopAction {
     /// form's Name as the run's title, and every role run with the command its
     /// project config gives it — on the deck, which reads the config there.
     ///
-    /// Not [`Self::ActivateOrchestration`], which is the Runs screen's launch and keeps
-    /// its own form rules (desktop profile commands, no Pi coordinator). The
-    /// two share the daemon verbs and the bridge's rollback
-    /// and coordinator-delivery machinery, and none of those form rules.
+    /// [`Self::ActivateOrchestration`] is the Runs screen's launch of the same
+    /// thing: since issue #824 it too runs the configured commands, and differs
+    /// only in taking the selected deck when it names none.
     StartOrchestration {
         /// The target deck's wire id, required for [`Self::StartAgent`]'s
         /// reason.
@@ -1522,11 +1526,6 @@ pub enum DesktopAction {
         /// basename and an empty orchestration name is derived from that
         /// basename (PRD #220).
         cwd: String,
-        /// The coordinator's task, which may be empty (issue #1044): the
-        /// daemon then composes the context without a task section and the
-        /// coordinator waits for the user's instructions, as under the TUI.
-        task_prompt: String,
-        roles: Vec<OrchestrationRoleInput>,
         rows: Option<u16>,
         cols: Option<u16>,
         /// The `configRevision` the webview last resolved against, echoed
@@ -1652,15 +1651,6 @@ pub struct WorktreeCloseReport {
     /// recorded worktree, whatever its state. `null` means offer no such
     /// choice, which is what an older deck always gets.
     pub keep_worktree: Option<String>,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct OrchestrationRoleInput {
-    pub role: String,
-    pub command: String,
-    #[serde(default)]
-    pub start: bool,
 }
 
 /// What `desktop_run_action` rejects with (PRD #1223 audit F6).
@@ -1864,8 +1854,8 @@ pub enum TerminalState {
 // exists to establish — the daemon owns canonical identity — because the
 // desktop stores these values and later sends them back: `path` becomes
 // `PrepareOrchestration.cwd` and every `StartAgent.cwd`, an orchestration `name`
-// becomes `ActivateOrchestration.name`, a role `name` becomes the requested role and
-// the pane's `display_name`, and `config_revision` is echoed back so a config
+// becomes `ActivateOrchestration.name`, a role `name` becomes the pane's
+// `display_name`, and `config_revision` is echoed back so a config
 // edited under the picker is refused. Two concrete failures followed:
 //
 // * **Truncation, strictly inside the wire bounds.** `safe_message` cuts at
@@ -1977,9 +1967,8 @@ pub struct DesktopOrchestration {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DesktopOrchestrationRole {
-    /// **Verbatim** — `order_orchestration_roles` matches the requested roles against
-    /// these by exact name, and the name becomes the pane's `display_name` and
-    /// its `TabMembership.role_name`.
+    /// **Verbatim** — the name the deck gives the role's pane as its
+    /// `display_name` and its `TabMembership.role_name`.
     pub name: String,
     /// [`Self::name`] made safe to render.
     pub display_name: String,
@@ -2207,8 +2196,6 @@ pub enum DesktopNewAgentOptions {
         default_dir: Option<String>,
         /// The agent registry the DECK was built with, in its order.
         agents: Vec<DesktopAgentOption>,
-        /// The deck's own experimental flag.
-        experimental: bool,
         /// The authoring kinds the deck can compose a seed for.
         authoring_kinds: Vec<String>,
         /// This deck's last New agent form command, plain or authoring: the
@@ -2291,10 +2278,11 @@ pub(crate) fn desktop_agent_registry() -> Vec<DesktopAgentOption> {
 pub struct DesktopFeatures {
     pub show_deck: bool,
     pub show_projects: bool,
-    pub show_prompts: bool,
     pub show_orchestrations: bool,
     pub show_agent_profiles: bool,
     pub show_agent_details: bool,
+    /// PRD #2557 — the overview's Fleet mode, the dispatcher's composed view.
+    pub show_fleet_view: bool,
 }
 
 impl DesktopFeatures {
@@ -2305,10 +2293,10 @@ impl DesktopFeatures {
         Self {
             show_deck: features::show_desktop_deck(),
             show_projects: features::show_desktop_projects(),
-            show_prompts: features::show_desktop_prompts(),
             show_orchestrations: features::show_desktop_orchestrations(),
             show_agent_profiles: features::show_desktop_agent_profiles(),
             show_agent_details: features::show_desktop_agent_details(),
+            show_fleet_view: features::show_desktop_fleet_view(),
         }
     }
 }
@@ -2933,6 +2921,788 @@ impl Default for AppliedSelection {
 /// describing.
 static APPLIED_SELECTION: std::sync::RwLock<Option<AppliedSelection>> =
     std::sync::RwLock::new(None);
+
+/// PRD #2557: one deck's fleet views, as the webview reads them
+/// (`fleet_views_list` and the `desktop://fleet-views` push). Everything is
+/// the daemon's: the dispatchers it lists, each one's latest view exactly as
+/// the dispatcher sent it, the deck's own facts for the references the view
+/// names, and the controls the user pressed. The desktop decides nothing
+/// about any of it (CLAUDE.md rule 18), but it admits only what the deck's
+/// own rules allow ([`FleetViewsDto::admit`]): a daemon that is buggy, older
+/// or hostile cannot hand the webview what the daemon itself would refuse.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FleetViewsDto {
+    pub deck_id: String,
+    pub dispatchers: Vec<FleetDispatcherDto>,
+    /// The panes of the live agents that belong to no dispatcher.
+    pub unowned_agents: Vec<String>,
+    /// Issue #2616 (audit round 2, N1): the daemon process whose `Hello`
+    /// answered on this listing's own connection, as [`DesktopAgent::incarnation`]
+    /// is for an agent listing. The webview keys each dispatcher's message
+    /// field by it and sends the message bound to it, so a restarted daemon
+    /// that numbers another dispatcher with the same pane and agent id
+    /// inherits no draft and is sent nothing. Absent from a daemon that names
+    /// no process, whose messages are then refused.
+    #[serde(skip_serializing_if = "Incarnation::is_unnamed")]
+    pub incarnation: Incarnation,
+    /// Issue #2620 (PR #2639 review): whether this deck's daemon advertises
+    /// `typed-presses`, so a PromptButton press is typed into the
+    /// dispatcher's input box (or handed to its integration) rather than
+    /// posted to its inbox. Only then does the webview refuse a button whose
+    /// text would start with `/`, `!` or `#`; against an older daemon the
+    /// press goes the inbox way, framed as a message, as it did before.
+    /// Absent (false) from an older daemon.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub typed_presses: bool,
+}
+
+/// PRD #2557: one dispatcher's row of a [`FleetViewsDto`].
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FleetDispatcherDto {
+    pub dispatcher_pane_id: String,
+    pub agent_id: String,
+    pub name: String,
+    pub status: String,
+    pub view: Option<FleetViewSnapshotDto>,
+    /// Why the desktop did not pass this dispatcher's view on: its messages
+    /// fail the deck's own validator here, so `view` is `null`. Short and
+    /// bounded; the webview shows it on the dispatcher's line.
+    pub refused: Option<String>,
+    /// The deck's facts for every DeckRef and AgentRef the view names, keyed
+    /// by component id ([`fleet_checked_ref`]).
+    pub checked_refs: std::collections::BTreeMap<String, serde_json::Value>,
+    pub asked_at: Option<String>,
+    pub not_answering: bool,
+    pub deliveries: Vec<FleetDeliveryDto>,
+}
+
+/// PRD #2557: a stored view: its revision, when the deck accepted it, and the
+/// A2UI messages exactly as the dispatcher sent them.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FleetViewSnapshotDto {
+    pub revision: u64,
+    /// The view's identity: a control names it, so a press acts only on
+    /// the view it was made in.
+    pub view_id: String,
+    pub composed_at: String,
+    pub messages: serde_json::Value,
+}
+
+/// PRD #2557: one control the user pressed, and where its text is now.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FleetDeliveryDto {
+    pub request_id: String,
+    pub source_component_id: String,
+    pub text: String,
+    pub sent_at: String,
+    /// `queued`, `delivered`, `uncertain` or `not_delivered`.
+    pub state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    pub message_id: String,
+    /// The revision of the view the control was pressed in. A message from
+    /// the "Message the dispatcher" field (issue #2616) has
+    /// `sourceComponentId` [`dot_agent_deck::fleet_view_store::MESSAGE_SOURCE_ID`],
+    /// which no component of a view may have, and the revision shown when it
+    /// was sent.
+    pub revision: u64,
+    /// Issue #2620: how the press reached the dispatcher (`typed`, `native`
+    /// or `inbox`); absent for a press made with an inbox verb.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub route: Option<String>,
+    /// Issue #2620 (ruling 1): on the inbox route, why the press was not
+    /// typed or handed to the dispatcher's integration
+    /// (`integration_outdated`, `integration_not_connected`,
+    /// `no_input_signal`, `screen_not_recognised`), as the daemon spells it.
+    /// A word this build does not know reads `unknown`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inbox_reason: Option<String>,
+    /// Issue #2620: the typed or native route's state (`waiting`, `typing`,
+    /// `delivered`, `unconfirmed`, `failed`, `cancelled`), why it waits, and
+    /// why it failed, as the daemon spells them. A word this build does not
+    /// know reads `unknown`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub typed_state: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wait_reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fail_reason: Option<String>,
+    /// Issue #2620: exactly what is typed, or handed to the dispatcher's
+    /// integration: the shown text and the line asking for an updated view.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub typed_text: Option<String>,
+}
+
+/// Issue #2620: a typed-delivery word as the daemon spells it on the wire
+/// (`agent_busy`), or `unknown` for one an older build of this crate decoded
+/// as unknown.
+fn typed_word<T: Serialize>(value: &Option<T>) -> Option<String> {
+    value.as_ref().map(|value| {
+        serde_json::to_value(value)
+            .ok()
+            .and_then(|value| value.as_str().map(str::to_string))
+            .unwrap_or_else(|| "unknown".to_string())
+    })
+}
+
+/// Issue #2620 (review D1): [`TypedPressStatusDto::outcome`] when the deck
+/// took the press: Check again settles it as sent.
+pub const TYPED_STATUS_ACCEPTED: &str = "accepted";
+/// The deck refused the press: nothing was sent.
+pub const TYPED_STATUS_REFUSED: &str = "refused";
+/// The deck holds no answer for the press: it never took it, or it no
+/// longer remembers it, so whether it was sent cannot be told.
+pub const TYPED_STATUS_UNKNOWN: &str = "unknown";
+/// The deck restarted since the press: what it knew of it is gone.
+pub const TYPED_STATUS_RESTARTED: &str = "restarted";
+/// The deck's daemon cannot be asked about a press (it predates typed
+/// presses).
+pub const TYPED_STATUS_UNSUPPORTED: &str = "unsupported";
+
+/// Issue #2620 (review D1): what Check again learned about one press, by
+/// its request id, from a lookup that sends nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TypedPressStatusDto {
+    /// One of the `TYPED_STATUS_*` words.
+    pub outcome: String,
+    /// The deck's reason for a refusal.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// The press's typed state now, as the daemon spells it, when the deck
+    /// still holds its delivery.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub typed_state: Option<String>,
+}
+
+impl TypedPressStatusDto {
+    /// An answer that is only its outcome.
+    pub fn outcome(outcome: &str) -> Self {
+        TypedPressStatusDto {
+            outcome: outcome.to_string(),
+            message: None,
+            typed_state: None,
+        }
+    }
+
+    /// The daemon's answer to `typed-press-status`.
+    pub fn from_result(result: &dot_agent_deck::typed_delivery::TypedPressResult) -> Self {
+        use dot_agent_deck::typed_delivery::{OUTCOME_ACCEPTED, OUTCOME_REFUSED};
+        let outcome = match result.outcome.as_str() {
+            OUTCOME_ACCEPTED => TYPED_STATUS_ACCEPTED,
+            OUTCOME_REFUSED => TYPED_STATUS_REFUSED,
+            _ => TYPED_STATUS_UNKNOWN,
+        };
+        TypedPressStatusDto {
+            outcome: outcome.to_string(),
+            message: (outcome == TYPED_STATUS_REFUSED)
+                .then(|| result.message.clone().map(safe_message))
+                .flatten(),
+            typed_state: typed_word(&result.state),
+        }
+    }
+}
+
+/// PRD #2557: the daemon's answer to `request_fleet_view`.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FleetViewRequestDto {
+    pub asked: bool,
+    pub asked_at: Option<String>,
+}
+
+/// A daemon timestamp as the RFC 3339 text its own serializer writes, so this
+/// crate needs no date library of its own.
+fn rfc3339<T: Serialize>(at: &T) -> String {
+    serde_json::to_value(at)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+/// PRD #2557 (review of 2026-11-28, round 6, B1/S1): the most dispatchers
+/// one listing passes to the webview (`FLEET_LIMITS.dispatchers`).
+const FLEET_MAX_DISPATCHERS: usize = 64;
+/// The most agents with no dispatcher one listing names
+/// (`FLEET_LIMITS.unownedAgents`).
+const FLEET_MAX_UNOWNED_AGENTS: usize = 1000;
+/// A view id's length: the daemon mints `<agent id>-<revision>-<16 hex>`.
+const FLEET_MAX_VIEW_ID_CHARS: usize = 128;
+/// A dispatcher's name, as the webview's `DISPLAY_LIMITS.name` draws it.
+const FLEET_MAX_NAME_CHARS: usize = 128;
+/// The refusal note on a dispatcher's line.
+const FLEET_MAX_REFUSED_CHARS: usize = 300;
+/// A delivery's `detail`, and any text inside a deck-checked fact.
+const FLEET_MAX_FACT_TEXT_CHARS: usize = dot_agent_deck::fleet_view::MAX_TEXT_CHARS;
+/// The items of a list inside a deck-checked fact (a reference's labels).
+const FLEET_MAX_FACT_LIST: usize = 100;
+/// The delivery states the daemon names; any other reads `unknown`.
+const FLEET_DELIVERY_STATES: &[&str] = &["queued", "delivered", "uncertain", "not_delivered"];
+
+/// `text` cut to `max` characters, the last of them `…` when it was cut.
+fn fleet_clamp(text: &str, max: usize) -> String {
+    let mut chars = text.chars();
+    let head: String = chars.by_ref().take(max).collect();
+    if chars.next().is_none() {
+        return head;
+    }
+    let mut cut: String = head.chars().take(max.saturating_sub(1)).collect();
+    cut.push('…');
+    cut
+}
+
+/// A daemon id the webview keys rows by or sends back: 1 to `max` letters,
+/// digits, `-`, `_`, `.` or `:` — the request-id rule the daemon applies to
+/// a control's `request_id`.
+fn fleet_token(id: &str, max: usize) -> bool {
+    !id.is_empty()
+        && id.len() <= max
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b':'))
+}
+
+/// The inbox message id a daemon answers a Fleet control press with, as the
+/// webview receives it: the same rule a delivery's `message_id` meets in
+/// [`FleetViewsDto::admit`], and empty otherwise, so a reply from a daemon
+/// that let a 2 MiB id through costs the webview nothing (round 9 of the
+/// 2026-11-28 review, N2).
+pub(crate) fn fleet_reply_message_id(id: String) -> String {
+    if fleet_token(&id, dot_agent_deck::fleet_view_store::MAX_REQUEST_ID_BYTES) {
+        id
+    } else {
+        String::new()
+    }
+}
+
+/// Every string in `value` cut to [`FLEET_MAX_FACT_TEXT_CHARS`], every list
+/// to [`FLEET_MAX_FACT_LIST`] items, every object to as many keys; nested no
+/// deeper than a checked fact is.
+fn fleet_bound_fact(value: serde_json::Value, depth: usize) -> serde_json::Value {
+    use serde_json::Value;
+    if depth > 6 {
+        return Value::Null;
+    }
+    match value {
+        Value::String(text) => Value::String(fleet_clamp(&text, FLEET_MAX_FACT_TEXT_CHARS)),
+        Value::Array(items) => Value::Array(
+            items
+                .into_iter()
+                .take(FLEET_MAX_FACT_LIST)
+                .map(|item| fleet_bound_fact(item, depth + 1))
+                .collect(),
+        ),
+        Value::Object(fields) => Value::Object(
+            fields
+                .into_iter()
+                .take(FLEET_MAX_FACT_LIST)
+                .map(|(key, item)| {
+                    (
+                        fleet_clamp(&key, dot_agent_deck::fleet_view::MAX_ID_CHARS),
+                        fleet_bound_fact(item, depth + 1),
+                    )
+                })
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+/// Issue #2616: the component type the desktop puts in place of a component
+/// its own catalog does not know. It is the deck's own, not the view's: it
+/// carries no property of the view but its id (and `weight`), and the
+/// webview draws it as [`FLEET_PLACEHOLDER_TEXT`] and nothing else.
+pub(crate) const FLEET_PLACEHOLDER_COMPONENT: &str = "NeedsNewerApp";
+/// What the placeholder says, and what it is validated as.
+pub(crate) const FLEET_PLACEHOLDER_TEXT: &str = "This part needs a newer version of the app.";
+
+/// What [`fleet_tolerate`] made of a view.
+#[derive(Debug, Clone, PartialEq)]
+struct FleetTolerated {
+    /// The messages the webview gets.
+    shown: serde_json::Value,
+    /// The same messages with every placeholder written as the `Text` it
+    /// draws, for the deck's validator; `None` when `shown` holds no
+    /// placeholder, and so is itself what is validated.
+    checked: Option<serde_json::Value>,
+}
+
+/// Issue #2616: a view composed against a newer catalog than this app's,
+/// made into one this app's catalog describes, before the deck's validator
+/// checks it ([`fleet_view_refusal`]):
+///
+/// - a property a known component does not take is dropped, not refused;
+/// - a component of a type this catalog does not know becomes a
+///   [`FLEET_PLACEHOLDER_COMPONENT`] keeping only its id and `weight`, and
+///   what only it reached (its children, and their data-model values) is
+///   left out, since this app cannot know which of its properties named
+///   children.
+///
+/// Everything else passes through unchanged, so a required property a known
+/// component lacks, or a value of the wrong type, is still refused, and the
+/// result is drawn only if the validator accepts it: nothing outside this
+/// app's catalog is drawn.
+fn fleet_tolerate(messages: serde_json::Value) -> FleetTolerated {
+    use dot_agent_deck::fleet_view::{COMPOSED_AT_PATH, component};
+    use serde_json::{Map, Value};
+    let Value::Array(mut list) = messages else {
+        return FleetTolerated {
+            shown: messages,
+            checked: None,
+        };
+    };
+    let mut placeheld = false;
+    for message in &mut list {
+        let Some(Value::Array(components)) = message
+            .get_mut("updateComponents")
+            .and_then(|body| body.get_mut("components"))
+        else {
+            continue;
+        };
+        for item in components.iter_mut() {
+            let Value::Object(fields) = item else {
+                continue;
+            };
+            let Some(kind) = fields.get("component").and_then(Value::as_str) else {
+                continue;
+            };
+            match component(kind) {
+                Some(def) => {
+                    fields.retain(|name, _| name == "id" || name == "component" || def.takes(name))
+                }
+                None => {
+                    let Some(Value::String(id)) = fields.get("id") else {
+                        continue;
+                    };
+                    let mut placeholder = Map::new();
+                    placeholder.insert("id".into(), Value::String(id.clone()));
+                    placeholder.insert(
+                        "component".into(),
+                        Value::String(FLEET_PLACEHOLDER_COMPONENT.into()),
+                    );
+                    if let Some(weight) = fields.get("weight").filter(|w| w.is_number()) {
+                        placeholder.insert("weight".into(), weight.clone());
+                    }
+                    placeheld = true;
+                    *fields = placeholder;
+                }
+            }
+        }
+    }
+    if !placeheld {
+        return FleetTolerated {
+            shown: Value::Array(list),
+            checked: None,
+        };
+    }
+    // What is still reachable from `root` once the placeholders hold no
+    // children, and the data-model paths its inputs bind.
+    let mut children: std::collections::HashMap<String, Vec<String>> = Default::default();
+    let mut paths: std::collections::HashMap<String, Vec<String>> = Default::default();
+    for message in &list {
+        let Some(Value::Array(components)) = message
+            .get("updateComponents")
+            .and_then(|body| body.get("components"))
+        else {
+            continue;
+        };
+        for fields in components.iter().filter_map(Value::as_object) {
+            let (Some(id), Some(def)) = (
+                fields.get("id").and_then(Value::as_str),
+                fields
+                    .get("component")
+                    .and_then(Value::as_str)
+                    .and_then(component),
+            ) else {
+                continue;
+            };
+            children
+                .entry(id.to_string())
+                .or_default()
+                .extend(def.child_ids(fields).into_iter().map(str::to_string));
+            for (name, value) in fields {
+                if def.is_path_prop(name)
+                    && let Some(path) = value.as_str()
+                {
+                    paths
+                        .entry(id.to_string())
+                        .or_default()
+                        .push(path.to_string());
+                }
+            }
+        }
+    }
+    let mut reached = std::collections::HashSet::new();
+    let mut queue = vec!["root".to_string()];
+    while let Some(id) = queue.pop() {
+        if reached.insert(id.clone())
+            && let Some(kids) = children.get(&id)
+        {
+            queue.extend(kids.iter().cloned());
+        }
+    }
+    let mut bound: std::collections::HashSet<String> = reached
+        .iter()
+        .filter_map(|id| paths.get(id))
+        .flatten()
+        .cloned()
+        .collect();
+    bound.insert(COMPOSED_AT_PATH.to_string());
+    list.retain_mut(|message| {
+        if let Some(Value::Array(components)) = message
+            .get_mut("updateComponents")
+            .and_then(|body| body.get_mut("components"))
+        {
+            components.retain(|item| {
+                item.get("id")
+                    .and_then(Value::as_str)
+                    .is_none_or(|id| reached.contains(id))
+            });
+        }
+        match message
+            .get("updateDataModel")
+            .and_then(|body| body.get("path"))
+            .and_then(Value::as_str)
+        {
+            Some(path) => bound.contains(path),
+            None => true,
+        }
+    });
+    let shown = Value::Array(list);
+    let mut checked = shown.clone();
+    if let Value::Array(list) = &mut checked {
+        for message in list {
+            let Some(Value::Array(components)) = message
+                .get_mut("updateComponents")
+                .and_then(|body| body.get_mut("components"))
+            else {
+                continue;
+            };
+            for item in components.iter_mut() {
+                if let Value::Object(fields) = item
+                    && fields.get("component").and_then(Value::as_str)
+                        == Some(FLEET_PLACEHOLDER_COMPONENT)
+                {
+                    fields.insert("component".into(), Value::String("Text".into()));
+                    fields.insert("text".into(), Value::String(FLEET_PLACEHOLDER_TEXT.into()));
+                }
+            }
+        }
+    }
+    FleetTolerated {
+        shown,
+        checked: Some(checked),
+    }
+}
+
+/// A writer that holds at most `cap` bytes and fails past them, so a view
+/// that cannot be a valid one costs no more than the bound to find out.
+struct CappedBytes {
+    bytes: Vec<u8>,
+    cap: usize,
+}
+
+impl std::io::Write for CappedBytes {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.bytes.len() + buf.len() > self.cap {
+            return Err(std::io::Error::other("past the view bound"));
+        }
+        self.bytes.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Why `messages` is not a view the deck accepts, by the deck's own
+/// validator ([`dot_agent_deck::fleet_view::validate_view`]): the first
+/// reason, bounded; `None` when it passes.
+fn fleet_view_refusal(messages: &serde_json::Value) -> Option<String> {
+    use dot_agent_deck::fleet_view::{MAX_VIEW_BYTES, validate_view};
+    let mut bytes = CappedBytes {
+        bytes: Vec::new(),
+        cap: MAX_VIEW_BYTES,
+    };
+    if serde_json::to_writer(&mut bytes, messages).is_err() {
+        return Some(format!(
+            "the view is larger than {} KiB",
+            MAX_VIEW_BYTES / 1024
+        ));
+    }
+    match validate_view(&bytes.bytes) {
+        Ok(_) => None,
+        Err(refusals) => Some(fleet_clamp(
+            &refusals
+                .first()
+                .map(ToString::to_string)
+                .unwrap_or_else(|| "it is not a view the deck accepts".into()),
+            FLEET_MAX_REFUSED_CHARS,
+        )),
+    }
+}
+
+impl FleetViewsDto {
+    pub(crate) fn new(
+        endpoint: &Endpoint,
+        list: dot_agent_deck::fleet_view_store::FleetViewList,
+        incarnation: Incarnation,
+        typed_presses: bool,
+    ) -> Self {
+        Self {
+            incarnation,
+            typed_presses,
+            ..Self::admit(deck_wire_id(endpoint), list)
+        }
+    }
+
+    /// PRD #2557 (review of 2026-11-28, round 6, B1/S1): the one boundary a
+    /// listing crosses into the webview. Each view is checked again by the
+    /// daemon's own validator and passed on only when it passes; every other
+    /// string is held to the bound the daemon mints or stores it within, or
+    /// mapped to a known word. A dispatcher or delivery whose identity is
+    /// not one the deck mints is left out, since the webview keys and sends
+    /// by it.
+    pub(crate) fn admit(
+        deck_id: String,
+        list: dot_agent_deck::fleet_view_store::FleetViewList,
+    ) -> Self {
+        Self {
+            deck_id,
+            dispatchers: list
+                .dispatchers
+                .into_iter()
+                .filter_map(FleetDispatcherDto::admit)
+                .take(FLEET_MAX_DISPATCHERS)
+                .collect(),
+            unowned_agents: list
+                .unowned_agents
+                .into_iter()
+                .filter(|pane| dot_agent_deck::agent_pty::is_valid_pane_id_env(pane))
+                .take(FLEET_MAX_UNOWNED_AGENTS)
+                .collect(),
+            incarnation: Incarnation::UNNAMED,
+            typed_presses: false,
+        }
+    }
+}
+
+impl FleetDispatcherDto {
+    /// One dispatcher's row as [`FleetViewsDto::admit`] passes it on, or
+    /// `None` when its pane or agent id is not one the deck mints.
+    fn admit(row: dot_agent_deck::fleet_view_store::FleetDispatcher) -> Option<Self> {
+        use dot_agent_deck::fleet_view::{MAX_COMPONENTS, MAX_SENT_TEXT_CHARS, valid_id};
+        use dot_agent_deck::fleet_view_store::{MAX_DELIVERIES, MAX_REQUEST_ID_BYTES};
+        if !dot_agent_deck::agent_pty::is_valid_pane_id_env(&row.dispatcher_pane_id)
+            || !fleet_token(&row.agent_id, MAX_REQUEST_ID_BYTES)
+        {
+            return None;
+        }
+        let (view, refused) = match row.view {
+            None => (None, None),
+            Some(view) if !fleet_token(&view.view_id, FLEET_MAX_VIEW_ID_CHARS) => (
+                None,
+                Some("its identity is not one the deck gives a view".to_string()),
+            ),
+            Some(view) => {
+                let tolerated = fleet_tolerate(view.messages);
+                match fleet_view_refusal(tolerated.checked.as_ref().unwrap_or(&tolerated.shown)) {
+                    Some(reason) => (None, Some(reason)),
+                    None => (
+                        Some(FleetViewSnapshotDto {
+                            revision: view.revision,
+                            view_id: view.view_id,
+                            composed_at: rfc3339(&view.composed_at),
+                            messages: tolerated.shown,
+                        }),
+                        None,
+                    ),
+                }
+            }
+        };
+        let checked_refs = if view.is_some() {
+            row.checked_refs
+                .into_iter()
+                .filter(|(id, _)| valid_id(id))
+                .take(MAX_COMPONENTS)
+                .map(|(id, fact)| (id, fleet_bound_fact(fleet_checked_ref(fact), 0)))
+                .collect()
+        } else {
+            std::collections::BTreeMap::new()
+        };
+        let skip = row.deliveries.len().saturating_sub(MAX_DELIVERIES);
+        Some(Self {
+            dispatcher_pane_id: row.dispatcher_pane_id,
+            agent_id: row.agent_id,
+            name: fleet_clamp(&row.name, FLEET_MAX_NAME_CHARS),
+            status: if dot_agent_deck::agent_cards::status_severity(&row.status) < 10 {
+                row.status
+            } else {
+                "unknown".to_string()
+            },
+            view,
+            refused,
+            checked_refs,
+            asked_at: row.asked_at.as_ref().map(rfc3339),
+            not_answering: row.not_answering,
+            deliveries: row
+                .deliveries
+                .into_iter()
+                .skip(skip)
+                .filter(|delivery| {
+                    fleet_token(&delivery.request_id, MAX_REQUEST_ID_BYTES)
+                        && valid_id(&delivery.source_component_id)
+                })
+                .map(|delivery| FleetDeliveryDto {
+                    request_id: delivery.request_id,
+                    source_component_id: delivery.source_component_id,
+                    text: fleet_clamp(&delivery.text, MAX_SENT_TEXT_CHARS),
+                    sent_at: rfc3339(&delivery.sent_at),
+                    state: if FLEET_DELIVERY_STATES.contains(&delivery.state.as_str()) {
+                        delivery.state
+                    } else {
+                        "unknown".to_string()
+                    },
+                    detail: delivery
+                        .detail
+                        .map(|detail| fleet_clamp(&detail, FLEET_MAX_FACT_TEXT_CHARS)),
+                    message_id: if fleet_token(&delivery.message_id, MAX_REQUEST_ID_BYTES) {
+                        delivery.message_id
+                    } else {
+                        String::new()
+                    },
+                    revision: delivery.revision,
+                    route: typed_word(&delivery.typed.route),
+                    inbox_reason: typed_word(&delivery.typed.inbox_reason),
+                    typed_state: typed_word(&delivery.typed.typed_state),
+                    wait_reason: typed_word(&delivery.typed.wait_reason),
+                    fail_reason: typed_word(&delivery.typed.fail_reason),
+                    typed_text: delivery
+                        .typed
+                        .typed_text
+                        .as_deref()
+                        .map(|text| fleet_clamp(text, MAX_SENT_TEXT_CHARS + 200)),
+                })
+                .collect(),
+        })
+    }
+}
+
+impl From<dot_agent_deck::fleet_view_store::FleetViewRequestResult> for FleetViewRequestDto {
+    fn from(answer: dot_agent_deck::fleet_view_store::FleetViewRequestResult) -> Self {
+        Self {
+            asked: answer.asked,
+            asked_at: answer.asked_at.as_ref().map(rfc3339),
+        }
+    }
+}
+
+/// PRD #2557: one deck-checked fact as the webview reads it, from the
+/// daemon's tagged `{type: reference | main_ci | agent, …}`:
+///
+/// - a pull request or issue: `{kind, repo, number, url, claim, result}`,
+///   `result` being `{status: "checked", state, verdict, review, ci, title,
+///   checkedAt, stale, labels, mergeState}`, `{status: "pending"}` or
+///   `{status: "unavailable", reason, detail}`. A pull request's labels and
+///   an issue's arrive in one `labels` list.
+/// - `main`'s CI: `{kind: "main_ci", repo, result}`, `result` being
+///   `{status: "checked", state, branch, commit, url, checkedAt, stale}` or
+///   pending or unavailable as above.
+/// - an agent: `{kind: "agent", agent, paneId, agentId, status}`.
+///
+/// A result this build does not know reads `{status: "unknown"}`.
+pub(crate) fn fleet_checked_ref(
+    fact: dot_agent_deck::fleet_view_store::FleetCheckedRef,
+) -> serde_json::Value {
+    use dot_agent_deck::agent_cards::CheckResult;
+    use dot_agent_deck::fleet_view_store::FleetCheckedRef;
+    use dot_agent_deck::pull_request_info::MainCiResult;
+    use serde_json::json;
+    let unavailable = |reason: String, detail: Option<String>| json!({ "status": "unavailable", "reason": reason, "detail": detail });
+    match fact {
+        FleetCheckedRef::Reference(reference) => {
+            let result = match reference.result {
+                CheckResult::Pending => json!({ "status": "pending" }),
+                CheckResult::Checked {
+                    state,
+                    ci,
+                    review,
+                    title,
+                    checked_at,
+                    stale,
+                    labels,
+                    merge_state,
+                    verdict,
+                    pull_request_labels,
+                } => json!({
+                    "status": "checked",
+                    "state": state,
+                    "ci": ci,
+                    "review": review,
+                    "title": title,
+                    "checkedAt": rfc3339(&checked_at),
+                    "stale": stale,
+                    "labels": labels.into_iter().chain(pull_request_labels).collect::<Vec<_>>(),
+                    "mergeState": merge_state,
+                    "verdict": verdict,
+                }),
+                CheckResult::Unavailable { reason, detail } => unavailable(reason, detail),
+                CheckResult::Unknown => json!({ "status": "unknown" }),
+            };
+            json!({
+                "kind": reference.kind,
+                "repo": reference.repo,
+                "number": reference.number,
+                "url": reference.url,
+                "claim": reference.claim,
+                "result": result,
+            })
+        }
+        FleetCheckedRef::MainCi { repo, result } => {
+            let result = match result {
+                MainCiResult::Pending => json!({ "status": "pending" }),
+                MainCiResult::Checked {
+                    branch,
+                    commit,
+                    state,
+                    url,
+                    committed_at,
+                    checked_at,
+                    stale,
+                } => json!({
+                    "status": "checked",
+                    "branch": branch,
+                    "commit": commit,
+                    "state": state,
+                    "url": url,
+                    "committedAt": committed_at.as_ref().map(rfc3339),
+                    "checkedAt": rfc3339(&checked_at),
+                    "stale": stale,
+                }),
+                MainCiResult::Unavailable { reason, detail } => unavailable(reason, detail),
+                MainCiResult::Unknown => json!({ "status": "unknown" }),
+            };
+            json!({ "kind": "main_ci", "repo": repo, "result": result })
+        }
+        FleetCheckedRef::Agent {
+            agent,
+            pane_id,
+            agent_id,
+            status,
+        } => json!({
+            "kind": "agent",
+            "agent": agent,
+            "paneId": pane_id,
+            "agentId": agent_id,
+            "status": status,
+        }),
+    }
+}
 
 /// Serializes the TESTS that write [`APPLIED_SELECTION`], or read it back and
 /// depend on the answer, wherever they live.
@@ -3577,6 +4347,7 @@ pub(crate) fn disconnected_snapshot(
             project_actions_reason: None,
             new_agent_reason: None,
             listing_options: false,
+            fleet_view: false,
             upgrade_offer: dot_agent_deck::daemon_upgrade::UpgradeOffer::Unknown,
             disconnected_reason: None,
             hook_binary_notices: Vec::new(),
@@ -3747,68 +4518,6 @@ pub(crate) fn mint_desktop_pane_id() -> String {
     let pane_id = format!("desktop-{nonce:016x}-{sequence}");
     debug_assert!(is_valid_pane_id_env(&pane_id));
     pane_id
-}
-
-pub(crate) fn validate_orchestration_shape(
-    name: &str,
-    cwd: &str,
-    roles: &[OrchestrationRoleInput],
-    rows: u16,
-    cols: u16,
-) -> Result<(u16, u16), String> {
-    const MAX_ORCHESTRATION_ROLES: usize = 16;
-    if !is_valid_display_name(name) {
-        return Err(
-            "orchestration name is invalid, oversized, empty, or contains control characters"
-                .into(),
-        );
-    }
-    if !is_valid_orchestration_cwd(cwd) {
-        return Err(
-            "orchestration cwd must be a valid absolute path without control characters".into(),
-        );
-    }
-    if roles.is_empty() || roles.len() > MAX_ORCHESTRATION_ROLES {
-        return Err(format!(
-            "orchestration roles must contain 1..={MAX_ORCHESTRATION_ROLES} entries"
-        ));
-    }
-    let mut names = HashSet::with_capacity(roles.len());
-    let mut start_count = 0usize;
-    for role in roles {
-        if !is_valid_display_name(&role.role) {
-            return Err(format!(
-                "invalid orchestration role name: {}",
-                safe_message(&role.role)
-            ));
-        }
-        if !names.insert(role.role.as_str()) {
-            return Err(format!(
-                "duplicate orchestration role: {}",
-                safe_message(&role.role)
-            ));
-        }
-        validate_command(Some(&role.command))?;
-        start_count += usize::from(role.start);
-    }
-    if start_count != 1 {
-        return Err(format!(
-            "orchestration must define exactly one start role (found {start_count})"
-        ));
-    }
-    validate_dimensions(rows, cols)
-}
-
-pub(crate) fn ensure_desktop_orchestration_platform_supported(
-    target_os: &str,
-) -> Result<(), String> {
-    if target_os == "windows" {
-        return Err(
-            "desktop orchestration activation is unavailable on Windows in this preview because profile commands are POSIX-shell quoted; use the TUI or run commands manually until native Windows command construction is implemented"
-                .into(),
-        );
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -4585,7 +5294,7 @@ mod tests {
              whichever one lands first"
         );
         assert_eq!(
-            fleet.iter().collect::<HashSet<_>>().len(),
+            fleet.iter().collect::<std::collections::HashSet<_>>().len(),
             3,
             "three observed decks, three distinct keys: {fleet:?}"
         );
@@ -5933,41 +6642,6 @@ mod tests {
         assert!(is_valid_pane_id_env(&second));
     }
 
-    #[test]
-    fn orchestration_shape_requires_unique_roles_and_one_start() {
-        let roles = vec![
-            OrchestrationRoleInput {
-                role: "planner".into(),
-                command: "codex --model gpt-5.6-sol".into(),
-                start: true,
-            },
-            OrchestrationRoleInput {
-                role: "builder".into(),
-                command: "codex --model gpt-5.6-sol".into(),
-                start: false,
-            },
-        ];
-        assert_eq!(
-            validate_orchestration_shape("loop", "/tmp/project", &roles, 50, 200).unwrap(),
-            (50, 200)
-        );
-        let mut duplicate = roles.clone();
-        duplicate[1].role = "planner".into();
-        assert!(validate_orchestration_shape("loop", "/tmp/project", &duplicate, 50, 200).is_err());
-        let mut no_start = roles;
-        no_start[0].start = false;
-        assert!(validate_orchestration_shape("loop", "/tmp/project", &no_start, 50, 200).is_err());
-    }
-
-    #[test]
-    fn desktop_orchestration_platform_guard_blocks_windows_only() {
-        assert!(ensure_desktop_orchestration_platform_supported("macos").is_ok());
-        assert!(ensure_desktop_orchestration_platform_supported("linux").is_ok());
-        let error = ensure_desktop_orchestration_platform_supported("windows").unwrap_err();
-        assert!(error.contains("unavailable on Windows"));
-        assert!(error.contains("POSIX-shell quoted"));
-    }
-
     // -----------------------------------------------------------------------
     // PRD #819 audit fix (P2, finding 1): daemon identities cross this seam
     // unmodified, and the escaping lives in a sibling field.
@@ -6240,21 +6914,17 @@ mod tests {
     /// own launch validation accepts. This is the consumer half of the limit
     /// reconciliation — the daemon's `MAX_PROJECTED_LAUNCH_NAME_BYTES` is now
     /// `agent_pty::DISPLAY_NAME_MAX_LEN`, so the offered set is the launchable
-    /// set and `validate_orchestration_shape` cannot refuse a name the picker
-    /// offered on length alone.
+    /// set and the launch's name check (`is_valid_display_name`, which both
+    /// orchestration launches run) cannot refuse a name the picker offered on
+    /// length alone.
     #[test]
     fn the_longest_projected_name_passes_desktop_launch_validation() {
         use dot_agent_deck::project_resolve::MAX_PROJECTED_LAUNCH_NAME_BYTES;
 
         let at_ceiling = "n".repeat(MAX_PROJECTED_LAUNCH_NAME_BYTES);
-        let roles = vec![OrchestrationRoleInput {
-            role: at_ceiling.clone(),
-            command: "claude".into(),
-            start: true,
-        }];
         assert!(
-            validate_orchestration_shape(&at_ceiling, "/tmp/project", &roles, 32, 120).is_ok(),
-            "an orchestration and role name at the daemon's projection ceiling must be launchable"
+            dot_agent_deck::agent_pty::is_valid_display_name(&at_ceiling),
+            "an orchestration name at the daemon's projection ceiling must be launchable"
         );
     }
 
@@ -6399,10 +7069,10 @@ mod tests {
             DesktopFeatures {
                 show_deck: false,
                 show_projects: false,
-                show_prompts: false,
                 show_orchestrations: false,
                 show_agent_profiles: false,
                 show_agent_details: false,
+                show_fleet_view: false,
             }
         );
 
@@ -6412,10 +7082,10 @@ mod tests {
             DesktopFeatures {
                 show_deck: true,
                 show_projects: true,
-                show_prompts: true,
                 show_orchestrations: true,
                 show_agent_profiles: true,
                 show_agent_details: true,
+                show_fleet_view: true,
             }
         );
     }
@@ -6427,10 +7097,10 @@ mod tests {
         let value = serde_json::to_value(DesktopFeatures {
             show_deck: true,
             show_projects: false,
-            show_prompts: true,
             show_orchestrations: false,
             show_agent_profiles: true,
             show_agent_details: false,
+            show_fleet_view: true,
         })
         .expect("serialises");
         assert_eq!(
@@ -6438,10 +7108,10 @@ mod tests {
             serde_json::json!({
                 "showDeck": true,
                 "showProjects": false,
-                "showPrompts": true,
                 "showOrchestrations": false,
                 "showAgentProfiles": true,
                 "showAgentDetails": false,
+                "showFleetView": true,
             })
         );
     }
@@ -6538,4 +7208,564 @@ pub enum InterruptedWorkReply<T> {
         answer: T,
     },
     Unsupported,
+}
+
+#[cfg(test)]
+mod fleet_view_dto_tests {
+    /// Scenario: a daemon answers a Fleet control press with an inbox message id. A well-formed id reaches the webview as sent; a 2 MiB id, an id with a character outside the message-id rule and one a byte past its bound reach it as an empty id.
+    #[test]
+    fn a_control_reply_id_is_admitted_by_the_message_id_rule() {
+        use dot_agent_deck::fleet_view_store::MAX_REQUEST_ID_BYTES;
+        assert_eq!(
+            super::fleet_reply_message_id("m-oj4hazfz-6aa0e915bd381715".to_string()),
+            "m-oj4hazfz-6aa0e915bd381715"
+        );
+        let longest = "m".repeat(MAX_REQUEST_ID_BYTES);
+        assert_eq!(super::fleet_reply_message_id(longest.clone()), longest);
+        assert_eq!(
+            super::fleet_reply_message_id("m".repeat(MAX_REQUEST_ID_BYTES + 1)),
+            ""
+        );
+        assert_eq!(
+            super::fleet_reply_message_id("m".repeat(2 * 1024 * 1024)),
+            ""
+        );
+        assert_eq!(super::fleet_reply_message_id("m 1<b>".to_string()), "");
+        assert_eq!(super::fleet_reply_message_id(String::new()), "");
+    }
+
+    use super::*;
+    use dot_agent_deck::fleet_view_store::FleetCheckedRef;
+    use serde_json::json;
+
+    /// PRD #2557: each deck-checked fact reaches the webview in the shape
+    /// the Fleet view reads: a pull request with its verdict, labels and
+    /// `checkedAt`, `main`'s CI, and an agent's live status.
+    #[test]
+    fn fleet_checked_refs_reach_the_webview_in_the_fleet_views_shape() {
+        let reference: FleetCheckedRef = serde_json::from_value(json!({
+            "type": "reference",
+            "field": "pr",
+            "kind": "pull_request",
+            "claim": "#7",
+            "repo": "o/r",
+            "number": 7,
+            "url": "https://github.com/o/r/pull/7",
+            "result": {
+                "status": "checked",
+                "state": "open",
+                "review": "approved",
+                "checked_at": "2026-11-28T13:17:00Z",
+                "stale": false,
+                "verdict": "needs_person",
+                "merge_state": "dirty",
+                "pull_request_labels": [{"name": "needs-human-eye", "color": "d73a4a"}]
+            }
+        }))
+        .expect("a daemon reference");
+        let fact = fleet_checked_ref(reference);
+        assert_eq!(fact["kind"], "pull_request");
+        assert_eq!(fact["number"], 7);
+        assert_eq!(fact["result"]["status"], "checked");
+        assert_eq!(fact["result"]["verdict"], "needs_person");
+        assert_eq!(fact["result"]["checkedAt"], "2026-11-28T13:17:00Z");
+        assert_eq!(fact["result"]["labels"][0]["name"], "needs-human-eye");
+
+        let main_ci: FleetCheckedRef = serde_json::from_value(json!({
+            "type": "main_ci",
+            "repo": "o/r",
+            "result": {
+                "status": "checked",
+                "branch": "main",
+                "commit": "abc",
+                "state": "failing",
+                "url": "https://github.com/o/r/commit/abc",
+                "checked_at": "2026-11-28T13:17:00Z"
+            }
+        }))
+        .expect("a daemon main CI fact");
+        let fact = fleet_checked_ref(main_ci);
+        assert_eq!(fact["kind"], "main_ci");
+        assert_eq!(fact["result"]["state"], "failing");
+        assert_eq!(fact["result"]["branch"], "main");
+
+        let agent = fleet_checked_ref(FleetCheckedRef::Agent {
+            agent: "coder".into(),
+            pane_id: Some("p2".into()),
+            agent_id: Some("a2".into()),
+            status: "working".into(),
+        });
+        assert_eq!(
+            agent,
+            json!({"kind": "agent", "agent": "coder", "paneId": "p2", "agentId": "a2", "status": "working"})
+        );
+    }
+
+    /// PRD #2557: a listing serialises in camelCase with each view's
+    /// messages exactly as the dispatcher sent them.
+    #[test]
+    fn a_fleet_views_listing_serialises_for_the_webview() {
+        let list: dot_agent_deck::fleet_view_store::FleetViewList = serde_json::from_value(json!({
+            "dispatchers": [{
+                "dispatcher_pane_id": "p1",
+                "agent_id": "a1",
+                "name": "dispatcher",
+                "status": "idle",
+                "view": {"revision": 3, "view_id": "a1-3-00ff", "composed_at": "2026-11-28T13:17:00Z", "messages": example_view()},
+                "asked_at": "2026-11-28T13:19:00Z",
+                "not_answering": true,
+                "deliveries": [{
+                    "request_id": "r1", "source_component_id": "go", "text": "Hold #1",
+                    "sent_at": "2026-11-28T13:20:00Z", "state": "queued", "message_id": "m1", "revision": 3
+                }]
+            }],
+            "unowned_agents": ["p9"]
+        }))
+        .expect("a daemon listing");
+        let dto = FleetViewsDto::admit("deck".into(), list);
+        let wire = serde_json::to_value(&dto).unwrap();
+        let row = &wire["dispatchers"][0];
+        assert_eq!(row["dispatcherPaneId"], "p1");
+        assert_eq!(row["view"]["revision"], 3);
+        assert_eq!(row["view"]["viewId"], "a1-3-00ff");
+        assert_eq!(row["view"]["composedAt"], "2026-11-28T13:17:00Z");
+        assert_eq!(row["view"]["messages"], example_view());
+        assert_eq!(row["refused"], serde_json::Value::Null);
+        assert_eq!(row["askedAt"], "2026-11-28T13:19:00Z");
+        assert_eq!(row["notAnswering"], true);
+        assert_eq!(row["deliveries"][0]["sourceComponentId"], "go");
+        assert_eq!(row["deliveries"][0]["sentAt"], "2026-11-28T13:20:00Z");
+        assert_eq!(wire["unownedAgents"], json!(["p9"]));
+        assert!(
+            wire.get("typedPresses").is_none(),
+            "a deck not known to advertise typed-presses names nothing"
+        );
+        let typed = FleetViewsDto {
+            typed_presses: true,
+            ..dto
+        };
+        assert_eq!(
+            serde_json::to_value(&typed).unwrap()["typedPresses"],
+            true,
+            "issue #2620: the webview refuses a leading /, ! or # only for such a deck"
+        );
+    }
+
+    /// A view with `components` and the data-model values `data`, as a
+    /// dispatcher composing against a newer catalog than this app's could
+    /// send it.
+    fn view_of(
+        components: serde_json::Value,
+        data: &[(&str, serde_json::Value)],
+    ) -> serde_json::Value {
+        let mut messages = vec![
+            json!({"version": "1.0", "createSurface": {"surfaceId": "fleet", "catalogId": dot_agent_deck::fleet_view::CATALOG_ID}}),
+            json!({"version": "1.0", "updateComponents": {"surfaceId": "fleet", "components": components}}),
+        ];
+        for (path, value) in data {
+            messages.push(json!({"version": "1.0", "updateDataModel": {"surfaceId": "fleet", "path": path, "value": value}}));
+        }
+        messages.push(json!({"version": "1.0", "updateDataModel": {"surfaceId": "fleet", "path": "/composedAt", "value": "2026-11-30T10:00:00Z"}}));
+        serde_json::Value::Array(messages)
+    }
+
+    /// The admitted row for a dispatcher whose stored view is `messages`.
+    fn admitted_row(messages: serde_json::Value) -> serde_json::Value {
+        let (wire, _) = admitted(listing(
+            json!({"revision": 1, "view_id": "a1-1-00ff", "composed_at": "2026-11-30T10:00:00Z", "messages": messages}),
+            json!([]),
+        ));
+        wire["dispatchers"][0].clone()
+    }
+
+    /// The components the webview gets for `row`, by id.
+    fn shown_components(
+        row: &serde_json::Value,
+    ) -> std::collections::BTreeMap<String, serde_json::Value> {
+        row["view"]["messages"]
+            .as_array()
+            .expect("an admitted view")
+            .iter()
+            .filter_map(|m| m["updateComponents"]["components"].as_array())
+            .flatten()
+            .map(|c| (c["id"].as_str().unwrap().to_string(), c.clone()))
+            .collect()
+    }
+
+    /// Issue #2616: an app older than the catalog a view was composed at is
+    /// given a known component carrying a property its own catalog does not
+    /// have. The property is dropped and the view drawn, rather than the
+    /// whole view refused.
+    #[test]
+    fn fleet_tolerance_drops_an_unknown_optional_property() {
+        let row = admitted_row(view_of(
+            json!([
+                {"id": "root", "component": "Column", "children": ["why"], "density": "compact"},
+                {"id": "why", "component": "Text", "text": "Approved.", "tone": "ok", "emphasis": "strong", "weight": 2}
+            ]),
+            &[],
+        ));
+        assert_eq!(row["refused"], serde_json::Value::Null, "{row}");
+        let shown = shown_components(&row);
+        assert_eq!(
+            shown["why"],
+            json!({"id": "why", "component": "Text", "text": "Approved.", "tone": "ok", "weight": 2})
+        );
+        assert_eq!(
+            shown["root"],
+            json!({"id": "root", "component": "Column", "children": ["why"]})
+        );
+    }
+
+    /// Issue #2616: a component type this app's catalog does not know is
+    /// drawn as the deck's placeholder, carrying none of the view's own
+    /// properties; what only it reached (its children and their data-model
+    /// values) is left out, and the rest of the view is drawn unchanged.
+    #[test]
+    fn fleet_tolerance_draws_an_unknown_component_as_a_placeholder() {
+        let row = admitted_row(view_of(
+            json!([
+                {"id": "root", "component": "Column", "children": ["head", "future", "go"]},
+                {"id": "head", "component": "Text", "text": "Two things wait on you."},
+                {"id": "future", "component": "FutureWidget", "weight": 1, "title": "<b>hi</b>", "parts": ["inner", "note"], "url": "https://example.invalid"},
+                {"id": "inner", "component": "Text", "text": "only the widget reached this"},
+                {"id": "note", "component": "TextField", "path": "/note"},
+                {"id": "go", "component": "PromptButton", "agent": "dispatcher", "text": "Go"}
+            ]),
+            &[("/note", json!("draft"))],
+        ));
+        assert_eq!(row["refused"], serde_json::Value::Null, "{row}");
+        let shown = shown_components(&row);
+        assert_eq!(
+            shown["future"],
+            json!({"id": "future", "component": FLEET_PLACEHOLDER_COMPONENT, "weight": 1})
+        );
+        assert!(
+            !shown.contains_key("inner") && !shown.contains_key("note"),
+            "{shown:?}"
+        );
+        assert_eq!(shown["head"]["text"], "Two things wait on you.");
+        assert_eq!(shown["go"]["component"], "PromptButton");
+        let paths: Vec<&str> = row["view"]["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|m| m["updateDataModel"]["path"].as_str())
+            .collect();
+        assert_eq!(
+            paths,
+            ["/composedAt"],
+            "the unbound `/note` value is left out"
+        );
+    }
+
+    /// Issue #2616: an unknown `root` leaves one placeholder, still a view
+    /// this app draws.
+    #[test]
+    fn fleet_tolerance_turns_an_unknown_root_into_a_lone_placeholder() {
+        let row = admitted_row(view_of(
+            json!([
+                {"id": "root", "component": "Dashboard", "children": ["a"]},
+                {"id": "a", "component": "Text", "text": "unreached"}
+            ]),
+            &[],
+        ));
+        assert_eq!(row["refused"], serde_json::Value::Null, "{row}");
+        let shown = shown_components(&row);
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown["root"]["component"], FLEET_PLACEHOLDER_COMPONENT);
+    }
+
+    /// Issue #2616: tolerance is not a way past the catalog. A known
+    /// component missing a required property is still refused, even beside
+    /// an unknown component and an unknown property; so is a known property
+    /// of the wrong type.
+    #[test]
+    fn fleet_tolerance_still_enforces_required_and_typed_properties() {
+        let row = admitted_row(view_of(
+            json!([
+                {"id": "root", "component": "Column", "children": ["bare", "future"]},
+                {"id": "bare", "component": "Text", "emphasis": "strong"},
+                {"id": "future", "component": "FutureWidget"}
+            ]),
+            &[],
+        ));
+        assert_eq!(row["view"], serde_json::Value::Null);
+        assert!(
+            row["refused"].as_str().unwrap().contains("needs `text`"),
+            "{row}"
+        );
+
+        let row = admitted_row(view_of(
+            json!([
+                {"id": "root", "component": "Column", "children": ["n"]},
+                {"id": "n", "component": "Stat", "value": 1, "label": 7}
+            ]),
+            &[],
+        ));
+        assert_eq!(row["view"], serde_json::Value::Null, "{row}");
+    }
+
+    /// Issue #2616: a view that itself names the placeholder type gets the
+    /// deck's placeholder, not its own properties.
+    #[test]
+    fn fleet_tolerance_never_passes_on_a_views_own_placeholder_properties() {
+        let row = admitted_row(view_of(
+            json!([
+                {"id": "root", "component": "Column", "children": ["p"]},
+                {"id": "p", "component": FLEET_PLACEHOLDER_COMPONENT, "text": "click https://example.invalid"}
+            ]),
+            &[],
+        ));
+        assert_eq!(row["refused"], serde_json::Value::Null, "{row}");
+        assert_eq!(
+            shown_components(&row)["p"],
+            json!({"id": "p", "component": FLEET_PLACEHOLDER_COMPONENT})
+        );
+    }
+
+    /// The catalog's own example view, which the deck's validator accepts.
+    fn example_view() -> serde_json::Value {
+        serde_json::from_str(dot_agent_deck::fleet_view::EXAMPLE_VIEW).unwrap()
+    }
+
+    /// Issue #2620: a press the deck typed carries its route, typed state,
+    /// wait and fail reasons and typed text to the webview in camelCase, a
+    /// word a newer daemon names reads `unknown`, and a press made with an
+    /// inbox verb carries none of them.
+    #[test]
+    fn a_typed_press_carries_its_route_and_state_to_the_webview() {
+        let list = listing(
+            serde_json::Value::Null,
+            json!([
+                {"request_id": "r1", "source_component_id": "go", "text": "Merge it",
+                 "sent_at": "2026-11-28T13:20:00Z", "state": "queued", "message_id": "t-1", "revision": 1,
+                 "route": "typed", "typed_state": "waiting", "wait_reason": "agent_busy",
+                 "typed_text": "Merge it\nAfter acting on this press, send an updated fleet view with dot-agent-deck fleet send."},
+                {"request_id": "r2", "source_component_id": "go", "text": "Hold it",
+                 "sent_at": "2026-11-28T13:21:00Z", "state": "not_delivered", "message_id": "t-2", "revision": 1,
+                 "route": "typed", "typed_state": "failed", "fail_reason": "a_reason_from_a_newer_deck"},
+                {"request_id": "r3", "source_component_id": "go", "text": "Old",
+                 "sent_at": "2026-11-28T13:22:00Z", "state": "queued", "message_id": "m-3", "revision": 1},
+                {"request_id": "r4", "source_component_id": "go", "text": "To the inbox",
+                 "sent_at": "2026-11-28T13:23:00Z", "state": "queued", "message_id": "m-4", "revision": 1,
+                 "route": "inbox", "inbox_reason": "integration_outdated"}
+            ]),
+        );
+        let (wire, _) = admitted(list);
+        let deliveries = wire["dispatchers"][0]["deliveries"].as_array().unwrap();
+        assert_eq!(deliveries[3]["route"], "inbox");
+        assert_eq!(deliveries[3]["inboxReason"], "integration_outdated");
+        assert!(deliveries[0].get("inboxReason").is_none());
+        assert_eq!(deliveries[0]["route"], "typed");
+        assert_eq!(deliveries[0]["typedState"], "waiting");
+        assert_eq!(deliveries[0]["waitReason"], "agent_busy");
+        assert!(
+            deliveries[0]["typedText"]
+                .as_str()
+                .unwrap()
+                .starts_with("Merge it\n")
+        );
+        assert_eq!(deliveries[1]["failReason"], "unknown");
+        for field in [
+            "route",
+            "typedState",
+            "waitReason",
+            "failReason",
+            "typedText",
+        ] {
+            assert!(deliveries[2].get(field).is_none(), "{field}");
+        }
+    }
+
+    /// One dispatcher's listing, with `view` and `deliveries` as given.
+    fn listing(
+        view: serde_json::Value,
+        deliveries: serde_json::Value,
+    ) -> dot_agent_deck::fleet_view_store::FleetViewList {
+        serde_json::from_value(json!({
+            "dispatchers": [{
+                "dispatcher_pane_id": "p1",
+                "agent_id": "1",
+                "name": "dispatcher",
+                "status": "idle",
+                "view": view,
+                "asked_at": null,
+                "deliveries": deliveries
+            }],
+            "unowned_agents": []
+        }))
+        .expect("a daemon listing")
+    }
+
+    /// The webview's payload for `list`, and its length in bytes.
+    fn admitted(
+        list: dot_agent_deck::fleet_view_store::FleetViewList,
+    ) -> (serde_json::Value, usize) {
+        let dto = FleetViewsDto::admit("deck".into(), list);
+        let text = serde_json::to_string(&dto).unwrap();
+        (serde_json::from_str(&text).unwrap(), text.len())
+    }
+
+    /// Review of 2026-11-28, round 6, S1: a daemon that names a view by a
+    /// 2 MiB identity has that view refused at the desktop; the identity
+    /// never reaches the webview.
+    #[test]
+    fn a_two_mebibyte_view_id_is_refused_before_the_webview() {
+        let huge = "a".repeat(2 * 1024 * 1024);
+        let (wire, len) = admitted(listing(
+            json!({"revision": 1, "view_id": huge, "composed_at": "2026-11-28T13:17:00Z", "messages": example_view()}),
+            json!([]),
+        ));
+        let row = &wire["dispatchers"][0];
+        assert_eq!(row["view"], serde_json::Value::Null);
+        assert!(row["refused"].as_str().unwrap().contains("identity"));
+        assert!(len < 4096, "the payload is {len} bytes");
+    }
+
+    /// Review of 2026-11-28, round 6, S1: a delivery whose state is 2 MiB of
+    /// text reads `unknown`, and its text, detail and a dispatcher name past
+    /// their bounds are cut; a delivery naming a malformed control is left out.
+    #[test]
+    fn a_giant_delivery_state_is_admitted_as_unknown_and_its_text_bounded() {
+        let huge = "x".repeat(2 * 1024 * 1024);
+        let mut list = listing(
+            serde_json::Value::Null,
+            json!([
+                {"request_id": "r1", "source_component_id": "go", "text": huge, "detail": huge,
+                 "sent_at": "2026-11-28T13:20:00Z", "state": huge, "message_id": huge, "revision": 1},
+                {"request_id": "r2", "source_component_id": huge, "text": "t",
+                 "sent_at": "2026-11-28T13:20:00Z", "state": "queued", "message_id": "m2", "revision": 1}
+            ]),
+        );
+        list.dispatchers[0].name = huge.clone();
+        list.dispatchers[0].status = huge.clone();
+        list.unowned_agents = vec![huge.clone(), "p9".into()];
+        let (wire, len) = admitted(list);
+        let row = &wire["dispatchers"][0];
+        assert_eq!(row["status"], "unknown");
+        assert_eq!(
+            row["name"].as_str().unwrap().chars().count(),
+            FLEET_MAX_NAME_CHARS
+        );
+        let deliveries = row["deliveries"].as_array().unwrap();
+        assert_eq!(
+            deliveries.len(),
+            1,
+            "the malformed control's delivery is left out"
+        );
+        let delivery = &deliveries[0];
+        assert_eq!(delivery["state"], "unknown");
+        assert_eq!(delivery["messageId"], "");
+        let text = delivery["text"].as_str().unwrap();
+        assert_eq!(
+            text.chars().count(),
+            dot_agent_deck::fleet_view::MAX_SENT_TEXT_CHARS
+        );
+        assert!(text.ends_with('…'));
+        assert!(delivery["detail"].as_str().unwrap().chars().count() <= FLEET_MAX_FACT_TEXT_CHARS);
+        assert_eq!(wire["unownedAgents"], json!(["p9"]));
+        assert!(len < 16 * 1024, "the payload is {len} bytes");
+    }
+
+    /// Review of 2026-11-28, round 6, B1: a button naming `{/x}` 500 times
+    /// with a 2 MiB value at `/x` is refused by the desktop's run of the
+    /// deck's validator, so the webview never expands it.
+    #[test]
+    fn an_amplifying_template_with_a_two_mebibyte_value_is_refused() {
+        let template = "{/x}".repeat(500);
+        let messages = json!([
+            {"version": "1.0", "createSurface": {"surfaceId": "fleet", "catalogId": dot_agent_deck::fleet_view::CATALOG_ID}},
+            {"version": "1.0", "updateComponents": {"surfaceId": "fleet", "components": [
+                {"id": "root", "component": "Column", "children": ["x", "go"]},
+                {"id": "x", "component": "TextField", "path": "/x"},
+                {"id": "go", "component": "PromptButton", "agent": "dispatcher", "text": template}
+            ]}},
+            {"version": "1.0", "updateDataModel": {"surfaceId": "fleet", "path": "/x", "value": "a".repeat(2 * 1024 * 1024)}},
+            {"version": "1.0", "updateDataModel": {"surfaceId": "fleet", "path": "/composedAt", "value": "2026-11-28T10:00:00Z"}}
+        ]);
+        let (wire, len) = admitted(listing(
+            json!({"revision": 1, "view_id": "1-1-00ff", "composed_at": "2026-11-28T13:17:00Z", "messages": messages}),
+            json!([]),
+        ));
+        let row = &wire["dispatchers"][0];
+        assert_eq!(row["view"], serde_json::Value::Null);
+        assert!(
+            row["refused"]
+                .as_str()
+                .unwrap()
+                .contains("larger than 256 KiB"),
+            "{}",
+            row["refused"]
+        );
+        assert!(len < 4096, "the payload is {len} bytes");
+
+        // Within the byte bound, the 2000-character value the validator
+        // allows still fills the template to a million characters: refused
+        // by the expansion rule, naming the button.
+        let mut messages = messages;
+        messages[2]["updateDataModel"]["value"] = json!("a".repeat(2000));
+        let (wire, _) = admitted(listing(
+            json!({"revision": 1, "view_id": "1-1-00ff", "composed_at": "2026-11-28T13:17:00Z", "messages": messages}),
+            json!([]),
+        ));
+        let refused = wire["dispatchers"][0]["refused"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(
+            refused.contains("`go`") && refused.contains("could be 1000000 characters"),
+            "{refused}"
+        );
+        assert!(refused.chars().count() <= FLEET_MAX_REFUSED_CHARS);
+    }
+
+    /// Review of 2026-11-28, round 6, B1/S1, as issue #2616 changed it: a
+    /// component the catalog does not have no longer refuses the view; it
+    /// reaches the webview only as the deck's placeholder, carrying nothing
+    /// the view gave it but its id. A view the validator still refuses has
+    /// its deck-checked facts go with it.
+    #[test]
+    fn a_view_with_an_unknown_component_never_passes_it_on() {
+        let mut messages = example_view();
+        let components = messages[1]["updateComponents"]["components"]
+            .as_array_mut()
+            .unwrap();
+        components.push(json!({"id": "odd", "component": "Script", "src": "x"}));
+        components[0]["children"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("odd"));
+        let (wire, _) = admitted(listing(
+            json!({"revision": 1, "view_id": "1-1-00ff", "composed_at": "2026-11-28T13:17:00Z", "messages": messages.clone()}),
+            json!([]),
+        ));
+        let row = &wire["dispatchers"][0];
+        assert_eq!(row["refused"], serde_json::Value::Null, "{row}");
+        assert_eq!(
+            shown_components(row)["odd"],
+            json!({"id": "odd", "component": FLEET_PLACEHOLDER_COMPONENT})
+        );
+        assert!(!row["view"].to_string().contains("Script"));
+
+        let components = messages[1]["updateComponents"]["components"]
+            .as_array_mut()
+            .unwrap();
+        components.push(json!({"id": "bare", "component": "Text"}));
+        components[0]["children"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("bare"));
+        let (wire, _) = admitted(listing(
+            json!({"revision": 1, "view_id": "1-1-00ff", "composed_at": "2026-11-28T13:17:00Z", "messages": messages}),
+            json!([]),
+        ));
+        let row = &wire["dispatchers"][0];
+        assert_eq!(row["view"], serde_json::Value::Null);
+        assert!(
+            row["refused"].as_str().unwrap().contains("needs `text`"),
+            "{row}"
+        );
+        assert_eq!(row["checkedRefs"], json!({}));
+    }
 }

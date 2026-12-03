@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clampText, CLOCK_SKEW_TOLERANCE_MS, deckName, DISPLAY_LIMITS, displayActivity, displayBackgroundWork, displayIdentity, displayPath, displayText, displayUptime, domIdentity, homeRelative, rendersBlank, sanitizeText } from "./displayText";
+import { clampText, CLOCK_SKEW_TOLERANCE_MS, deckName, DISPLAY_LIMITS, displayActivity, displayBackgroundWork, displayIdentity, displayPath, displayText, displayUptime, domIdentity, escapeControlAndBidi, homeRelative, rendersBlank, sanitizeText } from "./displayText";
 
 /**
  * Every bidi formatting and override codepoint the Rust policy names
@@ -12,6 +12,23 @@ const BIDI_CODEPOINTS = [
   "\u2066", "\u2067", "\u2068", "\u2069",
   "\u200E", "\u200F", "\u061C",
 ];
+
+describe("escapeControlAndBidi", () => {
+  /* Issue #824 re-review N2: the Rust escape's own fixture and answer
+     (`escape_control_and_bidi_shows_what_was_sent_instead_of_hiding_it`), so
+     text this app escapes reads the way the deck's review escapes it. */
+  it("escapes the way src/untrusted_text.rs::escape_control_and_bidi does", () => {
+    expect(escapeControlAndBidi("ze\x1b[31mta\0-li\u202eve\x7f-\u008577\r\n")).toBe("ze\\u{1b}[31mta\\u{0}-li\\u{202e}ve\\u{7f}-\\u{85}77\\r\\n");
+    expect(escapeControlAndBidi("a\tb")).toBe("a\\tb");
+    expect(escapeControlAndBidi("café-日本-🎉 \\t")).toBe("café-日本-🎉 \\t");
+  });
+
+  it("escapes every bidi formatting codepoint the Rust policy names", () => {
+    for (const codepoint of BIDI_CODEPOINTS) {
+      expect(escapeControlAndBidi(`a${codepoint}b`)).toBe(`a\\u{${codepoint.codePointAt(0)!.toString(16)}}b`);
+    }
+  });
+});
 
 describe("sanitizeText", () => {
   it("drops every bidi formatting codepoint the Rust policy names", () => {

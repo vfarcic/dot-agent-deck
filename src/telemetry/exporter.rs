@@ -893,7 +893,14 @@ impl Drop for DispatchNaming {
 /// Where the daemon writes per-run agent configuration files: under its state
 /// directory.
 pub fn default_config_dir() -> PathBuf {
-    crate::config::state_dir().join("telemetry")
+    config_dir_under(&crate::config::state_dir())
+}
+
+/// The telemetry configuration directory under the state directory
+/// `state_dir`: [`default_config_dir`] for a daemon whose state directory is
+/// not the process's (issue #2531).
+pub fn config_dir_under(state_dir: &std::path::Path) -> PathBuf {
+    state_dir.join("telemetry")
 }
 
 /// How [`Telemetry`] runs, apart from the environment. Tests change it.
@@ -1120,8 +1127,11 @@ impl Telemetry {
         // Whether or not the shim is installed: without it, an id the daemon
         // inherited from another deck's agent would reach this one (#1902).
         env.push((super::shim::RUN_ID_ENV.to_string(), start.run_id.clone()));
+        // PRD #1790 stage 3: a restore spawn already put the shim first.
         if let Some(shim) = self.shim_dir.as_deref().and_then(Path::to_str)
             && let Some(path) = base.get("PATH")
+            && path != shim
+            && !path.starts_with(&format!("{shim}:"))
         {
             // An empty `PATH` is the current directory, and stays so after
             // the shim: `<shim>:` ends in an empty entry.

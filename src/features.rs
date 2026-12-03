@@ -87,39 +87,6 @@ pub fn show_experimental_footer() -> bool {
     experimental_enabled()
 }
 
-/// Production wrapper for the scheduled GitHub issue-dispatch CREATION UX
-/// (PRD #120, flag redesign 2026-06-24). One wrapper per feature (CLAUDE.md #9)
-/// so `grep show_issue_dispatch_authoring` finds the single gate at graduation.
-/// This is a *presentation* switch (rule-9-proper): it gates ONLY the new-pane
-/// Mode-cycler `schedule: issues` authoring option (a render/input seam in
-/// `src/ui.rs`). It does NOT gate the dispatch behavior — a configured
-/// `issue_dispatch` task runs unconditionally — nor config parsing nor the
-/// `schedule add --repo` CLI; those are flag-free.
-pub fn show_issue_dispatch_authoring() -> bool {
-    experimental_enabled()
-}
-
-/// Production wrapper for the orchestration command-entry lock (PRD #393),
-/// gated after it landed so it can be evaluated in real use before it reaches
-/// everyone. One wrapper per feature (CLAUDE.md #9) so
-/// `grep show_command_entry_lock` finds every gate at graduation — see the
-/// `graduate-command-entry-lock` issue.
-///
-/// A *presentation* switch, gated at three live-loop seams in `src/ui.rs`: the
-/// `Ctrl+E` binding resolution, the keystroke gate on a focused worker pane,
-/// and the auto-focus chain that steers toward waiting panes. Nothing else
-/// branches on it — `UiState::command_entry_locked` still starts `true` and the
-/// helpers (`scope_orchestration_chord`, `gate_pane_input_key`) are flag-free,
-/// so their unit tests keep exercising the real logic rather than the gate.
-///
-/// With the flag OFF the deck behaves exactly as v0.35.8 did: `Ctrl+E` is not
-/// claimed anywhere, keystrokes reach a focused worker pane untouched, and no
-/// automatic focus movement happens. Note that the focus steering is part of
-/// the gated surface, not a separate feature — it only ever ran while locked.
-pub fn show_command_entry_lock() -> bool {
-    experimental_enabled()
-}
-
 /// Production wrapper for the desktop app's **deck** screen — the multi-pane
 /// terminal workspace (issue #1198). One wrapper per surface (CLAUDE.md #9) so
 /// `grep show_desktop_deck` finds every gate at graduation — see the
@@ -140,15 +107,6 @@ pub fn show_desktop_deck() -> bool {
 /// `graduate-desktop-projects` issue. A presentation switch, carried to the
 /// webview by `desktop_features`, exactly like [`show_desktop_deck`].
 pub fn show_desktop_projects() -> bool {
-    experimental_enabled()
-}
-
-/// Production wrapper for the desktop app's **Prompts** library (issue
-/// #1198). One wrapper per surface (CLAUDE.md #9) so `grep
-/// show_desktop_prompts` finds every gate at graduation — see the
-/// `graduate-desktop-prompts` issue. A presentation switch, carried to the
-/// webview by `desktop_features`, exactly like [`show_desktop_deck`].
-pub fn show_desktop_prompts() -> bool {
     experimental_enabled()
 }
 
@@ -179,6 +137,18 @@ pub fn show_desktop_agent_profiles() -> bool {
 /// switch, carried to the webview by `desktop_features`, exactly like
 /// [`show_desktop_deck`].
 pub fn show_desktop_agent_details() -> bool {
+    experimental_enabled()
+}
+
+/// Production wrapper for the desktop overview's **Fleet** mode (PRD #2557),
+/// gated at the maintainer's explicit request (the PRD's header and its
+/// 2026-11-28 decision). One wrapper per surface (CLAUDE.md #9) so `grep
+/// show_desktop_fleet_view` finds every gate at graduation — see the
+/// `graduate-fleet-view` issue, which also removes Cards. A presentation
+/// switch, carried to the webview by `desktop_features`, exactly like
+/// [`show_desktop_deck`]: the daemon's fleet-view requests and data are not
+/// gated.
+pub fn show_desktop_fleet_view() -> bool {
     experimental_enabled()
 }
 

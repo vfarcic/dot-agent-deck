@@ -748,6 +748,7 @@ mod tests {
                 decks: &[],
                 directories: None,
                 new_agent: None,
+                dashboard: None,
             },
             HOSTED_COMMAND_MODEL,
             TokenCeiling::default(),
@@ -803,6 +804,7 @@ mod tests {
             decks: &[],
             directories: None,
             new_agent: None,
+            dashboard: None,
         };
         for ceiling in [MIN_TOKEN_CEILING, 1024, MAX_TOKEN_CEILING] {
             let ceiling = TokenCeiling::parse(i64::from(ceiling)).expect("in range");
@@ -848,6 +850,7 @@ mod tests {
                 "show_interrupted_reports",
                 "next_interrupted_reports",
                 "previous_interrupted_reports",
+                "restore_interrupted",
                 "switch_deck",
                 "voice_off",
                 "list_commands",
@@ -884,6 +887,7 @@ mod tests {
                 "start_new_agent",
                 "discard_new_agent",
                 "approve_project_commands",
+                "show_approval_request",
                 "star_repo",
                 "remind_star_later",
                 "dismiss_star_prompt",
@@ -895,18 +899,52 @@ mod tests {
                 "retry_inbox_message",
                 "cancel_inbox_message",
                 "set_overview_mode",
+                "refresh_fleet_view",
+                "press_fleet_control",
+                "send_fleet_control_again",
+                "press_fleet_control_again",
+                "dismiss_fleet_uncertain",
+                "pick_fleet_choice",
+                "unpick_fleet_choice",
+                "clear_fleet_choice",
+                "message_fleet_dispatcher",
+                "restore_fleet_message",
+                "dismiss_fleet_message_warning",
+                "cancel_fleet_press",
+                "check_fleet_message_again",
+                "send_fleet_message_again",
+                "open_fleet_reference",
+                "toggle_fleet_item",
                 "show_agent_card",
                 "next_agent_card",
                 "previous_agent_card",
                 "next_needs_you_card",
                 "filter_needs_you_cards",
-                "close_agent_card",
+                "show_card_tab",
+                "show_terminal_tab",
                 "open_card_tree",
                 "close_card_tree",
                 "open_card_pull_request",
                 "open_card_issue",
                 "run_card_action",
-                "reply_to_agent_card",
+                "cancel_card_press",
+                "run_card_action_batch",
+                "select_agent_card",
+                "unselect_agent_card",
+                "clear_card_selection",
+                "run_card_action_on_selection",
+                "open_card_actions_editor",
+                "add_card_action",
+                "edit_card_action",
+                "remove_card_action",
+                "refresh_card_actions",
+                "choose_card_action_icon",
+                "ask_before_sending_card_action",
+                "send_card_action_without_asking",
+                "offer_card_action_on_every_card",
+                "offer_card_action_when_agents_choose",
+                "show_card_action_on_the_card",
+                "show_card_action_only_in_the_card_tab",
                 "none"
             ]
         );
@@ -991,6 +1029,7 @@ mod tests {
                 decks: &[],
                 directories: Some(&listing),
                 new_agent: None,
+                dashboard: None,
             },
             HOSTED_COMMAND_MODEL,
             TokenCeiling::default(),
@@ -1019,6 +1058,7 @@ mod tests {
                 decks: &[],
                 directories: None,
                 new_agent: None,
+                dashboard: None,
             },
             HOSTED_COMMAND_MODEL,
             TokenCeiling::default(),
@@ -1315,6 +1355,7 @@ mod tests {
                 decks: &[],
                 directories: None,
                 new_agent: None,
+                dashboard: None,
             })
             .await
             .expect_err("fails");
@@ -1341,6 +1382,7 @@ mod tests {
                 decks: &[],
                 directories: None,
                 new_agent: None,
+                dashboard: None,
             })
             .await
             .expect_err("fails");
@@ -1372,6 +1414,7 @@ mod tests {
                 decks: &[],
                 directories: None,
                 new_agent: None,
+                dashboard: None,
             })
             .await
             .expect_err("no key is stored");
@@ -1454,6 +1497,7 @@ mod tests {
                 decks: &[],
                 directories: None,
                 new_agent: None,
+                dashboard: None,
             })
             .await
             .expect_err("nothing is listening on port 1");

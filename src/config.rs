@@ -571,11 +571,29 @@ impl DashboardConfig {
         self.save_to(&config_path())
     }
 
-    fn save_to(&self, path: &Path) -> Result<(), String> {
+    /// Save to `path`: read the file as it is now, merge this config's own
+    /// keys into it ([`merge_dashboard_config`]) and replace it
+    /// ([`write_config_atomically`]), all under the lock the card-action
+    /// editor takes too ([`lock_config_edit`], issue #2399 re-audit 2), so a
+    /// catalog edit in a daemon and this save never interleave. Nothing is
+    /// saved, with the reason, when the other writer holds the lock for
+    /// [`CONFIG_LOCK_WAIT`] or the lock file there is unsafe
+    /// ([`ConfigLockProblem::Unsafe`]). Where there is no lock to take
+    /// ([`ConfigLockProblem::Unavailable`]: no lock file and none can be
+    /// made, or a file system that cannot lock) it keeps its existing writer
+    /// and saves unlocked, as it did before the lock.
+    pub(crate) fn save_to(&self, path: &Path) -> Result<(), String> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("Failed to create config directory: {e}"))?;
         }
+        let _locked = match lock_config_edit(path, CONFIG_LOCK_WAIT) {
+            Ok(file) => Some(file),
+            Err(ConfigLockProblem::Busy(why) | ConfigLockProblem::Unsafe(why)) => {
+                return Err(format!("Not saving config at {}: {why}", path.display()));
+            }
+            Err(ConfigLockProblem::Unavailable(_)) => None,
+        };
         let ours =
             toml::to_string_pretty(self).map_err(|e| format!("Failed to serialize config: {e}"))?;
         let existing = match std::fs::read_to_string(path) {
@@ -823,7 +841,7 @@ fn read_dashboard_config_bounded(path: &Path) -> Result<Option<String>, String> 
 /// [`read_dashboard_config_bounded`] and [`DashboardConfig::load`], so the
 /// daemon and `config get` tell a first run from a dangling link the same way
 /// (issue #2156).
-fn config_not_found_verdict(path: &Path) -> Result<(), String> {
+pub(crate) fn config_not_found_verdict(path: &Path) -> Result<(), String> {
     after_open_not_found(std::fs::symlink_metadata(path).map(|m| m.file_type()))
         .and_then(|_| missing_config_folder_verdict(path))
         .map(|_| ())
@@ -937,7 +955,7 @@ fn nearest_config_folder_verdict(
 /// temp file it made and does exactly what `std::fs::write` did, without the
 /// protection. Any other failure (the write, the sync, a full disk) leaves the
 /// old file as it was and is reported.
-fn write_config_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+pub(crate) fn write_config_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     write_config_atomically_with(path, bytes, |file, bytes| {
         use std::io::Write as _;
         file.write_all(bytes)?;
@@ -1091,6 +1109,910 @@ fn write_config_atomically_with(
     }
 }
 
+/// Issue #2399 re-audit new 3: what a strict save must find unchanged about
+/// the config it replaces — which file it is (device and inode), its
+/// permission bits, its owner and group, and how many names it has. The
+/// reader takes it from the handle it read through; [`write_config_strictly`]
+/// compares it with the handle its write probe opens, and the caller's last
+/// check compares it again before the rename. Outside Unix every file has the
+/// same stamp, and the bytes are what tell a change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FileStamp {
+    dev: u64,
+    ino: u64,
+    mode: u32,
+    uid: u32,
+    gid: u32,
+    nlink: u64,
+}
+
+impl FileStamp {
+    pub(crate) fn of(meta: &std::fs::Metadata) -> Self {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            Self {
+                dev: meta.dev(),
+                ino: meta.ino(),
+                mode: meta.mode(),
+                uid: meta.uid(),
+                gid: meta.gid(),
+                nlink: meta.nlink(),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = meta;
+            Self {
+                dev: 0,
+                ino: 0,
+                mode: 0,
+                uid: 0,
+                gid: 0,
+                nlink: 0,
+            }
+        }
+    }
+}
+
+/// Which file or folder a path names: device and inode, and nothing else, so
+/// a `chmod` or a new entry in a folder does not change it. Outside Unix
+/// every path has the same identity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FileIdentity {
+    dev: u64,
+    ino: u64,
+}
+
+impl FileIdentity {
+    pub(crate) fn of(meta: &std::fs::Metadata) -> Self {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            Self {
+                dev: meta.dev(),
+                ino: meta.ino(),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = meta;
+            Self { dev: 0, ino: 0 }
+        }
+    }
+
+    /// The folder `target` sits in, when it is there.
+    pub(crate) fn of_folder(target: &Path) -> Option<Self> {
+        let folder = match target.parent() {
+            Some(parent) if !parent.as_os_str().is_empty() => parent,
+            _ => Path::new("."),
+        };
+        std::fs::metadata(folder).ok().map(|m| Self::of(&m))
+    }
+}
+
+/// Issue #824 audit A1: why [`write_config_strictly`] refuses a file that
+/// carries an access control list. The replacement would get the file's mode
+/// but not its ACL, and with an ACL the mode's group bits are the ACL's mask,
+/// not the owning group's own permissions, so the replacement could grant
+/// that group (or, with an inherited ACL, a named user) access the old file
+/// denied.
+pub(crate) const CONFIG_HAS_ACL: &str = "it has an access control list, which this editor does \
+     not keep when it replaces the file; edit it by hand";
+
+/// Issue #824 audit A1: why [`write_config_strictly`] refuses when the file
+/// it stages the replacement in got an access control list from its folder
+/// (a Linux default ACL, a macOS inheritable entry), which the published file
+/// would then carry instead of the old file's permissions.
+pub(crate) const FOLDER_GIVES_ACL: &str = "its folder gives new files an access control list, \
+     which this editor does not keep when it replaces the file; edit it by hand";
+
+/// Whether the file open in `file` carries an extended access ACL: on Linux a
+/// `system.posix_acl_access` attribute (the kernel stores none for an ACL the
+/// mode alone expresses), on macOS an extended ACL with at least one entry. A
+/// file system that supports no ACL answers `false`. Other ACL models (an
+/// NFSv4 ACL on Linux, Windows) and other Unix systems are not inspected, and
+/// answer `false`.
+#[cfg(target_os = "linux")]
+fn has_extended_acl(file: &std::fs::File) -> std::io::Result<bool> {
+    use std::os::fd::AsRawFd as _;
+    // SAFETY: `file` keeps the descriptor open for the call, the name is a
+    // NUL-terminated literal, and a null buffer of size 0 asks only for the
+    // attribute's size, so nothing is written through it.
+    let size = unsafe {
+        libc::fgetxattr(
+            file.as_raw_fd(),
+            c"system.posix_acl_access".as_ptr(),
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if size >= 0 {
+        return Ok(true);
+    }
+    let error = std::io::Error::last_os_error();
+    match error.raw_os_error() {
+        Some(libc::ENODATA | libc::EOPNOTSUPP) => Ok(false),
+        _ => Err(error),
+    }
+}
+
+/// See the Linux variant.
+#[cfg(target_os = "macos")]
+fn has_extended_acl(file: &std::fs::File) -> std::io::Result<bool> {
+    use std::os::fd::AsRawFd as _;
+    use std::os::raw::{c_int, c_void};
+    // libSystem's POSIX.1e ACL calls (acl(3)); the `libc` crate binds none.
+    unsafe extern "C" {
+        fn acl_get_fd_np(fd: c_int, kind: c_int) -> *mut c_void;
+        fn acl_get_entry(acl: *mut c_void, entry_id: c_int, entry: *mut *mut c_void) -> c_int;
+        fn acl_free(obj: *mut c_void) -> c_int;
+    }
+    const ACL_TYPE_EXTENDED: c_int = 0x0000_0100;
+    const ACL_FIRST_ENTRY: c_int = 0;
+    // SAFETY: `file` keeps the descriptor open for the call; the answer is
+    // either null or an ACL this function frees below.
+    let acl = unsafe { acl_get_fd_np(file.as_raw_fd(), ACL_TYPE_EXTENDED) };
+    if acl.is_null() {
+        let error = std::io::Error::last_os_error();
+        return match error.raw_os_error() {
+            Some(libc::ENOENT | libc::ENOTSUP | libc::EOPNOTSUPP) => Ok(false),
+            _ => Err(error),
+        };
+    }
+    let mut entry = std::ptr::null_mut();
+    // SAFETY: `acl` is the live ACL from above and `entry` a valid out
+    // pointer; the ACL is freed exactly once, after its last use.
+    let has_entry = unsafe { acl_get_entry(acl, ACL_FIRST_ENTRY, &mut entry) } == 0;
+    unsafe { acl_free(acl) };
+    Ok(has_entry)
+}
+
+/// See the Linux variant.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn has_extended_acl(_file: &std::fs::File) -> std::io::Result<bool> {
+    Ok(false)
+}
+
+/// Why a strict save refuses a config that is no longer what was read: the
+/// card-action editor's words, shared by [`write_config_strictly`]'s probe and
+/// the editor's last check.
+pub(crate) const CONFIG_CHANGED_SINCE_READ: &str = "it changed since the editor read it (another program saved it); nothing was saved: \
+     read the catalog again and redo the change";
+
+/// Issue #2399 re-audit 2: the sidecar both cooperating writers of the user
+/// config lock — the card-action editor ([`crate::card_catalog`]) and
+/// `config set`'s [`DashboardConfig::save_to`] — for their whole read, merge
+/// and save, so neither saves between the other's read and save. A fixed name,
+/// like the temp file's, so a config whose own name is near the 255-byte limit
+/// still has one.
+pub(crate) const CONFIG_LOCK_NAME: &str = ".dot-agent-deck-config.lock";
+
+/// How long a writer waits for the other to finish before giving up. The
+/// card-action editor counts it from the start of its request, for its
+/// in-process turn and the file lock together ([`lock_config_edit_by`]);
+/// `config set` counts it from when it asks for the lock. Reading and writing
+/// the files has no deadline of its own.
+pub(crate) const CONFIG_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+/// How often a waiting writer tries again.
+pub(crate) const CONFIG_LOCK_POLL: std::time::Duration = std::time::Duration::from_millis(20);
+
+/// Why [`lock_config_edit`] holds no lock.
+#[derive(Debug)]
+pub(crate) enum ConfigLockProblem {
+    /// Another writer kept it until the deadline.
+    Busy(String),
+    /// Issue #2399 final review F2 / audit A3: there is a lock file, but not
+    /// one this user's writers made for themselves ([`lock_file_unsafe`]):
+    /// another user could replace it under a writer, or hold it. Both writers
+    /// refuse; it is never `chmod`ed, `chown`ed or replaced.
+    Unsafe(String),
+    /// There is no lock to take here: no lock file and none can be made, or
+    /// the file system cannot lock. `config set` then saves unlocked, as it
+    /// did before the lock; the catalog editor refuses.
+    Unavailable(String),
+}
+
+/// What [`lock_file_unsafe`] judges an open lock file by.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LockFileFacts {
+    pub(crate) regular: bool,
+    pub(crate) uid: u32,
+    pub(crate) mode: u32,
+    pub(crate) nlink: u64,
+}
+
+#[cfg(unix)]
+impl LockFileFacts {
+    fn of(meta: &std::fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt as _;
+        Self {
+            regular: meta.is_file(),
+            uid: meta.uid(),
+            mode: meta.mode(),
+            nlink: meta.nlink(),
+        }
+    }
+}
+
+/// Why an open lock file is not one the deck's writers for user `me` can
+/// trust (final review F2 / audit A3): it must be a regular file, owned by
+/// `me`, with no group or other permission bits and one link. Anything else
+/// is what another user could have put there to replace under a writer or to
+/// hold.
+#[cfg(unix)]
+pub(crate) fn lock_file_unsafe(facts: LockFileFacts, me: u32) -> Option<&'static str> {
+    if !facts.regular {
+        Some("it is not a regular file")
+    } else if facts.uid != me {
+        Some("it belongs to another user")
+    } else if facts.mode & 0o077 != 0 {
+        Some("other users have permissions on it")
+    } else if facts.nlink != 1 {
+        Some("it has another hard link")
+    } else {
+        None
+    }
+}
+
+/// [`lock_config_edit_by`], waiting up to `wait` from now.
+pub(crate) fn lock_config_edit(
+    path: &Path,
+    wait: std::time::Duration,
+) -> Result<std::fs::File, ConfigLockProblem> {
+    lock_config_edit_by(path, std::time::Instant::now() + wait)
+}
+
+/// Take the exclusive lock on [`CONFIG_LOCK_NAME`] beside the file `path`
+/// resolves to (through its links, so two writers reaching one file by
+/// different paths take one lock), trying until `deadline`; released when the
+/// returned file is dropped. A missing lock file is created owner-only; an
+/// existing one is used only when [`lock_file_unsafe`] finds nothing wrong
+/// with it (Unix), and is never changed, replaced or deleted. It is opened
+/// without following a link or waiting on a FIFO. It is an advisory `flock`:
+/// it orders the deck's own writers, not an editor that does not take it,
+/// which the writers' compare-before-rename checks are for.
+pub(crate) fn lock_config_edit_by(
+    path: &Path,
+    deadline: std::time::Instant,
+) -> Result<std::fs::File, ConfigLockProblem> {
+    let target = resolve_symlink_chain(path);
+    let dir = match target.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    let lock_path = dir.join(CONFIG_LOCK_NAME);
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let unavailable = |why: String| {
+        ConfigLockProblem::Unavailable(format!(
+            "its lock file {} cannot be used ({why})",
+            lock_path.display()
+        ))
+    };
+    let unsafe_lock = |why: String| {
+        ConfigLockProblem::Unsafe(format!(
+            "its lock file {} is not safe to use ({why})",
+            lock_path.display()
+        ))
+    };
+    let file = match options.open(&lock_path) {
+        Ok(file) => file,
+        // Something is there that cannot be opened as a lock file — a link,
+        // or a file this user may not open: not one this user's writers made.
+        Err(e) => {
+            return Err(match std::fs::symlink_metadata(&lock_path) {
+                Ok(meta) if meta.file_type().is_symlink() => unsafe_lock("it is a link".into()),
+                Ok(_) => unsafe_lock(e.to_string()),
+                Err(_) => unavailable(e.to_string()),
+            });
+        }
+    };
+    match file.metadata() {
+        #[cfg(unix)]
+        Ok(meta) => {
+            // SAFETY: `geteuid` takes no arguments and cannot fail.
+            let me = unsafe { libc::geteuid() };
+            if let Some(why) = lock_file_unsafe(LockFileFacts::of(&meta), me) {
+                return Err(unsafe_lock(why.into()));
+            }
+        }
+        #[cfg(not(unix))]
+        Ok(meta) if meta.is_file() => {}
+        #[cfg(not(unix))]
+        Ok(_) => return Err(unsafe_lock("it is not a regular file".into())),
+        Err(e) => return Err(unavailable(e.to_string())),
+    }
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(CONFIG_LOCK_POLL);
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                return Err(ConfigLockProblem::Busy(format!(
+                    "another program was saving it ({} stayed locked while this waited); \
+                     try again",
+                    lock_path.display()
+                )));
+            }
+            Err(std::fs::TryLockError::Error(e)) => return Err(unavailable(e.to_string())),
+        }
+    }
+}
+
+/// What [`folder_mode_refusal`] judges a folder by: its mode, owner and group.
+#[cfg(unix)]
+#[derive(Clone, Copy, Debug)]
+struct FolderFacts {
+    mode: u32,
+    uid: u32,
+    gid: u32,
+}
+
+/// Why [`folder_mode_refusal`] refused a folder, and what the user can do.
+#[cfg(unix)]
+#[derive(Debug)]
+struct FolderRefusal {
+    why: String,
+    remedy: &'static str,
+}
+
+/// Whether a user other than `me` could change a folder on the strict
+/// writer's path, by its mode bits and owner. Refused:
+///
+/// - a folder **writable by every user** (`o+w`) without the sticky bit;
+/// - a folder **writable by its group** (`g+w`) without the sticky bit, unless
+///   that group is `me`'s **private group** — the user's primary group, named
+///   after the user, with no other account in it, which is the group a
+///   Debian/Ubuntu `umask 002` leaves writable on the folders the user creates
+///   with the default mode (`private_group`, from
+///   `platform::paths::effective_private_group`, the policy the hook-binary
+///   resolver and the dispatched-task save already use). OpenSSH's
+///   `StrictModes` refuses such a folder upstream; Debian's `user-group-modes`
+///   patch accepts it for the same reason this does: no other account the
+///   account database lists can write through that group;
+/// - a folder **owned by anyone but `me` and root**, sticky or not.
+///
+/// Where the group's membership cannot be read (no group entry, a lookup that
+/// fails) `private_group` answers `None` and a group-writable folder is
+/// refused. "No other account" is read from the group's member list and from
+/// the accounts the account database enumerates with it as their primary
+/// group; an account a directory service does not enumerate (SSSD's default)
+/// is not seen.
+///
+/// A folder the private group may write is accepted only when it carries no
+/// extended access ACL (`extended_acl`, [`has_extended_acl`]): on Linux the
+/// group bits of a folder with one are the ACL's mask, so `g+w` there can be a
+/// named user's write grant rather than the group's. One whose ACL cannot be
+/// read is refused too. Otherwise mode bits only: an ACL that grants another
+/// user write without setting `g+w` or `o+w` (a macOS extended ACL can) is not
+/// seen here. `private_group` and `extended_acl` are called only for a
+/// group-writable folder that is not sticky, and `extended_acl` only once its
+/// group is the private group.
+#[cfg(unix)]
+fn folder_mode_refusal(
+    folder: FolderFacts,
+    me: u32,
+    private_group: impl FnOnce() -> Option<u32>,
+    extended_acl: impl FnOnce() -> std::io::Result<bool>,
+) -> Option<FolderRefusal> {
+    let sticky = folder.mode & 0o1000 != 0;
+    if !sticky && folder.mode & 0o002 != 0 {
+        return Some(FolderRefusal {
+            why: "every user can write to it".into(),
+            remedy: "make it writable only by you",
+        });
+    }
+    if !sticky && folder.mode & 0o020 != 0 && private_group() != Some(folder.gid) {
+        return Some(FolderRefusal {
+            why: format!(
+                "it is writable by group {}, which is not a group only you are in",
+                crate::platform::paths::group_label(folder.gid)
+            ),
+            remedy: "make it writable only by you",
+        });
+    }
+    if !sticky && folder.mode & 0o020 != 0 {
+        let why = match extended_acl() {
+            Ok(false) => None,
+            Ok(true) => {
+                Some("it has an access control list, which can let other users write to it")
+            }
+            Err(_) => {
+                Some("its access control list cannot be read, so who can write to it is unknown")
+            }
+        };
+        if let Some(why) = why {
+            return Some(FolderRefusal {
+                why: why.into(),
+                remedy: "remove its access control list, or make it writable only by you",
+            });
+        }
+    }
+    if folder.uid != me && folder.uid != 0 {
+        return Some(FolderRefusal {
+            why: "it belongs to another user".into(),
+            remedy: "keep the config in folders that are yours",
+        });
+    }
+    None
+}
+
+/// Issue #2399 re-audit 5: a folder on the config's path that a user other
+/// than this one could change, named with the reason
+/// ([`folder_mode_refusal`] has the rule). Such a folder lets another user
+/// swap the file between the save's checks and its rename, so a strict save
+/// refuses there.
+///
+/// The path is resolved here, one component at a time from the root (a
+/// relative one from the current folder), following each link where it is
+/// met — in a folder component or in the final file's own chain — and `..`
+/// against the folder reached so far, as the kernel does (final audit A2,
+/// round 4). A judged folder is judged with its parents, up to the user's
+/// home (as `$HOME` names it, or resolved) when the folder is under it, and
+/// up to the root otherwise. Judged: the folder the final file is in, whether
+/// or not the file exists and wherever the folder is (round 5, C1); every
+/// folder holding a link that is followed, at any depth; and every other
+/// folder a name is looked up in, except a folder strictly above the home
+/// that the walk passes through on its way down, which is judged only where
+/// it holds a followed link or holds the final file. Refused: more than
+/// [`FOLDER_CHECK_MAX_LINKS`] links followed (a loop among them), a link that
+/// cannot be read, and an entry that cannot be inspected; the final file may
+/// be absent, a folder before it may not. Checked by pathname when the save
+/// starts; a folder changed afterwards is not caught.
+#[cfg(unix)]
+fn folder_others_can_change(configured: &Path) -> Result<(), String> {
+    use std::collections::{HashSet, VecDeque};
+    use std::ffi::OsString;
+    use std::os::unix::fs::MetadataExt as _;
+    use std::path::Component;
+
+    let home_as_named = std::env::var_os("HOME")
+        .filter(|home| !home.is_empty())
+        .map(PathBuf::from);
+    let home = home_as_named
+        .as_deref()
+        .and_then(|home| std::fs::canonicalize(home).ok());
+    let is_home =
+        |dir: &Path| home.as_deref() == Some(dir) || home_as_named.as_deref() == Some(dir);
+    // SAFETY: `geteuid` takes no arguments and cannot fail.
+    let me = unsafe { libc::geteuid() };
+    // Looked up once, and only when a group-writable folder is met: the
+    // lookup enumerates the account database.
+    let mut private_group: Option<Option<u32>> = None;
+    let mut judged: HashSet<PathBuf> = HashSet::new();
+    let mut judge = |start: &Path| -> Result<(), String> {
+        for dir in start.ancestors() {
+            if !judged.insert(dir.to_path_buf()) {
+                break;
+            }
+            let meta = std::fs::metadata(dir)
+                .map_err(|e| format!("the folder {} cannot be inspected ({e})", dir.display()))?;
+            let facts = FolderFacts {
+                mode: meta.mode(),
+                uid: meta.uid(),
+                gid: meta.gid(),
+            };
+            let refusal = folder_mode_refusal(
+                facts,
+                me,
+                || {
+                    *private_group
+                        .get_or_insert_with(crate::platform::paths::effective_private_group)
+                },
+                || has_extended_acl(&std::fs::File::open(dir)?),
+            );
+            if let Some(FolderRefusal { why, remedy }) = refusal {
+                return Err(format!(
+                    "the folder {} can be changed by other users ({why}), so another user could \
+                     replace the file while it is saved; {remedy}",
+                    dir.display()
+                ));
+            }
+            if is_home(dir) {
+                break;
+            }
+        }
+        Ok(())
+    };
+    // A folder strictly above the home: the walk passes through it on the way
+    // to the home, and it is judged there only where it holds a followed link.
+    // The folder the final file is in is judged wherever it is (round 5, C1).
+    let above_home = |dir: &Path| {
+        home.as_deref()
+            .is_some_and(|home| home != dir && home.starts_with(dir))
+    };
+
+    let absolute = if configured.is_absolute() {
+        configured.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map(|cwd| cwd.join(configured))
+            .map_err(|e| {
+                format!(
+                    "the folder of {} cannot be resolved ({e})",
+                    configured.display()
+                )
+            })?
+    };
+    let mut rest: VecDeque<OsString> = VecDeque::new();
+    let push_front = |rest: &mut VecDeque<OsString>, path: &Path| -> bool {
+        let mut parts = Vec::new();
+        let mut rooted = false;
+        for component in path.components() {
+            match component {
+                Component::RootDir | Component::Prefix(_) => rooted = true,
+                Component::CurDir => {}
+                Component::ParentDir => parts.push(OsString::from("..")),
+                Component::Normal(name) => parts.push(name.to_os_string()),
+            }
+        }
+        for part in parts.into_iter().rev() {
+            rest.push_front(part);
+        }
+        rooted
+    };
+    push_front(&mut rest, &absolute);
+    let mut current = PathBuf::from("/");
+    let mut links = 0usize;
+    while let Some(name) = rest.pop_front() {
+        if name == ".." {
+            if let Some(parent) = current.parent() {
+                current = parent.to_path_buf();
+            }
+            continue;
+        }
+        let last = rest.is_empty();
+        let entry = current.join(&name);
+        let meta = match std::fs::symlink_metadata(&entry) {
+            Ok(meta) => meta,
+            Err(e) if last && e.kind() == std::io::ErrorKind::NotFound => {
+                judge(&current)?;
+                return Ok(());
+            }
+            Err(e) => {
+                return Err(format!(
+                    "the folder {} cannot be resolved ({e})",
+                    entry.display()
+                ));
+            }
+        };
+        if meta.file_type().is_symlink() {
+            links += 1;
+            if links > FOLDER_CHECK_MAX_LINKS {
+                return Err(format!(
+                    "{} leads through more than {FOLDER_CHECK_MAX_LINKS} links, so the folders \
+                     it passes through cannot be checked",
+                    configured.display()
+                ));
+            }
+            let target = std::fs::read_link(&entry)
+                .map_err(|e| format!("the link {} cannot be read ({e})", entry.display()))?;
+            judge(&current)?;
+            if push_front(&mut rest, &target) {
+                current = PathBuf::from("/");
+            }
+            continue;
+        }
+        if last || !above_home(&current) {
+            judge(&current)?;
+        }
+        if last {
+            return Ok(());
+        }
+        current = entry;
+    }
+    // The path named a folder (or the root), not a file in one.
+    judge(&current)?;
+    Ok(())
+}
+
+/// The most links [`folder_others_can_change`] follows on one path, as the
+/// kernel's own limit for a path lookup.
+#[cfg(unix)]
+const FOLDER_CHECK_MAX_LINKS: usize = 40;
+
+/// Issue #2399 re-audit new 1: open `target` for writing to learn that it can
+/// be written and what it is, without waiting and without following a link:
+/// `O_NONBLOCK`, because a FIFO put in its place with no reader would hold the
+/// open (and the editor's lock) indefinitely, and `O_NOFOLLOW`, because
+/// `target` is already the end of its link chain. The handle must be a regular
+/// file, and must carry no extended access ACL ([`has_extended_acl`], issue
+/// #824 audit A1); its metadata is answered. `None`: there is no file.
+fn probe_for_write(target: &Path) -> Result<Option<std::fs::Metadata>, String> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
+    }
+    match options.open(target) {
+        Ok(file) => {
+            let meta = file
+                .metadata()
+                .map_err(|e| format!("it cannot be inspected: {e}"))?;
+            if !meta.is_file() {
+                return Err("it is not a regular file".to_string());
+            }
+            match has_extended_acl(&file) {
+                Ok(false) => Ok(Some(meta)),
+                Ok(true) => Err(CONFIG_HAS_ACL.to_string()),
+                Err(e) => Err(format!(
+                    "it cannot be checked for an access control list: {e}"
+                )),
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        #[cfg(unix)]
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ENXIO | libc::ELOOP)) => Err(
+            "it is not a regular file (a FIFO, a socket or a link is in its place now)".to_string(),
+        ),
+        Err(e) => Err(format!("it cannot be written: {e}")),
+    }
+}
+
+/// Issue #2399 (review 1, audit 4): the strict sibling of
+/// [`write_config_atomically`], for the card-action editor's writes through the
+/// daemon. It publishes `bytes` at `target` only by renaming a temp file over
+/// it, and where [`write_config_atomically`] falls back to an in-place write it
+/// refuses instead, leaving the file as it was: a folder that will not take the
+/// temp file, a swap that would change the file's owner or group or split it
+/// from another hard link, a rename the file system will not do. `config set`
+/// keeps its fallbacks; only this caller is strict.
+///
+/// `target` is the file itself, already resolved through any links (the caller
+/// resolved it once, when it read the file), so nothing is resolved again here;
+/// `configured` is the path it was reached by, for the folder check.
+/// `expected` is the file as read ([`FileStamp`]; `None`: there was none).
+/// Refused before anything is written: a folder on the path that other users
+/// can change ([`folder_others_can_change`], Unix), a file the write probe
+/// finds is not a regular file or is not the one read ([`probe_for_write`]).
+/// A file with an extended access ACL is refused at the probe, and a temp
+/// file that its folder gave an ACL is refused when it is created (issue #824
+/// audit A1, [`has_extended_acl`] says where an ACL is seen): the replacement
+/// keeps the file's mode but would not keep its ACL.
+/// The temp file is created owner-only (`0600` at the exclusive open, Unix)
+/// and stays so while it is written; `still_as_read` runs after it is written
+/// and synced: an `Err` from it (the caller's file changed since it was read)
+/// removes the temp file and refuses. The probe then runs again, and a file
+/// whose [`FileStamp`] is no longer `expected`, or that now carries an ACL
+/// [`has_extended_acl`] detects, is refused the same way (issue #824 audit A2). Then the temp file takes the mode the
+/// file had when it was read (a config this creates: `0600`; the process
+/// umask is not changed) and is renamed over the file. After the rename the folder is synced
+/// too, best effort, so that the new name reaches the disk; a failure there is
+/// not reported, because the file was replaced.
+///
+/// Every `Err` means the file at `target` was not replaced.
+pub(crate) fn write_config_strictly(
+    configured: &Path,
+    target: &Path,
+    bytes: &[u8],
+    expected: Option<FileStamp>,
+    still_as_read: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    write_config_strictly_with(
+        configured,
+        target,
+        bytes,
+        expected,
+        |file, bytes| {
+            use std::io::Write as _;
+            file.write_all(bytes)?;
+            file.sync_all()
+        },
+        still_as_read,
+    )
+}
+
+/// A test's look at a staging file ([`STAGED`]).
+#[cfg(test)]
+type StagedHook = Box<dyn FnOnce(&std::fs::File)>;
+
+#[cfg(test)]
+thread_local! {
+    /// A test's look at [`write_config_strictly`]'s staging file the moment
+    /// it is created, before anything else is done to it.
+    static STAGED: std::cell::RefCell<Option<StagedHook>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Test-only seam (issue #824 review): run `hook` on this thread's next
+/// [`write_config_strictly`] staging file the moment it is created — after
+/// the caller read the config and the file was checked against that read,
+/// and before the `still_as_read` re-check and the rename. A test uses it to
+/// change the config inside that window.
+#[cfg(test)]
+pub(crate) fn on_next_staged_file(hook: impl FnOnce(&std::fs::File) + 'static) {
+    STAGED.with(|staged| *staged.borrow_mut() = Some(Box::new(hook)));
+}
+
+/// Test-only (issue #824 audit A1): give `path` the audit's POSIX ACL —
+/// `user::rw-, user:65534:r--, group::---, mask::r--, other::---`, so its mode
+/// reads `0640` while the owning group may not read it — as its access ACL,
+/// or, with `default`, as the default ACL of the folder `path` names (with
+/// `user::rwx`). An `Err` whose `raw_os_error` is `EOPNOTSUPP` means the file
+/// system keeps no ACL, and the caller skips.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn set_test_posix_acl(path: &Path, default: bool) -> std::io::Result<()> {
+    use std::os::unix::ffi::OsStrExt as _;
+    const UNDEFINED: u32 = u32::MAX;
+    let owner_perm = if default { 7 } else { 6 };
+    // (tag, perm, id): ACL_USER_OBJ, ACL_USER, ACL_GROUP_OBJ, ACL_MASK,
+    // ACL_OTHER, in the tag order the kernel requires.
+    let entries: [(u16, u16, u32); 5] = [
+        (0x01, owner_perm, UNDEFINED),
+        (0x02, 4, 65534),
+        (0x04, 0, UNDEFINED),
+        (0x10, 4, UNDEFINED),
+        (0x20, 0, UNDEFINED),
+    ];
+    let mut value = 2u32.to_le_bytes().to_vec();
+    for (tag, perm, id) in entries {
+        value.extend_from_slice(&tag.to_le_bytes());
+        value.extend_from_slice(&perm.to_le_bytes());
+        value.extend_from_slice(&id.to_le_bytes());
+    }
+    let name = if default {
+        c"system.posix_acl_default"
+    } else {
+        c"system.posix_acl_access"
+    };
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    // SAFETY: both strings are NUL-terminated and `value` outlives the call,
+    // which reads `value.len()` bytes from it.
+    let set = unsafe {
+        libc::setxattr(
+            path.as_ptr(),
+            name.as_ptr(),
+            value.as_ptr().cast(),
+            value.len(),
+            0,
+        )
+    };
+    if set == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
+    }
+}
+
+/// [`write_config_strictly`] with the body write and sync supplied, so a test
+/// can make them fail.
+fn write_config_strictly_with(
+    configured: &Path,
+    target: &Path,
+    bytes: &[u8],
+    expected: Option<FileStamp>,
+    write_body: impl FnOnce(&mut std::fs::File, &[u8]) -> std::io::Result<()>,
+    still_as_read: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    #[cfg(unix)]
+    folder_others_can_change(configured)?;
+    #[cfg(not(unix))]
+    let _ = configured;
+    let target_meta = probe_for_write(target)?;
+    if target_meta.as_ref().map(FileStamp::of) != expected {
+        return Err(CONFIG_CHANGED_SINCE_READ.to_string());
+    }
+    // Owner-only from the exclusive open that creates it (final audit A1): a
+    // later `chmod` would leave a descriptor someone opened before it able to
+    // read the body.
+    #[cfg(unix)]
+    let staging_mode = {
+        use std::os::unix::fs::PermissionsExt as _;
+        Some(std::fs::Permissions::from_mode(0o600))
+    };
+    #[cfg(not(unix))]
+    let staging_mode: Option<std::fs::Permissions> = None;
+    let (mut file, tmp) = create_temp_beside(target, staging_mode.as_ref())
+        .map_err(|e| format!("no file can be made beside it to replace it in one step ({e})"))?;
+    #[cfg(test)]
+    STAGED.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().take() {
+            hook(&file);
+        }
+    });
+    let discard = |file: std::fs::File, reason: String| {
+        drop(file);
+        let _ = std::fs::remove_file(&tmp);
+        Err(reason)
+    };
+    // Issue #824 audit A1: a staging file that came out of its exclusive
+    // create with an ACL got it from the folder, and would publish it.
+    match has_extended_acl(&file) {
+        Ok(false) => {}
+        Ok(true) => return discard(file, FOLDER_GIVES_ACL.to_string()),
+        Err(e) => {
+            return discard(
+                file,
+                format!(
+                    "the file made beside it cannot be checked for an access control list: {e}"
+                ),
+            );
+        }
+    }
+    // The mode it is published with: the file's as read, or, for a config
+    // this creates, owner-only (the staging file's own mode, set again here
+    // in case the umask narrowed it further).
+    let published = match (&target_meta, staging_mode) {
+        (Some(meta), _) => meta.permissions(),
+        (None, Some(private)) => private,
+        (None, None) => match file.metadata() {
+            Ok(created) => created.permissions(),
+            Err(e) => {
+                return discard(file, format!("the file made beside it cannot be read: {e}"));
+            }
+        },
+    };
+    #[cfg(unix)]
+    {
+        match file.metadata() {
+            Ok(replacement) => {
+                let kept = target_meta.as_ref().map(FileOwnership::of);
+                if !swap_keeps_owner_and_links(kept, FileOwnership::of(&replacement)) {
+                    let reason = if kept.is_some_and(|k| k.nlink > 1) {
+                        "it has another hard link, which replacing it would split from it"
+                    } else {
+                        "replacing it would change its owner or group"
+                    };
+                    return discard(file, reason.to_string());
+                }
+            }
+            Err(e) => {
+                return discard(file, format!("the file made beside it cannot be read: {e}"));
+            }
+        }
+    }
+    if let Err(e) = write_body(&mut file, bytes) {
+        return discard(file, format!("the new file could not be written: {e}"));
+    }
+    if let Err(reason) = still_as_read() {
+        return discard(file, reason);
+    }
+    // Issue #824 audit A2: the mode and owner published below are the ones
+    // read before staging, so the file must still have them (and still have
+    // no ACL), whatever the caller's own last check compared. This narrows
+    // the window; a change after it, before the rename, is not caught.
+    match probe_for_write(target) {
+        Ok(now) if now.as_ref().map(FileStamp::of) == expected => {}
+        Ok(_) => return discard(file, CONFIG_CHANGED_SINCE_READ.to_string()),
+        Err(reason) => return discard(file, reason),
+    }
+    if let Err(e) = file.set_permissions(published) {
+        return discard(
+            file,
+            format!("the new file could not be given its mode: {e}"),
+        );
+    }
+    drop(file);
+    if let Err(e) = std::fs::rename(&tmp, target) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("it could not be replaced in one step ({e})"));
+    }
+    #[cfg(unix)]
+    if let Some(parent) = target.parent() {
+        let parent = if parent.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            parent
+        };
+        if let Ok(folder) = std::fs::File::open(parent) {
+            let _ = folder.sync_all();
+        }
+    }
+    Ok(())
+}
+
 /// Create the temp file [`write_config_atomically_with`] stages the new
 /// `config.toml` in, in `target`'s folder so the rename stays on one
 /// filesystem. Opened with `create_new` (`O_EXCL`); a name that is taken is
@@ -1148,7 +2070,7 @@ fn create_temp_beside(
 /// land on, which need not exist. Stops at the first entry that is not a
 /// symlink or cannot be inspected, and after 40 links (the kernel's own limit),
 /// leaving the open or rename to report what is wrong there.
-fn resolve_symlink_chain(path: &Path) -> PathBuf {
+pub(crate) fn resolve_symlink_chain(path: &Path) -> PathBuf {
     let mut current = path.to_path_buf();
     for _ in 0..40 {
         let is_link = std::fs::symlink_metadata(&current)
@@ -1431,7 +2353,7 @@ pub struct SavedSession {
     /// chain default → last → blank). `Option` + `#[serde(default)]` so an old
     /// `session.toml` written before this field existed loads as `None` (PRD:
     /// treat missing/unreadable as empty, never a hard failure). Authoring-mode
-    /// fallback spawns (schedule / issue-dispatch) are excluded from recording.
+    /// fallback spawns (schedule, dispatcher) are excluded from recording.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_command: Option<String>,
     /// Issue #949: the user's last position — which tab was active and which
@@ -1650,103 +2572,6 @@ impl SnapshotCoalescer {
 // Scheduled tasks — global, daemon-owned config (PRD #127, M1.2)
 // ---------------------------------------------------------------------------
 
-/// PRD #120 GitHub issue-dispatch configuration, carried by a
-/// `[[scheduled_tasks]]` entry whose `[scheduled_tasks.issue_dispatch]` table is
-/// present. The table's **presence is the task-type discriminator**: a
-/// [`ScheduledTask`] with `issue_dispatch == Some(_)` enumerates open issues for
-/// `repo` and dispatches one agent per issue on fire, instead of the single
-/// spawn behaviour of PRD #127. The shared scheduler fields — `name`, `cron`,
-/// `working_dir` (the workspace root the repo clones under), `prompt` (the
-/// per-issue template, see [`crate::issue_dispatch`]), and `enabled` — still come
-/// from the enclosing [`ScheduledTask`]; only the GitHub-specific knobs live
-/// here. One repo per task is a locked PRD decision (several repos → several
-/// schedules), which is why this is a single `repo`, not a list.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct IssueDispatchConfig {
-    /// Target repo in `owner/name` form (e.g. `vfarcic/dot-ai`).
-    pub repo: String,
-    /// Maximum number of issues dispatched per fire (the per-run cap). Omitting
-    /// it defaults to 3 — the value documented in the changelog — so a
-    /// hand-written `[scheduled_tasks.issue_dispatch]` table that leaves it out
-    /// still deserializes (and the task still fires) instead of being rejected.
-    #[serde(default = "default_max_per_run")]
-    pub max_per_run: usize,
-    /// Optional label filter (e.g. `agent-eligible`). `None` = no label gate.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
-    /// Optional raw `gh` search-query override for advanced users. `None` = the
-    /// default "all open issues up to `max_per_run`" listing.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub query: Option<String>,
-    /// PRD #421 Phase 3: the `claim_gating` / `claim_ttl_hours` keys, written
-    /// flat on the `[scheduled_tasks.issue_dispatch]` table.
-    #[serde(flatten)]
-    pub claim: ClaimGatingConfig,
-}
-
-/// PRD #421 M3.4: whether a live claim on GitHub stops an `issue_dispatch`
-/// task from dispatching an issue, and for how long a claim record stays live
-/// after its last edit. File-only keys of `[scheduled_tasks.issue_dispatch]`.
-/// The switch turns off the GATE only: the claim is written, and the owner's
-/// record refreshed, either way.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-pub struct ClaimGatingConfig {
-    /// `claim_gating`: honour other decks' live claims. Default `false`.
-    #[serde(rename = "claim_gating", default, skip_serializing_if = "is_false")]
-    pub gating: bool,
-    /// `claim_ttl_hours`: how long after its last edit a claim record stays
-    /// live. From 1 to [`crate::issue_dispatch::MAX_CLAIM_TTL_HOURS`] (checked
-    /// at load); default [`crate::issue_dispatch::DEFAULT_CLAIM_TTL_HOURS`].
-    /// The deck's claim records carry it, and other decks read them with it.
-    #[serde(
-        rename = "claim_ttl_hours",
-        default = "default_claim_ttl_hours",
-        skip_serializing_if = "is_default_claim_ttl_hours"
-    )]
-    pub ttl_hours: u32,
-    /// Why the load turned `gating` off although the file turns it on: the
-    /// TTL cannot be kept current by the task's cron (PRD #421 M3.1). Set at
-    /// load and never written back, so a CLI edit that rewrites the file keeps
-    /// the user's `claim_gating = true`.
-    #[serde(skip)]
-    pub gating_off: Option<String>,
-}
-
-impl Default for ClaimGatingConfig {
-    fn default() -> Self {
-        Self {
-            gating: false,
-            ttl_hours: default_claim_ttl_hours(),
-            gating_off: None,
-        }
-    }
-}
-
-impl ClaimGatingConfig {
-    /// Whether a fire should consult claims: switched on, and not turned off
-    /// at load.
-    pub fn gating_in_effect(&self) -> bool {
-        self.gating && self.gating_off.is_none()
-    }
-
-    /// The claim TTL as a duration.
-    pub fn ttl(&self) -> chrono::Duration {
-        chrono::Duration::hours(i64::from(self.ttl_hours))
-    }
-}
-
-fn default_claim_ttl_hours() -> u32 {
-    crate::issue_dispatch::DEFAULT_CLAIM_TTL_HOURS
-}
-
-fn is_default_claim_ttl_hours(hours: &u32) -> bool {
-    *hours == default_claim_ttl_hours()
-}
-
-fn is_false(value: &bool) -> bool {
-    !*value
-}
-
 /// One `[[scheduled_tasks]]` entry from the global
 /// `~/.config/dot-agent-deck/schedules.toml`. The daemon's job list. See PRD
 /// #127 "Configuration: global, daemon-owned".
@@ -1794,37 +2619,12 @@ pub struct ScheduledTask {
     /// "fire one agent HERE", in the repo whose skills and git remote the task
     /// needs.
     ///
-    /// Mutually exclusive with `issue_dispatch`: that task type resolves a shape
-    /// per CLONED repo, so a task-level shape has nothing to apply to. The
-    /// combination is REJECTED at load rather than ignored, matching how a
-    /// malformed `repo` is handled — silently ignoring a field the author wrote
-    /// is the defect class this whole field exists to remove.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shape: Option<String>,
-    /// PRD #120: when present, this is an `issue_dispatch` task — on fire it
-    /// enumerates open issues for `issue_dispatch.repo` and dispatches an agent
-    /// per issue, reusing `prompt` as the per-issue template (the
-    /// `{{issue_number}}` placeholder substituted at fire time) and
-    /// `working_dir` as the workspace root. Absent (`None`) → the original
-    /// single-spawn task. The table's presence is the task-type discriminator.
-    ///
-    /// MUST stay the LAST field: TOML serializes it as a
-    /// `[scheduled_tasks.issue_dispatch]` sub-table, which has to follow all the
-    /// scalar fields of the entry to round-trip.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub issue_dispatch: Option<IssueDispatchConfig>,
 }
 
 fn default_enabled() -> bool {
     true
-}
-
-/// Default `issue_dispatch.max_per_run` when the field is omitted: 3, matching
-/// the changelog's documented "enumeration cap, default 3". `pub` so the CLI
-/// `schedule add` path can reuse it for `--max-per-run`'s default and not drift
-/// from this serde default.
-pub fn default_max_per_run() -> usize {
-    3
 }
 
 /// Internal mirror of the file shape so a well-formed file deserializes in one
@@ -1903,9 +2703,14 @@ impl LoadedSchedules {
         // Fast path: the whole file is well-formed TOML. Each entry still has to
         // clear the semantic check below (a command-less entry is rejected), so
         // we validate per-entry even on this path rather than blindly collecting.
+        let removed = entries_with_issue_dispatch_table(contents);
         if let Ok(file) = toml::from_str::<SchedulesFile>(contents) {
             let mut out = Self::default();
             for (i, task) in file.scheduled_tasks.into_iter().enumerate() {
+                if removed.contains(&i) {
+                    out.errors.push(issue_dispatch_removed(&task.name, i));
+                    continue;
+                }
                 match validate_task(task, i) {
                     Ok(task) => out.tasks.push(task),
                     Err(err) => out.errors.push(err),
@@ -1944,6 +2749,9 @@ impl LoadedSchedules {
 
         for (i, entry) in entries.iter().enumerate() {
             match entry.clone().try_into::<ScheduledTask>() {
+                Ok(task) if removed.contains(&i) => {
+                    out.errors.push(issue_dispatch_removed(&task.name, i));
+                }
                 Ok(task) => match validate_task(task, i) {
                     Ok(task) => out.tasks.push(task),
                     Err(err) => out.errors.push(err),
@@ -1958,6 +2766,42 @@ impl LoadedSchedules {
     }
 }
 
+/// Issue #222: the indices of the `[[scheduled_tasks]]` entries that carry an
+/// `issue_dispatch` table. Scheduled issue dispatch was removed, and serde would
+/// otherwise drop the table without a word: an entry that also set a `command`
+/// would then load as an ordinary task and fire its per-issue template, such as
+/// `Work on issue {{issue_number}}`, as a plain prompt.
+fn entries_with_issue_dispatch_table(contents: &str) -> Vec<usize> {
+    let Ok(table) = contents.parse::<toml::Table>() else {
+        return Vec::new();
+    };
+    table
+        .get("scheduled_tasks")
+        .and_then(toml::Value::as_array)
+        .map(|entries| {
+            entries
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| entry.get("issue_dispatch").is_some())
+                .map(|(i, _)| i)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The load error for entry `index`, named `name`, which was written for the
+/// removed scheduled issue dispatch.
+fn issue_dispatch_removed(name: &str, index: usize) -> ScheduleLoadError {
+    ScheduleLoadError {
+        entry: Some(index),
+        message: format!(
+            "schedule {name:?} is a scheduled issue dispatch (`[scheduled_tasks.issue_dispatch]`), \
+             which this version no longer runs; remove the entry, and schedule a task that \
+             tells an agent to check the issues and dispatch the work instead"
+        ),
+    }
+}
+
 /// Validate a freshly-parsed task and apply load-time path expansion. A
 /// hand-edited entry with no (or blank) `command` is REJECTED here (PRD #127
 /// follow-up, USER DECISION): a schedule needs an agent command to act on
@@ -1965,14 +2809,10 @@ impl LoadedSchedules {
 /// malformed-entry path — the error is surfaced via the daemon's notification
 /// seam (PRD #126) and the entry is skipped, without blocking valid siblings or
 /// crashing the daemon.
-fn validate_task(
-    mut task: ScheduledTask,
-    index: usize,
-) -> Result<ScheduledTask, ScheduleLoadError> {
-    // Issue #835: validate the `shape` STRING here, next to the issue-dispatch
-    // slug check and for the same reason — it arrives from hand-edited TOML and
-    // is re-read unattended by the daemon on every fire, so a typo must be a load
-    // error naming the task rather than a surprise cron tick. The parse is the
+fn validate_task(task: ScheduledTask, index: usize) -> Result<ScheduledTask, ScheduleLoadError> {
+    // Issue #835: validate the `shape` STRING here — it arrives from hand-edited
+    // TOML and is re-read unattended by the daemon on every fire, so a typo must
+    // be a load error naming the task rather than a surprise cron tick. The parse is the
     // one shared with `dispatch` and the CLI, so a value any door accepts is a
     // value every door accepts.
     if let Some(raw) = &task.shape
@@ -1982,65 +2822,6 @@ fn validate_task(
             entry: Some(index),
             message: format!("schedule {:?}: {message}", task.name),
         });
-    }
-    // PRD #120: an issue-dispatch task has no top-level `command` — the per-issue
-    // spawn derives its command from each cloned repo's `.dot-agent-deck.toml`
-    // (orchestration roles, or the single-agent default). Only the #127
-    // single-spawn task type requires `command`.
-    if let Some(disp) = &task.issue_dispatch {
-        // M1: `repo`/`label`/`query` come from hand-edited TOML and flow into
-        // `gh`/`git` argv (an argument-injection vector run unattended by the
-        // daemon). Reject a malformed slug or a leading-`-` filter here rather
-        // than at fire time.
-        if let Err(message) = crate::issue_dispatch::validate_issue_dispatch_config(
-            &disp.repo,
-            disp.max_per_run,
-            disp.label.as_deref(),
-            disp.query.as_deref(),
-        ) {
-            return Err(ScheduleLoadError {
-                entry: Some(index),
-                message: format!("schedule {:?}: {message}", task.name),
-            });
-        }
-        // Issue #835: `shape` has nothing to apply to on an issue-dispatch task —
-        // that type resolves a shape per CLONED repo, from that clone's own
-        // config. Reject the combination rather than ignoring the field, matching
-        // how a malformed `repo` is handled: a silently-ignored field the author
-        // deliberately wrote is exactly the defect #835 is about.
-        if task.shape.is_some() {
-            return Err(ScheduleLoadError {
-                entry: Some(index),
-                message: format!(
-                    "schedule {:?}: `shape` cannot be combined with \
-                     `issue_dispatch` (an issue-dispatch task resolves a shape per \
-                     cloned repo, from that repo's own config); remove one of them",
-                    task.name
-                ),
-            });
-        }
-        if let Err(message) = crate::issue_dispatch::validate_claim_ttl_hours(disp.claim.ttl_hours)
-        {
-            return Err(ScheduleLoadError {
-                entry: Some(index),
-                message: format!("schedule {:?}: {message}", task.name),
-            });
-        }
-        // PRD #421 M3.1: a TTL the cron cannot keep current turns the GATE off
-        // rather than rejecting the task — dispatching, and writing the claim,
-        // carry on. The scheduler reports why on every (re)load.
-        if disp.claim.gating {
-            let gating_off = crate::issue_dispatch::check_claim_ttl_against_cron(
-                &task.cron,
-                disp.claim.ttl_hours,
-                &chrono::Local::now(),
-            )
-            .err();
-            if let Some(disp) = task.issue_dispatch.as_mut() {
-                disp.claim.gating_off = gating_off;
-            }
-        }
-        return Ok(expand_task(task));
     }
     match &task.command {
         Some(cmd) if !cmd.trim().is_empty() => Ok(expand_task(task)),
@@ -2766,6 +3547,55 @@ impl ConfigGenState {
     }
 }
 
+/// Test support for the strict writer's folder rule ([`folder_mode_refusal`]):
+/// give `folder` one of this user's groups that is NOT its private group
+/// (`platform::paths::effective_private_group`) — a group other accounts may
+/// be in — and answer that gid. `None` when this user has no such group that
+/// `chown` accepts, so a caller says so and covers the case with the pure
+/// rule's test instead.
+#[cfg(all(test, unix))]
+pub(crate) fn give_folder_a_shared_group(folder: &Path) -> Option<u32> {
+    let private = crate::platform::paths::effective_private_group();
+    // SAFETY: `getgroups(0, NULL)` only returns the count, and the second
+    // call writes at most `groups.len()` entries into the buffer.
+    let mut groups: Vec<libc::gid_t> =
+        vec![0; unsafe { libc::getgroups(0, std::ptr::null_mut()) }.max(0) as usize];
+    let n = unsafe { libc::getgroups(groups.len() as libc::c_int, groups.as_mut_ptr()) };
+    groups.truncate(n.max(0) as usize);
+    groups
+        .into_iter()
+        .filter(|&g| Some(g) != private)
+        .find(|&g| std::os::unix::fs::chown(folder, None, Some(g)).is_ok())
+}
+
+/// Test support: give `folder` this user's private group and answer it;
+/// `None` when this user has none (a shared primary group such as `users` or
+/// `staff`), so a caller says so.
+#[cfg(all(test, unix))]
+pub(crate) fn give_folder_the_private_group(folder: &Path) -> Option<u32> {
+    let gid = crate::platform::paths::effective_private_group()?;
+    std::os::unix::fs::chown(folder, None, Some(gid)).ok()?;
+    Some(gid)
+}
+
+/// Test support for a test that regroups a config's folder with
+/// [`give_folder_a_shared_group`] or [`give_folder_the_private_group`]: give
+/// `file` the group a new file in its folder gets now, as a config first
+/// saved in the regrouped folder would have. The strict writer refuses a swap
+/// that would change the config's group, and its replacement takes that
+/// group: the folder's on macOS (BSD semantics), the process's on Linux unless
+/// the folder is setgid. Without this, every save after a regroup is refused
+/// on macOS for the group rather than for what the test is about.
+#[cfg(all(test, unix))]
+pub(crate) fn give_file_the_group_new_files_get(file: &Path) {
+    use std::os::unix::fs::MetadataExt as _;
+    let probe = file.with_file_name("group-probe");
+    std::fs::write(&probe, "").unwrap();
+    let gid = std::fs::metadata(&probe).unwrap().gid();
+    std::fs::remove_file(&probe).unwrap();
+    std::os::unix::fs::chown(file, None, Some(gid)).unwrap();
+}
+
 /// Serializes tests that mutate `DOT_AGENT_DECK_STATE_DIR` /
 /// `XDG_STATE_HOME` / `HOME`. Rust runs unit tests in parallel and these are
 /// process-global, so any test that wants to observe a specific value of
@@ -3320,6 +4150,599 @@ mod tests {
         assert_eq!(
             std::fs::read_to_string(&path).unwrap(),
             "default_command = \"old\"\n"
+        );
+        assert!(temp_files_in(dir.path()).is_empty());
+    }
+
+    /// Issue #2399 (review 1, audit 4): the strict save the card-action editor
+    /// uses refuses, with the file untouched and no temp file left, where
+    /// `config set`'s save would fall back to an in-place write — a hard-linked
+    /// config, a folder that takes no new entry — and when the body write fails
+    /// part-way or the caller's last check finds the file changed.
+    #[cfg(unix)]
+    #[test]
+    fn a_strict_config_save_refuses_instead_of_writing_in_place() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let old = "default_command = \"old\"\n";
+        let new = b"default_command = \"new\"\n";
+
+        let dir = crate::test_temp::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, old).unwrap();
+        let stamp = |p: &Path| Some(FileStamp::of(&std::fs::metadata(p).unwrap()));
+        let err = write_config_strictly_with(
+            &path,
+            &path,
+            new,
+            stamp(&path),
+            |f, b| {
+                use std::io::Write as _;
+                f.write_all(&b[..b.len() / 2])?;
+                Err(std::io::Error::from(std::io::ErrorKind::StorageFull))
+            },
+            || Ok(()),
+        )
+        .unwrap_err();
+        assert!(err.contains("could not be written"), "{err}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+        assert!(temp_files_in(dir.path()).is_empty());
+
+        let err =
+            write_config_strictly(&path, &path, new, stamp(&path), || Err("it changed".into()))
+                .unwrap_err();
+        assert_eq!(err, "it changed");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+        assert!(temp_files_in(dir.path()).is_empty());
+
+        let twin = dir.path().join("twin.toml");
+        std::fs::hard_link(&path, &twin).unwrap();
+        let err = write_config_strictly(&path, &path, new, stamp(&path), || Ok(())).unwrap_err();
+        assert!(err.contains("hard link"), "{err}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+        assert!(temp_files_in(dir.path()).is_empty());
+        std::fs::remove_file(&twin).unwrap();
+
+        let locked = dir.path().join("locked");
+        std::fs::create_dir(&locked).unwrap();
+        let inside = locked.join("config.toml");
+        std::fs::write(&inside, old).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let probe = locked.join("probe");
+        if std::fs::write(&probe, "").is_ok() {
+            let _ = std::fs::remove_file(&probe);
+            eprintln!("SKIP (folder case): this process can write a 0555 folder (root)");
+        } else {
+            let err = write_config_strictly(&inside, &inside, new, stamp(&inside), || Ok(()))
+                .unwrap_err();
+            assert!(err.contains("beside it"), "{err}");
+            assert_eq!(std::fs::read_to_string(&inside).unwrap(), old);
+            // `config set`'s save keeps its fallback for the same folder.
+            write_config_atomically(&inside, new).unwrap();
+            assert_eq!(std::fs::read(&inside).unwrap(), new);
+        }
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        write_config_strictly(&path, &path, new, stamp(&path), || Ok(())).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), new);
+        assert!(temp_files_in(dir.path()).is_empty());
+    }
+
+    /// Issue #824 audit A1. Scenario: the config has the audit's ACL (mode
+    /// `0640`, but the owning group may not read it), then a strict save
+    /// runs. It is refused naming the ACL, because the replacement would keep
+    /// the mode and drop the ACL; the file keeps its bytes and its ACL, and no
+    /// temp file is left. Then the ACL is added only while the replacement is
+    /// staged, after the first check: the check before the rename refuses it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_strict_save_refuses_a_config_with_an_access_acl() {
+        let old = "default_command = \"old\"\n";
+        let new = b"default_command = \"new\"\n";
+        let dir = crate::test_temp::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, old).unwrap();
+        let stamp = |p: &Path| Some(FileStamp::of(&std::fs::metadata(p).unwrap()));
+        let has_acl = |p: &Path| has_extended_acl(&std::fs::File::open(p).unwrap()).unwrap();
+
+        let read = stamp(&path);
+        let staged_after_the_read =
+            std::rc::Rc::new(std::cell::RefCell::new(None::<std::io::Result<()>>));
+        {
+            let path = path.clone();
+            let slot = staged_after_the_read.clone();
+            on_next_staged_file(move |_| {
+                *slot.borrow_mut() = Some(set_test_posix_acl(&path, false));
+            });
+        }
+        let err = write_config_strictly(&path, &path, new, read, || Ok(())).unwrap_err();
+        match staged_after_the_read.borrow_mut().take() {
+            Some(Err(e)) if e.raw_os_error() == Some(libc::EOPNOTSUPP) => {
+                eprintln!(
+                    "SKIP: the test file system ({}) keeps no POSIX ACL: {e}",
+                    dir.path().display()
+                );
+                return;
+            }
+            Some(set) => set.unwrap(),
+            None => panic!("the staging hook did not run"),
+        }
+        assert_eq!(err, CONFIG_HAS_ACL, "an ACL added while staging is refused");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+        assert!(has_acl(&path), "the ACL stays");
+        assert!(temp_files_in(dir.path()).is_empty());
+
+        // The file now has the ACL from the start.
+        let err = write_config_strictly(&path, &path, new, stamp(&path), || Ok(())).unwrap_err();
+        assert_eq!(err, CONFIG_HAS_ACL);
+        assert!(err.contains("edit it by hand"), "{err}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+        assert!(has_acl(&path), "the ACL stays");
+        assert!(temp_files_in(dir.path()).is_empty());
+    }
+
+    /// Scenario: a config sits in a `0775` folder owned by the user's private
+    /// group, as a Debian/Ubuntu `umask 002` leaves it, but the folder's access
+    /// ACL also grants another user (uid 65534) write, which on Linux shows as
+    /// the `g+w` mask. A strict save is refused naming the ACL and the file
+    /// keeps its bytes; with the ACL removed the same save is written.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_strict_save_refuses_a_private_group_folder_whose_acl_lets_another_user_write() {
+        use std::os::unix::ffi::OsStrExt as _;
+        use std::os::unix::fs::PermissionsExt as _;
+        let old = "default_command = \"old\"\n";
+        let new = b"default_command = \"new\"\n";
+        let dir = crate::test_temp::tempdir().unwrap();
+        let folder = dir.path().join("shared");
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o775)).unwrap();
+        if give_folder_the_private_group(&folder).is_none() {
+            eprintln!(
+                "NOTE: this user has no private group; the ACL case is covered by \
+                 a_group_writable_folder_is_refused_unless_its_group_is_private"
+            );
+            return;
+        }
+        let path = folder.join("config.toml");
+        std::fs::write(&path, old).unwrap();
+        // user::rwx, user:65534:rwx, group::r-x, mask::rwx, other::r-x: the
+        // mode still reads 0775.
+        const UNDEFINED: u32 = u32::MAX;
+        let mut value = 2u32.to_le_bytes().to_vec();
+        for (tag, perm, id) in [
+            (0x01u16, 7u16, UNDEFINED),
+            (0x02, 7, 65534),
+            (0x04, 5, UNDEFINED),
+            (0x10, 7, UNDEFINED),
+            (0x20, 5, UNDEFINED),
+        ] {
+            value.extend_from_slice(&tag.to_le_bytes());
+            value.extend_from_slice(&perm.to_le_bytes());
+            value.extend_from_slice(&id.to_le_bytes());
+        }
+        let c_folder = std::ffi::CString::new(folder.as_os_str().as_bytes()).unwrap();
+        // SAFETY: both strings are NUL-terminated and `value` outlives the
+        // call, which reads `value.len()` bytes from it.
+        let set = unsafe {
+            libc::setxattr(
+                c_folder.as_ptr(),
+                c"system.posix_acl_access".as_ptr(),
+                value.as_ptr().cast(),
+                value.len(),
+                0,
+            )
+        };
+        if set != 0 {
+            let e = std::io::Error::last_os_error();
+            if e.raw_os_error() == Some(libc::EOPNOTSUPP) {
+                eprintln!("SKIP: the test file system keeps no POSIX ACL: {e}");
+                return;
+            }
+            panic!("set the folder's access ACL: {e}");
+        }
+        assert_eq!(
+            std::fs::metadata(&folder).unwrap().permissions().mode() & 0o7777,
+            0o775,
+            "the ACL's mask reads as the group's write"
+        );
+        let stamp = |p: &Path| Some(FileStamp::of(&std::fs::metadata(p).unwrap()));
+
+        let err = write_config_strictly(&path, &path, new, stamp(&path), || Ok(())).unwrap_err();
+        assert!(err.contains("access control list"), "{err}");
+        assert!(err.contains(&folder.display().to_string()), "{err}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+
+        // SAFETY: the name is NUL-terminated; removing the attribute leaves the
+        // folder with the ACL its mode expresses.
+        assert_eq!(
+            unsafe { libc::removexattr(c_folder.as_ptr(), c"system.posix_acl_access".as_ptr()) },
+            0
+        );
+        write_config_strictly(&path, &path, new, stamp(&path), || Ok(())).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), new);
+    }
+
+    /// Issue #824 audit A1. Scenario: a config with no ACL sits in a folder
+    /// that has a default ACL, which an exclusive create copies onto the
+    /// staging file. A strict save is refused naming the folder, the config
+    /// keeps its bytes and still has no ACL, and no temp file is left; a
+    /// config in a folder without one is still saved.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_strict_save_refuses_a_folder_whose_default_acl_new_files_inherit() {
+        let old = "default_command = \"old\"\n";
+        let new = b"default_command = \"new\"\n";
+        let dir = crate::test_temp::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, old).unwrap();
+        let stamp = |p: &Path| Some(FileStamp::of(&std::fs::metadata(p).unwrap()));
+        if let Err(e) = set_test_posix_acl(dir.path(), true) {
+            if e.raw_os_error() == Some(libc::EOPNOTSUPP) {
+                eprintln!(
+                    "SKIP: the test file system ({}) keeps no POSIX ACL: {e}",
+                    dir.path().display()
+                );
+                return;
+            }
+            panic!("set the folder's default ACL: {e}");
+        }
+        let err = write_config_strictly(&path, &path, new, stamp(&path), || Ok(())).unwrap_err();
+        assert_eq!(err, FOLDER_GIVES_ACL);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+        assert!(!has_extended_acl(&std::fs::File::open(&path).unwrap()).unwrap());
+        assert!(temp_files_in(dir.path()).is_empty());
+
+        let plain = crate::test_temp::tempdir().unwrap();
+        let path = plain.path().join("config.toml");
+        std::fs::write(&path, old).unwrap();
+        write_config_strictly(&path, &path, new, stamp(&path), || Ok(())).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), new);
+    }
+
+    /// Issue #824 audit A1, on macOS. Scenario: `chmod +a` gives the config
+    /// an extended ACL entry, and a strict save is refused naming the ACL;
+    /// then a config with none, in a folder with an inheritable entry, is
+    /// refused naming the folder. Either way the file keeps its bytes and no
+    /// temp file is left. Both entries only allow, so neither takes from this
+    /// user the write access the save's probe opens the config with (a `deny
+    /// write` entry would refuse that open before the ACL is looked at), nor
+    /// the right to delete the files when the temp folders are cleaned up.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_strict_save_refuses_a_config_or_folder_with_an_extended_acl() {
+        let old = "default_command = \"old\"\n";
+        let new = b"default_command = \"new\"\n";
+        let stamp = |p: &Path| Some(FileStamp::of(&std::fs::metadata(p).unwrap()));
+        let chmod_a = |entry: &str, p: &Path| {
+            std::process::Command::new("/bin/chmod")
+                .arg("+a")
+                .arg(entry)
+                .arg(p)
+                .status()
+                .is_ok_and(|s| s.success())
+        };
+
+        let dir = crate::test_temp::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, old).unwrap();
+        if !chmod_a("everyone allow read", &path) {
+            eprintln!(
+                "SKIP: chmod +a failed; the test file system ({}) may keep no ACL",
+                dir.path().display()
+            );
+            return;
+        }
+        let err = write_config_strictly(&path, &path, new, stamp(&path), || Ok(())).unwrap_err();
+        assert_eq!(err, CONFIG_HAS_ACL);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+        assert!(temp_files_in(dir.path()).is_empty());
+
+        let dir = crate::test_temp::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, old).unwrap();
+        // `readattr` names a right of files and folders alike, so `chmod`
+        // takes it on the folder and the file inherits it unchanged.
+        assert!(chmod_a("everyone allow readattr,file_inherit", dir.path()));
+        let err = write_config_strictly(&path, &path, new, stamp(&path), || Ok(())).unwrap_err();
+        assert_eq!(err, FOLDER_GIVES_ACL);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), old);
+        assert!(temp_files_in(dir.path()).is_empty());
+    }
+
+    /// Issue #2399 final review F2 / audit A3: the rule an existing lock file
+    /// is judged by, as a unit, since a test cannot make a file owned by
+    /// another user without privileges: a private regular file of this
+    /// user's with one link is safe; another owner, any group or other
+    /// permission bit, a second link or a file that is not regular is not.
+    #[cfg(unix)]
+    #[test]
+    fn a_lock_file_is_safe_only_when_private_to_this_user() {
+        let me = 1000;
+        let safe = LockFileFacts {
+            regular: true,
+            uid: me,
+            mode: 0o100600,
+            nlink: 1,
+        };
+        assert_eq!(lock_file_unsafe(safe, me), None);
+        let cases = [
+            (LockFileFacts { uid: 1001, ..safe }, "another user"),
+            (LockFileFacts { uid: 0, ..safe }, "another user"),
+            (
+                LockFileFacts {
+                    mode: 0o100644,
+                    ..safe
+                },
+                "permissions",
+            ),
+            (
+                LockFileFacts {
+                    mode: 0o100666,
+                    ..safe
+                },
+                "permissions",
+            ),
+            (
+                LockFileFacts {
+                    mode: 0o100610,
+                    ..safe
+                },
+                "permissions",
+            ),
+            (LockFileFacts { nlink: 2, ..safe }, "hard link"),
+            (
+                LockFileFacts {
+                    regular: false,
+                    ..safe
+                },
+                "not a regular file",
+            ),
+        ];
+        for (facts, why) in cases {
+            let found = lock_file_unsafe(facts, me);
+            assert!(
+                found.is_some_and(|f| f.contains(why)),
+                "{facts:?}: {found:?}"
+            );
+        }
+    }
+
+    /// The strict writer's folder rule on its inputs, independent of this
+    /// box's groups. Scenario: judge folders by mode, owner and group against
+    /// a user (uid 1000) whose private group is 1000, and against one whose
+    /// group membership could not be read. A folder writable by the private
+    /// group is accepted unless it carries an access ACL or its ACL cannot be
+    /// read; one writable by any other group, by a group whose membership is
+    /// unknown, or by every user is refused; the sticky bit excuses group and
+    /// other write but not another owner.
+    #[cfg(unix)]
+    #[test]
+    fn a_group_writable_folder_is_refused_unless_its_group_is_private() {
+        const ME: u32 = 1000;
+        const PRIVATE: u32 = 1000;
+        const SHARED: u32 = 100;
+        let folder = |mode: u32, uid: u32, gid: u32| FolderFacts {
+            mode: 0o040000 | mode,
+            uid,
+            gid,
+        };
+        let judge = |facts: FolderFacts, private: Option<u32>| {
+            folder_mode_refusal(facts, ME, || private, || Ok(false)).map(|r| r.why)
+        };
+        for (facts, private, want, case) in [
+            (folder(0o700, ME, SHARED), Some(PRIVATE), None, "private"),
+            (folder(0o755, ME, SHARED), Some(PRIVATE), None, "umask 022"),
+            (
+                folder(0o775, ME, PRIVATE),
+                Some(PRIVATE),
+                None,
+                "umask 002, private group",
+            ),
+            (
+                folder(0o770, ME, PRIVATE),
+                Some(PRIVATE),
+                None,
+                "0770, private group",
+            ),
+            (
+                folder(0o775, 0, PRIVATE),
+                Some(PRIVATE),
+                None,
+                "root's, private group",
+            ),
+            (
+                folder(0o775, ME, SHARED),
+                Some(PRIVATE),
+                Some("writable by group"),
+                "a group other users may be in",
+            ),
+            (
+                folder(0o775, ME, PRIVATE),
+                None,
+                Some("writable by group"),
+                "a group whose membership cannot be read",
+            ),
+            (
+                folder(0o777, ME, PRIVATE),
+                Some(PRIVATE),
+                Some("every user can write to it"),
+                "world-writable, private group",
+            ),
+            (
+                folder(0o757, ME, SHARED),
+                Some(PRIVATE),
+                Some("every user can write to it"),
+                "world- but not group-writable",
+            ),
+            (folder(0o1777, ME, SHARED), None, None, "sticky, as /tmp"),
+            (folder(0o1777, 0, 0), None, None, "root's sticky /tmp"),
+            (
+                folder(0o1777, 1001, SHARED),
+                None,
+                Some("belongs to another user"),
+                "sticky but another user's",
+            ),
+            (
+                folder(0o700, 1001, PRIVATE),
+                Some(PRIVATE),
+                Some("belongs to another user"),
+                "another user's",
+            ),
+        ] {
+            let found = judge(facts, private);
+            match want {
+                None => assert!(found.is_none(), "{case}: refused: {found:?}"),
+                Some(want) => assert!(
+                    found.as_deref().is_some_and(|f| f.contains(want)),
+                    "{case}: want {want:?}, got {found:?}"
+                ),
+            }
+        }
+
+        // A folder the private group may write is refused when it carries an
+        // ACL (on Linux its group bits are then the ACL's mask, which can be a
+        // named user's grant) or one that cannot be read.
+        let private_group_folder = folder(0o775, ME, PRIVATE);
+        for (acl, want) in [
+            (Ok(true), "access control list"),
+            (Err(std::io::Error::other("EIO")), "cannot be read"),
+        ] {
+            let found = folder_mode_refusal(private_group_folder, ME, || Some(PRIVATE), || acl)
+                .map(|r| r.why);
+            assert!(
+                found.as_deref().is_some_and(|f| f.contains(want)),
+                "want {want:?}, got {found:?}"
+            );
+        }
+
+        // The group lookup enumerates the account database and the ACL read
+        // opens the folder, so both run only for a group-writable folder that
+        // is not sticky, and the ACL only once the group is the private one.
+        for mode in [0o700, 0o755, 0o777, 0o1775, 0o1777] {
+            folder_mode_refusal(
+                folder(mode, ME, PRIVATE),
+                ME,
+                || panic!("the private group was looked up for mode {mode:o}"),
+                || panic!("the ACL was read for mode {mode:o}"),
+            );
+        }
+        folder_mode_refusal(
+            folder(0o775, ME, SHARED),
+            ME,
+            || Some(PRIVATE),
+            || panic!("the ACL was read for a group that is not private"),
+        );
+    }
+
+    /// Issue #2399 final audit A2, round 4: the folder check follows the
+    /// path's links itself, and refuses a path whose links it cannot follow
+    /// to an end: a loop of folder links, a loop of file links, and a chain
+    /// longer than its cap of 40 links (here 41, ending at a real file) are
+    /// each refused, naming the path; a chain of 40 is followed.
+    #[cfg(unix)]
+    #[test]
+    fn the_folder_check_refuses_a_link_loop_or_a_chain_past_its_cap() {
+        let dir = crate::test_temp::tempdir().unwrap();
+        // The scratch folder's own path may pass through a link (macOS's
+        // `/var` is one to `/private/var`), which the check counts too, so
+        // the chains below start from the path with its links resolved.
+        let home = &std::fs::canonicalize(dir.path()).unwrap();
+        std::os::unix::fs::symlink(home.join("loop-dir"), home.join("loop-dir")).unwrap();
+        std::os::unix::fs::symlink(home.join("b.toml"), home.join("a.toml")).unwrap();
+        std::os::unix::fs::symlink(home.join("a.toml"), home.join("b.toml")).unwrap();
+        std::fs::write(home.join("real.toml"), "").unwrap();
+        let chain = |len: usize, prefix: &str| {
+            let mut next = home.join("real.toml");
+            for i in 0..len {
+                let link = home.join(format!("{prefix}{i}.toml"));
+                std::os::unix::fs::symlink(&next, &link).unwrap();
+                next = link;
+            }
+            next
+        };
+        let long = chain(41, "long-");
+        let at_cap = chain(40, "cap-");
+
+        for path in [
+            home.join("loop-dir").join("config.toml"),
+            home.join("a.toml"),
+            long,
+        ] {
+            let refused = folder_others_can_change(&path)
+                .expect_err("a loop or an over-long chain is refused");
+            assert!(refused.contains("links"), "{refused}");
+            assert!(refused.contains(&path.display().to_string()), "{refused}");
+        }
+        folder_others_can_change(&at_cap).expect("a chain of 40 links is followed");
+    }
+
+    /// Issue #2399 final audit A1: the strict writer's staging file is
+    /// owner-only from the exclusive open that creates it, not made so by a
+    /// later `chmod` — another user who opened it before that `chmod` would
+    /// keep a descriptor that reads the config written into it. An existing
+    /// config then ends on its own vetted mode (here `0600` and `0644`), and a
+    /// config the strict writer creates is published `0600`, whatever the
+    /// umask would have given it.
+    #[cfg(unix)]
+    #[test]
+    fn the_strict_writers_staging_file_is_owner_only_when_it_is_created() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = crate::test_temp::tempdir().unwrap();
+
+        // Under a umask that strips group and other bits, every new file is
+        // owner-only and this test would pass without the creation mode.
+        let reference = dir.path().join("reference.toml");
+        std::fs::write(&reference, "").unwrap();
+        let reference_mode = std::fs::metadata(&reference).unwrap().permissions().mode() & 0o777;
+        std::fs::remove_file(&reference).unwrap();
+        if reference_mode & 0o077 == 0 {
+            eprintln!(
+                "SKIP: the umask already creates files as {reference_mode:o}, so a staging \
+                 file would be owner-only without its creation mode and this test proves \
+                 nothing here"
+            );
+            return;
+        }
+
+        let staged_mode = |path: &Path, expected: Option<FileStamp>| {
+            let seen = std::rc::Rc::new(std::cell::Cell::new(None));
+            let into = seen.clone();
+            STAGED.with(|hook| {
+                *hook.borrow_mut() = Some(Box::new(move |file: &std::fs::File| {
+                    into.set(Some(file.metadata().unwrap().permissions().mode() & 0o777));
+                }));
+            });
+            write_config_strictly(path, path, b"default_command = \"new\"\n", expected, || {
+                Ok(())
+            })
+            .unwrap();
+            seen.get().expect("the strict writer staged the file")
+        };
+        let stamp = |p: &Path| Some(FileStamp::of(&std::fs::metadata(p).unwrap()));
+        let mode_of = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+
+        for existing in [0o600, 0o644] {
+            let path = dir.path().join(format!("config-{existing:o}.toml"));
+            std::fs::write(&path, "default_command = \"old\"\n").unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(existing)).unwrap();
+            let created = staged_mode(&path, stamp(&path));
+            assert_eq!(
+                created, 0o600,
+                "a {existing:o} config's staging file was created {created:o}"
+            );
+            assert_eq!(mode_of(&path), existing, "the config keeps its own mode");
+        }
+
+        let fresh = dir.path().join("new.toml");
+        let created = staged_mode(&fresh, None);
+        assert_eq!(
+            created, 0o600,
+            "a new config's staging file was created {created:o}"
+        );
+        assert_eq!(
+            mode_of(&fresh),
+            0o600,
+            "a config the editor creates is private"
         );
         assert!(temp_files_in(dir.path()).is_empty());
     }
@@ -6171,287 +7594,8 @@ enabled = false
         assert_eq!(t.working_dir, "/abs/path");
     }
 
-    // PRD #120 (U1) — a fully-specified `issue_dispatch` task round-trips every
-    // field from `schedules.toml`: the `[scheduled_tasks.issue_dispatch]` table
-    // is the task-type discriminator, and a command-less entry is accepted
-    // (unlike a #127 single-spawn task) because the per-issue command comes from
-    // the cloned repo's config.
-    #[test]
-    fn issue_dispatch_round_trips_all_fields() {
-        let toml_str = r#"
-[[scheduled_tasks]]
-name = "Issues vfarcic/dot-ai"
-cron = "0 9 * * MON-FRI"
-working_dir = "/work/space"
-prompt = "Work on issue {{issue_number}}"
-enabled = true
-
-[scheduled_tasks.issue_dispatch]
-repo = "vfarcic/dot-ai"
-max_per_run = 3
-label = "agent-eligible"
-query = "is:open sort:created-asc"
-"#;
-        let loaded = LoadedSchedules::parse(toml_str);
-        assert!(loaded.errors.is_empty(), "errors: {:?}", loaded.errors);
-        assert_eq!(loaded.tasks.len(), 1);
-        let t = &loaded.tasks[0];
-        // Shared scheduler fields still carry the task's identity / schedule.
-        assert_eq!(t.name, "Issues vfarcic/dot-ai");
-        assert_eq!(t.cron, "0 9 * * MON-FRI");
-        assert_eq!(t.working_dir, "/work/space");
-        assert_eq!(t.prompt, "Work on issue {{issue_number}}");
-        assert!(
-            t.command.is_none(),
-            "issue-dispatch needs no top-level command"
-        );
-        // The discriminator table carries every GitHub-specific field.
-        let disp = t
-            .issue_dispatch
-            .as_ref()
-            .expect("issue_dispatch table present → issue-dispatch task");
-        assert_eq!(disp.repo, "vfarcic/dot-ai");
-        assert_eq!(disp.max_per_run, 3);
-        assert_eq!(disp.label.as_deref(), Some("agent-eligible"));
-        assert_eq!(disp.query.as_deref(), Some("is:open sort:created-asc"));
-    }
-
-    // PRD #120 (U1) — the optional filters (`label`, `query`) default to `None`
-    // when omitted, and a plain `[[scheduled_tasks]]` entry with no
-    // `issue_dispatch` table is still a (command-required) single-spawn task.
-    #[test]
-    fn issue_dispatch_optional_filters_default_to_none() {
-        let toml_str = r#"
-[[scheduled_tasks]]
-name = "Issues vfarcic/dot-ai"
-cron = "0 9 * * *"
-working_dir = "/work/space"
-prompt = "Work on issue {{issue_number}}"
-
-[scheduled_tasks.issue_dispatch]
-repo = "vfarcic/dot-ai"
-max_per_run = 5
-"#;
-        let loaded = LoadedSchedules::parse(toml_str);
-        assert!(loaded.errors.is_empty(), "errors: {:?}", loaded.errors);
-        let disp = loaded.tasks[0]
-            .issue_dispatch
-            .as_ref()
-            .expect("issue-dispatch task");
-        assert_eq!(disp.repo, "vfarcic/dot-ai");
-        assert_eq!(disp.max_per_run, 5);
-        assert!(disp.label.is_none(), "omitted label defaults to None");
-        assert!(disp.query.is_none(), "omitted query defaults to None");
-        // `enabled` still defaults true via the shared machinery.
-        assert!(loaded.tasks[0].enabled);
-
-        // A non-issue-dispatch entry has no table and is the original task type.
-        let plain = r#"
-[[scheduled_tasks]]
-name = "plain"
-cron = "0 9 * * *"
-working_dir = "/tmp"
-command = "claude"
-prompt = "hi"
-"#;
-        let loaded = LoadedSchedules::parse(plain);
-        assert!(loaded.errors.is_empty());
-        assert!(loaded.tasks[0].issue_dispatch.is_none());
-    }
-
-    // PRD #120 — `max_per_run` is optional: a hand-written issue-dispatch table
-    // that omits it deserializes (and validates/loads) with the changelog's
-    // documented default of 3, rather than being rejected for a missing field.
-    #[test]
-    fn issue_dispatch_max_per_run_defaults_to_three_when_omitted() {
-        let toml_str = r#"
-[[scheduled_tasks]]
-name = "Issues vfarcic/dot-ai"
-cron = "0 9 * * *"
-working_dir = "/work/space"
-prompt = "Work on issue {{issue_number}}"
-
-[scheduled_tasks.issue_dispatch]
-repo = "vfarcic/dot-ai"
-"#;
-        let loaded = LoadedSchedules::parse(toml_str);
-        // The entry must validate and load (not land in `errors`).
-        assert!(loaded.errors.is_empty(), "errors: {:?}", loaded.errors);
-        assert_eq!(loaded.tasks.len(), 1);
-        let disp = loaded.tasks[0]
-            .issue_dispatch
-            .as_ref()
-            .expect("issue-dispatch task");
-        assert_eq!(disp.repo, "vfarcic/dot-ai");
-        assert_eq!(
-            disp.max_per_run, 3,
-            "omitted max_per_run must default to 3 (matches changelog)"
-        );
-    }
-
-    /// One issue-dispatch task on `cron` with `claim_keys` appended to its
-    /// `[scheduled_tasks.issue_dispatch]` table.
-    fn issue_dispatch_toml(cron: &str, claim_keys: &str) -> String {
-        format!(
-            r#"
-[[scheduled_tasks]]
-name = "Issues vfarcic/dot-ai"
-cron = "{cron}"
-working_dir = "/work/space"
-prompt = "Work on issue {{{{issue_number}}}}"
-
-[scheduled_tasks.issue_dispatch]
-repo = "vfarcic/dot-ai"
-{claim_keys}
-"#
-        )
-    }
-
-    fn loaded_claim(toml_str: &str) -> ClaimGatingConfig {
-        let loaded = LoadedSchedules::parse(toml_str);
-        assert!(loaded.errors.is_empty(), "errors: {:?}", loaded.errors);
-        loaded.tasks[0]
-            .issue_dispatch
-            .as_ref()
-            .expect("issue-dispatch task")
-            .claim
-            .clone()
-    }
-
-    // PRD #421 M3.4 — the claim keys are optional: gating off, a week's TTL.
-    #[test]
-    fn issue_dispatch_claim_keys_default_to_gating_off_and_a_week() {
-        let claim = loaded_claim(&issue_dispatch_toml("0 9 * * MON-FRI", ""));
-        assert_eq!(claim, ClaimGatingConfig::default());
-        assert!(!claim.gating && claim.ttl_hours == 168 && claim.gating_off.is_none());
-        assert!(!claim.gating_in_effect());
-        assert_eq!(claim.ttl(), chrono::Duration::hours(168));
-    }
-
-    #[test]
-    fn issue_dispatch_claim_keys_are_read_from_the_issue_dispatch_table() {
-        let claim = loaded_claim(&issue_dispatch_toml(
-            "0 9 * * MON-FRI",
-            "claim_gating = true\nclaim_ttl_hours = 150",
-        ));
-        assert!(claim.gating && claim.ttl_hours == 150 && claim.gating_off.is_none());
-        assert!(claim.gating_in_effect());
-        let off = loaded_claim(&issue_dispatch_toml(
-            "0 9 * * *",
-            "claim_gating = false\nclaim_ttl_hours = 48",
-        ));
-        assert!(!off.gating_in_effect() && off.ttl_hours == 48);
-    }
-
-    // PRD #421 M3.4 — `claim_ttl_hours` is validated like the other keys: a
-    // value below 1 or above 2160 (90 days), or one that is not a non-negative
-    // integer, rejects the entry while its siblings still load.
-    #[test]
-    fn issue_dispatch_rejects_a_claim_ttl_outside_one_hour_to_ninety_days() {
-        assert!(
-            loaded_claim(&issue_dispatch_toml("0 9 * * *", "claim_ttl_hours = 2160")).ttl_hours
-                == 2160
-        );
-        for keys in [
-            "claim_ttl_hours = 0",
-            "claim_ttl_hours = 2161",
-            "claim_ttl_hours = -5",
-            "claim_ttl_hours = \"a week\"",
-            "claim_gating = \"yes\"",
-        ] {
-            let toml_str = format!(
-                "{}\n{}",
-                issue_dispatch_toml("0 9 * * *", keys),
-                r#"
-[[scheduled_tasks]]
-name = "sibling"
-cron = "0 9 * * *"
-working_dir = "/work/space"
-command = "claude"
-prompt = "go"
-"#
-            );
-            let loaded = LoadedSchedules::parse(&toml_str);
-            assert_eq!(loaded.errors.len(), 1, "{keys}: {:?}", loaded.errors);
-            assert_eq!(loaded.errors[0].entry, Some(0), "{keys}");
-            assert_eq!(
-                loaded
-                    .tasks
-                    .iter()
-                    .map(|t| t.name.as_str())
-                    .collect::<Vec<_>>(),
-                vec!["sibling"],
-                "{keys}"
-            );
-        }
-    }
-
-    // PRD #421 M3.1 — a TTL the task's cron cannot keep current (the weekday
-    // cron's 72h weekend gap needs 145h) loads the task with gating turned
-    // OFF rather than rejecting it, and says why.
-    #[test]
-    fn issue_dispatch_turns_gating_off_when_the_ttl_cannot_cover_the_cron() {
-        let claim = loaded_claim(&issue_dispatch_toml(
-            "0 9 * * MON-FRI",
-            "claim_gating = true\nclaim_ttl_hours = 100",
-        ));
-        assert!(claim.gating, "the file's setting is kept");
-        assert!(!claim.gating_in_effect(), "but the gate is off");
-        let reason = claim.gating_off.expect("the reason is recorded");
-        assert!(
-            reason.contains("claim_ttl_hours = 100") && reason.contains("0 9 * * MON-FRI"),
-            "{reason}"
-        );
-        // Gating switched off needs no check, so records no reason.
-        let off = loaded_claim(&issue_dispatch_toml(
-            "0 9 * * MON-FRI",
-            "claim_ttl_hours = 100",
-        ));
-        assert_eq!(off.gating_off, None);
-    }
-
-    // PRD #421 M3.1 — the load-time "gating off" is never written back: a CLI
-    // edit that rewrites the file keeps the user's `claim_gating = true`, and
-    // keys left at their defaults stay out of the file.
-    #[test]
-    fn issue_dispatch_claim_keys_round_trip_without_the_load_time_verdict() {
-        let tasks = LoadedSchedules::parse(&issue_dispatch_toml(
-            "0 9 * * MON-FRI",
-            "claim_gating = true\nclaim_ttl_hours = 100",
-        ))
-        .tasks;
-        assert!(
-            tasks[0]
-                .issue_dispatch
-                .as_ref()
-                .unwrap()
-                .claim
-                .gating_off
-                .is_some()
-        );
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("schedules.toml");
-        crate::schedule_cli::write_atomic(&path, &tasks).expect("write schedules");
-        let written = std::fs::read_to_string(&path).unwrap();
-        assert!(
-            written.contains("claim_gating = true") && written.contains("claim_ttl_hours = 100"),
-            "{written}"
-        );
-        let reloaded = LoadedSchedules::load_from(&path);
-        assert!(reloaded.errors.is_empty(), "errors: {:?}", reloaded.errors);
-        assert_eq!(reloaded.tasks, tasks);
-
-        let defaults = LoadedSchedules::parse(&issue_dispatch_toml("0 9 * * *", "")).tasks;
-        crate::schedule_cli::write_atomic(&path, &defaults).expect("write schedules");
-        let written = std::fs::read_to_string(&path).unwrap();
-        assert!(!written.contains("claim_"), "{written}");
-    }
-
     // Issue #835 — a `shape` scalar round-trips through the file and is carried
-    // on the loaded task. The field sits BEFORE `issue_dispatch` in the struct
-    // precisely so it serializes ahead of any sub-table; this asserts the value
-    // survives a load, and `shape_round_trips_alongside_an_issue_dispatch_sibling`
-    // below covers the ordering half.
+    // on the loaded task.
     #[test]
     fn shape_round_trips_from_the_file() {
         for (raw, label) in [
@@ -6540,135 +7684,44 @@ shape = "{bad}"
         }
     }
 
-    // Issue #835 — `shape` alongside `issue_dispatch` is REJECTED rather than
-    // ignored. That task type resolves a shape per cloned repo, so a task-level
-    // one has nothing to apply to, and silently dropping a field the author wrote
-    // is the exact defect class #835 exists to remove.
+    /// Issue #222: an entry written for the removed scheduled issue dispatch is
+    /// refused by name, with or without a `command`. With one, serde would
+    /// otherwise drop the table and load an ordinary task that fires the
+    /// per-issue template as a plain prompt; without one, the error would blame
+    /// the missing command. A valid sibling still loads.
     #[test]
-    fn shape_is_rejected_alongside_issue_dispatch() {
-        let toml_str = r#"
-[[scheduled_tasks]]
-name = "issues"
-cron = "0 9 * * *"
-working_dir = "/work"
-prompt = "issue {{issue_number}}"
-shape = "single"
-
-[scheduled_tasks.issue_dispatch]
-repo = "vfarcic/dot-ai"
-"#;
-        let loaded = LoadedSchedules::parse(toml_str);
-        assert!(
-            loaded.tasks.is_empty(),
-            "the shape + issue_dispatch combination must not load"
-        );
-        let joined = loaded
-            .errors
-            .iter()
-            .map(|e| e.message.clone())
-            .collect::<Vec<_>>()
-            .join(" | ");
-        assert!(
-            joined.contains("shape") && joined.contains("issue_dispatch"),
-            "the error must name both fields so the author knows which to drop, got {joined:?}"
-        );
-    }
-
-    // Issue #835 — the ordering half of the round-trip: `shape` is a SCALAR and
-    // `issue_dispatch` serializes as a `[scheduled_tasks.issue_dispatch]`
-    // sub-table, so a scalar emitted after that table would land inside it and
-    // fail to re-load. Serialize a list holding both task kinds and read it back.
-    #[test]
-    fn shape_round_trips_alongside_an_issue_dispatch_sibling() {
-        let tasks = vec![
-            ScheduledTask {
-                name: "sweep".to_string(),
-                cron: "0 9 * * *".to_string(),
-                working_dir: "/work".to_string(),
-                command: Some("claude".to_string()),
-                prompt: "go".to_string(),
-                new_tab_per_fire: false,
-                enabled: true,
-                shape: Some("single".to_string()),
-                issue_dispatch: None,
-            },
-            ScheduledTask {
-                name: "issues".to_string(),
-                cron: "0 10 * * *".to_string(),
-                working_dir: "/work".to_string(),
-                command: None,
-                prompt: "issue {{issue_number}}".to_string(),
-                new_tab_per_fire: false,
-                enabled: true,
-                shape: None,
-                issue_dispatch: Some(IssueDispatchConfig {
-                    repo: "vfarcic/dot-ai".to_string(),
-                    max_per_run: 3,
-                    label: None,
-                    query: None,
-                    claim: Default::default(),
-                }),
-            },
-        ];
-        let dir = tempfile::tempdir().expect("tempdir");
-        let path = dir.path().join("schedules.toml");
-        crate::schedule_cli::write_atomic(&path, &tasks).expect("write schedules");
-        let loaded = LoadedSchedules::load_from(&path);
-        assert!(loaded.errors.is_empty(), "errors: {:?}", loaded.errors);
-        assert_eq!(
-            loaded.tasks.len(),
-            2,
-            "both tasks must survive the round-trip"
-        );
-        assert_eq!(loaded.tasks[0].shape.as_deref(), Some("single"));
-        assert!(loaded.tasks[1].shape.is_none());
-        assert_eq!(
-            loaded.tasks[1]
-                .issue_dispatch
-                .as_ref()
-                .expect("sibling keeps its issue_dispatch table")
-                .repo,
-            "vfarcic/dot-ai"
-        );
-    }
-
-    /// A repo that is not an `owner/name` slug and a label starting with `-`
-    /// are both rejected at load time (the values flow into `gh`/`git` argv):
-    /// the entry is dropped with one per-entry error.
-    #[test]
-    fn issue_dispatch_rejects_a_repo_or_label_unsafe_for_argv() {
-        let cases = [
-            ("bad repo", "repo = \"ext::sh -c id\"", Some("owner/name")),
-            (
-                "bad label",
-                "repo = \"acme/widgets\"\nlabel = \"-rf\"",
-                None,
-            ),
-        ];
-        for (name, fields, message) in cases {
+    fn an_issue_dispatch_entry_is_refused_as_removed() {
+        for command in ["", "command = \"claude\"\n"] {
             let toml_str = format!(
                 r#"
 [[scheduled_tasks]]
-name = "{name}"
+name = "plain"
 cron = "0 9 * * *"
 working_dir = "/work/space"
-prompt = "Work on issue {{{{issue_number}}}}"
+command = "claude"
+prompt = "hello"
+
+[[scheduled_tasks]]
+name = "Issues acme/widgets"
+cron = "0 9 * * *"
+working_dir = "/work/space"
+{command}prompt = "Work on issue {{{{issue_number}}}}"
 
 [scheduled_tasks.issue_dispatch]
+repo = "acme/widgets"
 max_per_run = 3
-{fields}
 "#
             );
             let loaded = LoadedSchedules::parse(&toml_str);
-            assert!(loaded.tasks.is_empty(), "{name} must be rejected");
-            assert_eq!(loaded.errors.len(), 1, "{name}");
-            if let Some(message) = message {
-                assert!(
-                    loaded.errors[0].message.contains(message),
-                    "{name}: the error should explain the slug requirement: {:?}",
-                    loaded.errors[0].message
-                );
-            }
+            let names: Vec<_> = loaded.tasks.iter().map(|t| t.name.as_str()).collect();
+            assert_eq!(names, ["plain"], "command line {command:?}");
+            assert_eq!(loaded.errors.len(), 1, "{:?}", loaded.errors);
+            assert_eq!(loaded.errors[0].entry, Some(1));
+            let message = &loaded.errors[0].message;
+            assert!(
+                message.contains("Issues acme/widgets") && message.contains("issue dispatch"),
+                "the error must name the entry and the removed feature: {message:?}"
+            );
         }
     }
 

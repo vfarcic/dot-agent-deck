@@ -20,6 +20,7 @@ mod agent_hook_config;
 pub mod agent_notice;
 pub mod agent_pty;
 pub mod agent_registry;
+pub mod agent_restore;
 // PRD #211: the Antigravity CLI's hook installer.
 pub mod antigravity_hooks_manage;
 // PRD #211: the Antigravity experimental notice's words, shared by both clients.
@@ -61,6 +62,7 @@ pub mod daemon_start;
 pub mod daemon_status;
 pub mod daemon_stop;
 pub mod daemon_upgrade;
+pub mod daemon_upgrade_batch;
 pub mod deck_list;
 // PRD #1666 part 3 (Q105b.2): the test and `e2e` builds' writer and attach
 // controls; a release build has none.
@@ -93,6 +95,8 @@ pub mod embedded_pane;
 // PRD #1419 Decision 4: the user docs embedded at build time for `docs [topic]`.
 pub mod embedded_docs;
 pub mod ended_role;
+#[cfg(unix)]
+pub mod enter_verified;
 // Issue #1121: the endpoint I/O that `platform::paths`' pure resolvers must not
 // do — creating the owner-only fallback directory, and the connect side's
 // read-only probe of the pre-#1121 endpoint spelling.
@@ -108,6 +112,12 @@ pub mod event_subscriber;
 // PRD #1666 part 3 round 5-wake: whether a parsed frame was drawn for the PTY's current width.
 pub mod evidence_state;
 pub mod features;
+// PRD #2557: the fleet view's component catalog and the validator every view passes.
+pub mod fleet_view;
+pub mod fleet_view_cli;
+pub mod fleet_view_store;
+// Issue #2616: GitHub owner/repository name grammar, shared with the desktop.
+pub mod github_names;
 // Issue #2418: strict parsing of the PR/issue references agents report on cards.
 pub mod github_refs;
 pub mod guarded;
@@ -156,8 +166,6 @@ pub mod interrupted_work;
 pub mod interrupted_work_daemon;
 // PRD #1790 stage 2: the bounded `git` and `gh` children of those verbs.
 pub mod interrupted_work_probe;
-pub mod issue_dispatch;
-pub mod issue_dispatch_run;
 pub mod jsonc_edit;
 pub mod keybindings;
 // Issue #1540: the deck's last New-agent-form command, owned by the daemon.
@@ -189,6 +197,9 @@ pub mod platform;
 // the launch verb and the `StartAgent` sequence that actually spawns.
 pub mod prep_token;
 pub mod project_config;
+// Issue #824: the daemon's write of an orchestration's role commands into a
+// project config, keeping the file's comments and layout.
+pub mod project_config_write;
 // PRD #819 M3: the bounded, symlink-safe project reader and the daemon-side
 // enumeration built on it. Separate from `project_config` because the loader
 // there is for files this process wrote, and this one is for a path a caller
@@ -214,10 +225,14 @@ pub mod remote_doctor;
 pub mod remote_tunnel;
 pub mod repo_identity;
 pub mod report_recovery;
+// Issue #2492: a restore confirmed from the agent's own conversation store.
+pub(crate) mod resume_witness;
 pub mod retained_store;
 // Issue #2110: spacing between orchestration workers' agent starts.
 pub mod role_start_pacing;
 pub mod roles_cli;
+// Issue #1897: each agent run in a cgroup of its own, where systemd delegated one.
+pub mod run_cgroup;
 pub mod schedule_cli;
 // PRD #1885: a schedule's last fire, when it was refused as not approved.
 pub mod schedule_outcome;
@@ -275,12 +290,15 @@ pub mod trust_cli;
 pub mod trust_prompt;
 pub mod trust_requests;
 pub mod turn_reply;
+pub mod typed_delivery;
+pub mod typed_delivery_daemon;
 pub mod ui;
 // Issue #2094: what the deck sets for an agent in a pane another agent drives.
 pub mod unattended_pane;
 // Issue #670: the one implementation of the control-character / Unicode-bidi
 // filter applied to producer-supplied strings before they reach a terminal.
 pub mod untrusted_text;
+pub mod upgrade_all_dialog;
 pub mod upgrade_dialog;
 pub mod version;
 // vt100 0.18 sizes grids in `NonZeroU16`; the deck's `u16` geometry crosses here.
@@ -294,6 +312,9 @@ pub mod wide_glyph_backend;
 pub mod work_journal;
 // PRD #1889: which work each launch, attempt, report and end belongs to.
 pub mod work_tracking;
+// The worktrees `dispatch` and the interrupted-work verbs create, track and
+// remove, and the bounded `git` subprocesses they run.
+pub mod worktree;
 pub mod worktree_owner;
 pub mod worktree_reclaim;
 pub mod wrap;

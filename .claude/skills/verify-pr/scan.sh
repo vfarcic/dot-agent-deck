@@ -57,7 +57,10 @@ fields='number,title,url,state,isDraft,author,isCrossRepository,maintainerCanMod
 # An array of [key, value] pairs, rendered into records by the shared tail in
 # `stream.sh`. Adding a field here means adding a pair — the sanitising is not
 # something a new field has to remember.
-if ! meta=$(gh pr view "$pr" --json "$fields" --jq '
+#
+# Every parsed gh call goes through `capture` (stream.sh), never `$(… 2>&1)`:
+# gh writes an agent hint on stderr even when it succeeds.
+if ! capture meta gh pr view "$pr" --json "$fields" --jq '
   [
     ["PR_NUMBER", .number],
     ["PR_TITLE", .title],
@@ -79,9 +82,9 @@ if ! meta=$(gh pr view "$pr" --json "$fields" --jq '
     ["PR_LABELS", ([.labels[].name] | join(","))],
     ["PR_CREATED", .createdAt],
     ["PR_UPDATED", .updatedAt]
-  ]'"${JQ_RECORDS_TAIL}" 2>&1); then
+  ]'"${JQ_RECORDS_TAIL}"; then
   emit ERROR true
-  emit MESSAGE "gh pr view $pr failed: ${meta}"
+  emit MESSAGE "gh pr view $pr failed: ${CAPTURE_ERR}"
   exit 0
 fi
 
@@ -105,10 +108,10 @@ esac
 # newline" and "two paths" is already lost by the time bash reads it, and the
 # tail of a split path is then classified — and printed — as a file of its own.
 # That is the shape a forged `READ_DIFF_BEFORE_RUNNING=none` needs (issue #521).
-if ! files=$(gh api "repos/{owner}/{repo}/pulls/${pr}/files" --paginate \
-  --jq ".[].filename | ${JQ_ONE_LINE}" 2>&1); then
+if ! capture files gh api "repos/{owner}/{repo}/pulls/${pr}/files" --paginate \
+  --jq ".[].filename | ${JQ_ONE_LINE}"; then
   emit ERROR true
-  emit MESSAGE "gh api repos/{owner}/{repo}/pulls/${pr}/files failed: ${files}"
+  emit MESSAGE "gh api repos/{owner}/{repo}/pulls/${pr}/files failed: ${CAPTURE_ERR}"
   exit 0
 fi
 
@@ -123,7 +126,7 @@ classify() {
     .github/*) echo CI_SECRETS ;;
     Cargo.toml | Cargo.lock | */Cargo.toml) echo DEPS ;;
     src/daemon*.rs | src/hook*.rs | src/connect.rs | src/remote.rs) echo PROTOCOL ;;
-    src/dispatch.rs | src/issue_dispatch*.rs | src/scheduler.rs) echo PROTOCOL ;;
+    src/dispatch.rs | src/worktree.rs | src/scheduler.rs) echo PROTOCOL ;;
     src/orchestrator_ext.rs | src/mode_manager.rs | src/spawn.rs) echo PROTOCOL ;;
     src/agent_pty.rs | src/agent_registry.rs | src/wrap.rs) echo PROTOCOL ;;
     src/*hooks_manage.rs | src/schedule_cli.rs | src/event.rs) echo PROTOCOL ;;
@@ -226,7 +229,16 @@ emit_header "CI CHECKS (gh pr checks)"
 # Exits non-zero when a check is failing or pending, which is information, not
 # an error for this script. Check names come from the PR head's workflows on a
 # fork, so this is untrusted text like everything else.
-gh pr checks "$pr" 2>&1 | emit_block || true
+#
+# The table is stdout; stderr is shown only when there is no table, because
+# that is where gh says why ("no checks reported…", an auth error) — and on
+# success it carries the agent hint instead (see `capture` in stream.sh).
+capture checks gh pr checks "$pr" || true
+if [ -n "$checks" ]; then
+  printf '%s\n' "$checks" | emit_block
+elif [ -n "$CAPTURE_ERR" ]; then
+  printf '%s\n' "$CAPTURE_ERR" | emit_block
+fi
 
 # Workflow runs held for approval. GitHub withholds Actions runs on a fork PR
 # from a first-time contributor until a maintainer approves them, so a PR can

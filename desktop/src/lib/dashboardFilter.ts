@@ -24,12 +24,11 @@ export interface DashboardFilter {
 }
 
 /**
- * What kind of agent a row is: an orchestration role, one of the three
- * authoring kinds (dispatcher, schedule, schedule-issues), or a single agent.
- * The authoring kinds share their ids with the daemon's
- * `AgentRecord.authoring_kind`; `schedule-issues` is not `schedule`.
+ * What kind of agent a row is: an orchestration role, one of the two
+ * authoring kinds (dispatcher, schedule), or a single agent. The authoring
+ * kinds share their ids with the daemon's `AgentRecord.authoring_kind`.
  */
-export type DashboardKind = "orchestration" | "single" | "dispatcher" | "schedule" | "schedule-issues";
+export type DashboardKind = "orchestration" | "single" | "dispatcher" | "schedule";
 
 /**
  * The daemon's own status words the filter offers. They are kept apart here
@@ -54,7 +53,6 @@ export const DASHBOARD_KINDS: readonly { id: DashboardKind; label: string; mode?
   { id: "single", label: "Single agents" },
   { id: "dispatcher", label: "Dispatchers", mode: "dispatcher" },
   { id: "schedule", label: "Schedule", mode: "schedule" },
-  { id: "schedule-issues", label: "Schedule: issues", mode: "schedule: issues" },
 ];
 
 export const DASHBOARD_STATUSES: readonly { id: DashboardStatus; label: string }[] = [
@@ -129,7 +127,7 @@ const COLUMN_FILTER_STATUS: Partial<Record<AgentStatus, DashboardStatus>> = {
  * the status of the column the dashboard shows it in, so a filter never
  * leaves out an agent its column shows.
  */
-export function dashboardStatusOf(status: string | undefined): DashboardStatus | undefined {
+function dashboardStatusOf(status: string | undefined): DashboardStatus | undefined {
   if (status === undefined) return undefined;
   const word = normalize(status);
   return DASHBOARD_STATUSES.find((option) => option.id === word)?.id ?? COLUMN_FILTER_STATUS[statusFromDaemon(word)];
@@ -153,7 +151,7 @@ function searchable(agent: DashboardFilterFacts): string[] {
 }
 
 /** Whether `agent` matches every active facet of `filter`. */
-export function matchesDashboardFilter(agent: DashboardFilterFacts, filter: DashboardFilter): boolean {
+function matchesDashboardFilter(agent: DashboardFilterFacts, filter: DashboardFilter): boolean {
   if (filter.kinds.length) {
     const kind = kindOf(agent);
     if (!kind || !filter.kinds.includes(kind)) return false;
@@ -183,7 +181,7 @@ export function filterDashboardAgents<T>(agents: readonly T[], filter: Dashboard
   return agents.filter((agent) => matchesDashboardFilter(facts(agent), filter));
 }
 
-export interface DashboardFilterChip {
+interface DashboardFilterChip {
   facet: DashboardFilterFacet;
   /** What the filter line says for this facet: "Working", "Dispatchers or Schedule". */
   label: string;

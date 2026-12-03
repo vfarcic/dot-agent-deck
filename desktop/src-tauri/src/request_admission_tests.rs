@@ -684,14 +684,9 @@ async fn a_preparation_after_a_swap_sends_the_replacement_nothing() {
         let deck = ReplacedDeck::start("g3-prep", SwapAt::FirstConnection, replacement);
         let links = DaemonLinks::default();
         let daemon = held(&links, &deck.endpoint()).await;
-        let prepared = OrchestrationDaemon::prepare_orchestration(
-            &*daemon.client,
-            "/project",
-            "team",
-            "the task",
-            None,
-        )
-        .await;
+        let prepared =
+            OrchestrationDaemon::prepare_orchestration(&*daemon.client, "/project", "team", None)
+                .await;
         let outcome = deck.finish();
         assert_admitted(
             name,
@@ -719,15 +714,16 @@ async fn a_prepared_role_start_after_a_swap_sends_the_replacement_nothing() {
         let deck = ReplacedDeck::start("g3-role", SwapAt::FirstConnection, replacement);
         let links = DaemonLinks::default();
         let daemon = held(&links, &deck.endpoint()).await;
-        let by_token = OrchestrationDaemon::start_orchestration_agent(
-            &*daemon.client,
-            StartAgentOptions {
-                command: Some("cat".into()),
-                ..role_options()
-            },
-            Some("prep-token"),
-        )
-        .await;
+        let by_token = daemon
+            .client
+            .start_agent_with_prep_token(
+                StartAgentOptions {
+                    command: Some("cat".into()),
+                    ..role_options()
+                },
+                Some("prep-token"),
+            )
+            .await;
         let configured = OrchestrationDaemon::start_configured_role(
             &*daemon.client,
             role_options(),

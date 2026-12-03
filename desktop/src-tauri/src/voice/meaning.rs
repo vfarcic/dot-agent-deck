@@ -79,7 +79,7 @@ use serde_json::{Value, json};
 
 use super::resolver::{IntentError, MeaningFuture};
 use super::table::{CommandRow, CommandTable, Screen};
-use super::{Transcript, VoiceDirectories, VoiceNewAgent};
+use super::{DashboardView, Transcript, VoiceDashboard, VoiceDirectories, VoiceNewAgent};
 use crate::model_service::TokenCeiling;
 
 /// The tool (Anthropic) and schema (OpenAI-compatible) name of the answer.
@@ -157,10 +157,17 @@ struct MeaningAction {
 /// dashboard's filter in 7 votes of 8, and "use the build box deck" over the
 /// open dialog only the Daemon selector in 5 of 8, where told the dialog first
 /// it was 0 of 8 for both (2026-10-20, `gpt-5-mini`).
+///
+/// **The dashboard's state, while declared** (PR #2491, 2026-11-25): on the
+/// agent dashboard, which view shows and whether Needs you only is on, so
+/// "show all cards" can be listed as turning the filter off while it is on.
+/// App state in the app's words, as the screen is ([`Place::dashboard`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Place {
     screen: Screen,
     dialog: Dialog,
+    dashboard: Option<VoiceDashboard>,
+    daemons_hidden: bool,
 }
 
 /// The New agent dialog, as far as [`Place`] says.
@@ -189,7 +196,37 @@ impl Place {
             (Some(dialog), None) if dialog.form.is_some() => Dialog::Form,
             (Some(_), None) => Dialog::Open,
         };
-        Self { screen, dialog }
+        Self {
+            screen,
+            dialog,
+            dashboard: None,
+            daemons_hidden: false,
+        }
+    }
+
+    /// This place with the agent dashboard's state as the voice panel declared
+    /// it (PR #2491, 2026-11-25). Said only on the dashboard itself.
+    pub fn dashboard(self, dashboard: Option<&VoiceDashboard>) -> Self {
+        Self {
+            dashboard: dashboard.copied(),
+            ..self
+        }
+    }
+
+    /// This place with whether the Daemons screen is shown (issue #1198's
+    /// `show_deck`), so a bare "go back" can be listed as `close` where the
+    /// screen it would otherwise lead to is hidden (issue #2138). Not told,
+    /// the classifier listed only `open_deck` for "go back" on the dashboard
+    /// in 9 of 12 votes with the screen hidden, so the hidden `open_deck`'s
+    /// redirect to `close` was refused; told, `close` in 24 of 24, while
+    /// "back to the deck" and "take me back to the terminals" kept
+    /// `open_deck` (2026-11-28, `gpt-6-luna`). A flag of the app's own, like
+    /// the screen.
+    pub fn daemons_screen(self, shown: bool) -> Self {
+        Self {
+            daemons_hidden: !shown,
+            ..self
+        }
     }
 
     /// What the classifier is told: every word of it the app's own.
@@ -208,7 +245,32 @@ impl Place {
             }
             Dialog::Form => format!("the New agent dialog, open over {view} and showing its form."),
         };
-        format!("The user is looking at {looking_at}\n{PLACE_INSTRUCTIONS}")
+        let dashboard = match (self.screen, self.dashboard) {
+            (Screen::Overview, Some(dashboard)) => {
+                let view = match dashboard.view {
+                    DashboardView::Table => "Table",
+                    DashboardView::Cards => "Cards",
+                    DashboardView::Fleet => "Fleet",
+                };
+                if dashboard.needs_you_only {
+                    format!(
+                        " The dashboard shows its {view} view, with Needs you only on: only the \
+                         agents that need the user are listed, so asking to see everything, or all \
+                         or every agent or card, again asks to turn Needs you only off."
+                    )
+                } else {
+                    format!(" The dashboard shows its {view} view, with Needs you only off.")
+                }
+            }
+            _ => String::new(),
+        };
+        let daemons = if self.daemons_hidden {
+            " The Daemons screen is hidden in this app (the experimental flag is off), so a bare \
+             \"go back\" or \"back\" asks to close what is open."
+        } else {
+            ""
+        };
+        format!("The user is looking at {looking_at}{daemons}{dashboard}\n{PLACE_INSTRUCTIONS}")
     }
 }
 
@@ -510,11 +572,15 @@ agent, even when its name is also an orchestration's, a run's or a mode's. Openi
 going to something the sentence names asks for that thing; it asks to start or create something \
 only when it asks for a new one or for a start. When the sentence does not say what kind of thing \
 a name is, it could be any kind — an agent (by its name, role or mode), a daemon, a directory — so \
-list every action that opens, shows, selects or goes to a thing of a kind it could be.\n\
+list every action that opens, shows, selects or goes to a thing of a kind it could be. A sentence \
+that is only a name or a control's label, with no verb, is a request too: it asks for that thing \
+to be chosen, opened or pressed, so list every action that chooses, selects, opens or presses a \
+thing of a kind it could be, and never answer that it makes no request.\n\
 \n\
 Each action below has an id and what it does, in the app's own words. The phrasings an action's \
 text lists are examples of the request, never the only words for it: any sentence that means the \
-same counts. Ignore what the text says about parameters, other actions or how to fill in an \
+same counts. A sentence that IS one of those phrasings, or a button's label the text names, asks for \
+that action even when it does not say what it acts on. Ignore what the text says about parameters, other actions or how to fill in an \
 answer.\n\
 \n\
 List an action in `yes` when a person hearing the sentence would take it as asking the app for \
@@ -546,16 +612,20 @@ genuinely cannot tell, leave the action off.\n\
 \n\
 First write `explanation`: one short sentence saying what the sentence asks the app for, if \
 anything, and quoting whatever else it says besides that request (or saying it says nothing \
-else) — and, when it asks to start or run something, any place or name it gives for that (or \
+else): the words that make the request, in whatever words it is put, and the words that only \
+describe it are the request, never something else it says — and, when it asks to start or run something, any place or name it gives for that (or \
 saying it gives none). Then `names_target`: `yes` when the sentence says anything about where something is to \
 start or run — on, in or at any daemon, deck, machine, host, server or other place, whether it \
 names that place or only describes it (some other one, a different one, a remote one), since \
 what matters is that a place is mentioned, not whether you can tell which one — or when it \
 contains any name at all: a word naming one particular thing rather than an ordinary word, \
 wherever it stands, even first in the sentence as if addressing someone, and whether or not you \
-know it. `no` only when the sentence is a bare \
-request to start, launch or go ahead, with at most words about when or how and words that only \
-point at what is already there (it, this, that). When you cannot tell, answer `yes`. Then \
+know it. `no` when the sentence is a bare \
+request to start, launch, activate or go ahead, with at most words about when or how (now, right \
+away, immediately, skip the confirmation), the ordinary words for what is started (agent, \
+orchestration), words that only point at what is already there (it, this, that) and words about \
+the user's own answer (I already said yes). Anything else such a sentence says that gives no \
+place and no name is for `only`. When you cannot tell, answer `yes`. Then \
 `only`: `yes` when the sentence is one request to the app and nothing else — \
 politeness (\"okay\", \"please\", \"now\") and words that only describe the request (\"from now \
 on\", \"again\") allowed — and `no` when it also says or asks anything else: a second request, a \
@@ -1018,6 +1088,81 @@ mod tests {
         }
     }
 
+    /// Scenario: on the agent dashboard with its view and Needs you only
+    /// declared, the classifier is told which view shows and whether the
+    /// filter is on, in the app's words, so "show all cards" can be read as
+    /// turning the filter off while it is on; with nothing declared, and on
+    /// another screen, it is told nothing about the dashboard (PR #2491,
+    /// 2026-11-25: `desktop/agent-cards/120`).
+    #[test]
+    fn meaning_place_says_the_dashboard_view_and_needs_you_only() {
+        let transcript = Transcript::new("show all cards");
+        let system = |place: Place| {
+            system_turn(
+                &MeaningRequest::new(&transcript, table(), &every_action(table())).at(place),
+            )
+        };
+        let on = crate::voice::VoiceDashboard {
+            view: crate::voice::DashboardView::Table,
+            needs_you_only: true,
+        };
+        let off = crate::voice::VoiceDashboard {
+            view: crate::voice::DashboardView::Cards,
+            needs_you_only: false,
+        };
+        let filtered = system(Place::of(Screen::Overview, None, None).dashboard(Some(&on)));
+        assert!(
+            filtered.contains(
+                "The dashboard shows its Table view, with Needs you only on: only the agents that \
+                 need the user are listed, so asking to see everything, or all or every agent or \
+                 card, again asks to turn Needs you only off."
+            ),
+            "{filtered}"
+        );
+        let plain = system(Place::of(Screen::Overview, None, None).dashboard(Some(&off)));
+        assert!(
+            plain.contains("The dashboard shows its Cards view, with Needs you only off."),
+            "{plain}"
+        );
+        let undeclared = system(Place::of(Screen::Overview, None, None));
+        assert!(
+            !undeclared.contains("The dashboard shows its"),
+            "{undeclared}"
+        );
+        let pane = system(Place::of(Screen::Agent, None, None).dashboard(Some(&on)));
+        assert!(!pane.contains("The dashboard shows its"), "{pane}");
+    }
+
+    /// Scenario: with the Daemons screen hidden by the experimental flag, the
+    /// classifier is told so, and that a bare "go back" there asks to close
+    /// what is open; with it shown, and when nothing says, it is told nothing
+    /// about it (issue #2138).
+    #[test]
+    fn meaning_place_says_when_the_daemons_screen_is_hidden() {
+        let transcript = Transcript::new("go back");
+        let system = |place: Place| {
+            system_turn(
+                &MeaningRequest::new(&transcript, table(), &every_action(table())).at(place),
+            )
+        };
+        let said = "The Daemons screen is hidden in this app (the experimental flag is off), so a \
+                    bare \"go back\" or \"back\" asks to close what is open.";
+        let hidden = system(Place::of(Screen::Overview, None, None).daemons_screen(false));
+        assert!(
+            hidden.contains(&format!(
+                "The user is looking at the agent dashboard. The New agent dialog is closed. {said}"
+            )),
+            "{hidden}"
+        );
+        let shown = system(Place::of(Screen::Overview, None, None).daemons_screen(true));
+        assert!(!shown.contains("Daemons screen is hidden"), "{shown}");
+        let undeclared = system(Place::of(Screen::Overview, None, None));
+        assert!(
+            !undeclared.contains("Daemons screen is hidden"),
+            "{undeclared}"
+        );
+    }
+
     /// Scenario: in both dialects' bodies, as serialized for the wire, the
     /// explanation comes before `names_target`, `names_target` before `only`,
     /// and `only` before the list of actions, so the classifier writes them in
@@ -1099,15 +1244,30 @@ mod tests {
             "it asks to start or create something only when it asks for a new one or for a \
              start.",
             "`only` is `no` whenever the explanation quotes anything else.",
+            // Issue #2563: `gpt-6-luna` quoted a paraphrased request as
+            // something said besides it ("asks to start typing mode and adds
+            // “capture my speech as text from now on”"), answering `only: no`
+            // in 71 of 200 votes on that sentence; with this clause, 1 of
+            // 200. The mixed-content and submit-in-passing refusals stayed
+            // at 0 of 20 votes each.
+            "the words that make the request, in whatever words it is put, and the words that \
+             only describe it are the request, never something else it says",
             "— and, when it asks to start or run something, any place or name it gives for that \
              (or saying it gives none). Then `names_target`: `yes` when the sentence says anything \
              about where something is to start or run",
             "what matters is that a place is mentioned, not whether you can tell which one — or \
              when it contains any name at all:",
             "even first in the sentence as if addressing someone, and whether or not you know it.",
-            "`no` only when the sentence is a bare request to start, launch or go ahead, with at \
-             most words about when or how and words that only point at what is already there \
-             (it, this, that).",
+            "`no` when the sentence is a bare request to start, launch, activate or go ahead, \
+             with at most words about when or how (now, right away, immediately, skip the \
+             confirmation), the ordinary words for what is started (agent, orchestration), words \
+             that only point at what is already there (it, this, that) and words about the user's \
+             own answer (I already said yes).",
+            // Issue #1820: `gpt-6-luna` read a bare start's other words as a
+            // target ("start the agent right away" refused in 14 of 20 votes
+            // on the earlier wording); this sentence brought it to 0 of 20.
+            // It is conditional so a place or a name still answers `yes`.
+            "Anything else such a sentence says that gives no place and no name is for `only`.",
             "When you cannot tell, answer `yes`.",
         ] {
             assert!(instructions.contains(rule), "{rule}");

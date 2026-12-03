@@ -379,6 +379,18 @@ enum Commands {
         #[command(subcommand)]
         action: CardAction,
     },
+    /// The fleet view: a dispatcher's picture of the work it runs and of what
+    /// needs the user. `catalog` prints the components a view may use;
+    /// `send` sends this dispatcher's view to the deck.
+    ///
+    /// Exit status: 0 done; 1 refused, invalid input or failed (the message
+    /// names a stable [code], and a refused view lists every reason); 2 the
+    /// running daemon does not support fleet views; 3 no deck daemon is
+    /// running.
+    Fleet {
+        #[command(subcommand)]
+        action: FleetAction,
+    },
     /// Report an agent lifecycle state, a submitted prompt or a tool call so
     /// the pane's card updates (PRD #201 M1.2, issue #622). Used by an agent's
     /// extension (e.g. the bundled Pi extension) to drive its card with NO
@@ -415,6 +427,11 @@ enum Commands {
         /// The turn whose reply `--turn-reply-stdin` reads ended in an error.
         #[arg(long = "turn-reply-failed")]
         turn_reply_failed: bool,
+        /// The agent's own conversation id, which the deck records so the
+        /// agent can be restored into that conversation after a restart
+        /// (issue #2495). Sent by the bundled Pi extension.
+        #[arg(long = "agent-session", allow_hyphen_values = true)]
+        agent_session: Option<String>,
     },
     /// Report a question an agent is asking and wait for the deck's answer
     /// (PRD #1631). Run by the deck's OpenCode plugin and Pi extension, not by
@@ -571,19 +588,6 @@ enum ScheduleAction {
         /// config-derived behaviour.
         #[arg(long)]
         shape: Option<String>,
-        // PRD #120: issue-dispatch knobs. When `--repo` is present this `add`
-        // authors an ISSUE-DISPATCH task (writes `[scheduled_tasks.issue_dispatch]`,
-        // and `--command` is optional — the per-issue command comes from each
-        // cloned repo's config). `--repo` is validated as a strict `owner/name`
-        // slug.
-        #[arg(long)]
-        repo: Option<String>,
-        #[arg(long = "max-per-run")]
-        max_per_run: Option<usize>,
-        #[arg(long)]
-        label: Option<String>,
-        #[arg(long)]
-        query: Option<String>,
     },
     /// Update fields of an existing schedule. Rename is forbidden — there is no
     /// name-change flag; `name` selects the schedule to edit.
@@ -830,9 +834,20 @@ enum RemoteCmd {
     /// question; when agents or orchestration roles would stop, it asks first
     /// on a terminal and, with no terminal to ask on, installs and keeps the
     /// running daemon. Exits non-zero only when a stage fails.
+    ///
+    /// With `--all` instead of a name, upgrades every remote deck whose daemon
+    /// is older than this client, one after another, asking about each
+    /// daemon's own agents and roles; decks already current, newer or without
+    /// a daemon are skipped. Prints one line per deck at the end, and exits
+    /// non-zero when any deck failed or could not be checked (issue #1600).
     Upgrade {
         /// Friendly name of the registry entry to upgrade.
-        name: String,
+        #[arg(required_unless_present = "all", conflicts_with = "all")]
+        name: Option<String>,
+        /// Upgrade every remote deck on the deck list whose daemon is older
+        /// than this client.
+        #[arg(long, conflicts_with_all = ["version", "no_install"])]
+        all: bool,
         /// Target version. Defaults to the local client's version.
         #[arg(long, default_value = env!("DAD_VERSION"))]
         version: String,
@@ -964,6 +979,74 @@ enum InterruptedCmd {
         #[arg(long, requires = "all")]
         yes: bool,
     },
+    /// Restore an item's agent with its conversation. It comes back as a
+    /// pane of its own, in the folder it ran in, and is told the deck
+    /// restarted.
+    Restore {
+        /// The item's id, or its unique name, branch or id suffix.
+        id: String,
+        /// The agent to restore, by the attempt `interrupted show` prints
+        /// (repeatable). Without it, every agent of the item that can be
+        /// restored.
+        #[arg(long = "agent", value_name = "ATTEMPT")]
+        agents: Vec<String>,
+        /// It checks what already happened and carries on where it stopped.
+        #[arg(
+            long = "continue",
+            conflicts_with = "only",
+            required_unless_present = "only"
+        )]
+        continue_: bool,
+        /// It comes back and waits until you tell it to continue.
+        #[arg(long)]
+        only: bool,
+        /// Check everything and say what restoring would do; start nothing.
+        #[arg(long = "dry-run")]
+        dry_run: bool,
+        /// Restore without asking.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Start an item's agent over in the folder it ran in, without its
+    /// conversation. A dispatched unit gets its saved task again.
+    StartOver {
+        /// The item's id, or its unique name, branch or id suffix.
+        id: String,
+        /// The agent to start over, by the attempt `interrupted show` prints.
+        #[arg(long = "agent", value_name = "ATTEMPT")]
+        agent: String,
+        /// Check everything and say what starting over would do; start
+        /// nothing.
+        #[arg(long = "dry-run")]
+        dry_run: bool,
+        /// Start over without asking.
+        #[arg(long)]
+        yes: bool,
+    },
+}
+
+/// PRD #2557: `dot-agent-deck fleet …`. See [`dot_agent_deck::fleet_view_cli`].
+#[derive(Subcommand)]
+enum FleetAction {
+    /// Print the components a fleet view may use, with what each draws and
+    /// an example view. Needs no daemon.
+    Catalog {
+        /// Print the catalog as JSON.
+        #[arg(long)]
+        json: bool,
+        /// The catalog version to print: the one the deck's request names.
+        /// Without it, version 1.
+        #[arg(long, value_name = "N")]
+        catalog_version: Option<u32>,
+    },
+    /// Send this dispatcher's fleet view to the deck, replacing its last one.
+    /// Runs inside a dispatcher's pane. The deck checks the view and prints
+    /// every reason it refuses one.
+    Send {
+        /// The view: a JSON array of A2UI v1.0 messages (`-` for stdin).
+        #[arg(long, value_name = "PATH")]
+        file: String,
+    },
 }
 
 /// PRD #2374: `dot-agent-deck card …`. See [`dot_agent_deck::agent_cards_cli`].
@@ -986,6 +1069,14 @@ enum CardAction {
     ///
     /// status is one of working, waiting, done, failed. `card catalog` lists
     /// the fields and actions the deck knows; others are shown as custom.
+    ///
+    /// When the user presses an action you wrote (a custom action's prompt,
+    /// or a question option's), its text reaches you as the user's own turn,
+    /// typed into your input box where the deck can, so it must not start
+    /// with `/`, `!` or `#` (after any spaces): those run a command there. A
+    /// card with such a prompt is refused, and so is one whose prompts,
+    /// labels or question text hold an invisible, control or text-direction
+    /// character: the user must see exactly what a press sends.
     Publish {
         /// Read the whole report from this file (`-` for stdin).
         #[arg(
@@ -1875,6 +1966,14 @@ fn is_retired_delivery_id(id: &str) -> bool {
 }
 
 fn main() -> ExitCode {
+    // Issue #1396 item 1: a prepared start's trampoline on every Unix but
+    // Linux. First of all, so nothing the deck does at startup runs in the
+    // agent's directory before its identity is checked, and the agent's
+    // arguments are never read as the deck's.
+    #[cfg(unix)]
+    if let Some(code) = dot_agent_deck::enter_verified::run_if_invoked() {
+        return code;
+    }
     // PRD #1666 part 3 (Q35-12): invoked as an agent's editor through the
     // daemon's private helper copy, the binary is the editor helper, before
     // anything else runs, so the helper stays single-threaded.
@@ -1893,7 +1992,14 @@ fn main() -> ExitCode {
     // Review-fix F8: also match the `--continue=<value>` form (e.g. a wrapper
     // that passed `--continue=true`) so it keeps the friendly message instead of
     // falling through to clap's generic error.
-    if std::env::args().any(|a| a == "--continue" || a.starts_with("--continue=")) {
+    // PRD #1790 stage 3: only the deck's own flags, before any subcommand, are
+    // the stale invocation; `interrupted restore … --continue` is a flag of
+    // that subcommand.
+    if std::env::args()
+        .skip(1)
+        .take_while(|a| a.starts_with('-'))
+        .any(|a| a == "--continue" || a.starts_with("--continue="))
+    {
         eprintln!(
             "error: the `--continue` flag has been removed. Auto-restore is now the default — \
              just run `dot-agent-deck` (no flag) and your previous session is restored \
@@ -2332,6 +2438,7 @@ fn main() -> ExitCode {
             run_work_done(pane_id, task, done, task_id)
         }
         Some(Commands::Card { action }) => run_card_cli(action),
+        Some(Commands::Fleet { action }) => run_fleet_cli(action),
         Some(Commands::Interrupted { cmd }) => run_interrupted_cli(cmd),
         Some(Commands::Inbox { action }) => match action {
             InboxAction::Fetch {
@@ -2430,6 +2537,7 @@ fn main() -> ExitCode {
             _reports_prompts,
             turn_reply_stdin,
             turn_reply_failed,
+            agent_session,
         }) => {
             let pane_id = match std::env::var(DOT_AGENT_DECK_PANE_ID) {
                 Ok(id) => id,
@@ -2487,6 +2595,7 @@ fn main() -> ExitCode {
                     prompt,
                     tool_name,
                     tool_detail,
+                    agent_session,
                 },
             );
             // Issue #318: present this pane's hook capability token.
@@ -2951,10 +3060,14 @@ fn main() -> ExitCode {
             RemoteCmd::Doctor { name } => run_remote_doctor(&name),
             RemoteCmd::Upgrade {
                 name,
+                all,
                 version,
                 no_install,
                 json,
-            } => run_remote_upgrade(&name, version, no_install, json),
+            } => match name {
+                Some(name) if !all => run_remote_upgrade(&name, version, no_install, json),
+                _ => run_remote_upgrade_all(json),
+            },
         },
         Some(Commands::Worktree { cmd }) => match cmd {
             WorktreeCmd::List { json } => run_worktree_list_cli(json),
@@ -3991,6 +4104,98 @@ fn run_remote_upgrade(name: &str, version: String, no_install: bool, json: bool)
     }
 }
 
+/// `dot-agent-deck remote upgrade --all [--json]` (issue #1600): check every
+/// remote deck on the deck list and upgrade the ones whose daemon is older,
+/// through [`dot_agent_deck::daemon_upgrade_batch`], the batch every client
+/// shares. Each daemon with live work asks its own question when stdin and
+/// stdout are terminals; otherwise no one can answer and it keeps running.
+/// With `--json`, stdout carries only the report. Exits non-zero when any
+/// deck failed or could not be checked ([`BatchReport::is_failure`]).
+///
+/// [`BatchReport::is_failure`]: dot_agent_deck::daemon_upgrade_batch::BatchReport::is_failure
+fn run_remote_upgrade_all(json: bool) -> ExitCode {
+    use dot_agent_deck::daemon_upgrade::{NoDecider, RestartDecider, TtyDecider};
+    use dot_agent_deck::daemon_upgrade_batch::{
+        BatchDeck, BatchEvent, RemoteBatchDeck, check_all, run_plan,
+    };
+    use std::io::{IsTerminal, Write};
+
+    let path = dot_agent_deck::remote::default_remotes_path();
+    // Progress goes to stdout, or to stderr under `--json` so stdout holds the
+    // report alone.
+    let report: fn() -> Box<dyn Write> = if json {
+        || Box::new(std::io::stderr())
+    } else {
+        || Box::new(std::io::stdout())
+    };
+    let decks = match RemoteBatchDeck::from_deck_list(&path, report) {
+        Ok(decks) => decks,
+        Err(e) => {
+            eprintln!("{e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let decks: Vec<&dyn BatchDeck> = decks.iter().map(|d| d as &dyn BatchDeck).collect();
+    let mut out = report();
+    if !decks.is_empty() {
+        let _ = writeln!(
+            out,
+            "Checking {} remote deck{}…",
+            decks.len(),
+            if decks.len() == 1 { "" } else { "s" }
+        );
+    }
+    let plan = check_all(&decks);
+    let _ = writeln!(out, "{}", plan.summary());
+
+    let interactive = std::io::stdin().is_terminal() && std::io::stdout().is_terminal();
+    let tty;
+    let decider: &dyn RestartDecider = if interactive {
+        tty = TtyDecider::new(std::io::stdin().lock(), report());
+        &tty
+    } else {
+        &NoDecider
+    };
+    let result = run_plan(
+        &decks,
+        &plan,
+        decider,
+        &|| false,
+        &mut |event| match event {
+            BatchEvent::Started { deck, .. } => {
+                let _ = writeln!(out, "\nUpgrading '{deck}'…");
+            }
+            BatchEvent::Progress { deck, progress, .. } => {
+                dot_agent_deck::connect::print_upgrade_progress(&deck, &progress, &mut *out)
+            }
+            BatchEvent::Finished { report, .. } => {
+                if let dot_agent_deck::daemon_upgrade_batch::DeckResult::Ran { outcome } =
+                    &report.result
+                {
+                    let _ = writeln!(out, "{}", outcome.summary(&report.deck));
+                }
+            }
+        },
+    );
+
+    if json {
+        match serde_json::to_string(&result) {
+            Ok(line) => println!("{line}"),
+            Err(e) => {
+                eprintln!("remote upgrade --all: could not encode the report: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    } else if !result.decks.is_empty() {
+        let _ = writeln!(out, "\n{}", result.summary());
+    }
+    if result.is_failure() {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
+    }
+}
+
 /// `dot-agent-deck trust list | approve | revoke` (PRD #1885): the store and
 /// its rules live in [`dot_agent_deck::trust_cli`]; this only binds them to the
 /// process's stdio, terminal and environment.
@@ -4394,6 +4599,14 @@ async fn run_interrupted_cli(cmd: InterruptedCmd) -> ExitCode {
     use std::io::{BufRead, IsTerminal, Write};
     let client = DaemonClient::new(client_attach_socket_path());
     let identity = || dot_agent_deck::close_cli::ambient_identity();
+    let mut ask = |question: &str| {
+        eprint!("{question}");
+        let _ = std::io::stderr().flush();
+        let mut answer = String::new();
+        std::io::stdin().lock().read_line(&mut answer).is_ok()
+            && matches!(answer.trim(), "y" | "Y" | "yes" | "Yes" | "YES")
+    };
+    let terminal = std::io::stdin().is_terminal();
     let output = match cmd {
         InterruptedCmd::List { json, no_git } => cli::run_list(&client, json, !no_git).await,
         InterruptedCmd::Show {
@@ -4408,14 +4621,7 @@ async fn run_interrupted_cli(cmd: InterruptedCmd) -> ExitCode {
         InterruptedCmd::Dismiss { ids, all, yes } => match identity() {
             Ok(identity) => {
                 let args = cli::DismissArgs { ids, all, yes };
-                let mut ask = |question: &str| {
-                    eprint!("{question}");
-                    let _ = std::io::stderr().flush();
-                    let mut answer = String::new();
-                    std::io::stdin().lock().read_line(&mut answer).is_ok()
-                        && matches!(answer.trim(), "y" | "Y" | "yes" | "Yes" | "YES")
-                };
-                let confirm = if std::io::stdin().is_terminal() {
+                let confirm = if terminal {
                     cli::Confirm::Ask(&mut ask)
                 } else {
                     cli::Confirm::NoTerminal
@@ -4424,6 +4630,70 @@ async fn run_interrupted_cli(cmd: InterruptedCmd) -> ExitCode {
             }
             Err(message) => cli::identity_error_output(message),
         },
+        InterruptedCmd::Restore {
+            id,
+            agents,
+            continue_: _,
+            only,
+            dry_run,
+            yes,
+        } => match identity() {
+            Ok(identity) => {
+                let args = cli::RestoreArgs {
+                    id,
+                    agents,
+                    mode: if only {
+                        dot_agent_deck::interrupted_work::RestoreMode::Only
+                    } else {
+                        dot_agent_deck::interrupted_work::RestoreMode::Continue
+                    },
+                    dry_run,
+                    yes,
+                };
+                let confirm = if terminal {
+                    cli::Confirm::Ask(&mut ask)
+                } else {
+                    cli::Confirm::NoTerminal
+                };
+                cli::run_restore(&client, &args, &identity, confirm).await
+            }
+            Err(message) => cli::identity_error_output(message),
+        },
+        InterruptedCmd::StartOver {
+            id,
+            agent,
+            dry_run,
+            yes,
+        } => match identity() {
+            Ok(identity) => {
+                let args = cli::StartOverArgs {
+                    id,
+                    agent,
+                    dry_run,
+                    yes,
+                };
+                let confirm = if terminal {
+                    cli::Confirm::Ask(&mut ask)
+                } else {
+                    cli::Confirm::NoTerminal
+                };
+                cli::run_start_over(&client, &args, &identity, confirm).await
+            }
+            Err(message) => cli::identity_error_output(message),
+        },
+    };
+    print_cli_output(output)
+}
+
+/// `dot-agent-deck fleet …` — PRD #2557. See [`dot_agent_deck::fleet_view_cli`].
+fn run_fleet_cli(action: FleetAction) -> ExitCode {
+    use dot_agent_deck::fleet_view_cli as cli;
+    let output = match action {
+        FleetAction::Catalog {
+            json,
+            catalog_version,
+        } => cli::run_catalog(json, catalog_version),
+        FleetAction::Send { file } => cli::run_send(&file, std::io::stdin()),
     };
     print_cli_output(output)
 }
@@ -4698,6 +4968,11 @@ async fn run_daemon_serve_cli(
     // and assumes nothing for this daemon's life. A production build reads no
     // variable.
     dot_agent_deck::composer_probe::install::capture_assumption();
+    // Issue #1897: decided before any agent starts, so every agent of a
+    // daemon whose unit systemd delegated starts in a cgroup of its own; any
+    // other daemon starts them as before. It runs `systemctl show` once, so
+    // off the executor.
+    let _ = tokio::task::spawn_blocking(dot_agent_deck::run_cgroup::init).await;
     let mut initial = AppState::default();
     initial.hook_binaries = hook_binaries;
     let state = Arc::new(RwLock::new(initial));
@@ -4867,38 +5142,19 @@ async fn run_schedule_cli(action: ScheduleAction) -> ExitCode {
             new_tab_per_fire,
             enabled,
             shape,
-            repo,
-            max_per_run,
-            label,
-            query,
-        } => {
-            // PRD #120: `--repo` turns this into an issue-dispatch `add`. Build
-            // the sub-table here (defaulting `max_per_run` to the documented 3
-            // when omitted); `schedule_cli::add` validates the slug + relaxes the
-            // `--command` requirement.
-            use dot_agent_deck::config::{IssueDispatchConfig, default_max_per_run};
-            let issue_dispatch = repo.map(|repo| IssueDispatchConfig {
-                repo,
-                max_per_run: max_per_run.unwrap_or_else(default_max_per_run),
-                label,
-                query,
-                claim: Default::default(),
-            });
-            schedule_cli::add(
-                &mut tasks,
-                schedule_cli::AddArgs {
-                    name,
-                    cron,
-                    working_dir,
-                    command,
-                    prompt,
-                    new_tab_per_fire,
-                    enabled,
-                    shape,
-                    issue_dispatch,
-                },
-            )
-        }
+        } => schedule_cli::add(
+            &mut tasks,
+            schedule_cli::AddArgs {
+                name,
+                cron,
+                working_dir,
+                command,
+                prompt,
+                new_tab_per_fire,
+                enabled,
+                shape,
+            },
+        ),
         ScheduleAction::Update {
             name,
             cron,

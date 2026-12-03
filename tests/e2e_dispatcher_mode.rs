@@ -569,7 +569,7 @@ fn new_pane_016_dispatcher_opens_dashboard_card_with_real_agent() {
     deck.wait_for_string("No mode");
 
     // Cycle to the dispatcher option — it is the LAST slot (after No mode,
-    // schedule, schedule: issues). Saturate with enough Rights to reach the
+    // schedule). Saturate with enough Rights to reach the
     // end (the cycler caps), so this is robust against future additions.
     deck.send_keys(b"\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C"); // Right ×8
     deck.wait_for_string("dispatcher mode");
@@ -1733,8 +1733,15 @@ fn dispatch_return_030_real_single_unit_sends_an_update_to_its_report() {
          When its report arrives, relay the filename to me, and if it later sends an update to \
          that report, relay what the update says too."
     );
-    deck.send_keys(directive.as_bytes());
-    deck.send_keys(b"\r");
+    // Issue #701's helper, not text and `\r` in one burst: typed that way the
+    // Enter can be read as part of a paste, and the directive then sits
+    // unsubmitted in the dispatcher's input with no `UserPromptSubmit` (seen
+    // on this test while working issue #2485, failing "must start its unit").
+    let events = deck.subscribe_events();
+    let dispatcher_agent = dispatcher_ids
+        .first()
+        .expect("the acknowledged seed names the dispatcher's agent");
+    deck.submit_claude_prompt(&events, dispatcher_agent, &directive, unit);
     assert!(
         common::wait_until(Duration::from_secs(90), || {
             common::agent_records_on(deck.attach_socket_path())
@@ -1845,8 +1852,8 @@ fn dispatch_return_030_real_single_unit_sends_an_update_to_its_report() {
          then send an update to your report giving the number in that file. \
          Do not ask questions."
     );
-    deck.send_keys(nudge.as_bytes());
-    deck.send_keys(b"\r");
+    let unit_agent = unit_ids.first().expect("the dispatched unit is registered");
+    deck.submit_claude_prompt(&events, unit_agent, &nudge, STAMP_FILE);
     assert!(
         common::wait_until(Duration::from_secs(60), || stamp().is_some()),
         "the unit never wrote {STAMP_FILE} after being told its report was out of date.\n\
@@ -1916,6 +1923,8 @@ fn real_single_dispatch_round_trip(close_after_report: bool) {
     const HAIKU_MODEL: &str = "claude-haiku-4-5-20251001";
     const CLOSE_MAX_LIFETIME_SECS: &str = "900";
     const RETURN_MAX_LIFETIME_SECS: &str = "300";
+    /// Ends the dispatch directive and is its `submit_claude_prompt` probe.
+    const DISPATCH_MARKER: &str = "dispatch-request-9b2e";
 
     // Both the dispatcher and the unit it spawns inherit this command. Keep them
     // fully interactive (no `-p`), pin the cheap model, and pre-allow every tool
@@ -2037,10 +2046,23 @@ fn real_single_dispatch_round_trip(close_after_report: bool) {
          Find the only filename beginning {SENTINEL_PREFIX}. Report the full matching \
          filename and say whether it exists. Do not ask questions.\" \
          Do not inspect the files or do the unit's work yourself, and do not ask me anything first. \
-         When its inbox report arrives, relay the full discovered filename to me."
+         When its inbox report arrives, relay the full discovered filename to me. \
+         Request marker: {DISPATCH_MARKER}"
     );
-    deck.send_keys(directive.as_bytes());
-    deck.send_keys(b"\r");
+    // Issue #701's helper, not text and `\r` in one burst: typed that way the
+    // Enter can be read as part of a paste, and the directive then sits
+    // unsubmitted with no `UserPromptSubmit`, failing "must start its unit"
+    // (issue #2512; `dispatch/return/030` hit it while issue #2485 was worked).
+    // The probe is a marker that ends the directive, so the helper's render
+    // check passes only once the whole directive is in the input: with the
+    // unit's name as the probe, it would accept the directive's last word
+    // (`me.`) anywhere later on screen, such as a `name.` on a card (Qodo,
+    // PR #2551).
+    let events = deck.subscribe_events();
+    let dispatcher_agent = dispatcher_ids
+        .first()
+        .expect("the acknowledged seed names the dispatcher's agent");
+    deck.submit_claude_prompt(&events, dispatcher_agent, &directive, DISPATCH_MARKER);
 
     assert!(
         common::wait_until(Duration::from_secs(90), || {
@@ -2164,14 +2186,21 @@ fn real_single_dispatch_round_trip(close_after_report: bool) {
             "dispatcher did not settle after receiving completion\n{}",
             deck.snapshot_grid()
         );
+        const CLOSE_MARKER: &str = "close-request-c4e7";
         let directive = format!(
             "Use Bash to run exactly: dot-agent-deck close {unit}. \
              This is the completed unit you dispatched. Run the command now, \
              report its output, and leave your own pane open. Do not use git or \
-             any other cleanup command, do not dispatch again, and do not ask questions."
+             any other cleanup command, do not dispatch again, and do not ask questions. \
+             Request marker: {CLOSE_MARKER}"
         );
-        deck.send_keys(directive.as_bytes());
-        deck.send_keys(b"\r");
+        // Through the same helper as the dispatch directive above, so a close
+        // instruction left unsubmitted fails as PROMPT NOT DELIVERED rather
+        // than as a dispatcher that ignored it. The probe is a marker that ends
+        // the directive and is used nowhere else in this test: the unit's name
+        // is already on screen (its card, the dispatch command), and the
+        // helper's render check reads the first match of its probe.
+        deck.submit_claude_prompt(&events, dispatcher_agent, &directive, CLOSE_MARKER);
         assert!(
             common::wait_until(Duration::from_secs(180), || {
                 let records = common::agent_records_on(deck.attach_socket_path());

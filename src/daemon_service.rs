@@ -201,6 +201,9 @@ fn systemd_quoted(value: &str) -> String {
 /// by walking up from the daemon's directory, which from `/` would miss
 /// `~/.dot-agent-deck.toml`. `RestartSec` spaces out a crash loop, which at
 /// systemd's 100 ms default would reach its start limit within a second.
+/// `Delegate=yes` hands the daemon its unit's cgroup subtree, where it starts
+/// each agent in a cgroup of its own (issue #1897, [`crate::run_cgroup`]);
+/// stopping the unit still kills everything in it, those cgroups included.
 pub fn render_systemd_unit(spec: &ServiceSpec) -> Result<String, String> {
     reject_control_chars("the binary path", &spec.binary)?;
     let mut unit = String::from(
@@ -225,7 +228,8 @@ pub fn render_systemd_unit(spec: &ServiceSpec) -> Result<String, String> {
         ));
     }
     unit.push_str(
-        "Restart=on-failure\n\
+        "Delegate=yes\n\
+         Restart=on-failure\n\
          RestartSec=2\n\
          \n\
          [Install]\n\
@@ -338,6 +342,30 @@ pub fn plan_install(observed: InstallObservation) -> InstallPlan {
         (true, _) => InstallPlan::EnableKeepRunning,
         (false, true) => InstallPlan::EnableOnly,
         (false, false) => InstallPlan::EnableAndStart,
+    }
+}
+
+/// How `install` starts a launchd job that has no process.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LaunchdStart {
+    /// Not loaded: `bootstrap` loads the plist just written and starts it.
+    Bootstrap,
+    /// Loaded: `bootout`, then `bootstrap`. launchd runs the definition it
+    /// loaded, not the file, so a `kickstart` would start whatever plist was
+    /// loaded last: with changed socket overrides the daemon binds where this
+    /// shell no longer looks (issue #1176, measured on GitHub's macOS
+    /// runners). Whether this run changed the file does not tell whether the
+    /// loaded definition matches it, since an install while the service runs
+    /// writes the file and leaves the old definition loaded. The job has no
+    /// process, so unloading it stops nothing.
+    Reload,
+}
+
+pub fn launchd_start(loaded: bool) -> LaunchdStart {
+    if loaded {
+        LaunchdStart::Reload
+    } else {
+        LaunchdStart::Bootstrap
     }
 }
 
@@ -539,6 +567,19 @@ fn launchd_job(target: &str) -> Result<Option<Option<u32>>, String> {
         .then(|| launchd_job_pid(&String::from_utf8_lossy(&output.stdout))))
 }
 
+/// `bootout` can return before launchd has finished removing the job, and a
+/// `bootstrap` in that window fails. Wait a few seconds at most for
+/// `launchctl print` to stop finding it; a job still there afterwards is left
+/// to the `bootstrap` to report.
+async fn wait_until_unloaded(target: &str) {
+    for _ in 0..20 {
+        if matches!(launchd_job(target), Ok(None)) {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+    }
+}
+
 /// The unit file systemd reports loading `SYSTEMD_UNIT` from, or empty.
 fn systemd_fragment_path() -> Result<String, String> {
     let output = run_tool(
@@ -676,11 +717,16 @@ async fn install_launchd(file: &Path, changed: bool) -> Result<(), String> {
     }) {
         InstallPlan::EnableAndStart => {
             // A loaded job whose daemon was stopped stays loaded, and
-            // `bootstrap` refuses a loaded job; `kickstart` starts it.
-            if loaded {
-                run_tool_ok("launchctl", &["kickstart", &target])?;
-            } else {
-                run_tool_ok("launchctl", &["bootstrap", &launchd_domain(), &file])?;
+            // `bootstrap` refuses a loaded job; see [`LaunchdStart`].
+            match launchd_start(loaded) {
+                LaunchdStart::Bootstrap => {
+                    run_tool_ok("launchctl", &["bootstrap", &launchd_domain(), &file])?;
+                }
+                LaunchdStart::Reload => {
+                    run_tool_ok("launchctl", &["bootout", &target])?;
+                    wait_until_unloaded(&target).await;
+                    run_tool_ok("launchctl", &["bootstrap", &launchd_domain(), &file])?;
+                }
             }
             if !wait_for_daemon().await {
                 return Err(format!(
@@ -690,9 +736,6 @@ async fn install_launchd(file: &Path, changed: bool) -> Result<(), String> {
                 ));
             }
             println!("the daemon is running as LaunchAgent {LAUNCHD_LABEL}");
-            if loaded && changed {
-                println!("the new plist applies from your next login");
-            }
         }
         InstallPlan::EnableKeepRunning => {
             if changed {
@@ -705,10 +748,14 @@ async fn install_launchd(file: &Path, changed: bool) -> Result<(), String> {
             }
         }
         InstallPlan::EnableOnly => {
-            let start = if loaded {
-                format!("launchctl kickstart {target}")
-            } else {
-                format!("launchctl bootstrap {} {file}", launchd_domain())
+            let start = match launchd_start(loaded) {
+                LaunchdStart::Bootstrap => {
+                    format!("launchctl bootstrap {} {file}", launchd_domain())
+                }
+                LaunchdStart::Reload => format!(
+                    "launchctl bootout {target}`, then `launchctl bootstrap {} {file}",
+                    launchd_domain()
+                ),
             };
             println!(
                 "a daemon not started by launchd is running, so the LaunchAgent was not \
@@ -821,6 +868,8 @@ mod tests {
         );
         assert!(unit.contains("Restart=on-failure\n"));
         assert!(!unit.contains("Restart=always"));
+        // Issue #1897: the subtree agent cgroups are made in.
+        assert!(unit.contains("Delegate=yes\n"), "{unit}");
         assert!(unit.contains("WantedBy=default.target\n"));
         assert!(unit.contains("WorkingDirectory=~\n"));
     }
@@ -1000,6 +1049,17 @@ mod tests {
         assert_eq!(plan(false, true), InstallPlan::EnableOnly);
         assert_eq!(plan(true, true), InstallPlan::EnableKeepRunning);
         assert_eq!(plan(true, false), InstallPlan::EnableKeepRunning);
+    }
+
+    /// Issue #1176: starting a loaded job must not `kickstart` it, which
+    /// runs the definition launchd loaded rather than the plist on disk. An
+    /// install while the service runs, then `daemon stop`, then a second
+    /// install leaves the file unchanged and the loaded definition stale, so
+    /// the choice cannot depend on whether this run changed the file.
+    #[test]
+    fn a_loaded_job_is_reloaded_never_kickstarted() {
+        assert_eq!(launchd_start(false), LaunchdStart::Bootstrap);
+        assert_eq!(launchd_start(true), LaunchdStart::Reload);
     }
 
     #[test]

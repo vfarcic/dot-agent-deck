@@ -1,5 +1,6 @@
 import { expect, test } from "@playwright/test";
 
+import { nextControl, pressLeavingFocus, previousControl } from "./support/host";
 import { openOverview } from "./support/overview";
 
 /**
@@ -150,9 +151,9 @@ test.describe("the New agent flow", () => {
 
   /**
    * Scenario (PRD #1223 M7): on the fleet, open New agent and choose the
-   * remote deck, whose own experimental flag is on. Use its home directory
-   * with Space. The Mode row offers the three authoring agents; move to
-   * `schedule: issues` with the arrow keys, clear the prefilled Command and
+   * remote deck. Use its home directory
+   * with Space. The Mode row offers the two authoring agents; move to
+   * `schedule` with the arrow keys, clear the prefilled Command and
    * Start. The blank Command resolves to `claude` rather than the daemon's
    * default shell, and the new authoring agent's pane opens over the overview.
    */
@@ -168,12 +169,11 @@ test.describe("the New agent flow", () => {
 
     await expect(page.getByTestId("new-agent-name")).toBeFocused();
     const modes = page.getByTestId("new-agent-modes").getByRole("button");
-    await expect(modes).toHaveText(["No mode", "schedule", "schedule: issues", "dispatcher"]);
+    await expect(modes).toHaveText(["No mode", "schedule", "dispatcher"]);
     await page.getByTestId("new-agent-mode-none").focus();
     await page.keyboard.press("ArrowRight");
-    await page.keyboard.press("ArrowRight");
-    await expect(page.getByTestId("new-agent-mode-schedule-issues")).toHaveAttribute("aria-pressed", "true");
-    await expect(page.getByTestId("new-agent-mode-schedule-issues")).toBeFocused();
+    await expect(page.getByTestId("new-agent-mode-schedule")).toHaveAttribute("aria-pressed", "true");
+    await expect(page.getByTestId("new-agent-mode-schedule")).toBeFocused();
     await page.getByTestId("new-agent-command").fill("");
     await expect(page.getByTestId("new-agent-command")).toHaveAttribute("placeholder", "Empty starts claude");
     await page.getByTestId("new-agent-start").click();
@@ -210,7 +210,7 @@ test.describe("the New agent flow", () => {
     await expect(page.getByTestId("new-agent-name")).toBeFocused();
     await expect(page.getByTestId("new-agent-name")).toHaveValue("demo-project");
     const modes = page.getByTestId("new-agent-modes").getByRole("button");
-    await expect(modes).toHaveText(["No mode", "Orch: demo-loop", "schedule", "schedule: issues", "dispatcher"]);
+    await expect(modes).toHaveText(["No mode", "Orch: demo-loop", "schedule", "dispatcher"]);
     await page.getByTestId("new-agent-mode-none").focus();
     await page.keyboard.press("ArrowRight");
     await expect(page.getByTestId("new-agent-mode-orch:demo-loop")).toHaveAttribute("aria-pressed", "true");
@@ -291,7 +291,7 @@ test.describe("the New agent flow", () => {
 
     await expect(page.getByTestId("new-agent-name")).toBeFocused();
     const modes = page.getByTestId("new-agent-modes").getByRole("button");
-    await expect(modes).toHaveText(["No mode", "Orch: solo-loop", "Orch: twin-loop", "Orch: twin-loop", "schedule", "schedule: issues", "dispatcher"]);
+    await expect(modes).toHaveText(["No mode", "Orch: solo-loop", "Orch: twin-loop", "Orch: twin-loop", "schedule", "dispatcher"]);
     await expect(page.getByTestId("new-agent-mode-ambiguous-0")).toBeDisabled();
     await expect(page.getByTestId("new-agent-mode-ambiguous-1")).toBeDisabled();
     await expect(page.getByTestId("new-agent-orchestration-ambiguous")).toHaveText("This project defines more than one orchestration named twin-loop; rename one to activate it here.");
@@ -322,7 +322,7 @@ test.describe("the New agent flow", () => {
     await page.keyboard.press(" ");
 
     await expect(page.getByTestId("new-agent-orchestrations-withheld")).toContainText("configured commands");
-    await expect(page.getByTestId("new-agent-modes").getByRole("button")).toHaveText(["No mode", "schedule", "schedule: issues", "dispatcher"]);
+    await expect(page.getByTestId("new-agent-modes").getByRole("button")).toHaveText(["No mode", "schedule", "dispatcher"]);
   });
 
   /**
@@ -386,13 +386,16 @@ test.describe("the New agent flow", () => {
    * Typing a `q` there types it — `q` closes only from the browser — and
    * Shift+Tab walks back up through Mode into the browser — there is no Agent
    * picker between them any more (PRD #1223). There,
-   * `q` closes the dialog and focus returns to the button that opened it.
+   * `q` closes the dialog and focus returns to the button that opened it. In
+   * WebKit on macOS, which neither focuses a button on click nor tabs to one,
+   * the button is pressed from the keyboard and Shift+Option+Tab walks back
+   * (`e2e/support/host.ts`, issue #2277).
    */
   test("moves focus field by field and scopes q to the browser", async ({ page }) => {
     await openOverview(page, "fleet");
 
     const opener = page.getByTestId("overview-new-agent");
-    await opener.click();
+    await pressLeavingFocus(page, opener);
     const dialog = page.getByTestId("new-agent-dialog");
     await page.getByTestId("new-agent-deck-list").locator(`[data-deck-id="${REMOTE_DECK}"]`).click();
     const directories = page.getByTestId("new-agent-directory-list");
@@ -407,7 +410,7 @@ test.describe("the New agent flow", () => {
     await expect(dialog).toBeVisible();
 
     await expect(page.getByTestId("new-agent-agent")).toHaveCount(0);
-    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press(previousControl(page));
     await expect(page.getByTestId("new-agent-modes").locator(":focus")).toHaveCount(1);
     await directories.focus();
     await page.keyboard.press("q");
@@ -437,7 +440,10 @@ test.describe("the New agent flow", () => {
    * outside the dialog except that one trigger — not the column picker, not
    * Refresh, not a daemon group's own New agent — the overview behind is inert
    * rather than merely unfocused, and Esc gives the screen back and returns
-   * focus to the button that opened the dialog.
+   * focus to the button that opened the dialog. In WebKit on macOS, which
+   * neither focuses a button on click nor tabs to one, the button is pressed
+   * from the keyboard and the walk uses Option+Tab (`e2e/support/host.ts`,
+   * issue #2277).
    */
   test("contains Tab inside the dialog and gives focus back to its opener", async ({ page }) => {
     await openOverview(page, "fleet");
@@ -447,7 +453,7 @@ test.describe("the New agent flow", () => {
     await expect(refresh).toBeVisible();
     expect(await refresh.evaluate((node) => node.closest("[inert]") !== null)).toBe(false);
 
-    await opener.click();
+    await pressLeavingFocus(page, opener);
     const flow = page.getByTestId("new-agent-dialog");
     await expect(flow).toBeVisible();
     expect(await flow.evaluate((node) => node.contains(document.activeElement))).toBe(true);
@@ -466,11 +472,11 @@ test.describe("the New agent flow", () => {
     });
 
     for (let press = 0; press < 15; press += 1) {
-      await page.keyboard.press("Tab");
+      await page.keyboard.press(nextControl(page));
       expect(await escaped(), `Tab #${press + 1} left the dialog`).toBeNull();
     }
     for (let press = 0; press < 15; press += 1) {
-      await page.keyboard.press("Shift+Tab");
+      await page.keyboard.press(previousControl(page));
       expect(await escaped(), `Shift+Tab #${press + 1} left the dialog`).toBeNull();
     }
 

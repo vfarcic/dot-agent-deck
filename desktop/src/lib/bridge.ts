@@ -1,4 +1,4 @@
-import { createFixtureFleet, docsAgentCards, treeAgentCards, DOCS_TRUST_ORCHESTRATION, DOCS_TRUST_REMOVED_ROLES, DOCS_TRUST_ROLES, createFixtureStartedAgent, FIXTURE_RESTART_AFTER_MS, restartedFixtureSnapshot, DEFAULT_PROFILES, FIXTURE_APP_VERSION, FIXTURE_DAEMON_VERSION, FIXTURE_UPGRADE_STEP_MS, FIXTURE_DEFAULT_COMMANDS, FIXTURE_EXPERIMENTAL_DECKS, FIXTURE_HOMES, fixtureAgentRegistry, fixtureDirectoryTree, fixtureProjectOrchestrations, FIXTURE_ROLE_COMMANDS, fixtureVoiceCommands, nextFixtureAgentId, fixtureVoiceHeard, fixtureVoiceScript, fixtureVoiceStatus, fixtureVoiceTranscription, resolveFixtureQuestion, resolveFixtureVoice, type FixtureState } from "../data/fixture";
+import { createFixtureCardCatalog, createFixtureFleet, fixtureFleetViews, fleetViewScene, docsAgentCards, docsBatchAgentCards, docsBatchExecuteFailure, fleetAgentCards, treeAgentCards, DOCS_TRUST_ORCHESTRATION, DOCS_TRUST_REMOVED_ROLES, DOCS_TRUST_ROLES, createFixtureStartedAgent, FIXTURE_RESTART_AFTER_MS, restartedFixtureSnapshot, FIXTURE_APP_VERSION, FIXTURE_DAEMON_VERSION, FIXTURE_UPGRADE_STEP_MS, FIXTURE_DEFAULT_COMMANDS, FIXTURE_HOMES, fixtureAgentRegistry, fixtureDirectoryTree, fixtureProjectOrchestrations, FIXTURE_ROLE_AGENTS, FIXTURE_ROLE_COMMANDS, fixtureVoiceCommands, nextFixtureAgentId, fixtureVoiceHeard, fixtureVoiceScript, fixtureVoiceStatus, fixtureVoiceTranscription, resolveFixtureQuestion, resolveFixtureVoice, FIXTURE_REMOTE_DAEMON_ID, type FixtureState } from "../data/fixture";
 import { voicePagesDirectory, voicePagesOrchestrations } from "../data/fixtureCrowded";
 import { actionErrorFrom, LaunchCleanupError, startDaemonErrorFrom } from "./actionError";
 import { PartialSettingsSaveError, partialSettingsSave } from "./settingsError";
@@ -7,11 +7,12 @@ import { agentKey, boundAgentKey } from "./agentKey";
 import { AGENT_GONE_AFTER_RESTART, AGENT_IDENTITY_UNKNOWN } from "./agentIdentity";
 import { getTerminal } from "./terminalRegistry";
 import { applyHandoffEvent, mapDaemonEvent, metadataOf, MAX_LIVE_EVIDENCE, type DaemonHookEvent } from "./daemonEvents";
-import { DISPLAY_LIMITS, displayText } from "./displayText";
+import { DISPLAY_LIMITS, deckName, displayText } from "./displayText";
 import { agentTurn } from "./promptKeys";
 import { describeEndpoint } from "./endpoints";
 import { ambiguousOrchestrationReason } from "./newAgent";
 import { clampZoom, DEFAULT_ZOOM } from "./zoom";
+import type { DeckReport, DeckStatus, PlannedDeck, UpgradeAllEvent, UpgradeAllPlan, UpgradeAllReport } from "./upgradeAll";
 import { UPGRADE_ALREADY_RUNNING, upgradeEndedDeckSessions, type UpgradeChoice, type UpgradeEvent, type UpgradeOffer, type UpgradeOutcome, type UpgradeProgressEvent, type UpgradeDecisionEvent, type UpgradeStopSet } from "./upgrade";
 import { answerChoiceLocally, type VoiceChoiceAnswerDto } from "./voiceChoice";
 import { answerNumberLocally, type VoiceNumberAnswerDto, type VoiceNumberedListDto } from "./voiceNumbers";
@@ -20,10 +21,13 @@ import { DEFAULT_SPEECH_LANGUAGE, SPEECH_LANGUAGE_TOKENS } from "./speechLanguag
 import type { AnswerOutcomeDto, PendingQuestionDto, QuestionResultDto, QuestionSelectionDto, QuestionTextSlotDto, VoiceQuestionTarget } from "./voiceQuestion";
 import { pullRequestFromDto } from "./pullRequest";
 import type { ProjectTrust, ProjectTrustTarget } from "./projectTrust";
+import type { RoleCommandEdit, RoleCommandsTarget } from "./roleCommands";
 import { STAR_THANKS, type StarChoice } from "./starPrompt";
 import { fixtureInterruptedWork } from "../data/fixtureInterrupted";
-import { isDismissOutcome, isInterruptedList, isInterruptedShow, isReclaimOutcome, normalizeInterruptedReply, type DismissOutcome, type InterruptedList, type InterruptedReply, type InterruptedShow, type InterruptedTarget, type ReclaimOutcome } from "./interruptedWork";
+import fleetViewDispatcherMessages from "../data/fleet-view.dispatcher.json";
+import { isDismissOutcome, isInterruptedList, isInterruptedShow, isReclaimOutcome, isRestoreOutcome, isStartOverOutcome, normalizeInterruptedReply, type DismissOutcome, type InterruptedList, type InterruptedReply, type InterruptedShow, type InterruptedTarget, type ReclaimOutcome, type RestoreMode, type RestoreOutcome, type StartOverOutcome } from "./interruptedWork";
 import { NOTICE_THANKS, noticeStartFrom, type NoticeChoice, type NoticeStart } from "./antigravityNotice";
+import { FLEET_UPDATED_VIEW_LINE } from "./typedDelivery";
 import { DEFAULT_DESKTOP_FEATURES, UNREPORTED } from "../types";
 import type { HandoffEdge,
   AgentBackground,
@@ -50,9 +54,19 @@ import type { HandoffEdge,
   DesktopFeatures,
   AgentCardEntry,
   AgentCardsSnapshot,
+  FleetControlRequest,
+  FleetDelivery,
+  FleetViewMessageRequest,
+  FleetViewRequestAnswer,
+  FleetViews,
   AgentCardTarget,
   CardActionOptions,
   CardActionResult,
+  CardBatchOptions,
+  CardBatchOutcome,
+  CardBatchResult,
+  CardCatalogEdit,
+  EditableCardCatalog,
   DisconnectedReason,
   EvidenceItem,
   HostMetricsReport,
@@ -69,9 +83,11 @@ import type { HandoffEdge,
   HoldDetail,
   InputHeldCause,
   TerminalChunk,
+  TypedPressStatus,
   WakeHold,
   WorkflowStage,
 } from "../types";
+import { FLEET_LIMITS } from "./fleetLimits";
 
 /**
  * Exact DTO `desktop_start_daemon` resolves with (issue #1490). It rejects
@@ -79,7 +95,7 @@ import type { HandoffEdge,
  * `{ message, failure, detail }` for a failed start (see `StartDaemonError`),
  * and with the sentence to show otherwise.
  */
-export interface StartDaemonResultDto {
+interface StartDaemonResultDto {
   outcome: "started" | "already-running";
   /** The machine the daemon runs on: `"this machine"` or `user@host[:port]`. */
   host: string;
@@ -126,6 +142,8 @@ export interface DesktopSnapshotDto {
     newAgentReason?: string;
     /** Issue #1240: the deck honours the directory browser's listing options. */
     listingOptions?: boolean;
+    /** PRD #2557: the deck advertises `fleet-view`. */
+    fleetView?: boolean;
     error?: string;
     /** The technical half of `error` — break names, protocol numbers, builds — for a disclosure, never the sentence. */
     errorDetail?: string;
@@ -359,9 +377,9 @@ export interface DesktopAgentDto {
   spawnedAtMs?: number;
   /**
    * Issue #1496: the authoring kind the daemon recorded for this agent when it
-   * accepted the start — a dispatcher, a schedule or a schedule-issues agent —
-   * whichever client started it. Absent for every other agent and from a
-   * daemon predating the field, whose authoring agents read as single agents.
+   * accepted the start — a dispatcher or a schedule agent — whichever client
+   * started it. Absent for every other agent and from a daemon predating the
+   * field, whose authoring agents read as single agents.
    */
   authoringKind?: AuthoringKind;
   /**
@@ -539,7 +557,7 @@ export interface TerminalAttachResult {
  * own geometry while the PTY sits at somebody else's, which is the mis-parse
  * PRD #104 exists to prevent.
  */
-export interface DesktopTerminalGeometryDto {
+interface DesktopTerminalGeometryDto {
   sessionId: string;
   agentId: string;
   generation: number;
@@ -552,7 +570,7 @@ export interface DesktopTerminalGeometryDto {
  * command also returns the refreshed snapshot, which arrives separately on
  * `desktop://snapshot`.
  */
-export interface DesktopActionResultDto {
+interface DesktopActionResultDto {
   ok: boolean;
   message?: string;
   /** The agent the action acted on; for `start_agent`, the id the target deck minted. */
@@ -624,13 +642,21 @@ export interface DesktopSettingsDto {
   questions?: QuestionSettingsDto;
 }
 
-/** Issue #2075: the `[questions]` section (`QuestionSettings` in `src-tauri/src/settings.rs`). */
+/**
+ * Issue #2075: the `[questions]` section (`QuestionSettings` in `src-tauri/src/settings.rs`).
+ *
+ * Exported although no module imports it: linkage-check's
+ * `the_typescript_settings_dtos_carry_exactly_the_pinned_fields` finds it by
+ * the text `export interface QuestionSettingsDto `. `@public` keeps knip from
+ * reporting the export as unused.
+ * @public
+ */
 export interface QuestionSettingsDto {
   notify: number;
 }
 
 /** What an absent `[questions]` section means: `DEFAULT_QUESTION_NOTIFY_AFTER_MINUTES` on the Rust side. */
-export const DEFAULT_QUESTION_NOTIFY_AFTER_MINUTES = 10;
+const DEFAULT_QUESTION_NOTIFY_AFTER_MINUTES = 10;
 
 /** The minutes a question waits before its one notification, `0` for never. */
 export function questionNotifyAfterMinutes(settings: DesktopSettingsDto): number {
@@ -670,6 +696,11 @@ export interface VoiceSettingsDto {
    */
   speech: string;
   /**
+   * Which model reads aloud, in which voice, on which route (issue #2538).
+   * See `VoiceReadAloudDto`.
+   */
+  read_aloud: VoiceReadAloudDto;
+  /**
    * Whether reading is on (PRD #1497 D4; decision 1 of 2026-10-09: Settings →
    * Voice → Reading, the only reading state, which "reading on" / "reading
    * off" also flip): `off` (the default) or `on`. One of `VOICE_READING_CONSENT`.
@@ -681,6 +712,23 @@ export interface VoiceSettingsDto {
    * `VOICE_READING_NOTICE`.
    */
   reading_notice: string;
+}
+
+/**
+ * Reading's provider voice (issue #2538): the route beside the Commands
+ * endpoint, and the model and voice asked for there. The server and the key
+ * are the Commands connection's, so there is no endpoint here.
+ *
+ * `null` model or voice means this build's default for the route
+ * (`READ_ALOUD_DEFAULTS`), which is why they are not presets written into the
+ * document: the default moves with the Commands address. References only,
+ * never a credential: the Rust counterpart of each is a closed token
+ * (`ReadAloudRoute`) or an `Option<ModelId>`.
+ */
+export interface VoiceReadAloudDto {
+  route: string;
+  model: string | null;
+  voice: string | null;
 }
 
 /**
@@ -798,7 +846,7 @@ export interface RemoteEndpointDto {
 export const REMOTE_ADDRESS_FIELDS = ["host", "user", "port", "socket", "identity", "jump"] as const satisfies readonly (keyof RemoteEndpointDto)[];
 
 /** One of {@link REMOTE_ADDRESS_FIELDS}. */
-export type RemoteAddressField = (typeof REMOTE_ADDRESS_FIELDS)[number];
+type RemoteAddressField = (typeof REMOTE_ADDRESS_FIELDS)[number];
 
 /** How the app picks its light/dark palette. What it does is PRD #743's. */
 export type AppearanceMode = "system" | "light" | "dark";
@@ -896,6 +944,43 @@ export const VOICE_LABEL_SHARING = ["shared", "withheld"] as const;
 export const VOICE_SPEECH_SOURCES = ["auto", "provider", "system"] as const;
 
 /**
+ * How reading's provider voice is asked for (issue #2538). `auto` is the
+ * default: chat audio at OpenAI's address, the speech endpoint elsewhere.
+ * Keep identical to `ReadAloudRoute::TOKENS` in `src-tauri/src/settings.rs`.
+ */
+export const VOICE_READ_ALOUD_ROUTES = ["auto", "chat_audio", "audio_speech"] as const;
+
+/**
+ * What an empty read-aloud model or voice asks for, by route, and the host
+ * whose **Auto** route is chat audio (issue #2538). Mirrors
+ * `OPENAI_READING_MODEL`, `AUDIO_SPEECH_MODEL`, `DEFAULT_SPEECH_VOICE` and
+ * `OPENAI_HOST` in `src-tauri/src/voice/speech.rs`, pinned there by
+ * `the_voice_presets_match_the_frontends_copy`. The panel only shows them;
+ * Rust decides what is sent.
+ */
+export const READ_ALOUD_DEFAULTS = {
+  chatAudioModel: "gpt-audio-1.5",
+  audioSpeechModel: "gpt-4o-mini-tts",
+  voice: "alloy",
+  openaiHost: "api.openai.com",
+} as const;
+
+/**
+ * Whether the read-aloud request goes to chat audio for this Commands stage
+ * and route: `voice::speech::speech_route`'s choice, for the panel to show the
+ * default an empty model field asks for.
+ */
+export function readAloudIsChatAudio(intent: VoiceStageDto, route: string): boolean {
+  if (route === "chat_audio") return true;
+  if (route === "audio_speech") return false;
+  try {
+    return new URL(intent.endpoint).hostname.toLowerCase() === READ_ALOUD_DEFAULTS.openaiHost;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Whether reading is on (PRD #1497 D4). `off` is the default.
  * Keep identical to `ReadingConsent::TOKENS` in `src-tauri/src/settings.rs`.
  */
@@ -906,7 +991,7 @@ export const VOICE_READING_CONSENT = ["off", "on"] as const;
  * `pending` is the default. Keep identical to `ReadingNotice::TOKENS` in
  * `src-tauri/src/settings.rs`.
  */
-export const VOICE_READING_NOTICE = ["pending", "shown"] as const;
+const VOICE_READING_NOTICE = ["pending", "shown"] as const;
 
 /**
  * The bounds and the default for the command stage's answer ceiling.
@@ -949,7 +1034,7 @@ export const VOICE_STAGE_PRESETS: {
     remote: {
       backend: "remote",
       endpoint: "https://api.openai.com/v1/audio/transcriptions",
-      model: "whisper-1",
+      model: "gpt-transcribe",
     },
   },
   intent: {
@@ -962,7 +1047,7 @@ export const VOICE_STAGE_PRESETS: {
     openai_compatible: {
       backend: "openai_compatible",
       endpoint: "https://api.openai.com/v1/chat/completions",
-      model: "gpt-5-mini",
+      model: "gpt-6-luna",
       max_tokens: DEFAULT_TOKEN_CEILING,
     },
   },
@@ -985,6 +1070,7 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettingsDto = {
   transcription: { ...VOICE_STAGE_PRESETS.transcription.local, language: DEFAULT_SPEECH_LANGUAGE },
   labels: "shared",
   speech: "auto",
+  read_aloud: { route: "auto", model: null, voice: null },
   reading: "off",
   reading_notice: "pending",
 };
@@ -996,7 +1082,7 @@ export const DEFAULT_VOICE_SETTINGS: VoiceSettingsDto = {
  * keychain account names, so a token this side invents names an entry nothing
  * over there reads.
  */
-export const VOICE_SECRET_IDS = ["voice-intent", "voice-transcription"] as const;
+const VOICE_SECRET_IDS = ["voice-intent", "voice-transcription"] as const;
 
 export type VoiceSecretId = (typeof VOICE_SECRET_IDS)[number];
 
@@ -1056,7 +1142,7 @@ export interface VoiceDirectoriesDto {
  * the name it shows and its page — so a name said for one is refused with its
  * page, never chosen.
  */
-export interface VoicePagingDto {
+interface VoicePagingDto {
   page: number;
   elsewhere: { name: string; page: number }[];
 }
@@ -1097,14 +1183,24 @@ export interface VoiceReadingStateDto {
 }
 
 /**
+ * PR #2491 (2026-11-25) — the agent dashboard as it stands, declared with
+ * each utterance on it — `voice::VoiceDashboard`: which view shows and whether
+ * Needs you only is on. The command model reads it, so "show all cards" turns
+ * the filter off while it is on and switches to the Cards view while it is off.
+ */
+export interface VoiceDashboardDto {
+  view: "table" | "cards" | "fleet";
+  needsYouOnly: boolean;
+}
+
+/**
  * What the New agent dialog shows BESIDES its browser, declared with an
  * utterance while the dialog is open (PRD #1223) — `voice::VoiceNewAgent`.
  *
  * `form` is present only while the form's fields are live — a deck and a
  * directory chosen, no start in flight, and no start confirmation open — and
  * carries the Mode chips and agent entries AS OFFERED: they vary by the
- * deck's capabilities, its experimental flag and whether the directory is a
- * project, and a spoken `mode_ref` or `agent_type_ref` resolves against these
+ * deck's capabilities and whether the directory is a project, and a spoken `mode_ref` or `agent_type_ref` resolves against these
  * and nothing else.
  */
 export interface VoiceNewAgentDto {
@@ -1305,7 +1401,7 @@ export type VoiceOutcomeDto =
  * it (`said`, quoted when it stops the chain) and the screen it was judged on,
  * which the panel holds the screen to before running any step after the first.
  */
-export interface VoiceChainStepDto {
+interface VoiceChainStepDto {
   said: string;
   action: string;
   invoke: string;
@@ -1332,7 +1428,7 @@ export interface VoiceResultDto {
 }
 
 /** What the microphone is doing (`voice::CaptureState`). */
-export type VoiceCaptureState = "idle" | "recording" | "transcribing" | "done" | "failed";
+type VoiceCaptureState = "idle" | "recording" | "transcribing" | "done" | "failed";
 
 /**
  * What the webview is told about the microphone (`lib.rs`'s `VoiceStatus`).
@@ -1597,6 +1693,7 @@ function normalizeVoiceSettings(value: unknown): VoiceSettingsDto | undefined {
     ?? DEFAULT_VOICE_SETTINGS.labels;
   const speech = VOICE_SPEECH_SOURCES.find((candidate) => candidate === record.speech)
     ?? DEFAULT_VOICE_SETTINGS.speech;
+  const readAloud = normalizeVoiceReadAloud(record.read_aloud);
   const reading = VOICE_READING_CONSENT.find((candidate) => candidate === record.reading)
     ?? DEFAULT_VOICE_SETTINGS.reading;
   const readingNotice = VOICE_READING_NOTICE.find((candidate) => candidate === record.reading_notice)
@@ -1607,8 +1704,26 @@ function normalizeVoiceSettings(value: unknown): VoiceSettingsDto | undefined {
     transcription: normalizeVoiceTranscriptionStage(record.transcription),
     labels,
     speech,
+    read_aloud: readAloud,
     reading,
     reading_notice: readingNotice,
+  };
+}
+
+/**
+ * The read-aloud section (issue #2538), rebuilt key by key for the parent's
+ * reason. An unknown route folds to `auto`, as Rust's `ReadAloudRoute` folds
+ * it; the model and the voice are carried through as written, or `null` for
+ * the route's default, since Rust is the boundary that refuses a bad one.
+ */
+function normalizeVoiceReadAloud(value: unknown): VoiceReadAloudDto {
+  const record = typeof value === "object" && value !== null ? value as Record<string, unknown> : {};
+  const route = VOICE_READ_ALOUD_ROUTES.find((candidate) => candidate === record.route)
+    ?? DEFAULT_VOICE_SETTINGS.read_aloud.route;
+  return {
+    route,
+    model: typeof record.model === "string" && record.model ? record.model : null,
+    voice: typeof record.voice === "string" && record.voice ? record.voice : null,
   };
 }
 
@@ -1808,7 +1923,7 @@ export interface DesktopSettingsSnapshotDto {
  * that daemon disagree about the wire" are three different things for a user to
  * do next.
  */
-export type EndpointTestState =
+type EndpointTestState =
   | "unknown_deck"
   | "ssh_unavailable"
   | "no_remote_socket"
@@ -1873,7 +1988,7 @@ export interface EndpointTestReportDto {
 }
 
 /** Coerce a `desktop_get_settings` reply into a valid snapshot. */
-export function normalizeDesktopSettingsSnapshot(value: unknown): DesktopSettingsSnapshotDto {
+function normalizeDesktopSettingsSnapshot(value: unknown): DesktopSettingsSnapshotDto {
   const record = typeof value === "object" && value !== null ? value as Record<string, unknown> : {};
   return {
     settings: normalizeDesktopSettings(record.settings),
@@ -1892,19 +2007,26 @@ export interface DesktopTerminalStateDto {
 }
 
 /** Exact tagged payload accepted by the Tauri `desktop_run_action` command. */
-export type DesktopRunActionDto =
+type DesktopRunActionDto =
   | { type: "refresh" }
   | { type: "bootstrap"; startIfMissing?: boolean }
-  | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: "schedule" | "schedule-issues" | "dispatcher" }
+  | { type: "start_agent"; deckId: string; command?: string; cwd?: string; displayName?: string; rows?: number; cols?: number; authoringKind?: "schedule" | "dispatcher" }
   | { type: "start_orchestration"; deckId: string; path: string; orchestration: string; displayTitle?: string; configRevision?: string; rows?: number; cols?: number }
   | { type: "stop_agent"; deckId: string; agentId: string; incarnation?: string; keepWorktree?: boolean }
   | { type: "stop_orchestration"; deckId: string; roles: { agentId: string; name: string; incarnation?: string }[]; keepWorktree?: boolean }
   | { type: "rename_agent"; agentId: string; displayName: string; incarnation?: string }
   | { type: "attach_terminal"; agentId: string; onOutput: import("@tauri-apps/api/core").Channel<ArrayBuffer>; incarnation?: string }
   | { type: "detach_terminal"; sessionId: string }
-  | { type: "activate_orchestration"; deckId?: string; name: string; displayTitle?: string; cwd: string; taskPrompt: string; roles: { role: string; command: string; start: boolean }[]; rows?: number; cols?: number; configRevision?: string }
+  | { type: "activate_orchestration"; deckId?: string; name: string; displayTitle?: string; cwd: string; rows?: number; cols?: number; configRevision?: string }
   | { type: "stop_daemon"; deckId: string; force?: boolean }
   | { type: "allow_build_mismatch"; deckId?: string };
+
+/**
+ * Issue #824 — the role-commands editor's read-only sentence for a fixture deck
+ * that plays one that cannot write project config: the crate's
+ * `ROLE_COMMANDS_UNSUPPORTED` (`desktop/src-tauri/src/trust_review.rs`).
+ */
+const FIXTURE_ROLE_COMMANDS_UNSUPPORTED = "This daemon cannot write project config, so the commands here are read-only. Upgrade the daemon, or edit the project's config file in an editor.";
 
 /**
  * PRD #742 M4: the listener takes the WHOLE fleet, never one deck's snapshot.
@@ -2152,9 +2274,11 @@ export interface DeckBridge {
    * on ({@link VoiceDictationTargetDto}), which keeps that utterance off the
    * Commands backend entirely. `reading` is the seventh (PRD #1497): whether
    * reading mode is on and whether the app was speaking while the utterance
-   * was recorded ({@link VoiceReadingStateDto}).
+   * was recorded ({@link VoiceReadingStateDto}). `dashboard` is the eighth
+   * (PR #2491, 2026-11-25): the agent dashboard's view and whether Needs you
+   * only is on, while the dashboard is the screen ({@link VoiceDashboardDto}).
    */
-  declareVoiceScreen(screen: VoiceScreen, directories?: VoiceDirectoriesDto, newAgent?: VoiceNewAgentDto, deckStep?: VoiceDeckChoiceDto[], endpoints?: EndpointSettingsDto, dictation?: VoiceDictationTargetDto, reading?: VoiceReadingStateDto): void;
+  declareVoiceScreen(screen: VoiceScreen, directories?: VoiceDirectoriesDto, newAgent?: VoiceNewAgentDto, deckStep?: VoiceDeckChoiceDto[], endpoints?: EndpointSettingsDto, dictation?: VoiceDictationTargetDto, reading?: VoiceReadingStateDto, dashboard?: VoiceDashboardDto): void;
   /**
    * Take one utterance — transcribed from the microphone — to an outcome
    * carrying the sentence to show (PRD #802 M6).
@@ -2388,6 +2512,18 @@ export interface DeckBridge {
    */
   approveProjectTrust(target: ProjectTrustTarget, digest: string): Promise<ProjectTrust>;
   /**
+   * Issue #824 — whether the deck `deckId` names can write a project's role
+   * commands: `undefined` when it can, the sentence the editor shows when it
+   * cannot. Optional so a test double need not serve it.
+   */
+  projectRoleCommandsSupport?(deckId: string): Promise<string | undefined>;
+  /**
+   * Issue #824 — write `roles`' commands into `target`'s orchestration, from
+   * the config revision the editor read. Answers the review of the new text;
+   * rejects with the deck's refusal, code first (`stale-revision: …`).
+   */
+  setProjectRoleCommands?(target: RoleCommandsTarget, expectedRevision: string, roles: RoleCommandEdit[]): Promise<ProjectTrust>;
+  /**
    * Issue #2330 — decline the in-deck approval request `id` of the deck
    * `deckId` names, about the text `digest` names. The deck closes it in every client and does not ask about
    * that exact text again until it restarts. A request another client already
@@ -2444,6 +2580,21 @@ export interface DeckBridge {
    */
   decideUpgrade(upgradeId: string, questionId: number, choice: UpgradeChoice): Promise<void>;
   /**
+   * Issue #1600 — Upgrade all's check (`desktop_upgrade_all_check`): every
+   * remote deck on the deck list, checked by the root crate's batch. Nothing
+   * is installed or restarted. Optional: a bridge without it offers no
+   * Upgrade all.
+   */
+  checkUpgradeAll?(): Promise<UpgradeAllPlan>;
+  /**
+   * Issue #1600 — run the batch `batchId` checked (`desktop_upgrade_all_run`).
+   * `onEvent` hears each deck's start, stages and result, and each daemon's
+   * restart question, answered with {@link decideUpgrade}.
+   */
+  runUpgradeAll?(batchId: string, onEvent: (event: UpgradeAllEvent) => void): Promise<UpgradeAllReport>;
+  /** Issue #1600 — Stop after this daemon (`desktop_upgrade_all_stop`). */
+  stopUpgradeAll?(batchId: string): Promise<void>;
+  /**
    * PRD #1666 §6.4 — Retry or Cancel one deck message an agent card lists
    * (`desktop_inbox_action`), at the revision the card shows. Optional: a
    * bridge without it (the browser preview) offers no buttons. The daemon
@@ -2486,6 +2637,58 @@ export interface DeckBridge {
    */
   subscribeAgentCards?(listener: (snapshot: AgentCardsSnapshot) => void): Promise<Unsubscribe>;
   /**
+   * PRD #2557 — one deck's fleet views (`fleet_views_list`): its dispatchers,
+   * each one's latest view, and the agents that belong to none. Rejects when
+   * its daemon has no fleet views. Read-only: no agent is sent anything. With
+   * no `deckId`, the deck the app has selected.
+   */
+  listFleetViews?(deckId?: string): Promise<FleetViews>;
+  /** PRD #2557 — every deck's fleet views as each changes (`desktop://fleet-views`), pushed on a fleet-view doorbell. */
+  subscribeFleetViews?(listener: (views: FleetViews) => void): Promise<Unsubscribe>;
+  /**
+   * PRD #2557 — tell the app's backend whether the dashboard shows Fleet
+   * (`fleet_view_open`). While it does not, the backend re-reads a deck's
+   * fleet views only on a fleet-view doorbell, never when an agent starts or
+   * ends or on its reconciliation tick. Asks no daemon anything. Optional: a
+   * bridge without it (the browser preview) has no such reads.
+   */
+  fleetViewOpen?(open: boolean): Promise<void>;
+  /**
+   * PRD #2557 — ask the dispatcher in `dispatcherPaneId` for a fresh view
+   * (`fleet_view_request`); `force` is the user's Refresh. The daemon asks it
+   * only when forced, when there is no view or the view is old, and never
+   * while a request is unanswered. With no `deckId`, the selected deck.
+   */
+  requestFleetView?(dispatcherPaneId: string, force: boolean, deckId?: string): Promise<FleetViewRequestAnswer>;
+  /**
+   * PRD #2557 — send a pressed control's exact text to its dispatcher
+   * (`fleet_view_control`); a repeated `requestId` sends nothing again.
+   * Rejects with the daemon's reason when it refuses.
+   */
+  sendFleetControl?(request: FleetControlRequest, deckId?: string): Promise<{ messageId: string }>;
+  /**
+   * Issue #2616 — send what the user typed in a dispatcher's "Message the
+   * dispatcher" field to that dispatcher (`send_fleet_view_message`); a
+   * repeated `requestId` sends nothing again. Rejects with the daemon's
+   * reason when it refuses, and with {@link FleetControlUnanswered} when its
+   * answer was not read.
+   */
+  sendFleetViewMessage?(request: FleetViewMessageRequest, deckId?: string): Promise<{ messageId: string }>;
+  /**
+   * Issue #2620 — cancel a press the deck has not typed yet
+   * (`cancel_typed_press`): a Fleet press or message, or a card action, by
+   * the delivery id its listing shows. Rejects with the deck's reason when it
+   * was already typed or ended. With no `deckId`, the selected deck.
+   */
+  cancelTypedPress?(deliveryId: string, deckId?: string): Promise<void>;
+  /**
+   * Issue #2620 (review D1) — Check again's lookup (`typed_press_status`):
+   * what the deck answered press `requestId`, bound to the daemon process
+   * `incarnation` when given. Sends nothing. Rejects when the deck could not
+   * be asked.
+   */
+  typedPressStatus?(requestId: string, deckId?: string, incarnation?: string): Promise<TypedPressStatus>;
+  /**
    * PRD #2374 — invoke one action of one card (`agent_card_invoke`). The
    * daemon resolves, refuses and performs it; `actionToken` is the version of
    * the action the user was shown, and the daemon refuses a changed one
@@ -2496,6 +2699,34 @@ export interface DeckBridge {
    * (`target.instanceId`): a successor is sent nothing (`daemon_replaced`).
    */
   invokeCardAction?(target: AgentCardTarget, actionId: string, options: CardActionOptions): Promise<CardActionResult>;
+  /**
+   * Issue #2399 — preview or execute one action on many cards of deck
+   * `deckId` in one request (`agent_card_invoke_batch`). A preview sends
+   * nothing and answers, per card, the exact text it would get or why it is
+   * skipped; an execution sends to the confirmed entries, each carrying the
+   * token and instance its preview answered, and the daemon checks each as a
+   * single press. Bound to `options.instanceId`, like {@link invokeCardAction}.
+   */
+  invokeCardActionBatch?(deckId: string, actionId: string, options: CardBatchOptions): Promise<CardBatchResult>;
+  /**
+   * PRD #2374 decision 2026-11-24 — the card actions editor: read deck
+   * `deckId`'s card actions with where each came from
+   * (`agent_card_catalog_edit` with no edit). The daemon reads its own user
+   * config; a daemon without the editor is sent nothing and the call rejects.
+   * Only daemon process `instanceId` is read (PR #2491 review, Qodo 4): a
+   * daemon that replaced it is sent nothing and the call rejects, and so does
+   * a call naming no process (PR #2491 audit, A1).
+   */
+  readCardCatalog?(deckId: string, instanceId: string | undefined): Promise<EditableCardCatalog>;
+  /**
+   * PRD #2374 decision 2026-11-24 — ask deck `deckId`'s daemon to apply one
+   * edit to its own user config's card actions; answers them after the edit.
+   * A refusal rejects with the daemon's reason, and nothing was written.
+   * `instanceId` is the daemon process whose card actions the user was shown:
+   * a daemon that replaced it is sent nothing and the call rejects (PR #2491
+   * review, Qodo 4), and so does a call naming no process (PR #2491 audit, A1).
+   */
+  editCardCatalog?(deckId: string, edit: CardCatalogEdit, instanceId: string | undefined): Promise<EditableCardCatalog>;
   /**
    * PRD #1790 stage 2 — one deck's interrupted work (`interrupted_work_list`):
    * what a restart of its daemon left behind, from daemon process
@@ -2511,7 +2742,141 @@ export interface DeckBridge {
   interruptedWorkReclaim?(target: InterruptedTarget, id: string, dryRun: boolean): Promise<InterruptedReply<ReclaimOutcome>>;
   /** PRD #1790 stage 2 — dismiss exactly the items `ids` name (`interrupted_work_dismiss`); Dismiss all passes the ids it listed. */
   interruptedWorkDismiss?(target: InterruptedTarget, ids: string[]): Promise<InterruptedReply<DismissOutcome>>;
+  /**
+   * PRD #1790 stage 3 — restore the attempts `agents` of item `id` with their
+   * conversations (`interrupted_work_restore`), or with `dryRun` ask what that
+   * would do. The daemon starts the agent, so both clients restore the same
+   * way; `unsupported` when that daemon does not advertise `restore-agents`.
+   * The person's client: no pane claim.
+   */
+  interruptedWorkRestore?(target: InterruptedTarget, id: string, agents: string[], mode: RestoreMode, dryRun: boolean): Promise<InterruptedReply<RestoreOutcome>>;
+  /** PRD #1790 stage 3 — start attempt `agent` of item `id` over in its folder, without its conversation (`interrupted_work_start_over`). */
+  interruptedWorkStartOver?(target: InterruptedTarget, id: string, agent: string, dryRun: boolean): Promise<InterruptedReply<StartOverOutcome>>;
   dispose(): Promise<void>;
+}
+
+/** PRD #2557 — why a deck's fleet views cannot be listed: its daemon predates them. */
+export const FLEET_VIEWS_UNSUPPORTED = "this deck's daemon does not support fleet views; upgrade it to use Fleet";
+
+/**
+ * PRD #2557 — what a control press's error starts with when its answer was
+ * not read: none came in time, or the connection broke or the reply was cut
+ * off after the press was sent (`FLEET_CONTROL_UNANSWERED` in
+ * `desktop/src-tauri/src/lib.rs`). Such a press is not refused: the deck may
+ * have sent it, so it is shown as uncertain and its button waits for a
+ * listing that shows it sent, or for an explicit Send again, which is a new
+ * press with a new request id (rounds 11, 13 and 14 of the 2026-11-28 review).
+ */
+export const FLEET_CONTROL_UNANSWERED = "fleet_control_unanswered";
+
+/**
+ * Issue #2620 — what an unanswered press's detail starts with when it went
+ * the typed way (`FLEET_TYPED_UNANSWERED` in `desktop/src-tauri/src/lib.rs`):
+ * asking the deck again with the same request id answers the first press and
+ * never types it twice, so the press offers Check again and no "I checked,
+ * clear this".
+ */
+export const FLEET_TYPED_UNANSWERED = "(typed)";
+
+/** A control press whose answer was not read: it may still be sent. `typed` when it went the typed way (issue #2620). */
+export class FleetControlUnanswered extends Error {
+  readonly typed: boolean;
+  constructor(message: string, typed = false) {
+    super(message);
+    this.name = "FleetControlUnanswered";
+    this.typed = typed;
+  }
+}
+
+/** Issue #2620 — the {@link FleetControlUnanswered} a backend error after {@link FLEET_CONTROL_UNANSWERED} stands for. */
+function fleetUnanswered(error: unknown): FleetControlUnanswered {
+  const rest = String(error instanceof Error ? error.message : error).slice(FLEET_CONTROL_UNANSWERED.length + 1).trim();
+  return rest.startsWith(FLEET_TYPED_UNANSWERED)
+    ? new FleetControlUnanswered(rest.slice(FLEET_TYPED_UNANSWERED.length).trim(), true)
+    : new FleetControlUnanswered(rest);
+}
+
+/**
+ * Issue #2620 — a press as the fixture's deck takes it: typed into the
+ * dispatcher's input box, waiting while it is busy and delivered at once
+ * while it is idle.
+ */
+function fixtureTyped(status: string, text: string): Pick<FleetDelivery, "state" | "route" | "typedState" | "waitReason" | "typedText"> {
+  const busy = status === "working" || status === "thinking" || status === "compacting";
+  return busy
+    ? { state: "queued", route: "typed", typedState: "waiting", waitReason: "agent_busy", typedText: `${text}\n${FLEET_UPDATED_VIEW_LINE}` }
+    : { state: "delivered", route: "typed", typedState: "delivered", typedText: `${text}\n${FLEET_UPDATED_VIEW_LINE}` };
+}
+
+/** Issue #2620 (review D1) — the backend's `TypedPressStatusDto`, checked: an outcome this build does not know reads `unknown`. */
+export function typedPressStatusOf(answer: unknown): TypedPressStatus {
+  const record = typeof answer === "object" && answer !== null ? answer as Record<string, unknown> : {};
+  const outcome = record.outcome === "accepted" || record.outcome === "refused" || record.outcome === "restarted" || record.outcome === "unsupported" ? record.outcome : "unknown";
+  return {
+    outcome,
+    ...(typeof record.message === "string" ? { message: record.message } : {}),
+    ...(typeof record.typedState === "string" ? { typedState: record.typedState } : {}),
+  };
+}
+
+/** Issue #2620 — whether an unanswered press went the typed way. */
+export function isTypedUnanswered(error: unknown): boolean {
+  return error instanceof FleetControlUnanswered && error.typed;
+}
+
+/** Whether a control press's error says the deck did not answer it, rather than refused it. */
+export function isFleetControlUnanswered(error: unknown): boolean {
+  if (error instanceof FleetControlUnanswered) return true;
+  const text = typeof error === "string" ? error : error instanceof Error ? error.message : "";
+  return text.startsWith(`${FLEET_CONTROL_UNANSWERED}:`);
+}
+
+/** PRD #2557 — a fresh id for one press of a fleet view's control. */
+export function newFleetRequestId(): string {
+  const bytes = new Uint8Array(16);
+  globalThis.crypto.getRandomValues(bytes);
+  return `fleet-${Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("")}`;
+}
+
+/**
+ * PRD #2557 — read a `fleet_views_list` / `desktop://fleet-views` payload, or
+ * `null` when it is not one. The envelope is checked and bounded (review of
+ * 2026-11-28, finding 8: at most `FLEET_LIMITS.dispatchers` dispatchers, the
+ * latest `FLEET_LIMITS.deliveries` deliveries of each, a view's first
+ * `FLEET_LIMITS.messages` messages, `FLEET_LIMITS.unownedAgents` unowned
+ * agents); each dispatcher's view is the dispatcher's, drawn by the
+ * renderer, which bounds its own walk and draws nothing it does not know.
+ */
+export function normalizeFleetViews(value: unknown): FleetViews | null {
+  if (typeof value !== "object" || value === null) return null;
+  const record = value as Record<string, unknown>;
+  if (!Array.isArray(record.dispatchers) || !Array.isArray(record.unownedAgents)) return null;
+  /* Issue #2616 (audit round 2, N1) — the daemon process that answered this listing, stamped on every row it lists: a row's message field is keyed and sent by it. */
+  const incarnation = typeof record.incarnation === "string" && record.incarnation !== "" ? record.incarnation : undefined;
+  /* Issue #2620 (PR #2639 review) — the daemon types its presses: stamped on every row, whose buttons then refuse a leading `/`, `!` or `#`. */
+  const typedPresses = record.typedPresses === true;
+  const dispatchers = record.dispatchers.slice(0, FLEET_LIMITS.dispatchers).filter((row): row is FleetViews["dispatchers"][number] => {
+    if (typeof row !== "object" || row === null) return false;
+    const entry = row as Record<string, unknown>;
+    return typeof entry.dispatcherPaneId === "string" && typeof entry.agentId === "string" && Array.isArray(entry.deliveries);
+  }).map(({ incarnation: _listed, typedPresses: _typed, ...row }) => ({
+    ...row,
+    ...(incarnation !== undefined ? { incarnation } : {}),
+    ...(typedPresses ? { typedPresses } : {}),
+    view: row.view && Array.isArray(row.view.messages) ? { ...row.view, messages: row.view.messages.slice(0, FLEET_LIMITS.messages) } : null,
+    refused: typeof row.refused === "string" ? row.refused : null,
+    checkedRefs: typeof row.checkedRefs === "object" && row.checkedRefs !== null ? row.checkedRefs : {},
+    askedAt: typeof row.askedAt === "string" ? row.askedAt : null,
+    notAnswering: row.notAnswering === true,
+    deliveries: row.deliveries.slice(-FLEET_LIMITS.deliveries),
+  }));
+  return {
+    ...(typeof record.deckId === "string" ? { deckId: record.deckId } : {}),
+    ...(incarnation !== undefined ? { incarnation } : {}),
+    ...(typedPresses ? { typedPresses } : {}),
+    dispatchers,
+    unownedAgents: record.unownedAgents.slice(0, FLEET_LIMITS.unownedAgents).filter((pane): pane is string => typeof pane === "string"),
+  };
 }
 
 /** PRD #2374 — a fresh id for one card-action press. */
@@ -2537,6 +2902,8 @@ export function normalizeAgentCards(value: unknown): AgentCardsSnapshot | null {
     entries: record.entries as AgentCardEntry[],
     catalogErrors: Array.isArray(record.catalogErrors) ? record.catalogErrors.filter((e): e is string => typeof e === "string") : [],
     tree: record.tree === true,
+    batch: record.batch === true,
+    catalogEdit: record.catalogEdit === true,
   };
 }
 
@@ -2546,7 +2913,7 @@ export function normalizeAgentCards(value: unknown): AgentCardsSnapshot | null {
  * as `undefined` — the flag's default is OFF and an unreadable answer must not
  * show a surface.
  */
-export function normalizeDesktopFeatures(value: unknown): DesktopFeatures {
+function normalizeDesktopFeatures(value: unknown): DesktopFeatures {
   const record = typeof value === "object" && value !== null ? value as Record<string, unknown> : {};
   const features = { ...DEFAULT_DESKTOP_FEATURES };
   for (const key of Object.keys(features) as (keyof DesktopFeatures)[]) features[key] = record[key] === true;
@@ -2563,7 +2930,7 @@ export function normalizeDesktopFeatures(value: unknown): DesktopFeatures {
 export function fixtureDesktopFeatures(search = window.location.search): DesktopFeatures {
   const requested = new URLSearchParams(search).get("experimental")?.trim().toLowerCase();
   if (requested !== "1" && requested !== "true") return { ...DEFAULT_DESKTOP_FEATURES };
-  return { showDeck: true, showProjects: true, showPrompts: true, showOrchestrations: true, showAgentProfiles: true, showAgentDetails: true };
+  return { showDeck: true, showProjects: true, showOrchestrations: true, showAgentProfiles: true, showAgentDetails: true, showFleetView: true };
 }
 
 
@@ -2574,7 +2941,7 @@ export function fixtureDesktopFeatures(search = window.location.search): Desktop
  * so neither is reachable from it; the fixture keeps the refusal so it answers
  * a malformed request the way the crate does.
  */
-export const FIXTURE_PASTED_PATH_REFUSAL = "enter an absolute directory path, without control characters, that the daemon can see";
+const FIXTURE_PASTED_PATH_REFUSAL = "enter an absolute directory path, without control characters, that the daemon can see";
 
 /** Whether the crate's `validate_pasted_project_path` would accept `path` on a Unix deck — absolute, and free of ASCII controls. */
 function fixtureAcceptsPath(path: string): boolean {
@@ -2907,7 +3274,7 @@ function isCount(value: unknown): value is number {
  * — and at least one must be above zero. A `sinceMs` that is not a finite
  * number is dropped on its own: the counts stay true without a duration.
  */
-export function backgroundFromDto(background: unknown): AgentBackground | undefined {
+function backgroundFromDto(background: unknown): AgentBackground | undefined {
   if (typeof background !== "object" || background === null) return undefined;
   const { commands, subagents, sinceMs } = background as Record<string, unknown>;
   if (!isCount(commands) || !isCount(subagents) || commands + subagents === 0) return undefined;
@@ -3252,6 +3619,9 @@ export function mapDesktopSnapshot(dto: DesktopSnapshotDto, previous?: DeckSnaps
       projectActionsReason: dto.connection.projectActionsReason,
       newAgentReason: dto.connection.newAgentReason,
       listingOptions: dto.connection.listingOptions === true,
+      /* PRD #2557: only when the deck advertises it, so a connection from an
+         older daemon reads exactly as before. */
+      ...(dto.connection.fleetView === true ? { fleetView: true } : {}),
       ...(dto.connection.upgradeOffer === undefined ? {} : { upgradeOffer: dto.connection.upgradeOffer }),
       ...(dto.connection.disconnectedReason === undefined ? {} : { disconnectedReason: dto.connection.disconnectedReason }),
       // Issue #1637: without this the live app never shows a notice, whatever
@@ -3279,7 +3649,6 @@ export function mapDesktopSnapshot(dto: DesktopSnapshotDto, previous?: DeckSnaps
     }),
     evidence: evidence ?? previous?.evidence ?? [],
     handoffs: handoffs ?? previous?.handoffs ?? [],
-    profiles: previous?.profiles ?? DEFAULT_PROFILES.map((profile) => ({ ...profile })),
   };
 }
 
@@ -3312,12 +3681,22 @@ class FixtureDeckBridge implements DeckBridge {
    * PRD #2374 — the `agent-cards` docs scene's card list: served only for
    * `/?fixture=1&state=docs&cards=1`, so no other fixture scene shows cards,
    * needs-you bells or row menus; issue #2418's tree scene, with eight roots
-   * and their trees, for `cards=tree`. Every other deck and scene answers as
-   * a daemon without cards does.
+   * and their trees, for `cards=tree`; issue #2399's batch scene, the same
+   * cards from a daemon that does batches, for `cards=batch`. Every other deck
+   * and scene answers as a daemon without cards does.
    */
   async agentCards(deckId: string): Promise<AgentCardsSnapshot | null> {
+    const cards = this.sceneCardsFor(deckId);
+    return cards && cards.deckId === deckId ? cards : null;
+  }
+  /** The scene's cards for one deck: PR #2491's `cards=fleet` scene has two daemons showing cards; every other scene one at most. */
+  private sceneCardsFor(deckId: string): AgentCardsSnapshot | null {
+    if (this.fleetCardsScene()) return fleetAgentCards(deckId) ?? null;
     const cards = this.sceneCards();
     return cards && cards.deckId === deckId ? cards : null;
+  }
+  private fleetCardsScene(): boolean {
+    return this.fixtureState === "docs-fleet" && new URLSearchParams(window.location.search).get("cards") === "fleet";
   }
   /**
    * The docs and tree scenes' cards, as last pushed. Issue #2418 review: the
@@ -3326,11 +3705,14 @@ class FixtureDeckBridge implements DeckBridge {
    * follow a live update; the preview itself never changes them.
    */
   private treeCards?: AgentCardsSnapshot;
+  /** The tree scene's deck as it was before a browser test took it offline, kept to bring back. */
+  private offlineDeck?: DeckSnapshot;
   private cardListeners = new Set<(snapshot: AgentCardsSnapshot) => void>();
   private sceneCards(): AgentCardsSnapshot | null {
     const scene = new URLSearchParams(window.location.search).get("cards");
     if (this.fixtureState !== "docs") return null;
     if (scene === "1") return docsAgentCards();
+    if (scene === "batch") return docsBatchAgentCards();
     if (scene !== "tree" && scene !== "tree-nested") return null;
     if (!this.treeCards) {
       this.treeCards = treeAgentCards(scene);
@@ -3338,9 +3720,127 @@ class FixtureDeckBridge implements DeckBridge {
         this.treeCards = next;
         for (const listener of this.cardListeners) listener(next);
       };
-      (window as Window & { __dadFixtureCards?: unknown }).__dadFixtureCards = { snapshot: () => structuredClone(this.treeCards), push };
+      /* PR #2491 review J2: `connected(false)` makes the scene's deck stop
+         answering, as a daemon that went away does (no agents, and the
+         runtime drops its cards); `connected(true)` brings it back, and the
+         runtime reads its cards again. */
+      const connected = (online: boolean) => {
+        if (online && this.offlineDeck) {
+          this.snapshot = this.offlineDeck;
+          this.offlineDeck = undefined;
+        } else if (!online && !this.offlineDeck) {
+          this.offlineDeck = this.snapshot;
+          this.snapshot = { ...structuredClone(this.snapshot), connection: { ...this.snapshot.connection, status: "disconnected", message: "The fixture daemon stopped answering." }, agents: [] };
+        }
+        this.emitSnapshot();
+      };
+      (window as Window & { __dadFixtureCards?: unknown }).__dadFixtureCards = { snapshot: () => structuredClone(this.treeCards), push, connected };
     }
     return this.treeCards;
+  }
+  /**
+   * PRD #2557 — the Fleet scene (`/?fixture=1&state=docs&fleet-view=1`): one
+   * dispatcher holding the round-three view a real dispatcher composed, and
+   * an agent that belongs to no dispatcher. A request and a pressed control
+   * are recorded, as a daemon would act on them, and a pressed control's
+   * delivery starts queued. `window.__dadFixtureFleetView` lets a browser
+   * test read the listing, push a changed one and read what was asked; it is
+   * there from the start, whether or not Fleet is shown, so a test can prove
+   * that Table and Cards ask nothing. Every other scene has no fleet views.
+   */
+  private fleetViewsState?: FleetViews;
+  private fleetCalls: { requests: { dispatcherPaneId: string; force: boolean }[]; controls: FleetControlRequest[] } = { requests: [], controls: [] };
+  /** Issue #2616 — the messages sent from the scene's "Message the dispatcher" fields. */
+  private fleetMessages: FleetViewMessageRequest[] = [];
+  private fleetViewListeners = new Set<(views: FleetViews) => void>();
+  private fleetViews(): FleetViews | null {
+    if (this.fixtureState !== "docs" || !fleetViewScene()) return null;
+    if (!this.fleetViewsState) {
+      const first = fixtureFleetViews(structuredClone(fleetViewDispatcherMessages) as unknown[]);
+      this.fleetViewsState = first;
+      const push = (next: FleetViews) => this.pushFleetViews(next);
+      (window as Window & { __dadFixtureFleetView?: unknown }).__dadFixtureFleetView = {
+        snapshot: (): FleetViews => structuredClone(this.fleetViewsState ?? first),
+        push,
+        calls: () => structuredClone(this.fleetCalls),
+      };
+    }
+    return this.fleetViewsState;
+  }
+  private pushFleetViews(next: FleetViews): void {
+    this.fleetViewsState = structuredClone(next);
+    for (const listener of this.fleetViewListeners) listener(structuredClone(next));
+  }
+  async listFleetViews(deckId?: string): Promise<FleetViews> {
+    const views = this.fleetViews();
+    if (!views || (deckId !== undefined && deckId !== views.deckId)) throw new Error(FLEET_VIEWS_UNSUPPORTED);
+    return structuredClone(views);
+  }
+  async subscribeFleetViews(listener: (views: FleetViews) => void): Promise<Unsubscribe> {
+    this.fleetViews();
+    this.fleetViewListeners.add(listener);
+    return () => { this.fleetViewListeners.delete(listener); };
+  }
+  async requestFleetView(dispatcherPaneId: string, force: boolean): Promise<FleetViewRequestAnswer> {
+    const views = this.fleetViews();
+    if (!views?.dispatchers.some((row) => row.dispatcherPaneId === dispatcherPaneId)) throw new Error(`no dispatcher is listed in pane ${dispatcherPaneId}`);
+    this.fleetCalls.requests.push({ dispatcherPaneId, force });
+    return { asked: true, askedAt: new Date().toISOString() };
+  }
+  async sendFleetControl(request: FleetControlRequest): Promise<{ messageId: string }> {
+    const views = this.fleetViews();
+    const row = views?.dispatchers.find((candidate) => candidate.dispatcherPaneId === request.dispatcherPaneId);
+    if (!views || !row) throw new Error(`no dispatcher is listed in pane ${request.dispatcherPaneId}`);
+    /* As the deck does: a press names the view it was made in. */
+    if (row.view?.viewId !== request.viewId) throw new Error("the view this control was pressed in is no longer shown; nothing was sent");
+    const repeat = row.deliveries.find((delivery) => delivery.requestId === request.requestId);
+    if (repeat) return { messageId: repeat.messageId ?? "m-fixture-fleet" };
+    this.fleetCalls.controls.push({ ...request });
+    const messageId = `t-fixture-fleet-${this.fleetCalls.controls.length}`;
+    const next = structuredClone(views);
+    const target = next.dispatchers.find((candidate) => candidate.dispatcherPaneId === request.dispatcherPaneId)!;
+    target.deliveries = [...target.deliveries, { requestId: request.requestId, sourceComponentId: request.sourceComponentId, text: request.text, sentAt: new Date().toISOString(), messageId, revision: request.revision, ...fixtureTyped(target.status, request.text) }];
+    this.pushFleetViews(next);
+    return { messageId };
+  }
+  /* Issue #2620 (review D1) — as the deck does: a lookup by request id that sends nothing; a press the scene's ledger does not list is unknown. */
+  async typedPressStatus(requestId: string): Promise<TypedPressStatus> {
+    const delivery = this.fleetViews()?.dispatchers.flatMap((row) => row.deliveries).find((candidate) => candidate.requestId === requestId);
+    return delivery === undefined ? { outcome: "unknown" } : { outcome: "accepted", ...(delivery.typedState !== undefined ? { typedState: delivery.typedState } : {}) };
+  }
+  /* Issue #2620 — as the deck does: only a press that still waits is cancelled, and nothing of it is sent. */
+  async cancelTypedPress(deliveryId: string): Promise<void> {
+    const views = this.fleetViews();
+    const row = views?.dispatchers.find((candidate) => candidate.deliveries.some((delivery) => delivery.messageId === deliveryId));
+    const delivery = row?.deliveries.find((candidate) => candidate.messageId === deliveryId);
+    if (!views || !row || !delivery) throw new Error("the deck holds no typed press with this id (the daemon may have restarted)");
+    if (delivery.typedState !== "waiting") throw new Error("the deck has already typed this press, or it ended; it can no longer be cancelled");
+    const next = structuredClone(views);
+    const target = next.dispatchers.find((candidate) => candidate.dispatcherPaneId === row.dispatcherPaneId)!;
+    target.deliveries = target.deliveries.map((candidate) => {
+      if (candidate.messageId !== deliveryId) return candidate;
+      const { waitReason: _reason, ...rest } = candidate;
+      return { ...rest, typedState: "cancelled", state: "not_delivered" as const };
+    });
+    this.pushFleetViews(next);
+  }
+  /* Issue #2616 — as the deck does: blank text is refused, and the message's delivery is listed under the deck's own source id. */
+  async sendFleetViewMessage(request: FleetViewMessageRequest): Promise<{ messageId: string }> {
+    const views = this.fleetViews();
+    const row = views?.dispatchers.find((candidate) => candidate.dispatcherPaneId === request.dispatcherPaneId);
+    if (!views || !row) throw new Error(`no dispatcher is listed in pane ${request.dispatcherPaneId}`);
+    /* As the deck does: a message names the dispatcher its field was drawn for. */
+    if (row.agentId !== request.expectedAgentId) throw new Error(`the dispatcher in pane ${request.dispatcherPaneId} has changed since this message was written: another agent runs there now; nothing was sent`);
+    if (request.text.trim() === "") throw new Error("the message is empty; nothing was sent");
+    const repeat = row.deliveries.find((delivery) => delivery.requestId === request.requestId);
+    if (repeat) return { messageId: repeat.messageId ?? "m-fixture-fleet-message" };
+    this.fleetMessages.push({ ...request });
+    const messageId = `t-fixture-fleet-message-${this.fleetMessages.length}`;
+    const next = structuredClone(views);
+    const target = next.dispatchers.find((candidate) => candidate.dispatcherPaneId === request.dispatcherPaneId)!;
+    target.deliveries = [...target.deliveries, { requestId: request.requestId, sourceComponentId: "fleet-view-message", text: request.text, sentAt: new Date().toISOString(), messageId, revision: target.view?.revision ?? 0, ...fixtureTyped(target.status, request.text) }];
+    this.pushFleetViews(next);
+    return { messageId };
   }
   async subscribeAgentCards(listener: (snapshot: AgentCardsSnapshot) => void): Promise<Unsubscribe> {
     this.sceneCards();
@@ -3352,12 +3852,17 @@ class FixtureDeckBridge implements DeckBridge {
    * `interrupted=1` in the URL, `interrupted=many` for 27 more units than
    * the three (a list longer than the dialog), or `interrupted=unread` for an
    * empty list that says the journal could not be read whole (verification
-   * finding N4): a daemon that does not support it otherwise. Dismiss and a
-   * real reclaim remove the item for the rest of the session.
+   * finding N4), or `interrupted=restore` (PRD #1790 stage 3) for a unit
+   * that can be restored and a Pi that can only start over, or
+   * `interrupted=restore-long` for the same with an agent name far longer
+   * than the dialog is tall: a daemon that does not support it otherwise.
+   * Dismiss, a real reclaim, restore and start-over remove the item for the
+   * rest of the session.
    */
   private readonly interrupted = (() => {
     const asked = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search).get("interrupted");
-    return fixtureInterruptedWork(asked === "1" || asked === "many" || asked === "unread", asked === "many" ? 27 : 0, asked === "unread");
+    const restorable = asked === "restore" || asked === "restore-long";
+    return fixtureInterruptedWork(asked === "1" || asked === "many" || asked === "unread" || restorable, asked === "many" ? 27 : 0, asked === "unread", restorable, asked === "restore-long");
   })();
   async interruptedWorkList(target: InterruptedTarget): Promise<InterruptedReply<InterruptedList>> {
     return this.interrupted.list(target);
@@ -3371,8 +3876,80 @@ class FixtureDeckBridge implements DeckBridge {
   async interruptedWorkDismiss(target: InterruptedTarget, ids: string[]): Promise<InterruptedReply<DismissOutcome>> {
     return this.interrupted.dismiss(target, ids);
   }
-  /** The preview answers a card action as a daemon that queued it would; nothing changes in the fixture's state. */
+  async interruptedWorkRestore(target: InterruptedTarget, id: string, agents: string[], mode: RestoreMode, dryRun: boolean): Promise<InterruptedReply<RestoreOutcome>> {
+    return this.interrupted.restore(target, id, agents, mode, dryRun);
+  }
+  async interruptedWorkStartOver(target: InterruptedTarget, id: string, agent: string, dryRun: boolean): Promise<InterruptedReply<StartOverOutcome>> {
+    return this.interrupted.startOver(target, id, agent, dryRun);
+  }
+  /**
+   * PRD #2374 decision 2026-11-24 — the preview's card actions editor, for
+   * the `cards=tree` scene's daemon (it advertises the editor): a catalog of
+   * the deck's defaults that applies each edit for the rest of the session
+   * ({@link createFixtureCardCatalog}). Any other deck or scene is refused, as
+   * a daemon without the editor is.
+   */
+  private readonly cardCatalog = createFixtureCardCatalog();
+  /** PR #2491 — the `cards=fleet` scene's second daemon keeps a catalog of its own. */
+  private readonly remoteCardCatalog = createFixtureCardCatalog();
+  /*
+   * PR #2491 re-audit (F2): bound to a daemon process as the production
+   * bridge and backend bind it — a read or an edit naming none is refused in
+   * their words, and one naming a process other than the one whose cards the
+   * deck shows is refused as a replaced daemon is; an edit adds that nothing
+   * was saved.
+   */
+  private cardCatalogFor(deckId: string, instanceId: string | undefined, edits: boolean) {
+    const unsent = edits ? "; nothing was saved" : "";
+    if (!instanceId) throw new Error(`${CARD_CATALOG_DAEMON_UNNAMED}${unsent}`);
+    const cards = this.sceneCardsFor(deckId);
+    if (!cards || cards.deckId !== deckId || cards.catalogEdit !== true) throw new Error("this deck's daemon is from a release whose card actions cannot be edited from the app");
+    if (cards.instanceId !== instanceId) throw new Error(`${CARD_CATALOG_DAEMON_REPLACED}${unsent}`);
+    return deckId === FIXTURE_REMOTE_DAEMON_ID ? this.remoteCardCatalog : this.cardCatalog;
+  }
+  async readCardCatalog(deckId: string, instanceId: string | undefined): Promise<EditableCardCatalog> {
+    return this.cardCatalogFor(deckId, instanceId, false).read();
+  }
+  async editCardCatalog(deckId: string, edit: CardCatalogEdit, instanceId: string | undefined): Promise<EditableCardCatalog> {
+    return this.cardCatalogFor(deckId, instanceId, true).edit(edit);
+  }
+  /**
+   * Issue #2399 — the preview answers a batch as a daemon would, from the
+   * cards it shows: a preview includes each card offering the action enabled,
+   * with that card's own exact text, and skips the rest with a reason; an
+   * execution queues the text for every confirmed entry, as a daemon answers
+   * it (`state: "queued"`), except the one agent the `cards=batch` scene's
+   * daemon refuses, so its results show a partial failure. Nothing changes in
+   * the fixture's state.
+   */
+  async invokeCardActionBatch(deckId: string, actionId: string, options: CardBatchOptions): Promise<CardBatchResult> {
+    const shown = this.fleetCardsScene() ? this.sceneCardsFor(deckId) : this.treeCards ?? this.sceneCards();
+    const cards = shown && shown.deckId === deckId ? shown.entries : [];
+    const entries = options.entries.map((target): CardBatchOutcome => {
+      const card = cards.find((candidate) => candidate.pane_id === target.pane_id && candidate.agent_id === target.agent_id);
+      const base = { pane_id: target.pane_id, agent_id: target.agent_id, ...(card ? { name: card.name } : {}) };
+      if (options.mode === "execute") {
+        const refused = card && new URLSearchParams(window.location.search).get("cards") === "batch" ? docsBatchExecuteFailure(card.agent_id) : undefined;
+        if (refused) return { ...base, outcome: "failed", ...refused };
+        return card ? { ...base, outcome: "delivered", message_id: `m-fixture-batch-${target.agent_id}`, state: "queued" } : { ...base, outcome: "failed", code: "unknown_entry", message: "there is no such card" };
+      }
+      const action = card?.actions.find((candidate) => candidate.id === actionId);
+      if (!card) return { ...base, outcome: "skipped", code: "unknown_entry", message: "there is no such card" };
+      if (!action) return { ...base, outcome: "skipped", code: "unknown_action", message: `${card.name}'s card does not offer this action` };
+      if (!action.enabled) return { ...base, outcome: "skipped", code: action.disabled_reason ?? "action_disabled", message: "the agent is not running" };
+      return { ...base, outcome: "included", label: action.label, kind: action.kind, ...(action.prompt ? { prompt: action.prompt, prompt_source: action.prompt_source ?? "catalog" } : {}), action_token: action.token, instance_id: shown?.instanceId ?? card.instance_id };
+    });
+    return { request_id: options.requestId, entries };
+  }
+  /**
+   * The preview answers a card action as a daemon that queued it would;
+   * nothing changes in the fixture's state. With `?press=no-answer` (issue
+   * #2490) it answers as the desktop does for a deck that never answered.
+   */
   async invokeCardAction(_target: AgentCardTarget, actionId: string, options: CardActionOptions): Promise<CardActionResult> {
+    if (new URLSearchParams(window.location.search).get("press") === "no-answer") {
+      return { request_id: options.requestId ?? newCardRequestId(), outcome: "unknown", code: "no_answer", message: "the deck did not answer within 25s, so it is not known whether this agent got it; the deck may still deliver it. Check the agent before sending again" };
+    }
     if (actionId === "close" || actionId === "close-keep-worktree") return { request_id: options.requestId ?? newCardRequestId(), outcome: "refused", code: "client_side_action", message: "the preview closes no agent" };
     return { request_id: options.requestId ?? newCardRequestId(), outcome: "sent", message_id: "m-fixture-card" };
   }
@@ -3410,6 +3987,16 @@ class FixtureDeckBridge implements DeckBridge {
    * Review project commands dialog. Off by default.
    */
   private docsTrustReview = false;
+  /**
+   * Issue #824 — `?roleCommands=` plays the role-commands docs scenes: any
+   * value lets the Projects sheet resolve a pasted `demo-project`, `stale` and
+   * `not-approved` refuse every save with that code, and `unsupported` plays a
+   * deck that cannot write project config. Saves are kept in memory for this
+   * preview. Off by default.
+   */
+  private roleCommandsMode = "";
+  /** Issue #824 — the commands saved in this preview, per deck, project and orchestration, and each one's revision and approved revision. */
+  private roleCommandEdits = new Map<string, { commands: Record<string, string>; agents?: Record<string, string>; revision: number; approved: number }>();
   /** PRD #2174 — whether the star reminder was answered in this preview. */
   private starAnswered = false;
   /** PRD #1223 M4 — the command each fixture deck last started a plain agent with, as the live crate keeps it: per deck, in memory. */
@@ -3446,7 +4033,11 @@ class FixtureDeckBridge implements DeckBridge {
     const nonUnix = new URLSearchParams(window.location.search).get("nonunix");
     if (nonUnix) this.nonUnixDecks = new Set(nonUnix.split(",").map((deckId) => deckId.trim()).filter(Boolean));
     this.docsTrustReview = new URLSearchParams(window.location.search).get("trust") === "changed";
+    this.roleCommandsMode = new URLSearchParams(window.location.search).get("roleCommands") ?? "";
     this.fleet.forEach((deck) => this.markOlderDeck(deck));
+    /* PRD #2557 — the Fleet scene's deck advertises fleet views, and its
+       browser hook is there before anything lists them. */
+    if (this.fleetViews()) this.fleet[0].connection.fleetView = true;
   }
 
   private isOlderDeck(deckId: string): boolean {
@@ -3855,7 +4446,7 @@ class FixtureDeckBridge implements DeckBridge {
   /* The preview's directory rows (the Filter box's two) and its Command row
      need only to know a listing or a live form is showing; the rows
      themselves feed nothing here. */
-  declareVoiceScreen(screen: VoiceScreen, directories?: VoiceDirectoriesDto, newAgent?: VoiceNewAgentDto, _deckStep?: VoiceDeckChoiceDto[], _endpoints?: EndpointSettingsDto, dictation?: VoiceDictationTargetDto, reading?: VoiceReadingStateDto): void {
+  declareVoiceScreen(screen: VoiceScreen, directories?: VoiceDirectoriesDto, newAgent?: VoiceNewAgentDto, _deckStep?: VoiceDeckChoiceDto[], _endpoints?: EndpointSettingsDto, dictation?: VoiceDictationTargetDto, reading?: VoiceReadingStateDto, _dashboard?: VoiceDashboardDto): void {
     this.voiceScreen = screen;
     this.voiceDirectoryListing = directories !== undefined;
     this.voiceNewAgentForm = newAgent?.form !== undefined;
@@ -4097,12 +4688,28 @@ class FixtureDeckBridge implements DeckBridge {
   }
 
   /**
+   * Issue #824 — the role-commands docs scenes (`?roleCommands=…`) need a
+   * chosen project, and the preview resolves none: so there, and only there,
+   * a path pasted into the Projects sheet resolves when it is the selected
+   * deck's `demo-project`, the directory its New agent dialog already offers.
+   */
+  private roleCommandsProject(): DaemonResolvedProject | undefined {
+    if (!this.roleCommandsMode) return undefined;
+    const home = FIXTURE_HOMES[this.snapshot.connection.deckId ?? ""] ?? "/home/dev";
+    const path = `${home}/demo-project`;
+    const orchestrations = fixtureProjectOrchestrations(home, path);
+    return orchestrations ? { path, displayPath: path, displayName: "demo-project", orchestrations, configRevision: "fixture-revision-0" } : undefined;
+  }
+
+  /**
    * And it cannot resolve one either. Inventing a plausible project here would
    * be the fixture teaching the same lesson `desktop_project_cwd()` did: that a
    * client may answer a question only the daemon can.
    */
-  async resolveProject(): Promise<DaemonResolvedProject> {
+  async resolveProject(path?: string): Promise<DaemonResolvedProject> {
     await Promise.resolve();
+    const docs = this.roleCommandsProject();
+    if (docs && path === docs.path) return docs;
     throw new Error("The deterministic preview has no daemon, so it can resolve no project. Run against a live daemon to choose one.");
   }
 
@@ -4208,6 +4815,92 @@ class FixtureDeckBridge implements DeckBridge {
     waiting.answer(choice);
   }
 
+  /** Issue #1600 — the fixture's batches: the last check, and the runs that can be stopped. */
+  private upgradeAllChecked?: { batchId: string; deckIds: (string | undefined)[]; plan: UpgradeAllPlan };
+  private upgradeAllStops = new Set<string>();
+  private upgradeAllCount = 0;
+
+  /**
+   * Issue #1600 — the fixture's Upgrade all check: every remote deck the
+   * preview shows, in the crate's words. A deck the preview plays as older is
+   * upgraded; the others are skipped with their reason.
+   */
+  async checkUpgradeAll(): Promise<UpgradeAllPlan> {
+    await Promise.resolve();
+    const remotes = this.fleet.filter((deck) => deck.connection.deckKind === "remote");
+    const decks: PlannedDeck[] = remotes.map((deck) => {
+      const offer = deck.connection.upgradeOffer;
+      const name = deckName(deck.connection);
+      const base = { deck: name, ...(deck.connection.deckId === undefined ? {} : { deckId: deck.connection.deckId }) };
+      switch (offer?.kind) {
+        case "offered":
+          return { ...base, kind: "upgrade", line: `Will be upgraded from ${offer.from} to ${offer.to}.` };
+        case "current":
+          return { ...base, kind: "skip", line: `Skipped: already runs ${FIXTURE_APP_VERSION}.` };
+        case "daemon-newer":
+          return { ...base, kind: "skip", line: `Skipped: runs ${offer.daemon}, which is newer than this version.` };
+        default:
+          return { ...base, kind: "skip", line: "Skipped: the version its daemon runs could not be read." };
+      }
+    });
+    const toUpgrade = decks.filter((deck) => deck.kind === "upgrade").length;
+    const batchId = `fixture-batch-${++this.upgradeAllCount}`;
+    const plan: UpgradeAllPlan = {
+      batchId,
+      headline: `Checked ${decks.length} ${decks.length === 1 ? "remote deck" : "remote decks"}: ${toUpgrade} to upgrade.`,
+      toUpgrade,
+      decks,
+    };
+    this.upgradeAllChecked = { batchId, deckIds: decks.map((deck) => deck.deckId), plan };
+    return plan;
+  }
+
+  /** Issue #1600 — the fixture's run: each older deck through the fixture's own Upgrade, one after another. */
+  async runUpgradeAll(batchId: string, onEvent: (event: UpgradeAllEvent) => void): Promise<UpgradeAllReport> {
+    const checked = this.upgradeAllChecked;
+    if (checked?.batchId !== batchId) throw new Error("That check is no longer current. Open Upgrade all again to check every daemon afresh.");
+    this.upgradeAllChecked = undefined;
+    this.upgradeAllStops.delete(batchId);
+    const reports: DeckReport[] = [];
+    let stopped = false;
+    for (const [index, planned] of checked.plan.decks.entries()) {
+      let report: DeckReport;
+      if (planned.kind !== "upgrade" || planned.deckId === undefined) {
+        report = { deck: planned.deck, ...(planned.deckId === undefined ? {} : { deckId: planned.deckId }), status: planned.kind === "unreachable" ? "failed" : "skipped", line: planned.line, endsSessions: false };
+      } else if (stopped || (stopped = this.upgradeAllStops.has(batchId))) {
+        report = { deck: planned.deck, deckId: planned.deckId, status: "skipped", line: "Not started: you stopped the upgrade before it reached this deck.", endsSessions: false };
+      } else {
+        onEvent({ type: "started", index });
+        const outcome = await this.upgradeDaemon(planned.deckId, (event) => {
+          if (event.type === "progress") onEvent({ type: "progress", index, stage: event.progress.stage });
+          else onEvent(event);
+        });
+        report = outcome.outcome === "restarted"
+          ? { deck: planned.deck, deckId: planned.deckId, status: "upgraded", line: `Upgraded: now runs ${outcome.toVersion} (was ${outcome.fromVersion}).${outcome.stopped.agents.length ? ` Stopped ${outcome.stopped.agents.length} ${outcome.stopped.agents.length === 1 ? "agent" : "agents"}.` : ""}`, endsSessions: true }
+          : outcome.outcome === "installed-not-restarted"
+            ? { deck: planned.deck, deckId: planned.deckId, status: "kept", line: `Kept running: installed ${outcome.installedVersion}; the daemon keeps running${outcome.fromVersion ? ` ${outcome.fromVersion}` : ""}, as you chose.`, endsSessions: false }
+            : { deck: planned.deck, deckId: planned.deckId, status: "failed", line: "Failed while installing the new version: the fixture could not upgrade it.", endsSessions: false };
+      }
+      onEvent({ type: "finished", index, report });
+      reports.push(report);
+    }
+    this.upgradeAllStops.delete(batchId);
+    const count = (status: DeckStatus) => reports.filter((report) => report.status === status).length;
+    const parts = ([["upgraded", "upgraded"], ["kept", "kept running"], ["skipped", "skipped"], ["failed", "failed"]] as const)
+      .filter(([status]) => count(status) > 0)
+      .map(([status, word]) => `${count(status)} ${word}`);
+    return {
+      headline: reports.length ? `Upgrade all: ${parts.join(", ")} of ${reports.length} ${reports.length === 1 ? "remote deck" : "remote decks"}.` : "No remote decks are on the deck list, so there is nothing to upgrade.",
+      failed: count("failed") > 0,
+      decks: reports,
+    };
+  }
+
+  async stopUpgradeAll(batchId: string): Promise<void> {
+    await Promise.resolve();
+    this.upgradeAllStops.add(batchId);
+  }
+
   async desktopFeatures(): Promise<DesktopFeatures> {
     await Promise.resolve();
     return fixtureDesktopFeatures();
@@ -4229,8 +4922,7 @@ class FixtureDeckBridge implements DeckBridge {
       kind: "deck",
       ...(defaultCommand === undefined ? {} : { defaultCommand }),
       agents: fixtureAgentRegistry(),
-      experimental: FIXTURE_EXPERIMENTAL_DECKS.has(deckId),
-      authoringKinds: ["schedule", "schedule-issues", "dispatcher"],
+      authoringKinds: ["schedule", "dispatcher"],
       ...remembered,
     };
   }
@@ -4263,18 +4955,66 @@ class FixtureDeckBridge implements DeckBridge {
       };
     }
     const roles = fixtureProjectOrchestrations(home, target.path)?.find((candidate) => candidate.name === target.orchestration)?.roles ?? [];
+    const edited = this.roleCommandEdits.get(this.roleCommandsKey(target));
+    const revision = edited?.revision ?? 0;
+    const changed = edited !== undefined && edited.approved !== edited.revision;
     return {
       kind: "review",
       project: target.path,
       orchestration: target.orchestration,
-      state: "approved",
-      roles: roles.map((role) => ({ name: role.name, command: FIXTURE_ROLE_COMMANDS[role.name] ?? "", start: role.start, clear: true })),
+      state: changed ? "changed" : "approved",
+      roles: roles.map((role) => {
+        const command = edited?.commands[role.name] ?? FIXTURE_ROLE_COMMANDS[role.name] ?? "";
+        const agent = edited?.agents?.[role.name] ?? FIXTURE_ROLE_AGENTS[role.name];
+        const moved = changed && (command !== (FIXTURE_ROLE_COMMANDS[role.name] ?? "") || agent !== FIXTURE_ROLE_AGENTS[role.name]);
+        // The crate's raw twin (`DesktopRoleEditable`): the fixture's text needs no escaping.
+        return { name: role.name, ...(moved ? { change: "changed" as const } : {}), command, ...(agent === undefined ? {} : { agent }), start: role.start, clear: true, edit: { name: role.name, command } };
+      }),
       removedRoles: [],
-      digest: "fixture-digest",
+      digest: `fixture-digest-${revision}`,
+      configRevision: `fixture-revision-${revision}`,
     };
   }
 
   async approveProjectTrust(target: ProjectTrustTarget): Promise<ProjectTrust> {
+    const edited = this.roleCommandEdits.get(this.roleCommandsKey(target));
+    if (edited) edited.approved = edited.revision;
+    return this.projectTrustState(target);
+  }
+
+  private roleCommandsKey(target: ProjectTrustTarget): string {
+    return `${target.deckId ?? ""}\u0000${target.path}\u0000${target.orchestration}`;
+  }
+
+  /** Issue #824 — every fixture deck can write project config, unless the preview plays one that cannot. */
+  async projectRoleCommandsSupport(deckId: string): Promise<string | undefined> {
+    await Promise.resolve();
+    this.connectedDeck(deckId);
+    return this.roleCommandsMode === "unsupported" ? FIXTURE_ROLE_COMMANDS_UNSUPPORTED : undefined;
+  }
+
+  /**
+   * Issue #824 — the preview keeps saved commands in memory, refuses a save
+   * from an older revision with the deck's `stale-revision`, and answers the
+   * review of the new text, `changed` until it is approved.
+   */
+  async setProjectRoleCommands(target: RoleCommandsTarget, expectedRevision: string, roles: RoleCommandEdit[]): Promise<ProjectTrust> {
+    await Promise.resolve();
+    this.connectedDeck(target.deckId);
+    if (this.roleCommandsMode === "unsupported") return { kind: "unsupported", reason: FIXTURE_ROLE_COMMANDS_UNSUPPORTED };
+    if (this.roleCommandsMode === "not-approved") throw new Error(`not-approved: orchestration '${target.orchestration}' is not approved as its config now reads, so nothing was written; approve it first`);
+    const key = this.roleCommandsKey(target);
+    const edited = this.roleCommandEdits.get(key) ?? { commands: {}, revision: 0, approved: 0 };
+    if (this.roleCommandsMode === "stale" || expectedRevision !== `fixture-revision-${edited.revision}`) {
+      throw new Error("stale-revision: the project config changed since it was read, so nothing was written; read it again and redo the change");
+    }
+    const commands = { ...edited.commands };
+    const agents = { ...edited.agents };
+    roles.forEach((role) => {
+      commands[role.name] = role.command;
+      if (role.agent !== undefined) agents[role.name] = role.agent;
+    });
+    this.roleCommandEdits.set(key, { commands, agents, revision: edited.revision + 1, approved: edited.approved });
     return this.projectTrustState(target);
   }
 
@@ -4370,7 +5110,7 @@ interface InstalledTerminalSession {
 export { AGENT_GONE_AFTER_RESTART, AGENT_IDENTITY_UNKNOWN };
 
 /** What a tile says for an attach that failed for any other reason: it asserts nothing about the agent. */
-export const TERMINAL_ATTACH_FAILED = "Terminal attach failed; reconnect to retry its terminal.";
+const TERMINAL_ATTACH_FAILED = "Terminal attach failed; reconnect to retry its terminal.";
 
 /**
  * What a terminal tile says when its attach fails. The two identity refusals
@@ -4382,6 +5122,30 @@ export function terminalAttachFailure(cause: unknown): string {
   const text = cause instanceof Error ? cause.message : String(cause);
   return text === AGENT_GONE_AFTER_RESTART || text === AGENT_IDENTITY_UNKNOWN ? text : TERMINAL_ATTACH_FAILED;
 }
+
+/**
+ * Issue #2399 review 8 — the words the desktop backend's
+ * `agent_card_catalog_edit` puts in its reason when an edit's answer was lost
+ * after the edit was sent (`CARD_CATALOG_EDIT_MAY_HAVE_SAVED` in
+ * `desktop/src-tauri/src/lib.rs`; a test holds the two to one text).
+ */
+export const CARD_CATALOG_EDIT_MAY_HAVE_SAVED = "it may have been saved";
+
+/**
+ * PR #2491 audit (A1) — why a Card actions editor read or edit naming no
+ * daemon process is refused unsent: the backend's
+ * `CARD_CATALOG_DAEMON_UNNAMED` (`desktop/src-tauri/src/lib.rs`), word for
+ * word, so the editor says the same whichever side refused.
+ */
+export const CARD_CATALOG_DAEMON_UNNAMED = "the app did not say which of the deck's daemon processes its card actions were read from";
+
+/**
+ * PR #2491 re-audit (F2) — why a Card actions editor read or edit bound to a
+ * daemon process that another has replaced is refused: the backend's
+ * `CARD_CATALOG_DAEMON_REPLACED` (`desktop/src-tauri/src/lib.rs`), word for
+ * word, so the fixture refuses a wrong process as the backend does.
+ */
+export const CARD_CATALOG_DAEMON_REPLACED = "the deck's daemon was restarted since its cards were read";
 
 export class TauriDeckBridge implements DeckBridge {
   readonly mode = "live" as const;
@@ -5847,9 +6611,12 @@ export class TauriDeckBridge implements DeckBridge {
   private voiceDictation: VoiceDictationTargetDto | undefined;
   /** PRD #1497 — reading mode and the app's speech, as declared. */
   private voiceReading: VoiceReadingStateDto | undefined;
+  /** PR #2491 — the agent dashboard's view and Needs you only, as declared. */
+  private voiceDashboard: VoiceDashboardDto | undefined;
 
-  declareVoiceScreen(screen: VoiceScreen, directories?: VoiceDirectoriesDto, newAgent?: VoiceNewAgentDto, deckStep?: VoiceDeckChoiceDto[], endpoints?: EndpointSettingsDto, dictation?: VoiceDictationTargetDto, reading?: VoiceReadingStateDto): void {
+  declareVoiceScreen(screen: VoiceScreen, directories?: VoiceDirectoriesDto, newAgent?: VoiceNewAgentDto, deckStep?: VoiceDeckChoiceDto[], endpoints?: EndpointSettingsDto, dictation?: VoiceDictationTargetDto, reading?: VoiceReadingStateDto, dashboard?: VoiceDashboardDto): void {
     this.voiceReading = reading;
+    this.voiceDashboard = dashboard;
     this.voiceScreen = screen;
     this.voiceDirectories = directories;
     this.voiceNewAgent = newAgent;
@@ -5893,7 +6660,7 @@ export class TauriDeckBridge implements DeckBridge {
 
   async resolveVoice(utterance: string): Promise<VoiceResultDto> {
     const invoke = await this.getInvoke();
-    return withDeckIdentityKeys(await invoke<VoiceResultDto>("desktop_voice_resolve", { utterance, screen: this.voiceScreen, directories: this.voiceDirectories ?? null, newAgent: this.voiceNewAgent ?? null, deckStep: this.voiceDeckStep ?? null, endpoints: this.voiceEndpoints ?? null, dictation: this.voiceDictation ?? null, reading: this.voiceReading ?? null }));
+    return withDeckIdentityKeys(await invoke<VoiceResultDto>("desktop_voice_resolve", { utterance, screen: this.voiceScreen, directories: this.voiceDirectories ?? null, newAgent: this.voiceNewAgent ?? null, deckStep: this.voiceDeckStep ?? null, endpoints: this.voiceEndpoints ?? null, dictation: this.voiceDictation ?? null, reading: this.voiceReading ?? null, dashboard: this.voiceDashboard ?? null }));
   }
 
   /**
@@ -6168,9 +6935,98 @@ export class TauriDeckBridge implements DeckBridge {
     return normalizeInterruptedReply(await invoke<unknown>("interrupted_work_dismiss", { deckId: target.deckId, instanceId: target.instance, ids }), isDismissOutcome);
   }
 
+  async interruptedWorkRestore(target: InterruptedTarget, id: string, agents: string[], mode: RestoreMode, dryRun: boolean): Promise<InterruptedReply<RestoreOutcome>> {
+    const invoke = await this.getInvoke();
+    return normalizeInterruptedReply(await invoke<unknown>("interrupted_work_restore", { deckId: target.deckId, instanceId: target.instance, id, agents, mode, dryRun }), isRestoreOutcome);
+  }
+
+  async interruptedWorkStartOver(target: InterruptedTarget, id: string, agent: string, dryRun: boolean): Promise<InterruptedReply<StartOverOutcome>> {
+    const invoke = await this.getInvoke();
+    return normalizeInterruptedReply(await invoke<unknown>("interrupted_work_start_over", { deckId: target.deckId, instanceId: target.instance, id, agent, dryRun }), isStartOverOutcome);
+  }
+
   async agentCards(deckId: string): Promise<AgentCardsSnapshot | null> {
     const invoke = await this.getInvoke();
     return normalizeAgentCards(await invoke<unknown>("agent_cards_list", { deckId }));
+  }
+
+  /** PRD #2557 — the deck a fleet-view call names when the caller named none: the selected one. */
+  private selectedFleetDeck(): string | undefined {
+    return this.selectedDeckId;
+  }
+
+  async listFleetViews(deckId?: string): Promise<FleetViews> {
+    const invoke = await this.getInvoke();
+    const target = deckId ?? this.selectedFleetDeck();
+    if (target === undefined) throw new Error("no daemon is selected to list fleet views from");
+    const views = normalizeFleetViews(await invoke<unknown>("fleet_views_list", { deckId: target }));
+    if (!views) throw new Error(FLEET_VIEWS_UNSUPPORTED);
+    return views;
+  }
+
+  async fleetViewOpen(open: boolean): Promise<void> {
+    const invoke = await this.getInvoke();
+    await invoke<null>("fleet_view_open", { open });
+  }
+
+  async subscribeFleetViews(listener: (views: FleetViews) => void): Promise<Unsubscribe> {
+    const { listen } = await import("@tauri-apps/api/event");
+    return listen<unknown>("desktop://fleet-views", (event) => {
+      const views = normalizeFleetViews(event.payload);
+      if (views) listener(views);
+    });
+  }
+
+  async requestFleetView(dispatcherPaneId: string, force: boolean, deckId?: string): Promise<FleetViewRequestAnswer> {
+    const invoke = await this.getInvoke();
+    const target = deckId ?? this.selectedFleetDeck();
+    if (target === undefined) throw new Error("no daemon is selected to ask for a fleet view");
+    const answer = await invoke<{ asked?: unknown; askedAt?: unknown }>("fleet_view_request", { deckId: target, dispatcherPaneId, force });
+    return { asked: answer.asked === true, askedAt: typeof answer.askedAt === "string" ? answer.askedAt : null };
+  }
+
+  async sendFleetControl(request: FleetControlRequest, deckId?: string): Promise<{ messageId: string }> {
+    const invoke = await this.getInvoke();
+    const target = deckId ?? this.selectedFleetDeck();
+    if (target === undefined) throw new Error("no daemon is selected to send the control to");
+    try {
+      const messageId = await invoke<string>("fleet_view_control", { deckId: target, dispatcherPaneId: request.dispatcherPaneId, revision: request.revision, viewId: request.viewId, sourceComponentId: request.sourceComponentId, text: request.text, values: request.values, requestId: request.requestId });
+      return { messageId };
+    } catch (error) {
+      /* Unanswered is not refused: say so with its own type, without the code in the words shown. */
+      if (isFleetControlUnanswered(error)) throw fleetUnanswered(error);
+      throw error;
+    }
+  }
+
+  async sendFleetViewMessage(request: FleetViewMessageRequest, deckId?: string): Promise<{ messageId: string }> {
+    const invoke = await this.getInvoke();
+    const target = deckId ?? this.selectedFleetDeck();
+    if (target === undefined) throw new Error("no daemon is selected to send the message to");
+    try {
+      /* Audit round 2's N1: the daemon process whose listing drew the field, as inbox Retry and Cancel carry theirs; the backend sends bound to it. */
+      const messageId = await invoke<string>("send_fleet_view_message", { deckId: target, dispatcherPaneId: request.dispatcherPaneId, expectedAgentId: request.expectedAgentId, ...(request.incarnation !== undefined ? { incarnation: request.incarnation } : {}), text: request.text, requestId: request.requestId });
+      return { messageId };
+    } catch (error) {
+      /* As a control's: an answer not read is not a refusal. */
+      if (isFleetControlUnanswered(error)) throw fleetUnanswered(error);
+      throw error;
+    }
+  }
+
+  async cancelTypedPress(deliveryId: string, deckId?: string): Promise<void> {
+    const invoke = await this.getInvoke();
+    const target = deckId ?? this.selectedFleetDeck();
+    if (target === undefined) throw new Error("no daemon is selected to cancel the press on");
+    await invoke<null>("cancel_typed_press", { deckId: target, deliveryId });
+  }
+
+  async typedPressStatus(requestId: string, deckId?: string, incarnation?: string): Promise<TypedPressStatus> {
+    const invoke = await this.getInvoke();
+    const target = deckId ?? this.selectedFleetDeck();
+    if (target === undefined) throw new Error("no daemon is selected to ask about the press");
+    const answer = await invoke<unknown>("typed_press_status", { deckId: target, requestId, ...(incarnation !== undefined ? { incarnation } : {}) });
+    return typedPressStatusOf(answer);
   }
 
   async subscribeAgentCards(listener: (snapshot: AgentCardsSnapshot) => void): Promise<Unsubscribe> {
@@ -6179,6 +7035,50 @@ export class TauriDeckBridge implements DeckBridge {
       const snapshot = normalizeAgentCards(event.payload);
       if (snapshot) listener(snapshot);
     });
+  }
+
+  async invokeCardActionBatch(deckId: string, actionId: string, options: CardBatchOptions): Promise<CardBatchResult> {
+    const invoke = await this.getInvoke();
+    return invoke<CardBatchResult>("agent_card_invoke_batch", {
+      deckId,
+      instanceId: options.instanceId ?? "",
+      actionId,
+      mode: options.mode,
+      requestId: options.requestId,
+      entries: options.entries,
+    });
+  }
+
+  async readCardCatalog(deckId: string, instanceId: string | undefined): Promise<EditableCardCatalog> {
+    return this.cardCatalogEdit(deckId, null, instanceId);
+  }
+
+  async editCardCatalog(deckId: string, edit: CardCatalogEdit, instanceId: string | undefined): Promise<EditableCardCatalog> {
+    return this.cardCatalogEdit(deckId, edit, instanceId);
+  }
+
+  /**
+   * `agent_card_catalog_edit`, its failure an Error carrying the backend's
+   * reason. An edit whose answer was lost after it was sent — the backend's
+   * reason then says {@link CARD_CATALOG_EDIT_MAY_HAVE_SAVED} — is marked
+   * `outcome: "unknown"`, so the editor says it may have been saved instead of
+   * that it was not (issue #2399 review 8); every other failure is a refusal,
+   * with nothing written. `instanceId` binds the request to that daemon
+   * process (PR #2491 review, Qodo 4). A request naming none (`undefined`, or
+   * the empty id a snapshot without one normalizes to) is refused here, with
+   * nothing invoked, in the backend's own words (PR #2491 audit, A1): missing
+   * identity never selects an unbound request.
+   */
+  private async cardCatalogEdit(deckId: string, edit: CardCatalogEdit | null, instanceId: string | undefined): Promise<EditableCardCatalog> {
+    if (!instanceId) throw new Error(edit === null ? CARD_CATALOG_DAEMON_UNNAMED : `${CARD_CATALOG_DAEMON_UNNAMED}; nothing was saved`);
+    const invoke = await this.getInvoke();
+    try {
+      return await invoke<EditableCardCatalog>("agent_card_catalog_edit", { deckId, instanceId, edit });
+    } catch (error) {
+      const failure = error instanceof Error ? error : new Error(String(error));
+      if (edit !== null && failure.message.includes(CARD_CATALOG_EDIT_MAY_HAVE_SAVED)) Object.assign(failure, { outcome: "unknown" });
+      throw failure;
+    }
   }
 
   async invokeCardAction(target: AgentCardTarget, actionId: string, options: CardActionOptions): Promise<CardActionResult> {
@@ -6260,6 +7160,50 @@ export class TauriDeckBridge implements DeckBridge {
     await invoke("desktop_upgrade_decide", { upgradeId, questionId, choice });
   }
 
+  async checkUpgradeAll(): Promise<UpgradeAllPlan> {
+    const invoke = await this.getInvoke();
+    return invoke<UpgradeAllPlan>("desktop_upgrade_all_check");
+  }
+
+  async runUpgradeAll(batchId: string, onEvent: (event: UpgradeAllEvent) => void): Promise<UpgradeAllReport> {
+    const invoke = await this.getInvoke();
+    const { listen } = await import("@tauri-apps/api/event");
+    // As for a single Upgrade: every event of this run carries the id chosen
+    // here, so the listeners hear this run and no other (PRD #1487, Qodo
+    // 4208054166).
+    const attemptId = newUpgradeAttemptId();
+    const registered = await Promise.allSettled([
+      listen<{ attemptId: string } & UpgradeAllEvent>("desktop://upgrade-all", (event) => {
+        if (event.payload.attemptId !== attemptId) return;
+        // A restarted deck's sessions are forgotten as soon as its part is
+        // over, as after a single Upgrade, not when the whole batch ends:
+        // the crate has already detached them and re-sent its snapshot.
+        const payload = event.payload;
+        if (payload.type === "finished" && payload.report.endsSessions && payload.report.deckId !== undefined) this.forgetDeckSessions(payload.report.deckId);
+        onEvent(payload);
+      }),
+      listen<UpgradeDecisionEvent>("desktop://upgrade-decision", (event) => {
+        if (event.payload.attemptId === attemptId) onEvent({ type: "decision", ...event.payload });
+      }),
+    ]);
+    const stops = registered.flatMap((result) => (result.status === "fulfilled" ? [result.value] : []));
+    const refused = registered.find((result): result is PromiseRejectedResult => result.status === "rejected");
+    if (refused) {
+      stops.forEach((stop) => stop());
+      throw refused.reason;
+    }
+    try {
+      return await invoke<UpgradeAllReport>("desktop_upgrade_all_run", { batchId, attemptId });
+    } finally {
+      stops.forEach((stop) => stop());
+    }
+  }
+
+  async stopUpgradeAll(batchId: string): Promise<void> {
+    const invoke = await this.getInvoke();
+    await invoke("desktop_upgrade_all_stop", { batchId });
+  }
+
   /**
    * Forget every terminal session on `deckId` after its daemon was replaced or
    * stopped — the crate already detached them. Other decks' sessions are
@@ -6328,6 +7272,18 @@ export class TauriDeckBridge implements DeckBridge {
   async approveProjectTrust(target: ProjectTrustTarget, digest: string): Promise<ProjectTrust> {
     const invoke = await this.getInvoke();
     return invoke<ProjectTrust>("desktop_approve_project_trust", { deckId: target.deckId ?? null, path: target.path, orchestration: target.orchestration, digest });
+  }
+
+  /** Issue #824. `null` from the crate is a deck that can write. */
+  async projectRoleCommandsSupport(deckId: string): Promise<string | undefined> {
+    const invoke = await this.getInvoke();
+    return (await invoke<string | null>("desktop_project_role_commands_support", { deckId })) ?? undefined;
+  }
+
+  /** Issue #824. Rejects with the deck's refusal, code first. */
+  async setProjectRoleCommands(target: RoleCommandsTarget, expectedRevision: string, roles: RoleCommandEdit[]): Promise<ProjectTrust> {
+    const invoke = await this.getInvoke();
+    return invoke<ProjectTrust>("desktop_set_project_role_commands", { deckId: target.deckId, path: target.path, orchestration: target.orchestration, expectedRevision, roles });
   }
 
   /** Issue #2330. */

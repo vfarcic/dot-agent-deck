@@ -1,8 +1,8 @@
-import type { DeckView, InboxActionVerb } from "../types";
+import type { CardTabSection, DeckView, InboxActionVerb } from "../types";
 import type { VoiceDeckIdentityDto } from "./bridge";
 import { clearDashboardFilter, setDashboardFilter, type DashboardFilter } from "./dashboardFilter";
 import type { CardStep, OverviewMode } from "./agentCards";
-import type { CardReferenceTarget } from "./prBrowser";
+import type { CardReferenceTarget, FleetReferenceTarget } from "./prBrowser";
 import type { InterruptedDialogControls } from "./interruptedWork";
 
 /**
@@ -113,7 +113,7 @@ import type { InterruptedDialogControls } from "./interruptedWork";
  * that needed it would be a change to where the state lives rather than a
  * change to the table.
  */
-export type DeckOverlay = "projects" | "prompts" | "profiles" | "orchestration" | "settings";
+export type DeckOverlay = "projects" | "profiles" | "orchestration" | "settings";
 
 /** Issue #1492 — where a spoken scroll moves the agent dashboard: a screen down or up, or to either end. */
 export type DashboardScroll = "down" | "up" | "top" | "bottom";
@@ -130,6 +130,10 @@ export type AgentViewTarget = {
    * listed when it is opened.
    */
   incarnation?: string;
+  /** PR #2491 decision 2026-11-26 — the pane opens on its Card tab: only where the user asked for the card itself (a card's `+N`, voice's "show the coder's card"). */
+  cardTab?: boolean;
+  /** …scrolled to this part of the Card tab. */
+  cardSection?: CardTabSection;
 };
 
 /** One agent, named the way every caller here names one. */
@@ -150,6 +154,29 @@ export type AgentTarget = { agentId: string };
  * Overview button still does nothing — instead of making the registry the place
  * that decides what an absent prop means.
  */
+
+/**
+ * Issue #2616 — the dispatcher a spoken Fleet message (or its restoration)
+ * names: the agent its `agent_ref` resolved to, and the deck that agent is on
+ * (audit round 2, N2): the deck the resolution named, else the one the
+ * utterance was resolved against. A target whose deck is `undefined` is
+ * refused rather than looked for on every deck. `transcript` is what the user
+ * said, against which a name more than one dispatcher shows is refused even
+ * when voice picked one of them by its id (N3).
+ */
+export interface FleetDispatcherTarget {
+  agentId: string;
+  deckId: string | undefined;
+  transcript?: string;
+  /**
+   * Audit round 3 (N6) — the daemon process the agent was listed by when the
+   * utterance was declared (`bindAgentParams`). A send or restore refuses
+   * unless the Fleet row it acts on was listed by this same process, and
+   * refuses when it is absent: a restarted daemon reuses agent ids.
+   */
+  incarnation?: string;
+}
+
 export type VoiceActionContext = {
   /** Replace the mounted screen, or overlay an agent's pane on it. */
   navigate: (view: DeckView) => void;
@@ -291,6 +318,15 @@ export type VoiceActionContext = {
    * surface (the toolbar's button) leaves no rejection unhandled.
    */
   reportPending: (pending: string, work: Promise<string | undefined>, done: string) => void;
+  /**
+   * PR #2491 decision 2026-11-25 — ask which one, the way a spoken name that
+   * fits several agents is asked about: the voice panel offers `ask`'s
+   * candidates as the numbered "Which daemon?" choice, and the row being
+   * dispatched runs again with the one chosen as its `param`. Said as a
+   * refusal (`ask.sentence`) where no choice can be offered (a confirmation
+   * open, too many candidates, or a press rather than speech).
+   */
+  askVoiceChoice: (ask: VoiceChoiceAsk) => void;
   /**
    * Close the New agent dialog (PRD #1223 U5) — every close route the dialog
    * has, reached by voice. Answers `undefined` when it closed, or the dialog's
@@ -529,6 +565,15 @@ export type VoiceActionContext = {
    */
   cancelProjectCommands: () => void;
   /**
+   * Issue #2511 — the "approval waiting" marker: open the review a deck asked
+   * for over whatever holds it back (an agent's pane, a dialog). Answers
+   * `undefined` when it did, or the sentence saying no approval is waiting.
+   *
+   * **Served by the SHELL** (`showHeldTrustRequest` in `lib/trustRequests.ts`),
+   * whose `TrustRequestGate` shows the marker over every screen.
+   */
+  showApprovalRequest: () => string | undefined;
+  /**
    * PRD #2174 — the star reminder's three buttons: Star (open the repository
    * page and stop asking), Later (ask again after another ten launches) and
    * Don't ask again. Each answers `undefined` when it chose, or the sentence
@@ -617,6 +662,13 @@ export type VoiceActionContext = {
    */
   openCheckedReference: (target: CardReferenceTarget) => string | undefined;
   /**
+   * Issue #2616 — open the in-app browser on an issue, pull request or
+   * default branch CI a Fleet view names, at the address the deck checked.
+   * Served by the shell, which owns the browser; the overview reaches it
+   * through `OpenFleetReference`, behind `openFleetReference`.
+   */
+  openCheckedFleetReference: (target: FleetReferenceTarget) => string | undefined;
+  /**
    * PRD #1401 — hand the page the browser is showing to the system browser,
    * and close the in-app one once the system browser has it: the toolbar's
    * Open in browser and the `open_pr_in_browser` row. Answers the sentence when
@@ -648,16 +700,152 @@ export type VoiceActionContext = {
   /** Show the dashboard as its table or as cards (remembered per window). */
   setOverviewMode: (mode: OverviewMode) => string | undefined;
   /**
-   * Open one agent's card in the card overlay; with `section`, at that part of
-   * it (issue #2418 review: a card's `+N` opens it at its checked references).
+   * PRD #2557 — ask the dispatcher in `dispatcherPaneId` for a fresh Fleet
+   * view, as its Refresh does; with no pane, every dispatcher Fleet shows.
    */
-  showAgentCard: (target: AgentCardRef, section?: CardOverlaySection) => string | undefined;
-  /** Move the open card overlay one card on or back, or to the next card that needs the user. */
+  refreshFleetView: (dispatcherPaneId?: string) => string | undefined;
+  /**
+   * PRD #2557 — press the Fleet control whose text, as it shows it, is `text`:
+   * its exact text goes to the dispatcher that composed it. Refused when no
+   * control, or more than one, shows that text.
+   */
+  pressFleetControl: (text: string) => string | undefined | Promise<string | undefined>;
+  /**
+   * PRD #2557 — send again the Fleet control whose text is `text`, after a
+   * press of it was not confirmed and may have been sent: a new press with a
+   * new request id, so the dispatcher may get the text twice. Refused when
+   * no press of that control is waiting to be confirmed, and found by the
+   * same rules as {@link pressFleetControl}.
+   */
+  sendFleetControlAgain: (text: string) => string | undefined | Promise<string | undefined>;
+  /**
+   * PRD #2557 — clear the unconfirmed press of the Fleet control whose
+   * unconfirmed text is `text`, once the user checked ("I checked, clear
+   * this"): nothing is sent and the warning goes. The button can be pressed
+   * afresh unless a press of it was confirmed sent, which keeps it pressed
+   * until the dispatcher's next view. Refused when no press of that text is
+   * waiting to be confirmed.
+   */
+  dismissFleetUncertain: (text: string) => string | undefined;
+  /**
+   * PRD #2557 — pick the option (or, in a multiple-choice picker, the
+   * options: "alpha and beta") of a Fleet view's ChoicePicker that `text`
+   * names. A click passes a context bound to its own picker and option.
+   * Refused when no picker, or more than one, offers what `text` names.
+   */
+  pickFleetChoice: (text: string) => string | undefined | void;
+  /**
+   * PRD #2557 — take the option(s) `text` names out of the Fleet view
+   * ChoicePicker that offers them ("unpick gamma"). It only removes options:
+   * refused when what `text` names is ambiguous (two options, a whole option
+   * and several split on "and", or a choice's label as well), not offered or
+   * not picked, and when `text` is only a choice's label, which
+   * `clearFleetChoice` empties.
+   */
+  unpickFleetChoice: (text: string) => string | undefined | void;
+  /**
+   * PRD #2557 — empty the Fleet view ChoicePicker labelled `text` ("clear
+   * which"), or, for "picks", the one choice holding any. It never takes an
+   * option out by its words (`unpickFleetChoice` does): refused when `text`
+   * names an option, more than one choice, or nothing.
+   */
+  clearFleetChoice: (text: string) => string | undefined | void;
+  /**
+   * Issue #2616 — send `text` to the dispatcher whose Fleet view's "Message
+   * the dispatcher" field it is: the user's own words, exactly. A click passes
+   * a context bound to its own field; voice the overview's, which sends to the
+   * dispatcher the user named (`dispatcher`, {@link FleetDispatcherTarget}),
+   * or to the one dispatcher Fleet shows when they named none, and refuses
+   * while it shows several and none was named.
+   */
+  messageFleetDispatcher: (text: string, dispatcher?: FleetDispatcherTarget) => string | undefined | Promise<string | undefined>;
+  /**
+   * Issue #2616 (review finding R4) — put a message the deck could not
+   * deliver back into its dispatcher's field, replacing what the user typed
+   * since; nothing is sent. A click passes a context bound to its own field;
+   * voice the overview's, which restores into the field of the dispatcher the
+   * user named (`dispatcher`, {@link FleetDispatcherTarget}), or of the one
+   * dispatcher with a message to restore when they named none. It answers why
+   * nothing was restored, or `undefined`.
+   */
+  restoreFleetMessage: (dispatcher?: FleetDispatcherTarget) => string | undefined | void;
+  /**
+   * Issue #2616 — "I checked, clear this" on a "Message the dispatcher"
+   * field's Not confirmed warning: every such warning in that one field goes,
+   * and nothing is sent. A click passes a context bound to its own field;
+   * voice the overview's, which clears the field of the dispatcher the user
+   * named (`dispatcher`, {@link FleetDispatcherTarget}), or of the one
+   * dispatcher whose field warns when they named none. It answers why nothing
+   * was cleared, or `undefined`.
+   */
+  dismissFleetMessageWarning: (dispatcher?: FleetDispatcherTarget) => string | undefined | void;
+  /**
+   * Issue #2620 — cancel the press waiting on the Fleet view whose text is
+   * `text` (a button's press or a message the deck has not typed yet):
+   * nothing of it is sent. Refused when no waiting press, or more than one,
+   * has those words. A click passes a context bound to its own press.
+   */
+  cancelFleetPress: (text: string) => string | undefined | Promise<string | undefined>;
+  /**
+   * Issue #2620 — Check again on the message field of the dispatcher the
+   * user named (`dispatcher`), or of the one field whose typed message lost
+   * its answer when they named none: the message is sent again under its
+   * own request id, which the deck answers with that message's result and
+   * never types twice.
+   */
+  checkFleetMessageAgain: (dispatcher?: FleetDispatcherTarget) => string | undefined | Promise<string | undefined>;
+  /**
+   * Issue #2620 (PR #2639 review) — Send again on the message field of the
+   * dispatcher the user named (`dispatcher`), or of the one dispatcher with a
+   * message to send again when they named none: the message the field says
+   * the deck could not account for, or one last seen waiting before the
+   * deck restarted, goes as a new message, so it may arrive twice.
+   */
+  sendFleetMessageAgain: (dispatcher?: FleetDispatcherTarget) => string | undefined | Promise<string | undefined>;
+  /**
+   * Issue #2620 (PR #2639 review) — Press again on the press last seen
+   * waiting before the deck restarted whose text the words are: the button
+   * of the view now shown with exactly that text, as a new press. Words that
+   * name a button's ordinary unconfirmed press instead check it again
+   * ({@link VoiceActionContext.sendFleetControlAgain}), sending nothing twice.
+   */
+  pressFleetControlAgain: (text: string) => string | undefined | Promise<string | undefined>;
+  /**
+   * Issue #2620 — Cancel on a card's press that still waits to be typed:
+   * nothing of it is sent. By voice, the one waiting press of the card of
+   * the agent the user named (`target`), refused when that card has none or
+   * more than one; a click passes a context bound to its own press.
+   */
+  cancelCardPress: (target?: AgentCardRef) => string | undefined | Promise<string | undefined>;
+  /**
+   * Issue #2616 — open what a checked reference of a Fleet view names, by its
+   * words: an issue or pull request in the app's browser at the address the
+   * deck checked, the default branch's CI, or an agent's pane. Never an
+   * address the view supplies.
+   */
+  openFleetReference: (text: string) => string | undefined;
+  /** Issue #2616 — show or hide the details of the Fleet view Item `text` names (its reference or its summary). */
+  toggleFleetItem: (text: string) => string | undefined;
+  /**
+   * PR #2491 decision 2026-11-26 — open one agent's pane from its card: on
+   * Terminal (`"terminal"`, a click on the card or the table's Show card), on
+   * its Card tab (`"card"`, voice's "show the coder's card"), or on its Card
+   * tab at one part of it (a card's `+N`).
+   */
+  showAgentCard: (target: AgentCardRef, opensOn: PaneOpening) => string | undefined;
+  /** Open the pane of the next or previous agent in the dashboard's order, or of the next one that needs the user. */
   stepAgentCard: (step: CardStep) => string | undefined;
   /** Show only the cards that need the user, or every card. */
   setNeedsYouFilter: (on: boolean) => string | undefined;
-  /** Close the card overlay. Published only while it is open, so `closeTopmost` can read its presence. */
-  closeAgentCard: () => string | undefined;
+  /**
+   * PR #2491 decision 2026-11-26 — show the open agent pane's Card tab or its
+   * Terminal tab. Remembered for that opening only: the next opening of any
+   * agent starts on Terminal. Served by the shell while an agent's pane is
+   * open; switching to Terminal with no card showing says so and does nothing.
+   */
+  choosePaneTab: (tab: "card" | "terminal") => string | undefined;
+  /** Close the single-action review on screen without sending. Published only while one is open. */
+  closeCardReview: () => string | undefined;
   /** Issue #2418 — open or close the tree under one card: the cards the daemon hung under it. Shows the Cards view. */
   setCardTree: (target: AgentCardRef, open: boolean) => string | undefined;
   /**
@@ -669,27 +857,106 @@ export type VoiceActionContext = {
   /**
    * Press one action of one card: by id from a button, by its label from
    * voice. A prompt action is sent; one that asks for confirmation, a close,
-   * and `reply` open the card's overlay at that step instead. `token` is the
-   * version of the action the pressed button showed (the daemon refuses a
-   * changed one); `review` opens the overlay at a review step showing the
-   * exact text instead of sending — what a control that shows only a label
-   * asks for (review B8).
+   * and one whose text the agent wrote open the single-action review instead,
+   * and `reply` (the user's own words) opens the agent's pane to type them.
+   * `token` is the version of the action the pressed button showed (the
+   * daemon refuses a changed one); `review` opens the review showing the exact
+   * text instead of sending — what a control that shows only a label asks for
+   * (review B8); `openPane` also opens the agent's pane, on Terminal,
+   * under the review (the table's row menu).
    */
-  runCardAction: (target: AgentCardRef, action: { actionId?: string; label?: string; token?: string; review?: boolean }) => string | undefined;
-  /** Send `text` as a reply to one card's agent. */
-  /** Put `text` in the card's reply box for review, or — `sendNow`, the reply box's own Send reply — send it. */
-  replyToAgentCard: (target: AgentCardRef, text: string, sendNow?: boolean) => string | undefined;
-  /** The card overlay's confirm step: send the action it is asking about, confirmed. */
+  runCardAction: (target: AgentCardRef, action: { actionId?: string; label?: string; token?: string; review?: boolean; openPane?: boolean }) => string | undefined;
+  /** The single-action review's Send: send the action it is asking about, confirmed. */
   confirmCardAction: () => void;
   /** Open or close one table row's ⋯ menu. */
   toggleOverviewRowMenu: (rowKey: string) => void;
+  /*
+   * Issue #2399 — one action on many cards. Every batch stops at a
+   * confirmation built from the daemon's preview: none of these sends
+   * anything but `sendCardBatch`, which is the confirmation's own Send.
+   */
+  /**
+   * Start a batch of one action on a card and every card under it, by the
+   * action's id (a button) or its label as spoken: asks the daemon for a
+   * preview and opens the confirmation. Sends nothing.
+   */
+  runCardActionBatch: (target: AgentCardRef, action: { actionId?: string; label?: string }) => string | undefined;
+  /** PR #2491 review — empty the Cards view's selection; says so in words when nothing is selected. */
+  clearCardSelection: () => string | undefined;
+  /**
+   * Select or unselect one card; a closed card takes every card under it
+   * along. `want` says which (voice's "select" / "unselect"); without it the
+   * card flips, as its checkbox does.
+   */
+  toggleCardSelected: (target: AgentCardRef, want?: boolean) => string | undefined;
+  /**
+   * Start a batch of one action on the selected cards, by the action's id (a
+   * button) or its label as spoken: opens the confirmation. Sends nothing.
+   */
+  runSelectionBatch: (action: { actionId?: string; label?: string }) => string | undefined;
+  /** The batch confirmation's Send: execute the entries the preview included. */
+  sendCardBatch: () => void;
+  /**
+   * Close the batch confirmation, or its results, sending nothing. Refused,
+   * with the sentence returned, while the batch is being sent.
+   */
+  closeCardBatch: () => string | undefined;
+  /*
+   * PRD #2374 decision 2026-11-24 — the card actions editor. Each answers the
+   * sentence saying why it did nothing, or `undefined`. Opening the editor and
+   * its forms, reading it again and setting the form's
+   * icon and checkboxes are voice's (issue #2399 review 12); every press that
+   * writes a daemon's config (Save, a removal's confirmation, Hide, Restore)
+   * is the user's own, by hand.
+   */
+  /**
+   * Open the Card actions editor bound to the daemon `deckId` (its ⋯ menu's,
+   * or the one voice named); `undefined`: the only daemon showing cards, and
+   * with several the sentence asking which (PR #2491 decision 2026-11-25).
+   */
+  openCardActionsEditor: (deckId?: string) => string | CardActionsWhich | undefined;
+  /** Close the editor, or the removal it is asking to confirm. */
+  closeCardActionsEditor: () => string | undefined;
+  /** Read the shown daemon's card actions again, keeping the form. Writes nothing. */
+  refreshCardActions: () => string | undefined;
+  /** Open the editor's form for a new action. */
+  addCardAction: () => string | undefined;
+  /**
+   * Open the editor's form for one listed action, by name (a button) or by
+   * label as spoken. With the list not read yet (the editor closed, or still
+   * reading) it answers a promise instead, settled once the list is read: with
+   * `undefined` when the form opened, or the sentence saying why it did not
+   * (PR #2491 review, Qodo 3).
+   */
+  editCardAction: (action: { name?: string; label?: string }) => string | undefined | Promise<string | undefined>;
+  /** Ask to remove one of the user's own actions: opens the editor's confirmation. Writes nothing. Answers as {@link editCardAction} does. */
+  removeCardAction: (action: { name?: string; label?: string }) => string | undefined | Promise<string | undefined>;
+  /** The removal confirmation's Remove: write the removal. */
+  confirmRemoveCardAction: () => string | undefined;
+  /** Hide a deck default from every card, by name. Writes the daemon's config. */
+  hideCardAction: (name: string) => string | undefined;
+  /** Bring a deck default back as the deck ships it, by name. Writes the daemon's config. */
+  restoreCardAction: (name: string) => string | undefined;
+  /** The form's Save: write the action as the form holds it. */
+  saveCardAction: () => string | undefined;
+  /** The form's Cancel: close it, writing nothing. */
+  cancelCardActionForm: () => string | undefined;
+  /** Set the form's icon: a grid icon's own name, or an icon's name as spoken. Writes nothing. */
+  chooseCardActionIcon: (name: string) => string | undefined;
+  /** Tick or untick one of the form's checkboxes — Ask before sending (`confirm`) or Offer on every card (`always`). Writes nothing. */
+  setCardActionFlag: (flag: "confirm" | "always", on: boolean) => string | undefined;
+  /** Set the form's Placement: Show on the card (`card`, keeping a file's `compact`) or Only in the Card tab (`detail`). Writes nothing. */
+  setCardActionPlacement: (placement: "card" | "detail") => string | undefined;
 };
 
 /** PRD #2374 — one card, named the way the dashboard's agents are: deck, agent id and the daemon process that listed it. */
 export type AgentCardRef = { deckId: string; agentId: string; incarnation?: string };
 
-/** A part of the card overlay a control can open it at. */
-export type CardOverlaySection = "references";
+/**
+ * PR #2491 decision 2026-11-26 — where an agent's pane opened from its card
+ * starts: on Terminal, on its Card tab, or on its Card tab at one part of it.
+ */
+export type PaneOpening = "terminal" | "card" | CardTabSection;
 
 /**
  * One registry entry.
@@ -729,7 +996,7 @@ export type VoiceActionEntry = {
 
 /** PRD #1790 stage 2 — what voice says while a reclaim's dry run is checking, and once it has answered with nothing to read back. */
 export const INTERRUPTED_RECLAIM_CHECKING = "Checking what reclaiming it would do…";
-export const INTERRUPTED_RECLAIM_CHECKED = "Checked.";
+const INTERRUPTED_RECLAIM_CHECKED = "Checked.";
 
 /** PRD #1401 — what voice says while the system browser is being handed the page. */
 export const PULL_REQUEST_HANDING_OFF = "Opening it in your browser…";
@@ -741,10 +1008,34 @@ export const PULL_REQUEST_CLOSING = "Closing the pull request…";
 export const PULL_REQUEST_CLOSED = "Closed.";
 
 /** PRD #2374 — what a card row says when the words named no mode, filter, action or reply it can use. */
-export const CARD_MODE_UNHEARD = "Say whether you want the table or the cards.";
-export const CARD_FILTER_UNHEARD = "Say whether you want only the cards that need you, or every card.";
-export const CARD_ACTION_UNHEARD = "Say which of the card's actions to press, by the label on its button.";
-export const CARD_REPLY_UNHEARD = "Say what to reply.";
+const CARD_MODE_UNHEARD = "Say whether you want the table or the cards.";
+/** PRD #2557 — the same while the Fleet view is shown, which makes it a third view. */
+const CARD_MODE_UNHEARD_WITH_FLEET = "Say whether you want the table, the cards or the fleet.";
+/** PRD #2557 — what pressing a Fleet control by voice says when no words for its text were heard. */
+const FLEET_CONTROL_UNHEARD = "Say the text of the button to press.";
+const FLEET_CONTROL_AGAIN_UNHEARD = "Say the text of the button to check again.";
+const FLEET_PRESS_AGAIN_UNHEARD = "Say the text of the press to press again.";
+/** Issue #2620 — what Cancel by voice says when no words were heard. */
+const FLEET_CANCEL_UNHEARD = "Say the text of the waiting press to cancel, such as “cancel” and its text.";
+const FLEET_DISMISS_UNHEARD = "Say the text of the button whose unconfirmed press you checked, such as “I checked” and its text.";
+const FLEET_PICK_UNHEARD = "Say which option to pick, such as “pick merge”.";
+const FLEET_UNPICK_UNHEARD = "Say which option to unpick, such as “unpick gamma”.";
+const FLEET_CLEAR_UNHEARD = "Say which choice to clear, such as “clear” and its label, or “clear picks”.";
+/** Issue #2616 — what the Fleet view's message, reference and Item rows say when no words were heard. */
+const FLEET_MESSAGE_UNHEARD = "Say what to tell the dispatcher, such as “message the dispatcher: show each pull request on its own”.";
+const FLEET_REFERENCE_UNHEARD = "Say which issue, pull request, CI or agent of the Fleet view to open.";
+const FLEET_ITEM_UNHEARD = "Say which item of the Fleet view to show or hide the details of.";
+const CARD_FILTER_UNHEARD = "Say whether you want only the cards that need you, or every card.";
+const CARD_ACTION_UNHEARD = "Say which of the card's actions to press, by the label on its button.";
+const CARD_BATCH_UNHEARD = "Say which action to send to the card and every card under it, by the label on its button.";
+/** What the editor's voice members say when no action name was heard. */
+const CARD_ACTION_EDIT_UNHEARD = "Say which card action, by its label in the Card actions editor.";
+/** PR #2491 review (Qodo 3): what voice says while a spoken edit or removal waits for the editor to read the list, and once it is done. */
+const CARD_ACTIONS_READING = "Reading the card actions…";
+export const CARD_ACTION_FORM_OPENED = "Opened the action's form.";
+export const CARD_ACTION_REMOVAL_ASKED = "Asking to confirm the removal.";
+const CARD_ICON_UNHEARD = "Say which icon, by its name in the Card actions form's icon grid, such as rocket or git merge.";
+const CARD_SELECTION_BATCH_UNHEARD = "Say which action to send to the selected cards, by the label on its button.";
 
 /** The card a target names: its deck, agent and, where known, the daemon process that listed it. */
 function cardRefOf(target: AgentCardRef): AgentCardRef {
@@ -780,7 +1071,7 @@ export const VOICE_ACTIONS = {
          carries `agentLabel` as well, which belongs to the dictation row and
          not in a `DeckView` — a spread would put it in the app's view state,
          where nothing reads it and everything compares it. */
-      context.navigate({ kind: "agent", deckId: target.deckId, agentId: target.agentId, from: target.from, ...("incarnation" in target ? { incarnation: target.incarnation } : {}) });
+      context.navigate({ kind: "agent", deckId: target.deckId, agentId: target.agentId, from: target.from, ...("incarnation" in target ? { incarnation: target.incarnation } : {}), ...(target.cardTab ? { cardTab: true } : {}), ...(target.cardSection ? { cardSection: target.cardSection } : {}) });
     },
   },
 
@@ -1108,9 +1399,12 @@ export const VOICE_ACTIONS = {
 
   /* Issue #1492 — scrolling the agent dashboard, which shows everything
      whether voice is on or off rather than a page at a time. A scroll changes
-     which part of the dashboard is showing and nothing else. */
+     which part of the dashboard is showing and nothing else. The shell routes
+     `scrollDashboard` to what is in front: a pull request open in the app,
+     else an open agent's pane (issue #1673, `lib/paneScroll.ts`), else the
+     dashboard. */
   scrollDown: {
-    label: "Scroll the agent dashboard down by about a screen",
+    label: "Scroll down by about a screen: the agent dashboard, an open agent's pane, or a pull request open in the app",
     voice: true,
     needs: ["scrollDashboard", "reportRefused"],
     run: (context: Pick<VoiceActionContext, "scrollDashboard" | "reportRefused">) => {
@@ -1120,7 +1414,7 @@ export const VOICE_ACTIONS = {
   },
 
   scrollUp: {
-    label: "Scroll the agent dashboard up by about a screen",
+    label: "Scroll up by about a screen: the agent dashboard, an open agent's pane, or a pull request open in the app",
     voice: true,
     needs: ["scrollDashboard", "reportRefused"],
     run: (context: Pick<VoiceActionContext, "scrollDashboard" | "reportRefused">) => {
@@ -1130,7 +1424,7 @@ export const VOICE_ACTIONS = {
   },
 
   scrollToTop: {
-    label: "Scroll the agent dashboard to its top",
+    label: "Scroll to the top: the agent dashboard, a pull request open in the app, or the history an open agent's pane keeps in the app",
     voice: true,
     needs: ["scrollDashboard", "reportRefused"],
     run: (context: Pick<VoiceActionContext, "scrollDashboard" | "reportRefused">) => {
@@ -1140,7 +1434,7 @@ export const VOICE_ACTIONS = {
   },
 
   scrollToBottom: {
-    label: "Scroll the agent dashboard to its bottom",
+    label: "Scroll to the bottom: the agent dashboard, a pull request open in the app, or the history an open agent's pane keeps in the app",
     voice: true,
     needs: ["scrollDashboard", "reportRefused"],
     run: (context: Pick<VoiceActionContext, "scrollDashboard" | "reportRefused">) => {
@@ -1158,22 +1452,15 @@ export const VOICE_ACTIONS = {
     run: (context: Pick<VoiceActionContext, "openOverlay">) => context.openOverlay("projects"),
   },
 
-  openPromptLibrary: {
-    label: "Open the prompt library",
-    no_voice: "hidden unless the experimental flag is on (issue #1198), so by default a row would be a spoken door to a panel the app does not show; and with the flag on, it is a browse-and-edit surface whose operations — choosing, adding, editing and removing a stored prompt — have no rows in the table, so the command would open a panel and stop (PRD #1195 M4)",
-    needs: ["openOverlay"],
-    run: (context: Pick<VoiceActionContext, "openOverlay">) => context.openOverlay("prompts"),
-  },
-
   openAgentProfiles: {
     label: "Open agent profiles",
-    no_voice: "hidden unless the experimental flag is on (issue #1198), and voice has no per-panel flag gate — `schema::hidden_by_flag` and `DeckShell`'s dispatch gate know only `open_deck`'s — so a row today would be a spoken door to a panel the flag is meant to hide. That gate is the whole reason: opening the form changes nothing until the user edits and saves a profile, so this gets a row when the panel graduates from the flag or the gate is generalised to a per-row feature (PRD #1195 M4, deferred D3)",
+    no_voice: "hidden unless the experimental flag is on (issue #1198), and voice has no per-panel flag gate — `schema::hidden_by_flag` and `DeckShell`'s dispatch gate know only `open_deck`'s — so a row today would be a spoken door to a panel the flag is meant to hide. That gate is the whole reason: opening the editor changes nothing until the user edits and saves a role's command, so this gets a row when the panel graduates from the flag or the gate is generalised to a per-row feature (PRD #1195 M4, deferred D3)",
     needs: ["openOverlay"],
     run: (context: Pick<VoiceActionContext, "openOverlay">) => context.openOverlay("profiles"),
   },
 
   openOrchestrationOrder: {
-    label: "Edit orchestration order",
+    label: "Activate an orchestration",
     no_voice: "hidden unless the experimental flag is on (issue #1198), and voice has no per-panel flag gate — `schema::hidden_by_flag` and `DeckShell`'s dispatch gate know only `open_deck`'s — so a row today would be a spoken door to a panel the flag is meant to hide. That gate is the whole reason: opening the editor launches nothing, since only its own Activate orchestration starts one, so this gets a row on the same terms as `openAgentProfiles`; activating by voice would be a separate row, weighed against PRD #802 D5 (PRD #1195 M4, deferred D3)",
     needs: ["openOverlay"],
     run: (context: Pick<VoiceActionContext, "openOverlay">) => context.openOverlay("orchestration"),
@@ -1416,6 +1703,42 @@ export const VOICE_ACTIONS = {
     },
   },
 
+  /* PRD #1790 stage 3 — Restore. Voice never starts an agent (PRD #802 D5):
+     this asks the restore question about the item the words name, and the
+     agent starts on the person's own click or key on it. The Restore button
+     and `s` open the same question through this entry; for an item that
+     lists no agent the dialog asks nothing and says so. */
+  askRestoreInterrupted: {
+    label: "Ask to restore an interrupted agent",
+    voice: true,
+    needs: ["interruptedDialog"],
+    run: (context: Pick<VoiceActionContext, "interruptedDialog"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: { filterText?: string }) => {
+      const refused = context.interruptedDialog.askRestore(target?.filterText);
+      if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+
+  restoreAndContinueInterrupted: {
+    label: "Restore the agent the question names, and let it continue",
+    no_voice: "Restore and continue starts an agent that spends credits and may push or send; voice has no confirm-before-acting step yet (PRD #802 D5), so `restore_interrupted` asks the question on screen and stops — the click or `c` that starts the agent is the person's own",
+    needs: ["interruptedDialog"],
+    run: (context: Pick<VoiceActionContext, "interruptedDialog">) => { context.interruptedDialog.restoreAndContinue(); },
+  },
+
+  restoreOnlyInterrupted: {
+    label: "Restore the agent the question names, waiting",
+    no_voice: "Restore only starts an agent that spends credits and may push or send once told to continue; voice has no confirm-before-acting step yet (PRD #802 D5), so `restore_interrupted` asks the question on screen and stops — the click or `o` that starts the agent is the person's own",
+    needs: ["interruptedDialog"],
+    run: (context: Pick<VoiceActionContext, "interruptedDialog">) => { context.interruptedDialog.restoreOnly(); },
+  },
+
+  startOverInterrupted: {
+    label: "Start the agent the question names over in its worktree",
+    no_voice: "Start over starts an agent that spends credits and may push or send, with its saved task; voice has no confirm-before-acting step yet (PRD #802 D5), so `restore_interrupted` asks the question on screen and stops — the click or `w` that starts the agent is the person's own",
+    needs: ["interruptedDialog"],
+    run: (context: Pick<VoiceActionContext, "interruptedDialog">) => { context.interruptedDialog.startOver(); },
+  },
+
   backInterruptedWork: {
     label: "Back to the interrupted work list",
     no_voice: "backs out of an item's details or a confirmation to the list; voice's `close` does the same while the dialog is the topmost overlay, which is what the dialog's Escape does",
@@ -1437,30 +1760,229 @@ export const VOICE_ACTIONS = {
      because voice has no confirm step of its own (PRD #802 D5). `reportRefused` is read through `?.` for
      `showHostMetrics`' reason: a button serves no voice surface. */
   setOverviewMode: {
-    label: "Show the agent dashboard as a table or as cards",
+    label: "Show the agent dashboard as a table, as cards or as the fleet",
     voice: true,
     needs: ["setOverviewMode"],
-    run: (context: Pick<VoiceActionContext, "setOverviewMode"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "overviewMode">) => {
-      const refused = target?.overviewMode ? context.setOverviewMode(target.overviewMode) : CARD_MODE_UNHEARD;
+    /* PRD #2557: the Fleet view's members are published only while it is
+       shown (`useFleetView`, behind `showFleetView`), so the fleet is named
+       as a view only then. */
+    run: (context: Pick<VoiceActionContext, "setOverviewMode"> & Partial<Pick<VoiceActionContext, "reportRefused" | "refreshFleetView">>, target?: Pick<VoiceDispatchTarget, "overviewMode">) => {
+      const refused = target?.overviewMode ? context.setOverviewMode(target.overviewMode) : context.refreshFleetView ? CARD_MODE_UNHEARD_WITH_FLEET : CARD_MODE_UNHEARD;
+      if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+
+  /* PRD #2557 — the Fleet view. Its Refresh and every control a dispatcher
+     composed dispatch through these; a click passes a context bound to its
+     own dispatcher and button, voice the overview's, which finds them. Each
+     control sends exactly the text it shows, to the dispatcher that composed
+     it, and nothing else. */
+  refreshFleetView: {
+    label: "Ask a dispatcher for a fresh Fleet view",
+    voice: true,
+    needs: ["refreshFleetView"],
+    run: (context: Pick<VoiceActionContext, "refreshFleetView"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "dispatcherPaneId">) => {
+      const refused = context.refreshFleetView(target?.dispatcherPaneId);
+      if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+  pressFleetControl: {
+    label: "Press a button of a dispatcher's Fleet view",
+    voice: true,
+    needs: ["pressFleetControl"],
+    run: async (context: Pick<VoiceActionContext, "pressFleetControl"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "text">) => {
+      const refused = target?.text ? await context.pressFleetControl(target.text) : FLEET_CONTROL_UNHEARD;
+      if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+  /* A press that was not confirmed may have been sent, so its button waits;
+     Check again asks the deck about it by its request id and sends nothing
+     (issue #2620, review D1). */
+  sendFleetControlAgain: {
+    label: "Check again on a Fleet view button's unconfirmed press",
+    voice: true,
+    needs: ["sendFleetControlAgain"],
+    run: async (context: Pick<VoiceActionContext, "sendFleetControlAgain"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "text">) => {
+      const refused = target?.text ? await context.sendFleetControlAgain(target.text) : FLEET_CONTROL_AGAIN_UNHEARD;
+      if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+  /* The user checked an unconfirmed press and wants its button back:
+     nothing is sent (round 15 of the 2026-11-28 review). */
+  dismissFleetUncertain: {
+    label: "Clear a Fleet view button's unconfirmed press without sending anything",
+    voice: true,
+    needs: ["dismissFleetUncertain"],
+    run: (context: Pick<VoiceActionContext, "dismissFleetUncertain"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "text">) => {
+      const refused = target?.text ? context.dismissFleetUncertain(target.text) : FLEET_DISMISS_UNHEARD;
+      if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+  /* A pick only fills the text a PromptButton shows; nothing is sent until
+     that button is pressed (`pressFleetControl`). */
+  pickFleetChoice: {
+    label: "Pick an option of a dispatcher's Fleet view",
+    voice: true,
+    needs: ["pickFleetChoice"],
+    run: (context: Pick<VoiceActionContext, "pickFleetChoice"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "text">) => {
+      const refused = target?.text ? context.pickFleetChoice(target.text) : FLEET_PICK_UNHEARD;
+      if (typeof refused === "string") context.reportRefused?.(refused);
+    },
+  },
+  /* The other half of a pick: a spoken "unpick gamma" or "clear which"
+     changes the text a PromptButton shows and sends nothing. The mouse and
+     keyboard unpick through `pickFleetChoice`'s click, which toggles. */
+  unpickFleetChoice: {
+    label: "Unpick an option of a dispatcher's Fleet view, or clear a choice",
+    voice: true,
+    needs: ["unpickFleetChoice"],
+    run: (context: Pick<VoiceActionContext, "unpickFleetChoice"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "text">) => {
+      const refused = target?.text ? context.unpickFleetChoice(target.text) : FLEET_UNPICK_UNHEARD;
+      if (typeof refused === "string") context.reportRefused?.(refused);
+    },
+  },
+  /* "clear which" or "clear picks": a whole choice emptied, by its label.
+     Sends nothing. A separate verb from unpicking, so words that are a
+     choice's label and also options never do the one meant for the other. */
+  clearFleetChoice: {
+    label: "Clear a choice of a dispatcher's Fleet view",
+    voice: true,
+    needs: ["clearFleetChoice"],
+    run: (context: Pick<VoiceActionContext, "clearFleetChoice"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "text">) => {
+      const refused = target?.text ? context.clearFleetChoice(target.text) : FLEET_CLEAR_UNHEARD;
+      if (typeof refused === "string") context.reportRefused?.(refused);
+    },
+  },
+
+  /* Issue #2616 — the deck's own "Message the dispatcher" field under every
+     dispatcher's view: the user's words go to that dispatcher exactly, as
+     their message from Fleet. It runs nothing. */
+  messageFleetDispatcher: {
+    label: "Send a message to a dispatcher from its Fleet view",
+    voice: true,
+    needs: ["messageFleetDispatcher"],
+    run: async (context: Pick<VoiceActionContext, "messageFleetDispatcher"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "text" | "fleetDispatcher">) => {
+      const refused = target?.text ? await context.messageFleetDispatcher(target.text, target.fleetDispatcher) : FLEET_MESSAGE_UNHEARD;
+      if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+  /* Issue #2616 (review finding R4) — the "Restore message" button under a
+     dispatcher's field, offered when a message the deck took was then not
+     delivered while the user had typed something else. Spoken ("restore my
+     message", review round 2's S4) it does the same: the failed text goes
+     back into that field for the user to read or correct, and nothing is
+     sent. */
+  restoreFleetMessage: {
+    label: "Restore a message a dispatcher did not get",
+    voice: true,
+    needs: ["restoreFleetMessage"],
+    run: (context: Pick<VoiceActionContext, "restoreFleetMessage"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "fleetDispatcher">) => {
+      const refused = context.restoreFleetMessage(target?.fleetDispatcher);
+      if (typeof refused === "string") context.reportRefused?.(refused);
+    },
+  },
+  /* Issue #2616 — "I checked, clear this" under a dispatcher's message field
+     whose answer was lost: the user checked whether the dispatcher got it,
+     and the field's Not confirmed warnings go. Nothing is sent, and what the
+     field holds stays. */
+  dismissFleetMessageWarning: {
+    label: "Clear a dispatcher message field's Not confirmed warning",
+    voice: true,
+    needs: ["dismissFleetMessageWarning"],
+    run: (context: Pick<VoiceActionContext, "dismissFleetMessageWarning"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "fleetDispatcher">) => {
+      const refused = context.dismissFleetMessageWarning(target?.fleetDispatcher);
+      if (typeof refused === "string") context.reportRefused?.(refused);
+    },
+  },
+  /* Issue #2620 — a press the deck has not typed yet is taken off its agent's queue: nothing of it is sent. */
+  cancelFleetPress: {
+    label: "Cancel a Fleet view press the deck has not typed yet",
+    voice: true,
+    needs: ["cancelFleetPress"],
+    run: async (context: Pick<VoiceActionContext, "cancelFleetPress"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "text">) => {
+      const refused = target?.text ? await context.cancelFleetPress(target.text) : FLEET_CANCEL_UNHEARD;
+      if (typeof refused === "string") context.reportRefused?.(refused);
+    },
+  },
+  /* Issue #2620 — a card's press the deck has not typed yet is taken off its agent's queue: nothing of it is sent. By voice, "cancel my press to <agent>" names it by the agent it went to. */
+  cancelCardPress: {
+    label: "Cancel a card's press the deck has not typed yet",
+    voice: true,
+    needs: ["cancelCardPress"],
+    run: async (context: Pick<VoiceActionContext, "cancelCardPress"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Partial<AgentCardRef>) => {
+      const refused = await context.cancelCardPress(target?.deckId !== undefined && target.agentId !== undefined && target.agentId !== "" ? cardRefOf(target as AgentCardRef) : undefined);
+      if (typeof refused === "string") context.reportRefused?.(refused);
+    },
+  },
+  /* Issue #2620 (PR #2639 review) — Send again: a message the deck could not account for, or one last seen waiting before a restart, sent as a new message, the user's deliberate choice. */
+  sendFleetMessageAgain: {
+    label: "Send again a dispatcher message the deck could not account for",
+    voice: true,
+    needs: ["sendFleetMessageAgain"],
+    run: async (context: Pick<VoiceActionContext, "sendFleetMessageAgain"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "fleetDispatcher">) => {
+      const refused = await context.sendFleetMessageAgain(target?.fleetDispatcher);
+      if (typeof refused === "string") context.reportRefused?.(refused);
+    },
+  },
+  /* Issue #2620 (PR #2639 review) — Press again on a press last seen waiting before a restart, a new press the user chose; an ordinary unconfirmed press is only checked again. */
+  pressFleetControlAgain: {
+    label: "Press again a Fleet press the deck last saw waiting before it restarted",
+    voice: true,
+    needs: ["pressFleetControlAgain"],
+    run: async (context: Pick<VoiceActionContext, "pressFleetControlAgain"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "text">) => {
+      const refused = target?.text ? await context.pressFleetControlAgain(target.text) : FLEET_PRESS_AGAIN_UNHEARD;
+      if (typeof refused === "string") context.reportRefused?.(refused);
+    },
+  },
+  /* Issue #2620 — a typed message whose answer was lost, asked about again under its own request id: never sent twice. */
+  checkFleetMessageAgain: {
+    label: "Check again on a dispatcher message field's unconfirmed message",
+    voice: true,
+    needs: ["checkFleetMessageAgain"],
+    run: async (context: Pick<VoiceActionContext, "checkFleetMessageAgain"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "fleetDispatcher">) => {
+      const refused = await context.checkFleetMessageAgain(target?.fleetDispatcher);
+      if (typeof refused === "string") context.reportRefused?.(refused);
+    },
+  },
+  /* Issue #2616 — a reference the deck checked opens what it checked: the
+     page in the app's browser, or the agent's pane. */
+  openFleetReference: {
+    label: "Open an issue, pull request, CI or agent a Fleet view names",
+    voice: true,
+    needs: ["openFleetReference"],
+    run: (context: Pick<VoiceActionContext, "openFleetReference"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "text">) => {
+      const refused = target?.text ? context.openFleetReference(target.text) : FLEET_REFERENCE_UNHEARD;
+      if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+  /* Issue #2616 — an Item's details, closed at first. Sends nothing. */
+  toggleFleetItem: {
+    label: "Show or hide the details of an item on the Fleet view",
+    voice: true,
+    needs: ["toggleFleetItem"],
+    run: (context: Pick<VoiceActionContext, "toggleFleetItem"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "text">) => {
+      const refused = target?.text ? context.toggleFleetItem(target.text) : FLEET_ITEM_UNHEARD;
       if (refused !== undefined) context.reportRefused?.(refused);
     },
   },
 
   showAgentCard: {
-    label: "Open one agent's card",
+    label: "Open one agent's pane from its card",
     voice: true,
     needs: ["showAgentCard"],
-    /* A spoken "show <agent>'s card" opens the overlay at its top, and its
-       checked references are a section of it; the card's `+N` control names
-       that section so it opens there. */
-    run: (context: Pick<VoiceActionContext, "showAgentCard"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target: AgentCardRef & { cardSection?: CardOverlaySection }) => {
-      const refused = target.cardSection !== undefined ? context.showAgentCard(cardRefOf(target), target.cardSection) : context.showAgentCard(cardRefOf(target));
+    /* PR #2491 decision 2026-11-26 — a spoken "show <agent>'s card" asks for
+       the card itself, so with no `opensOn` (the voice row sends none) the
+       pane opens on its Card tab. A click on a card and the table's Show card
+       pass `"terminal"`, as every way into an agent opens on Terminal; a
+       card's `+N` names the part of the Card tab it counted. */
+    run: (context: Pick<VoiceActionContext, "showAgentCard"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target: AgentCardRef & { opensOn?: PaneOpening }) => {
+      const refused = context.showAgentCard(cardRefOf(target), target.opensOn ?? "card");
       if (refused !== undefined) context.reportRefused?.(refused);
     },
   },
 
   nextAgentCard: {
-    label: "Show the next card in the card overlay",
+    label: "Open the next agent's pane, in the dashboard's order",
     voice: true,
     needs: ["stepAgentCard"],
     run: (context: Pick<VoiceActionContext, "stepAgentCard"> & Partial<Pick<VoiceActionContext, "reportRefused">>) => {
@@ -1470,7 +1992,7 @@ export const VOICE_ACTIONS = {
   },
 
   previousAgentCard: {
-    label: "Show the previous card in the card overlay",
+    label: "Open the previous agent's pane, in the dashboard's order",
     voice: true,
     needs: ["stepAgentCard"],
     run: (context: Pick<VoiceActionContext, "stepAgentCard"> & Partial<Pick<VoiceActionContext, "reportRefused">>) => {
@@ -1480,7 +2002,7 @@ export const VOICE_ACTIONS = {
   },
 
   nextNeedsYouCard: {
-    label: "Show the next card that needs you",
+    label: "Open the pane of the next agent that needs you",
     voice: true,
     needs: ["stepAgentCard"],
     run: (context: Pick<VoiceActionContext, "stepAgentCard"> & Partial<Pick<VoiceActionContext, "reportRefused">>) => {
@@ -1490,7 +2012,7 @@ export const VOICE_ACTIONS = {
   },
 
   toggleNeedsYouFilter: {
-    label: "Show only the cards that need you, or every card",
+    label: "Show only the agents that need you, or every agent, in either view",
     voice: true,
     needs: ["setNeedsYouFilter"],
     run: (context: Pick<VoiceActionContext, "setNeedsYouFilter"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target?: Pick<VoiceDispatchTarget, "needsYouOnly">) => {
@@ -1499,12 +2021,24 @@ export const VOICE_ACTIONS = {
     },
   },
 
-  closeAgentCard: {
-    label: "Close the card overlay",
+  /* PR #2491 decision 2026-11-26 — the agent pane's Card and Terminal tabs,
+     switched by voice (the tab strip itself is the pane's own control). */
+  showCardTab: {
+    label: "Show the Card tab in the open agent pane",
     voice: true,
-    needs: ["closeAgentCard"],
-    run: (context: Pick<VoiceActionContext, "closeAgentCard"> & Partial<Pick<VoiceActionContext, "reportRefused">>) => {
-      const refused = context.closeAgentCard();
+    needs: ["choosePaneTab"],
+    run: (context: Pick<VoiceActionContext, "choosePaneTab"> & Partial<Pick<VoiceActionContext, "reportRefused">>) => {
+      const refused = context.choosePaneTab("card");
+      if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+
+  showTerminalTab: {
+    label: "Leave the Card tab for the Terminal tab in the open agent pane",
+    voice: true,
+    needs: ["choosePaneTab"],
+    run: (context: Pick<VoiceActionContext, "choosePaneTab"> & Partial<Pick<VoiceActionContext, "reportRefused">>) => {
+      const refused = context.choosePaneTab("terminal");
       if (refused !== undefined) context.reportRefused?.(refused);
     },
   },
@@ -1555,7 +2089,7 @@ export const VOICE_ACTIONS = {
     label: "Press one of a card's actions",
     voice: true,
     needs: ["runCardAction"],
-    run: (context: Pick<VoiceActionContext, "runCardAction"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target: AgentCardRef & Pick<VoiceDispatchTarget, "cardActionId" | "cardActionLabel" | "cardActionToken" | "cardActionReview">) => {
+    run: (context: Pick<VoiceActionContext, "runCardAction"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target: AgentCardRef & Pick<VoiceDispatchTarget, "cardActionId" | "cardActionLabel" | "cardActionToken" | "cardActionReview" | "cardActionOpenPane">) => {
       const refused = target.cardActionId === undefined && target.cardActionLabel === undefined
         ? CARD_ACTION_UNHEARD
         : context.runCardAction(cardRefOf(target), {
@@ -1563,26 +2097,331 @@ export const VOICE_ACTIONS = {
           ...(target.cardActionLabel !== undefined ? { label: target.cardActionLabel } : {}),
           ...(target.cardActionToken !== undefined ? { token: target.cardActionToken } : {}),
           ...(target.cardActionReview ? { review: true } : {}),
+          ...(target.cardActionOpenPane ? { openPane: true } : {}),
         });
       if (refused !== undefined) context.reportRefused?.(refused);
     },
   },
 
-  replyToAgentCard: {
-    label: "Reply to a card's agent with your own words",
-    voice: true,
-    needs: ["replyToAgentCard"],
-    run: (context: Pick<VoiceActionContext, "replyToAgentCard"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target: AgentCardRef & Pick<VoiceDispatchTarget, "cardReplyText" | "cardReplySend">) => {
-      const refused = target.cardReplyText?.trim() ? context.replyToAgentCard(cardRefOf(target), target.cardReplyText, target.cardReplySend === true) : CARD_REPLY_UNHEARD;
+  confirmCardAction: {
+    label: "Send the card action the single-action review is asking you to confirm",
+    no_voice: "the confirm step of a card action that asks for confirmation, and of both closes; voice has no confirm-before-acting step yet (PRD #802 D5), so `run_card_action` on such an action opens this step on screen and stops — the press that sends it is the user's own, by hand",
+    needs: ["confirmCardAction"],
+    run: (context: Pick<VoiceActionContext, "confirmCardAction">) => context.confirmCardAction(),
+  },
+
+  closeCardReview: {
+    label: "Close the single-action review without sending",
+    no_voice: "the review's Cancel; voice's `close` reaches the review while it is the topmost overlay, through the fence it registers, as it reaches the batch confirmation, so a row naming it directly would close it out from under anything opened over it",
+    needs: ["closeCardReview"],
+    run: (context: Pick<VoiceActionContext, "closeCardReview"> & Partial<Pick<VoiceActionContext, "reportRefused">>) => {
+      const refused = context.closeCardReview();
       if (refused !== undefined) context.reportRefused?.(refused);
     },
   },
 
-  confirmCardAction: {
-    label: "Send the card action the overlay is asking you to confirm",
-    no_voice: "the confirm step of a card action that asks for confirmation, and of both closes; voice has no confirm-before-acting step yet (PRD #802 D5), so `run_card_action` on such an action opens this step on screen and stops — the press that sends it is the user's own, by hand",
-    needs: ["confirmCardAction"],
-    run: (context: Pick<VoiceActionContext, "confirmCardAction">) => context.confirmCardAction(),
+  /* Issue #2399 — batch card actions. Voice can START a batch on a card and
+     everything under it, which only opens the confirmation; sending it is
+     the confirmation's Send, by hand (PRD #802 D5). */
+  runCardActionBatch: {
+    label: "Send one action to a card and every card under it, after confirming",
+    voice: true,
+    needs: ["runCardActionBatch"],
+    run: (context: Pick<VoiceActionContext, "runCardActionBatch"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target: AgentCardRef & Pick<VoiceDispatchTarget, "cardActionId" | "cardActionLabel">) => {
+      const refused = target.cardActionId === undefined && target.cardActionLabel === undefined
+        ? CARD_BATCH_UNHEARD
+        : context.runCardActionBatch(cardRefOf(target), {
+          ...(target.cardActionId !== undefined ? { actionId: target.cardActionId } : {}),
+          ...(target.cardActionLabel !== undefined ? { label: target.cardActionLabel } : {}),
+        });
+      if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+
+  /* PR #2491 review — every card's checkbox is always shown, so there is no
+     selection to turn on; the selection bar's Clear, and voice, empty it. */
+  clearCardSelection: {
+    label: "Clear the Cards view's selection",
+    voice: true,
+    needs: ["clearCardSelection"],
+    run: (context: Pick<VoiceActionContext, "clearCardSelection"> & Partial<Pick<VoiceActionContext, "reportRefused">>) => {
+      const refused = context.clearCardSelection();
+      if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+
+  toggleCardSelected: {
+    label: "Select or unselect one card for a batch",
+    no_voice: "a card's checkbox, which flips; voice says which it wants instead, through `select_agent_card` and `unselect_agent_card` (the same member with `want` set), so saying it twice does not undo it",
+    needs: ["toggleCardSelected"],
+    run: (context: Pick<VoiceActionContext, "toggleCardSelected"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target: AgentCardRef) => {
+      const refused = context.toggleCardSelected(cardRefOf(target));
+      if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+
+  /* Issue #2399 review — voice builds the same selection the checkboxes do,
+     one named card at a time, across trees and across the daemons voice
+     reaches, and starts a batch on it. Selecting a closed
+     card takes everything under it along, as its checkbox does. */
+  selectAgentCard: {
+    label: "Select one card for a batch",
+    voice: true,
+    needs: ["toggleCardSelected"],
+    run: (context: Pick<VoiceActionContext, "toggleCardSelected"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target: AgentCardRef) => {
+      const refused = context.toggleCardSelected(cardRefOf(target), true);
+      if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+
+  unselectAgentCard: {
+    label: "Take one card out of the batch selection",
+    voice: true,
+    needs: ["toggleCardSelected"],
+    run: (context: Pick<VoiceActionContext, "toggleCardSelected"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target: AgentCardRef) => {
+      const refused = context.toggleCardSelected(cardRefOf(target), false);
+      if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+
+  runSelectionBatch: {
+    label: "Send one action to the selected cards, after confirming",
+    voice: true,
+    needs: ["runSelectionBatch"],
+    run: (context: Pick<VoiceActionContext, "runSelectionBatch"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target: Pick<VoiceDispatchTarget, "cardActionId" | "cardActionLabel">) => {
+      const refused = target.cardActionId === undefined && target.cardActionLabel === undefined
+        ? CARD_SELECTION_BATCH_UNHEARD
+        : context.runSelectionBatch({
+          ...(target.cardActionId !== undefined ? { actionId: target.cardActionId } : {}),
+          ...(target.cardActionLabel !== undefined ? { label: target.cardActionLabel } : {}),
+        });
+      if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+
+  sendCardBatch: {
+    label: "Send the batch the confirmation is showing",
+    no_voice: "the batch confirmation's Send; voice has no confirm-before-acting step yet (PRD #802 D5), so `run_card_action_batch` opens this confirmation on screen and stops — the press that sends the batch is the user's own, by hand",
+    needs: ["sendCardBatch"],
+    run: (context: Pick<VoiceActionContext, "sendCardBatch">) => context.sendCardBatch(),
+  },
+
+  closeCardBatch: {
+    label: "Close the batch confirmation or its results",
+    no_voice: "the dialog's Cancel, Close and `Escape`; the dialog is on the overlay stack, so voice's `close` (\"cancel\", \"never mind\") closes it as the thing on top, through `closeTopmost` — a row of its own would be a second reading of words `close` already answers. It is voice-reachable through that entry, and refused by every route while the batch is being sent",
+    needs: ["closeCardBatch"],
+    run: (context: Pick<VoiceActionContext, "closeCardBatch">) => context.closeCardBatch(),
+  },
+
+  /* PRD #2374 decision 2026-11-24 — the card actions editor. Voice opens
+     the editor, its form for a new action, an action's form and a removal's
+     confirmation (the editor of the daemon named), reads it again and sets the form's icon
+     and checkboxes (issue #2399 review 12); nothing it says writes the
+     daemon's config. Every write —
+     Save, the removal's Remove, Hide and Restore — is a press by hand, so a
+     misheard word can neither change what an agent is sent nor take an
+     action away. */
+  /* PR #2491 decision 2026-11-25 — a daemon's ⋯ menu passes its own deck;
+     voice, the deck its optional `deck_ref` resolved to (`preselectDeckId`),
+     or none, when the only daemon showing cards is meant. */
+  openCardActionsEditor: {
+    label: "Open one daemon's Card actions editor",
+    voice: true,
+    needs: ["openCardActionsEditor"],
+    run: (context: Pick<VoiceActionContext, "openCardActionsEditor"> & Partial<Pick<VoiceActionContext, "reportRefused" | "askVoiceChoice">>, target?: string | Pick<VoiceDispatchTarget, "preselectDeckId">) => {
+      const answer = context.openCardActionsEditor(typeof target === "string" ? target : target?.preselectDeckId || undefined);
+      if (answer === undefined) return;
+      if (typeof answer === "string") { context.reportRefused?.(answer); return; }
+      /* Several daemons and none named: asked which, as a name that fits several agents is. */
+      if (context.askVoiceChoice) context.askVoiceChoice({ param: "deck", kind: "deck_ref", candidates: answer.which.map((daemon) => ({ value: daemon.deckId, label: daemon.name })), sentence: answer.refused });
+      else context.reportRefused?.(answer.refused);
+    },
+  },
+
+  closeCardActionsEditor: {
+    label: "Close the Card actions editor, or the removal it is asking to confirm",
+    no_voice: "the editor's Close and `Escape`; the editor is on the overlay stack, so voice's `close` (\"cancel\", \"never mind\") closes it, or the removal it is asking to confirm, as the thing on top through `closeTopmost` — a row of its own would be a second reading of words `close` already answers",
+    needs: ["closeCardActionsEditor"],
+    run: (context: Pick<VoiceActionContext, "closeCardActionsEditor">) => { context.closeCardActionsEditor(); },
+  },
+
+  refreshCardActions: {
+    label: "Read the Card actions editor's list again",
+    voice: true,
+    needs: ["refreshCardActions"],
+    run: (context: Pick<VoiceActionContext, "refreshCardActions"> & Partial<Pick<VoiceActionContext, "reportRefused">>) => {
+      const refused = context.refreshCardActions();
+      if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+
+  addCardAction: {
+    label: "Open the Card actions editor's form for a new action",
+    voice: true,
+    needs: ["addCardAction"],
+    run: (context: Pick<VoiceActionContext, "addCardAction"> & Partial<Pick<VoiceActionContext, "reportRefused">>) => {
+      const refused = context.addCardAction();
+      if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+
+  editCardAction: {
+    label: "Open one card action's form in the Card actions editor",
+    voice: true,
+    needs: ["editCardAction"],
+    /* A request that waits for the editor to read its list is reported as it settles: the form opened, or why not. */
+    run: (context: Pick<VoiceActionContext, "editCardAction"> & Partial<Pick<VoiceActionContext, "reportRefused" | "reportPending">>, target: Pick<VoiceDispatchTarget, "cardActionId" | "cardActionLabel">) => {
+      const refused = target.cardActionId === undefined && target.cardActionLabel === undefined
+        ? CARD_ACTION_EDIT_UNHEARD
+        : context.editCardAction({
+          ...(target.cardActionId !== undefined ? { name: target.cardActionId } : {}),
+          ...(target.cardActionLabel !== undefined ? { label: target.cardActionLabel } : {}),
+        });
+      if (typeof refused === "string") context.reportRefused?.(refused);
+      else if (refused !== undefined) context.reportPending?.(CARD_ACTIONS_READING, refused, CARD_ACTION_FORM_OPENED);
+    },
+  },
+
+  removeCardAction: {
+    label: "Ask to remove one of your own card actions",
+    voice: true,
+    needs: ["removeCardAction"],
+    /* A request that waits for the editor to read its list is reported as it settles: the form opened, or why not. */
+    run: (context: Pick<VoiceActionContext, "removeCardAction"> & Partial<Pick<VoiceActionContext, "reportRefused" | "reportPending">>, target: Pick<VoiceDispatchTarget, "cardActionId" | "cardActionLabel">) => {
+      const refused = target.cardActionId === undefined && target.cardActionLabel === undefined
+        ? CARD_ACTION_EDIT_UNHEARD
+        : context.removeCardAction({
+          ...(target.cardActionId !== undefined ? { name: target.cardActionId } : {}),
+          ...(target.cardActionLabel !== undefined ? { label: target.cardActionLabel } : {}),
+        });
+      if (typeof refused === "string") context.reportRefused?.(refused);
+      else if (refused !== undefined) context.reportPending?.(CARD_ACTIONS_READING, refused, CARD_ACTION_REMOVAL_ASKED);
+    },
+  },
+
+  confirmRemoveCardAction: {
+    label: "Remove the card action the editor is asking to confirm",
+    no_voice: "the removal confirmation's Remove, which deletes the action from the daemon's config; voice has no confirm-before-acting step yet (PRD #802 D5), so `remove_card_action` opens this confirmation on screen and stops — the press that removes it is the user's own, by hand",
+    needs: ["confirmRemoveCardAction"],
+    run: (context: Pick<VoiceActionContext, "confirmRemoveCardAction"> & Partial<Pick<VoiceActionContext, "reportRefused">>) => {
+      const refused = context.confirmRemoveCardAction();
+      if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+
+  hideCardAction: {
+    label: "Hide a deck default card action",
+    no_voice: "Hide writes the daemon's config at once, with no step to read first, and takes the action off every card; voice opens the editor and an action's form, and every write in the editor is a press by hand, so a misheard name cannot take an action off the agents' cards",
+    needs: ["hideCardAction"],
+    run: (context: Pick<VoiceActionContext, "hideCardAction"> & Partial<Pick<VoiceActionContext, "reportRefused">>, name: string) => {
+      const refused = context.hideCardAction(name);
+      if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+
+  restoreCardAction: {
+    label: "Restore a deck default card action",
+    no_voice: "Restore writes the daemon's config at once and throws away the user's own version of that default; voice opens the editor and an action's form, and every write in the editor is a press by hand",
+    needs: ["restoreCardAction"],
+    run: (context: Pick<VoiceActionContext, "restoreCardAction"> & Partial<Pick<VoiceActionContext, "reportRefused">>, name: string) => {
+      const refused = context.restoreCardAction(name);
+      if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+
+  saveCardAction: {
+    label: "Save the card action the editor's form holds",
+    no_voice: "the form's Save writes the action — the exact text agents are sent — to the daemon's config; voice opens the form (`add_card_action`, `edit_card_action`), the fields are typed by hand, and the press that writes them is the user's own, so a misheard word never becomes text an agent is sent",
+    needs: ["saveCardAction"],
+    run: (context: Pick<VoiceActionContext, "saveCardAction"> & Partial<Pick<VoiceActionContext, "reportRefused">>) => {
+      const refused = context.saveCardAction();
+      if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+
+  chooseCardActionIcon: {
+    label: "Choose the icon of the card action in the editor's form",
+    voice: true,
+    needs: ["chooseCardActionIcon"],
+    /* The grid passes the icon it draws; voice, the icon's name as the user said it (`filterText`). */
+    run: (context: Pick<VoiceActionContext, "chooseCardActionIcon"> & Partial<Pick<VoiceActionContext, "reportRefused">>, target: string | Pick<VoiceDispatchTarget, "filterText">) => {
+      const said = typeof target === "string" ? target : target.filterText;
+      const refused = said ? context.chooseCardActionIcon(said) : CARD_ICON_UNHEARD;
+      if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+
+  /* The form's two checkboxes, one entry per state each, so a spoken "ask
+     before sending" never toggles a box that was already ticked. The boxes
+     dispatch the entry for the state they are being set to. */
+  askBeforeSendingCardAction: {
+    label: "Tick Ask before sending in the Card actions form",
+    voice: true,
+    needs: ["setCardActionFlag"],
+    run: (context: Pick<VoiceActionContext, "setCardActionFlag"> & Partial<Pick<VoiceActionContext, "reportRefused">>) => {
+      const refused = context.setCardActionFlag("confirm", true);
+      if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+
+  sendCardActionWithoutAsking: {
+    label: "Untick Ask before sending in the Card actions form",
+    voice: true,
+    needs: ["setCardActionFlag"],
+    run: (context: Pick<VoiceActionContext, "setCardActionFlag"> & Partial<Pick<VoiceActionContext, "reportRefused">>) => {
+      const refused = context.setCardActionFlag("confirm", false);
+      if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+
+  offerCardActionOnEveryCard: {
+    label: "Tick Offer on every card in the Card actions form",
+    voice: true,
+    needs: ["setCardActionFlag"],
+    run: (context: Pick<VoiceActionContext, "setCardActionFlag"> & Partial<Pick<VoiceActionContext, "reportRefused">>) => {
+      const refused = context.setCardActionFlag("always", true);
+      if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+
+  offerCardActionWhenAgentsChoose: {
+    label: "Untick Offer on every card in the Card actions form",
+    voice: true,
+    needs: ["setCardActionFlag"],
+    run: (context: Pick<VoiceActionContext, "setCardActionFlag"> & Partial<Pick<VoiceActionContext, "reportRefused">>) => {
+      const refused = context.setCardActionFlag("always", false);
+      if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+
+  /* Issue #2399 re-review N4: the form's Placement choice, one entry per
+     choice, so saying one twice keeps it. The select dispatches the entry
+     for the choice picked. */
+  showCardActionOnCard: {
+    label: "Choose Show on the card as the Card actions form's Placement",
+    voice: true,
+    needs: ["setCardActionPlacement"],
+    run: (context: Pick<VoiceActionContext, "setCardActionPlacement"> & Partial<Pick<VoiceActionContext, "reportRefused">>) => {
+      const refused = context.setCardActionPlacement("card");
+      if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+
+  showCardActionOnlyInCardTab: {
+    label: "Choose Only in the Card tab as the Card actions form's Placement",
+    voice: true,
+    needs: ["setCardActionPlacement"],
+    run: (context: Pick<VoiceActionContext, "setCardActionPlacement"> & Partial<Pick<VoiceActionContext, "reportRefused">>) => {
+      const refused = context.setCardActionPlacement("detail");
+      if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+
+  cancelCardActionForm: {
+    label: "Close the Card actions editor's form without saving",
+    no_voice: "the form's Cancel, which only closes the form; voice's `close` closes the editor it is in, and saying another action's name (`edit_card_action`, `add_card_action`) replaces the form",
+    needs: ["cancelCardActionForm"],
+    run: (context: Pick<VoiceActionContext, "cancelCardActionForm">) => { context.cancelCardActionForm(); },
   },
 
   toggleOverviewRowMenu: {
@@ -1746,6 +2585,22 @@ export const VOICE_ACTIONS = {
        voice surface. */
     run: (context: Pick<VoiceActionContext, "approveProjectCommands"> & Partial<Pick<VoiceActionContext, "reportRefused">>) => {
       const refused = context.approveProjectCommands();
+      if (refused !== undefined) context.reportRefused?.(refused);
+    },
+  },
+
+  /* Issue #2511 — the marker saying an approval is waiting while something the
+     user is in holds its review back. It opens the review and nothing else:
+     approving or denying is still the review's own, so voice may press it for
+     the reason it may open any dialog. */
+  showApprovalRequest: {
+    label: "Open the approval review a deck is waiting on, over whatever is open",
+    voice: true,
+    needs: ["showApprovalRequest"],
+    /* `reportRefused` is read through `?.`, as `approveProjectCommands` does:
+       the marker's click always has a review to open. */
+    run: (context: Pick<VoiceActionContext, "showApprovalRequest"> & Partial<Pick<VoiceActionContext, "reportRefused">>) => {
+      const refused = context.showApprovalRequest();
       if (refused !== undefined) context.reportRefused?.(refused);
     },
   },
@@ -1935,7 +2790,7 @@ export const VOICE_ACTIONS = {
 } satisfies Record<string, VoiceActionEntry>;
 
 /** Every action id, as the guard and the command table spell them. */
-export type VoiceActionId = keyof typeof VOICE_ACTIONS;
+type VoiceActionId = keyof typeof VOICE_ACTIONS;
 
 /**
  * Compile-time proof that each entry's `needs` covers what its `run` requires.
@@ -2080,18 +2935,18 @@ export type VoiceDispatchTarget = AgentViewTarget & {
   overviewMode?: OverviewMode;
   /** PRD #2374 — whether a `filter_needs_you_cards` dispatch asks for only the cards that need the user. */
   needsYouOnly?: boolean;
+  /** PRD #2557 — the dispatcher a Fleet Refresh names, by its pane. */
+  dispatcherPaneId?: string;
   /** PRD #2374 — the card action a button presses, by the daemon's id. */
   cardActionId?: string;
   /** PRD #2374 — the card action a `run_card_action` dispatch names, by its label as the user said it. */
   cardActionLabel?: string;
   /** PRD #2374 — the version (`token`) of the card action the pressed button showed. */
   cardActionToken?: string;
-  /** PRD #2374 — open the card at a review step showing the action's exact text instead of sending it (review B8). */
+  /** PRD #2374 — open a review showing the action's exact text instead of sending it (review B8). */
   cardActionReview?: boolean;
-  /** PRD #2374 — the words of a reply: a `reply_to_agent_card` dispatch's (the transcript's own), or the reply box's. */
-  cardReplyText?: string;
-  /** PRD #2374 — send the reply now: set only by the reply box's Send reply, which shows the words. A spoken reply opens that box instead. */
-  cardReplySend?: boolean;
+  /** PR #2491 decision 2026-11-25 — also open the agent's pane, on Terminal, under the review (the table's row menu). */
+  cardActionOpenPane?: boolean;
   /**
    * The New agent form the utterance was JUDGED against — its deck and chosen
    * directory as declared — or absent when no live form was declared. The
@@ -2124,6 +2979,15 @@ export type VoiceDispatchTarget = AgentViewTarget & {
    * this member is reading the user's own words or nothing.
    */
   text?: string;
+  /**
+   * Issue #2616 (review finding R3) — the dispatcher a Fleet message names:
+   * what the `message_fleet_dispatcher` (or `restore_fleet_message`) row's
+   * `agent_ref` param resolved to,
+   * and absent when the user named none. Its own member rather than
+   * `agentId`/`deckId`, which fall back to what is on screen and so cannot
+   * say "the user named none".
+   */
+  fleetDispatcher?: FleetDispatcherTarget;
   /**
    * Press Enter after {@link text} has been typed — the utterance ended with a
    * separate send sentence in typing mode (PR #1451 round 3), which Rust
@@ -2194,7 +3058,20 @@ export type VoiceDispatchContext = Pick<VoiceActionContext, "navigate" | "closeA
  * set's complement, so a screen that tried to serve one of these members would
  * not type-check, and neither would a panel that left one out.
  */
-export type VoicePanelContext = Pick<VoiceActionContext, "stopVoice" | "showVoiceCommands" | "typeIntoAgent" | "submitAgentPrompt" | "startDictation" | "stopDictation" | "interruptAgent" | "clearAgentPrompt" | "scratchLastDictation" | "startReading" | "stopReading" | "quietSpeech" | "dismissVoiceOverlay" | "reportNothingToClose" | "reportRefused" | "reportPending">;
+export type VoicePanelContext = Pick<VoiceActionContext, "stopVoice" | "showVoiceCommands" | "typeIntoAgent" | "submitAgentPrompt" | "startDictation" | "stopDictation" | "interruptAgent" | "clearAgentPrompt" | "scratchLastDictation" | "startReading" | "stopReading" | "quietSpeech" | "dismissVoiceOverlay" | "reportNothingToClose" | "reportRefused" | "reportPending" | "askVoiceChoice">;
+
+/**
+ * PR #2491 decision 2026-11-25 — what a dispatch the screen could not settle
+ * asks the user to choose from: the row's `param` of `kind`, one candidate
+ * per thing on screen (its value, as the param's resolver gives it, and the
+ * name the screen shows), and the sentence said when no choice is offered.
+ */
+export interface VoiceChoiceAsk {
+  param: string;
+  kind: "deck_ref";
+  candidates: { value: string; label: string }[];
+  sentence: string;
+}
 /**
  * `Partial`, because a panel can serve one of these and not another.
  *
@@ -2233,13 +3110,13 @@ export type VoiceScreenContext = Omit<VoiceActionContext, keyof VoicePanelContex
  * on the overview and over the Runs screen on the deck. Its Cancel is reached
  * through `close`, so the shell publishes only its approve.
  */
-export type VoiceShellContext = Pick<VoiceActionContext, "closeSettings" | "closeOverlay" | "switchDeck" | "openAddDaemon" | "turnPage" | "approveProjectCommands" | "cancelProjectCommands" | "starRepo" | "remindStarLater" | "dismissStarPrompt" | "openAntigravityIssues" | "remindAntigravityLater" | "dismissAntigravityNotice" | keyof PullRequestContext>;
+type VoiceShellContext = Pick<VoiceActionContext, "closeSettings" | "closeOverlay" | "choosePaneTab" | "switchDeck" | "openAddDaemon" | "turnPage" | "approveProjectCommands" | "cancelProjectCommands" | "showApprovalRequest" | "starRepo" | "remindStarLater" | "dismissStarPrompt" | "openAntigravityIssues" | "remindAntigravityLater" | "dismissAntigravityNotice" | keyof PullRequestContext>;
 
 /**
  * PRD #1401 — the pull request browser's members, which the SHELL serves: the
  * browser opens over the deck's pane and the overview's alike.
  */
-export type PullRequestContext = Pick<VoiceActionContext, "openPullRequest" | "openPullRequestInBrowser" | "closePullRequest" | "pullRequestBack" | "openCheckedReference">;
+export type PullRequestContext = Pick<VoiceActionContext, "openPullRequest" | "openPullRequestInBrowser" | "closePullRequest" | "pullRequestBack" | "openCheckedReference" | "openCheckedFleetReference">;
 
 /**
  * The members only the OVERVIEW serves (PRD #1223): opening the New agent
@@ -2252,10 +3129,19 @@ export type PullRequestContext = Pick<VoiceActionContext, "openPullRequest" | "o
 export type VoiceOverviewContext = Pick<VoiceActionContext, "openNewAgent" | "closeNewAgent" | "openDirectory" | "goToParentDirectory" | "useThisDirectory" | "filterDirectories" | "clearDirectoryFilter" | NewAgentFormMember | "confirmStopAgent" | "confirmCloseOrchestration" | "confirmGenerateConfig" | "scrollDashboard" | "revealAgent" | "showHostMetrics" | "closeHostMetrics" | "showDashboardCounters" | "closeDashboardCounters" | "showInterruptedWork" | "hideInterruptedWork" | "interruptedDialog" | AgentCardMember>;
 
 /** PRD #2374 — the agent cards' members, served by the overview. */
-export type AgentCardMember = "setOverviewMode" | "showAgentCard" | "stepAgentCard" | "setNeedsYouFilter" | "closeAgentCard" | "runCardAction" | "replyToAgentCard" | "confirmCardAction" | "toggleOverviewRowMenu" | "setCardTree" | "openCardReference";
+type AgentCardMember = "setOverviewMode" | "refreshFleetView" | "pressFleetControl" | "sendFleetControlAgain" | "dismissFleetUncertain" | "pickFleetChoice" | "unpickFleetChoice" | "clearFleetChoice" | "messageFleetDispatcher" | "restoreFleetMessage" | "dismissFleetMessageWarning" | "cancelFleetPress" | "checkFleetMessageAgain" | "sendFleetMessageAgain" | "pressFleetControlAgain" | "cancelCardPress" | "openFleetReference" | "toggleFleetItem" | "showAgentCard" | "stepAgentCard" | "setNeedsYouFilter" | "closeCardReview" | "runCardAction" | "confirmCardAction" | "toggleOverviewRowMenu" | "setCardTree" | "openCardReference" | "runCardActionBatch" | "clearCardSelection" | "toggleCardSelected" | "runSelectionBatch" | "sendCardBatch" | "closeCardBatch" | CardActionsEditorMember;
+
+/** PRD #2374 decision 2026-11-24 — the card actions editor's members, served by the overview. */
+/** PR #2491 decision 2026-11-25 — "open card actions" with several daemons and none named: the sentence, and the daemons to choose from. */
+export interface CardActionsWhich {
+  refused: string;
+  which: { deckId: string; name: string }[];
+}
+
+export type CardActionsEditorMember = "openCardActionsEditor" | "closeCardActionsEditor" | "refreshCardActions" | "addCardAction" | "editCardAction" | "removeCardAction" | "confirmRemoveCardAction" | "hideCardAction" | "restoreCardAction" | "saveCardAction" | "cancelCardActionForm" | "chooseCardActionIcon" | "setCardActionFlag" | "setCardActionPlacement";
 
 /** The New agent form's members, served — like the browser's — from the dialog's slot. */
-export type NewAgentFormMember = "chooseNewAgentDeck" | "chooseNewAgentMode" | "chooseNewAgentType" | "nameNewAgent" | "setNewAgentCommand" | "startNewAgent" | "discardNewAgent";
+type NewAgentFormMember = "chooseNewAgentDeck" | "chooseNewAgentMode" | "chooseNewAgentType" | "nameNewAgent" | "setNewAgentCommand" | "startNewAgent" | "discardNewAgent";
 
 /**
  * What the New agent dialog publishes about its directory browser (PRD #1223),
@@ -2302,7 +3188,14 @@ export type NewAgentVoiceChannel = { current: NewAgentVoice | undefined };
  * is no browser to move — to the shell that dispatches, the way
  * {@link VoiceContextChannel} carries the deck's.
  */
-export type VoiceOverviewChannel = { current: Partial<VoiceOverviewContext> | undefined };
+export type VoiceOverviewChannel = { current: VoiceOverviewPublished | undefined };
+
+/**
+ * What the overview publishes: its members, and (PR #2491, 2026-11-25) the
+ * dashboard's view and Needs you only as they stand, which the voice panel
+ * declares with each utterance on the dashboard. Not a member: no action runs it.
+ */
+export type VoiceOverviewPublished = Partial<VoiceOverviewContext> & { dashboardState?: () => import("./bridge").VoiceDashboardDto };
 
 /**
  * How a screen publishes its half of the context up to the host that dispatches

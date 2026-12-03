@@ -157,6 +157,20 @@ const ALLOWED_ROOT_MODULES: &[&str] = &[
     // contains no `std::env::current_dir` — all zero for it.
     "authoring_seeds",
     "build_id",
+    // Issue #2399 (PR #2491 scope extension, PRD #2374 decision 2026-11-24),
+    // argued rather than added quietly, on `agent_cards`' terms above. The
+    // desktop's Card actions editor names the editor's WIRE types here —
+    // `CatalogActionEdit`, `CatalogActionInput` and `EditableCardCatalog` —
+    // which it passes between the webview and the daemon as they are (the
+    // daemon validates and writes; CLAUDE.md rule 18). A desktop-side copy of
+    // those shapes would be a second definition to keep in step with the
+    // daemon's. The module also holds the catalog reader and the editor's
+    // writer, which act on the USER config the daemon reads (never a
+    // project's), and the desktop's production code calls neither. Checked
+    // against this rule's lines: it resolves no project, names no
+    // FORBIDDEN_SYMBOL or project-state literal, and contains no
+    // `std::env::current_dir` — all zero for it.
+    "card_catalog",
     "config",
     "daemon_attach",
     "daemon_client",
@@ -193,6 +207,18 @@ const ALLOWED_ROOT_MODULES: &[&str] = &[
     // `std::env::current_exe` once, in `NoInstall`, to name the client's own
     // binary; that is not a project read.)
     "daemon_upgrade",
+    // Issue #1600, argued with `daemon_upgrade` above. `daemon_upgrade_batch`
+    // is the ONE Upgrade all batch every client calls — which decks it
+    // upgrades, that one fails without stopping the rest, and the words each
+    // deck's result is shown in — so the desktop's Upgrade all has to reach
+    // it rather than carry a fourth copy. The desktop names its plan, report
+    // and event types, `RemoteBatchDeck` (one deck-list row reached over ssh,
+    // as `daemon_upgrade`'s installers are), `check_all` and `run_plan`.
+    // Checked against this rule's lines: the module resolves no project,
+    // reads no project state file (it reads only the deck list, through
+    // `remote`), names no FORBIDDEN_SYMBOL or project-state literal, and
+    // contains no `std::env::current_dir` — all zero for it.
+    "daemon_upgrade_batch",
     // Issue #1350, argued rather than added quietly. `deck_list` reads and
     // edits `remotes.toml`, the user's list of WHICH daemons to connect to —
     // the CLI's `connect` registry, which the desktop now shares as its deck
@@ -243,6 +269,40 @@ const ALLOWED_ROOT_MODULES: &[&str] = &[
     // "root-crate wrapper with an innocuous name" residual this file's header
     // already admits: nothing here would catch it.
     "features",
+    // PRD #2557 (review of 2026-11-28, round 6, B1/S1), argued rather than
+    // added quietly. The desktop runs the daemon's own `validate_view` on each
+    // listed view before the webview sees it, and holds the listing's other
+    // fields to the catalog's bounds (`MAX_*`, `valid_id`), so a buggy, older
+    // or hostile daemon cannot hand the webview what the daemon itself would
+    // refuse — and the desktop keeps no second copy of the catalog's rules.
+    // Checked against this rule's lines: the module is the catalog, its
+    // validator and its text policy; it reads no file, resolves no project,
+    // names no FORBIDDEN_SYMBOL or project-state literal, and contains no
+    // `std::env::current_dir` — all zero for it.
+    "fleet_view",
+    // PRD #2557, argued rather than added quietly. The desktop's Fleet view
+    // reads the shapes the shared client answers `list-fleet-views`,
+    // `request-fleet-view` and `fleet-control` with (`FleetViewList`,
+    // `FleetDispatcher`, `FleetCheckedRef`, …) and calls `doorbell_dispatcher`
+    // to tell a fleet-view doorbell from a card's, so it never keeps a second
+    // definition of the daemon's wire or of its doorbell marker. The module
+    // also holds the daemon's in-memory store and verbs, which the desktop
+    // does not call. Checked against this rule's lines: it resolves no
+    // project, reads no file, names no FORBIDDEN_SYMBOL or project-state
+    // literal, and contains no `std::env::current_dir` — all zero for it.
+    "fleet_view_store",
+    // Issue #2616, argued rather than added quietly. The desktop's PR browser
+    // checks a fleet view's commit address with `is_github_owner` and
+    // `is_github_repo_name`, the grammar the deck checks references with, so
+    // the two clients and the daemon agree on which owner and repository
+    // names are GitHub's. A desktop-side copy would be a second grammar to
+    // keep in step. The module was split out of `github_refs` for exactly
+    // this rule, as `pull_request_info` was out of `pull_request`:
+    // `github_refs` parses card fields and stays off this list. Checked
+    // against this rule's lines: three `&str -> bool` predicates, no I/O, no
+    // project, no FORBIDDEN_SYMBOL or project-state literal, and no
+    // `std::env::current_dir` — all zero for it.
+    "github_names",
     // PRD #1666 part 3 (Q15-2), argued rather than added quietly. This rule
     // allows a MODULE, so the entry admits every `pub` item in
     // `inbox_display`, not only the one the desktop names today:
@@ -408,6 +468,20 @@ const ALLOWED_ROOT_MODULES: &[&str] = &[
     // FORBIDDEN_SYMBOL or project-state literal, and contains no
     // `std::env::current_dir` — all zero for it.
     "system_browser",
+    // Issue #2620, argued rather than added quietly. The desktop sends a
+    // Fleet press, a Fleet message and a card action with the typed verbs
+    // and reads their answers, so it names the WIRE types here —
+    // `TypedPressRequest`, `PressSource`, `TypedPressResult` and the outcome
+    // words — and the shared readings of a typed card answer
+    // (`sends_no_text`, `typed_card_result`, `typed_batch_sends_no_text`),
+    // which `card act` uses too, so both clients fall back to the card verb
+    // on the same answers. A desktop-side copy would be a second definition
+    // of the daemon's wire. The module also holds the daemon's in-memory
+    // queue of presses and its admission policy, which the desktop does not
+    // call. Checked against this rule's lines: it resolves no project, reads
+    // no file, names no FORBIDDEN_SYMBOL or project-state literal, and
+    // contains no `std::env::current_dir` — all zero for it.
+    "typed_delivery",
     // PRD #741 M7, argued rather than added quietly.
     // `untrusted_text::strip_control_and_bidi` is the policy the connection
     // footer applies to a settings-supplied endpoint label: `dto::safe_message`

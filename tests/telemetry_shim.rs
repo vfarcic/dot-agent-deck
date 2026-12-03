@@ -359,3 +359,100 @@ fn a_configuration_home_it_cannot_read_exactly_gets_nothing() {
         ["x", "guard=codex"]
     );
 }
+
+/// PRD #1790 stage 3 (review R3): a launch script that asks the agent for
+/// its version before it starts the agent does not spend the restore's
+/// resume request on that question. The version call reaches the real agent
+/// unchanged and claims nothing; the script's second call, the real start,
+/// gets the resume arguments in front of its own, owns the acknowledgement,
+/// and no longer carries the request. For Claude Code and, since #2629,
+/// Antigravity's `agy`.
+#[test]
+fn a_wrapper_that_asks_for_the_version_first_resumes_on_its_real_start() {
+    for (program, prefix) in [("claude", "--resume"), ("agy", "--conversation")] {
+        version_first_then_resume(program, prefix);
+    }
+}
+
+fn version_first_then_resume(program: &str, prefix: &str) {
+    const ID: &str = "01234567-89ab-4cde-8fab-0123456789ab";
+    let root = test_temp::tempdir().unwrap();
+    let deck = env!("CARGO_BIN_EXE_dot-agent-deck");
+    let telemetry = root.path().join("telemetry");
+    let shim_dir = shim::install(&telemetry, deck).unwrap();
+    let real = root.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    let python = on_path("python3").expect("python3 on PATH for the agent stand-in");
+    let agent = real.join(program);
+    std::fs::write(
+        &agent,
+        format!(
+            "#!{}\nimport os, sys\nprint('call ' + ' '.join(sys.argv[1:]) + ' token=' + os.environ.get('DOT_AGENT_DECK_RESUME_TOKEN', ''))\n",
+            python.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let wrapper = root.path().join(format!("start-{program}.sh"));
+    std::fs::write(
+        &wrapper,
+        format!("#!/bin/sh\n{program} --version\nexec {program} --model cheap \"$@\"\n"),
+    )
+    .unwrap();
+    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let token = shim::mint_token(now, 120).expect("OS randomness");
+    let home = root.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    let mut cmd = Command::new(&wrapper);
+    cmd.env_clear()
+        .env("PATH", path_of(&[&shim_dir, &real]))
+        .env("HOME", &home)
+        .env(shim::RESUME_AGENT_ENV, program)
+        .env(shim::RESUME_SESSION_ENV, ID)
+        .env(shim::RESUME_TOKEN_ENV, &token);
+    let out = output_within(&mut cmd);
+    assert!(out.status.success(), "{program}: {out:?}");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let calls: Vec<&str> = stdout.lines().collect();
+    let acks = telemetry.join(shim::RESUME_ACKS_DIR);
+    // #2629: agy also gets the log file its restore is confirmed from, and
+    // its acknowledgement names that file at mark 0.
+    let log = acks.join(format!("{token}{}", shim::LOG_SUFFIX));
+    let (added, ack) = if program == "agy" {
+        use std::os::unix::fs::MetadataExt as _;
+        let meta = std::fs::metadata(&log).unwrap();
+        (
+            format!(" --log-file {}", log.display()),
+            format!(
+                "{program}\n{}\n0 {} {}\n",
+                log.display(),
+                meta.dev(),
+                meta.ino()
+            ),
+        )
+    } else {
+        (String::new(), format!("{program}\n"))
+    };
+    assert_eq!(
+        calls,
+        [
+            "call --version token=".to_string(),
+            format!("call {prefix} {ID}{added} --model cheap token="),
+        ],
+        "{program}: the version call is unchanged and the real start resumes"
+    );
+    assert_eq!(
+        std::fs::read_to_string(acks.join(&token)).unwrap(),
+        ack,
+        "{program}: the real start owns the acknowledgement"
+    );
+    assert!(
+        !acks
+            .join(format!("{token}{}", shim::REFUSED_SUFFIX))
+            .exists()
+    );
+}

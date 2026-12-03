@@ -55,7 +55,6 @@ The form stays disabled until a directory is chosen; **Dir** then shows it.
 | **No mode** | A single agent running **Command**. |
 | `Orch: <name>` | The orchestration of that name from the chosen project's `.dot-agent-deck.toml`: every role in it. The **Command** field is hidden (each role has its own command), and the button reads **Activate orchestration**. See [Orchestration](../orchestration.md). |
 | **schedule** | An agent that helps you write a schedule. See [Schedules](../scheduled-tasks.md). |
-| **schedule: issues** | An agent that helps you write an issue-dispatch schedule. Offered only when the chosen daemon has the `experimental` flag on. |
 | **dispatcher** | A dispatcher agent. See [Dispatcher Mode](../dispatcher-mode.md). |
 
 If a project defines two orchestrations with the same name, both chips are shown disabled with a sentence asking you to rename one. A daemon too old to say which schedule and dispatcher agents it can start gets a sentence saying why those chips are missing.
@@ -65,7 +64,7 @@ If a project defines two orchestrations with the same name, both chips are shown
 **Command** is what the agent runs, typically `claude`, `opencode`, `pi`, `codex`, `devin` or `agy` (Antigravity). It is pre-filled from the chosen daemon's [`default_command`](../configuration.md#set-the-command-new-agents-start-with) when one is set, otherwise from the last command started from a New agent form on that daemon, in this app or in the TUI. Each daemon remembers its own, so it survives restarting the app or the daemon. A daemon from a release before this one does not remember it: there the field is pre-filled with the command this app last started an agent with on that daemon since the app was opened. Left empty:
 
 - with **No mode**, it starts the daemon's default shell;
-- with **schedule**, **schedule: issues** or **dispatcher**, it starts the daemon's `default_command`, or `claude` when none is set. The field's placeholder names the command.
+- with **schedule** or **dispatcher**, it starts the daemon's `default_command`, or `claude` when none is set. The field's placeholder names the command.
 
 With [voice](voice.md#setting-the-command) on, you can also say "set the command to" followed by the command. That only fills the field; the agent starts when you press **Create agent** or say "start it".
 

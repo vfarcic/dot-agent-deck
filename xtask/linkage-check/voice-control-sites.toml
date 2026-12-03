@@ -503,6 +503,12 @@ code = "onOpen"
 reason = "The tile's expand button: forwards `onOpen`, which DeckSurface wires to VOICE_ACTIONS.openAgent (`open_agent`)."
 
 [[site]]
+file = "desktop/src/components/EndedCardPane.tsx"
+handler = "onClick"
+code = "onClose"
+reason = "The ended pane's Back to dashboard (PR #2491 review J1): forwards `onClose`, which DeckShell wires to VOICE_ACTIONS.closeAgentView (`close`), as the agent pane's own does."
+
+[[site]]
 file = "desktop/src/components/AgentTile.tsx"
 handler = "onClick"
 code = "onClose"
@@ -512,7 +518,13 @@ reason = "The open pane's close X: forwards `onClose`, which DeckSurface wires t
 file = "desktop/src/components/AgentTile.tsx"
 handler = "onClick"
 code = "() => onTabChange(id)"
-reason = "Gap: switches the tile's tab (terminal, output, hand-offs). No row picks a tile tab."
+reason = "Gap: switches the tile's tab. The pane's Card and Terminal tabs are voice's `show_card_tab` and `show_terminal_tab` (VOICE_ACTIONS.showCardTab / showTerminalTab, through the shell's `choosePaneTab`, PR #2491 decision 2026-11-26), but no row picks the experimental Diff, Checks, Delegations or Artifacts tab."
+
+[[site]]
+file = "desktop/src/components/EndedCardPane.tsx"
+handler = "onClick"
+code = "() => onTabChange(id)"
+reason = "Switches the ended pane between its Terminal and Card tabs (PR #2491 decision 2026-11-26), the two tabs voice switches with `show_terminal_tab` and `show_card_tab` (VOICE_ACTIONS.showTerminalTab / showCardTab, through the shell's `choosePaneTab`, which serves the ended pane too)."
 
 [[site]]
 file = "desktop/src/components/AgentTile.tsx"
@@ -594,138 +606,6 @@ reason = "Projects sheet (experimental; its opener `openProjects` is `no_voice`)
 file = "desktop/src/components/ConfigurationPanels.tsx"
 handler = "onMouseDown"
 code = "onClose"
-reason = "Prompt library sheet (experimental; its opener `openPromptLibrary` is `no_voice`): backdrop, a dismissal."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onClick"
-code = "onClose"
-reason = "Prompt library sheet (experimental; its opener `openPromptLibrary` is `no_voice`): close X, a dismissal."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onClick"
-code = "onAdd"
-reason = "Prompt library sheet (experimental; its opener `openPromptLibrary` is `no_voice`): Add prompt; a browse-and-edit surface whose operations are typed."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onClick"
-code = "() => onSelect(item.id)"
-reason = "Prompt library sheet (experimental; its opener `openPromptLibrary` is `no_voice`): selects a saved prompt to edit; follows the sheet's classification."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onChange"
-code = "(event) => onUpdate(prompt.id, { name: event.target.value })"
-reason = "Prompt library sheet (experimental; its opener `openPromptLibrary` is `no_voice`): typing a prompt's name: field editing."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onChange"
-code = "(event) => onUpdate(prompt.id, { body: event.target.value })"
-reason = "Prompt library sheet (experimental; its opener `openPromptLibrary` is `no_voice`): typing a prompt's body: field editing."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onChange"
-code = "(event) => onUpdate(prompt.id, { note: event.target.value })"
-reason = "Prompt library sheet (experimental; its opener `openPromptLibrary` is `no_voice`): typing a prompt's note: field editing."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onClick"
-code = "() => { if (removeArmed) onRemove(prompt.id); else setRemoveArmed(true); }"
-reason = "Prompt library sheet (experimental; its opener `openPromptLibrary` is `no_voice`): Remove / Confirm remove deletes a saved prompt; kept manual, and follows the sheet's classification."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onMouseDown"
-code = "onClose"
-reason = "Agent profiles sheet (experimental; its opener `openAgentProfiles` is `no_voice`): backdrop, a dismissal."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onClick"
-code = "onClose"
-reason = "Agent profiles sheet (experimental; its opener `openAgentProfiles` is `no_voice`): close X, a dismissal."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onClick"
-code = "() => setSelectedId(item.id)"
-reason = "Agent profiles sheet (experimental; its opener `openAgentProfiles` is `no_voice`): selects a role profile to edit; follows the sheet's classification."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onSubmit"
-code = "(event) => { event.preventDefault(); onSaved(); }"
-reason = "Agent profiles sheet (experimental; its opener `openAgentProfiles` is `no_voice`): Confirm draft submits the profile form; part of a typed form."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onChange"
-code = "(event) => onUpdate(profile.id, { enabled: event.target.checked })"
-reason = "Agent profiles sheet (experimental; its opener `openAgentProfiles` is `no_voice`): Enabled in loop checkbox: a per-field profile edit."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onChange"
-code = "(event) => onUpdate(profile.id, { role: event.target.value })"
-reason = "Agent profiles sheet (experimental; its opener `openAgentProfiles` is `no_voice`): typing a role name: field editing."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onChange"
-code = '(event) => { const provider = event.target.value as Provider; onUpdate(profile.id, { provider, cli: defaultCliForProvider(provider), commandMode: provider === "Custom" ? "custom" : "generated", }); }'
-reason = "Agent profiles sheet (experimental; its opener `openAgentProfiles` is `no_voice`): Provider select: a per-field profile edit."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onChange"
-code = "(event) => onUpdate(profile.id, { cli: event.target.value })"
-reason = "Agent profiles sheet (experimental; its opener `openAgentProfiles` is `no_voice`): typing a CLI: field editing."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onChange"
-code = "(event) => onUpdate(profile.id, { model: event.target.value })"
-reason = "Agent profiles sheet (experimental; its opener `openAgentProfiles` is `no_voice`): typing a model: field editing."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onChange"
-code = '(event) => onUpdate(profile.id, { effort: event.target.value as AgentProfile["effort"] })'
-reason = "Agent profiles sheet (experimental; its opener `openAgentProfiles` is `no_voice`): Reasoning effort select: a per-field profile edit."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onChange"
-code = '(event) => onUpdate(profile.id, { permissionMode: event.target.value as AgentProfile["permissionMode"] })'
-reason = "Agent profiles sheet (experimental; its opener `openAgentProfiles` is `no_voice`): Permission mode select: a per-field profile edit, and a permission change kept off a possibly misheard utterance."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onChange"
-code = '(event) => onUpdate(profile.id, { commandMode: event.target.checked ? "custom" : "generated" })'
-reason = "Agent profiles sheet (experimental; its opener `openAgentProfiles` is `no_voice`): custom command override checkbox: a per-field profile edit that bypasses provider safety fields; kept manual."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onChange"
-code = "(event) => onUpdate(profile.id, { customCommand: event.target.value })"
-reason = "Agent profiles sheet (experimental; its opener `openAgentProfiles` is `no_voice`): typing a custom launch command: field editing."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onClick"
-code = "onReset"
-reason = "Agent profiles sheet (experimental; its opener `openAgentProfiles` is `no_voice`): Reset defaults discards profile edits; follows the sheet's classification."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onMouseDown"
-code = "onClose"
 reason = "Orchestration editor (experimental; its opener `openOrchestrationOrder` is `no_voice`): backdrop, a dismissal."
 
 [[site]]
@@ -748,44 +628,14 @@ reason = "Orchestration editor (experimental; its opener `openOrchestrationOrder
 
 [[site]]
 file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onChange"
-code = "(event) => { const prompt = prompts.find((candidate) => candidate.id === event.target.value); if (prompt) setTaskPrompt(prompt.body); }"
-reason = "Orchestration editor (experimental; its opener `openOrchestrationOrder` is `no_voice`): Insert saved prompt select copies a prompt into the task field; a per-field edit of the launch form."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onChange"
-code = "(event) => setTaskPrompt(event.target.value)"
-reason = "Orchestration editor (experimental; its opener `openOrchestrationOrder` is `no_voice`): typing the task prompt: field editing."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
 handler = "onClick"
 code = "onChooseProject"
 reason = "Orchestration editor (experimental; its opener `openOrchestrationOrder` is `no_voice`): Choose one forwards `onChooseProject`, which App.tsx wires to VOICE_ACTIONS.openProjects."
 
 [[site]]
 file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onChange"
-code = "() => onToggle(profile.id)"
-reason = "Orchestration editor (experimental; its opener `openOrchestrationOrder` is `no_voice`): a role's Enabled/Skipped checkbox: a per-field edit of the launch form."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
 handler = "onClick"
-code = "() => onMove(profile.id, -1)"
-reason = "Orchestration editor (experimental; its opener `openOrchestrationOrder` is `no_voice`): Move a role up: a per-field edit of the launch form."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onClick"
-code = "() => onMove(profile.id, 1)"
-reason = "Orchestration editor (experimental; its opener `openOrchestrationOrder` is `no_voice`): Move a role down: a per-field edit of the launch form."
-
-[[site]]
-file = "desktop/src/components/ConfigurationPanels.tsx"
-handler = "onClick"
-code = '() => onLaunch({ name, cwd, displayName: orchestration?.displayName ?? name, displayPath: cwdDisplay, ...(runName !== "" ? { displayTitle: runName } : {}), taskPrompt: taskPrompt.trim(), roles, rows: 32, cols: 120, customCommandCount, generatedFullAccessCount, configRevision: project?.configRevision })'
+code = '() => onLaunch({ name, cwd, displayName: orchestration?.displayName ?? name, displayPath: cwdDisplay, ...(runName !== "" ? { displayTitle: runName } : {}), roleCount: roles.length, rows: 32, cols: 120, configRevision: project?.configRevision })'
 reason = "Orchestration editor (experimental; its opener `openOrchestrationOrder` is `no_voice`): Activate orchestration launches the configured run; follows the editor's classification."
 
 [[site]]
@@ -794,6 +644,86 @@ handler = "onClick"
 code = "onClose"
 reason = "Orchestration editor (experimental; its opener `openOrchestrationOrder` is `no_voice`): the fixture-mode footer's Use preview, which only closes the editor: a dismissal."
 
+
+# --- desktop/src/components/RoleCommandsPanel.tsx ---
+
+[[site]]
+file = "desktop/src/components/RoleCommandsPanel.tsx"
+handler = "onMouseDown"
+code = "onClose"
+reason = "Agent profiles sheet, the role-commands editor (experimental; its opener `openAgentProfiles` is `no_voice`, issue #824): backdrop, a dismissal."
+
+[[site]]
+file = "desktop/src/components/RoleCommandsPanel.tsx"
+handler = "onClick"
+code = "onClose"
+reason = "Agent profiles sheet, the role-commands editor (experimental; its opener `openAgentProfiles` is `no_voice`, issue #824): close X, a dismissal."
+
+[[site]]
+file = "desktop/src/components/RoleCommandsPanel.tsx"
+handler = "onClick"
+code = "onChooseProject"
+reason = "Agent profiles sheet, the role-commands editor (experimental; its opener `openAgentProfiles` is `no_voice`, issue #824): Choose one forwards `onChooseProject`, which App.tsx wires to VOICE_ACTIONS.openProjects."
+
+[[site]]
+file = "desktop/src/components/RoleCommandsPanel.tsx"
+handler = "onSubmit"
+code = "(event) => { event.preventDefault(); save(); }"
+reason = "Agent profiles sheet, the role-commands editor (experimental; its opener `openAgentProfiles` is `no_voice`, issue #824): Save to project submits the typed command fields; part of a typed form, and a write to a git-tracked file kept off a possibly misheard utterance."
+
+[[site]]
+file = "desktop/src/components/RoleCommandsPanel.tsx"
+handler = "onChange"
+code = "(event) => setName(event.target.value)"
+reason = "Agent profiles sheet, the role-commands editor (experimental; its opener `openAgentProfiles` is `no_voice`, issue #824): the orchestration picker: a selection inside the sheet; follows the sheet's classification."
+
+[[site]]
+file = "desktop/src/components/RoleCommandsPanel.tsx"
+handler = "onChange"
+code = "(event) => { if (editable) setDrafts((current) => withDraft(current, key, event.target.value)); }"
+reason = "Agent profiles sheet, the role-commands editor (experimental; its opener `openAgentProfiles` is `no_voice`, issue #824): typing a role's command: field editing."
+
+[[site]]
+file = "desktop/src/components/RoleCommandsPanel.tsx"
+handler = "onChange"
+code = "(event) => { if (editable) setAgentDrafts((current) => withDraft(current, key, event.target.value)); }"
+reason = "Agent profiles sheet, the role-commands editor (experimental; its opener `openAgentProfiles` is `no_voice`, issue #824): choosing a role's agent beside its command: field editing in a typed form, saved only by Save to project; follows the sheet's classification."
+
+[[site]]
+file = "desktop/src/components/RoleCommandsPanel.tsx"
+handler = "onClick"
+code = "reset"
+reason = "Agent profiles sheet, the role-commands editor (experimental; its opener `openAgentProfiles` is `no_voice`, issue #824): Undo changes discards the typed edits; follows the sheet's classification."
+
+[[site]]
+file = "desktop/src/components/RoleCommandsPanel.tsx"
+handler = "onClick"
+code = "reload"
+reason = "Agent profiles sheet, the role-commands editor (experimental; its opener `openAgentProfiles` is `no_voice`, issue #824): Reload re-reads the project's commands after a stale save or a save whose outcome is not known; follows the sheet's classification."
+
+[[site]]
+file = "desktop/src/components/RoleCommandsPanel.tsx"
+handler = "onClick"
+code = "retry"
+reason = "Agent profiles sheet, the role-commands editor (experimental; its opener `openAgentProfiles` is `no_voice`, issue #824): Retry re-reads the project's commands after a failed Reload; follows the sheet's classification."
+
+[[site]]
+file = "desktop/src/components/RoleCommandsPanel.tsx"
+handler = "onClick"
+code = "reapprove"
+reason = "Agent profiles sheet, the role-commands editor (experimental; its opener `openAgentProfiles` is `no_voice`, issue #824): Review and approve opens the project-commands review, whose own Approve is the registry's `approveProjectCommands`; this only opens it, as the Runs launch's Activate does."
+
+[[site]]
+file = "desktop/src/components/RoleCommandsPanel.tsx"
+handler = "onClick"
+code = "writeLegacy"
+reason = "Agent profiles sheet, the role-commands editor (experimental; its opener `openAgentProfiles` is `no_voice`, issue #824): the migration banner's Write to this orchestration: a one-time move of commands an earlier version kept on this device into a git-tracked file; kept manual."
+
+[[site]]
+file = "desktop/src/components/RoleCommandsPanel.tsx"
+handler = "onClick"
+code = "forgetLegacy"
+reason = "Agent profiles sheet, the role-commands editor (experimental; its opener `openAgentProfiles` is `no_voice`, issue #824): the migration banner's Forget saved commands: deletes device-local data once; kept off a possibly misheard utterance."
 # --- desktop/src/components/ConfirmDialog.tsx ---
 
 [[site]]
@@ -904,6 +834,38 @@ handler = "onClick"
 code = "onRemove"
 reason = "Settings → Daemons Remove: deletes a saved endpoint; kept off voice so a misheard utterance cannot delete configuration."
 
+# --- desktop/src/components/FleetView.tsx ---
+
+[[site]]
+file = "desktop/src/components/FleetView.tsx"
+handler = "onChange"
+code = "(event) => ctx.setValue(path, event.target.value)"
+reason = "PRD #2557: a keystroke into a TextField of a dispatcher's Fleet view (single- or multi-line), which only fills the text a PromptButton shows; nothing is sent until that button is pressed, which dispatches through `pressFleetControl` (voice presses it by its text). A field is typed into, not spoken; the view's ChoicePickers dispatch through `pickFleetChoice`."
+
+[[site]]
+file = "desktop/src/components/FleetView.tsx"
+handler = "onChange"
+code = "(event) => ctx.setValue(path, event.target.value)"
+reason = "PRD #2557: a keystroke into a TextField of a dispatcher's Fleet view (single- or multi-line), which only fills the text a PromptButton shows; nothing is sent until that button is pressed, which dispatches through `pressFleetControl` (voice presses it by its text). A field is typed into, not spoken; the view's ChoicePickers dispatch through `pickFleetChoice`."
+
+[[site]]
+file = "desktop/src/components/FleetView.tsx"
+handler = "onChange"
+code = "(event) => message?.setDraft(dispatcher, event.target.value)"
+reason = "Issue #2616: a keystroke into a dispatcher's \"Message the dispatcher\" field, which only fills the field; nothing is sent until Send, which dispatches through `messageFleetDispatcher` (voice dictates the message and sends it in one utterance). A field is typed into, not spoken."
+
+[[site]]
+file = "desktop/src/components/FleetView.tsx"
+handler = "onClick"
+code = "() => controls.dismissNotice?.(dispatcher.dispatcherPaneId)"
+reason = "Dismisses one dispatcher's notice on the Fleet view that its Refresh did not ask it; a notification dismissal, not a capability. The Refresh itself dispatches through `refreshFleetView`."
+
+[[site]]
+file = "desktop/src/components/FleetView.tsx"
+handler = "onClick"
+code = "() => controls.dismissRestartLost?.(entry.requestId)"
+reason = "Issue #2620: dismisses one Fleet warning that a press or message last seen waiting before the deck's daemon restarted is not confirmed; a notification dismissal that sends nothing, not a capability. The warning's Press again and Send again dispatch through `pressFleetControl` and `messageFleetDispatcher`, which voice reaches by saying the button's text or the message."
+
 # --- desktop/src/components/GitHubPanel.tsx ---
 
 [[site]]
@@ -933,6 +895,25 @@ file = "desktop/src/components/HostMetricsPanel.tsx"
 handler = "onClick"
 code = "() => { onClose(); button.current?.focus(); }"
 reason = "The Host popover's close X: a dismissal; voice closes it with `close` (closeTopmost → closeHostMetrics)."
+
+# --- desktop/src/components/MoreMenu.tsx ---
+#
+# PR #2491 decision 2026-11-25 — the app's ⋯ ("More") menu, shared by every
+# daemon's header, the Dashboard's top bar and a Table row. Opening and
+# closing it is a view toggle; voice reaches each item's own registry entry
+# directly, so the menu itself is not a capability.
+
+[[site]]
+file = "desktop/src/components/MoreMenu.tsx"
+handler = "onClick"
+code = '() => (open ? close(false) : openWith("first"))'
+reason = "A ⋯ button opens or closes its menu: a view toggle with nothing behind it but the menu's items, each of which voice reaches directly through its own registry entry (`open_card_actions_editor`, `filter_needs_you_cards`, `show_agent_card`, `run_card_action`), so a row to open the menu would only add a step."
+
+[[site]]
+file = "desktop/src/components/MoreMenu.tsx"
+handler = "onClick"
+code = "() => { close(true); item.onSelect(); }"
+reason = "One item of a ⋯ menu: closes the menu and runs the item's `onSelect`, which every host passes as a single `VOICE_ACTIONS.<id>.run(…)` dispatch (Card actions, Needs you only, Show card, a card's primary action), so the capability is the registry entry the host names, already voice-reachable."
 
 # --- desktop/src/components/NavigationRail.tsx ---
 
@@ -1309,6 +1290,12 @@ reason = "Settings → Voice speech-source radio; a preference edit inside the S
 [[site]]
 file = "desktop/src/components/VoicePanel.tsx"
 handler = "onChange"
+code = "(event) => chooseReadAloudRoute(event.target.value)"
+reason = "Settings → Voice read-aloud route select (issue #2538); a preference edit inside the Settings sheet (opened by `open_settings`), kept off voice with the Commands and Speech backend selects: it decides how the provider is asked to speak, and the model and voice fields beside it are typed, not dictated."
+
+[[site]]
+file = "desktop/src/components/VoicePanel.tsx"
+handler = "onChange"
 code = "(event) => setDraft(event.target.value)"
 reason = "Typing into a Settings → Voice text field (model name and the like); field editing, committed on blur/Enter — not a capability."
 
@@ -1344,10 +1331,148 @@ handler = "onChange"
 code = "(event) => onSave({ ...settings, zoom: { level: clampZoom(Number(event.target.value)) } })"
 reason = "Settings → Zoom level select; a preference edit inside the Settings sheet (opened by `open_settings`) — no row sets the zoom."
 
-# --- desktop/src/components/AgentCardOverlay.tsx ---
+# --- desktop/src/components/ActionTipButton.tsx ---
+#
+# Issue #2399 review (finding 7) — the icon button the cards, the selection
+# toolbar and the overlay's batch section draw their actions with. Its press
+# forwards the caller's own `onClick`, which is a control site of its own where
+# it is written (each one a single `VOICE_ACTIONS.<id>.run(…)`).
 
 [[site]]
-file = "desktop/src/components/AgentCardOverlay.tsx"
+file = "desktop/src/components/ActionTipButton.tsx"
+handler = "onClick"
+code = "press"
+reason = "The action icon button's own press: it hides the button's keyboard tooltip and forwards the caller's `onClick`, which is checked where each caller writes it (the card's `runCardAction`, the toolbar's `runSelectionBatch`, the overlay's `runCardActionBatch`); for an action the daemon disabled it does nothing. It is no capability of its own."
+
+# --- desktop/src/components/AgentCardActionsEditor.tsx ---
+#
+# PRD #2374 decision 2026-11-24 — the Card actions editor's form. Voice opens
+# the editor, the form for a new action and an action's form
+# (`open_card_actions_editor`, `add_card_action`, `edit_card_action`); what the
+# form holds is typed by hand, and its Save (`saveCardAction`, `no_voice`) is
+# the press that writes it, so a misheard word never becomes text an agent is
+# sent. These are keystrokes and choices inside that form, not capabilities.
+# The form's icon, its two checkboxes and the editor's daemon dispatch through
+# the registry and have voice rows of their own (issue #2399 review 12).
+
+[[site]]
+file = "desktop/src/components/AgentCardActionsEditor.tsx"
 handler = "onChange"
-code = "(event) => setReply(event.target.value)"
-reason = "A keystroke into the card overlay's reply box (PRD #2374). Sending the reply is the Send reply button, which dispatches `replyToAgentCard` — a `voice: true` entry whose `reply_to_agent_card` row sends the spoken words directly."
+code = '(event) => setField("name", event.target.value)'
+reason = "A keystroke into the Card actions form's Name field (a new action's name). The form opens by voice (`add_card_action`); its fields are typed by hand and written only by the form's Save."
+
+[[site]]
+file = "desktop/src/components/AgentCardActionsEditor.tsx"
+handler = "onChange"
+code = '(event) => setField("label", event.target.value)'
+reason = "A keystroke into the Card actions form's Label field. The form opens by voice (`add_card_action`, `edit_card_action`); its fields are typed by hand and written only by the form's Save."
+
+[[site]]
+file = "desktop/src/components/AgentCardActionsEditor.tsx"
+handler = "onChange"
+code = '(event) => setField("prompt", event.target.value)'
+reason = "A keystroke into the Card actions form's Text it sends field — the exact text agents are sent, so it is typed and read by hand, never taken from a transcript. The form opens by voice; only its Save writes it."
+
+[[site]]
+file = "desktop/src/components/AgentCardActionsEditor.tsx"
+handler = "onChange"
+code = '(event) => setField("description", event.target.value)'
+reason = "A keystroke into the Card actions form's Tell agents when to offer it field. The form opens by voice (`add_card_action`, `edit_card_action`); its fields are typed by hand and written only by the form's Save."
+
+[[site]]
+file = "desktop/src/components/AgentCardActionsEditor.tsx"
+handler = "onClick"
+code = "() => setPicking((open) => !open)"
+reason = "The Card actions form's Choose icon button: shows or hides the icon grid inside the form, a pointer aid for picking the form's icon field. It writes nothing; the form's Save does."
+
+[[site]]
+file = "desktop/src/components/AgentCardActionsEditor.tsx"
+handler = "onChange"
+code = "(event) => setQuery(event.target.value)"
+reason = "A keystroke into the icon grid's Search icons box, which only narrows the grid shown inside the Card actions form."
+
+[[site]]
+file = "desktop/src/components/AgentCardActionsEditor.tsx"
+handler = "onClick"
+code = '() => { VOICE_ACTIONS.chooseCardActionIcon.run(controls, name); setPicking(false); }'
+reason = "One icon in the Card actions form's icon grid: dispatches the choice through the registry (`chooseCardActionIcon`, whose `choose_card_action_icon` row chooses an icon by its name) and then closes the grid, which is local to the form. Nothing is written until the form's Save."
+
+# --- desktop/src/components/AgentCardBatchDialog.tsx ---
+
+[[site]]
+file = "desktop/src/components/AgentCardBatchDialog.tsx"
+handler = "onClick"
+code = "() => toggleGroup(groupKey)"
+reason = "The batch confirmation's +N more, one per text group: lists every name in that group where the dialog shows the first few, while every distinct text stays quoted (PR #2491 audit K1). It changes what the open dialog shows and acts on nothing; the dialog already counts the agents in words, and the confirmation it sits in opens by voice (`run_card_action_batch`, `run_card_action_on_selection`) and is sent only by hand."
+
+[[site]]
+file = "desktop/src/components/AgentCardBatchDialog.tsx"
+handler = "onClick"
+code = "showNext"
+reason = "The batch confirmation's Show next text, shown while Send waits for a batch of several distinct texts to have each been in view: it scrolls the next text not yet seen into view. It moves the open dialog's scroll and acts on nothing; the hint beside it says how many texts there are, Send itself stays hand-only (PRD #802 D5), and the confirmation it sits in opens by voice (`run_card_action_batch`, `run_card_action_on_selection`) (PR #2491 audit K1)."
+
+[[site]]
+file = "desktop/src/components/AgentCardBatchDialog.tsx"
+handler = "onClick"
+code = "() => setSkippedOpen((open) => !open)"
+reason = "The batch confirmation's skipped line: lists the skipped agents grouped by reason where the line counts them by reason. It changes what the open dialog shows and acts on nothing; the line itself says how many were skipped and why, and the confirmation it sits in opens by voice (`run_card_action_batch`, `run_card_action_on_selection`) and is sent only by hand."
+
+[[site]]
+file = "desktop/src/components/AgentOverview.tsx"
+handler = "onClick"
+code = "() => setUpgradeAllOpen(true)"
+reason = "The Dashboard's Upgrade all (issue #1600): opens the dialog that upgrades every remote daemon older than this app, restarting daemons and the agents under them. Kept off voice like each deck's own Upgrade: a misheard sentence must not start upgrades across machines."
+
+[[site]]
+file = "desktop/src/components/UpgradeAllDialog.tsx"
+handler = "onMouseDown"
+code = "dismiss"
+reason = "Upgrade all dialog backdrop: a dismissal (Keep current daemon at a question, nothing while the batch runs)."
+
+[[site]]
+file = "desktop/src/components/UpgradeAllDialog.tsx"
+handler = "onClick"
+code = "onClose"
+reason = "Upgrade all dialog Close (after the results, an error, or a plan with nothing to upgrade): a dismissal."
+
+[[site]]
+file = "desktop/src/components/UpgradeAllDialog.tsx"
+handler = "onClick"
+code = "onCancel"
+reason = "Upgrade all plan Cancel: a dismissal."
+
+[[site]]
+file = "desktop/src/components/UpgradeAllDialog.tsx"
+handler = "onClick"
+code = "onStart"
+reason = "Upgrade all plan Upgrade: upgrades every listed daemon, each of which may restart and stop its agents. Kept off voice like the single Upgrade's confirmation — a misheard utterance must not start it."
+
+[[site]]
+file = "desktop/src/components/UpgradeAllDialog.tsx"
+handler = "onClick"
+code = "onStop"
+reason = "Upgrade all Stop after this daemon: part of the click-only Upgrade all flow, which is kept off voice as a whole (see its Upgrade); it only ever does less."
+
+[[site]]
+file = "desktop/src/components/UpgradeAllDialog.tsx"
+handler = "onClick"
+code = '() => onDecide("keep-current")'
+reason = "Upgrade all: Keep current daemon — the safe answer to one daemon's restart question; part of the click-only Upgrade all flow (see Restart now)."
+
+[[site]]
+file = "desktop/src/components/UpgradeAllDialog.tsx"
+handler = "onClick"
+code = '() => onDecide("restart-now")'
+reason = "Upgrade all: Restart now — stops every agent and role the asking daemon named. Kept off voice for the same reason as the single Upgrade's Restart now."
+
+[[site]]
+file = "desktop/src/components/UpgradeAllDialog.tsx"
+handler = "onClick"
+code = "onCancel"
+reason = "Upgrade all plan Close, when nothing needs upgrading: a dismissal."
+
+[[site]]
+file = "desktop/src/components/UpgradeAllDialog.tsx"
+handler = "onClick"
+code = "onClose"
+reason = "Upgrade all results Close: a dismissal."

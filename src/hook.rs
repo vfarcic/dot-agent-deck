@@ -111,6 +111,17 @@ pub(crate) struct OpenCodeHookInput {
     // `tool.callID`, so a permission question clears on its own call's end.
     #[serde(default, deserialize_with = "lenient_string")]
     call_id: Option<String>,
+    // Issue #2542: `"harness"` on the busy report of a turn OpenCode 2.x
+    // started by itself, every inbox item of which it queued as `synthetic`
+    // (`crate::opencode_manage`). Any other value, or none, is a turn of the
+    // usual kind.
+    #[serde(default, deserialize_with = "lenient_string")]
+    turn_origin: Option<String>,
+    // Issue #2495: the raw id of the root session the event is about, which
+    // `opencode --session` resumes by. `session_id` is not it: the plugin
+    // files every later session in a folder under the folder's first one.
+    #[serde(default, deserialize_with = "lenient_string")]
+    agent_session: Option<String>,
     #[serde(flatten)]
     _extra: HashMap<String, Value>,
 }
@@ -2807,7 +2818,7 @@ const CLAUDE_TRANSCRIPT_RETRY_GAP: std::time::Duration = std::time::Duration::fr
 /// Issue #714: classify a Claude Code `StopFailure`, reading the transcript
 /// only when the `error` kind needs it
 /// ([`crate::quota_signals::claude_stop_failure_needs_transcript`]).
-fn claude_stop_failure_outcome(
+pub(crate) fn claude_stop_failure_outcome(
     error: Option<&str>,
     transcript_path: Option<&str>,
 ) -> crate::quota_signals::FailureOutcome {
@@ -3019,6 +3030,23 @@ pub(crate) fn build_opencode_event_with_question(
         );
     }
 
+    // Issue #2542: a turn OpenCode started by itself, to report a background
+    // command that finished, continues the chain of turns before it
+    // (`crate::injected_prompt::opens_harness_turn`). Only on the busy report
+    // that opens a turn: the mark says nothing on any other event.
+    if event_type == EventType::Thinking
+        && matches!(
+            input.event.as_str(),
+            "session.status" | "session.status.updated"
+        )
+        && input.turn_origin.as_deref() == Some("harness")
+    {
+        metadata.insert(
+            crate::event::HARNESS_TURN_METADATA_KEY.to_string(),
+            crate::event::HARNESS_TURN_OPENCODE_SYNTHETIC.to_string(),
+        );
+    }
+
     // PR #1698 review: the call a tool event is about, so a permission question
     // tied to it ([`crate::question::opencode_permission_asked`]) clears on
     // that call's end and not on a parallel one's.
@@ -3086,6 +3114,18 @@ pub(crate) fn build_opencode_event_with_question(
         }
     }
 
+    // Issue #2495: the conversation OpenCode resumes by, for the journal.
+    if let Some(id) = input
+        .agent_session
+        .as_deref()
+        .and_then(crate::event::plausible_agent_session)
+    {
+        metadata.insert(
+            crate::event::AGENT_SESSION_METADATA_KEY.to_string(),
+            id.to_string(),
+        );
+    }
+
     let mut event = AgentEvent {
         session_id: input.session_id,
         agent_type: AgentType::OpenCode,
@@ -3132,6 +3172,10 @@ pub struct AgentEventDetail {
     pub prompt: Option<String>,
     pub tool_name: Option<String>,
     pub tool_detail: Option<String>,
+    /// Issue #2495: Pi's own session id, recorded as the conversation a
+    /// restore resumes ([`crate::event::AGENT_SESSION_METADATA_KEY`]). An
+    /// implausible id is dropped, never sent.
+    pub agent_session: Option<String>,
 }
 
 /// Build the raw [`AgentEvent`] `dot-agent-deck agent-event` sends for a pane
@@ -3178,6 +3222,16 @@ pub fn build_agent_event_cli(
         background: None,
         background_revision: None,
     };
+    if let Some(id) = detail
+        .agent_session
+        .as_deref()
+        .and_then(crate::event::plausible_agent_session)
+    {
+        event.metadata.insert(
+            crate::event::AGENT_SESSION_METADATA_KEY.to_string(),
+            id.to_string(),
+        );
+    }
     // PRD #1666 (pi_001): the Pi extension hands a deck message over as a
     // prompt of its own — the framing, then the blocks. It is the deck's, not
     // the user's: the daemon labels the card `✉ <subject>` from the ids named
@@ -3746,6 +3800,41 @@ pub fn confirms_agent_card(line: &str) -> Result<(), Option<(String, String)>> {
         return Ok(());
     }
     Err(reply.code.zip(reply.message))
+}
+
+/// PRD #2557: whether a capabilities answer confirms
+/// [`crate::event::FLEET_VIEW`], by equality. A refusal of the question comes
+/// back with its code and message.
+pub fn confirms_fleet_view(line: &str) -> Result<(), Option<(String, String)>> {
+    let Ok(reply) = serde_json::from_str::<crate::event::HookCapabilitiesReply>(line.trim()) else {
+        return Err(None);
+    };
+    if reply.fleet_view == Some(crate::event::FLEET_VIEW) {
+        return Ok(());
+    }
+    Err(reply.code.zip(reply.message))
+}
+
+/// PRD #2557: send a fleet view, only on a connection whose capabilities
+/// answer named [`crate::event::FLEET_VIEW`], so an older daemon is never
+/// sent it.
+pub fn send_fleet_view(request: &crate::event::FleetViewSendRequest) -> Gated {
+    let question =
+        crate::event::DaemonMessage::HookCapabilities(crate::event::HookCapabilitiesRequest {
+            pane_id: request.pane_id.clone(),
+            token: request.token.clone(),
+        });
+    let mutation = crate::event::DaemonMessage::FleetViewSend(request.clone());
+    let (Ok(question), Ok(mutation)) = (
+        serde_json::to_string(&question),
+        serde_json::to_string(&mutation),
+    ) else {
+        return Gated::NotConfirmed {
+            refusal: None,
+            why: "the request could not be encoded",
+        };
+    };
+    send_gated(&question, &mutation, confirms_fleet_view)
 }
 
 /// The `why` of a [`Gated::NotConfirmed`] when nothing answered at the hook
@@ -5079,6 +5168,7 @@ mod tests {
                 prompt: None,
                 tool_name: Some("bash".into()),
                 tool_detail: Some("touch a.txt\necho second line".into()),
+                agent_session: None,
             },
         );
         assert_eq!(event.session_id, "pane-7-session");
@@ -5116,6 +5206,7 @@ mod tests {
                     prompt: Some(prompt.clone()),
                     tool_name: None,
                     tool_detail: None,
+                    agent_session: None,
                 },
             );
             assert_eq!(event.user_prompt, None, "{event:?}");
@@ -5133,6 +5224,7 @@ mod tests {
                 prompt: Some("please fix the build".into()),
                 tool_name: None,
                 tool_detail: None,
+                agent_session: None,
             },
         );
         assert_eq!(
@@ -5165,6 +5257,68 @@ mod tests {
         assert!(event.user_prompt.unwrap().chars().count() < long.chars().count());
     }
 
+    /// Issue #2495: Pi's own session id, sent with `--agent-session`, rides
+    /// the event as its `agent_session`, beside the pane-keyed `session_id`;
+    /// an implausible id is dropped. OpenCode's plugin sends the root
+    /// session's raw id as `agent_session` in its payload.
+    #[test]
+    fn the_agents_own_session_id_rides_the_event() {
+        let id = "01a232be-71af-7657-adc2-22b8a848f425";
+        let event = build_agent_event_cli(
+            "pane-7".into(),
+            None,
+            EventType::Idle,
+            AgentEventDetail {
+                agent_session: Some(id.into()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(event.session_id, "pane-7-session");
+        assert_eq!(crate::event::agent_session(&event), Some(id));
+        for bad in ["", "a b", "$(touch x)", &"x".repeat(129)] {
+            let event = build_agent_event_cli(
+                "pane-7".into(),
+                None,
+                EventType::Idle,
+                AgentEventDetail {
+                    agent_session: Some(bad.to_string()),
+                    ..Default::default()
+                },
+            );
+            assert!(
+                !event
+                    .metadata
+                    .contains_key(crate::event::AGENT_SESSION_METADATA_KEY),
+                "{bad:?}"
+            );
+        }
+        let input: OpenCodeHookInput = serde_json::from_str(
+            r#"{"session_id":"ses_first","agent_session":"ses_dcd3fa97affeKRgAjkAjbDbTwm","event":"session.created"}"#,
+        )
+        .unwrap();
+        let event = build_opencode_event(input).unwrap();
+        assert_eq!(event.session_id, "ses_first");
+        assert_eq!(
+            crate::event::agent_session(&event),
+            Some("ses_dcd3fa97affeKRgAjkAjbDbTwm")
+        );
+        let older: OpenCodeHookInput =
+            serde_json::from_str(r#"{"session_id":"ses_first","event":"session.created"}"#)
+                .unwrap();
+        assert_eq!(
+            crate::event::agent_session(&build_opencode_event(older).unwrap()),
+            None
+        );
+        let odd: OpenCodeHookInput = serde_json::from_str(
+            r#"{"session_id":"ses_first","agent_session":7,"event":"session.created"}"#,
+        )
+        .unwrap();
+        assert!(
+            build_opencode_event(odd).is_some(),
+            "a strange shape costs the field, never the event"
+        );
+    }
+
     #[test]
     fn agent_event_cli_drops_blank_detail_and_bounds_tool_text() {
         let event = build_agent_event_cli(
@@ -5176,6 +5330,7 @@ mod tests {
                 prompt: Some("".into()),
                 tool_name: Some("\t".into()),
                 tool_detail: Some("\nsecond".into()),
+                agent_session: None,
             },
         );
         assert!(event.cwd.is_none());
@@ -7353,6 +7508,39 @@ mod tests {
         }));
         assert!(!odd.is_from_subagent());
         assert_eq!(odd.event_type, EventType::ToolStart);
+    }
+
+    /// Issue #2542: the OpenCode plugin's `turn_origin: "harness"` on a busy
+    /// status marks the `Thinking` as opening a turn OpenCode started by
+    /// itself; the same field on an idle status, on a prompt or with another
+    /// value marks nothing, and neither does a busy status without it.
+    #[test]
+    fn opencode_harness_turn_origin_marks_only_a_busy_status() {
+        let key = crate::event::HARNESS_TURN_METADATA_KEY;
+        let decode = |payload: Value| {
+            build_opencode_event(serde_json::from_value(payload).unwrap())
+                .expect("a known OpenCode event")
+        };
+        let marked = decode(serde_json::json!({
+            "session_id": "root", "event": "session.status", "status": "busy",
+            "turn_origin": "harness",
+        }));
+        assert_eq!(marked.event_type, EventType::Thinking);
+        assert_eq!(
+            marked.metadata.get(key).map(String::as_str),
+            Some(crate::event::HARNESS_TURN_OPENCODE_SYNTHETIC)
+        );
+        assert!(crate::injected_prompt::opens_harness_turn(&marked));
+        for payload in [
+            serde_json::json!({"session_id": "root", "event": "session.status", "status": "busy"}),
+            serde_json::json!({"session_id": "root", "event": "session.status", "status": "busy", "turn_origin": "user"}),
+            serde_json::json!({"session_id": "root", "event": "session.status", "status": "busy", "turn_origin": true}),
+            serde_json::json!({"session_id": "root", "event": "session.status", "status": "idle", "turn_origin": "harness"}),
+            serde_json::json!({"session_id": "root", "event": "session.prompt", "prompt": "hi", "turn_origin": "harness"}),
+        ] {
+            let decoded = decode(payload.clone());
+            assert!(!decoded.metadata.contains_key(key), "{payload}");
+        }
     }
 
     /// Issue #1354: the payload's `agent_id` — set by Claude Code and Codex

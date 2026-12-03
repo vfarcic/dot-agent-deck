@@ -674,10 +674,9 @@ impl TuiDeckBuilder {
     /// onboarding flow is skipped) and marks each `path` as a trusted project.
     ///
     /// In production a dispatched agent runs in the user's already-trusted repo,
-    /// so the trust dialog never appears; a fresh per-issue worktree cwd would
-    /// otherwise trip it and swallow the daemon-injected prompt. `path` must be
-    /// the EXACT cwd string the spawned agent runs in (e.g. the per-issue
-    /// worktree dir from `dot_agent_deck::issue_dispatch::derive_issue_paths`).
+    /// so the trust dialog never appears; a fresh worktree cwd would otherwise
+    /// trip it and swallow the daemon-injected prompt. `path` must be the EXACT
+    /// cwd string the spawned agent runs in.
     /// Call once per trusted folder. Ported from
     /// `e2e_delegate_work_done_chain.rs::prepare_claude_home`.
     pub fn with_claude_project_trust(mut self, path: impl Into<String>) -> Self {
@@ -1999,8 +1998,8 @@ impl TuiDeck {
     /// keystroke gated on a status update delivered over a SEPARATE async
     /// daemon round-trip (a hook-socket injection broadcast back to this
     /// attached client) there is no in-process signal a test can await instead
-    /// — unlike an in-process state flip (e.g. toggling the command-entry lock
-    /// via `Ctrl+e`, which is synchronous), the client may not yet have applied
+    /// — unlike an in-process state flip (e.g. toggling the split with
+    /// `Ctrl+l`, which is synchronous), the client may not yet have applied
     /// the broadcast the instant after it was sent. Repeatedly (re-)sends
     /// `bytes` until `needle` lands on the rendered grid or `timeout` elapses,
     /// so a keystroke sent slightly too early is simply retried rather than
@@ -5589,9 +5588,9 @@ const SHARED_DECK_DIR: &str = "dad-deck-under-test";
 /// each of them. With the build directory and the temp base on different
 /// filesystems, the hard link fails with `EXDEV`, and a copy per process wrote
 /// the whole binary (192 MB in a debug `e2e` build) once per test. That is the
-/// normal layout under `scripts/rwx-export-root.sh`, whose temp base sits on
-/// RWX's task-data XFS while `target/` stays on the task's overlay. Measured in
-/// the RWX sandbox on 2026-11-19, the first wave of 16 test processes of
+/// layout of a container whose temp base sits on a data volume (XFS) while
+/// `target/` stays on the overlay root. Measured in such a cloud sandbox on
+/// 2026-11-19, the first wave of 16 test processes of
 /// `tests/e2e_probe_delivery.rs` took dirty memory from 0.8 GB to 5.1 GB in
 /// half a second. That started writeback at once, pressure-stall `io full`
 /// held at about 100 %, and the fixture daemons sat in `fsync`
@@ -12021,7 +12020,7 @@ const HARNESS_UMASK: libc::mode_t = 0o022;
 /// per-test HOME. Under a developer's `umask 0002` those directories, the
 /// HOME included, were created `0775`, the path rule refused them, and 25
 /// lane-1 tests in `e2e_probe_delivery` and `e2e_live_segments` failed
-/// locally while passing on RWX for the same tree. Pinning the umask
+/// locally while passing in CI for the same tree. Pinning the umask
 /// covers the directories the harness makes and those its daemon's children
 /// (Python and Rust stand-ins) make, which a mode given at each of the
 /// harness's own calls would not reach.
@@ -12453,9 +12452,9 @@ fn spawn_daemon_serve_inner(
     }
 
     // PRD #1885: each scheduled project starts approved, as `TuiDeck`'s
-    // fixture does, through the real CLI and into this daemon's store. An
-    // issue dispatch's project is its clone, which does not exist before the
-    // first fire, so it is not covered: `DaemonProc::approve_project_trust`.
+    // fixture does, through the real CLI and into this daemon's store. A
+    // project that does not exist yet is approved later through
+    // `DaemonProc::approve_project_trust`.
     if preapprove {
         let approve_env: HashMap<String, String> = env.iter().cloned().collect();
         for dir in initial_schedules_toml
@@ -13735,7 +13734,7 @@ macro_rules! claude_prompt_draw {
 /// a new pane is one), so a box drawn before it is no longer there for the
 /// doorbell to find. Drawn once only, the box was lost whenever the attach's
 /// resize landed after it, and the first prompt was never rung
-/// (`scheduler/form/007`, red on PR #1817).
+/// (a since-removed schedule-authoring test, red on PR #1817).
 ///
 /// The repaint runs in a background subshell parked in `wait`, because `sh`
 /// runs a trap only once its current command returns, and the stand-ins spend
@@ -14724,6 +14723,10 @@ pub struct InProcDaemon {
     /// `DOT_AGENT_DECK_ATTACH_SOCKET` for a real-binary integration test
     /// against this in-process daemon (this feature's `daemon status`).
     pub attach_path: PathBuf,
+    /// Issue #2531: the state directory this daemon keeps its work journal,
+    /// launch records, inbox spool and retained reports under — inside this
+    /// daemon's own tempdir, never the developer's.
+    pub state_dir: PathBuf,
     handle: tokio::task::JoinHandle<()>,
 }
 
@@ -14827,13 +14830,22 @@ pub async fn spawn_inprocess_daemon() -> InProcDaemon {
         let attach = dir.path().join("attach.sock");
         (dir, hook, attach)
     };
+    // Issue #2531: this daemon runs in the test process, whose own state
+    // directory resolves beneath `/dev/null` (`child_lifetime_bound`'s
+    // constructor) — and resolved to the developer's real one before that,
+    // which is how fixture orchestrations reached their Interrupted work list.
+    // Give it one of its own, beside its sockets.
+    let state_dir = dir.path().join("state");
+    std::fs::create_dir_all(&state_dir).expect("create the in-process daemon's state dir");
+    harden_dir_0700(&state_dir);
 
     let state: dot_agent_deck::state::SharedState = std::sync::Arc::new(tokio::sync::RwLock::new(
         dot_agent_deck::state::AppState::default(),
     ));
     let daemon = Daemon::with_attach(state.clone(), attach_path.clone())
         .with_idle_shutdown(None)
-        .with_lock_dir_override(lock_dir_path());
+        .with_lock_dir_override(lock_dir_path())
+        .with_state_dir_override(Some(state_dir.clone()));
     let registry = daemon.pty_registry.clone();
     let event_tx = daemon.event_tx.clone();
 
@@ -14906,6 +14918,7 @@ pub async fn spawn_inprocess_daemon() -> InProcDaemon {
         event_tx,
         hook_path,
         attach_path,
+        state_dir,
         handle,
     }
 }

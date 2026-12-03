@@ -45,8 +45,8 @@ use crate::dispatched_units::{
     Caller, DispatchedUnit, EndReason, TargetFacts, UnitKind, authorize, default_refusals,
 };
 use crate::event::BroadcastMsg;
-use crate::issue_dispatch_run::WorktreeRegistry;
 use crate::state::SharedState;
+use crate::worktree::WorktreeRegistry;
 
 /// How long a close waits for its worktree cleanup before answering
 /// [`WorktreeVerdictKind::TimedOut`]. The cleanup is two `git` invocations
@@ -1676,7 +1676,7 @@ async fn close_one(
     // tree to the next ordinary close.
     let kept_on_request = if keep_worktree {
         target_worktree(target, &members)
-            .and_then(|worktree| crate::issue_dispatch_run::keep_on_request(worktrees, &worktree))
+            .and_then(|worktree| crate::worktree::keep_on_request(worktrees, &worktree))
     } else {
         None
     };
@@ -1839,7 +1839,7 @@ fn target_worktree(target: &Resolved, members: &[Member]) -> Option<PathBuf> {
         .or_else(|| {
             members
                 .first()
-                .and_then(|m| crate::issue_dispatch_run::worktree_of_record(&m.record))
+                .and_then(|m| crate::worktree::worktree_of_record(&m.record))
         })
 }
 
@@ -1851,7 +1851,7 @@ fn target_worktree(target: &Resolved, members: &[Member]) -> Option<PathBuf> {
 ///
 /// A close that keeps the tree (issue #1958) does not come here: it took the
 /// entry before it stopped anything
-/// ([`crate::issue_dispatch_run::keep_on_request`]).
+/// ([`crate::worktree::keep_on_request`]).
 pub async fn cleanup_worktree(
     worktree: PathBuf,
     registry: &Arc<AgentPtyRegistry>,
@@ -1874,7 +1874,7 @@ pub async fn cleanup_worktree(
         // Issue #1958 round 2: the hold comes BEFORE the entry is taken. Taking
         // it first and putting it back when something still ran in the tree hid
         // the entry for that window, and a keep latched in it
-        // ([`crate::issue_dispatch_run::keep_on_request`]) found nothing to
+        // ([`crate::worktree::keep_on_request`]) found nothing to
         // keep — then the restored entry handed the tree to the next ordinary
         // close. Now the entry is never taken while anything this daemon runs
         // is rooted in the tree, and a keep latches before its agent's record
@@ -1885,23 +1885,23 @@ pub async fn cleanup_worktree(
             // stops it.
             return (WorktreeVerdictKind::StillInUse, Vec::new());
         };
-        let Some(entry) = crate::issue_dispatch_run::take_worktree(&worktrees, &worktree) else {
+        let Some(entry) = crate::worktree::take_worktree(&worktrees, &worktree) else {
             // A keep took it between the look above and the hold.
             return (WorktreeVerdictKind::NotRecorded, Vec::new());
         };
         // Issue #1958 round 4 test seam: this cleanup now owns the tree and
         // has neither probed nor removed it yet.
         registry.pause_point("close-worktree-cleanup-taken").await;
-        let removal = crate::issue_dispatch_run::remove_worktree_outcome(
+        let removal = crate::worktree::remove_worktree_outcome(
             &worktree,
             &entry.clone_dir,
-            entry.policy,
+            crate::worktree::RemovalPolicy::KeepIfDirty,
         )
         .await;
         if let Some(kept) = removal.kept(&worktree) {
             let _ = event_tx.send(BroadcastMsg::WorktreeKept(kept));
         }
-        use crate::issue_dispatch_run::WorktreeRemoval;
+        use crate::worktree::WorktreeRemoval;
         match removal {
             WorktreeRemoval::Removed => (WorktreeVerdictKind::Removed, Vec::new()),
             WorktreeRemoval::KeptDirty => (WorktreeVerdictKind::KeptDirty, Vec::new()),
@@ -1959,7 +1959,7 @@ mod tests {
             let (event_tx, _rx) = broadcast::channel(1024);
             let state: SharedState =
                 Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
-            let worktrees = crate::issue_dispatch_run::new_worktree_registry();
+            let worktrees = crate::worktree::new_worktree_registry();
             let listener = bind_attach_listener(&sock).expect("bind");
             let server = {
                 let registry = registry.clone();
@@ -3038,11 +3038,10 @@ mod tests {
                 let holds_released = !deck.registry.is_instance_closing(INSTANCE)
                     && !deck.registry.pane_close_in_flight("o-orch")
                     && !deck.registry.pane_close_in_flight(PANE);
-                let cleanup_projection_protects_worktree =
-                    crate::issue_dispatch_run::worktree_still_in_use(
-                        &deck.registry.agent_records_for_worktree_cleanup(),
-                        &worktree,
-                    );
+                let cleanup_projection_protects_worktree = crate::worktree::worktree_still_in_use(
+                    &deck.registry.agent_records_for_worktree_cleanup(),
+                    &worktree,
+                );
                 // The retry must still meet the unconfirmed member. Treating its
                 // retired registry entry as proof of exit would report the unit
                 // closed and permit its worktree to be removed under the child.
@@ -3560,16 +3559,9 @@ mod tests {
         let wt = sandbox.path().join("repo-dispatch-x");
         init_repo_with_worktree(sandbox.path(), &repo, &wt);
         let registry = Arc::new(AgentPtyRegistry::new());
-        let worktrees = crate::issue_dispatch_run::new_worktree_registry();
+        let worktrees = crate::worktree::new_worktree_registry();
         let (event_tx, _rx) = broadcast::channel(8);
-        let record = |wts: &WorktreeRegistry| {
-            crate::issue_dispatch_run::record_worktree(
-                wts,
-                &wt,
-                &repo,
-                crate::issue_dispatch_run::RemovalPolicy::KeepIfDirty,
-            )
-        };
+        let record = |wts: &WorktreeRegistry| crate::worktree::record_worktree(wts, &wt, &repo);
 
         assert_eq!(
             cleanup_worktree(wt.clone(), &registry, &worktrees, &event_tx)
@@ -3616,7 +3608,7 @@ mod tests {
     /// The next `WorktreeKept` broadcast, waiting at most ten seconds.
     async fn next_worktree_kept(
         events: &mut broadcast::Receiver<BroadcastMsg>,
-    ) -> crate::issue_dispatch_run::KeptWorktree {
+    ) -> crate::worktree::KeptWorktree {
         tokio::time::timeout(Duration::from_secs(10), async {
             loop {
                 match events.recv().await {
@@ -3710,10 +3702,7 @@ mod tests {
             .await
             .expect("this daemon keeps");
         let kept = next_worktree_kept(&mut events).await;
-        assert_eq!(
-            kept,
-            crate::issue_dispatch_run::KeptWorktree::on_request(&wt)
-        );
+        assert_eq!(kept, crate::worktree::KeptWorktree::on_request(&wt));
         assert!(wt.exists(), "the clean tree is kept");
         assert!(!deck.live(&agent));
         assert!(!deck.worktrees.lock().unwrap().contains_key(&wt));
@@ -3742,12 +3731,7 @@ mod tests {
         let wt = deck.dir.path().join(format!("repo-{orch}-dispatch"));
         init_repo_with_worktree(deck.dir.path(), &repo, &wt);
         let sentinel = ignored_sentinel(&repo, &wt);
-        crate::issue_dispatch_run::record_worktree(
-            &deck.worktrees,
-            &wt,
-            &repo,
-            crate::issue_dispatch_run::RemovalPolicy::KeepIfDirty,
-        );
+        crate::worktree::record_worktree(&deck.worktrees, &wt, &repo);
         let o = deck
             .start_in(
                 &format!("{orch}-o"),
@@ -3820,7 +3804,7 @@ mod tests {
         assert!(sentinel.exists(), "the ignored sentinel survives");
         assert_eq!(
             next_worktree_kept(&mut events).await,
-            crate::issue_dispatch_run::KeptWorktree::on_request(&wt)
+            crate::worktree::KeptWorktree::on_request(&wt)
         );
         deck.shutdown().await;
     }
@@ -3864,7 +3848,7 @@ mod tests {
         assert!(sentinel.exists(), "the ignored sentinel survives");
         assert_eq!(
             next_worktree_kept(&mut events).await,
-            crate::issue_dispatch_run::KeptWorktree::on_request(&wt),
+            crate::worktree::KeptWorktree::on_request(&wt),
             "Y's stop reports the keep"
         );
         assert!(!deck.worktrees.lock().unwrap().contains_key(&wt));
@@ -3968,7 +3952,7 @@ mod tests {
         assert!(sentinel.exists(), "the ignored sentinel survives");
         assert_eq!(
             next_worktree_kept(&mut events).await,
-            crate::issue_dispatch_run::KeptWorktree::on_request(&wt),
+            crate::worktree::KeptWorktree::on_request(&wt),
             "the keep on the first role is reported"
         );
         deck.shutdown().await;
@@ -3985,12 +3969,7 @@ mod tests {
         let wt = deck.dir.path().join("repo-short-dispatch");
         init_repo_with_worktree(deck.dir.path(), &repo, &wt);
         let sentinel = ignored_sentinel(&repo, &wt);
-        crate::issue_dispatch_run::record_worktree(
-            &deck.worktrees,
-            &wt,
-            &repo,
-            crate::issue_dispatch_run::RemovalPolicy::KeepIfDirty,
-        );
+        crate::worktree::record_worktree(&deck.worktrees, &wt, &repo);
         let agent = deck.start_in("short", "true", None, &wt).await;
         wait_exited(&deck.registry, &agent).await;
         let mut events = deck.event_tx.subscribe();
@@ -4012,7 +3991,7 @@ mod tests {
             .expect("this daemon keeps");
         assert_eq!(
             next_worktree_kept(&mut events).await,
-            crate::issue_dispatch_run::KeptWorktree::on_request(&wt)
+            crate::worktree::KeptWorktree::on_request(&wt)
         );
         assert!(wt.exists(), "the tree is kept");
         assert!(sentinel.exists(), "the ignored sentinel survives");
@@ -4025,7 +4004,7 @@ mod tests {
     /// first, so a count read here is the whole count.
     fn drain_worktree_kept(
         events: &mut broadcast::Receiver<BroadcastMsg>,
-    ) -> Vec<crate::issue_dispatch_run::KeptWorktree> {
+    ) -> Vec<crate::worktree::KeptWorktree> {
         let mut kept = Vec::new();
         loop {
             match events.try_recv() {
@@ -4106,7 +4085,7 @@ mod tests {
         assert!(sentinel.exists(), "the ignored sentinel survives");
         assert_eq!(
             drain_worktree_kept(&mut events),
-            vec![crate::issue_dispatch_run::KeptWorktree::on_request(&wt)],
+            vec![crate::worktree::KeptWorktree::on_request(&wt)],
             "exactly one kept-on-request, from V's keep"
         );
         deck.shutdown().await;
@@ -4138,12 +4117,7 @@ mod tests {
             .await
             .expect("this daemon keeps");
         cleanup_reached.await.expect("the stop's cleanup is held");
-        crate::issue_dispatch_run::record_worktree(
-            &deck.worktrees,
-            &wt,
-            &repo,
-            crate::issue_dispatch_run::RemovalPolicy::KeepIfDirty,
-        );
+        crate::worktree::record_worktree(&deck.worktrees, &wt, &repo);
         let _ = cleanup_release.send(());
         done_reached.await.expect("the stop's cleanup finishes");
         let _ = done_release.send(());
@@ -4233,7 +4207,7 @@ mod tests {
         assert!(!deck.worktrees.lock().unwrap().contains_key(&wt));
         assert_eq!(
             drain_worktree_kept(&mut events),
-            vec![crate::issue_dispatch_run::KeptWorktree::on_request(&wt)]
+            vec![crate::worktree::KeptWorktree::on_request(&wt)]
         );
 
         let (other, _id, other_wt) = single_in_worktree(&deck, "verb").await;
@@ -4257,9 +4231,7 @@ mod tests {
         assert!(!deck.worktrees.lock().unwrap().contains_key(&other_wt));
         assert_eq!(
             drain_worktree_kept(&mut events),
-            vec![crate::issue_dispatch_run::KeptWorktree::on_request(
-                &other_wt
-            )]
+            vec![crate::worktree::KeptWorktree::on_request(&other_wt)]
         );
         deck.shutdown().await;
     }
@@ -4290,7 +4262,7 @@ mod tests {
         assert!(sentinel.exists(), "the ignored sentinel survives");
         assert_eq!(
             drain_worktree_kept(&mut events),
-            vec![crate::issue_dispatch_run::KeptWorktree::on_request(&wt)],
+            vec![crate::worktree::KeptWorktree::on_request(&wt)],
             "one kept-on-request for the shared tree"
         );
         deck.shutdown().await;
@@ -4890,12 +4862,7 @@ mod tests {
         let repo = deck.dir.path().join(format!("repo-{name}"));
         let wt = deck.dir.path().join(format!("repo-{name}-dispatch"));
         init_repo_with_worktree(deck.dir.path(), &repo, &wt);
-        crate::issue_dispatch_run::record_worktree(
-            &deck.worktrees,
-            &wt,
-            &repo,
-            crate::issue_dispatch_run::RemovalPolicy::KeepIfDirty,
-        );
+        crate::worktree::record_worktree(&deck.worktrees, &wt, &repo);
         let agent = deck.start_in(name, "sleep 30", None, &wt).await;
         let id = deck.registry.dispatched_units().register(NewUnit {
             name: name.to_string(),
@@ -4957,12 +4924,7 @@ mod tests {
         let repo = deck.dir.path().join("repo-team");
         let wt = deck.dir.path().join("repo-team-dispatch");
         init_repo_with_worktree(deck.dir.path(), &repo, &wt);
-        crate::issue_dispatch_run::record_worktree(
-            &deck.worktrees,
-            &wt,
-            &repo,
-            crate::issue_dispatch_run::RemovalPolicy::KeepIfDirty,
-        );
+        crate::worktree::record_worktree(&deck.worktrees, &wt, &repo);
         let o = deck
             .start_in(
                 "t-o",
@@ -5438,7 +5400,7 @@ mod tests {
         let (event_tx, _rx) = broadcast::channel(16);
         let state: SharedState =
             Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
-        let worktrees = crate::issue_dispatch_run::new_worktree_registry();
+        let worktrees = crate::worktree::new_worktree_registry();
         let forged = CallerClaim {
             pane_id: "disp".to_string(),
             token: "0".repeat(crate::hook_provenance::TOKEN_LEN),
@@ -5481,7 +5443,7 @@ mod tests {
         let (event_tx, _rx) = broadcast::channel(16);
         let state: SharedState =
             Arc::new(tokio::sync::RwLock::new(crate::state::AppState::default()));
-        let worktrees = crate::issue_dispatch_run::new_worktree_registry();
+        let worktrees = crate::worktree::new_worktree_registry();
         let long = "\u{1}".repeat(2000);
         let names: Vec<String> = (0..40)
             .map(|k| format!("fix-{k}{}", "\u{2}".repeat(100)))

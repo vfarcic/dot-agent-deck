@@ -24,7 +24,7 @@ No reminder mechanism exists yet (the maintainer deferred the choice on 2026-11-
 
 | phase | what | where |
 | --- | --- | --- |
-| 1. Data check | Confirm each source still reports what the baselines were measured from, and note what changed: agent versions, datasets, the collector, the CI backend | a comment on the round's issue |
+| 1. Data check | Confirm each source still reports what the baselines were measured from, and note what changed: agent versions, datasets, the collector, where CI runs | a comment on the round's issue |
 | 2. Window | Fix the window and list its in-window splits: releases, backend switches, changes in the work mix | the round's issue |
 | 3. Analysis | One comment per source, with numbers, queries and sample sizes; a verdict on each of the previous round's improvement issues | comments on the round's issue, and on each improvement issue |
 | 4. Improve | Post a ranked list, ask the maintainer which items to file, then file each chosen one as its own issue | the round's issue, then one issue each |
@@ -36,7 +36,7 @@ No reminder mechanism exists yet (the maintainer deferred the choice on 2026-11-
 
 - the window and its splits;
 - the source and when it was queried;
-- every number with its query (Honeycomb `query_url`, the `gh api` or GraphQL call, or the `rwx` command) and its sample size;
+- every number with its query (Honeycomb `query_url`, or the `gh api` or GraphQL call) and its sample size;
 - for every number an improvement might be measured by, its conditions next to it: agents running at once, host load, the mix of agents and roles, and hardware.
 
 Findings about agents, roles and hand-offs are **directional** and carry their n. A GitHub comment is capped at 65,536 characters; split a long comment rather than cutting it.
@@ -55,16 +55,15 @@ Round 1's issues also give the cost, the type (which sets when the change takes 
 
 | source | how | notes |
 | --- | --- | --- |
-| Honeycomb, environment `test` | the Honeycomb MCP server (`.mcp.json`): `run_query`, `list_spans`, `get_span_details`, `get_triggers`, `list_boards` | datasets `dot-agent-deck`, `claude-code`, `codex_cli_rs`, `opencode`, `pi`, `metrics`, `renovate`. If the server is unavailable, stop: round 1 deliberately did not substitute Dash0, which started mid-window (2026-10-31 14:46 UTC) |
+| Honeycomb, environment `test` | the Honeycomb MCP server (`.mcp.json`): `run_query`, `list_spans`, `get_span_details`, `get_triggers`, `list_boards` | datasets `dot-agent-deck`, `claude-code`, `codex_cli_rs`, `opencode`, `pi`, `metrics`, `renovate`. If the server is unavailable, stop |
 | GitHub | `gh api` (REST) and GraphQL | PR dump with reviews, threads, comments and timeline; `ci.yml` runs and per-attempt jobs; JUnit artifacts of GitHub runs |
-| RWX | `rwx runs list --repository dot-agent-deck --definition .rwx/ci.yml --json`, `rwx results <run-id> --json`, `scripts/rwx-junit.sh <run-id> <dir>`, `rwx logs <task-attempt-id>` | per-test results from each test task's `junit.xml` artifact for runs after #2101 merged; from the task logs before that (see traps) |
-| Builds, coverage, mutants | `rwx sandbox exec -- <command>` with `DAD_REMOTE_EXEC=rwx`, never locally on the shared box | a snapshot of the code at a commit, not of the window: say so in the comment |
+| Builds, coverage, mutants | the command, run locally, with nothing else compiling on the shared box | a snapshot of the code at a commit, not of the window: say so in the comment |
 
 ## Traps
 
 ### Honeycomb
 
-- **Attribute agent telemetry by `deck.run.id`** (#1980's rule), and exclude events without it from per-run figures. In round 1, 60 % of OpenCode's events had none: they came from OpenCode processes outside deck panes.
+- **Attribute agent telemetry by `deck.run.id`** (#1980's rule), and exclude events without it from per-run figures. In round 1, 60 % of OpenCode's events had none: they came from OpenCode processes outside deck panes. Since #2100 the relay drops OpenCode events without one (its `filter/opencode-outside-deck`), so on a box that has installed that config the run-id share rises without any per-run figure changing.
 - **`agent.run` is emitted only when a run ends.** Runs still open at the window's end have no root span; count them from their child spans.
   - Group child spans by their own `deck.agent` and `deck.role`, not by joining to a root that may not exist.
   - For "runs open at once", sample the roots plus the open runs. Honeycomb's `CONCURRENCY` on closed `agent.run` roots misses the open ones.
@@ -85,30 +84,26 @@ Round 1's issues also give the cost, the type (which sets when the change takes 
 ### GitHub
 
 - **A check rollup is a commit's current state.** A red that a re-run cleared reads green, so a count of red commits is a lower bound.
-- **Commit times carry their own offset.** `git log` printed the `.github/ci-backend` switch as `2026-10-27T21:11:27+01:00`, which is 20:11 UTC; round 1 first wrote 21:11 and had to correct two comments. Convert to UTC before comparing with a window.
-- **The CI backend for PRs is `.github/ci-backend`, read per PR.** It is not `dev.remote_exec`, which says where an agent's gates ran. A PR on RWX shows its Linux verdict as `RWX: linux`, and `build`/`e2e-deterministic` read skipped.
+- **Commit times carry their own offset.** `git log` printed a commit as `2026-10-27T21:11:27+01:00`, which is 20:11 UTC; round 1 first wrote 21:11 and had to correct two comments. Convert to UTC before comparing with a window.
+- **Pull requests' Linux CI ran on RWX for part of the time between 2026-10-27 and 2026-12-01.** A PR of that period may carry a commit status `RWX: linux` as its Linux verdict, with `build` and `e2e-deterministic` skipped, and have no per-test results on GitHub. Issue #2647 removed RWX, so its runs are not a source any more. In the same period an agent's gates may have run in an RWX sandbox: `gates.runner.used` on its `affected_checks.run` span says so, and `dev.remote_exec` says what its environment asked for.
 - **`workflow_dispatch` runs of `ci.yml` are agents' pre-PR sweeps.** Report them apart from push and PR runs: in round 1 they were 65 % of GitHub job-minutes, and most of their e2e failures were in test files that existed only on their branches.
 
-### RWX
+- **The e2e shards also ran the fast tier until #2091,** because the archive is built with `--workspace --features e2e`. Per-test counts from shards before it include the library tests.
 
-- **Round 1 got per-test results from task logs.** `rwx results` gave task outcomes, not JUnit, so round 1 parsed nextest's `PASS/FAIL/FLAKY/TRY n … [ t s] binary test` lines from `rwx logs`, and recovered no TypeScript per-test data. Since #2101, each test task of `.rwx/ci.yml` (nextest, Vitest, Playwright, the desktop driver) keeps its JUnit file as a `junit.xml` artifact, and `scripts/rwx-junit.sh <run-id> <dir>` downloads them ([rwx.md](rwx.md#per-test-results)); a run from before that merged has none, so a window that spans the merge still needs the log route for its older runs.
-- **The e2e shards also run the fast tier,** because the archive is built with `--workspace --features e2e`. Per-test counts from the shards include the library tests (#2091).
+### Compile measurements
 
-### Compile measurements in the sandbox
-
-- **An `rwx sandbox exec` rebuilds the root crate** (21 of 21 measured, about 86 s with nothing changed), because of `build.rs`'s git watches (#2072). For a settled incremental measurement, run inside one exec with `GIT_OPTIONAL_LOCKS=0` and with `.git/packed-refs` present. Until #2072 is fixed, report which you measured.
-- **One exec is killed at 30 minutes, and the whole sandbox with it** (#2077). Split anything longer: `cargo mutants --shard k/n`, filters.
-- **Do not run `git pack-refs --all` in a shared sandbox.** In round 1 it pruned the branch ref, and the next exec failed to reset (exit 128) until the sandbox idled out.
+- **Round 1's compiles ran in an RWX sandbox, removed by issue #2647.** There, each command rebuilt the root crate (21 of 21 measured, about 86 s with nothing changed), because of `build.rs`'s git watches (#2072), and the builds were not incremental until #2103. Compare a baseline measured there with a local build only after saying both.
+- **The root `lib (test)` unit waits for the root library.** The test harness (`tests/common`) depends on the root library and is a dev-dependency of the root package, so cargo cannot start the in-crate test unit until the library is fully built, although no `src/` test uses the harness. On 2026-11-28 (incremental off) the library finished at 43 s and the test unit started at 66.5 s, after the 250-odd test binaries that became ready at the same moment. Moving the in-crate tests into a package without the harness dependency was measured as an experiment and not taken: `cargo build --all-targets` still built the root `lib (test)` unit with `[lib] test = false`, so it needs the library split into its own package, and the experiment, with both test units building, rebuilt in 161.0, 196.5 and 161.5 s against 176.4, 199.9 and 173.6 s.
 - **Estimate `cargo-mutants` before running it.**
-  - `cargo mutants --list --workspace` compiles nothing. On 2026-11-03 it listed 39,422 mutants, about 21 days of sandbox time.
+  - `cargo mutants --list --workspace` compiles nothing. On 2026-11-03 it listed 39,422 mutants, about 21 days of compute at the sandbox's speed.
   - Bound the run to named files and functions, and say what you left out.
   - Use `--copy-vcs true` with `GIT_OPTIONAL_LOCKS=0`: without them each mutant compiles the root crate twice.
   - Do not narrow the build phase with `-C --lib`: 7 lib tests then failed the unmutated baseline.
 - **Round 1's fast-tier coverage covers the root package's `src/`.**
   - `cargo llvm-cov`'s report left out the desktop and xtask sources; why was not established.
   - Exclude the in-crate `#[cfg(test)] mod` blocks, which were 44 % of instrumented lines.
-  - The e2e harness clears the environment, which drops `LLVM_PROFILE_FILE`. Children then write `default_*.profraw` into the checkout root, `rwx sandbox exec` pulls them back, and they must be deleted. Lane-1 coverage needs that fixed first.
-- **The scratchpad is a tmpfs** (CLAUDE.md rule 14). Large downloads (GitHub JUnit artifacts, RWX logs) ran it short of space in round 1. Keep only the summaries, and never put a `target/` there.
+  - The e2e harness clears the environment, which drops `LLVM_PROFILE_FILE`. Children then write `default_*.profraw` into the checkout root, and they must be deleted. Lane-1 coverage needs that fixed first.
+- **The scratchpad is a tmpfs** (CLAUDE.md rule 14). Large downloads (GitHub JUnit artifacts, CI logs) ran it short of space in round 1. Keep only the summaries, and never put a `target/` there.
 
 ## Queries worth keeping
 
@@ -116,8 +111,8 @@ Honeycomb `query_url`s expire with the data, so these are written as specs: they
 
 | measures | dataset | spec |
 | --- | --- | --- |
-| gate failure rate per gate run | `dot-agent-deck` | `affected_checks.run` spans; `COUNT` by the span's outcome and `gates.runner.used`; raw rows with `deck.run.id` for gate runs per agent run; per-command failures from `affected_checks.command`'s `gates.command.outcome` / `gates.command.exit_code` |
-| gate command durations | `dot-agent-deck` | `affected_checks.command`; `P50`/`P90(duration_ms)` by `gates.command`, `gates.command.runner` |
+| gate failure rate per gate run | `dot-agent-deck` | `affected_checks.run` spans; `COUNT` by the span's outcome (and by `gates.runner.used` for data from before issue #2647 removed it); raw rows with `deck.run.id` for gate runs per agent run; per-command failures from `affected_checks.command`'s `gates.command.outcome` / `gates.command.exit_code` |
+| gate command durations | `dot-agent-deck` | `affected_checks.command`; `P50`/`P90(duration_ms)` by `gates.command` (and `gates.command.runner` for data from before issue #2647) |
 | runs open at once, by period | `dot-agent-deck` | `agent.run` roots plus the open runs' children (first/last child timestamp by `deck.run.id`), sampled per minute locally. A run with no root is counted only up to its last exported child, so an open run that sat idle until the window's end is undercounted: for open runs this is a lower bound |
 | interventions per orchestrator hour | `dot-agent-deck` | `deck.intervention` events by `trace.parent_id` and kind; match each event's `trace.parent_id` to the `trace.span_id` of its `agent.run` span, which carries the run's `deck.run.id` and duration (a separate query listing `agent.run`'s `trace.span_id` and `deck.run.id`) |
 | hand-off outcomes and latency | `dot-agent-deck` | `agent.handoff` by outcome; `deck.handoff.taken` events; delegate → taken from raw rows |
@@ -131,7 +126,7 @@ Honeycomb `query_url`s expire with the data, so these are written as specs: they
 | host load | `metrics` | `system.cpu.load_average.*` and `system.memory.utilization` (`state=used`), `host.name=inmotion`, 5-minute granularity, one query per day |
 | per-run CPU, memory, disk | `metrics` | the collector's `deck.run.cpu.time`, `deck.run.memory.pss`, `deck.run.processes` by `deck.run.id`, and `deck.worktree.disk.usage`; 5-minute granularity |
 
-GitHub and RWX, as commands:
+GitHub, as commands:
 
 ```sh
 # CI runs on main (push) and their per-attempt jobs
@@ -139,14 +134,6 @@ gh api "repos/vfarcic/dot-agent-deck/actions/workflows/ci.yml/runs?branch=main&e
 gh api "repos/vfarcic/dot-agent-deck/actions/runs/<run-id>/jobs?filter=all&per_page=100" --paginate
 # reviewer cadence
 gh api "repos/vfarcic/dot-agent-deck/actions/workflows/pr-review-batch.yml/runs?created=<from>..<to>" --paginate --jq '.workflow_runs[]|[.event,.conclusion]|@tsv'
-# RWX PR CI: one page of at most 100 runs, newest first. Pass the result's NextCursor as
-# --cursor and keep paging until the oldest run listed is older than the window's start,
-# or the window is incomplete
-rwx runs list --repository dot-agent-deck --definition .rwx/ci.yml --limit 100 --json [--cursor <NextCursor>]
-rwx results <run-id> --json
-# per-test JUnit of every test task (runs after #2101 merged; `missing` before)
-scripts/rwx-junit.sh <run-id> <dir>
-rwx logs <task-attempt-id> --output <dir>
 ```
 
 The PR dump is one GraphQL query: `repository.pullRequests(orderBy: UPDATED_AT DESC)` with `reviews(first:100){author state submittedAt body}`, `reviewThreads(first:100){isResolved comments(first:1){author}}`, `comments(first:100)`, `timelineItems(READY_FOR_REVIEW_EVENT, REOPENED_EVENT, CLOSED_EVENT, …)`, `mergedBy` and `mergeCommit`. Check the caps after fetching: in round 1 the largest PR had 89 reviews, so `first:100` truncated nothing. Renovate PRs' check history comes from `pullRequest(number:N){commits(last:30){nodes{commit{statusCheckRollup{state contexts(first:100){…}}}}}}`.

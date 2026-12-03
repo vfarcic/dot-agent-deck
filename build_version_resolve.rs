@@ -232,8 +232,8 @@ pub fn resolve_build_id(
 /// the dirty flag, the version ignores the tags, and `cargo:rerun-if-env-changed`
 /// on both variables is what invalidates the build. Watching git files then
 /// buys nothing and costs a rebuild of the root crate whenever something
-/// rewrites them without moving the build id, which is what every `rwx sandbox
-/// exec` does to `HEAD`. When either value still comes from git, the watches
+/// rewrites them without moving the build id, as a tool that syncs a checkout's
+/// git files into a container does to `HEAD`. When either value still comes from git, the watches
 /// stay: a checkout can move the reachable tag as well as the sha.
 pub fn build_needs_git(version_source: VersionSource, injected_build_id: Option<&str>) -> bool {
     version_source != VersionSource::Injected
@@ -253,7 +253,7 @@ pub fn build_needs_git(version_source: VersionSource, injected_build_id: Option<
 ///
 /// `build.rs` emits only the ones that exist: cargo treats a missing
 /// `rerun-if-changed` path as changed on *every* build, so a clone without
-/// `packed-refs` (the RWX sandbox's) rebuilt the root crate on every command.
+/// `packed-refs` rebuilt the root crate on every command.
 /// A missing branch ref file is the one exception: `build.rs` watches the
 /// nearest existing directory of [`ref_ancestor_dirs`], so its creation by a
 /// commit or a reset is caught even without a reflog.

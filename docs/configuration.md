@@ -33,9 +33,9 @@ dot-agent-deck config get default_command     # prints: claude
 What it affects:
 
 - **TUI, `Ctrl+n` New Agent form:** the **Command** field is pre-filled with `default_command`. When `default_command` is empty, it is pre-filled with the deck's last command (below); with neither, it starts blank. A blank command starts your shell. The field is only pre-filled, never run until you submit.
-- **TUI, the schedule, `schedule: issues` and dispatcher modes:** a blank **Command** becomes `default_command`, or `claude` when that is empty, because these modes need an agent rather than a shell. The Schedules manager's **Add** and **Edit** pre-fill **Command** the same way.
+- **TUI, the schedule and dispatcher modes:** a blank **Command** becomes `default_command`, or `claude` when that is empty, because these modes need an agent rather than a shell. The Schedules manager's **Add** and **Edit** pre-fill **Command** the same way.
 - **Desktop app, New agent:** the **Command** field is pre-filled with the chosen daemon's `default_command`, else that deck's last command (below), else blank. A blank command starts the daemon's default shell for a plain agent; for the schedule and dispatcher modes a blank command becomes `default_command`, or `claude` when that is empty.
-- **Daemon:** a scheduled issue-dispatch task with no `command` starts `default_command`, or Claude Code when it is empty. A single-agent `dot-agent-deck dispatch` starts the same command as the agent that dispatched it, and `default_command` (or Claude Code) only when that agent was started with no command or with one that only opens a shell. The daemon reads the file each time, so no restart is needed.
+- **Daemon:** a single-agent `dot-agent-deck dispatch` starts the same command as the agent that dispatched it, and `default_command` (or Claude Code) only when that agent was started with no command or with one that only opens a shell. The daemon reads the file each time, so no restart is needed.
 
 The **last command** is the most recent command started from a New Agent form on that deck, from the TUI or the desktop app. The deck remembers it on its own host, so it survives restarting the TUI, the app or the daemon, and both clients offer the same one. Each deck remembers its own last command. When the TUI attaches to a deck that has none yet, it hands that deck the command the TUI last started, from whichever deck that was, so a deck can start out offering a command first used on another. A deck from a release before this one does not remember it: there the TUI offers the last command it started (kept in `session.toml`) and the desktop app the last command it started on that deck since the app was opened.
 
@@ -131,6 +131,8 @@ question_after_minutes = 10
 
 `config set` rewrites the keys above and leaves the rest of the file as it is: other tables, such as the [agent cards' `[catalog]`](desktop/agent-cards.md#choose-the-fields-and-actions-agents-use), and comments outside the rewritten keys stay. A comment inside one of their tables, such as `[bell]`, can be lost, and so can a comment on a key that `config set` removes because it is back at its default. If the file does not parse, the TUI and `config` print `Invalid config at <path>: <error>` and use the defaults, and `config set` refuses to save over it (`Not saving config at <path>: it is not valid TOML …`, exit code 1). Fix the parse error by hand, then run `config set` again. A file that parses but gives one of the keys above a value of the wrong type is read as the defaults too, and `config set` then writes the defaults plus the key you set for the keys above, keeping the rest of the file. While the file can't be used, the daemon also holds the doorbell off for both Claude Code and Codex for the agents it starts, rather than turning it on by default ([`turned_off`](troubleshooting.md#a-card-says-waiting-for-the-agent-to-fetch-it-send-it-a-prompt)). That includes a `config.toml` that is a link to a file that is no longer there, for example one that was moved or is on a drive that isn't mounted. For such a link, the TUI and `config` print `Failed to read config at <path>: it is a link whose target is missing`. `config get` then prints the default value and exits `0`, so the value it shows is not the doorbell setting the daemon uses, and `config set` keeps the link and writes a new file at its target with the defaults plus the key you set, or fails if the target's folder is gone too. Put the file back, or point the link at it, before running `config set`. The same goes for a config folder that is a link to a folder that is no longer there, such as `~/.config/dot-agent-deck`, or `~/.config` itself, linked into a dotfiles folder that was moved or is on a drive that isn't mounted: the doorbell stays off, the TUI and `config` print `Failed to read config at <path>: the folder <folder> is a link whose target is missing`, `config get` then prints the default value, and `config set` fails without writing anything. Put the folder back, or point the link at it. A config folder that doesn't exist yet, as on a first run, is not a problem: the deck uses the defaults and the doorbell is on. The deck can't tell a first run from a config folder that is where a drive mounts, while that drive isn't mounted: the folder is there and empty, so the deck uses the defaults, the doorbell is on, and `config set` writes a new file into the folder, which the drive hides once it is mounted again. Mount the drive before you start the deck or change a setting.
 
+`config set` and the desktop app's [Card actions editor](desktop/agent-cards.md#the-card-actions-editor) wait briefly for each other's saves, so neither saves over the other. If the other keeps it waiting for more than a few seconds, `config set` saves nothing, prints `Not saving config at <path>: another program was saving it …; try again` and exits with code 1; run it again. It also saves nothing, and names the file, when the lock file beside the configuration file, `.dot-agent-deck-config.lock`, is not safe to use: one that another user made, that others can read or write, that has another hard link or that is not a regular file. `config set` makes that file itself, readable only by you; remove one you did not make, or ask whoever owns it to, then run `config set` again.
+
 ## Create a project configuration
 
 A project's `.dot-agent-deck.toml` sits in the directory you start agents in. It is where orchestrations are defined; [Orchestration](orchestration.md) explains them and has the full role reference.
@@ -191,6 +193,7 @@ When the project already has a `.dot-agent-deck.toml`, the control reads **Updat
 | `worker_response_timeout_minutes` | integer | `120` | How long a delegated worker may go without `work-done` before the daemon reports it to its orchestrator. `1`–`10080` (seven days) is used as written. `0` turns the report off; it does not mean "immediately". A larger value is ignored, with a warning in the log, and `120` is used. See [Idle Workers & Notifications](idle-workers-and-notifications.md). |
 | `[[orchestrations]]` | array of tables | none | Orchestration definitions, including `name`, `default`, `extends` and `[[orchestrations.roles]]` (`name`, `command`, `agent`, `start`, `description`, `prompt_template`, `clear`). The full reference is in [Orchestration](orchestration.md#configuration-reference). |
 | `[features]` | table | | `experimental = true` or `false` (default `false`). See [Turn on experimental features](#turn-on-experimental-features). |
+| `[fleet_view]` | table | | `guidance`: what dispatchers in this repository should show in their [Fleet view](fleet-view.md). Put it after every top-level key. See [Tell dispatchers what to show in Fleet](#tell-dispatchers-what-to-show-in-fleet). |
 | `[[modes]]` | | | Workspace modes were removed. A leftover block is ignored; `validate` warns `workspace modes were removed (#1199); this block is ignored and can be deleted`. |
 
 Unknown keys are ignored without a warning, so a misspelled key silently keeps its default.
@@ -208,6 +211,31 @@ name = "team"
 ```
 
 Scheduled tasks are not in this file; they live in the global `schedules.toml` ([Schedules](scheduled-tasks.md)).
+
+### Tell dispatchers what to show in Fleet
+
+`[fleet_view]` holds one key, `guidance`: text for the dispatchers that compose a [Fleet view](fleet-view.md) in this repository, saying what their views should hold. `dot-agent-deck fleet catalog` prints it at the end of the catalog, under **Guidance for this repository**, when a dispatcher runs it in this folder.
+
+```toml
+worker_response_timeout_minutes = 30   # top-level keys first
+
+[[orchestrations]]
+name = "team"
+# ... roles ...
+
+[fleet_view]
+guidance = """
+For each issue the view shows, say whether it is ready to start and, if not, why.
+Leave out issues a bot opened, such as Renovate's Dependency Dashboard.
+"""
+```
+
+- **Put it after every top-level key**, at the end of the file is simplest. Like any table, `[fleet_view]` takes every key below its header, so a `worker_response_timeout_minutes` written under it stops applying. `dot-agent-deck validate` and `fleet catalog` both warn when that happens, naming the key.
+- **Only `guidance`.** Any other key in the table, or a `guidance` that is not text, is reported by `validate` and `fleet catalog` as a warning. The rest of the file still loads, and orchestrations keep working.
+- **Plain text, up to 8000 characters.** Longer text is cut, with a note saying so. Control characters and characters that change the reading direction are removed.
+- **The catalog wins.** Guidance says what to show and how to arrange it. A view that breaks the catalog's rules is still refused, whatever the guidance says.
+- **Read a repository's guidance before you trust it.** A dispatcher reads it as advice from whoever maintains the repository, labelled as such rather than as a request from you, but an agent can still be swayed by what it says, so review the guidance of a repository you did not write before you run a dispatcher there on its own.
+- **Read when the catalog is printed**, so an edit applies to the next `fleet catalog` without restarting anything. It is read from `.dot-agent-deck.toml` in the folder `fleet catalog` runs in, not from a parent folder.
 
 ### Subscribe to announcements and job pools
 
@@ -245,7 +273,7 @@ Each topic or pool name must be 1–64 lowercase letters, digits or hyphens, sta
 
 ## Turn on experimental features
 
-Some new surfaces ship behind one switch, `experimental`, which is off by default. In the TUI it enables, among others, the `Ctrl+e` command-entry lock in orchestration tabs and the `schedule: issues` mode; in the desktop app, the deck screen and the Projects, Prompts, Orchestrations and Agent Profiles screens.
+Some new surfaces ship behind one switch, `experimental`, which is off by default. In the TUI it adds an `experimental: on` label to the bottom row of the screen; in the desktop app, the deck screen, the Projects, Orchestrations and Agent Profiles screens, and the Dashboard's [Fleet view](fleet-view.md).
 
 For the TUI and the daemon, either set it in the project's `.dot-agent-deck.toml`:
 
@@ -260,7 +288,7 @@ or set `DOT_AGENT_DECK_EXPERIMENTAL=1` in the environment, which wins over the f
 - The daemon's value is fixed by where and how it was started. A daemon started from another directory, or before you set the variable, keeps its own value; stop it with `dot-agent-deck daemon stop` and relaunch.
 - The desktop app does not look for a project file. It reads `DOT_AGENT_DECK_EXPERIMENTAL`, or else the file named by `DOT_AGENT_DECK_FEATURES_CONFIG`, from its own environment once at startup, so set one of them before launching the app.
 
-Check it worked: with `DOT_AGENT_DECK_LOG` set (see [Environment variables](#environment-variables)), the log contains `experimental flag: ON` with the file it came from. In the TUI, `Ctrl+e` in an orchestration tab responds only when the flag is on.
+Check it worked: with `DOT_AGENT_DECK_LOG` set (see [Environment variables](#environment-variables)), the log contains `experimental flag: ON` with the file it came from. In the TUI, the `experimental: on` label shows on the bottom row only when the flag is on.
 
 ## Environment variables
 
@@ -363,13 +391,16 @@ level = 1.0
 | `voice.reading` | string | `"off"` | `"off"`, `"on"` (turns [reading](desktop/voice.md#reading) on: the app reads your agents' turns aloud); an unrecognised value means `"off"` |
 | `voice.reading_notice` | string | `"pending"` | `"pending"`, `"shown"`: whether the app has said where replies go, which it does the first time reading is turned on; an unrecognised value means `"pending"` |
 | `voice.speech` | string | `"auto"` | `"auto"`, `"provider"`, `"system"`: where reading's voice comes from; an unrecognised value means `"auto"` |
+| `voice.read_aloud.route` | string | `"auto"` | `"auto"`, `"chat_audio"`, `"audio_speech"`: how the Commands server is asked for reading's voice ([Where the voice comes from](desktop/voice.md#where-the-voice-comes-from)); an unrecognised value means `"auto"`, and so does `"audio_speech"` with no model or a retired one while Commands is OpenAI's |
+| `voice.read_aloud.model` | string | absent: `gpt-audio-1.5` on chat audio, `gpt-4o-mini-tts` on the speech endpoint | `gpt-4o-mini-tts`, `tts-1` and `tts-1-hd` while Commands is OpenAI's are read as absent ([why](desktop/voice.md#where-the-voice-comes-from)) |
+| `voice.read_aloud.voice` | string | absent: `alloy` | any voice the server offers |
 | `voice.transcription.backend` | string | `"local"` | `"local"` (no key; the endpoint must be on this machine), `"remote"` |
 | `voice.transcription.endpoint` | URL | `http://127.0.0.1:18000/v1/audio/transcriptions` for `local`, `https://api.openai.com/v1/audio/transcriptions` for `remote` | any URL; a `local` backend refuses one that is not a loopback address |
-| `voice.transcription.model` | string | `Systran/faster-whisper-tiny.en` for `local`, `whisper-1` for `remote` | |
+| `voice.transcription.model` | string | `Systran/faster-whisper-tiny.en` for `local`, `gpt-transcribe` for `remote` | `whisper-1` at OpenAI's endpoint is read as `gpt-transcribe` ([why](desktop/voice.md#settings--voice)) |
 | `voice.transcription.language` | string | `"en"` | `"auto"` (the Speech service detects the language), or the two-letter code of a language the [Language](desktop/voice.md#settings--voice) row offers, such as `"de"` or `"sr"`; an unrecognised value means `"en"` |
 | `voice.intent.backend` | string | `"openai_compatible"` | `"openai_compatible"`, `"anthropic"` |
 | `voice.intent.endpoint` | URL | `https://api.openai.com/v1/chat/completions` for `openai_compatible`, `https://api.anthropic.com/v1/messages` for `anthropic` | |
-| `voice.intent.model` | string | `gpt-5-mini` for `openai_compatible`, `claude-haiku-4-5` for `anthropic` | |
+| `voice.intent.model` | string | `gpt-6-luna` for `openai_compatible`, `claude-haiku-4-5` for `anthropic` | `gpt-5-mini` at OpenAI's endpoint is read as `gpt-6-luna` ([why](desktop/voice.md#settings--voice)) |
 | `voice.intent.max_tokens` | integer | `4096` | `64`–`32768` |
 
 The `voice` keys are absent until you change a voice setting; [Voice Control](desktop/voice.md) explains them. An omitted endpoint or model takes the value for the backend you chose. The app does not write API keys to this file; it keeps them in the operating system's keychain. The list of remote daemons is not in this file either: it is `remotes.toml`, shared with the CLI, and the app moves any `[[endpoints.remote]]` rows written by an older version there the first time it loads the file.

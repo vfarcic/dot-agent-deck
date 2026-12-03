@@ -306,6 +306,39 @@ export function isIssueUrl(value: string): boolean {
   return /^\/[^/]+\/[^/]+\/issues\/[1-9][0-9]*\/?$/.test(url.pathname);
 }
 
+/**
+ * Issue #2616 — whether `value` is the page of one commit on github.com, as the
+ * deck builds the address of a default branch's CI: exactly
+ * `https://github.com/<owner>/<repo>/commit/<7 to 64 lowercase hex digits>`,
+ * with no other segment, no query, no fragment, no login and no port other
+ * than the default. The owner and repository follow GitHub's own ASCII
+ * grammar (`github_names::is_github_owner` / `is_github_repo_name`), and the
+ * address must already be in the form URL parsing would leave it, apart from
+ * the host's case and an explicit `:443`: an encoded slash, a non-ASCII
+ * name, a dot segment or a backslash is refused rather than normalised into
+ * a different page (audit of issue #2616, finding S4). The same rule as
+ * `pr_browser::is_commit_url`; `commitUrlCases.json` is the matrix both are
+ * tested against.
+ */
+export function isCommitUrl(value: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "https:" || url.hostname.toLowerCase() !== "github.com" || url.port !== "" || url.username !== "" || url.password !== "") return false;
+  if (url.search !== "" || url.hash !== "" || value.includes("?") || value.includes("#")) return false;
+  // The address as written, not as parsing repaired it: only the scheme's and
+  // host's case and a default port may differ from what parsing kept.
+  const written = /^https:\/\/github\.com(?::443)?(\/[^\\]*)$/i.exec(value);
+  if (written === null || written[1] !== url.pathname) return false;
+  const path = /^\/([A-Za-z0-9-]{1,39})\/([A-Za-z0-9._-]{1,100})\/commit\/[0-9a-f]{7,64}$/.exec(url.pathname);
+  if (path === null) return false;
+  const [, owner, repo] = path;
+  return !owner.startsWith("-") && repo !== "." && repo !== "..";
+}
+
 /** The address a checked reference opens, when it is a github.com pull request or issue page. */
 export function referenceUrl(ref: Pick<AgentCardCheckedRef, "url">): string | undefined {
   return ref.url !== undefined && (isPullRequestUrl(ref.url) || isIssueUrl(ref.url)) ? ref.url : undefined;
@@ -359,8 +392,8 @@ export function referenceView(ref: AgentCardCheckedRef): ReferenceView {
 }
 
 /**
- * Issue #2418 review — one reported reference in words, for the card
- * overlay's list of every reference: what the deck's check found (a pull
+ * Issue #2418 review — one reported reference in words, for the agent
+ * pane's Card tab's list of every reference: what the deck's check found (a pull
  * request's state, review and CI, an issue's state, and the title GitHub
  * gave), how fresh that check is, or why there is no check yet or at all; and
  * what the agent wrote. Agent-written and GitHub-supplied text is returned as
@@ -401,8 +434,8 @@ export interface IssueLabelView {
  * issue, and the most characters of a label's name: the daemon's own caps
  * (`MAX_LABELS`, `MAX_LABEL_NAME_CHARS` in `src/reference_check.rs`).
  */
-export const MAX_ISSUE_LABELS = 20;
-export const MAX_ISSUE_LABEL_NAME_CHARS = 50;
+const MAX_ISSUE_LABELS = 20;
+const MAX_ISSUE_LABEL_NAME_CHARS = 50;
 /** How many entries of a `labels` array are looked at, unusable ones included, before the rest are ignored. */
 const MAX_ISSUE_LABEL_ENTRIES_SCANNED = MAX_ISSUE_LABELS * 5;
 
@@ -419,7 +452,19 @@ const MAX_ISSUE_LABEL_ENTRIES_SCANNED = MAX_ISSUE_LABELS * 5;
  * read.
  */
 export function issueLabels(ref: AgentCardCheckedRef): IssueLabelView[] {
-  if (ref.kind !== "issue" || ref.result.status !== "checked") return [];
+  if (ref.kind !== "issue") return [];
+  return checkedRefLabels(ref);
+}
+
+/**
+ * PRD #2557 (review of 2026-11-28, finding 5) — a checked pull request's or
+ * issue's labels, bounded and validated exactly as {@link issueLabels}. The
+ * Fleet view draws them beside a DeckRef, where a pull request's labels say
+ * why the deck reads it as needing a person (`needs-human-eye`); the cards
+ * keep {@link issueLabels}, which draws an issue's only.
+ */
+export function checkedRefLabels(ref: AgentCardCheckedRef): IssueLabelView[] {
+  if ((ref.kind !== "issue" && ref.kind !== "pull_request") || ref.result.status !== "checked") return [];
   const labels = (ref.result as { labels?: unknown }).labels;
   if (!Array.isArray(labels)) return [];
   const kept: IssueLabelView[] = [];
@@ -444,4 +489,21 @@ function cutLabelName(name: string): string {
   const start = name.length - name.trimStart().length;
   const head = name.slice(start, start + MAX_ISSUE_LABEL_NAME_CHARS * 4);
   return Array.from(head).slice(0, MAX_ISSUE_LABEL_NAME_CHARS).join("").trimEnd();
+}
+
+/**
+ * PR #2491 decision 2026-11-25 — Needs you only in the Table view: the cards
+ * whose rows it keeps, by placed key — the cards the daemon marked as needing
+ * the user and every card above them in their daemon's tree, so a row that
+ * needs the user is shown with the rows of the agents it sits under. The same
+ * path the Cards view keeps bright ({@link needsYouPath}); `cards` is every
+ * card on screen across the daemons, and each daemon's tree is built apart.
+ */
+export function needsYouRowKeys(cards: readonly PlacedCard[], treeFor: (deckId: string) => boolean): Set<string> {
+  const kept = new Set<string>();
+  const deckIds = [...new Set(cards.map((card) => card.deckId))];
+  for (const deckId of deckIds) {
+    for (const key of needsYouPath(cardTree(cards.filter((card) => card.deckId === deckId), treeFor(deckId))).path) kept.add(key);
+  }
+  return kept;
 }

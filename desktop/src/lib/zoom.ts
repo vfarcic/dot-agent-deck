@@ -155,8 +155,8 @@ const CODES_RESET = new Set(["Numpad0"]);
  * **`Cmd` on macOS, `Ctrl` elsewhere is deliberately not distinguished** —
  * either modifier is accepted on every platform. Reading the platform to pick
  * one buys nothing (no other app binds `Ctrl -` on macOS or `Cmd -` on Linux,
- * so there is nothing to collide with) and costs a `navigator` sniff that
- * `lib/platform.ts` shows is never exact. `Alt` is excluded because
+ * so there is nothing to collide with) and costs a `navigator` sniff, which is
+ * never exact. `Alt` is excluded because
  * `Alt Cmd -` and friends belong to the OS on macOS.
  */
 export function zoomIntentFromKey(event: ZoomKeyEvent): ZoomIntent | undefined {

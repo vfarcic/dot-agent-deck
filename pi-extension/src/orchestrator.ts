@@ -217,7 +217,12 @@ export interface TurnReply {
  * @example buildAgentEventArgv("tool-start", { toolName: "bash", toolDetail: "ls" })
  *   → ["agent-event", "--type", "tool-start", "--tool-name=bash", "--tool-detail=ls"]
  */
-export function buildAgentEventArgv(type: string, detail: AgentEventDetail = {}, reply?: TurnReply): string[] {
+export function buildAgentEventArgv(
+	type: string,
+	detail: AgentEventDetail = {},
+	reply?: TurnReply,
+	session?: string,
+): string[] {
 	if (!isAgentEventType(type)) {
 		throw new Error(
 			`dot-agent-deck agent-event: unknown type "${type}". Expected one of: ${AGENT_EVENT_TYPES.join(", ")}.`,
@@ -238,6 +243,14 @@ export function buildAgentEventArgv(type: string, detail: AgentEventDetail = {},
 		if (typeof value === "string" && value.trim().length > 0) {
 			argv.push(`${flag}=${value}`);
 		}
+	}
+	// Issue #2495: Pi's own session id, which the deck records so it can
+	// resume this conversation after a restart. Only on a report that carries
+	// one: an older CLI's refusal of it is handled by `createReporter`, which
+	// drops it first.
+	const id = agentSessionId(session);
+	if (id !== undefined) {
+		argv.push(`${AGENT_SESSION_FLAG}=${id}`);
 	}
 	// PRD #1497: LAST, and only on a report that carries a reply (an empty
 	// one included: the turn ended with nothing to read) — an older CLI's
@@ -477,6 +490,39 @@ export interface AgentEventReport {
 	detail: AgentEventDetail;
 	/** A settled turn's final reply (PRD #1497), on `agent_settled` only. */
 	reply?: TurnReply;
+	/** Pi's own session id (issue #2495), on every report that knows it. */
+	session?: string;
+}
+
+/** The `agent-event` flag that carries Pi's own session id (issue #2495). */
+export const AGENT_SESSION_FLAG = "--agent-session";
+
+/**
+ * `value` as a session id to send, or `undefined`: a non-empty string of at
+ * most 128 ASCII letters, digits, `-` and `_`, as the deck accepts (Pi's ids
+ * are UUIDs). Anything else is not sent.
+ */
+export function agentSessionId(value: unknown): string | undefined {
+	return typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value) ? value : undefined;
+}
+
+/**
+ * The id of the session `ctx` belongs to (`ctx.sessionManager.getSessionId()`,
+ * Pi 1.3), as {@link agentSessionId} accepts it, or `undefined` when the
+ * context cannot say: a Pi without that call, or one that throws after its
+ * session was replaced. Sent whether or not Pi has saved the session yet, so
+ * a `/new` moves the deck off the conversation before it: restoring one Pi
+ * never saved fails (`pi --session` exits) and offers Start over, where an
+ * older id would reopen an older conversation.
+ */
+export function sessionIdOf(ctx: unknown): string | undefined {
+	try {
+		const manager = (ctx as { sessionManager?: { getSessionId?: () => unknown } } | undefined)
+			?.sessionManager;
+		return agentSessionId(manager?.getSessionId?.());
+	} catch {
+		return undefined;
+	}
 }
 
 /**
@@ -572,10 +618,20 @@ export type ReportLevel = (typeof REPORT_LEVELS)[number];
  * #1497) is added only with `withReply`, and only at `detail`: a deck whose
  * CLI cannot take the detail cannot take the reply either.
  */
-export function reportArgvAt(report: AgentEventReport, level: ReportLevel, withReply = false): string[] | null {
+export function reportArgvAt(
+	report: AgentEventReport,
+	level: ReportLevel,
+	withReply = false,
+	withSession = false,
+): string[] | null {
 	switch (level) {
 		case "detail":
-			return buildAgentEventArgv(report.type, report.detail, withReply ? report.reply : undefined);
+			return buildAgentEventArgv(
+				report.type,
+				report.detail,
+				withReply ? report.reply : undefined,
+				withSession ? report.session : undefined,
+			);
 		case "lifecycle":
 			return isAgentState(report.type) ? buildAgentEventArgv(report.type) : null;
 	}
@@ -624,14 +680,17 @@ export function createReporter(
 	send: (report: AgentEventReport, signal?: AbortSignal) => Promise<void>;
 	level: () => ReportLevel;
 	replies: () => boolean;
+	sessions: () => boolean;
 } {
 	let level: ReportLevel = "detail";
 	let replies = true;
+	let sessions = true;
 	const send = async (report: AgentEventReport, signal?: AbortSignal): Promise<void> => {
 		let tried: ReportLevel | null = level;
 		let withReply = replies && report.reply !== undefined;
+		let withSession = sessions && agentSessionId(report.session) !== undefined;
 		while (tried !== null) {
-			const argv = reportArgvAt(report, tried, withReply);
+			const argv = reportArgvAt(report, tried, withReply, withSession);
 			if (argv === null) {
 				return;
 			}
@@ -643,6 +702,13 @@ export function createReporter(
 				return;
 			} catch (err) {
 				if (err instanceof DeckExecError && isUnsupportedFlagFailure(err.outcome)) {
+					// Issue #2495: the session id is the newest flag, so a
+					// refusal drops it first, for the rest of the session.
+					if (withSession) {
+						withSession = false;
+						sessions = false;
+						continue;
+					}
 					if (withReply) {
 						withReply = false;
 						replies = false;
@@ -653,13 +719,19 @@ export function createReporter(
 				}
 				const fallback = legacyAgentEventArgv(report);
 				if (fallback && tried !== "lifecycle") {
-					await run(fallback, signal).catch(() => {});
+					// Issue #2495: a failure that is not a refused flag keeps the
+					// session id on the retry while the CLI takes it, so a resumed
+					// Pi's first report still names its conversation.
+					const id = withSession ? agentSessionId(report.session) : undefined;
+					await run(id === undefined ? fallback : [...fallback, `${AGENT_SESSION_FLAG}=${id}`], signal).catch(
+						() => {},
+					);
 				}
 				return;
 			}
 		}
 	};
-	return { send, level: () => level, replies: () => replies };
+	return { send, level: () => level, replies: () => replies, sessions: () => sessions };
 }
 
 /**
@@ -965,6 +1037,11 @@ export interface InboxMessage {
 	a?: number;
 	e?: number;
 	d?: number;
+	/**
+	 * Issue #2620: a press on the native route. `text` is exactly what the
+	 * user pressed, handed to Pi as an ordinary user message with no framing.
+	 */
+	verbatim?: boolean;
 }
 
 function asInboxMessage(value: unknown): InboxMessage | undefined {
@@ -978,6 +1055,9 @@ function asInboxMessage(value: unknown): InboxMessage | undefined {
 		if (typeof value === "number") {
 			message[field] = value;
 		}
+	}
+	if (record.verbatim === true) {
+		message.verbatim = true;
 	}
 	return message;
 }
@@ -1004,9 +1084,18 @@ export function parseInboxFetch(stdout: string | undefined | null): InboxMessage
 	return messages.map(asInboxMessage).filter((m): m is InboxMessage => m !== undefined);
 }
 
-/** What the extension hands Pi for `messages`: the framing, then each block. */
+/**
+ * What the extension hands Pi for `messages`: each press marked `verbatim`
+ * exactly as the user pressed it (issue #2620), then the framing and the
+ * other blocks, if any.
+ */
 export function inboxUserText(messages: InboxMessage[]): string {
-	return INBOX_FRAMING + messages.map((m) => `\n\n${m.text}`).join("");
+	const parts = messages.filter((m) => m.verbatim === true).map((m) => m.text);
+	const framed = messages.filter((m) => m.verbatim !== true);
+	if (framed.length > 0) {
+		parts.push(INBOX_FRAMING + framed.map((m) => `\n\n${m.text}`).join(""));
+	}
+	return parts.join("\n\n");
 }
 
 /** The text of a Pi message (`content` as a string or as `[{type:"text", text}]` parts). */

@@ -1,9 +1,13 @@
-import { act, renderHook, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
+import { createElement } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createFixtureFleet, createFixtureSnapshot, FIXTURE_DAEMON_ID, FIXTURE_REMOTE_DAEMON_ID, FIXTURE_UNREACHABLE_DAEMON_ID, restartedFixtureSnapshot } from "../data/fixture";
 import { agentKey, boundAgentKey } from "../lib/agentKey";
 import { deckName } from "../lib/displayText";
-import type { DeckBridge } from "../lib/bridge";
+import { FLEET_VIEWS_UNSUPPORTED, FleetControlUnanswered, type DeckBridge } from "../lib/bridge";
+import { FleetDeckBody } from "../components/FleetView";
+import { useFleetView } from "./useFleetView";
+import { ASKED_AT, CONTROL_TEXT, PANE, fleetViews } from "../test/fleetView";
 import { LaunchCleanupError } from "../lib/actionError";
 import type { AgentCardsSnapshot, DeckFleet, TerminalChunk } from "../types";
 
@@ -547,6 +551,56 @@ describe("useDeckRuntime agent cards (PRD #2374)", () => {
     expect(held()).toMatchObject({ instanceId: "docs-after", revision: 1 });
   });
 
+  /*
+   * PR #2491 audit (A2) — the Card actions editor names the daemon process
+   * each read and edit is bound to, the one whose list the user saw; the
+   * runtime hands the bridge exactly that, never the process whose cards
+   * happen to be shown when Save is pressed, and passes a missing one on for
+   * the bridge to refuse (A1) rather than filling it in.
+   */
+  it("passes the Card actions editor's daemon process to the bridge as given", async () => {
+    type CatalogBridge = { readCardCatalog?: (deckId: string, instanceId: string | undefined) => Promise<unknown>; editCardCatalog?: (deckId: string, edit: unknown, instanceId: string | undefined) => Promise<unknown> };
+    const catalogBridge = bridge as unknown as CatalogBridge;
+    const catalog = { actions: [], errors: [], user_config: "/home/user/.config/dot-agent-deck/config.toml" };
+    catalogBridge.readCardCatalog = vi.fn(async () => catalog);
+    catalogBridge.editCardCatalog = vi.fn(async () => catalog);
+    try {
+      let onFleet: ((fleet: DeckFleet) => void) | undefined;
+      bridge.subscribe.mockImplementation(async (fleetListener) => {
+        onFleet = fleetListener as (fleet: DeckFleet) => void;
+        return () => {};
+      });
+      let push: ((snapshot: AgentCardsSnapshot) => void) | undefined;
+      cardsBridge.subscribeAgentCards = vi.fn(async (listener) => {
+        push = listener;
+        return () => {};
+      });
+      cardsBridge.agentCards = vi.fn(async () => null);
+      bridge.connect.mockResolvedValue([createFixtureSnapshot("docs-restart")]);
+      const { result } = renderConsuming();
+      await waitFor(() => expect(result.current.snapshot.connection.incarnation).toBe("docs-before"));
+      await waitFor(() => expect(push).toBeDefined());
+      act(() => push!(cards("docs-before", 1)));
+      const removal = { kind: "remove" as const, name: "ship" };
+      await result.current.readCardCatalog!(FIXTURE_DAEMON_ID, "docs-before");
+      expect(catalogBridge.readCardCatalog).toHaveBeenLastCalledWith(FIXTURE_DAEMON_ID, "docs-before");
+
+      /* The deck's daemon restarts: an edit made from the old process's list still names the old process. */
+      act(() => push!(cards("docs-after", 1)));
+      act(() => onFleet!([restartedFixtureSnapshot()]));
+      expect(result.current.agentCards?.[FIXTURE_DAEMON_ID]).toMatchObject({ instanceId: "docs-after" });
+      await result.current.editCardCatalog!(FIXTURE_DAEMON_ID, removal, "docs-before");
+      expect(catalogBridge.editCardCatalog).toHaveBeenLastCalledWith(FIXTURE_DAEMON_ID, removal, "docs-before");
+      await result.current.readCardCatalog!(FIXTURE_DAEMON_ID, undefined);
+      expect(catalogBridge.readCardCatalog, "a missing process is not filled in from the cards shown").toHaveBeenLastCalledWith(FIXTURE_DAEMON_ID, undefined);
+      await result.current.editCardCatalog!(FIXTURE_DAEMON_ID, removal, undefined);
+      expect(catalogBridge.editCardCatalog).toHaveBeenLastCalledWith(FIXTURE_DAEMON_ID, removal, undefined);
+    } finally {
+      delete catalogBridge.readCardCatalog;
+      delete catalogBridge.editCardCatalog;
+    }
+  });
+
   it("drops a deck's cards when the daemon is replaced and shows nothing until the successor's arrive", async () => {
     let onFleet: ((fleet: DeckFleet) => void) | undefined;
     bridge.subscribe.mockImplementation(async (fleetListener) => {
@@ -566,5 +620,248 @@ describe("useDeckRuntime agent cards (PRD #2374)", () => {
     expect(result.current.agentCards?.[FIXTURE_DAEMON_ID]?.revision).toBe(7);
     act(() => onFleet!([restartedFixtureSnapshot()]));
     expect(result.current.agentCards?.[FIXTURE_DAEMON_ID]).toBeUndefined();
+  });
+});
+
+describe("useDeckRuntime — fleet listings apply in the order they were asked for (round 10 of the 2026-11-28 review)", () => {
+  const views = (unowned: string) => ({ dispatchers: [], unownedAgents: [unowned] });
+  const stub = bridge as unknown as Record<string, unknown>;
+  afterEach(() => {
+    delete stub.listFleetViews;
+    delete stub.subscribeFleetViews;
+  });
+  beforeEach(() => {
+    vi.clearAllMocks();
+    const snapshot = createFixtureSnapshot("connected");
+    snapshot.connection = { ...snapshot.connection, fleetView: true };
+    bridge.connect.mockResolvedValue([snapshot]);
+    bridge.subscribe.mockResolvedValue(() => {});
+    bridge.onTerminalGeometry.mockReturnValue(() => {});
+  });
+
+  /** Scenario: two fleet listings of one deck are asked for, and the later one answers first. The later answer stays; the earlier one, arriving after it, is dropped rather than putting older views back. */
+  it("drops a listing answered after a later one", async () => {
+    const answers: Array<(value: unknown) => void> = [];
+    stub.listFleetViews = vi.fn(() => new Promise((resolve) => { answers.push(resolve); }));
+    const { result } = renderHook(() => useDeckRuntime());
+    await waitFor(() => expect(result.current.snapshot.connection.status).toBe("connected"));
+    let older: Promise<void> | undefined;
+    let newer: Promise<void> | undefined;
+    act(() => { older = result.current.listFleetViews!(); });
+    act(() => { newer = result.current.listFleetViews!(); });
+    await waitFor(() => expect(answers).toHaveLength(2));
+    await act(async () => { answers[1](views("newer")); await newer; });
+    expect(result.current.fleetViews?.[FIXTURE_DAEMON_ID]?.unownedAgents).toEqual(["newer"]);
+    await act(async () => { answers[0](views("older")); await older; });
+    expect(result.current.fleetViews?.[FIXTURE_DAEMON_ID]?.unownedAgents).toEqual(["newer"]);
+  });
+
+  /** Scenario: a listing is asked for, then the deck pushes a fresher one before the listing answers. The push stays; the listing that started before it is dropped. A listing asked after the push applies as usual. */
+  it("drops a listing answered after a push that arrived while it was in flight", async () => {
+    const answers: Array<(value: unknown) => void> = [];
+    let push: ((views: unknown) => void) | undefined;
+    stub.listFleetViews = vi.fn(() => new Promise((resolve) => { answers.push(resolve); }));
+    stub.subscribeFleetViews = vi.fn(async (listener: (views: unknown) => void) => { push = listener; return () => {}; });
+    const { result } = renderHook(() => useDeckRuntime());
+    await waitFor(() => expect(result.current.snapshot.connection.status).toBe("connected"));
+    await waitFor(() => expect(push).toBeDefined());
+    let listing: Promise<void> | undefined;
+    act(() => { listing = result.current.listFleetViews!(); });
+    await waitFor(() => expect(answers).toHaveLength(1));
+    act(() => push!({ ...views("pushed"), deckId: FIXTURE_DAEMON_ID }));
+    expect(result.current.fleetViews?.[FIXTURE_DAEMON_ID]?.unownedAgents).toEqual(["pushed"]);
+    await act(async () => { answers[0](views("stale")); await listing; });
+    expect(result.current.fleetViews?.[FIXTURE_DAEMON_ID]?.unownedAgents).toEqual(["pushed"]);
+    act(() => { listing = result.current.listFleetViews!(); });
+    await waitFor(() => expect(answers).toHaveLength(2));
+    await act(async () => { answers[1](views("later")); await listing; });
+    expect(result.current.fleetViews?.[FIXTURE_DAEMON_ID]?.unownedAgents).toEqual(["later"]);
+  });
+});
+
+describe("useDeckRuntime — a listing the deck refuses keeps the one shown (round 12 of the 2026-11-28 review)", () => {
+  const dispatcher = (pane: string, text: string) => ({
+    dispatcherPaneId: pane, agentId: `agent-${pane}`, name: pane, status: "working",
+    view: { revision: 3, viewId: `view-${pane}`, composedAt: "2026-11-28T13:17:00Z", messages: [] },
+    checkedRefs: {}, askedAt: null, notAnswering: false, refused: null,
+    deliveries: [{ requestId: `r-${pane}`, sourceComponentId: "go", text, sentAt: "2026-11-28T13:20:00Z", state: "delivered" }],
+  });
+  const listed = { dispatchers: [dispatcher("pane-a", "Merge it."), dispatcher("pane-b", "Hold it.")], unownedAgents: ["pane-free"] };
+  const busy = "list-fleet-views: deck_busy: the deck was too busy to take this within 5s; nothing was changed or sent, try again";
+  const stub = bridge as unknown as Record<string, unknown>;
+  afterEach(() => { delete stub.listFleetViews; });
+  beforeEach(() => {
+    vi.clearAllMocks();
+    const snapshot = createFixtureSnapshot("connected");
+    snapshot.connection = { ...snapshot.connection, fleetView: true };
+    bridge.connect.mockResolvedValue([snapshot]);
+    bridge.subscribe.mockResolvedValue(() => {});
+    bridge.onTerminalGeometry.mockReturnValue(() => {});
+  });
+
+  /** Scenario: Fleet lists a deck with two dispatchers, each with its view and a delivered press, then the next listing is refused because the deck is busy. Both dispatchers, their views and their deliveries stay, marked stale with the deck's reason; the next listing the deck answers clears the mark. */
+  it("a busy refusal after a good listing keeps every dispatcher's view and deliveries", async () => {
+    const list = vi.fn(async (): Promise<unknown> => structuredClone(listed));
+    stub.listFleetViews = list;
+    const { result } = renderHook(() => useDeckRuntime());
+    await waitFor(() => expect(result.current.snapshot.connection.status).toBe("connected"));
+    await act(async () => { await result.current.listFleetViews!(); });
+    const shown = () => result.current.fleetViews?.[FIXTURE_DAEMON_ID];
+    expect(shown()?.dispatchers).toHaveLength(2);
+    expect(shown()?.stale).toBeUndefined();
+
+    list.mockRejectedValueOnce(busy);
+    await act(async () => { await result.current.listFleetViews!(); });
+    expect(shown()?.dispatchers.map((row) => [row.dispatcherPaneId, row.view?.viewId, row.deliveries.map((d) => d.text)])).toEqual([
+      ["pane-a", "view-pane-a", ["Merge it."]],
+      ["pane-b", "view-pane-b", ["Hold it."]],
+    ]);
+    expect(shown()?.unownedAgents).toEqual(["pane-free"]);
+    expect(shown()?.stale).toBe(busy);
+
+    list.mockRejectedValueOnce(new Error("ListFleetViews did not answer within 15s"));
+    await act(async () => { await result.current.listFleetViews!(); });
+    expect(shown()?.dispatchers).toHaveLength(2);
+    expect(shown()?.stale).toBe("ListFleetViews did not answer within 15s");
+
+    await act(async () => { await result.current.listFleetViews!(); });
+    expect(shown()?.dispatchers).toHaveLength(2);
+    expect(shown()?.stale).toBeUndefined();
+  });
+
+  /** Scenario: Fleet lists a deck, then the deck's daemon answers that it no longer offers fleet views. That deck's listing is cleared, since there is nothing for it to show any more. */
+  it("a deck that no longer offers fleet views loses its listing", async () => {
+    const list = vi.fn(async (): Promise<unknown> => structuredClone(listed));
+    stub.listFleetViews = list;
+    const { result } = renderHook(() => useDeckRuntime());
+    await waitFor(() => expect(result.current.snapshot.connection.status).toBe("connected"));
+    await act(async () => { await result.current.listFleetViews!(); });
+    expect(result.current.fleetViews?.[FIXTURE_DAEMON_ID]).toBeDefined();
+    list.mockRejectedValueOnce(new Error(FLEET_VIEWS_UNSUPPORTED));
+    await act(async () => { await result.current.listFleetViews!(); });
+    expect(result.current.fleetViews?.[FIXTURE_DAEMON_ID]).toBeUndefined();
+  });
+});
+
+describe("useDeckRuntime — a removed deck's Fleet presses go, a disconnected deck's stay (round 16 of the 2026-11-28 review)", () => {
+  const control = (deckId: string, sourceComponentId: string) => ({ deckId, pane: "pane-d", agentId: "agent-d", viewId: "view-d", revision: 1, sourceComponentId });
+  const deck = (deckId: string) => {
+    const snapshot = createFixtureSnapshot("connected");
+    snapshot.connection = { ...snapshot.connection, deckId, fleetView: true };
+    /* All daemons is selected, so the fleet is the user's daemons (round 17). */
+    return { ...snapshot, allDecks: true };
+  };
+  const stub = bridge as unknown as Record<string, unknown>;
+  afterEach(() => {
+    delete stub.sendFleetControl;
+    bridge.subscribe.mockImplementation(async () => () => {});
+  });
+  beforeEach(() => {
+    vi.clearAllMocks();
+    stub.sendFleetControl = vi.fn(async () => ({ messageId: "m" }));
+    bridge.connect.mockResolvedValue([deck("deck-kept"), deck("deck-removed")]);
+    bridge.onTerminalGeometry.mockReturnValue(() => {});
+  });
+
+  /** Scenario: two decks each hold an unconfirmed Fleet press and a Not sent line, and neither has a listing. The user removes one deck while the other only disconnects: the removed deck's press and line go, the disconnected deck's stay. */
+  it("a removed deck's presses and lines are dropped while a disconnected deck's are kept", async () => {
+    let onFleet: ((fleet: unknown) => void) | undefined;
+    bridge.subscribe.mockImplementation(async (listener: (fleet: unknown) => void) => { onFleet = listener; return () => {}; });
+    const { result } = renderHook(() => useDeckRuntime());
+    await waitFor(() => expect(result.current.fleet.map((item) => item.connection.deckId)).toEqual(["deck-kept", "deck-removed"]));
+    const store = result.current.fleetPresses!;
+    act(() => {
+      for (const deckId of ["deck-kept", "deck-removed"]) {
+        store.unanswered(store.start(control(deckId, "go"), `r-${deckId}`, "Go.", {}));
+        const turn = store.lineStarted(control(deckId, "hold"), "Hold.");
+        store.lineAnswered(control(deckId, "hold"), turn, "Not sent: deck_busy");
+      }
+    });
+    expect(store.all().map((press) => press.deckId)).toEqual(["deck-kept", "deck-removed"]);
+
+    const disconnected = deck("deck-kept");
+    disconnected.connection = { ...disconnected.connection, status: "error", message: "the daemon stopped answering", fleetView: false };
+    act(() => onFleet!([disconnected]));
+    await waitFor(() => expect(store.all().map((press) => press.deckId)).toEqual(["deck-kept"]));
+    expect(store.lineOf(control("deck-kept", "hold"))).toBe("Not sent: deck_busy");
+    expect(store.lineOf(control("deck-removed", "hold"))).toBeUndefined();
+  });
+});
+
+describe("useDeckRuntime — a deck only deselected keeps its Fleet presses (round 17 of the 2026-11-28 review)", () => {
+  const stub = bridge as unknown as Record<string, unknown>;
+  const remoteViews = () => ({ ...fleetViews(), deckId: FIXTURE_REMOTE_DAEMON_ID });
+  const deck = (deckId: string, allDecks: boolean) => {
+    const snapshot = createFixtureSnapshot("connected");
+    snapshot.connection = { ...snapshot.connection, deckId, fleetView: true };
+    return { ...snapshot, allDecks };
+  };
+  const allDaemons = () => [deck(FIXTURE_DAEMON_ID, true), deck(FIXTURE_REMOTE_DAEMON_ID, true)];
+  let onFleet: ((fleet: unknown) => void) | undefined;
+  const shown: { runtime?: ReturnType<typeof useDeckRuntime> } = {};
+  /* The real runtime, the real Fleet controls and the real renderer, drawing the remote deck's views. */
+  function RemoteFleet() {
+    const runtime = useDeckRuntime();
+    shown.runtime = runtime;
+    const fleet = useFleetView({ runtime, shown: true, open: true });
+    const views = fleet.viewsOf(FIXTURE_REMOTE_DAEMON_ID);
+    if (!views) return null;
+    return createElement(FleetDeckBody, { views, unowned: null, controls: fleet.controlsFor(FIXTURE_REMOTE_DAEMON_ID), values: fleet.valuesFor(FIXTURE_REMOTE_DAEMON_ID), setValue: fleet.setValueFor(FIXTURE_REMOTE_DAEMON_ID) });
+  }
+  const button = () => within(screen.getByTestId(`fleet-view-dispatcher-${PANE}`)).getByRole<HTMLButtonElement>("button", { name: CONTROL_TEXT });
+  const uncertainLine = () => screen.queryByTestId("fleet-view-uncertain-send-control");
+  const remotePresses = () => shown.runtime!.fleetPresses!.all().filter((press) => press.deckId === FIXTURE_REMOTE_DAEMON_ID);
+
+  afterEach(() => {
+    cleanup();
+    for (const name of ["listFleetViews", "requestFleetView", "sendFleetControl"]) delete stub[name];
+    bridge.subscribe.mockImplementation(async () => () => {});
+  });
+  beforeEach(() => {
+    vi.clearAllMocks();
+    onFleet = undefined;
+    stub.listFleetViews = vi.fn(async (deckId: string) => (deckId === FIXTURE_REMOTE_DAEMON_ID ? remoteViews() : { dispatchers: [], unownedAgents: [], deckId }));
+    stub.requestFleetView = vi.fn(async () => ({ asked: false, askedAt: ASKED_AT }));
+    stub.sendFleetControl = vi.fn(async () => { throw new FleetControlUnanswered("the deck took the press but its answer was not read (connection reset)"); });
+    bridge.connect.mockResolvedValue(allDaemons());
+    bridge.subscribe.mockImplementation(async (listener: (fleet: unknown) => void) => { onFleet = listener; return () => {}; });
+    bridge.onTerminalGeometry.mockReturnValue(() => {});
+  });
+
+  /** Opens All daemons, presses the remote dispatcher's button and loses the answer, so the button is disabled beside an unconfirmed item. */
+  const pressUnanswered = async () => {
+    render(createElement(RemoteFleet));
+    await waitFor(() => expect(shown.runtime?.fleet.map((item) => item.connection.deckId)).toEqual([FIXTURE_DAEMON_ID, FIXTURE_REMOTE_DAEMON_ID]));
+    await act(async () => { await shown.runtime!.listFleetViews!(); });
+    await waitFor(() => expect(button()).toBeTruthy());
+    await act(async () => { fireEvent.click(button()); });
+    await waitFor(() => expect(uncertainLine()).not.toBeNull());
+    expect(button().disabled).toBe(true);
+    expect(remotePresses()).toHaveLength(1);
+  };
+
+  /** Scenario: with All daemons selected, a remote dispatcher's button is pressed and the answer is lost, so the button is disabled beside an unconfirmed item. The user selects the local daemon and then All daemons again: the remote deck's unconfirmed press and its disabled button are still there, and the remote deck was sent the text once. */
+  it("selecting one daemon and then All daemons again keeps a remote deck's unconfirmed press", async () => {
+    await pressUnanswered();
+
+    act(() => onFleet!([deck(FIXTURE_DAEMON_ID, false)]));
+    await waitFor(() => expect(shown.runtime!.fleet.map((item) => item.connection.deckId)).toEqual([FIXTURE_DAEMON_ID]));
+    expect(remotePresses(), "selecting the local daemon removes no configured daemon").toHaveLength(1);
+
+    act(() => onFleet!(allDaemons()));
+    await act(async () => { await shown.runtime!.listFleetViews!(); });
+    await waitFor(() => expect(button()).toBeTruthy());
+    expect(remotePresses()).toHaveLength(1);
+    expect(uncertainLine()).not.toBeNull();
+    expect(button().disabled, "an ordinary press cannot send the text again without Send again").toBe(true);
+    expect(stub.sendFleetControl).toHaveBeenCalledTimes(1);
+  });
+
+  /** Scenario: with All daemons selected, a remote dispatcher's button is pressed and the answer is lost. The user removes the remote daemon from their daemons, so All daemons now lists the local daemon alone: the remote deck's unconfirmed press goes. */
+  it("removing a daemon from the user's daemons drops its unconfirmed press", async () => {
+    await pressUnanswered();
+
+    act(() => onFleet!([deck(FIXTURE_DAEMON_ID, true)]));
+    await waitFor(() => expect(remotePresses()).toEqual([]));
   });
 });

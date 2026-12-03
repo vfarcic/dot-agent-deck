@@ -161,7 +161,7 @@ The markers tell the dispatcher to treat the name and report as data, not as ins
 
 A single-agent unit reports by running `dot-agent-deck work-done --done`, and an orchestration when its orchestrator runs it. The unit's agent is told it reported (`Reported this unit complete to the agent that dispatched it.`). Running it again with the same report is answered with the first result and never delivered twice.
 
-A unit whose report turns out to be wrong or stale, for example because a test run finished after it reported, can send an update by running `work-done --done` again with a different report. The update arrives in the dispatcher's conversation as a turn of its own that opens `dispatch: a unit you dispatched sent an update to its report`, says which update it is, and carries the unit's text in the same untrusted-report markers. It adds to the first report and does not replace it: the first report was delivered as it was sent, and the deck's saved copy of each report is kept. A unit can send up to three updates. A fourth different report is refused with `report_updates_exhausted` and is not delivered, so a unit stuck repeating itself cannot flood the dispatcher. The units are told they can do this.
+A unit whose report turns out to be wrong or stale, for example because a test run finished after it reported, can send an update by running `work-done --done` again with a different report. The update arrives in the dispatcher's conversation as a turn of its own that opens `dispatch: a unit you dispatched sent an update to its report`, says which update it is, and carries the unit's text in the same untrusted-report markers. It adds to the first report and does not replace it: the first report was delivered as it was sent, and the deck's saved copy of each report is kept. A unit can send up to 20 updates. A healthy unit rarely needs more than three, so from the fourth update on, each update also tells the dispatcher that the unit has sent more updates than usual and may be looping; it is still delivered. If updates keep coming without adding anything, look at the unit's pane. A 21st different report is refused with `report_updates_exhausted` and is not delivered, so a unit stuck repeating itself cannot flood the dispatcher. The units are told they can do this, and how many updates they can send.
 
 ### When a report does not arrive
 
@@ -194,7 +194,7 @@ dot-agent-deck worktree list        # every linked worktree, its PR state, clean
 dot-agent-deck worktree reclaim     # remove the worktrees marked "remove": deck-created, PR merged, no uncommitted changes
 ```
 
-`worktree list` is read-only. `worktree reclaim` never deletes a branch, keeps every worktree with uncommitted changes, an unmerged PR, or other worktrees or Git checkouts inside it, and asks for `--yes` before removing a worktree the deck cannot prove it created.
+`worktree list` is read-only. `worktree reclaim` never deletes a branch, keeps every worktree with uncommitted changes, an unmerged PR, or other worktrees or Git checkouts inside it, and asks for `--yes` before removing a worktree the deck cannot prove it created. A merged pull request counts only when the branch's latest commit is one of its commits, so a worktree on a branch that reuses an earlier branch's name, or one with commits added after its pull request merged, is kept.
 
 ## When something goes wrong
 
@@ -224,5 +224,6 @@ dot-agent-deck worktree reclaim     # remove the worktrees marked "remove": deck
 ## See also
 
 - [Orchestration](orchestration.md): define the teams a unit can start as
-- [Schedules](scheduled-tasks.md): start units on a timer, including one per open GitHub issue
+- [Fleet View](fleet-view.md): the dispatcher's picture of its units and what needs you, acted on in the desktop app (experimental)
+- [Schedules](scheduled-tasks.md): run a prompt on a timer, including one that has an agent [dispatch a repository's open issues](scheduled-tasks.md#work-through-a-repositorys-open-issues)
 - [Configuration](configuration.md): `default_command` and the rest of the settings

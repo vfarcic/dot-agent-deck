@@ -513,7 +513,7 @@ impl EndpointIdentity {
     /// said otherwise was wrong** (PRD #742 M8). It claimed the webview "keys
     /// `localStorage`-backed UI state on it"; every `localStorage` key the
     /// webview writes — the overview's column set, the workflow order, the
-    /// prompt library, the agent profiles, the fixture settings — is scoped by
+    /// agent profiles, the fixture settings — is scoped by
     /// runtime *mode* and by nothing else, and a reader who went looking for the
     /// per-deck key would not find one. The forward-looking reason is the real
     /// one: this is the identity a per-deck preference *would* be keyed on the
@@ -1012,8 +1012,7 @@ pub struct StartAgentOptions {
     /// `AttachRequest::StartAgent.seed`; the daemon posts it as the pane's
     /// first inbox message, bound to the agent it just spawned, for every
     /// agent type (PRD #1666 S5), and refuses the start when it cannot. The
-    /// TUI sets it for a built-in option's seed (schedule, issue dispatch,
-    /// dispatcher) and for an orchestration's Pi start role (`tab.rs`). `None`
+    /// TUI sets it for a built-in option's seed (schedule, dispatcher) and for an orchestration's Pi start role (`tab.rs`). `None`
     /// omits the field from the wire payload.
     pub seed: Option<String>,
 }
@@ -1261,6 +1260,42 @@ fn sanitize_record_tab_membership(rec: &mut AgentRecord) {
     }
 }
 
+/// A connection to a daemon that advertised the card-action editor, from
+/// [`DaemonClient::card_catalog_edit_connection`], on which nothing has been
+/// written yet. [`Self::send`] writes the one request it carries.
+pub struct CardCatalogEditConnection {
+    rd: TransportReadHalf,
+    wr: TransportWriteHalf,
+}
+
+impl CardCatalogEditConnection {
+    /// Write `edit` (or, with none, the read) and wait for the daemon's
+    /// answer. A refused edit is [`ClientError::Server`] with the daemon's
+    /// reason, nothing written; every other failure, from the request's first
+    /// byte on, is [`ClientError::Unanswered`]: an edit may have been written
+    /// whatever became of the reply.
+    pub async fn send(
+        mut self,
+        edit: Option<crate::card_catalog::CatalogActionEdit>,
+    ) -> Result<crate::card_catalog::EditableCardCatalog, ClientError> {
+        let resp = issue_command(
+            &mut self.rd,
+            &mut self.wr,
+            &AttachRequest::CardCatalogEdit { edit },
+        )
+        .await
+        .map_err(|error| ClientError::Unanswered(error.to_string()))?;
+        if !resp.ok {
+            return Err(ClientError::Server(
+                resp.error
+                    .unwrap_or_else(|| "card-catalog-edit failed".into()),
+            ));
+        }
+        resp.card_catalog_edit
+            .ok_or_else(|| ClientError::Unanswered("card-catalog-edit answered no catalog".into()))
+    }
+}
+
 // ---------------------------------------------------------------------------
 // PRD #819 M5: the client's reading of the daemon's advertised capability set.
 // ---------------------------------------------------------------------------
@@ -1411,7 +1446,7 @@ impl DaemonCapabilities {
 pub struct WorktreeClosePreview {
     /// The dispatched worktree the close would leave behind holding
     /// uncommitted work (or whose state could not be checked in time).
-    pub kept_worktree: Option<crate::issue_dispatch_run::KeptWorktree>,
+    pub kept_worktree: Option<crate::worktree::KeptWorktree>,
     /// The dispatched worktree the panes own, whatever its state. Only a
     /// daemon that advertises [`crate::daemon_protocol::CAP_KEEP_WORKTREE`]
     /// answers it.
@@ -1559,6 +1594,16 @@ pub struct AgentCardsAnswer {
     /// the list is in the tree's order. `false` for an older daemon, whose
     /// cards a client draws as roots with no roll-up.
     pub tree: bool,
+    /// Issue #2399: the daemon advertised
+    /// [`crate::daemon_protocol::CAP_AGENT_CARDS_BATCH`], so a client may offer
+    /// batch actions on these cards. `false` for an older daemon, which is
+    /// never sent a batch ([`DaemonClient::invoke_card_action_batch`]).
+    pub batch: bool,
+    /// Issue #2399 (PR #2491 scope extension): the daemon advertised
+    /// [`crate::daemon_protocol::CAP_AGENT_CARDS_CATALOG_EDIT`], so a client
+    /// may edit its card actions ([`DaemonClient::card_catalog_edit`]).
+    /// `false` for an older daemon, which is never sent the request.
+    pub catalog_edit: bool,
 }
 
 /// Issue #2418: the client side of the tree's gate. Against a daemon whose
@@ -1579,7 +1624,14 @@ pub fn tree_gate(
             entry.checked_refs.clear();
         }
     }
-    AgentCardsAnswer { list, tree }
+    let batch = capabilities.supports(crate::daemon_protocol::CAP_AGENT_CARDS_BATCH);
+    let catalog_edit = capabilities.supports(crate::daemon_protocol::CAP_AGENT_CARDS_CATALOG_EDIT);
+    AgentCardsAnswer {
+        list,
+        tree,
+        batch,
+        catalog_edit,
+    }
 }
 
 /// PRD #1790 stage 2 (verification finding A): an interrupted work request a
@@ -1601,6 +1653,9 @@ enum InterruptedAnswer {
     Answered {
         response: Box<AttachResponse>,
         instance: Option<String>,
+        /// PRD #1790 stage 3: whether the same `Hello` advertised
+        /// [`crate::daemon_protocol::CAP_RESTORE_AGENTS`].
+        restore_agents: bool,
     },
     Unsupported,
     OtherInstance,
@@ -2327,8 +2382,8 @@ impl DaemonClient {
     }
 
     /// Issue #1496 — [`Self::start_form_agent`] for a form start whose agent
-    /// is an authoring agent the CALLER seeds itself (the TUI's `schedule`,
-    /// `schedule: issues` and `dispatcher` options): the start carries `kind`
+    /// is an authoring agent the CALLER seeds itself (the TUI's `schedule`
+    /// and `dispatcher` options): the start carries `kind`
     /// as `client_seeded_kind`, so the daemon records it on the agent's
     /// [`crate::agent_pty::AgentRecord::authoring_kind`] and every client can
     /// say what kind of agent it is. `None` is [`Self::start_form_agent`].
@@ -2621,8 +2676,8 @@ impl DaemonClient {
     }
 
     /// PRD #1223 M7 — start an AUTHORING agent: the daemon composes `kind`'s
-    /// seed (the text the TUI's own `schedule` / `schedule: issues` /
-    /// `dispatcher` option types in, naming `opts.cwd`) and delivers it once the
+    /// seed (the text the TUI's own `schedule` / `dispatcher` option types
+    /// in, naming `opts.cwd`) and delivers it once the
     /// agent is ready. Answers the new agent's id.
     ///
     /// **Withholds unless the daemon advertises
@@ -3043,6 +3098,58 @@ impl DaemonClient {
         )
         .await?;
         project_trust_answer(resp, "approve-project-trust")
+    }
+
+    /// Issue #824 — write the `command` (and, when given, `agent`) of each of
+    /// `roles` into orchestration `orchestration` of the project config in
+    /// `path`, provided the file is still the bytes `expected_revision` names
+    /// (the [`crate::project_trust::ProjectTrustView::config_revision`] of the
+    /// view the caller read) and the orchestration's text is approved. Answers
+    /// the trust view of the new text, which reads `changed` until the caller
+    /// approves it with [`Self::approve_project_trust`] — or `None` when the
+    /// daemon wrote the file but could not read the new text back, which the
+    /// caller reads again with [`Self::project_trust_state`]. A refusal is an
+    /// `Err` whose message leads with the daemon's code; nothing was written.
+    ///
+    /// **Withholds unless the daemon advertises
+    /// [`crate::daemon_protocol::CAP_PROJECT_ROLE_COMMANDS`]**, answering
+    /// [`GatedQuery::Unsupported`] without sending anything: an older daemon
+    /// cannot write a project config.
+    pub async fn set_project_role_commands(
+        &self,
+        path: &str,
+        orchestration: &str,
+        expected_revision: &str,
+        roles: Vec<crate::project_config_write::RoleCommandEdit>,
+    ) -> Result<GatedQuery<Option<crate::project_trust::ProjectTrustView>>, ClientError> {
+        if !self
+            .capabilities()
+            .await?
+            .supports(crate::daemon_protocol::CAP_PROJECT_ROLE_COMMANDS)
+        {
+            return Ok(GatedQuery::Unsupported);
+        }
+        let (mut rd, mut wr) = self.admitted_connect().await?;
+        let resp = issue_command(
+            &mut rd,
+            &mut wr,
+            &AttachRequest::SetProjectRoleCommands {
+                path: path.to_string(),
+                orchestration: orchestration.to_string(),
+                expected_revision: expected_revision.to_string(),
+                roles,
+            },
+        )
+        .await?;
+        if !resp.ok {
+            return Err(ClientError::Server(
+                resp.error
+                    .unwrap_or_else(|| "set-project-role-commands failed".to_string()),
+            ));
+        }
+        // Issue #824 (Qodo): `ok` with no view is a write whose new text the
+        // daemon could not read back — written, not refused.
+        Ok(GatedQuery::Answered(resp.project_trust))
     }
 
     /// Issue #2330 — the daemon's pending in-deck approval requests, from one
@@ -3842,6 +3949,19 @@ impl DaemonClient {
         request: &AttachRequest,
         pinned_instance: Option<&str>,
     ) -> Result<InterruptedAnswer, ClientError> {
+        self.interrupted_work_needing(request, pinned_instance, None)
+            .await
+    }
+
+    /// [`Self::interrupted_work_on`], also withholding the request unless the
+    /// same `Hello` advertises `also` (PRD #1790 stage 3's
+    /// [`crate::daemon_protocol::CAP_RESTORE_AGENTS`]).
+    async fn interrupted_work_needing(
+        &self,
+        request: &AttachRequest,
+        pinned_instance: Option<&str>,
+        also: Option<&str>,
+    ) -> Result<InterruptedAnswer, ClientError> {
         // PR #2431 round 4 (Qodo): on a gated handle (the TUI's, the
         // desktop's) the `Hello` this request follows is the gate's own, so a
         // daemon on another protocol, one the handle's admission refuses, or
@@ -3881,6 +4001,7 @@ impl DaemonClient {
         };
         if !capabilities.supports(crate::daemon_protocol::CAP_INTERRUPTED_WORK)
             || !capabilities.supports(crate::daemon_protocol::CAP_HELLO_FOLLOW_ON)
+            || also.is_some_and(|cap| !capabilities.supports(cap))
         {
             return Ok(InterruptedAnswer::Unsupported);
         }
@@ -3889,8 +4010,13 @@ impl DaemonClient {
         {
             return Ok(InterruptedAnswer::OtherInstance);
         }
+        let restore_agents = capabilities.supports(crate::daemon_protocol::CAP_RESTORE_AGENTS);
         let response = Box::new(issue_command(&mut rd, &mut wr, request).await?);
-        Ok(InterruptedAnswer::Answered { response, instance })
+        Ok(InterruptedAnswer::Answered {
+            response,
+            instance,
+            restore_agents,
+        })
     }
 
     /// PRD #1790 stage 2 (verification finding A): [`Self::list_interrupted_work`],
@@ -3904,7 +4030,9 @@ impl DaemonClient {
         let request = AttachRequest::ListInterruptedWork { git };
         let (response, instance) = match self.interrupted_work_on(&request, pinned_instance).await?
         {
-            InterruptedAnswer::Answered { response, instance } => (response, instance),
+            InterruptedAnswer::Answered {
+                response, instance, ..
+            } => (response, instance),
             InterruptedAnswer::Unsupported => return Ok(PinnedQuery::Unsupported),
             InterruptedAnswer::OtherInstance => return Ok(PinnedQuery::OtherInstance),
         };
@@ -3934,7 +4062,9 @@ impl DaemonClient {
         let request = AttachRequest::DismissInterrupted { ids, all, caller };
         let (response, instance) = match self.interrupted_work_on(&request, pinned_instance).await?
         {
-            InterruptedAnswer::Answered { response, instance } => (response, instance),
+            InterruptedAnswer::Answered {
+                response, instance, ..
+            } => (response, instance),
             InterruptedAnswer::Unsupported => return Ok(PinnedQuery::Unsupported),
             InterruptedAnswer::OtherInstance => return Ok(PinnedQuery::OtherInstance),
         };
@@ -3945,6 +4075,35 @@ impl DaemonClient {
             }),
             None => Err(ClientError::Server(response.error.unwrap_or_else(|| {
                 "the daemon answered DismissInterrupted with no outcome".into()
+            }))),
+        }
+    }
+
+    /// PRD #1790 stage 3: [`Self::list_interrupted_work`], also answering
+    /// whether the daemon that listed it advertised
+    /// [`crate::daemon_protocol::CAP_RESTORE_AGENTS`] on the same `Hello`, so
+    /// the TUI can say a daemon cannot restore agents before it asks one to.
+    pub async fn list_interrupted_work_restorable(
+        &self,
+        git: bool,
+        pinned_instance: Option<&str>,
+    ) -> Result<GatedQuery<(crate::interrupted_work::InterruptedList, bool)>, ClientError> {
+        let request = AttachRequest::ListInterruptedWork { git };
+        let (response, restore_agents) =
+            match self.interrupted_work_on(&request, pinned_instance).await? {
+                InterruptedAnswer::Answered {
+                    response,
+                    restore_agents,
+                    ..
+                } => (response, restore_agents),
+                InterruptedAnswer::Unsupported | InterruptedAnswer::OtherInstance => {
+                    return Ok(GatedQuery::Unsupported);
+                }
+            };
+        match response.interrupted_work {
+            Some(list) => Ok(GatedQuery::Answered((list, restore_agents))),
+            None => Err(ClientError::Server(response.error.unwrap_or_else(|| {
+                "the daemon answered ListInterruptedWork with no list".into()
             }))),
         }
     }
@@ -4073,6 +4232,140 @@ impl DaemonClient {
             Some(outcome) => Ok(GatedQuery::Answered(outcome)),
             None => Err(ClientError::Server(resp.error.unwrap_or_else(|| {
                 "the daemon answered DismissInterrupted with no outcome".into()
+            }))),
+        }
+    }
+
+    /// PRD #1790 stage 3: restore an interrupted item's agents `agents`
+    /// (empty: every one a restore is offered for) with their conversations,
+    /// each posted `mode`'s restart note, or with `dry_run` run every check
+    /// and start nothing ([`AttachRequest::RestoreInterrupted`]). Answers
+    /// once each agent confirmed or was stopped, which can take the daemon's
+    /// confirmation bound. `caller` as for [`Self::reclaim_interrupted`].
+    /// [`GatedQuery::Unsupported`], with nothing sent, from a daemon that
+    /// does not advertise [`crate::daemon_protocol::CAP_RESTORE_AGENTS`] and
+    /// [`crate::daemon_protocol::CAP_INTERRUPTED_WORK`] on a fresh `Hello`,
+    /// or that is not `pinned_instance`.
+    pub async fn restore_interrupted(
+        &self,
+        id: &str,
+        agents: Vec<String>,
+        mode: crate::interrupted_work::RestoreMode,
+        dry_run: bool,
+        caller: Option<crate::daemon_protocol::CallerClaim>,
+        pinned_instance: Option<&str>,
+    ) -> Result<GatedQuery<crate::interrupted_work::RestoreOutcome>, ClientError> {
+        Ok(
+            match self
+                .restore_interrupted_pinned(id, agents, mode, dry_run, caller, pinned_instance)
+                .await?
+            {
+                PinnedQuery::Answered { value, .. } => GatedQuery::Answered(value),
+                PinnedQuery::Unsupported | PinnedQuery::OtherInstance => GatedQuery::Unsupported,
+            },
+        )
+    }
+
+    /// [`Self::restore_interrupted`], telling a daemon that is not
+    /// `pinned_instance` from one that does not support the request, and
+    /// answering the daemon process that answered, so a confirmed action can
+    /// be pinned to the process its dry run asked (audit suggestion: CLI
+    /// confirmation binding).
+    pub async fn restore_interrupted_pinned(
+        &self,
+        id: &str,
+        agents: Vec<String>,
+        mode: crate::interrupted_work::RestoreMode,
+        dry_run: bool,
+        caller: Option<crate::daemon_protocol::CallerClaim>,
+        pinned_instance: Option<&str>,
+    ) -> Result<PinnedQuery<crate::interrupted_work::RestoreOutcome>, ClientError> {
+        let request = AttachRequest::RestoreInterrupted {
+            id: id.to_string(),
+            agents,
+            mode,
+            dry_run,
+            caller,
+        };
+        let (response, instance) = match self
+            .interrupted_work_needing(
+                &request,
+                pinned_instance,
+                Some(crate::daemon_protocol::CAP_RESTORE_AGENTS),
+            )
+            .await?
+        {
+            InterruptedAnswer::Answered {
+                response, instance, ..
+            } => (response, instance),
+            InterruptedAnswer::Unsupported => return Ok(PinnedQuery::Unsupported),
+            InterruptedAnswer::OtherInstance => return Ok(PinnedQuery::OtherInstance),
+        };
+        match response.interrupted_restore {
+            Some(value) => Ok(PinnedQuery::Answered { value, instance }),
+            None => Err(ClientError::Server(response.error.unwrap_or_else(|| {
+                "the daemon answered RestoreInterrupted with no outcome".into()
+            }))),
+        }
+    }
+
+    /// PRD #1790 stage 3: start an interrupted item's agent `agent` (its
+    /// attempt) over, without its conversation, or with `dry_run` run every
+    /// check and start nothing ([`AttachRequest::StartOverInterrupted`]).
+    /// Gated as [`Self::restore_interrupted`] is.
+    pub async fn start_over_interrupted(
+        &self,
+        id: &str,
+        agent: &str,
+        dry_run: bool,
+        caller: Option<crate::daemon_protocol::CallerClaim>,
+        pinned_instance: Option<&str>,
+    ) -> Result<GatedQuery<crate::interrupted_work::StartOverOutcome>, ClientError> {
+        Ok(
+            match self
+                .start_over_interrupted_pinned(id, agent, dry_run, caller, pinned_instance)
+                .await?
+            {
+                PinnedQuery::Answered { value, .. } => GatedQuery::Answered(value),
+                PinnedQuery::Unsupported | PinnedQuery::OtherInstance => GatedQuery::Unsupported,
+            },
+        )
+    }
+
+    /// [`Self::start_over_interrupted`], answering as
+    /// [`Self::restore_interrupted_pinned`] does.
+    pub async fn start_over_interrupted_pinned(
+        &self,
+        id: &str,
+        agent: &str,
+        dry_run: bool,
+        caller: Option<crate::daemon_protocol::CallerClaim>,
+        pinned_instance: Option<&str>,
+    ) -> Result<PinnedQuery<crate::interrupted_work::StartOverOutcome>, ClientError> {
+        let request = AttachRequest::StartOverInterrupted {
+            id: id.to_string(),
+            agent: agent.to_string(),
+            dry_run,
+            caller,
+        };
+        let (response, instance) = match self
+            .interrupted_work_needing(
+                &request,
+                pinned_instance,
+                Some(crate::daemon_protocol::CAP_RESTORE_AGENTS),
+            )
+            .await?
+        {
+            InterruptedAnswer::Answered {
+                response, instance, ..
+            } => (response, instance),
+            InterruptedAnswer::Unsupported => return Ok(PinnedQuery::Unsupported),
+            InterruptedAnswer::OtherInstance => return Ok(PinnedQuery::OtherInstance),
+        };
+        match response.interrupted_start_over {
+            Some(value) => Ok(PinnedQuery::Answered { value, instance }),
+            None => Err(ClientError::Server(response.error.unwrap_or_else(|| {
+                "the daemon answered StartOverInterrupted with no outcome".into()
             }))),
         }
     }
@@ -4272,6 +4565,29 @@ impl DaemonClient {
         capability: &str,
     ) -> Result<Option<(TransportReadHalf, TransportWriteHalf, DaemonCapabilities)>, ClientError>
     {
+        Ok(self
+            .follow_on_connection_learning(capability)
+            .await?
+            .map(|(rd, wr, caps, _)| (rd, wr, caps)))
+    }
+
+    /// [`Self::follow_on_connection`], also answering which daemon process
+    /// the connection's own `Hello` named (issue #2616, audit round 2's N1):
+    /// a caller that hands on ids learned on the connection hands this
+    /// beside them, so a later request about them can be bound to it
+    /// ([`Self::bound_to`]).
+    async fn follow_on_connection_learning(
+        &self,
+        capability: &str,
+    ) -> Result<
+        Option<(
+            TransportReadHalf,
+            TransportWriteHalf,
+            DaemonCapabilities,
+            Incarnation,
+        )>,
+        ClientError,
+    > {
         let supported = |caps: &DaemonCapabilities| {
             caps.supports(capability) && caps.supports(crate::daemon_protocol::CAP_HELLO_FOLLOW_ON)
         };
@@ -4279,8 +4595,8 @@ impl DaemonClient {
             if !supported(&self.capabilities().await?) {
                 return Ok(None);
             }
-            let (rd, wr, caps, _) = self.protocol_hello(true).await?;
-            return Ok(supported(&caps).then_some((rd, wr, caps)));
+            let (rd, wr, caps, incarnation) = self.protocol_hello(true).await?;
+            return Ok(supported(&caps).then_some((rd, wr, caps, incarnation)));
         }
         let (mut rd, mut wr) = self.connect().await?;
         let hello = issue_command(
@@ -4301,7 +4617,8 @@ impl DaemonClient {
             ));
         }
         let caps = DaemonCapabilities::from_hello(&hello);
-        Ok(supported(&caps).then_some((rd, wr, caps)))
+        let incarnation = Incarnation::of_hello(&hello);
+        Ok(supported(&caps).then_some((rd, wr, caps, incarnation)))
     }
 
     /// PRD #2374: every live agent card, as the daemon computed it, in
@@ -4373,6 +4690,356 @@ impl DaemonClient {
         Ok(GatedQuery::Answered(()))
     }
 
+    /// PRD #2557: every live dispatcher's fleet view and the agents that
+    /// belong to no dispatcher. Read-only: the daemon sends nothing to any
+    /// agent for it. **Withheld unless the daemon's `Hello` on the same
+    /// connection advertised [`crate::daemon_protocol::CAP_FLEET_VIEW`]**,
+    /// answering [`GatedQuery::Unsupported`] without sending anything.
+    pub async fn list_fleet_views(
+        &self,
+    ) -> Result<GatedQuery<crate::fleet_view_store::FleetViewList>, ClientError> {
+        Ok(match self.list_fleet_views_identified().await? {
+            GatedQuery::Answered((list, _)) => GatedQuery::Answered(list),
+            GatedQuery::Unsupported => GatedQuery::Unsupported,
+        })
+    }
+
+    /// [`Self::list_fleet_views`], with the daemon process whose `Hello`
+    /// answered on the listing's own connection (issue #2616, audit round
+    /// 2's N1). The desktop keeps it beside every dispatcher it lists and
+    /// binds that dispatcher's message to it ([`Self::bound_to`]), so a
+    /// restarted daemon that numbers a different dispatcher with the same
+    /// pane and agent id is sent nothing.
+    pub async fn list_fleet_views_identified(
+        &self,
+    ) -> Result<GatedQuery<(crate::fleet_view_store::FleetViewList, Incarnation)>, ClientError>
+    {
+        let Some((mut rd, mut wr, _, incarnation)) = self
+            .follow_on_connection_learning(crate::daemon_protocol::CAP_FLEET_VIEW)
+            .await?
+        else {
+            return Ok(GatedQuery::Unsupported);
+        };
+        let resp = issue_command(&mut rd, &mut wr, &AttachRequest::ListFleetViews).await?;
+        if !resp.ok {
+            return Err(ClientError::Server(
+                resp.error
+                    .unwrap_or_else(|| "list-fleet-views failed".into()),
+            ));
+        }
+        resp.fleet_views
+            .map(|list| GatedQuery::Answered((list, incarnation)))
+            .ok_or_else(|| ClientError::Malformed("list-fleet-views answered no list".into()))
+    }
+
+    /// PRD #2557: ask the dispatcher in `dispatcher_pane_id` for a fresh
+    /// fleet view — `force` for the user's Refresh; without it the daemon
+    /// asks only when there is no view or it is older than the max age. The
+    /// daemon dedupes while a request is unanswered. Withheld like
+    /// [`Self::list_fleet_views`].
+    ///
+    /// Issue #2616: `catalog_version` is the catalog version the caller
+    /// draws. It is sent only when the same connection's `Hello` advertised
+    /// [`crate::daemon_protocol::CAP_FLEET_VIEW_CATALOG_VERSIONS`], and
+    /// withheld otherwise, so an older daemon asks for version 1 as before.
+    pub async fn request_fleet_view(
+        &self,
+        dispatcher_pane_id: &str,
+        force: bool,
+        catalog_version: Option<u32>,
+    ) -> Result<GatedQuery<crate::fleet_view_store::FleetViewRequestResult>, ClientError> {
+        let Some((mut rd, mut wr, caps)) = self
+            .follow_on_connection(crate::daemon_protocol::CAP_FLEET_VIEW)
+            .await?
+        else {
+            return Ok(GatedQuery::Unsupported);
+        };
+        let resp = issue_command(
+            &mut rd,
+            &mut wr,
+            &AttachRequest::RequestFleetView {
+                dispatcher_pane_id: dispatcher_pane_id.to_string(),
+                force,
+                catalog_version: catalog_version.filter(|_| {
+                    caps.supports(crate::daemon_protocol::CAP_FLEET_VIEW_CATALOG_VERSIONS)
+                }),
+            },
+        )
+        .await?;
+        if !resp.ok {
+            return Err(ClientError::Server(
+                resp.error
+                    .unwrap_or_else(|| "request-fleet-view failed".into()),
+            ));
+        }
+        resp.fleet_view_request
+            .map(GatedQuery::Answered)
+            .ok_or_else(|| ClientError::Malformed("request-fleet-view answered no result".into()))
+    }
+
+    /// PRD #2557: send exactly `request.text` to the dispatcher in
+    /// `request.dispatcher_pane_id`, as the user's press of control
+    /// `source_component_id` in the view `view_id` (revision `revision`),
+    /// with the values the user chose or typed. A repeat of `request_id`
+    /// answers the first press's message id and sends nothing again. A
+    /// refusal the daemon answered is [`ClientError::Server`] with its reason,
+    /// nothing sent; every other failure from the request's first byte on (a
+    /// broken connection, a reply cut off, malformed or carrying no result)
+    /// is [`ClientError::Unanswered`]: the daemon may have sent it whatever
+    /// became of the reply (round 13 of the 2026-11-28 review). A failure
+    /// before that, connecting or checking the capability, sent nothing.
+    /// Withheld like [`Self::list_fleet_views`].
+    pub async fn fleet_control(
+        &self,
+        request: &crate::fleet_view_store::FleetControlRequest,
+    ) -> Result<GatedQuery<crate::fleet_view_store::FleetControlResult>, ClientError> {
+        let Some((mut rd, mut wr, _)) = self
+            .follow_on_connection(crate::daemon_protocol::CAP_FLEET_VIEW)
+            .await?
+        else {
+            return Ok(GatedQuery::Unsupported);
+        };
+        let resp = issue_command(
+            &mut rd,
+            &mut wr,
+            &AttachRequest::FleetControl {
+                dispatcher_pane_id: request.dispatcher_pane_id.clone(),
+                revision: request.revision,
+                view_id: request.view_id.clone(),
+                source_component_id: request.source_component_id.clone(),
+                text: request.text.clone(),
+                values: request.values.clone(),
+                request_id: request.request_id.clone(),
+            },
+        )
+        .await
+        .map_err(|error| ClientError::Unanswered(error.to_string()))?;
+        if !resp.ok {
+            return Err(ClientError::Server(
+                resp.error.unwrap_or_else(|| "fleet-control failed".into()),
+            ));
+        }
+        resp.fleet_control
+            .map(GatedQuery::Answered)
+            .ok_or_else(|| ClientError::Unanswered("fleet-control answered no result".into()))
+    }
+
+    /// Issue #2616: send what the user wrote in the "Message the dispatcher"
+    /// field under the fleet view of the dispatcher in
+    /// `request.dispatcher_pane_id` to that dispatcher, marked as the user's
+    /// message from Fleet. A repeat of `request_id` answers
+    /// the first send's message id and sends nothing again. Errors read as
+    /// [`Self::fleet_control`]'s: a refusal the daemon answered is
+    /// [`ClientError::Server`], nothing sent; a failure from the request's
+    /// first byte on is [`ClientError::Unanswered`]. **Withheld unless the
+    /// daemon's `Hello` on the same connection advertised
+    /// [`crate::daemon_protocol::CAP_FLEET_VIEW_MESSAGE`]**, answering
+    /// [`GatedQuery::Unsupported`] without sending anything.
+    pub async fn send_fleet_view_message(
+        &self,
+        request: &crate::fleet_view_store::FleetMessageRequest,
+    ) -> Result<GatedQuery<crate::fleet_view_store::FleetControlResult>, ClientError> {
+        let Some((mut rd, mut wr, _)) = self
+            .follow_on_connection(crate::daemon_protocol::CAP_FLEET_VIEW_MESSAGE)
+            .await?
+        else {
+            return Ok(GatedQuery::Unsupported);
+        };
+        let resp = issue_command(
+            &mut rd,
+            &mut wr,
+            &AttachRequest::SendFleetViewMessage {
+                dispatcher_pane_id: request.dispatcher_pane_id.clone(),
+                expected_agent_id: request.expected_agent_id.clone(),
+                text: request.text.clone(),
+                request_id: request.request_id.clone(),
+            },
+        )
+        .await
+        .map_err(|error| ClientError::Unanswered(error.to_string()))?;
+        if !resp.ok {
+            return Err(ClientError::Server(
+                resp.error
+                    .unwrap_or_else(|| "send-fleet-view-message failed".into()),
+            ));
+        }
+        resp.fleet_view_message
+            .map(GatedQuery::Answered)
+            .ok_or_else(|| {
+                ClientError::Unanswered("send-fleet-view-message answered no result".into())
+            })
+    }
+
+    /// Issue #2620: deliver what the user pressed or wrote by typing it into
+    /// the receiving agent's input box ([`AttachRequest::TypedPress`]). A
+    /// card action's press is bound to the daemon process that listed the
+    /// card, as [`Self::invoke_card_action`]'s is; bind a Fleet press with
+    /// [`Self::bound_to`] before the call. A refusal the daemon answered is
+    /// `Answered` with `outcome` `refused`; an `ok: false` answer is
+    /// [`ClientError::Server`], nothing queued; every failure from the
+    /// request's first byte on is [`ClientError::Unanswered`], and repeating
+    /// the call with the same `request_id` is then safe: the daemon answers
+    /// the first press's result and queues nothing again. **Withheld unless
+    /// the daemon's `Hello` on the same connection advertised
+    /// [`crate::daemon_protocol::CAP_TYPED_PRESSES`]**, answering
+    /// [`GatedQuery::Unsupported`] without sending anything; the caller then
+    /// uses the inbox verb the press replaces.
+    pub async fn typed_press(
+        &self,
+        request: &crate::typed_delivery::TypedPressRequest,
+    ) -> Result<GatedQuery<crate::typed_delivery::TypedPressResult>, ClientError> {
+        let attach = AttachRequest::TypedPress {
+            request_id: request.request_id.clone(),
+            press: request.press.clone(),
+        };
+        if let Some(error) = Self::unsendable(&attach) {
+            return Err(error);
+        }
+        let card_bound;
+        let client = match &request.press {
+            crate::typed_delivery::PressSource::CardAction { instance_id, .. } => {
+                card_bound = self.bound_to(Incarnation::from(Some(instance_id.clone())));
+                &card_bound
+            }
+            _ => self,
+        };
+        let Some((mut rd, mut wr, _)) = client
+            .follow_on_connection(crate::daemon_protocol::CAP_TYPED_PRESSES)
+            .await?
+        else {
+            return Ok(GatedQuery::Unsupported);
+        };
+        let resp = issue_command(&mut rd, &mut wr, &attach)
+            .await
+            .map_err(|error| ClientError::Unanswered(error.to_string()))?;
+        if !resp.ok {
+            return Err(ClientError::Server(
+                resp.error.unwrap_or_else(|| "typed-press failed".into()),
+            ));
+        }
+        resp.typed_press
+            .map(GatedQuery::Answered)
+            .ok_or_else(|| ClientError::Unanswered("typed-press answered no result".into()))
+    }
+
+    /// Issue #2620: [`Self::invoke_card_action_batch`], each executed entry
+    /// delivered as [`Self::typed_press`] delivers a card action
+    /// ([`AttachRequest::TypedCardActionBatch`]). Bound to `instance_id` the
+    /// same way. **Withheld unless the daemon's `Hello` on the same
+    /// connection advertised [`crate::daemon_protocol::CAP_TYPED_PRESSES`]**.
+    pub async fn typed_card_action_batch(
+        &self,
+        instance_id: &str,
+        mode: crate::agent_cards::CardBatchMode,
+        action_id: &str,
+        request_id: &str,
+        entries: Vec<crate::agent_cards::CardBatchEntry>,
+    ) -> Result<GatedQuery<crate::agent_cards::CardBatchResult>, ClientError> {
+        let request = AttachRequest::TypedCardActionBatch {
+            mode,
+            action_id: action_id.to_string(),
+            request_id: request_id.to_string(),
+            entries,
+        };
+        if let Some(error) = Self::unsendable(&request) {
+            return Err(error);
+        }
+        let bound = self.bound_to(Incarnation::from(Some(instance_id.to_string())));
+        let Some((mut rd, mut wr, _)) = bound
+            .follow_on_connection(crate::daemon_protocol::CAP_TYPED_PRESSES)
+            .await?
+        else {
+            return Ok(GatedQuery::Unsupported);
+        };
+        let resp = issue_command(&mut rd, &mut wr, &request)
+            .await
+            .map_err(|error| ClientError::Unanswered(error.to_string()))?;
+        if !resp.ok {
+            return Err(ClientError::Server(
+                resp.error
+                    .unwrap_or_else(|| "typed-card-action-batch failed".into()),
+            ));
+        }
+        resp.card_action_batch
+            .map(GatedQuery::Answered)
+            .ok_or_else(|| {
+                ClientError::Unanswered("typed-card-action-batch answered no result".into())
+            })
+    }
+
+    /// Issue #2620: cancel a typed delivery that still waits
+    /// ([`AttachRequest::CancelTypedPress`]). Withheld like
+    /// [`Self::typed_press`].
+    pub async fn cancel_typed_press(
+        &self,
+        delivery_id: &str,
+    ) -> Result<GatedQuery<crate::typed_delivery::TypedPressResult>, ClientError> {
+        let Some((mut rd, mut wr, _)) = self
+            .follow_on_connection(crate::daemon_protocol::CAP_TYPED_PRESSES)
+            .await?
+        else {
+            return Ok(GatedQuery::Unsupported);
+        };
+        let resp = issue_command(
+            &mut rd,
+            &mut wr,
+            &AttachRequest::CancelTypedPress {
+                delivery_id: delivery_id.to_string(),
+            },
+        )
+        .await
+        .map_err(|error| ClientError::Unanswered(error.to_string()))?;
+        if !resp.ok {
+            return Err(ClientError::Server(
+                resp.error
+                    .unwrap_or_else(|| "cancel-typed-press failed".into()),
+            ));
+        }
+        resp.typed_press
+            .map(GatedQuery::Answered)
+            .ok_or_else(|| ClientError::Unanswered("cancel-typed-press answered no result".into()))
+    }
+
+    /// Issue #2620 (review D1): what the deck answered the typed press
+    /// named `request_id`, with its state now
+    /// ([`AttachRequest::TypedPressStatus`]). A lookup only: the daemon
+    /// queues, types and posts nothing for it, so it is the safe way to ask
+    /// about a press whose answer was lost. An id the deck holds no answer
+    /// for is `Answered` with `outcome`
+    /// [`crate::typed_delivery::OUTCOME_UNKNOWN`]. Bind it with
+    /// [`Self::bound_to`] to the process the press went to, so a restarted
+    /// deck is [`ClientError::DaemonRestarted`] rather than a deck that never
+    /// heard of it. Withheld like [`Self::typed_press`].
+    pub async fn typed_press_status(
+        &self,
+        request_id: &str,
+    ) -> Result<GatedQuery<crate::typed_delivery::TypedPressResult>, ClientError> {
+        let request = AttachRequest::TypedPressStatus {
+            request_id: request_id.to_string(),
+        };
+        if let Some(error) = Self::unsendable(&request) {
+            return Err(error);
+        }
+        let Some((mut rd, mut wr, _)) = self
+            .follow_on_connection(crate::daemon_protocol::CAP_TYPED_PRESSES)
+            .await?
+        else {
+            return Ok(GatedQuery::Unsupported);
+        };
+        let resp = issue_command(&mut rd, &mut wr, &request)
+            .await
+            .map_err(|error| ClientError::Unanswered(error.to_string()))?;
+        if !resp.ok {
+            return Err(ClientError::Server(
+                resp.error
+                    .unwrap_or_else(|| "typed-press-status failed".into()),
+            ));
+        }
+        resp.typed_press
+            .map(GatedQuery::Answered)
+            .ok_or_else(|| ClientError::Unanswered("typed-press-status answered no result".into()))
+    }
+
     /// PRD #2374: the resolved agent-card catalog. Withheld like
     /// [`Self::list_agent_cards`].
     pub async fn agent_card_catalog(
@@ -4393,6 +5060,30 @@ impl DaemonClient {
             .ok_or_else(|| ClientError::Malformed("agent-card-catalog answered no catalog".into()))
     }
 
+    /// Issue #2490 review (Qodo 1): why `req` would be refused before a byte
+    /// of it is written — it does not serialize, or its frame is over
+    /// [`crate::daemon_protocol::MAX_FRAME_LEN`] — or `None` when it can be
+    /// sent. A card request checks this before connecting, so the
+    /// [`ClientError::Unanswered`] it answers for a failed write or reply is
+    /// never a request that could not have left.
+    fn unsendable(req: &AttachRequest) -> Option<ClientError> {
+        let limit = crate::daemon_protocol::MAX_FRAME_LEN;
+        let refused = |why: String| {
+            Some(ClientError::Io(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("nothing was sent: {why}"),
+            )))
+        };
+        match serde_json::to_vec(req) {
+            Ok(payload) if payload.len() <= limit => None,
+            Ok(payload) => refused(format!(
+                "the request is {} bytes, over the {limit}-byte frame limit",
+                payload.len()
+            )),
+            Err(error) => refused(format!("the request could not be encoded: {error}")),
+        }
+    }
+
     /// PRD #2374: invoke one action of one card. `target` names the card as
     /// `card list` showed it — the daemon process that listed it
     /// (`instance_id`), its pane and agent generation, the action and the
@@ -4404,6 +5095,14 @@ impl DaemonClient {
     /// `daemon_replaced` / `stale_action`. A refusal is an answered
     /// [`crate::agent_cards::CardActionResult`] with `outcome: "refused"`.
     /// Withheld like [`Self::list_agent_cards`].
+    ///
+    /// As for [`Self::invoke_card_action_batch`] (issue #2490), a failure up
+    /// to and including the `Hello` on the request's connection means the
+    /// request was not sent, and every failure from the request's first byte
+    /// on — a broken connection, a cut-off, unreadable or empty reply — is
+    /// [`ClientError::Unanswered`]: the daemon may have acted on it whatever
+    /// became of the reply. A request too large to be framed is refused
+    /// before connecting, as not sent.
     pub async fn invoke_card_action(
         &self,
         target: &crate::agent_cards::CardActionTarget,
@@ -4411,25 +5110,26 @@ impl DaemonClient {
         confirm: bool,
         text: Option<&str>,
     ) -> Result<GatedQuery<crate::agent_cards::CardActionResult>, ClientError> {
+        let request = AttachRequest::InvokeCardAction {
+            pane_id: target.pane_id.clone(),
+            agent_id: target.agent_id.clone(),
+            action_id: target.action_id.clone(),
+            action_token: target.action_token.clone(),
+            instance_id: target.instance_id.clone(),
+            request_id: request_id.to_string(),
+            confirm,
+            text: text.map(str::to_string),
+        };
+        if let Some(error) = Self::unsendable(&request) {
+            return Err(error);
+        }
         let bound = self.bound_to(Incarnation::from(Some(target.instance_id.clone())));
         let Some((mut rd, mut wr, _)) = bound.agent_cards_connection().await? else {
             return Ok(GatedQuery::Unsupported);
         };
-        let resp = issue_command(
-            &mut rd,
-            &mut wr,
-            &AttachRequest::InvokeCardAction {
-                pane_id: target.pane_id.clone(),
-                agent_id: target.agent_id.clone(),
-                action_id: target.action_id.clone(),
-                action_token: target.action_token.clone(),
-                instance_id: target.instance_id.clone(),
-                request_id: request_id.to_string(),
-                confirm,
-                text: text.map(str::to_string),
-            },
-        )
-        .await?;
+        let resp = issue_command(&mut rd, &mut wr, &request)
+            .await
+            .map_err(|error| ClientError::Unanswered(error.to_string()))?;
         if !resp.ok {
             return Err(ClientError::Server(
                 resp.error
@@ -4438,7 +5138,106 @@ impl DaemonClient {
         }
         resp.card_action
             .map(GatedQuery::Answered)
-            .ok_or_else(|| ClientError::Malformed("invoke-card-action answered no result".into()))
+            .ok_or_else(|| ClientError::Unanswered("invoke-card-action answered no result".into()))
+    }
+
+    /// Issue #2399: preview or execute one action on many cards in one
+    /// request. `instance_id` is the daemon process that listed the cards:
+    /// the connection is bound to it, as [`Self::invoke_card_action`]'s is, so
+    /// a successor is sent nothing and the call fails with
+    /// [`ClientError::DaemonRestarted`]. An execution's entries carry the
+    /// `action_token` and `instance_id` their preview answered, and the
+    /// daemon checks each as a single press. **Withheld unless the daemon's
+    /// `Hello` on the same connection advertised
+    /// [`crate::daemon_protocol::CAP_AGENT_CARDS_BATCH`]**, answering
+    /// [`GatedQuery::Unsupported`] without sending anything.
+    ///
+    /// What a failure means depends on when it happened, as for
+    /// [`Self::restart_daemon`]. Up to and including the `Hello` on the
+    /// connection the request goes out on, the request was not sent: those
+    /// failures are themselves. From the first byte of the request on, the
+    /// daemon may run it whatever becomes of the reply, so a broken connection
+    /// and a cut-off, unreadable or empty reply are all
+    /// [`ClientError::Unanswered`]. A daemon's refusal of the whole request
+    /// ([`ClientError::Server`]) is an answer that no entry ran: the daemon
+    /// refuses a batch whole only before it runs any entry, and once an
+    /// execution starts it answers per entry, an entry it cannot account for
+    /// being [`crate::agent_cards::BATCH_UNKNOWN`].
+    pub async fn invoke_card_action_batch(
+        &self,
+        instance_id: &str,
+        mode: crate::agent_cards::CardBatchMode,
+        action_id: &str,
+        request_id: &str,
+        entries: Vec<crate::agent_cards::CardBatchEntry>,
+    ) -> Result<GatedQuery<crate::agent_cards::CardBatchResult>, ClientError> {
+        let request = AttachRequest::InvokeCardActionBatch {
+            mode,
+            action_id: action_id.to_string(),
+            request_id: request_id.to_string(),
+            entries,
+        };
+        if let Some(error) = Self::unsendable(&request) {
+            return Err(error);
+        }
+        let bound = self.bound_to(Incarnation::from(Some(instance_id.to_string())));
+        let Some((mut rd, mut wr, _)) = bound
+            .follow_on_connection(crate::daemon_protocol::CAP_AGENT_CARDS_BATCH)
+            .await?
+        else {
+            return Ok(GatedQuery::Unsupported);
+        };
+        let resp = issue_command(&mut rd, &mut wr, &request)
+            .await
+            .map_err(|error| ClientError::Unanswered(error.to_string()))?;
+        if !resp.ok {
+            return Err(ClientError::Server(
+                resp.error
+                    .unwrap_or_else(|| "invoke-card-action-batch failed".into()),
+            ));
+        }
+        resp.card_action_batch
+            .map(GatedQuery::Answered)
+            .ok_or_else(|| {
+                ClientError::Unanswered("invoke-card-action-batch answered no result".into())
+            })
+    }
+
+    /// Issue #2399 (PR #2491 scope extension): the desktop's card-action
+    /// editor. With no `edit`, read the daemon's user catalog actions with
+    /// where each came from; with one, apply it to the daemon's own user
+    /// config and answer the catalog afterwards. A refused edit is
+    /// [`ClientError::Server`] with the daemon's reason, nothing written.
+    /// **Withheld unless the daemon's `Hello` on the same connection
+    /// advertised [`crate::daemon_protocol::CAP_AGENT_CARDS_CATALOG_EDIT`]**,
+    /// answering [`GatedQuery::Unsupported`] without sending anything.
+    ///
+    /// As for [`Self::invoke_card_action_batch`], every failure from the first
+    /// byte of the request on is [`ClientError::Unanswered`]: an edit may have
+    /// been written whatever became of the reply.
+    pub async fn card_catalog_edit(
+        &self,
+        edit: Option<crate::card_catalog::CatalogActionEdit>,
+    ) -> Result<GatedQuery<crate::card_catalog::EditableCardCatalog>, ClientError> {
+        let Some(connection) = self.card_catalog_edit_connection().await? else {
+            return Ok(GatedQuery::Unsupported);
+        };
+        connection.send(edit).await.map(GatedQuery::Answered)
+    }
+
+    /// [`Self::card_catalog_edit`]'s first step: the connection whose `Hello`
+    /// advertised [`crate::daemon_protocol::CAP_AGENT_CARDS_CATALOG_EDIT`],
+    /// with nothing of the request written yet, or `None` when the daemon
+    /// does not advertise it. A caller that bounds the exchange can tell a
+    /// failure or a timeout here, where nothing was sent, from one after
+    /// [`CardCatalogEditConnection::send`] began writing (PR #2491 review).
+    pub async fn card_catalog_edit_connection(
+        &self,
+    ) -> Result<Option<CardCatalogEditConnection>, ClientError> {
+        Ok(self
+            .follow_on_connection(crate::daemon_protocol::CAP_AGENT_CARDS_CATALOG_EDIT)
+            .await?
+            .map(|(rd, wr, _)| CardCatalogEditConnection { rd, wr }))
     }
 
     /// Stop agent `id`. On a gated handle the request goes only to a daemon
@@ -4544,7 +5343,7 @@ impl DaemonClient {
     pub async fn dispatch_worktree_close_preview(
         &self,
         pane_ids: Vec<String>,
-    ) -> Result<Option<crate::issue_dispatch_run::KeptWorktree>, ClientError> {
+    ) -> Result<Option<crate::worktree::KeptWorktree>, ClientError> {
         Ok(self.worktree_close_preview(pane_ids).await?.kept_worktree)
     }
 
@@ -5144,7 +5943,7 @@ impl EventSubscription {
                 None => return Ok(None),
                 Some((KIND_EVENT, payload)) => {
                     match serde_json::from_slice::<BroadcastMsg>(&payload) {
-                        // PRD #120 H1/M1/L2: validate the daemon-supplied
+                        // Validate the daemon-supplied
                         // orchestration surface at the wire boundary — BEFORE the
                         // render loop synthesizes a role vec sized to
                         // `max(role_index) + 1` (which a hostile/buggy index would
@@ -6656,7 +7455,7 @@ mod tests {
                         AttachResponse {
                             close_report: Some(crate::daemon_protocol::CloseReport::default()),
                             dispatched_worktree: Some("/w/unit".to_string()),
-                            kept_worktree: Some(crate::issue_dispatch_run::KeptWorktree {
+                            kept_worktree: Some(crate::worktree::KeptWorktree {
                                 path: "/w/unit".to_string(),
                                 confirmed_dirty: true,
                                 on_request: false,
@@ -7206,6 +8005,148 @@ mod tests {
         });
     }
 
+    /// PRD #2557 — each fleet-view request goes only on a connection whose
+    /// `Hello` advertised `fleet-view` and `hello-follow-on`: against any
+    /// other daemon (one that lists cards included) the method answers
+    /// `Unsupported` and no frame follows the Hello; against one that
+    /// advertises both, the request rides the same connection. The daemon
+    /// advertises it on every platform.
+    #[cfg(unix)]
+    #[test]
+    fn fleet_view_requests_are_withheld_unless_the_hello_advertises_them() {
+        use crate::daemon_protocol::{
+            CAP_AGENT_CARDS, CAP_FLEET_VIEW, CAP_HELLO_FOLLOW_ON, DAEMON_CAPABILITIES,
+        };
+        assert!(DAEMON_CAPABILITIES.contains(&CAP_FLEET_VIEW));
+        assert_eq!(CAP_FLEET_VIEW, "fleet-view");
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("build runtime");
+        runtime.block_on(async {
+            for advertised in [
+                None,
+                Some(&[CAP_FLEET_VIEW][..]),
+                Some(&[CAP_AGENT_CARDS, CAP_HELLO_FOLLOW_ON][..]),
+            ] {
+                for method in 20..23 {
+                    assert_eq!(
+                        agent_card_request_inner(advertised, method).await,
+                        (false, 0),
+                        "{advertised:?} method {method}: Unsupported, nothing after the Hello"
+                    );
+                }
+            }
+            let both = Some(&[CAP_FLEET_VIEW, CAP_HELLO_FOLLOW_ON][..]);
+            for method in 20..23 {
+                assert_eq!(
+                    agent_card_request_inner(both, method).await,
+                    (true, 1),
+                    "method {method}: answered on the Hello's connection"
+                );
+            }
+        });
+    }
+
+    /// Issue #2620 (review D1): the typed-press status lookup is sent only on
+    /// a connection whose `Hello` advertised `typed-presses` and
+    /// `hello-follow-on`; otherwise it answers `Unsupported` and nothing
+    /// follows the `Hello`.
+    #[cfg(unix)]
+    #[test]
+    fn typed_press_status_is_withheld_unless_advertised() {
+        use crate::daemon_protocol::{CAP_FLEET_VIEW, CAP_HELLO_FOLLOW_ON, CAP_TYPED_PRESSES};
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("build runtime");
+        runtime.block_on(async {
+            for advertised in [
+                None,
+                Some(&[CAP_TYPED_PRESSES][..]),
+                Some(&[CAP_FLEET_VIEW, CAP_HELLO_FOLLOW_ON][..]),
+            ] {
+                assert_eq!(
+                    agent_card_request_inner(advertised, 25).await,
+                    (false, 0),
+                    "{advertised:?}: the lookup is Unsupported, nothing after the Hello"
+                );
+            }
+            assert_eq!(
+                agent_card_request_inner(Some(&[CAP_TYPED_PRESSES, CAP_HELLO_FOLLOW_ON][..]), 25)
+                    .await,
+                (true, 1),
+                "the lookup rides the Hello's connection"
+            );
+        });
+    }
+
+    /// Issue #2616: a message from Fleet is withheld unless the `Hello` advertised
+    /// `fleet-view-message` (and `hello-follow-on`), and a request's
+    /// `catalog_version` is sent only to a daemon advertising
+    /// `fleet-view-catalog-versions`: to any other the request goes without
+    /// it.
+    #[cfg(unix)]
+    #[test]
+    fn fleet_view_message_and_catalog_versions_are_withheld_unless_advertised() {
+        use crate::daemon_protocol::{
+            CAP_FLEET_VIEW, CAP_FLEET_VIEW_CATALOG_VERSIONS, CAP_FLEET_VIEW_MESSAGE,
+            CAP_HELLO_FOLLOW_ON, DAEMON_CAPABILITIES,
+        };
+        assert!(DAEMON_CAPABILITIES.contains(&CAP_FLEET_VIEW_MESSAGE));
+        assert!(DAEMON_CAPABILITIES.contains(&CAP_FLEET_VIEW_CATALOG_VERSIONS));
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("build runtime");
+        runtime.block_on(async {
+            for advertised in [
+                None,
+                Some(&[CAP_FLEET_VIEW, CAP_HELLO_FOLLOW_ON][..]),
+                Some(&[CAP_FLEET_VIEW_MESSAGE][..]),
+            ] {
+                assert_eq!(
+                    agent_card_request_inner(advertised, 23).await,
+                    (false, 0),
+                    "{advertised:?}: the message is Unsupported, nothing after the Hello"
+                );
+            }
+            assert_eq!(
+                agent_card_request_inner(
+                    Some(&[CAP_FLEET_VIEW_MESSAGE, CAP_HELLO_FOLLOW_ON][..]),
+                    23
+                )
+                .await,
+                (true, 1),
+                "the message rides the Hello's connection"
+            );
+            assert_eq!(
+                agent_card_request_inner(Some(&[CAP_FLEET_VIEW, CAP_HELLO_FOLLOW_ON][..]), 24)
+                    .await,
+                (false, 1),
+                "a daemon without catalog versions is asked without the field"
+            );
+            assert_eq!(
+                agent_card_request_inner(
+                    Some(
+                        &[
+                            CAP_FLEET_VIEW,
+                            CAP_HELLO_FOLLOW_ON,
+                            CAP_FLEET_VIEW_CATALOG_VERSIONS
+                        ][..]
+                    ),
+                    24
+                )
+                .await,
+                (true, 1),
+                "a daemon with catalog versions is sent the field"
+            );
+        });
+    }
+
     /// Issue #2418 (T8) — the daemon advertises `agent-cards-tree` beside
     /// `agent-cards`, and a client reads the tree only from a daemon whose
     /// `Hello` on the list's own connection named it: against one that
@@ -7237,6 +8178,257 @@ mod tests {
             let alone = Some(&[CAP_AGENT_CARDS_TREE, CAP_HELLO_FOLLOW_ON][..]);
             assert_eq!(agent_card_request_inner(alone, 3).await, (false, 0));
         });
+    }
+
+    /// Issue #2399 — the daemon advertises `agent-cards-batch`, and a batch
+    /// goes only on a connection whose `Hello` named it and
+    /// `hello-follow-on`: against a daemon that lists cards but does not,
+    /// nothing follows the Hello and its list is not read as batch-capable.
+    #[cfg(unix)]
+    #[test]
+    fn a_card_batch_is_sent_only_to_a_daemon_that_advertises_it() {
+        use crate::daemon_protocol::{
+            CAP_AGENT_CARDS, CAP_AGENT_CARDS_BATCH, CAP_AGENT_CARDS_TREE, CAP_HELLO_FOLLOW_ON,
+            DAEMON_CAPABILITIES,
+        };
+        assert!(DAEMON_CAPABILITIES.contains(&CAP_AGENT_CARDS_BATCH));
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("build runtime");
+        runtime.block_on(async {
+            for advertised in [
+                None,
+                Some(&[CAP_AGENT_CARDS, CAP_AGENT_CARDS_TREE, CAP_HELLO_FOLLOW_ON][..]),
+                Some(&[CAP_AGENT_CARDS_BATCH][..]),
+            ] {
+                assert_eq!(
+                    agent_card_request_inner(advertised, 4).await,
+                    (false, 0),
+                    "{advertised:?}: Unsupported, and nothing follows the Hello"
+                );
+            }
+            let tree = Some(&[CAP_AGENT_CARDS, CAP_AGENT_CARDS_TREE, CAP_HELLO_FOLLOW_ON][..]);
+            assert_eq!(
+                agent_card_request_inner(tree, 5).await,
+                (false, 1),
+                "listed, but not batch-capable"
+            );
+            let batch = Some(
+                &[
+                    CAP_AGENT_CARDS,
+                    CAP_AGENT_CARDS_TREE,
+                    CAP_AGENT_CARDS_BATCH,
+                    CAP_HELLO_FOLLOW_ON,
+                ][..],
+            );
+            assert_eq!(agent_card_request_inner(batch, 4).await, (true, 1));
+            assert_eq!(agent_card_request_inner(batch, 5).await, (true, 1));
+        });
+    }
+
+    /// Issue #2399 (PR #2491 scope extension) — the daemon advertises
+    /// `agent-cards-catalog-edit`, and the card-action editor's request (a
+    /// read or an edit) goes only on a connection whose `Hello` named it and
+    /// `hello-follow-on`: against a daemon that names neither, only one, or
+    /// the cards capabilities without it, the call answers
+    /// [`GatedQuery::Unsupported`] itself — not some other error — and nothing
+    /// follows the Hello. Against one that names both, exactly the one
+    /// `card-catalog-edit` request follows, carrying the edit as given, and
+    /// the daemon's populated answer comes back whole: each action's source
+    /// and flags, the catalog's problems and the file it names. A refusal
+    /// comes back as [`ClientError::Server`] carrying the daemon's reason
+    /// unchanged (issue #2399 review, finding 12).
+    #[cfg(unix)]
+    #[test]
+    fn a_catalog_edit_is_sent_only_to_a_daemon_that_advertises_it() {
+        use crate::card_catalog::{CatalogActionEdit, CatalogActionInput, CatalogSource};
+        use crate::daemon_protocol::{
+            CAP_AGENT_CARDS, CAP_AGENT_CARDS_BATCH, CAP_AGENT_CARDS_CATALOG_EDIT,
+            CAP_AGENT_CARDS_TREE, CAP_HELLO_FOLLOW_ON, DAEMON_CAPABILITIES,
+        };
+        assert!(DAEMON_CAPABILITIES.contains(&CAP_AGENT_CARDS_CATALOG_EDIT));
+        let add = CatalogActionEdit::Add {
+            action: CatalogActionInput {
+                name: "ship".into(),
+                description: "Offer when it is ready.".into(),
+                prompt: "Ship it.".into(),
+                icon: Some("rocket".into()),
+                ..Default::default()
+            },
+        };
+        const REASON: &str =
+            "catalog.actions \"Ship It\": bad name; use 1 to 40 lowercase letters, digits and '-'";
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .expect("build runtime");
+        runtime.block_on(async {
+            for advertised in [
+                None,
+                Some(
+                    &[
+                        CAP_AGENT_CARDS,
+                        CAP_AGENT_CARDS_TREE,
+                        CAP_AGENT_CARDS_BATCH,
+                        CAP_HELLO_FOLLOW_ON,
+                    ][..],
+                ),
+                Some(&[CAP_AGENT_CARDS_CATALOG_EDIT][..]),
+            ] {
+                for edit in [None, Some(add.clone())] {
+                    let (result, sent) = catalog_edit_request(advertised, edit, None).await;
+                    assert!(
+                        matches!(result, Ok(GatedQuery::Unsupported)),
+                        "{advertised:?}: Unsupported, not {result:?}"
+                    );
+                    assert!(
+                        sent.is_empty(),
+                        "{advertised:?}: nothing follows the Hello: {sent:?}"
+                    );
+                }
+            }
+            let both = Some(&[CAP_AGENT_CARDS_CATALOG_EDIT, CAP_HELLO_FOLLOW_ON][..]);
+            let (result, sent) = catalog_edit_request(both, None, None).await;
+            let Ok(GatedQuery::Answered(catalog)) = result else {
+                panic!("a read is answered: {result:?}");
+            };
+            assert_eq!(sent.len(), 1, "{sent:?}");
+            assert_eq!(sent[0]["op"], "card-catalog-edit");
+            assert!(
+                sent[0].get("edit").is_none_or(|edit| edit.is_null()),
+                "a read carries no edit: {sent:?}"
+            );
+            // The populated answer, read whole.
+            assert_eq!(
+                catalog
+                    .actions
+                    .iter()
+                    .map(|a| (
+                        a.action.name.as_str(),
+                        a.action.source,
+                        a.default,
+                        a.overridden,
+                        a.hidden
+                    ))
+                    .collect::<Vec<_>>(),
+                [
+                    ("go-ahead", CatalogSource::User, true, true, false),
+                    ("merge", CatalogSource::Default, true, false, true),
+                    ("ship", CatalogSource::User, false, false, false),
+                ]
+            );
+            let ship = &catalog.actions[2].action;
+            assert_eq!(ship.label, "Ship it");
+            assert_eq!(ship.prompt, "Ship it.\nThen update your card.");
+            assert_eq!(ship.icon.as_deref(), Some("rocket"));
+            assert!(ship.confirm && !ship.always);
+            assert_eq!(catalog.errors, ["catalog.fields \"risk\": an unknown type"]);
+            assert_eq!(
+                catalog.user_config.as_deref(),
+                Some("/srv/deck/config.toml")
+            );
+
+            let (result, sent) = catalog_edit_request(both, Some(add.clone()), None).await;
+            assert!(matches!(result, Ok(GatedQuery::Answered(_))), "{result:?}");
+            assert_eq!(sent.len(), 1, "{sent:?}");
+            assert_eq!(sent[0]["op"], "card-catalog-edit");
+            assert_eq!(sent[0]["edit"], serde_json::to_value(&add).unwrap());
+
+            let (result, sent) = catalog_edit_request(both, Some(add.clone()), Some(REASON)).await;
+            match result {
+                Err(ClientError::Server(reason)) => assert_eq!(reason, REASON),
+                other => panic!("a refusal is the daemon's reason: {other:?}"),
+            }
+            assert_eq!(sent.len(), 1, "the edit was sent once: {sent:?}");
+        });
+    }
+
+    /// The card-action editor's request against a fake daemon whose `Hello`
+    /// advertises `advertised`: what the call returned, and every request
+    /// that followed the Hello. The daemon answers a populated catalog, or
+    /// refuses with `refuse`. The answer is written as raw JSON, so the fake
+    /// pins the wire the daemon sends, not the client's own types.
+    #[cfg(unix)]
+    async fn catalog_edit_request(
+        advertised: Option<&'static [&'static str]>,
+        edit: Option<crate::card_catalog::CatalogActionEdit>,
+        refuse: Option<&'static str>,
+    ) -> (
+        Result<GatedQuery<crate::card_catalog::EditableCardCatalog>, ClientError>,
+        Vec<serde_json::Value>,
+    ) {
+        let (_dir, path, listener) = {
+            let _g = BIND_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("catalog-edit-daemon.sock");
+            let listener = bind_attach_listener(&path).expect("bind fake daemon");
+            (dir, path, listener)
+        };
+        let sent = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let recorded = sent.clone();
+        let server = tokio::spawn(async move {
+            while let Ok(Ok(mut stream)) =
+                tokio::time::timeout(std::time::Duration::from_millis(500), listener.accept()).await
+            {
+                let mut frames = 0usize;
+                while let Ok(Ok(Some((_kind, payload)))) =
+                    tokio::time::timeout(std::time::Duration::from_secs(5), read_frame(&mut stream))
+                        .await
+                {
+                    frames += 1;
+                    let request: serde_json::Value =
+                        serde_json::from_slice(&payload).unwrap_or_default();
+                    let op = request.get("op").and_then(|op| op.as_str()).unwrap_or("");
+                    let response = if frames == 1 && op == "hello" {
+                        serde_json::to_value(AttachResponse {
+                            capabilities: advertised
+                                .map(|list| list.iter().map(|cap| cap.to_string()).collect()),
+                            instance_id: Some("test-instance".to_string()),
+                            ..AttachResponse::hello(PROTOCOL_VERSION)
+                        })
+                        .unwrap()
+                    } else {
+                        recorded.lock().unwrap().push(request.clone());
+                        if let Some(reason) = refuse.filter(|_| op == "card-catalog-edit") {
+                            serde_json::to_value(AttachResponse::err(reason)).unwrap()
+                        } else {
+                            let mut ok = serde_json::to_value(AttachResponse::ok()).unwrap();
+                            if op == "card-catalog-edit" {
+                                ok["card_catalog_edit"] = serde_json::json!({
+                                    "actions": [
+                                        {"name": "go-ahead", "label": "Go ahead", "description": "Offer when you may continue.", "prompt": "Proceed.", "icon": "play", "placement": "card", "confirm": false, "always": false, "source": "user", "default": true, "overridden": true, "hidden": false},
+                                        {"name": "merge", "label": "Merge it", "description": "Offer when your work is ready to merge.", "prompt": "Merge it.", "icon": "git-merge", "placement": "card", "confirm": false, "always": false, "source": "default", "default": true, "overridden": false, "hidden": true},
+                                        {"name": "ship", "label": "Ship it", "description": "Offer when it is ready.", "prompt": "Ship it.\nThen update your card.", "icon": "rocket", "placement": "card", "confirm": true, "always": false, "source": "user", "default": false, "overridden": false, "hidden": false},
+                                    ],
+                                    "errors": ["catalog.fields \"risk\": an unknown type"],
+                                    "user_config": "/srv/deck/config.toml",
+                                });
+                            }
+                            ok
+                        }
+                    };
+                    let bytes = serde_json::to_vec(&response).unwrap();
+                    if crate::daemon_protocol::write_frame(
+                        &mut stream,
+                        crate::daemon_protocol::KIND_RESP,
+                        &bytes,
+                    )
+                    .await
+                    .is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+        });
+        let client = DaemonClient::new(path);
+        let result = client.card_catalog_edit(edit).await;
+        server.abort();
+        let sent = sent.lock().unwrap().clone();
+        (result, sent)
     }
 
     /// Issue #2418 (T8) — [`tree_gate`] keeps the tree fields from a daemon
@@ -7426,6 +8618,56 @@ mod tests {
                                 )),
                                 ..AttachResponse::ok()
                             },
+                            "invoke-card-action-batch" => AttachResponse {
+                                card_action_batch: Some(crate::agent_cards::CardBatchResult {
+                                    request_id: "b".into(),
+                                    entries: Vec::new(),
+                                }),
+                                ..AttachResponse::ok()
+                            },
+                            // PRD #2557.
+                            "list-fleet-views" => AttachResponse {
+                                fleet_views: Some(Default::default()),
+                                ..AttachResponse::ok()
+                            },
+                            // Issue #2616: `asked` reports whether the
+                            // request carried `catalog_version`.
+                            "request-fleet-view" => AttachResponse {
+                                fleet_view_request: Some(
+                                    crate::fleet_view_store::FleetViewRequestResult {
+                                        asked: request.get("catalog_version").is_some(),
+                                        asked_at: None,
+                                    },
+                                ),
+                                ..AttachResponse::ok()
+                            },
+                            "send-fleet-view-message" => AttachResponse {
+                                fleet_view_message: Some(
+                                    crate::fleet_view_store::FleetControlResult {
+                                        message_id: "m-2".into(),
+                                    },
+                                ),
+                                ..AttachResponse::ok()
+                            },
+                            "fleet-control" => AttachResponse {
+                                fleet_control: Some(crate::fleet_view_store::FleetControlResult {
+                                    message_id: "m-1".into(),
+                                }),
+                                ..AttachResponse::ok()
+                            },
+                            // Issue #2620 (review D1).
+                            "typed-press-status" => AttachResponse {
+                                typed_press: Some(crate::typed_delivery::TypedPressResult {
+                                    request_id: request
+                                        .get("request_id")
+                                        .and_then(|id| id.as_str())
+                                        .unwrap_or_default()
+                                        .to_string(),
+                                    outcome: crate::typed_delivery::OUTCOME_UNKNOWN.into(),
+                                    ..Default::default()
+                                }),
+                                ..AttachResponse::ok()
+                            },
                             _ => AttachResponse::err("malformed request"),
                         }
                     };
@@ -7449,6 +8691,69 @@ mod tests {
             1 => matches!(
                 client.agent_card_catalog().await,
                 Ok(GatedQuery::Answered(_))
+            ),
+            // Issue #2399: a batch, and a list read as batch-capable.
+            4 => matches!(
+                client
+                    .invoke_card_action_batch(
+                        "test-instance",
+                        crate::agent_cards::CardBatchMode::Preview,
+                        "merge",
+                        "b",
+                        vec![crate::agent_cards::CardBatchEntry {
+                            pane_id: "p".into(),
+                            agent_id: "1".into(),
+                            ..Default::default()
+                        }],
+                    )
+                    .await,
+                Ok(GatedQuery::Answered(_))
+            ),
+            5 => matches!(
+                client.list_agent_cards_tree().await,
+                Ok(GatedQuery::Answered(AgentCardsAnswer { batch: true, .. }))
+            ),
+            // PRD #2557: the fleet view's three requests.
+            20 => matches!(client.list_fleet_views().await, Ok(GatedQuery::Answered(_))),
+            21 => matches!(
+                client.request_fleet_view("p", false, None).await,
+                Ok(GatedQuery::Answered(_))
+            ),
+            // Issue #2616: a message from Fleet.
+            23 => matches!(
+                client
+                    .send_fleet_view_message(&crate::fleet_view_store::FleetMessageRequest {
+                        dispatcher_pane_id: "p".into(),
+                        expected_agent_id: "1".into(),
+                        text: "Show each pull request on its own".into(),
+                        request_id: "f-1".into(),
+                    })
+                    .await,
+                Ok(GatedQuery::Answered(r)) if r.message_id == "m-2"
+            ),
+            // Issue #2620 (review D1): the lookup, answered for its own id.
+            25 => matches!(
+                client.typed_press_status("fleet-r").await,
+                Ok(GatedQuery::Answered(r)) if r.request_id == "fleet-r"
+            ),
+            // Issue #2616: answered AND the request carried its version.
+            24 => matches!(
+                client.request_fleet_view("p", false, Some(2)).await,
+                Ok(GatedQuery::Answered(r)) if r.asked
+            ),
+            22 => matches!(
+                client
+                    .fleet_control(&crate::fleet_view_store::FleetControlRequest {
+                        dispatcher_pane_id: "p".into(),
+                        revision: 1,
+                        view_id: Some("1-1-00".into()),
+                        source_component_id: "go".into(),
+                        text: "Merge it".into(),
+                        values: Default::default(),
+                        request_id: "r-1".into(),
+                    })
+                    .await,
+                Ok(GatedQuery::Answered(r)) if r.message_id == "m-1"
             ),
             _ => matches!(
                 client
@@ -7849,14 +9154,13 @@ mod tests {
         else {
             panic!("a daemon at this build advertises `new-agent-options`");
         };
-        // `default_command` and `experimental` are read from this process's
-        // config file and process-global flag, which other tests may move, so
-        // only the build-derived halves are pinned here; the e2e
-        // `newagent/options/001` pins the other two against a daemon it owns.
+        // `default_command` is read from this process's config file, which
+        // other tests may move, so only the build-derived halves are pinned
+        // here; the e2e `newagent/options/001` pins it against a daemon it owns.
         assert_eq!(options.agents, crate::new_agent_options::registry_agents());
         assert_eq!(
             options.authoring_kinds,
-            ["schedule", "schedule-issues", "dispatcher"],
+            ["schedule", "dispatcher"],
             "PRD #1223 M7: a daemon at this build composes every authoring kind"
         );
     }
@@ -8601,8 +9905,6 @@ mod tests {
                                 .unwrap(),
                                 kind: crate::interrupted_work::ItemKind::Unit,
                                 name: None,
-                                issue: None,
-                                repo: None,
                                 branch: None,
                                 worktree: None,
                                 launcher: None,
@@ -8615,6 +9917,8 @@ mod tests {
                                 cut: false,
                                 progress: Default::default(),
                                 git: None,
+                                agents: Vec::new(),
+                                agents_omitted: 0,
                             };
                             let response = match op.as_str() {
                                 "hello" => AttachResponse {
@@ -9302,10 +10606,7 @@ start = true
             panic!("a daemon at this build advertises `authoring-kind`");
         };
         let client_seeded = client
-            .start_client_seeded_form_agent(
-                start("issues-1496"),
-                Some(AuthoringKind::ScheduleIssues),
-            )
+            .start_client_seeded_form_agent(start("schedule-1496"), Some(AuthoringKind::Schedule))
             .await
             .expect("client-seeded form start")
             .agent_id;
@@ -9362,7 +10663,7 @@ start = true
         assert_eq!(kinds[&plain], None);
         assert_eq!(kinds[&unseeded_form], None);
         assert_eq!(kinds[&daemon_seeded], Some(AuthoringKind::Dispatcher));
-        assert_eq!(kinds[&client_seeded], Some(AuthoringKind::ScheduleIssues));
+        assert_eq!(kinds[&client_seeded], Some(AuthoringKind::Schedule));
 
         for id in kinds.keys() {
             registry.close_agent(id).unwrap();
@@ -9609,6 +10910,62 @@ start = true
         }
     }
 
+    /// Issue #824: a daemon whose `Hello` does not name `project-role-commands`
+    /// — one advertising the trust verbs, and one advertising nothing — is
+    /// sent no write; the helper answers `Unsupported`. One that names it is
+    /// sent the frame.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn set_project_role_commands_is_withheld_unless_advertised() {
+        let edit = || {
+            vec![crate::project_config_write::RoleCommandEdit {
+                name: "coder".into(),
+                command: "claude".into(),
+                agent: None,
+            }]
+        };
+        for hello in [
+            hello_advertising(&[crate::daemon_protocol::CAP_PROJECT_TRUST]),
+            AttachResponse::hello(PROTOCOL_VERSION),
+        ] {
+            let (dir, path, server, ops) = restart_fake_daemon(hello).await;
+            let client = DaemonClient::new(path);
+            let result = client
+                .set_project_role_commands("/p", "o", "fnv1a128-0", edit())
+                .await
+                .expect("a withheld request is an outcome, not an error");
+            server.await.unwrap();
+            drop(dir);
+            assert_eq!(result, GatedQuery::Unsupported);
+            assert_eq!(
+                *ops.lock().unwrap(),
+                vec!["hello".to_string()],
+                "only the handshake may reach a daemon without the capability"
+            );
+        }
+
+        let (dir, path, server, ops) = restart_fake_daemon(hello_advertising(&[
+            crate::daemon_protocol::CAP_PROJECT_ROLE_COMMANDS,
+        ]))
+        .await;
+        let client = DaemonClient::new(path);
+        // The scripted daemon answers `ok` with no trust view: the daemon's
+        // way of saying the file was written but not read back (issue #824).
+        let result = client
+            .set_project_role_commands("/p", "o", "fnv1a128-0", edit())
+            .await;
+        server.await.unwrap();
+        drop(dir);
+        assert!(
+            matches!(result, Ok(GatedQuery::Answered(None))),
+            "{result:?}"
+        );
+        assert_eq!(
+            *ops.lock().unwrap(),
+            vec!["hello".to_string(), "set-project-role-commands".to_string()],
+        );
+    }
+
     /// PRD #1487: with the capability, the helper decides from its own fresh
     /// `Hello` — a stale cached set saying otherwise does not stop it — sends the
     /// frame, and returns the daemon's reply.
@@ -9739,6 +11096,110 @@ start = true
                 matches!(result, Err(ClientError::Unanswered(_))),
                 "hold={hold}: a lost reply after the send is unanswered, got {result:?}"
             );
+        }
+    }
+
+    /// PRD #2557, round 13 of the 2026-11-28 review: once a fleet control
+    /// press has gone out, the daemon may have sent its text whatever becomes
+    /// of the reply. A daemon that reads the press and then closes the
+    /// connection, answers a frame that is not JSON, or answers `ok` with no
+    /// result is `Unanswered`; one that answers a refusal is `Server`, which
+    /// the desktop shows as not sent.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fleet_control_is_unanswered_when_the_reply_is_lost_after_the_send() {
+        #[derive(Clone, Copy, Debug)]
+        enum Reply {
+            Close,
+            NotJson,
+            NoResult,
+            Refuse,
+        }
+        for reply in [Reply::Close, Reply::NotJson, Reply::NoResult, Reply::Refuse] {
+            let (dir, path, listener) = {
+                let _g = BIND_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+                let dir = tempfile::tempdir().unwrap();
+                let path = dir.path().join("fleet.sock");
+                let listener = bind_attach_listener(&path).expect("bind fleet daemon");
+                (dir, path, listener)
+            };
+            let press_seen = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let seen = press_seen.clone();
+            let server = tokio::spawn(async move {
+                while let Ok(mut stream) = listener.accept().await {
+                    while let Ok(Some((KIND_REQ, payload))) = read_frame(&mut stream).await {
+                        let request: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+                        if request["op"] == "hello" {
+                            let hello = hello_advertising(&[
+                                crate::daemon_protocol::CAP_FLEET_VIEW,
+                                crate::daemon_protocol::CAP_HELLO_FOLLOW_ON,
+                            ]);
+                            crate::daemon_protocol::write_resp(&mut stream, &hello)
+                                .await
+                                .expect("write hello");
+                            continue;
+                        }
+                        assert_eq!(request["op"], "fleet-control");
+                        seen.store(true, Ordering::SeqCst);
+                        match reply {
+                            Reply::Close => {}
+                            Reply::NotJson => {
+                                write_frame(&mut stream, KIND_RESP, b"not json")
+                                    .await
+                                    .expect("write garbage");
+                            }
+                            Reply::NoResult => {
+                                crate::daemon_protocol::write_resp(
+                                    &mut stream,
+                                    &AttachResponse::ok(),
+                                )
+                                .await
+                                .expect("write empty ok");
+                            }
+                            Reply::Refuse => {
+                                crate::daemon_protocol::write_resp(
+                                    &mut stream,
+                                    &AttachResponse::err("the view is no longer shown"),
+                                )
+                                .await
+                                .expect("write refusal");
+                            }
+                        }
+                        break;
+                    }
+                }
+            });
+            let client = DaemonClient::new(path);
+            let result = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                client.fleet_control(&crate::fleet_view_store::FleetControlRequest {
+                    dispatcher_pane_id: "p".into(),
+                    revision: 1,
+                    view_id: Some("1-1-00".into()),
+                    source_component_id: "go".into(),
+                    text: "Merge it".into(),
+                    values: Default::default(),
+                    request_id: "r-1".into(),
+                }),
+            )
+            .await
+            .expect("fleet_control must not hang on a closed connection");
+            server.abort();
+            drop(dir);
+            assert!(
+                press_seen.load(Ordering::SeqCst),
+                "{reply:?}: the press reached the daemon"
+            );
+            match reply {
+                Reply::Refuse => assert!(
+                    matches!(&result, Err(ClientError::Server(why)) if why.contains("no longer shown")),
+                    "an answered refusal stays a refusal, got {result:?}"
+                ),
+                _ => assert!(
+                    matches!(result, Err(ClientError::Unanswered(_))),
+                    "{reply:?}: a reply not read after the send is unanswered, got {result:?}"
+                ),
+            }
         }
     }
 

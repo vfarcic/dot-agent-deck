@@ -237,6 +237,9 @@ pub(super) struct Link {
     pub(super) registered_at: Instant,
     /// Issue #2133: a once-waiter a compaction's `SessionStart` armed.
     pub(super) compaction: bool,
+    /// Issue #2620: the receiver honours the verbatim mark
+    /// ([`super::VERBATIM_INTEGRATION`], [`honour_verbatim`]).
+    pub(super) verbatim: bool,
 }
 
 impl Link {
@@ -684,6 +687,7 @@ pub(super) fn register(
             kind,
             registered_at: now,
             compaction: false,
+            verbatim: false,
         },
     );
     info!(
@@ -830,6 +834,71 @@ pub(super) fn candidates(st: &HubState, key: &AgentKey) -> Vec<String> {
     out
 }
 
+/// Issue #2620: receiver `rx` of `key` honours the verbatim mark: a message
+/// marked verbatim is handed to it as its body alone ([`issue_to`]).
+pub(super) fn honour_verbatim(st: &mut HubState, key: &AgentKey, rx: Rx) {
+    if let Some(link) = st
+        .receipts
+        .gens
+        .get_mut(key)
+        .and_then(|generation| generation.links.get_mut(&rx))
+    {
+        link.verbatim = true;
+    }
+}
+
+/// Issue #2620: whether `key` has a live stream that takes pushed mail and
+/// every live stream of it honours the verbatim mark: a message posted
+/// verbatim now is handed to the agent as a user message whichever of its
+/// streams takes it (a push or a doorbell substitution).
+pub(super) fn honours_verbatim(st: &HubState, key: &AgentKey) -> bool {
+    verbatim_support(st, key) == super::VerbatimSupport::Honoured
+}
+
+/// Issue #2620: whether `key`'s live streams honour the verbatim mark
+/// ([`honours_verbatim`]), and when not, whether none that takes pushed mail
+/// is connected or one that is predates the mark.
+pub(super) fn verbatim_support(st: &HubState, key: &AgentKey) -> super::VerbatimSupport {
+    let Some(generation) = st.receipts.gens.get(key) else {
+        return super::VerbatimSupport::NotConnected;
+    };
+    let streams: Vec<&Link> = generation
+        .links
+        .iter()
+        .filter(|(rx, link)| link.kind == LinkKind::Stream && generation.model.live(**rx))
+        .map(|(_, link)| link)
+        .collect();
+    if !streams.iter().any(|link| link.takes_pushes()) {
+        super::VerbatimSupport::NotConnected
+    } else if streams.iter().all(|link| link.verbatim) {
+        super::VerbatimSupport::Honoured
+    } else {
+        super::VerbatimSupport::Older
+    }
+}
+
+/// Issue #2620: `message` as handed to receiver `link`: its body alone,
+/// marked verbatim, when the hub marked it verbatim, the receiver honours
+/// the mark and this is not a marked repeat (a repeat is the ordinary block,
+/// which says it may be one); otherwise the ordinary block.
+fn render_for(
+    st_verbatim: &VecDeque<String>,
+    link_verbatim: bool,
+    message: &crate::inbox::Message,
+    within: Option<InboxBudget>,
+    marked: bool,
+    attempt: Option<(u32, u32)>,
+) -> InboxDelivery {
+    if link_verbatim && !marked && st_verbatim.iter().any(|id| id == message.id.as_str()) {
+        return InboxDelivery {
+            text: message.body.to_string(),
+            verbatim: true,
+            ..render_marked(message, None, false, None)
+        };
+    }
+    render_marked(message, within, marked, attempt)
+}
+
 /// T1 for each candidate that fits `budget`, bound to `rx`. Returns the
 /// rendered hand-outs, each with its attempt and caps. A `one_shot`
 /// receiver's blocks name their attempt in the opener (`delivery A.e`,
@@ -851,6 +920,12 @@ fn issue_to(
     // block is rendered within the budget less that separator: a first block
     // alone over the budget is cut to fit it whole.
     let within = budget.map(|budget| budget.less(super::BLOCK_SEPARATOR));
+    let link_verbatim = st
+        .receipts
+        .gens
+        .get(key)
+        .and_then(|generation| generation.links.get(&rx))
+        .is_some_and(|link| link.verbatim && link.kind == LinkKind::Stream);
     for id in ids.iter().take(crate::inbox_prompt::MAX_IDS) {
         let Some(message) = st.inbox.get(id, &key.0).cloned() else {
             continue;
@@ -860,6 +935,12 @@ fn issue_to(
             return out;
         };
         generation.model.post(id, offer);
+        // Issue #2620 (ruling 8): a press posted verbatim may reach the agent
+        // as the user's own message, so one that may have is never repeated
+        // automatically, whichever receiver it was handed to.
+        if st.verbatim.iter().any(|marked| marked == id) {
+            generation.model.no_auto_repeat(id);
+        }
         // Measured before it is issued: a message that would take the batch
         // past the budget stays waiting for the next hand-out, unissued. The
         // first is always taken, even over the budget on its own.
@@ -871,7 +952,7 @@ fn issue_to(
             .then(|| generation.model.next_attempt(id))
             .flatten();
         let len = budget.map(|budget| {
-            let text = render_marked(&message, within, marked, next).text;
+            let text = render_for(&st.verbatim, link_verbatim, &message, within, marked, next).text;
             budget.measure(&text) + budget.measure(super::BLOCK_SEPARATOR)
         });
         if let (Some(budget), Some(len)) = (budget, len)
@@ -911,7 +992,14 @@ fn issue_to(
             st.inbox.count_receipt_repeat(id, &key.0, &key.1);
         }
         let attempt = one_shot.then_some((issued.a, issued.e));
-        let mut delivery = render_marked(&message, within, issued.kind.marked(), attempt);
+        let mut delivery = render_for(
+            &st.verbatim,
+            link_verbatim,
+            &message,
+            within,
+            issued.kind.marked(),
+            attempt,
+        );
         used += len.unwrap_or(0);
         delivery.attempt = Some(InboxDeliveryAttempt {
             a: issued.a,
@@ -1378,6 +1466,14 @@ pub(super) fn doorbell_fetch(
         false,
         now,
     );
+    // Issue #2620 (review R10): a press handed over verbatim through a
+    // doorbell substitution is submitted with no `may` approval, right after
+    // this fetch; the turn it starts is the agent's first after `now`, so the
+    // one-press-per-turn gate counts from here, under the lock it was issued
+    // under, not from the post.
+    for delivery in batch.iter().filter(|delivery| delivery.verbatim) {
+        st.verbatim_approved.insert(delivery.id.clone(), now);
+    }
     let issued: Vec<InboxIssued> = batch
         .iter_mut()
         .filter_map(|delivery| {
@@ -1509,11 +1605,21 @@ pub(super) fn control(
             .model
             .may_hand_over(now, &may.id, may.a, may.e, rx)
         {
-            Ok(_) => InboxGrant {
-                q: may.q,
-                ok: true,
-                refusal: None,
-            },
+            Ok(_) => {
+                // Issue #2620 (review R7): a press on the native route is
+                // submitted right after this approval, so the turn it starts
+                // is the agent's first turn after `now`: the deck's
+                // one-press-per-turn gate counts from here, not from the
+                // post, which may be long before (a dialog, a busy agent).
+                if st.verbatim.iter().any(|id| id == &may.id) {
+                    st.verbatim_approved.insert(may.id.clone(), now);
+                }
+                InboxGrant {
+                    q: may.q,
+                    ok: true,
+                    refusal: None,
+                }
+            }
             Err(refusal) => InboxGrant {
                 q: may.q,
                 ok: false,
@@ -2298,7 +2404,7 @@ const CLAP_USAGE_EXIT: i32 = 2;
 pub fn probe_cli(binary: &std::path::Path, deadline: Duration) -> ProbeVerdict {
     use std::io::Read;
     use std::process::{Command, Stdio};
-    let integration = super::ADAPTER_INTEGRATION.to_string();
+    let integration = super::ADAPTER_INTEGRATION_FLOOR.to_string();
     let started = Instant::now();
     let Ok(mut child) = Command::new(binary)
         .args([

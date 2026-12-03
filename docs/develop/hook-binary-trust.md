@@ -14,7 +14,7 @@
 **Trusted groups** (`TrustedWriters`) are the groups whose every member is already a trusted writer:
 
 - gid 0 (`root` on Linux, `wheel` on macOS), whose membership only root arranges;
-- the user's **private group**: their primary group, named after them, with no other account in it (`is_private_group`). This is the Debian/Ubuntu default, where `umask 002` makes `~/.local/bin`, `~/.cargo/bin` and the binaries `cargo install` copies there `0775`. "No other account" is read from the group's member list *and* from a `getpwent` scan for accounts whose primary group it is, because `getgrgid`'s member list omits those;
+- the user's **private group**: their primary group, named after them, with no other account in it (`is_private_group`). This is the Debian/Ubuntu default, where `umask 002` makes `~/.local/bin`, `~/.cargo/bin` and the binaries `cargo install` copies there `0775`. "No other account" is read from the group's member list *and* from a `getpwent` scan for accounts whose primary group it is, because `getgrgid`'s member list omits those; a scan that `getpwent` ends with an error (an `errno` other than none or `ENOENT`) rather than at the end of the list trusts no private group;
 - on macOS, `admin`, whose members stock macOS lets `sudo` to root. Homebrew makes its prefix and kegs group-writable by it, and `/Applications` is `root:admin 0775`.
 
 Every other group is untrusted, however few members it has. A shared primary group (`staff` on macOS, `users` on some Linux distributions) is exactly the other-account writer the policy exists to refuse. A lookup that fails trusts fewer groups, never more.

@@ -4,7 +4,7 @@
 //! A project's `.dot-agent-deck.toml` names commands the deck runs as the user
 //! and prompts it hands to the user's agents. Before this module, choosing an
 //! orchestration ran them with no preview, and every unattended path (a
-//! schedule, an issue dispatch, a delegate that restarts a role) ran whatever
+//! schedule, a dispatch, a delegate that restarts a role) ran whatever
 //! the file said at that moment. This module is the consent half: it records
 //! which exact text the user approved, per project and per orchestration, and
 //! answers whether the text a spawn is about to use is still that text.

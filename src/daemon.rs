@@ -447,6 +447,15 @@ pub struct Daemon {
     /// environment, so the env-var fallback in `lock_root` continues
     /// to serve them.
     pub lock_dir_override: Option<PathBuf>,
+    /// Issue #2531: the state directory this daemon keeps its deck id, inbox
+    /// spool, retained reports, work journal and launch records under, in
+    /// place of [`crate::config::state_dir`]. Production leaves it `None`; an
+    /// in-process test daemon sets it through
+    /// [`Self::with_state_dir_override`], because the test process's own
+    /// resolution is deliberately unusable (the test constructors point it
+    /// beneath `/dev/null`) and was the developer's real state directory
+    /// before that.
+    pub state_dir_override: Option<PathBuf>,
     /// PRD #127 M1.3/M1.4: the daemon-hosted scheduler. `run_daemon_with`
     /// loads the global `schedules.toml`, registers each enabled task on this
     /// scheduler, spawns its firing loop, and shares it with the attach server
@@ -460,13 +469,11 @@ pub struct Daemon {
     /// handler so a reloaded task keeps reusing its tab. Wiped on restart
     /// (not persisted) — the first post-restart fire spawns fresh.
     pub reuse_registry: crate::spawn::ReuseRegistry,
-    /// PRD #120 M2.4: in-memory map of dispatched issue-agent id → its per-issue
-    /// worktree. The issue-dispatch fire flow records each spawned pane here;
-    /// the attach server's `StopAgent` handler consults it on close so the
-    /// worktree is `git worktree remove`d (the clone is preserved). Shared
-    /// between the scheduler callback factory and the attach server; wiped on
-    /// restart (the worktree-exists idempotency signal reclaims entries).
-    pub worktree_registry: crate::issue_dispatch_run::WorktreeRegistry,
+    /// In-memory map of each worktree `dispatch` created → the clone that owns
+    /// it. The attach server's `StopAgent` handler consults it on close so the
+    /// worktree is `git worktree remove`d (the clone is preserved) unless it
+    /// holds uncommitted work. Wiped on restart.
+    pub worktree_registry: crate::worktree::WorktreeRegistry,
     /// PRD #1487: this daemon's restart state — what it recorded about its own
     /// binary, the lock that serialises `restart-daemon` requests, and the
     /// accepted successor [`run_daemon_with`] spawns once the sockets are
@@ -494,9 +501,10 @@ impl Daemon {
             // that want it can opt in via [`with_idle_shutdown`].
             idle_shutdown: None,
             lock_dir_override: None,
+            state_dir_override: None,
             scheduler: Arc::new(Scheduler::with_stderr_notifier()),
             reuse_registry: crate::spawn::new_reuse_registry(),
-            worktree_registry: crate::issue_dispatch_run::new_worktree_registry(),
+            worktree_registry: crate::worktree::new_worktree_registry(),
             restart_control: Arc::default(),
         }
     }
@@ -520,9 +528,10 @@ impl Daemon {
             client_count: Arc::new(AtomicUsize::new(0)),
             idle_shutdown: idle_shutdown_from_env(),
             lock_dir_override: None,
+            state_dir_override: None,
             scheduler: Arc::new(Scheduler::with_stderr_notifier()),
             reuse_registry: crate::spawn::new_reuse_registry(),
-            worktree_registry: crate::issue_dispatch_run::new_worktree_registry(),
+            worktree_registry: crate::worktree::new_worktree_registry(),
             restart_control: Arc::default(),
         }
     }
@@ -544,6 +553,14 @@ impl Daemon {
     /// clear a previously-set override.
     pub fn with_lock_dir_override(mut self, dir: Option<PathBuf>) -> Self {
         self.lock_dir_override = dir;
+        self
+    }
+
+    /// Issue #2531 fluent override: keep this daemon's state under `dir`
+    /// instead of [`crate::config::state_dir`]. For in-process test daemons;
+    /// production never calls it. `None` clears a previous override.
+    pub fn with_state_dir_override(mut self, dir: Option<PathBuf>) -> Self {
+        self.state_dir_override = dir;
         self
     }
 
@@ -668,6 +685,11 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
     // local foreign uid can't pre-create the lock entry to DoS startup
     // for the target user. See `lock_path_for` for the resolution rules.
     let lock_path = lock_path_for(socket_path, daemon.lock_dir_override.as_deref());
+    // Issue #2531: every state store this run opens lives here.
+    let daemon_state_dir = daemon
+        .state_dir_override
+        .clone()
+        .unwrap_or_else(crate::config::state_dir);
     if let Some(parent) = lock_path.parent() {
         crate::platform::fsperm::ensure_owner_only_dir(parent)?;
     }
@@ -729,7 +751,7 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
     // PRD #1666: the inbox, addressed by this deck's persisted id. A state
     // directory that cannot hold the id costs it persistence, not the inbox.
     {
-        let state_dir = crate::config::state_dir();
+        let state_dir = daemon_state_dir.clone();
         let deck = crate::inbox::DeckId::load_or_create(&state_dir).unwrap_or_else(|error| {
             warn!(%error, "could not load or create the deck id; using one for this run only");
             crate::inbox::DeckId::generate()
@@ -851,7 +873,7 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
     // `O_NONBLOCK` read before the daemon serves anything.
     {
         let store = crate::last_command::LastCommandStore::load(
-            crate::last_command::LastCommandStore::default_path(),
+            daemon_state_dir.join(crate::last_command::LAST_COMMAND_FILE),
         );
         state.write().await.set_last_command_store(Arc::new(store));
     }
@@ -859,7 +881,11 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
     // PRD #1741: OTLP export of agent runs, read from this process's
     // environment. Off unless it names an endpoint: no task, no client, and no
     // variable added to any agent.
-    let telemetry = crate::telemetry::start_for_daemon(&event_tx, &pty_registry);
+    let telemetry = crate::telemetry::start_for_daemon(
+        &event_tx,
+        &pty_registry,
+        crate::telemetry::exporter::config_dir_under(&daemon_state_dir),
+    );
     // PRD #1666 S3: every inbox state change reaches attached clients.
     pty_registry.inbox().set_broadcast(event_tx.clone());
     // Issue #1965: an orchestration role's exit reaches attached clients.
@@ -871,6 +897,10 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
         .install(event_tx.clone(), daemon.worktree_registry.clone());
     let agent_cards_watcher =
         crate::agent_cards::spawn_watcher(Arc::clone(&pty_registry), state.clone());
+    // Issue #2620: types each press the user made into its agent's input box
+    // once the agent is idle and the box is proved empty.
+    let typed_driver =
+        crate::typed_delivery_daemon::spawn_driver(Arc::clone(&pty_registry), state.clone());
     // PRD #1666 part 2 §2.7: what a card tells the user to run when an
     // agent's hooks run a dot-agent-deck too old for its messages, composed
     // from this deck's own install path.
@@ -913,7 +943,6 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
             schedule_callback_factory(
                 pty_registry.clone(),
                 reuse_registry.clone(),
-                worktree_registry.clone(),
                 event_tx.clone(),
                 state.clone(),
             ),
@@ -1045,7 +1074,7 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
         );
         Some(tokio::spawn(crate::attach_recovery::supervise(
             path,
-            crate::config::state_dir(),
+            daemon_state_dir.clone(),
             listener,
             move |listener| {
                 crate::daemon_protocol::serve_attach_with_restart(
@@ -1217,6 +1246,7 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
     scheduler_handle.abort();
     inbox_ticker.abort();
     agent_cards_watcher.abort();
+    typed_driver.abort();
     offer_assigner.abort();
     doorbell.abort();
     if let Some(publisher) = doorbell_publisher {
@@ -1273,12 +1303,11 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
             // (Qodo 4201540974).
             let control = restart_control.clone();
             let spawning = target.clone();
+            let successor_state_dir = daemon_state_dir.clone();
             let outcome = tokio::task::spawn_blocking(move || {
                 let check = control.recheck_successor(&spawning)?;
-                let spawned = crate::daemon_attach::spawn_restart_successor(
-                    &crate::config::state_dir(),
-                    &spawning,
-                );
+                let spawned =
+                    crate::daemon_attach::spawn_restart_successor(&successor_state_dir, &spawning);
                 Ok::<_, String>((check, spawned))
             })
             .await
@@ -1332,7 +1361,6 @@ pub async fn run_daemon_with(socket_path: &Path, daemon: Daemon) -> Result<(), D
 pub(crate) fn schedule_callback_factory(
     registry: Arc<AgentPtyRegistry>,
     reuse: crate::spawn::ReuseRegistry,
-    worktrees: crate::issue_dispatch_run::WorktreeRegistry,
     event_tx: broadcast::Sender<BroadcastMsg>,
     state: crate::state::SharedState,
 ) -> impl FnMut(&crate::config::ScheduledTask) -> crate::scheduler::Callback {
@@ -1341,7 +1369,6 @@ pub(crate) fn schedule_callback_factory(
             task,
             registry.clone(),
             reuse.clone(),
-            worktrees.clone(),
             event_tx.clone(),
             state.clone(),
         )
@@ -1378,78 +1405,11 @@ fn make_schedule_callback(
     task: &crate::config::ScheduledTask,
     registry: Arc<AgentPtyRegistry>,
     reuse: crate::spawn::ReuseRegistry,
-    worktrees: crate::issue_dispatch_run::WorktreeRegistry,
     event_tx: broadcast::Sender<BroadcastMsg>,
     // So a scheduled fire that opens an ORCHESTRATION registers its roles for
     // delegate routing, exactly as an interactive or dispatched one does.
     state: crate::state::SharedState,
 ) -> crate::scheduler::Callback {
-    // PRD #120: an `issue_dispatch` task runs the GitHub-dispatch FLOW instead of
-    // the single #127 spawn — enumerate the repo's open issues and dispatch one
-    // agent per issue into a per-issue worktree (composing the existing spawn
-    // primitive + the pure `crate::issue_dispatch` helpers). The presence of the
-    // `issue_dispatch` sub-table is the task-type discriminator.
-    if let Some(cfg) = task.issue_dispatch.clone() {
-        let task_name = task.name.clone();
-        let working_dir = task.working_dir.clone();
-        let prompt_template = task.prompt.clone();
-        // An explicit `command` on the task wins; otherwise a single-agent
-        // dispatch (a clone with no orchestration config) falls back to the
-        // global `default_command`. Orchestration clones ignore this entirely.
-        let task_command = task.command.clone();
-        return Arc::new(move || {
-            let registry = registry.clone();
-            let worktrees = worktrees.clone();
-            let event_tx = event_tx.clone();
-            let task_name = task_name.clone();
-            let working_dir = working_dir.clone();
-            let prompt_template = prompt_template.clone();
-            let cfg = cfg.clone();
-            let task_command = task_command.clone();
-            let state = state.clone();
-            Box::pin(async move {
-                let notifier = crate::scheduler::StderrNotifier;
-                // PRD #1885: the recorded outcome describes the LAST fire, so this
-                // one starts by forgetting the previous one's refusal.
-                clear_schedule_refusal(&task_name).await;
-                // PRD #120 (flag redesign 2026-06-24): a configured `issue_dispatch`
-                // task runs UNCONDITIONALLY — the `experimental` flag no longer gates
-                // the dispatch behavior, only the new-pane modal creation option
-                // (a render-seam presentation switch; see `features::show_*`). The
-                // task-type discriminator is purely the presence of the
-                // `issue_dispatch` sub-table. (#127's non-issue_dispatch spawn path
-                // below is untouched.)
-                let default_command = task_command.or_else(|| {
-                    let dc = crate::config::DashboardConfig::load().default_command;
-                    let dc = dc.trim().to_string();
-                    if dc.is_empty() { None } else { Some(dc) }
-                });
-                // PRD #1889: this fire's work; each issue it dispatches is a
-                // child of it.
-                let fire_work = open_fire_work(&registry, &task_name, &working_dir);
-                crate::issue_dispatch_run::run_issue_dispatch(
-                    &task_name,
-                    &working_dir,
-                    &prompt_template,
-                    &cfg,
-                    default_command,
-                    &registry,
-                    &worktrees,
-                    &notifier,
-                    Some(&event_tx),
-                    Some(&state),
-                    fire_work.as_ref(),
-                )
-                .await;
-                if let Some(work) = &fire_work {
-                    registry
-                        .work()
-                        .close(work, crate::work_journal::CloseHow::FireDone);
-                }
-            })
-        });
-    }
-
     let req = crate::spawn::SpawnRequest {
         work_id: None,
         task_name: task.name.clone(),
@@ -1460,11 +1420,13 @@ fn make_schedule_callback(
         // target is resolved per fire, inside the callback below, not once at
         // registration. See the resolution block there for why.
         resolved_target: None,
-        // Unchanged behaviour: the prompt is delivered verbatim. Giving this path
-        // the orchestrator context is #222's work, not this PR's — and when it is
-        // done, the value that belongs here is `Unattended`: a scheduled task
-        // fires with no one at the pane (issue #703).
-        compose_orchestrator_context: None,
+        // Issue #222: a fire that opens an orchestration hands its orchestrator
+        // the composed context (its role template, the team and the delegation
+        // protocol, with the task's prompt as the task), as `dispatch
+        // --orchestration` does; without it the orchestrator worked alone while
+        // every worker waited. `Unattended`: a scheduled task fires with no one
+        // at the pane (issue #703). A single-agent fire composes nothing.
+        compose_orchestrator_context: Some(crate::orchestrator_context::Attendance::Unattended),
         seed_reason: None,
     };
     let new_tab_per_fire = task.new_tab_per_fire;
@@ -2061,6 +2023,18 @@ async fn ingest_hook_line(
     {
         registry.close_release_window(owner);
     }
+    // Issue #2620: the generation's own prompt hook reporting a typed
+    // press's text as its submitted prompt delivers that press: one whose
+    // Enter was queued before this line was read (PR #2639 review).
+    if let (Some(prompt), Some(owner)) = (event.user_prompt.as_deref(), attested_agent.as_deref())
+        && !unproven
+        && registry
+            .typed_deliveries()
+            .note_prompt(owner, prompt, read_at)
+        && let Some(pane) = event.pane_id.as_deref()
+    {
+        crate::fleet_view_store::ring_state(registry, pane, owner);
+    }
     // PRD #211 (PR #2370 review, Greptile P1; review P1; audit S2):
     // Antigravity has no editor probe to read its box empty again after a
     // person typed in it, so its own main-session hooks, attested to the
@@ -2298,6 +2272,31 @@ fn attempt_session_report(
         event.session_id.clone(),
         event.agent_type.clone(),
     ))
+}
+
+/// Issue #2495: whether a report of `agent` on `pane` keyed on `session` is
+/// one of Pi's, which are all keyed on `<pane>-session`
+/// ([`crate::hook::build_agent_event_cli`]) and none of which is a
+/// `SessionStart`, so they establish no conversation for the pane to compare
+/// against ([`crate::state::AppState::pane_hook_session_id`]). The
+/// conversation such a report names is the one it carries
+/// ([`crate::event::AGENT_SESSION_METADATA_KEY`]), held to the same
+/// attestation as any other ([`attempt_session_report`]).
+fn pane_keyed_report(agent: &crate::event::AgentType, pane: &str, session: &str) -> bool {
+    *agent == crate::event::AgentType::Pi && session == format!("{pane}-session")
+}
+
+/// #2629: whether `pane`'s hook session, `current`, is still the pane's own
+/// id while a report names conversation `session`. Antigravity's terminal
+/// status (OSC 7501) reports under the pane's id until the pane has a
+/// conversation, and only a `SessionStart` moves a pane that has one (issue
+/// #532). A resumed `agy` 1.5.21 sends no `SessionStart`: its first report is
+/// its first prompt's `PreInvocation`, naming the conversation, which leaves
+/// the pane on its own id. Such a report, attested as any other
+/// ([`attempt_session_report`]), is still the attempt's conversation; the
+/// pane's generation is left as #532 has it.
+fn status_keyed_pane(current: Option<&str>, pane: &str, session: &str) -> bool {
+    current == Some(pane) && session != pane
 }
 
 /// The body of [`ingest_event_unless`]; its caller holds the question
@@ -2609,6 +2608,9 @@ where
     // PRD #1790: what the work journal's `attempt_session` needs, taken
     // before the apply consumes the event ([`attempt_session_report`]).
     let session_report = attempt_session_report(&event, unproven, attested_agent);
+    // Issue #2495: the conversation id the agent itself resumes by, for an
+    // agent whose `session_id` is not it (Pi, OpenCode).
+    let agent_session = crate::event::agent_session(&event).map(str::to_string);
     // PRD #82: a compaction or `/clear` on an orchestration's coordinator owes
     // it its role again. Asked before the apply, which is what tells a
     // compaction from a repeat of one, and only of a report from the pane's own
@@ -2630,10 +2632,25 @@ where
     // for its start. Under this lock, so sessions reach the journal in the
     // order the state applied them; it takes the registry's lock and the
     // tracker's leaf mutex, as the apply above already reads the registry.
+    // Issue #2495: what is recorded is the conversation the agent resumes by
+    // ([`crate::work_tracking::conversation_of`]), which for Pi and OpenCode
+    // is the id the report carries beside its `session_id`.
     if let Some((pane, generation, session, agent_type)) = session_report
-        && state.pane_hook_session_id(&pane).as_deref() == Some(session.as_str())
+        && (state.pane_hook_session_id(&pane).as_deref() == Some(session.as_str())
+            || pane_keyed_report(&agent_type, &pane, &session)
+            || status_keyed_pane(
+                state.pane_hook_session_id(&pane).as_deref(),
+                &pane,
+                &session,
+            ))
+        && let Some(conversation) = crate::work_tracking::conversation_of(
+            &agent_type,
+            Some(&pane),
+            &session,
+            agent_session.as_deref(),
+        )
     {
-        registry.session_seen(&generation, Some(&pane), &session, &agent_type);
+        registry.session_seen(&generation, Some(&pane), conversation, &agent_type);
     }
     // Stamped on the frame that changed the aggregate, and on every shell frame
     // of a pane that reports its own turns — the client's cue that the frame
@@ -6064,10 +6081,14 @@ fn redact_hook_token(line: &str) -> std::borrow::Cow<'_, str> {
     if line.contains("\\u") {
         return std::borrow::Cow::Borrowed("<withheld: an unparseable line with a \\u escape>");
     }
-    let first = [crate::turn_reply::TURN_REPLY_LINE_KEY, CARD_REPORT_LINE_KEY]
-        .into_iter()
-        .filter_map(|key| line.find(key))
-        .min();
+    let first = [
+        crate::turn_reply::TURN_REPLY_LINE_KEY,
+        CARD_REPORT_LINE_KEY,
+        FLEET_VIEW_LINE_KEY,
+    ]
+    .into_iter()
+    .filter_map(|key| line.find(key))
+    .min();
     let (head, withheld) = match first {
         Some(at) => (&line[..at], Some(line.len() - at)),
         None => (line, None),
@@ -6079,7 +6100,7 @@ fn redact_hook_token(line: &str) -> std::borrow::Cow<'_, str> {
     match withheld {
         None => head,
         Some(bytes) => std::borrow::Cow::Owned(format!(
-            "{head}<withheld: a turn reply or card report and the {bytes} bytes from it on>"
+            "{head}<withheld: a turn reply, card report or fleet view and the {bytes} bytes from it on>"
         )),
     }
 }
@@ -6087,6 +6108,10 @@ fn redact_hook_token(line: &str) -> std::borrow::Cow<'_, str> {
 /// The member a `card_publish` line carries an agent's card report under
 /// (PRD #2374): withheld from every log line like a turn reply (audit F7).
 const CARD_REPORT_LINE_KEY: &str = "report";
+
+/// The member a `fleet_view_send` line carries a dispatcher's view under
+/// (PRD #2557): withheld from every log line like a card report.
+const FLEET_VIEW_LINE_KEY: &str = "fleet_view";
 
 /// [`redact_hook_token`]'s turn-reply half over a parsed line: every
 /// [`crate::turn_reply::TURN_REPLY_LINE_KEY`] member, at any depth, becomes a
@@ -6096,7 +6121,10 @@ fn withhold_turn_replies(value: &mut serde_json::Value) {
         serde_json::Value::Array(items) => items.iter_mut().for_each(withhold_turn_replies),
         serde_json::Value::Object(map) => {
             for (key, item) in map.iter_mut() {
-                if key == crate::turn_reply::TURN_REPLY_LINE_KEY || key == CARD_REPORT_LINE_KEY {
+                if key == crate::turn_reply::TURN_REPLY_LINE_KEY
+                    || key == CARD_REPORT_LINE_KEY
+                    || key == FLEET_VIEW_LINE_KEY
+                {
                     *item = serde_json::Value::String(format!(
                         "<withheld: {} bytes>",
                         item.to_string().len()
@@ -7076,7 +7104,7 @@ fn handle_inbox_fetch(
     if let Some(rx) = req.rx {
         if req
             .adapter_integration
-            .is_none_or(|declared| declared < crate::inbox_hub::ADAPTER_INTEGRATION)
+            .is_none_or(|declared| declared < crate::inbox_hub::ADAPTER_INTEGRATION_FLOOR)
         {
             registry.inbox().refuse_old_adapter(&req.pane_id, agent_id);
             return crate::event::InboxWaitReply::refused(
@@ -7219,7 +7247,7 @@ async fn run_hook_loop(
     event_tx: broadcast::Sender<BroadcastMsg>,
     pty_registry: Arc<AgentPtyRegistry>,
     shutdown: Arc<Notify>,
-    worktree_registry: crate::issue_dispatch_run::WorktreeRegistry,
+    worktree_registry: crate::worktree::WorktreeRegistry,
 ) -> Result<(), DaemonError> {
     run_hook_loop_with_idle_timeout(
         listener,
@@ -7249,7 +7277,7 @@ async fn run_hook_loop_with_idle_timeout(
     event_tx: broadcast::Sender<BroadcastMsg>,
     pty_registry: Arc<AgentPtyRegistry>,
     shutdown: Arc<Notify>,
-    worktree_registry: crate::issue_dispatch_run::WorktreeRegistry,
+    worktree_registry: crate::worktree::WorktreeRegistry,
     idle_timeout: Duration,
 ) -> Result<(), DaemonError> {
     run_hook_loop_with_limits(
@@ -7324,7 +7352,7 @@ async fn run_hook_loop_with_limits(
     event_tx: broadcast::Sender<BroadcastMsg>,
     pty_registry: Arc<AgentPtyRegistry>,
     shutdown: Arc<Notify>,
-    worktree_registry: crate::issue_dispatch_run::WorktreeRegistry,
+    worktree_registry: crate::worktree::WorktreeRegistry,
     limits: HookLoopLimits,
 ) -> Result<(), DaemonError> {
     let idle_timeout = limits.idle_timeout;
@@ -7997,6 +8025,10 @@ async fn run_hook_loop_with_limits(
                                     }
                                     let arm = crate::inbox_hub::ReceiptArm {
                                         adapter_integration: req.adapter_integration,
+                                        verbatim: req.forwards_verbatim
+                                            && req.adapter_integration.is_some_and(|declared| {
+                                                declared >= crate::inbox_hub::VERBATIM_INTEGRATION
+                                            }),
                                         doorbell_only: req.doorbell_only,
                                         resumed: req.resumed,
                                         hook_integration: req.hook_integration,
@@ -8631,8 +8663,7 @@ async fn run_hook_loop_with_limits(
                                     // processing is never stalled.
                                     // The deck's configured default command, so a
                                     // single-agent dispatch starts an AGENT rather
-                                    // than `$SHELL`. Same resolution as the
-                                    // issue-dispatch arm above; empty → the Claude
+                                    // than `$SHELL`. Empty → the Claude
                                     // default inside `handle_dispatch`. Issue #1602:
                                     // a fallback only — `handle_dispatch` first
                                     // reuses the caller pane's own configured
@@ -8857,6 +8888,70 @@ async fn run_hook_loop_with_limits(
                                         }
                                     }
                                 }
+                                DaemonMessage::FleetViewSend(request) => {
+                                    // PRD #2557: held to the agent it names,
+                                    // as a card publish is, then to a
+                                    // dispatcher by `fleet_view_store::store`.
+                                    let verdict = crate::hook_provenance::classify_event(
+                                        Some(&request.pane_id),
+                                        request.agent_id.as_deref().filter(|a| !a.is_empty()),
+                                        request.token.as_deref(),
+                                        &*pty_registry,
+                                    );
+                                    let reply = match verdict {
+                                        crate::hook_provenance::Provenance::Attested {
+                                            agent_id,
+                                            ..
+                                        } => {
+                                            crate::fleet_view_store::store(
+                                                &pty_registry,
+                                                &state,
+                                                &request.pane_id,
+                                                &agent_id,
+                                                &request.fleet_view,
+                                            )
+                                            .await
+                                        }
+                                        crate::hook_provenance::Provenance::Refused(refusal) => {
+                                            crate::event::FleetViewSendReply::refused(
+                                                refusal.code(),
+                                                &refusal.caller_message(),
+                                                Vec::new(),
+                                            )
+                                        }
+                                        crate::hook_provenance::Provenance::Unattested => {
+                                            let refusal = if request.token.is_some() {
+                                                crate::hook_provenance::Refusal::UnknownToken
+                                            } else {
+                                                crate::hook_provenance::Refusal::Missing
+                                            };
+                                            crate::event::FleetViewSendReply::refused(
+                                                refusal.code(),
+                                                "refused: a fleet view can be sent only from a \
+                                                 pane this deck started, with the hook \
+                                                 capability token it was given.",
+                                                Vec::new(),
+                                            )
+                                        }
+                                    };
+                                    if !reply.accepted {
+                                        warn!(
+                                            verb = "fleet_view_send",
+                                            claimed_pane = %escape_id_for_log(&request.pane_id),
+                                            reason = reply.code.as_deref().unwrap_or_default(),
+                                            "hook socket: refused a fleet view"
+                                        );
+                                    }
+                                    if let Ok(json) = serde_json::to_string(&reply) {
+                                        let line = format!("{json}\n");
+                                        if write_hook_reply(&mut write_half, &line, idle_timeout)
+                                            .await
+                                            .is_err()
+                                        {
+                                            break;
+                                        }
+                                    }
+                                }
                                 DaemonMessage::HookCapabilities(_) => {
                                     // PRD #1666 part 3 (Q35-14b): the composer
                                     // capability, only to an installed
@@ -8914,6 +9009,8 @@ async fn run_hook_loop_with_limits(
                                         ),
                                         // PRD #2374: agent cards are stored.
                                         agent_card: Some(crate::event::AGENT_CARD),
+                                        // PRD #2557: fleet views are stored.
+                                        fleet_view: Some(crate::event::FLEET_VIEW),
                                         ..Default::default()
                                     };
                                     if let Ok(json) = serde_json::to_string(&reply) {
@@ -10962,7 +11059,7 @@ mod hook_ingestion_tests {
         let handle = tokio::spawn({
             let (registry, state) = (registry.clone(), state.clone());
             let shutdown = Arc::new(Notify::new());
-            let wtr = crate::issue_dispatch_run::new_worktree_registry();
+            let wtr = crate::worktree::new_worktree_registry();
             async move { run_hook_loop(listener, state, event_tx, registry, shutdown, wtr).await }
         });
 
@@ -11800,7 +11897,7 @@ mod hook_ingestion_tests {
 
         let handle = tokio::spawn({
             let registry = registry.clone();
-            let wtr = crate::issue_dispatch_run::new_worktree_registry();
+            let wtr = crate::worktree::new_worktree_registry();
             async move { run_hook_loop(listener, state, event_tx, registry, shutdown, wtr).await }
         });
 
@@ -11939,7 +12036,7 @@ mod hook_ingestion_tests {
         let handle = tokio::spawn({
             let registry = registry.clone();
             let state = state.clone();
-            let wtr = crate::issue_dispatch_run::new_worktree_registry();
+            let wtr = crate::worktree::new_worktree_registry();
             async move {
                 run_hook_loop(
                     listener,
@@ -12031,7 +12128,7 @@ mod hook_ingestion_tests {
                 let state = state.clone();
                 let registry = Arc::new(AgentPtyRegistry::new());
                 let shutdown = Arc::new(Notify::new());
-                let wtr = crate::issue_dispatch_run::new_worktree_registry();
+                let wtr = crate::worktree::new_worktree_registry();
                 async move {
                     run_hook_loop_with_idle_timeout(
                         listener,
@@ -15299,6 +15396,7 @@ mod hook_ingestion_tests {
             doorbell_only: false,
             resumed: false,
             hook_integration: None,
+            forwards_verbatim: false,
         };
         use crate::event::{InboxComponent::*, InboxWaitMode::*};
         for source in ["fork", "resume"] {
@@ -16424,7 +16522,7 @@ mod hook_ingestion_tests {
             let handle = tokio::spawn({
                 let registry = registry.clone();
                 let state = state.clone();
-                let wtr = crate::issue_dispatch_run::new_worktree_registry();
+                let wtr = crate::worktree::new_worktree_registry();
                 async move { run_hook_loop(listener, state, event_tx, registry, shutdown, wtr).await }
             });
 
@@ -18667,7 +18765,7 @@ mod hook_provenance_audit_tests {
                 let registry = registry.clone();
                 let state = state.clone();
                 let shutdown = Arc::new(Notify::new());
-                let wtr = crate::issue_dispatch_run::new_worktree_registry();
+                let wtr = crate::worktree::new_worktree_registry();
                 async move { run_hook_loop(listener, state, event_tx, registry, shutdown, wtr).await }
             });
             Self {
@@ -21246,6 +21344,206 @@ mod hook_provenance_audit_tests {
         );
     }
 
+    /// #2629: on a pane whose hook session is still its own id, as
+    /// Antigravity's terminal status leaves it, an attested report naming a
+    /// conversation (a resumed `agy`'s first `PreInvocation`, which comes
+    /// with no `SessionStart`) records that conversation for the attempt
+    /// without moving the pane's session (#532); an unattested one records
+    /// nothing.
+    #[tokio::test]
+    async fn an_attested_report_on_a_status_keyed_pane_records_its_conversation() {
+        let temp = crate::test_temp::tempdir().unwrap();
+        let state_dir = temp.path().join("state");
+        std::fs::create_dir(&state_dir).unwrap();
+        let registry = Arc::new(AgentPtyRegistry::new());
+        registry.work().install(
+            crate::work_journal::WorkJournal::try_open_with(
+                &state_dir,
+                "run1",
+                &crate::deck_identity::DeckId::generate(),
+                crate::work_journal::JournalOptions::default(),
+            )
+            .unwrap(),
+        );
+        let agent = {
+            let registry = registry.clone();
+            tokio::task::spawn_blocking(move || {
+                registry.spawn_agent(SpawnOptions {
+                    command: Some("/bin/cat"),
+                    env: vec![(DOT_AGENT_DECK_PANE_ID.into(), "agy-pane".into())],
+                    agent_type: Some(crate::event::AgentType::Antigravity),
+                    ..Default::default()
+                })
+            })
+            .await
+            .unwrap()
+            .expect("the spawn publishes")
+        };
+        let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
+        let (event_tx, _) = broadcast::channel(EVENT_BROADCAST_CAPACITY);
+        let report = |session: &str, kind: &str| {
+            let mut payload = line(session, Some("agy-pane"), Some(&agent), kind, None);
+            payload["agent_type"] = "antigravity".into();
+            event_of(payload)
+        };
+        const CONVERSATION: &str = "d4fd8b51-357c-480a-8b07-74da149915f6";
+        let sessions = |registry: &AgentPtyRegistry| {
+            registry.work().drain(Duration::from_secs(5));
+            let read = crate::work_journal::read_journal(&state_dir).unwrap();
+            read.lines
+                .iter()
+                .filter_map(|l| match &l.event {
+                    crate::work_journal::Event::AttemptSession { session, .. } => {
+                        Some(session.clone())
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+
+        state.write().await.register_pane("agy-pane".to_string());
+        // The terminal status: under the pane's id, unattested.
+        let mut status = report("agy-pane", "idle");
+        status.metadata.insert(
+            crate::event::STATUS_SIGNAL_METADATA_KEY.to_string(),
+            crate::event::STATUS_SIGNAL_METADATA_VALUE.to_string(),
+        );
+        ingest_event_unless(&state, &event_tx, &registry, status, false, None, |_| false).await;
+        assert_eq!(
+            state
+                .read()
+                .await
+                .pane_hook_session_id("agy-pane")
+                .as_deref(),
+            Some("agy-pane"),
+            "precondition: the status keyed the pane on its own id"
+        );
+        ingest_event_unless(
+            &state,
+            &event_tx,
+            &registry,
+            report(CONVERSATION, "thinking"),
+            false,
+            None,
+            |_| false,
+        )
+        .await;
+        assert_eq!(sessions(&registry), Vec::<String>::new(), "unattested");
+
+        ingest_event_unless(
+            &state,
+            &event_tx,
+            &registry,
+            report(CONVERSATION, "thinking"),
+            false,
+            Some(&agent),
+            |_| false,
+        )
+        .await;
+        let recorded = sessions(&registry);
+        let pane_session = state.read().await.pane_hook_session_id("agy-pane");
+        registry.shutdown_all();
+        assert_eq!(recorded, [CONVERSATION], "the attested report is recorded");
+        assert_eq!(
+            pane_session.as_deref(),
+            Some("agy-pane"),
+            "the pane's session is left as #532 has it"
+        );
+    }
+
+    /// Issue #2495: a Pi report keyed on `<pane>-session` records the
+    /// conversation id it carries as `agent_session`, both in the journal
+    /// and for a restore watching the pane; one without it records nothing.
+    #[tokio::test]
+    async fn a_pi_report_records_its_own_session_id() {
+        let temp = crate::test_temp::tempdir().unwrap();
+        let state_dir = temp.path().join("state");
+        std::fs::create_dir(&state_dir).unwrap();
+        let registry = Arc::new(AgentPtyRegistry::new());
+        registry.work().install(
+            crate::work_journal::WorkJournal::try_open_with(
+                &state_dir,
+                "run1",
+                &crate::deck_identity::DeckId::generate(),
+                crate::work_journal::JournalOptions::default(),
+            )
+            .unwrap(),
+        );
+        let agent = {
+            let registry = registry.clone();
+            tokio::task::spawn_blocking(move || {
+                registry.spawn_agent(SpawnOptions {
+                    command: Some("/bin/cat"),
+                    env: vec![(DOT_AGENT_DECK_PANE_ID.into(), "pi-pane".into())],
+                    agent_type: Some(crate::event::AgentType::Pi),
+                    ..Default::default()
+                })
+            })
+            .await
+            .unwrap()
+            .expect("the spawn publishes")
+        };
+        registry.watch_restore_session("pi-pane");
+        let state: SharedState = Arc::new(tokio::sync::RwLock::new(AppState::default()));
+        let (event_tx, _) = broadcast::channel(EVENT_BROADCAST_CAPACITY);
+        let report = |own: Option<&str>| {
+            let mut payload = line(
+                "pi-pane-session",
+                Some("pi-pane"),
+                Some(&agent),
+                "idle",
+                None,
+            );
+            if let Some(own) = own {
+                payload["metadata"] = serde_json::json!({
+                    crate::event::AGENT_SESSION_METADATA_KEY: own,
+                });
+            }
+            event_of(payload)
+        };
+        let sessions = |registry: &AgentPtyRegistry| {
+            registry.work().drain(Duration::from_secs(5));
+            let read = crate::work_journal::read_journal(&state_dir).unwrap();
+            read.lines
+                .iter()
+                .filter_map(|l| match &l.event {
+                    crate::work_journal::Event::AttemptSession { session, own, .. } => {
+                        Some((session.clone(), *own))
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        ingest_event_unless(
+            &state,
+            &event_tx,
+            &registry,
+            report(None),
+            false,
+            Some(&agent),
+            |_| false,
+        )
+        .await;
+        assert_eq!(sessions(&registry), Vec::<(String, bool)>::new());
+        assert_eq!(registry.restore_session_seen("pi-pane"), None);
+        let id = "01a232be-71af-7657-adc2-22b8a848f425";
+        ingest_event_unless(
+            &state,
+            &event_tx,
+            &registry,
+            report(Some(id)),
+            false,
+            Some(&agent),
+            |_| false,
+        )
+        .await;
+        let recorded = sessions(&registry);
+        let seen = registry.restore_session_seen("pi-pane");
+        registry.shutdown_all();
+        assert_eq!(recorded, [(id.to_string(), true)]);
+        assert_eq!(seen, Some((agent.clone(), id.to_string())));
+    }
+
     /// Scenario: Agent A is sent keys, and its PTY takes them, but the deck
     /// has not recorded them yet when A exits on its own and agent B replaces
     /// it on the pane. B finishes a turn and the user presses Escape twice
@@ -21821,7 +22119,7 @@ mod question_hold_tests {
             let registry = registry.clone();
             let state = state.clone();
             let event_tx = event_tx.clone();
-            let wtr = crate::issue_dispatch_run::new_worktree_registry();
+            let wtr = crate::worktree::new_worktree_registry();
             async move {
                 run_hook_loop(
                     listener,
@@ -21953,7 +22251,7 @@ mod question_hold_tests {
             let registry = registry.clone();
             let state = state.clone();
             let event_tx = event_tx.clone();
-            let wtr = crate::issue_dispatch_run::new_worktree_registry();
+            let wtr = crate::worktree::new_worktree_registry();
             async move {
                 run_hook_loop(
                     listener,
@@ -22065,7 +22363,7 @@ mod question_hold_tests {
             let registry = registry.clone();
             let state = state.clone();
             let event_tx = event_tx.clone();
-            let wtr = crate::issue_dispatch_run::new_worktree_registry();
+            let wtr = crate::worktree::new_worktree_registry();
             async move {
                 run_hook_loop(
                     listener,
@@ -22232,7 +22530,7 @@ mod question_hold_tests {
             let registry = registry.clone();
             let state = state.clone();
             let event_tx = event_tx.clone();
-            let wtr = crate::issue_dispatch_run::new_worktree_registry();
+            let wtr = crate::worktree::new_worktree_registry();
             async move {
                 run_hook_loop(
                     listener,
@@ -22350,7 +22648,7 @@ mod question_hold_tests {
                 let registry = registry.clone();
                 let state = state.clone();
                 let event_tx = event_tx.clone();
-                let wtr = crate::issue_dispatch_run::new_worktree_registry();
+                let wtr = crate::worktree::new_worktree_registry();
                 async move {
                     run_hook_loop_with_limits(
                         listener,
@@ -23794,7 +24092,7 @@ mod composer_invocation_tests {
             let handle = tokio::spawn({
                 let registry = registry.clone();
                 let shutdown = Arc::new(Notify::new());
-                let wtr = crate::issue_dispatch_run::new_worktree_registry();
+                let wtr = crate::worktree::new_worktree_registry();
                 async move { run_hook_loop(listener, state, event_tx, registry, shutdown, wtr).await }
             });
             Self {
@@ -24347,7 +24645,7 @@ mod status_signal_park_tests {
             let hook_loop = tokio::spawn({
                 let (registry, state, event_tx) =
                     (registry.clone(), state.clone(), event_tx.clone());
-                let wtr = crate::issue_dispatch_run::new_worktree_registry();
+                let wtr = crate::worktree::new_worktree_registry();
                 async move {
                     let _ = run_hook_loop(
                         listener,

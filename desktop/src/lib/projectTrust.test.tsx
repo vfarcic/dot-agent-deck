@@ -13,6 +13,8 @@ import {
   shownReviewToken,
   START_FALSE,
   START_TRUE,
+  TRUST_INTRO,
+  TRUST_INTRO_APPROVE_ONLY,
   TRUST_TEXT_CHANGED_CODE,
   useProjectTrustReview,
   type ProjectTrust,
@@ -275,5 +277,33 @@ describe("useProjectTrustReview (PRD #1885 review)", () => {
     expect(within(roles[1]).getByTestId("project-trust-clear")).toHaveTextContent(CLEAR_FALSE);
     expect(within(roles[1]).getByTestId("project-trust-role-change")).toHaveTextContent("changed");
     fireEvent.click(within(shown).getByRole("button", { name: "Cancel" }));
+  });
+});
+
+describe("the review's intro sentence (issue #824)", () => {
+  function IntroHarness({ runtime, approveOnly }: { runtime: ProjectTrustRuntime; approveOnly: boolean }) {
+    const trust = useProjectTrustReview(runtime);
+    return <>
+      {/* voice-registry-exempt: a test harness's stand-in for a screen's launch */}
+      <button type="button" onClick={() => { void trust.check(TARGET_A, () => {}, { deckName: "build-box", approveOnly }); }}>open A</button>
+      {trust.shown && <ProjectTrustDialog review={trust.shown} onApprove={(token) => { void trust.approve(token); }} onCancel={trust.cancel} />}
+    </>;
+  }
+
+  /**
+   * Scenario: the review opened from the role-commands editor after a save,
+   * whose Approve starts nothing, says that approving lets the next start run
+   * the commands; the review before a start keeps saying starting runs them.
+   */
+  it.each([
+    [true, TRUST_INTRO_APPROVE_ONLY],
+    [false, TRUST_INTRO],
+  ])("approveOnly=%s says %s", async (approveOnly, intro) => {
+    const states = new Map([[TARGET_A.path, reviewOf(TARGET_A, "aa")]]);
+    const runtime = runtimeWith(states, async (target) => ({ ...states.get(target.path)!, state: "approved" }));
+    render(<IntroHarness runtime={runtime} approveOnly={approveOnly} />);
+    fireEvent.click(screen.getByText("open A"));
+    expect(within(await dialog()).getByTestId("project-trust-intro")).toHaveTextContent(intro);
+    fireEvent.click(within(await dialog()).getByRole("button", { name: "Cancel" }));
   });
 });

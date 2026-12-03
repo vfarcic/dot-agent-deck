@@ -250,9 +250,6 @@ fn renovate_devbox_managers(dep_name: &str, expected: usize) -> Vec<RenovateMana
         .expect("renovate.json has a customManagers array")
         .iter()
         .filter(|m| m["depNameTemplate"] == dep_name && m["datasourceTemplate"] == "devbox")
-        // The RWX configs' managers have their own comparison,
-        // `renovate_reads_exactly_the_rwx_sites_the_guard_finds`.
-        .filter(|m| !reads_rwx(m))
         .collect();
     assert_eq!(
         managers.len(),
@@ -294,23 +291,12 @@ fn renovate_devbox_managers(dep_name: &str, expected: usize) -> Vec<RenovateMana
         .collect()
 }
 
-/// The `managerFilePatterns` entry of renovate.json's RWX customManagers: the
-/// top level of `.rwx/`, matching what the guard's `rwx_files` reads.
-const RWX_FILE_PATTERN: &str = "/^\\.rwx/[^/]+\\.ya?ml$/";
-
-/// Whether a customManager reads ONLY the RWX configs.
-fn reads_rwx(manager: &serde_json::Value) -> bool {
-    manager["managerFilePatterns"]
-        .as_array()
-        .is_some_and(|p| p.len() == 1 && p[0] == RWX_FILE_PATTERN)
-}
-
 /// What `managers` extract under `root`, as `<file>:<line> <version>` — the
 /// same shape the guard's `--*-sites` modes print, with the line being the one
 /// the captured `currentValue` sits on.
 ///
-/// The candidate files are the repository root's own files, `.github/workflows/`'s
-/// and `.rwx/`'s, which is every place a manager here points at; each
+/// The candidate files are the repository root's own files and
+/// `.github/workflows/`'s, which is every place a manager here points at; each
 /// manager's file pattern then picks among them, as Renovate's does among the
 /// repository's files.
 fn renovate_sites(managers: &[RenovateManager], root: &Path) -> Vec<String> {
@@ -318,7 +304,6 @@ fn renovate_sites(managers: &[RenovateManager], root: &Path) -> Vec<String> {
     for (dir, prefix) in [
         (root.to_path_buf(), ""),
         (root.join(".github/workflows"), ".github/workflows/"),
-        (root.join(".rwx"), ".rwx/"),
     ] {
         let Ok(entries) = fs::read_dir(&dir) else {
             continue;
@@ -340,7 +325,8 @@ fn renovate_sites(managers: &[RenovateManager], root: &Path) -> Vec<String> {
                     .name("currentValue")
                     .expect("the matchString captures currentValue");
                 let line = text[..value.start()].matches('\n').count() + 1;
-                sites.push(format!("{rel}:{line} {}", value.as_str()));
+                let version = value.as_str();
+                sites.push(format!("{rel}:{line} {version}"));
             }
         }
     }
@@ -625,6 +611,130 @@ fn renovate_reads_the_box_bootstraps_opencode_pins() {
         sites, expected,
         "renovate.json's customManagers must read exactly bootstrap.sh's two OpenCode pins, \
          as npm's opencode-ai and @opencode/cli (issue #2051)"
+    );
+}
+
+/// Issue #2566: Renovate ages each dependency on its own, so a group whose
+/// halves carry different `minimumReleaseAge`s opens with the younger-allowed
+/// half alone. PR #2527 moved bootstrap.sh's OpenCode 2.x while the npm lane's
+/// three days held scripts/opencode-pins/v2 back. Each OpenCode rule must
+/// apply to both managers and carry the npm lane's age.
+#[test]
+fn renovate_ages_both_halves_of_each_opencode_pin_alike() {
+    let config = read_json("renovate.json");
+    let rules = config["packageRules"].as_array().expect("packageRules");
+    let npm_lane: Vec<&serde_json::Value> = rules
+        .iter()
+        .filter(|r| r["matchManagers"] == serde_json::json!(["npm"]))
+        .filter(|r| r["matchPackageNames"].is_null() && r["matchFileNames"].is_null())
+        .filter(|r| r["minimumReleaseAge"].is_string())
+        .collect();
+    let [npm_lane] = npm_lane[..] else {
+        panic!(
+            "renovate.json must carry exactly one npm-wide minimumReleaseAge rule, found {}",
+            npm_lane.len()
+        );
+    };
+    let age = &npm_lane["minimumReleaseAge"];
+    for (_, package, _) in OPENCODE_PINS {
+        let own: Vec<&serde_json::Value> = rules
+            .iter()
+            .filter(|r| r["matchPackageNames"] == serde_json::json!([package]))
+            .filter(|r| r["groupName"].is_string())
+            .collect();
+        let [rule] = own[..] else {
+            panic!(
+                "renovate.json must carry exactly one group rule for {package}, found {}",
+                own.len()
+            );
+        };
+        assert!(
+            rule["matchManagers"].is_null(),
+            "the {package} rule must apply to the npm and the regex manager alike"
+        );
+        assert_eq!(
+            &rule["minimumReleaseAge"], age,
+            "the {package} rule must carry the npm lane's minimumReleaseAge, or its bootstrap \
+             half arrives without its npm half (PR #2527)"
+        );
+    }
+}
+
+/// Issue #2566: under the `crate` datasource's default `cargo` versioning a
+/// bare `0.9.149` is the requirement `^0.9.149`, which every later 0.9.x
+/// satisfies, so the workflows' nextest manager offered no update. It must
+/// read the pin as an exact version.
+#[test]
+fn renovate_reads_the_workflow_nextest_pin_as_an_exact_version() {
+    let config = read_json("renovate.json");
+    let managers: Vec<&serde_json::Value> = config["customManagers"]
+        .as_array()
+        .expect("customManagers")
+        .iter()
+        .filter(|m| m["depNameTemplate"] == "cargo-nextest" && m["datasourceTemplate"] == "crate")
+        .collect();
+    let [manager] = managers[..] else {
+        panic!(
+            "renovate.json must carry exactly one crate-datasource cargo-nextest manager, found {}",
+            managers.len()
+        );
+    };
+    assert_eq!(
+        manager["versioningTemplate"], "semver",
+        "the workflows' cargo-nextest manager must use semver versioning; under cargo's a \
+         bare X.Y.Z is a caret requirement and no 0.9.x bump is ever offered (issue #2566)"
+    );
+}
+
+/// Issue #2568: the same gap as #2566, for every other custom manager that
+/// reads the `crate` datasource (tauri-driver, cross) or takes its datasource
+/// from the file it reads, which for cargo-shear and cargo-mutants is `crate`.
+/// Each must read its pin as an exact version, so a manager added later in
+/// either shape is held to it too.
+#[test]
+fn renovate_reads_every_crate_custom_pin_as_an_exact_version() {
+    let config = read_json("renovate.json");
+    let managers = config["customManagers"].as_array().expect("customManagers");
+    let can_read_crate = |m: &serde_json::Value| {
+        m["datasourceTemplate"] == "crate"
+            || (m.get("datasourceTemplate").is_none()
+                && m["matchStrings"].as_array().is_some_and(|ss| {
+                    ss.iter()
+                        .any(|s| s.as_str().is_some_and(|s| s.contains("(?<datasource>")))
+                }))
+    };
+    let label = |m: &serde_json::Value| {
+        m["depNameTemplate"]
+            .as_str()
+            .map_or_else(|| format!("{}", m["managerFilePatterns"]), str::to_string)
+    };
+    let crate_managers: Vec<&serde_json::Value> =
+        managers.iter().filter(|m| can_read_crate(m)).collect();
+    let names: Vec<String> = crate_managers.iter().map(|m| label(m)).collect();
+    for expected in ["cargo-nextest", "tauri-driver", "cross"] {
+        assert!(
+            names.iter().any(|n| n == expected),
+            "expected a crate-datasource custom manager for {expected}, found {names:?}; \
+             if it moved to another datasource, update this list"
+        );
+    }
+    assert!(
+        crate_managers
+            .iter()
+            .any(|m| m.get("datasourceTemplate").is_none()),
+        "expected the comment-driven manager (find-targets.sh's cargo-shear and \
+         cargo-mutants) among {names:?}"
+    );
+    let caret: Vec<String> = crate_managers
+        .iter()
+        .filter(|m| m["versioningTemplate"] != "semver")
+        .map(|m| label(m))
+        .collect();
+    assert!(
+        caret.is_empty(),
+        "these custom managers can read the crate datasource without `versioningTemplate: \
+         \"semver\"`, so cargo versioning reads each bare X.Y.Z pin as `^X.Y.Z` and Renovate \
+         offers no update inside that range (issue #2568): {caret:?}"
     );
 }
 
@@ -1888,247 +1998,4 @@ fn the_declared_msrv_matches_the_pinned_toolchain() {
             .collect::<Vec<_>>()
             .join(", "),
     );
-}
-
-/// The pins the guard compares in the RWX configs (`--rwx-sites`), and the
-/// renovate.json customManagers that bump them: one per spelling, each reading
-/// only `.rwx/`. Five: the Rust toolchain twice (`rust-version:` and rustup's
-/// `--default-toolchain`), cargo-nextest, pnpm and go-task.
-fn renovate_rwx_lockstep_managers() -> Vec<RenovateManager> {
-    let text = fs::read_to_string(repo_root().join("renovate.json")).expect("read renovate.json");
-    let config: serde_json::Value =
-        serde_json::from_str(&text).expect("renovate.json is not valid JSON");
-    let lockstep = ["rustc", "cargo-nextest", "pnpm", "go-task"];
-    let managers: Vec<RenovateManager> = config["customManagers"]
-        .as_array()
-        .expect("renovate.json has a customManagers array")
-        .iter()
-        .filter(|m| reads_rwx(m))
-        .filter(|m| lockstep.iter().any(|d| m["depNameTemplate"] == *d))
-        .map(|m| {
-            let strings = m["matchStrings"].as_array().expect("matchStrings array");
-            assert_eq!(
-                strings.len(),
-                1,
-                "each RWX customManager has exactly one matchString"
-            );
-            RenovateManager {
-                files: Regex::new(
-                    RWX_FILE_PATTERN
-                        .strip_prefix('/')
-                        .and_then(|p| p.strip_suffix('/'))
-                        .expect("a /regex/"),
-                )
-                .expect("the RWX file pattern compiles"),
-                matcher: Regex::new(strings[0].as_str().expect("a string matchString"))
-                    .expect("an RWX matchString compiles"),
-            }
-        })
-        .collect();
-    assert_eq!(
-        managers.len(),
-        5,
-        "renovate.json must carry exactly five RWX customManagers for the lockstep \
-         classes (rustc twice, cargo-nextest, pnpm, go-task); a new spelling needs \
-         a manager AND a scanner in scripts/check-pin-lockstep.sh"
-    );
-    managers
-}
-
-/// The RWX configs' copy of the pnpm and toolchain tests above. `.rwx/` pins the
-/// CI toolchain in its own syntax (docs/develop/rwx.md), so renovate.json reads
-/// it with its own regexes, and a site the guard compares that those regexes
-/// miss is one a grouped Renovate PR would leave behind, failing the lockstep
-/// check on the PR meant to satisfy it.
-#[test]
-fn renovate_reads_exactly_the_rwx_sites_the_guard_finds() {
-    if !bash_present() {
-        eprintln!("SKIP: the pin-lockstep guard needs `bash` on PATH");
-        return;
-    }
-    let root = repo_root();
-    let (guard, errors) = guard_sites("--rwx-sites", &root);
-    assert!(
-        errors.is_empty(),
-        "scripts/check-pin-lockstep.sh rejects a site in .rwx/:\n{}",
-        errors.join("\n")
-    );
-    assert!(
-        !guard.is_empty(),
-        "the guard found no pin in .rwx/ at all, so this comparison would pass vacuously"
-    );
-    assert_eq!(
-        renovate_sites(&renovate_rwx_lockstep_managers(), &root),
-        guard,
-        "renovate.json's RWX customManagers and scripts/check-pin-lockstep.sh disagree \
-         about which pins exist in .rwx/ (left: what Renovate extracts, right: what \
-         the guard reads)"
-    );
-}
-
-/// An RWX config carrying the four lockstep pins in the spelling `.rwx/ci.yml`
-/// uses.
-fn rwx_config(rust: &str, nextest: &str, pnpm: &str, gotask: &str) -> String {
-    format!(
-        "tasks:\n  \
-         - key: rust\n    \
-         call: rust-lang/install 1.1.1\n    \
-         with:\n      \
-         rust-version: {rust}\n  \
-         - key: rustup\n    \
-         run: curl -fsSL https://sh.rustup.rs | sh -s -- -y --default-toolchain {rust}\n  \
-         - key: nextest\n    \
-         env:\n      \
-         CARGO_NEXTEST_VERSION: {nextest}\n    \
-         run: curl -fsSL -o /tmp/n.tar.gz https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${{CARGO_NEXTEST_VERSION}}/cargo-nextest-${{CARGO_NEXTEST_VERSION}}-x86_64-unknown-linux-gnu.tar.gz\n  \
-         - key: pnpm\n    \
-         run: npm install -g pnpm@{pnpm}\n  \
-         - key: go-task\n    \
-         run: curl -LsSf https://github.com/go-task/task/releases/download/v{gotask}/task_linux_amd64.tar.gz\n"
-    )
-}
-
-/// [`Fixture`] with a `.rwx/ci.yml`, and devbox.json carrying go-task too.
-fn rwx_fixture(rwx: &str) -> Fixture {
-    let mut packages = good_packages();
-    packages.push("go-task@3.53.1");
-    let fixture = Fixture::new(&packages, &good_workflows());
-    let dir = fixture.dir.path().join(".rwx");
-    fs::create_dir_all(&dir).expect("create the fixture .rwx dir");
-    fs::write(dir.join("ci.yml"), rwx).expect("write the fixture RWX config");
-    fixture
-}
-
-#[test]
-fn agreeing_rwx_pins_pass() {
-    if !bash_present() {
-        eprintln!("SKIP: needs `bash` on PATH");
-        return;
-    }
-    let out = rwx_fixture(&rwx_config("1.97.1", "0.9.143", PNPM, "3.53.1")).run();
-    assert!(
-        out.status.success(),
-        "an RWX config agreeing with devbox.json and the workflows must pass, or \
-         the drift tests below prove nothing:\n{}",
-        combined(&out)
-    );
-}
-
-#[test]
-fn a_drifted_rwx_pin_fails() {
-    if !bash_present() {
-        eprintln!("SKIP: needs `bash` on PATH");
-        return;
-    }
-    for (class, rwx, version) in [
-        (
-            "Rust toolchain",
-            rwx_config("1.98.0", "0.9.143", PNPM, "3.53.1"),
-            "1.98.0",
-        ),
-        (
-            "cargo-nextest",
-            rwx_config("1.97.1", "0.9.140", PNPM, "3.53.1"),
-            "0.9.140",
-        ),
-        (
-            "pnpm",
-            rwx_config("1.97.1", "0.9.143", "11.21.0", "3.53.1"),
-            "11.21.0",
-        ),
-        (
-            "go-task",
-            rwx_config("1.97.1", "0.9.143", PNPM, "3.54.0"),
-            "3.54.0",
-        ),
-    ] {
-        let out = rwx_fixture(&rwx).run();
-        let text = combined(&out);
-        assert!(
-            !out.status.success(),
-            "a drifted RWX {class} pin must fail:\n{text}"
-        );
-        assert!(
-            text.contains(class) && text.contains(version),
-            "the failure must name the class and the RWX version:\n{text}"
-        );
-    }
-}
-
-/// Only rustup's `--default-toolchain` drifting: one spelling of the Rust
-/// toolchain in RWX agreeing does not cover the other.
-#[test]
-fn a_drifted_rustup_toolchain_in_rwx_fails() {
-    if !bash_present() {
-        eprintln!("SKIP: needs `bash` on PATH");
-        return;
-    }
-    let rwx = rwx_config("1.97.1", "0.9.143", PNPM, "3.53.1")
-        .replace("--default-toolchain 1.97.1", "--default-toolchain 1.98.0");
-    let out = rwx_fixture(&rwx).run();
-    let text = combined(&out);
-    assert!(
-        !out.status.success(),
-        "a drifted --default-toolchain must fail:\n{text}"
-    );
-    assert!(
-        text.contains("1.98.0"),
-        "the failure must name the version:\n{text}"
-    );
-}
-
-/// A pre-release suffix is a different version, not the same one written
-/// longer: `1.97.1-beta.1` in `.rwx/` against devbox's `1.97.1` must fail, not
-/// read as `1.97.1` and pass (PR #1802 review).
-#[test]
-fn a_prerelease_rwx_pin_fails() {
-    if !bash_present() {
-        eprintln!("SKIP: needs `bash` on PATH");
-        return;
-    }
-    let rwx = rwx_config("1.97.1", "0.9.143", PNPM, "3.53.1")
-        .replace("rust-version: 1.97.1", "rust-version: 1.97.1-beta.1");
-    let out = rwx_fixture(&rwx).run();
-    let text = combined(&out);
-    assert!(
-        !out.status.success(),
-        "a pre-release RWX pin must fail:\n{text}"
-    );
-    assert!(
-        text.contains("1.97.1-beta.1"),
-        "the failure must name the pin:\n{text}"
-    );
-}
-
-/// An RWX config that dropped a pin is drift too: the RWX sites ride the
-/// workflow side, so a `.rwx/` with no go-task (or no nextest, ...) pin would
-/// otherwise leave the class passing on the workflows alone (PR #1802 review).
-#[test]
-fn an_rwx_config_missing_a_pin_fails() {
-    if !bash_present() {
-        eprintln!("SKIP: needs `bash` on PATH");
-        return;
-    }
-    let full = rwx_config("1.97.1", "0.9.143", PNPM, "3.53.1");
-    for (class, marker) in [
-        ("gotask", "go-task/task/releases"),
-        ("nextest", "CARGO_NEXTEST_VERSION:"),
-        ("pnpm", "pnpm@"),
-    ] {
-        let rwx: String = full
-            .lines()
-            .filter(|l| !l.contains(marker))
-            .map(|l| format!("{l}\n"))
-            .collect();
-        let out = rwx_fixture(&rwx).run();
-        let text = combined(&out);
-        assert!(
-            !out.status.success(),
-            "an .rwx/ with no {class} pin must fail:\n{text}"
-        );
-        assert!(
-            text.contains(class),
-            "the failure must name the class:\n{text}"
-        );
-    }
 }

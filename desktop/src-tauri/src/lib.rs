@@ -58,6 +58,7 @@ mod trust_review;
 // PRD #1487 M5: the Upgrade action and the local Replace daemon, on the root
 // crate's shared upgrade procedure.
 mod upgrade;
+mod upgrade_all;
 // Tests only: binding the production attach server's listener without the
 // process-umask flip (issue #1078).
 #[cfg(all(test, unix))]
@@ -70,7 +71,7 @@ mod test_listener;
 // commands below are the IPC seam the panel will drive.
 pub mod voice;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -90,14 +91,12 @@ use tauri::{AppHandle, Emitter, Manager, State, Webview};
 use crate::agent_view::{AgentView, RECONCILE_INTERVAL};
 use crate::daemon_bridge::{DaemonLinks, bootstrap, get_snapshot, snapshot_with, trusted_daemon};
 use crate::dto::{
-    BootstrapOptions, COMMAND_MAX_BYTES, ConnectionStatus, DesktopAction, DesktopActionError,
-    DesktopActionResult, DesktopAgentOption, DesktopDirectoryListing, DesktopListingOptions,
-    DesktopNewAgentOptions, DesktopNewAgentOrchestrations, DesktopProjectListing,
-    DesktopResolvedProject, DesktopSnapshot, OrchestrationRoleInput, TerminalAttachResult,
-    desktop_agent_registry, ensure_desktop_orchestration_platform_supported, map_project_listing,
-    map_resolved_project, mint_desktop_pane_id, safe_message, validate_agent_id,
-    validate_dimensions, validate_orchestration_shape, validate_pasted_project_path,
-    validate_start_fields,
+    BootstrapOptions, ConnectionStatus, DesktopAction, DesktopActionError, DesktopActionResult,
+    DesktopAgentOption, DesktopDirectoryListing, DesktopListingOptions, DesktopNewAgentOptions,
+    DesktopNewAgentOrchestrations, DesktopProjectListing, DesktopResolvedProject, DesktopSnapshot,
+    TerminalAttachResult, desktop_agent_registry, map_project_listing, map_resolved_project,
+    mint_desktop_pane_id, safe_message, validate_agent_id, validate_dimensions,
+    validate_pasted_project_path, validate_start_fields,
 };
 use crate::secrets::{
     KeychainSecretStore, Secret, SecretError, SecretId, SecretStatus, SecretStore,
@@ -127,62 +126,6 @@ const ROLE_RECONCILE_RPC_TIMEOUT: Duration = Duration::from_secs(2);
 /// resize coalescing the terminal bridge already uses.
 const SNAPSHOT_COALESCE_INTERVAL: Duration = Duration::from_millis(150);
 
-/// Put the launch's per-role commands into the ORCHESTRATION's role order, and
-/// refuse any disagreement about the role set.
-///
-/// PRD #819 M6: `configured` is now the daemon's projected role list
-/// ([`dot_agent_deck::event::ProjectRole`], off `prepare-orchestration`) rather than
-/// an `OrchestrationConfig` this process read off its own filesystem. The rule
-/// is unchanged — same names, same order, same start marker — but the authority
-/// for it moved to the machine the agents will actually run on.
-fn order_orchestration_roles(
-    configured: &[ProjectRole],
-    requested: &[OrchestrationRoleInput],
-) -> Result<Vec<OrchestrationRoleInput>, String> {
-    let mut config_names = HashSet::with_capacity(configured.len());
-    for role in configured {
-        if !config_names.insert(role.name.as_str()) {
-            return Err(format!(
-                "orchestration config contains duplicate role: {}",
-                safe_message(&role.name)
-            ));
-        }
-    }
-    let mut requested_by_name = requested
-        .iter()
-        .map(|role| (role.role.as_str(), role))
-        .collect::<HashMap<_, _>>();
-    if requested_by_name.len() != requested.len() {
-        return Err("orchestration request contains duplicate role names".into());
-    }
-
-    let mut ordered = Vec::with_capacity(configured.len());
-    for config_role in configured {
-        let requested_role = requested_by_name
-            .remove(config_role.name.as_str())
-            .ok_or_else(|| {
-                format!(
-                    "orchestration is missing configured role: {}",
-                    safe_message(&config_role.name)
-                )
-            })?;
-        if requested_role.start != config_role.start {
-            return Err(format!(
-                "orchestration start marker for role {} does not match the orchestration the daemon prepared",
-                safe_message(&config_role.name)
-            ));
-        }
-        ordered.push(requested_role.clone());
-    }
-    if let Some(extra) = requested_by_name.keys().next() {
-        return Err(format!(
-            "orchestration role is not present in the configured orchestration: {}",
-            safe_message(extra)
-        ));
-    }
-    Ok(ordered)
-}
-
 /// PRD #819 M6: the launch preparation, performed **by the daemon**.
 ///
 /// What this replaced was `validate_orchestration_against_project` plus
@@ -201,33 +144,23 @@ fn order_orchestration_roles(
 /// preparation that fails answers with a refusal and starts nothing, because
 /// nothing here starts anything — the spawn is the caller's next step.
 ///
-/// Returns the roles in the orchestration's own order alongside the daemon's
-/// preparation, whose `path` is the canonical spelling the spawn must use and
+/// Returns the daemon's preparation, whose `path` is the canonical spelling the
+/// spawn must use, whose `roles` are the orchestration's in its own order, and
 /// whose `prompt` is the one-liner the coordinator receives.
+///
+/// Against a deck older than issue #1233 the call is deliberately NOT under a
+/// client-side deadline (PRD #1223 audit V1): such a deck resolves, composes,
+/// issues the token and publishes the coordinator context on its blocking
+/// pool, and dropping this future cannot stop that, so a preparation reported
+/// here as timed out would still publish afterwards, possibly over a retry's
+/// context. A preparation is waited out there instead.
 async fn prepare_orchestration_launch<D: OrchestrationDaemon + Sync>(
     daemon: &D,
     name: &str,
     cwd: &str,
-    task_prompt: &str,
-    requested: &[OrchestrationRoleInput],
     config_revision: Option<&str>,
-) -> Result<(Vec<OrchestrationRoleInput>, PreparedOrchestration), String> {
-    // An EMPTY task is allowed (issue #1044), as it is by the daemon and by the
-    // TUI's `Ctrl+n`: the user starts the orchestration as-is and types the task
-    // into the coordinator's own input. What the coordinator context looks like
-    // without one is the daemon's call — it omits the whole `## Your task`
-    // section and sends the "wait for instructions" pointer — so the empty
-    // string goes to it verbatim and nothing here composes a stand-in.
-    let task_prompt = task_prompt.trim();
-    // A UI affordance, not the bound: the daemon applies its own
-    // `bounded_read::MAX_TASK_BYTES` before it touches a filesystem, and it is
-    // not entitled to trust this one.
-    if task_prompt.len() > COMMAND_MAX_BYTES || task_prompt.contains('\0') {
-        return Err(format!(
-            "task prompt must be at most {COMMAND_MAX_BYTES} bytes and contain no NUL"
-        ));
-    }
-    let prepare = daemon.prepare_orchestration(cwd, name, task_prompt, config_revision);
+) -> Result<PreparedOrchestration, String> {
+    let prepare = daemon.prepare_orchestration(cwd, name, config_revision);
     // Issue #1233 item 4: bounded only against a deck that owns a deadline of
     // its own (`prepare-deadline`). That deck answers first, and a preparation
     // it did not finish in time is withdrawn rather than published late, so
@@ -246,19 +179,17 @@ async fn prepare_orchestration_launch<D: OrchestrationDaemon + Sync>(
     // close, and the prompt names a project-state file only the daemon wrote.
     if prepared.path.is_empty() {
         return Err(
-            "the daemon prepared the orchestration but reported no canonical project path; refusing to spawn against an unconfirmed directory"
+            "the daemon prepared the orchestration but reported no canonical project path; refusing to spawn against an unconfirmed directory, so nothing was started"
                 .into(),
         );
     }
     if prepared.prompt.trim().is_empty() {
         return Err(
-            "the daemon prepared the orchestration but reported no orchestrator prompt; the context would never be read"
+            "the daemon prepared the orchestration but reported no orchestrator prompt; the context would never be read, so nothing was started"
                 .into(),
         );
     }
-    let roles = order_orchestration_roles(&prepared.roles, requested)?;
-    validate_desktop_orchestrator(&roles)?;
-    Ok((roles, prepared))
+    Ok(prepared)
 }
 
 /// PRD #819 audit fix: turn a **withheld** `prepare-orchestration` into the
@@ -314,60 +245,6 @@ fn ensure_daemon_can_prepare(
     ))
 }
 
-fn validate_desktop_orchestrator(
-    roles: &[OrchestrationRoleInput],
-) -> Result<&OrchestrationRoleInput, String> {
-    let start_role = roles
-        .iter()
-        .find(|role| role.start)
-        .ok_or_else(|| "validated orchestration has no start role".to_string())?;
-    if AgentType::from_command(Some(&start_role.command)) == Some(AgentType::Pi) {
-        return Err(
-            "Pi cannot be the desktop orchestration's orchestrator in this preview because its native seed delivery has no acknowledgement; choose a non-Pi orchestrator or activate the orchestration from the TUI"
-                .into(),
-        );
-    }
-    Ok(start_role)
-}
-
-/// One role of the Runs launch. `display_title` is the run's name (issue
-/// #1044), absent when the form's Name is empty so the tab falls back to the
-/// orchestration's name — the TUI's rule, and [`configured_role_start_options`]'s.
-#[allow(clippy::too_many_arguments)]
-fn orchestration_start_options(
-    name: &str,
-    display_title: Option<&str>,
-    cwd: &str,
-    role: &OrchestrationRoleInput,
-    role_index: usize,
-    orchestration_id: &str,
-    pane_id: String,
-    rows: u16,
-    cols: u16,
-) -> StartAgentOptions {
-    StartAgentOptions {
-        command: Some(role.command.clone()),
-        cwd: Some(cwd.to_string()),
-        display_name: Some(role.role.clone()),
-        rows,
-        cols,
-        env: vec![(DOT_AGENT_DECK_PANE_ID.into(), pane_id)],
-        tab_membership: Some(TabMembership::Orchestration {
-            name: name.to_string(),
-            role_index,
-            role_name: role.role.clone(),
-            is_start_role: role.start,
-            orchestration_cwd: Some(cwd.to_string()),
-            display_title: display_title.map(str::to_string),
-            orchestration_id: Some(orchestration_id.to_string()),
-        }),
-        agent_type: AgentType::from_command(Some(&role.command)),
-        // Desktop orchestrators always use the acknowledged delivery
-        // path below. Pi coordinators are rejected before this builder runs.
-        seed: None,
-    }
-}
-
 #[allow(async_fn_in_trait)]
 trait OrchestrationDaemon {
     /// PRD #819 M6: ask the daemon to resolve the project, compose the
@@ -377,7 +254,6 @@ trait OrchestrationDaemon {
         &self,
         cwd: &str,
         orchestration: &str,
-        task: &str,
         config_revision: Option<&str>,
     ) -> Result<PreparedOrchestration, String>;
 
@@ -387,16 +263,6 @@ trait OrchestrationDaemon {
     /// makes a client-side bound on the call safe.
     fn bounds_preparation(&self) -> bool;
 
-    /// `prep_token` is the one the preparation handed back. A token routes the
-    /// spawn onto `start-prepared-agent`, where the token is a required field,
-    /// so a daemon that does not know that verb refuses the request outright and
-    /// the launch fails closed with nothing started. It is a staleness check and
-    /// not an authorization — see `dot_agent_deck::prep_token`'s module doc.
-    async fn start_orchestration_agent(
-        &self,
-        options: StartAgentOptions,
-        prep_token: Option<&str>,
-    ) -> Result<String, RoleStartFailure>;
     /// PRD #1223 M6: start one prepared role with the command its project
     /// config gives it, on the deck — `DaemonClient::start_prepared_role`,
     /// which withholds (`Unsupported`, nothing sent) from a deck that does not
@@ -449,26 +315,17 @@ impl OrchestrationDaemon for DaemonClient {
         &self,
         cwd: &str,
         orchestration: &str,
-        task: &str,
         config_revision: Option<&str>,
     ) -> Result<PreparedOrchestration, String> {
-        DaemonClient::prepare_orchestration(self, cwd, orchestration, task, config_revision)
+        // The desktop sends no task: the coordinator starts, reads its role
+        // and waits for the user to type the task into its pane, as in the TUI.
+        DaemonClient::prepare_orchestration(self, cwd, orchestration, "", config_revision)
             .await
-            .map_err(|error| safe_message(error.to_string()))
+            .map_err(|error| prepare_refusal_message(&error, orchestration))
     }
 
     fn bounds_preparation(&self) -> bool {
         daemon_bounds_preparation(self)
-    }
-
-    async fn start_orchestration_agent(
-        &self,
-        options: StartAgentOptions,
-        prep_token: Option<&str>,
-    ) -> Result<String, RoleStartFailure> {
-        self.start_agent_with_prep_token(options, prep_token)
-            .await
-            .map_err(RoleStartFailure::from_client)
     }
 
     async fn start_configured_role(
@@ -831,7 +688,7 @@ impl RoleStartFailure {
     }
 }
 
-/// Why [`launch_configured_orchestration`] or [`launch_orchestration`] failed: the
+/// Why [`launch_configured_orchestration`] failed: the
 /// whole sentence, and — as data, not prose (PRD #1223 audits F6 and V2) —
 /// every role it could not confirm is stopped, which
 /// [`crate::dto::DesktopActionError::launch`] carries to the webview.
@@ -892,135 +749,6 @@ async fn deliver_coordinator_prompt<D: OrchestrationDaemon + Sync>(
                 safe_message(error)
             )
         })
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn launch_orchestration<D: OrchestrationDaemon + Sync>(
-    daemon: &D,
-    name: &str,
-    display_title: Option<&str>,
-    cwd: &str,
-    roles: &[OrchestrationRoleInput],
-    rows: u16,
-    cols: u16,
-    orchestration_id: &str,
-    orchestrator_seed: &str,
-    prep_token: Option<&str>,
-) -> Result<OrchestrationLaunchResult, LaunchFailure> {
-    validate_desktop_orchestrator(roles)?;
-    let mut started = Vec::with_capacity(roles.len());
-    let mut start_target = None;
-
-    for (role_index, role) in roles.iter().enumerate() {
-        // PRD #819 audit follow-up: each role's spawn opens its OWN short-lived
-        // connection, one that exchanges no `Hello` and re-checks no protocol
-        // version. That used to be a fail-open — the token rode on the stable
-        // `start-agent` op as an additive key, so an older daemon substituted
-        // since the preparation accepted the request, ignored the key and
-        // started the role unenforced. The preceding round of this fix verified
-        // the peer on a separate connection first, which narrowed the window to
-        // the gap between two `connect()` calls without shutting it.
-        //
-        // It is shut here instead, and one hop lower: a token routes this spawn
-        // onto `start-prepared-agent`, a verb such a daemon does not have, so it
-        // fails the frame decode and answers `ok: false` on the spawn's own
-        // connection. The refusal below is that answer, and it rolls back what
-        // has already started. A token-less start is byte-for-byte unchanged and
-        // spends no extra round trip on a preparation it does not have.
-        let pane_id = mint_desktop_pane_id();
-        let options = orchestration_start_options(
-            name,
-            display_title,
-            cwd,
-            role,
-            role_index,
-            orchestration_id,
-            pane_id.clone(),
-            rows,
-            cols,
-        );
-        // PRD #1223 audit F4: bounded, as the New agent flow's configured
-        // starts are — the rollback below is shared, and a wedged start would
-        // otherwise hold every role already started running behind it.
-        match bounded_role_start(daemon.start_orchestration_agent(options, prep_token)).await {
-            Ok(agent_id) => {
-                if role.start {
-                    start_target = Some((pane_id, agent_id.clone()));
-                }
-                started.push(StartedRole {
-                    agent_id,
-                    role: role.role.clone(),
-                });
-            }
-            Err(failure) => {
-                // StartAgent can spawn/register successfully and then lose its
-                // response. Reconcile the already-known pane + orchestration
-                // identity before rollback so that just-spawned role is not
-                // leaked merely because its id never reached this client.
-                let uncertain = reconcile_failed_start(
-                    daemon,
-                    &mut started,
-                    &pane_id,
-                    orchestration_id,
-                    &role.role,
-                    failure.indeterminate,
-                )
-                .await;
-                let reconciliation_note = uncertain
-                    .as_ref()
-                    .map(|stop| format!("; cleanup uncertainty: {}", stop.reason))
-                    .unwrap_or_default();
-                let rollback = rollback_orchestration_agents(daemon, &started).await;
-                // PRD #1223 audit V2: the roles it could not confirm travel as
-                // data, as the New agent launch's do, so the Runs screen puts
-                // the cleanup warning ahead of any refusal code this sentence
-                // also carries — a `stale-preparation:` refusal after a role
-                // started is exactly such a composite.
-                return Err(LaunchFailure::after_rollback(
-                    format!(
-                        "failed to activate orchestration role {}: {}; {}{reconciliation_note}",
-                        safe_message(&role.role),
-                        safe_message(failure.message),
-                        rollback.describe(),
-                    ),
-                    &rollback,
-                    uncertain.as_ref(),
-                ));
-            }
-        }
-    }
-
-    let Some((start_pane_id, start_agent_id)) = start_target else {
-        let rollback = rollback_orchestration_agents(daemon, &started).await;
-        return Err(LaunchFailure::after_rollback(
-            format!(
-                "validated orchestration did not start an orchestrator; {}",
-                rollback.describe()
-            ),
-            &rollback,
-            None,
-        ));
-    };
-    if let Err(error) =
-        deliver_coordinator_prompt(daemon, &start_pane_id, &start_agent_id, orchestrator_seed).await
-    {
-        let rollback = rollback_orchestration_agents(daemon, &started).await;
-        return Err(LaunchFailure::after_rollback(
-            format!(
-                "orchestration orchestrator context delivery failed: {}; {}",
-                safe_message(error),
-                rollback.describe()
-            ),
-            &rollback,
-            None,
-        ));
-    }
-
-    Ok(OrchestrationLaunchResult {
-        start_agent_id,
-        agent_ids: started.into_iter().map(|role| role.agent_id).collect(),
-        incarnation: daemon.launch_incarnation(),
-    })
 }
 
 /// After a role's start failed: look the role up by the pane and orchestration
@@ -1124,13 +852,10 @@ fn configured_role_start_options(
 /// does — every role with the command its project config gives it, started on
 /// the deck in the order the preparation listed them.
 ///
-/// It is [`launch_orchestration`]'s sibling rather than a mode of it, because the
-/// Runs launch's form rules are exactly what this flow must not inherit: that
-/// one builds each role's command from desktop agent profiles and refuses a Pi
-/// coordinator. What they share is the machinery around the spawns — the
-/// readiness subscription taken before the first spawn, the reconcile of a
-/// spawn whose reply was lost, the reverse-order rollback, and the
-/// acknowledged coordinator delivery.
+/// Both the New agent launch and the Runs screen's Activate come here (issue
+/// #824): the Runs launch used to build each role's command from desktop agent
+/// profiles, which ran text the project-commands review had never shown, and
+/// now runs the commands the review approved, as the TUI does.
 ///
 /// # How the start role gets its coordinator prompt
 ///
@@ -1138,9 +863,9 @@ fn configured_role_start_options(
 /// at spawn — PRD #201's native delivery, with the deck's own PTY safety net —
 /// because the deck, not this client, knows the role is Pi; this reads the type
 /// the deck recorded and delivers nothing itself, which would be a second copy.
-/// Every **other** start role gets [`deliver_coordinator_prompt`], the Runs
-/// launch's readiness-gated, identity-bound submission, and a delivery that
-/// fails rolls the launch back as the Runs launch does.
+/// Every **other** start role gets [`deliver_coordinator_prompt`], the
+/// readiness-gated, identity-bound submission, and a delivery that fails rolls
+/// the launch back.
 ///
 /// # A role that cannot be started
 ///
@@ -1849,6 +1574,17 @@ async fn watch_one_subscription(
         if view.take_cards_due() && with_cards {
             emit_agent_cards(app, endpoint, links).await;
         }
+        // PRD #2557: a fleet-view doorbell (a view stored, a request sent or
+        // gone unanswered, a delivery that changed) re-reads the deck's fleet
+        // views, as a card's doorbell re-reads its cards. The doorbells ride
+        // the card subscription, so nothing is read before the webview asked
+        // for cards; a daemon without fleet views emits nothing. A membership
+        // change or the reconciliation tick re-reads them only while Fleet is
+        // on screen (`fleet_view_open`).
+        let fleet_open = app.state::<DesktopState>().fleet_open();
+        if view.take_fleet_views_due(fleet_open) && with_cards {
+            emit_fleet_views(app, endpoint, links).await;
+        }
         last_refresh = Some(tokio::time::Instant::now());
     }
 }
@@ -1870,6 +1606,15 @@ pub(crate) struct DesktopAgentCards {
     /// drops them otherwise). `false` for an older daemon, whose cards the
     /// webview draws as roots with no roll-up.
     tree: bool,
+    /// Issue #2399: the daemon advertised batch card actions, so the webview
+    /// may offer them (`agent_card_invoke_batch`). `false` for an older
+    /// daemon, which the shared client never sends a batch.
+    batch: bool,
+    /// Issue #2399 (PR #2491 scope extension): the daemon advertised the
+    /// card-action editor's request, so the webview may edit its card
+    /// actions (`agent_card_catalog_edit`). `false` for an older daemon,
+    /// whose actions the editor shows read-only.
+    catalog_edit: bool,
 }
 
 impl DesktopAgentCards {
@@ -1882,6 +1627,8 @@ impl DesktopAgentCards {
             entries: list.entries,
             catalog_errors: list.catalog_errors,
             tree: answer.tree,
+            batch: answer.batch,
+            catalog_edit: answer.catalog_edit,
         }
     }
 }
@@ -1956,6 +1703,472 @@ async fn agent_cards_list_on(
         GatedQuery::Unsupported => Ok(None),
     }
 }
+
+/// PRD #2557: the dashboard opened (`open`) or closed Fleet. While it is
+/// closed the deck watchers re-read fleet views only on a fleet-view
+/// doorbell; asks no daemon anything itself.
+#[tauri::command]
+async fn fleet_view_open(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    open: bool,
+) -> Result<(), String> {
+    ensure_main_webview(&webview)?;
+    state.set_fleet_open(open);
+    Ok(())
+}
+
+/// PRD #2557: deck `deck_id`'s fleet views — every live dispatcher's latest
+/// view and the agents that belong to no dispatcher — or `None` when its
+/// daemon does not advertise `fleet-view`. Read-only: the daemon sends
+/// nothing to any agent for it.
+#[tauri::command]
+async fn fleet_views_list(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+) -> Result<Option<crate::dto::FleetViewsDto>, String> {
+    ensure_main_webview(&webview)?;
+    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    match crate::daemon_bridge::bounded_reply(
+        "ListFleetViews",
+        daemon.client.list_fleet_views_identified(),
+    )
+    .await?
+    {
+        GatedQuery::Answered((list, incarnation)) => Ok(Some(crate::dto::FleetViewsDto::new(
+            scope.endpoint(),
+            list,
+            incarnation,
+            advertises_typed_presses(&daemon.client).await,
+        ))),
+        GatedQuery::Unsupported => Ok(None),
+    }
+}
+
+/// PRD #2557: read `endpoint`'s fleet views and emit them
+/// (`desktop://fleet-views`); nothing for a deck whose daemon does not
+/// advertise `fleet-view`, or that did not answer.
+async fn emit_fleet_views(app: &AppHandle, endpoint: &Endpoint, links: &DaemonLinks) {
+    let Ok(daemon) = links.trusted(endpoint).await else {
+        return;
+    };
+    if daemon.require_compatible().is_err() {
+        return;
+    }
+    if let Ok(GatedQuery::Answered((list, incarnation))) = crate::daemon_bridge::bounded_reply(
+        "ListFleetViews",
+        daemon.client.list_fleet_views_identified(),
+    )
+    .await
+    {
+        let typed_presses = advertises_typed_presses(&daemon.client).await;
+        let _ = app.emit(
+            "desktop://fleet-views",
+            crate::dto::FleetViewsDto::new(endpoint, list, incarnation, typed_presses),
+        );
+    }
+}
+
+/// Issue #2620 (PR #2639 review): whether `client`'s daemon advertises
+/// `typed-presses`, which decides whether a Fleet press is typed (or handed
+/// to the agent's integration) or posted to its inbox
+/// ([`typed_or_inbox`]). A set the client cannot read counts as not
+/// advertised: the webview then refuses nothing an older daemon would take.
+async fn advertises_typed_presses(client: &DaemonClient) -> bool {
+    client.capabilities().await.is_ok_and(|capabilities| {
+        capabilities.supports(dot_agent_deck::daemon_protocol::CAP_TYPED_PRESSES)
+    })
+}
+
+/// PRD #2557: ask the dispatcher in `dispatcher_pane_id` on deck `deck_id`
+/// for a fresh fleet view: `force` for the user's Refresh; without it the
+/// daemon asks only when there is no view or the view is older than its
+/// limit, and never while a request is unanswered. Refused when the daemon
+/// does not advertise `fleet-view`.
+///
+/// Issue #2616: the request names the catalog version this app draws (the
+/// deck validator's latest, which [`crate::dto`] re-validates every view
+/// with); the client sends it only to a daemon advertising
+/// `fleet-view-catalog-versions`.
+#[tauri::command]
+async fn fleet_view_request(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+    dispatcher_pane_id: String,
+    force: bool,
+) -> Result<crate::dto::FleetViewRequestDto, String> {
+    ensure_main_webview(&webview)?;
+    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    match crate::daemon_bridge::bounded_reply(
+        "RequestFleetView",
+        daemon.client.request_fleet_view(
+            &dispatcher_pane_id,
+            force,
+            Some(dot_agent_deck::fleet_view::CATALOG_VERSION_LATEST),
+        ),
+    )
+    .await?
+    {
+        GatedQuery::Answered(answer) => Ok(answer.into()),
+        GatedQuery::Unsupported => Err(FLEET_VIEW_UNSUPPORTED.to_string()),
+    }
+}
+
+/// PRD #2557: what a fleet-view verb answers when the deck's daemon predates
+/// fleet views.
+const FLEET_VIEW_UNSUPPORTED: &str =
+    "this deck's daemon does not support fleet views; upgrade it to use Fleet";
+
+/// PRD #2557: send exactly `text` to the dispatcher in `dispatcher_pane_id`
+/// on deck `deck_id`, as the user's press of control `source_component_id`
+/// in the view `view_id` (revision `revision`), with what the user chose or
+/// typed at each of its placeholders' paths (`values`: a text, or a list of
+/// a multiple picker's options). Answers the inbox message's id; a repeat of
+/// `request_id` sends nothing again. A refusal is the daemon's reason.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn fleet_view_control(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+    dispatcher_pane_id: String,
+    revision: u64,
+    view_id: String,
+    source_component_id: String,
+    text: String,
+    values: std::collections::BTreeMap<String, dot_agent_deck::fleet_view_store::ControlValue>,
+    request_id: String,
+) -> Result<String, String> {
+    ensure_main_webview(&webview)?;
+    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    // Issue #2620: typed into the dispatcher's input box (or handed to its
+    // integration) when the daemon offers it; an older daemon takes the
+    // inbox verb exactly as before.
+    let typed = dot_agent_deck::typed_delivery::TypedPressRequest {
+        request_id: request_id.clone(),
+        press: dot_agent_deck::typed_delivery::PressSource::FleetControl {
+            dispatcher_pane_id: dispatcher_pane_id.clone(),
+            revision,
+            view_id: view_id.clone(),
+            source_component_id: source_component_id.clone(),
+            text: text.clone(),
+            values: values.clone(),
+        },
+    };
+    let request = dot_agent_deck::fleet_view_store::FleetControlRequest {
+        dispatcher_pane_id,
+        revision,
+        view_id: Some(view_id),
+        source_component_id,
+        text,
+        values,
+        request_id,
+    };
+    let client = &daemon.client;
+    fleet_control_answer(typed_or_inbox(client.typed_press(&typed), || {
+        client.fleet_control(&request)
+    }))
+    .await
+}
+
+/// Issue #2620: a Fleet press or message sent with the typed verb, as the
+/// inbox verb's answer: accepted is the delivery's id (the inbox message's
+/// on the inbox route), a refusal the daemon's sentence. A daemon that does
+/// not advertise `typed-presses` (the client library answers `Unsupported`
+/// and sends nothing) gets `inbox`, the verb the press replaces. A typed
+/// press whose answer was lost is unanswered, as an inbox one is, and marked
+/// typed ([`FLEET_TYPED_UNANSWERED`]): asking again with the same request id
+/// answers the first press and types nothing twice.
+async fn typed_or_inbox<I>(
+    typed: impl std::future::Future<
+        Output = Result<GatedQuery<dot_agent_deck::typed_delivery::TypedPressResult>, ClientError>,
+    >,
+    inbox: impl FnOnce() -> I,
+) -> Result<GatedQuery<dot_agent_deck::fleet_view_store::FleetControlResult>, ClientError>
+where
+    I: std::future::Future<
+            Output = Result<
+                GatedQuery<dot_agent_deck::fleet_view_store::FleetControlResult>,
+                ClientError,
+            >,
+        >,
+{
+    match typed.await {
+        Ok(GatedQuery::Answered(result))
+            if result.outcome == dot_agent_deck::typed_delivery::OUTCOME_ACCEPTED =>
+        {
+            Ok(GatedQuery::Answered(
+                dot_agent_deck::fleet_view_store::FleetControlResult {
+                    message_id: result.delivery_id.unwrap_or_default(),
+                },
+            ))
+        }
+        Ok(GatedQuery::Answered(result)) => {
+            Err(ClientError::Server(result.message.unwrap_or_else(|| {
+                "the deck refused the press; nothing was sent".to_string()
+            })))
+        }
+        Ok(GatedQuery::Unsupported) => inbox().await,
+        Err(ClientError::Unanswered(detail)) => Err(ClientError::Unanswered(format!(
+            "{FLEET_TYPED_UNANSWERED} {detail}"
+        ))),
+        Err(error) => Err(error),
+    }
+}
+
+/// Issue #2620: what an unanswered typed press's detail starts with, after
+/// [`FLEET_CONTROL_UNANSWERED`]: the webview offers Check again (the same
+/// request id, which never types it twice) and no "I checked, clear this".
+/// The webview reads it (`FLEET_TYPED_UNANSWERED` in
+/// `desktop/src/lib/bridge.ts`).
+const FLEET_TYPED_UNANSWERED: &str = "(typed)";
+
+/// Issue #2620: cancel the typed press `delivery_id` on deck `deck_id` while
+/// it waits. Answers nothing on success; a refusal is the daemon's sentence
+/// (the press was already typed, or ended). A daemon that does not advertise
+/// `typed-presses` never typed anything, so it has nothing to cancel.
+#[tauri::command]
+async fn cancel_typed_press(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+    delivery_id: String,
+) -> Result<(), String> {
+    ensure_main_webview(&webview)?;
+    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    let answer = crate::daemon_bridge::bounded_reply(
+        "CancelTypedPress",
+        daemon.client.cancel_typed_press(&delivery_id),
+    )
+    .await?;
+    typed_cancel_answer(answer)
+}
+
+/// Issue #2620 (review D1): Check again on a Fleet press or message whose
+/// answer was lost: ask deck `deck_id` what it answered request
+/// `request_id`, bound to the daemon process the press went to
+/// (`incarnation`, when the webview knew it). A lookup only: no verb that
+/// sends anything is called, whatever the deck answers, so Check again can
+/// never send a press twice. Answers [`TypedPressStatusDto`]; an error means
+/// the deck could not be asked (unreachable, or it did not answer in time),
+/// which says nothing about the press.
+#[tauri::command]
+async fn typed_press_status(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+    request_id: String,
+    incarnation: Option<String>,
+) -> Result<crate::dto::TypedPressStatusDto, String> {
+    ensure_main_webview(&webview)?;
+    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    let client = match incarnation {
+        Some(incarnation) => daemon.client.bound_to(Incarnation::from(Some(incarnation))),
+        None => (*daemon.client).clone(),
+    };
+    let reply = tokio::time::timeout(
+        crate::daemon_bridge::DECK_REPLY_TIMEOUT,
+        client.typed_press_status(&request_id),
+    )
+    .await
+    .map_err(|_| {
+        format!(
+            "the deck did not answer within {}s",
+            crate::daemon_bridge::DECK_REPLY_TIMEOUT.as_secs()
+        )
+    })?;
+    typed_status_answer(reply)
+}
+
+/// Issue #2620 (review D1): [`typed_press_status`]'s answer from the
+/// client library's.
+fn typed_status_answer(
+    reply: Result<GatedQuery<dot_agent_deck::typed_delivery::TypedPressResult>, ClientError>,
+) -> Result<crate::dto::TypedPressStatusDto, String> {
+    use crate::dto::TypedPressStatusDto as Dto;
+    match reply {
+        Ok(GatedQuery::Answered(result)) => Ok(Dto::from_result(&result)),
+        Ok(GatedQuery::Unsupported) => Ok(Dto::outcome(crate::dto::TYPED_STATUS_UNSUPPORTED)),
+        Err(ClientError::DaemonRestarted | ClientError::DaemonUnnamed) => {
+            Ok(Dto::outcome(crate::dto::TYPED_STATUS_RESTARTED))
+        }
+        Err(error) => Err(crate::dto::safe_message(error.to_string())),
+    }
+}
+
+/// Issue #2620: [`cancel_typed_press`]'s answer from the daemon's.
+fn typed_cancel_answer(
+    answer: GatedQuery<dot_agent_deck::typed_delivery::TypedPressResult>,
+) -> Result<(), String> {
+    match answer {
+        GatedQuery::Answered(result)
+            if result.outcome == dot_agent_deck::typed_delivery::OUTCOME_ACCEPTED =>
+        {
+            Ok(())
+        }
+        GatedQuery::Answered(result) => {
+            Err(crate::dto::safe_message(result.message.unwrap_or_else(
+                || "the deck did not cancel it".to_string(),
+            )))
+        }
+        GatedQuery::Unsupported => {
+            Err("this deck's daemon types no presses, so there is nothing to cancel".to_string())
+        }
+    }
+}
+
+/// Issue #2616: send what the user wrote in the "Message the dispatcher"
+/// field under the view of the dispatcher in `dispatcher_pane_id` on deck
+/// `deck_id` to that dispatcher, marked as the user's message from Fleet. Answers the
+/// inbox message's id; a repeat of `request_id` sends nothing again. Errors
+/// read as [`fleet_view_control`]'s, so an unanswered send starts with
+/// [`FLEET_CONTROL_UNANSWERED`]; a daemon that does not advertise
+/// `fleet-view-message` answers [`FLEET_VIEW_MESSAGE_UNSUPPORTED`].
+///
+/// Audit round 2's N1: `incarnation` is the daemon process whose listing
+/// drew the field ([`crate::dto::FleetViewsDto::incarnation`]), as
+/// [`desktop_inbox_action`]'s is the one that listed the tile. The message is
+/// sent bound to it, so a successor process that numbered another dispatcher
+/// with the same pane and agent id is sent nothing; one the listing did not
+/// name is refused the same way. It is never learned again at send time.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn send_fleet_view_message(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+    dispatcher_pane_id: String,
+    expected_agent_id: String,
+    text: String,
+    request_id: String,
+    incarnation: Option<String>,
+) -> Result<String, String> {
+    ensure_main_webview(&webview)?;
+    let request = dot_agent_deck::fleet_view_store::FleetMessageRequest {
+        dispatcher_pane_id,
+        expected_agent_id,
+        text,
+        request_id,
+    };
+    fleet_message_on(&state, &deck_id, &request, &Incarnation::from(incarnation)).await
+}
+
+/// [`send_fleet_view_message`] minus the webview: the message sent on a
+/// client bound to `incarnation`.
+async fn fleet_message_on(
+    state: &DesktopState,
+    deck_id: &str,
+    request: &dot_agent_deck::fleet_view_store::FleetMessageRequest,
+    incarnation: &Incarnation,
+) -> Result<String, String> {
+    let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    let client = daemon.client.bound_to(incarnation.clone());
+    // Issue #2620: typed into the dispatcher's input box (or handed to its
+    // integration) when the daemon offers it, bound to the same process.
+    let typed = dot_agent_deck::typed_delivery::TypedPressRequest {
+        request_id: request.request_id.clone(),
+        press: dot_agent_deck::typed_delivery::PressSource::FleetMessage {
+            dispatcher_pane_id: request.dispatcher_pane_id.clone(),
+            expected_agent_id: request.expected_agent_id.clone(),
+            text: request.text.clone(),
+        },
+    };
+    fleet_message_answer(typed_or_inbox(client.typed_press(&typed), || {
+        client.send_fleet_view_message(request)
+    }))
+    .await
+}
+
+/// Issue #2616: what a message send answers when the deck's daemon predates
+/// messages from Fleet.
+const FLEET_VIEW_MESSAGE_UNSUPPORTED: &str =
+    "this deck's daemon does not take messages from Fleet; upgrade it to message the dispatcher";
+
+/// Issue #2616: a message send's answer: [`fleet_control_answer`]'s, with
+/// its own word for a daemon that does not take messages.
+async fn fleet_message_answer(
+    reply: impl std::future::Future<
+        Output = Result<
+            GatedQuery<dot_agent_deck::fleet_view_store::FleetControlResult>,
+            ClientError,
+        >,
+    >,
+) -> Result<String, String> {
+    fleet_control_answer(reply).await.map_err(|error| {
+        if error == FLEET_VIEW_UNSUPPORTED {
+            FLEET_VIEW_MESSAGE_UNSUPPORTED.to_string()
+        } else {
+            error
+        }
+    })
+}
+
+/// PRD #2557: a control press's answer, bounded at the deck reply timeout
+/// the other daemon calls use, so a daemon that took the connection and
+/// stalls settles the press rather than leaving it pending forever (round 10
+/// of the 2026-11-28 review). Only a refusal the daemon answered is not
+/// sent. Every other failure after the press was handed to the connection —
+/// no answer in time, a connection that broke, a reply cut off or malformed
+/// ([`ClientError::Unanswered`]) — may still have sent it, so its error
+/// starts with [`FLEET_CONTROL_UNANSWERED`] and the webview shows it as
+/// uncertain and keeps its request id for a retry (rounds 11 and 13).
+async fn fleet_control_answer(
+    reply: impl std::future::Future<
+        Output = Result<
+            GatedQuery<dot_agent_deck::fleet_view_store::FleetControlResult>,
+            ClientError,
+        >,
+    >,
+) -> Result<String, String> {
+    let timeout = crate::daemon_bridge::DECK_REPLY_TIMEOUT;
+    let Ok(answer) = tokio::time::timeout(timeout, reply).await else {
+        return Err(format!(
+            "{FLEET_CONTROL_UNANSWERED}: the deck took the press but did not answer FleetControl within {}s",
+            timeout.as_secs()
+        ));
+    };
+    match answer {
+        Ok(GatedQuery::Answered(result)) => {
+            Ok(crate::dto::fleet_reply_message_id(result.message_id))
+        }
+        Ok(GatedQuery::Unsupported) => Err(FLEET_VIEW_UNSUPPORTED.to_string()),
+        Err(ClientError::Unanswered(detail)) => {
+            // Issue #2620: a typed press keeps its mark at the front, where
+            // the webview reads it.
+            let (typed, detail) = match detail.strip_prefix(FLEET_TYPED_UNANSWERED) {
+                Some(rest) => (format!("{FLEET_TYPED_UNANSWERED} "), rest.trim_start()),
+                None => (String::new(), detail.as_str()),
+            };
+            Err(format!(
+                "{FLEET_CONTROL_UNANSWERED}: {typed}{}",
+                crate::dto::safe_message(format!(
+                    "the deck took the press but its answer was not read ({detail})"
+                ))
+            ))
+        }
+        Err(error) => Err(crate::dto::safe_message(error.to_string())),
+    }
+}
+
+/// PRD #2557: what a control press's error starts with when the deck did
+/// not answer it in time, so the press may still be sent. The webview reads
+/// it (`FLEET_CONTROL_UNANSWERED` in `desktop/src/lib/bridge.ts`, whose test
+/// reads this line).
+const FLEET_CONTROL_UNANSWERED: &str = "fleet_control_unanswered";
 
 /// PRD #1790 stage 2: deck `deck_id`'s interrupted work, from daemon
 /// process `instance_id` (the deck's connection's incarnation), with each
@@ -2052,6 +2265,55 @@ async fn interrupted_work_dismiss(
     crate::interrupted_work::dismiss(&daemon.client, &instance_id, ids).await
 }
 
+/// PRD #1790 stage 3: restore the attempts `agents` of interrupted item `id`
+/// on deck `deck_id` with their conversations, or with `dry_run` ask what
+/// that would do. The daemon starts the agent. Sent with no pane claim, and
+/// not behind the experimental flag (issue #2494).
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn interrupted_work_restore(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+    instance_id: String,
+    id: String,
+    agents: Vec<String>,
+    mode: dot_agent_deck::interrupted_work::RestoreMode,
+    dry_run: bool,
+) -> Result<
+    crate::dto::InterruptedWorkReply<dot_agent_deck::interrupted_work::RestoreOutcome>,
+    String,
+> {
+    ensure_main_webview(&webview)?;
+    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    crate::interrupted_work::restore(&daemon.client, &instance_id, &id, agents, mode, dry_run).await
+}
+
+/// PRD #1790 stage 3: start attempt `agent` of interrupted item `id` on deck
+/// `deck_id` over in its folder, without its conversation, or with `dry_run`
+/// ask what that would do. Sent with no pane claim.
+#[tauri::command]
+async fn interrupted_work_start_over(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+    instance_id: String,
+    id: String,
+    agent: String,
+    dry_run: bool,
+) -> Result<
+    crate::dto::InterruptedWorkReply<dot_agent_deck::interrupted_work::StartOverOutcome>,
+    String,
+> {
+    ensure_main_webview(&webview)?;
+    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
+    let daemon = state.daemon.trusted(scope.endpoint()).await?;
+    daemon.require_compatible()?;
+    crate::interrupted_work::start_over(&daemon.client, &instance_id, &id, &agent, dry_run).await
+}
+
 /// PRD #2374: invoke action `action_id` of the card of agent `agent_id` in
 /// `pane_id` on deck `deck_id`. `instance_id` is the daemon process that
 /// listed the card and `action_token` the version of the action the user was
@@ -2060,7 +2322,8 @@ async fn interrupted_work_dismiss(
 /// refuses an action that changed since (`stale_action`). The answer is the
 /// daemon's result as is — a refusal is `outcome: "refused"` with its code —
 /// or `daemon_replaced` / `unsupported`. `request_id` names the press, so a
-/// repeat sends nothing again.
+/// repeat sends nothing again. The wait is bounded (issue #2490,
+/// [`agent_card_invoke_on`]).
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn agent_card_invoke(
@@ -2077,9 +2340,6 @@ async fn agent_card_invoke(
     instance_id: String,
 ) -> Result<dot_agent_deck::agent_cards::CardActionResult, String> {
     ensure_main_webview(&webview)?;
-    let scope = crate::dto::DeckScope::resolve(Some(&deck_id))?;
-    let daemon = state.daemon.trusted(scope.endpoint()).await?;
-    daemon.require_compatible()?;
     let target = dot_agent_deck::agent_cards::CardActionTarget {
         instance_id,
         pane_id,
@@ -2087,29 +2347,628 @@ async fn agent_card_invoke(
         action_id,
         action_token,
     };
-    let answer = match daemon
-        .client
-        .invoke_card_action(&target, &request_id, confirm, text.as_deref())
-        .await
+    agent_card_invoke_on(
+        &state,
+        &deck_id,
+        &target,
+        &request_id,
+        confirm,
+        text.as_deref(),
+    )
+    .await
+}
+
+/// How long the desktop waits for a daemon's answer to one card press (issue
+/// #2490): what a one-entry executed batch is allowed
+/// ([`card_batch_reply_timeout`]), since the daemon does the same work for a
+/// press as for one batch entry — a prompt is an in-memory post, a close waits
+/// for its agent to stop.
+pub(crate) fn card_action_reply_timeout() -> Duration {
+    card_batch_reply_timeout(dot_agent_deck::agent_cards::CardBatchMode::Execute, 1)
+}
+
+/// A single press's answer whose fate the bridge cannot confirm (issue
+/// #2490): outcome [`CARD_BATCH_UNKNOWN`] with `code`, as an executed batch
+/// entry's would be. Neither `refused` ("not sent") nor `sent`.
+fn card_action_unknown(
+    request_id: &str,
+    code: &str,
+    message: &str,
+) -> dot_agent_deck::agent_cards::CardActionResult {
+    dot_agent_deck::agent_cards::CardActionResult {
+        request_id: request_id.to_string(),
+        outcome: CARD_BATCH_UNKNOWN.to_string(),
+        message_id: None,
+        kept_worktree: None,
+        code: Some(code.to_string()),
+        message: Some(safe_message(message)),
+        entry_revision: None,
+    }
+}
+
+/// [`agent_card_invoke`] minus the webview (issue #2490).
+///
+/// The whole command — acquiring the trusted link, then the exchange — runs
+/// against one deadline, [`card_action_reply_timeout`] from when it starts,
+/// as a batch does ([`agent_card_invoke_batch_on`]):
+///
+/// - a failure known to come before the request was written (the deck could
+///   not be reached or trusted in time, its `Hello` failed or was declined)
+///   is an error, which the webview shows as not sent; a daemon that replaced
+///   the one that listed the card is `refused` with `daemon_replaced`, nothing
+///   sent.
+/// - a failure after it was written (the connection broke, the reply was cut
+///   off or unreadable) is outcome [`CARD_BATCH_UNKNOWN`] with
+///   [`CODE_CARD_BATCH_CONNECTION_LOST`]: the daemon may have acted on it.
+/// - the bound running out once the link is held is outcome
+///   [`CARD_BATCH_UNKNOWN`] with [`CODE_CARD_BATCH_NO_ANSWER`]: the bound does
+///   not say whether the request was written, and the deck may still deliver
+///   it, so it claims neither.
+///
+/// Nothing is sent again: the user decides, from the card, whether to.
+pub(crate) async fn agent_card_invoke_on(
+    state: &DesktopState,
+    deck_id: &str,
+    target: &dot_agent_deck::agent_cards::CardActionTarget,
+    request_id: &str,
+    confirm: bool,
+    text: Option<&str>,
+) -> Result<dot_agent_deck::agent_cards::CardActionResult, String> {
+    let deadline = card_action_reply_timeout();
+    let until = tokio::time::Instant::now() + deadline;
+    let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
+    let daemon = match tokio::time::timeout_at(until, state.daemon.trusted(scope.endpoint())).await
     {
-        Ok(answer) => answer,
-        Err(ClientError::DaemonRestarted | ClientError::DaemonUnnamed) => {
+        Ok(Ok(daemon)) => daemon,
+        Ok(Err(error)) => return Err(safe_message(error)),
+        Err(_) => {
+            return Err(format!(
+                "the deck could not be reached within {}s; nothing was sent",
+                deadline.as_secs()
+            ));
+        }
+    };
+    daemon.require_compatible()?;
+    let client = &daemon.client;
+    // Issue #2620: an action that sends text is typed into the agent's input
+    // box (or handed to its integration) when the daemon offers it; an older
+    // daemon, and an action that sends no text (a close, an open), take the
+    // card verb as before.
+    let reply = async {
+        let typed = dot_agent_deck::typed_delivery::TypedPressRequest {
+            request_id: request_id.to_string(),
+            press: dot_agent_deck::typed_delivery::PressSource::CardAction {
+                pane_id: target.pane_id.clone(),
+                agent_id: target.agent_id.clone(),
+                action_id: target.action_id.clone(),
+                action_token: target.action_token.clone(),
+                instance_id: target.instance_id.clone(),
+                confirm,
+                text: text.map(str::to_string),
+            },
+        };
+        match client.typed_press(&typed).await? {
+            GatedQuery::Answered(result)
+                if !dot_agent_deck::typed_delivery::sends_no_text(&result) =>
+            {
+                Ok(GatedQuery::Answered(
+                    dot_agent_deck::typed_delivery::typed_card_result(&result),
+                ))
+            }
+            _ => {
+                client
+                    .invoke_card_action(target, request_id, confirm, text)
+                    .await
+            }
+        }
+    };
+    let answer = match tokio::time::timeout_at(until, reply).await {
+        Ok(Ok(answer)) => answer,
+        Ok(Err(ClientError::DaemonRestarted | ClientError::DaemonUnnamed)) => {
             return Ok(dot_agent_deck::agent_cards::CardActionResult::refused(
-                &request_id,
+                request_id,
                 dot_agent_deck::agent_cards::CODE_DAEMON_REPLACED,
                 "the deck's daemon was restarted after this card was read; nothing was sent",
             ));
         }
-        Err(error) => return Err(safe_message(error.to_string())),
+        Ok(Err(ClientError::Unanswered(detail))) => {
+            return Ok(card_action_unknown(
+                request_id,
+                CODE_CARD_BATCH_CONNECTION_LOST,
+                &card_batch_connection_lost_message(&detail),
+            ));
+        }
+        Ok(Err(error)) => return Err(safe_message(error.to_string())),
+        Err(_) => {
+            return Ok(card_action_unknown(
+                request_id,
+                CODE_CARD_BATCH_NO_ANSWER,
+                &card_batch_no_answer_message(deadline),
+            ));
+        }
     };
     Ok(match answer {
         GatedQuery::Answered(result) => result,
         GatedQuery::Unsupported => dot_agent_deck::agent_cards::CardActionResult::refused(
-            &request_id,
+            request_id,
             "unsupported",
             "this deck's daemon does not support agent cards; upgrade it to act on cards",
         ),
     })
+}
+
+/// Issue #2399: preview or execute action `action_id` on many cards of deck
+/// `deck_id` in one request (`mode` `preview` or `execute`). `instance_id` is
+/// the daemon process that listed the cards; the shared client binds the call
+/// to it and withholds it from a daemon that does not advertise batches. An
+/// execution's `entries` carry the token and instance their preview
+/// answered, and the daemon checks each as a single press. The answer is the
+/// daemon's, one outcome per entry; a replaced or older daemon answers every
+/// entry `failed` with `daemon_replaced` / `unsupported`, nothing sent. The
+/// wait is bounded ([`card_batch_reply_timeout`]).
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn agent_card_invoke_batch(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+    instance_id: String,
+    action_id: String,
+    mode: dot_agent_deck::agent_cards::CardBatchMode,
+    request_id: String,
+    entries: Vec<dot_agent_deck::agent_cards::CardBatchEntry>,
+) -> Result<dot_agent_deck::agent_cards::CardBatchResult, String> {
+    ensure_main_webview(&webview)?;
+    agent_card_invoke_batch_on(
+        &state,
+        &deck_id,
+        &instance_id,
+        &action_id,
+        mode,
+        &request_id,
+        entries,
+    )
+    .await
+}
+
+/// Issue #2399 (PR #2491 scope extension): the card-action editor. With no
+/// `edit`, read deck `deck_id`'s editable card actions; with one, ask its
+/// daemon to apply it to the daemon's own user config and answer the actions
+/// afterwards. The webview names no file: the daemon writes only its own user
+/// config. `instance_id` is the daemon process whose card actions the user was
+/// shown; a daemon that replaced it is sent nothing, and a request naming none
+/// is refused unsent (an `Option` so that refusal is said in words rather than
+/// as a missing argument). A refused edit is the
+/// daemon's reason; a daemon without the editor's capability is sent nothing.
+/// The wait is bounded
+/// ([`crate::daemon_bridge::DECK_REPLY_TIMEOUT`]).
+#[tauri::command]
+async fn agent_card_catalog_edit(
+    webview: Webview,
+    state: State<'_, DesktopState>,
+    deck_id: String,
+    instance_id: Option<String>,
+    edit: Option<dot_agent_deck::card_catalog::CatalogActionEdit>,
+) -> Result<dot_agent_deck::card_catalog::EditableCardCatalog, String> {
+    ensure_main_webview(&webview)?;
+    agent_card_catalog_edit_on(&state, &deck_id, instance_id.as_deref(), edit).await
+}
+
+/// What the editor says for a deck whose daemon cannot edit card actions.
+pub(crate) const CARD_CATALOG_EDIT_UNSUPPORTED: &str = "this deck's daemon is from a release whose card actions cannot be edited from the app; upgrade it, or edit its user config file";
+
+/// PR #2491 review (Qodo 4): why a read or an edit bound to the daemon process
+/// whose card actions the user was shown reached no daemon: another process
+/// answers at the deck now. An edit adds that nothing was saved.
+pub(crate) const CARD_CATALOG_DAEMON_REPLACED: &str =
+    "the deck's daemon was restarted since its cards were read";
+
+/// PR #2491 audit (A1): why a read or an edit that names no daemon process
+/// reached no daemon. Without the process whose card actions the user was
+/// shown, a replacement could not be told from it, so nothing is sent. An
+/// edit adds that nothing was saved.
+pub(crate) const CARD_CATALOG_DAEMON_UNNAMED: &str =
+    "the app did not say which of the deck's daemon processes its card actions were read from";
+
+/// The words in an edit's failure that say it may have been saved: its answer
+/// was lost after it was sent. The webview's bridge looks for them
+/// (`CARD_CATALOG_EDIT_MAY_HAVE_SAVED` in `desktop/src/lib/bridge.ts`) to tell
+/// such a failure from a refusal (issue #2399 review 8).
+pub(crate) const CARD_CATALOG_EDIT_MAY_HAVE_SAVED: &str = "it may have been saved";
+
+/// [`agent_card_catalog_edit`] minus the webview. Reaching and trusting the
+/// deck and the exchange run against one deadline,
+/// [`crate::daemon_bridge::DECK_REPLY_TIMEOUT`] from when it starts, so a deck
+/// that never answers holds the editor no longer than any round trip. A
+/// refusal is the daemon's reason as it gave it, and nothing was written. An
+/// edit that failed, or ran out of time, once it was being written says it
+/// may have been saved ([`CARD_CATALOG_EDIT_MAY_HAVE_SAVED`]); the editor then
+/// reads the catalog once more instead of repeating the edit. One that failed
+/// or ran out of time before that, connecting or on the `Hello`, says nothing
+/// was saved. The request is bound to the daemon process `instance_id` names
+/// (PR #2491 review, Qodo 4), as a batch is: a daemon that replaced it is sent
+/// nothing, and the answer is [`CARD_CATALOG_DAEMON_REPLACED`]. A request that
+/// names no process (`None`, or an empty id) is refused before the deck is
+/// reached (PR #2491 audit, A1), answering [`CARD_CATALOG_DAEMON_UNNAMED`]:
+/// without an identity there is nothing to tell a replacement by, so missing
+/// identity never selects an unbound request.
+pub(crate) async fn agent_card_catalog_edit_on(
+    state: &DesktopState,
+    deck_id: &str,
+    instance_id: Option<&str>,
+    edit: Option<dot_agent_deck::card_catalog::CatalogActionEdit>,
+) -> Result<dot_agent_deck::card_catalog::EditableCardCatalog, String> {
+    let deadline = crate::daemon_bridge::DECK_REPLY_TIMEOUT;
+    let until = tokio::time::Instant::now() + deadline;
+    let edits = edit.is_some();
+    let Some(instance) = instance_id.filter(|id| !id.is_empty()) else {
+        let unsent = if edits { "; nothing was saved" } else { "" };
+        return Err(format!("{CARD_CATALOG_DAEMON_UNNAMED}{unsent}"));
+    };
+    let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
+    let daemon = match tokio::time::timeout_at(until, state.daemon.trusted(scope.endpoint())).await
+    {
+        Ok(Ok(daemon)) => daemon,
+        Ok(Err(error)) => return Err(safe_message(error)),
+        Err(_) => {
+            return Err(format!(
+                "the deck could not be reached within {}s; nothing was saved",
+                deadline.as_secs()
+            ));
+        }
+    };
+    daemon.require_compatible()?;
+    let (unsent, unknown) = if edits {
+        (
+            "; nothing was saved".to_string(),
+            format!("; {CARD_CATALOG_EDIT_MAY_HAVE_SAVED}, so check the list before saving again"),
+        )
+    } else {
+        (String::new(), String::new())
+    };
+    // PR #2491 review (Qodo 4): bound, like a batch, to the daemon process
+    // whose card actions the user was shown, so the `Hello` that would carry
+    // the request refuses a daemon that replaced it and nothing is sent.
+    let client = daemon
+        .client
+        .bound_to(Incarnation::from(Some(instance.to_string())));
+    // PR #2491 review (Qodo 10): the connection and its `Hello` first, with
+    // nothing of the edit written, so a failure or the bound running out here
+    // says plainly that nothing was saved; only once the edit is being
+    // written may it have been saved whatever became of the answer.
+    let connection =
+        match tokio::time::timeout_at(until, client.card_catalog_edit_connection()).await {
+            Ok(Ok(Some(connection))) => connection,
+            Ok(Ok(None)) => return Err(CARD_CATALOG_EDIT_UNSUPPORTED.to_string()),
+            Ok(Err(ClientError::DaemonRestarted | ClientError::DaemonUnnamed)) => {
+                return Err(format!("{CARD_CATALOG_DAEMON_REPLACED}{unsent}"));
+            }
+            Ok(Err(ClientError::Server(reason))) => return Err(safe_message(reason)),
+            Ok(Err(error)) => return Err(safe_message(format!("{error}{unsent}"))),
+            Err(_) => {
+                return Err(format!(
+                    "the deck did not answer within {}s{unsent}",
+                    deadline.as_secs()
+                ));
+            }
+        };
+    match tokio::time::timeout_at(until, connection.send(edit)).await {
+        Ok(Ok(catalog)) => Ok(catalog),
+        Ok(Err(ClientError::Server(reason))) => Err(safe_message(reason)),
+        Ok(Err(ClientError::Unanswered(detail))) => Err(safe_message(format!(
+            "the deck's answer was lost or could not be read ({detail}){unknown}"
+        ))),
+        Ok(Err(error)) => Err(safe_message(format!("{error}{unknown}"))),
+        Err(_) => Err(format!(
+            "the deck did not answer within {}s{unknown}",
+            deadline.as_secs()
+        )),
+    }
+}
+
+/// Issue #2399 re-review: the outcome of an executed entry — and, since issue
+/// #2490, of a single press ([`agent_card_invoke_on`]) — whose fate the
+/// bridge cannot confirm — the same word as the daemon's
+/// [`dot_agent_deck::agent_cards::BATCH_UNKNOWN`], which a daemon answers for
+/// an entry of a batch it started and cannot account for (codes `interrupted`
+/// and `answer_not_kept`). From this bridge it carries
+/// [`CODE_CARD_BATCH_NO_ANSWER`] when [`card_batch_reply_timeout`] ran out, and
+/// [`CODE_CARD_BATCH_CONNECTION_LOST`] when the connection broke after the
+/// request was written. The entry may have been delivered, may still be, or
+/// may not be: a timeout can be spent before the request was written, so it is
+/// not proof the request was sent either. It is neither `failed` ("not sent")
+/// nor `delivered`.
+pub(crate) const CARD_BATCH_UNKNOWN: &str = dot_agent_deck::agent_cards::BATCH_UNKNOWN;
+/// The code an entry carries beside [`CARD_BATCH_UNKNOWN`] when the bound ran
+/// out with no answer, whether or not the request had been written by then.
+pub(crate) const CODE_CARD_BATCH_NO_ANSWER: &str = "no_answer";
+
+/// The extra time an executed batch is allowed for each entry it names.
+///
+/// A daemon runs an execution's entries one after another and answers once,
+/// after the last, so the wait grows with the batch. A prompt entry is an
+/// in-memory post; a close waits for its agent to stop, which the daemon gives
+/// a termination grace of seconds before it removes the agent's pane. Ten
+/// seconds an entry is headroom over that, not a tuned value: the bound is
+/// there so a daemon that took the request and went quiet does not hold the
+/// dialog forever, not to hurry a daemon that is working.
+pub(crate) const CARD_BATCH_ENTRY_ALLOWANCE: Duration = Duration::from_secs(10);
+
+/// The longest one executed batch command takes, however many entries it
+/// names (PR #2491 review): reaching and trusting the deck, then sending the
+/// request and waiting for its answer, all within one deadline taken when the
+/// command starts.
+///
+/// While it waits, the batch dialog holds the app (`useInertBackground`) and
+/// refuses Cancel, `Escape` and voice's `close`, so the wait is a freeze of
+/// the whole window; at [`CARD_BATCH_ENTRY_ALLOWANCE`] an entry alone, a
+/// 256-entry batch would hold it for over 40 minutes. Three minutes is the
+/// most of that freeze we accept. A working daemon's prompt entries are
+/// in-memory posts that take milliseconds each. A close entry's own wait for
+/// its agent to stop is bounded by the deck's termination grace (3 s,
+/// `AGENT_TERMINATE_GRACE`), but the rest of a close (releasing the pane, a
+/// kept worktree) is not bounded by it, so a batch of many closes on a loaded
+/// host can run past the ceiling. Past it, every entry reads No answer, as
+/// any unanswered batch does: the daemon keeps going, and each card's own
+/// delivery history shows what it did.
+pub(crate) const CARD_BATCH_EXECUTE_CEILING: Duration = Duration::from_secs(180);
+
+/// How long the desktop waits for a daemon's answer to one batch request.
+///
+/// A preview reads the cards and sends nothing, so it is any round trip
+/// ([`crate::daemon_bridge::DECK_REPLY_TIMEOUT`]). An execution is that plus
+/// [`CARD_BATCH_ENTRY_ALLOWANCE`] for each entry it names (a repeated entry
+/// counts, which only lengthens the wait), capped at
+/// [`CARD_BATCH_EXECUTE_CEILING`].
+pub(crate) fn card_batch_reply_timeout(
+    mode: dot_agent_deck::agent_cards::CardBatchMode,
+    entries: usize,
+) -> Duration {
+    match mode {
+        dot_agent_deck::agent_cards::CardBatchMode::Preview => {
+            crate::daemon_bridge::DECK_REPLY_TIMEOUT
+        }
+        dot_agent_deck::agent_cards::CardBatchMode::Execute => {
+            let entries = u32::try_from(entries).unwrap_or(u32::MAX);
+            crate::daemon_bridge::DECK_REPLY_TIMEOUT
+                .saturating_add(CARD_BATCH_ENTRY_ALLOWANCE.saturating_mul(entries))
+                .min(CARD_BATCH_EXECUTE_CEILING)
+        }
+    }
+}
+
+/// What an executed entry the daemon did not answer in `waited` says.
+pub(crate) fn card_batch_no_answer_message(waited: Duration) -> String {
+    format!(
+        "the deck did not answer within {}s, so it is not known whether this agent got it; the deck may still deliver it. Check the agent before sending again",
+        waited.as_secs()
+    )
+}
+
+/// The code an executed entry carries beside [`CARD_BATCH_UNKNOWN`] when no
+/// readable answer came back after the request was sent: the daemon closed
+/// the connection, the reply was cut off, or it arrived and could not be read.
+pub(crate) const CODE_CARD_BATCH_CONNECTION_LOST: &str = "connection_lost";
+/// The code an executed entry carries beside `failed` when the request never
+/// left the desktop: the deck could not be reached, its `Hello` failed, or the
+/// desktop refused it before sending.
+pub(crate) const CODE_CARD_BATCH_NOT_SENT: &str = "not_sent";
+/// The code an entry carries when the daemon refused: the `Hello` the request
+/// would have followed, or the whole request. The daemon refuses a whole
+/// request only before it runs any entry; once an execution starts it answers
+/// per entry. An executed entry carries it beside `failed`, a previewed one
+/// beside `skipped`.
+pub(crate) const CODE_CARD_BATCH_DECK_REFUSED: &str = "deck_refused";
+
+/// What an executed entry says when the deck's answer was lost or could not be
+/// read after the request was sent: the connection broke, the reply was cut
+/// off, or it arrived and could not be decoded (`detail` is the client's own
+/// words).
+pub(crate) fn card_batch_connection_lost_message(detail: &str) -> String {
+    format!(
+        "the deck's answer was lost or could not be read after the request was sent ({detail}), so it is not known whether this agent got it. Check the agent before sending again"
+    )
+}
+
+/// [`agent_card_invoke_batch`] minus the webview.
+///
+/// The whole command — acquiring the trusted link (waiting for the deck's
+/// establishment gate, and a handshake when the held link is stale), then the
+/// batch exchange — runs against one deadline, [`card_batch_reply_timeout`]
+/// from when it starts (PR #2491 review). A preview sends nothing, so a deck
+/// that cannot be reached, cannot be trusted or does not answer is an error,
+/// and a deck that answered and declined the preview answers every entry
+/// `skipped` with the reason, so the user reads why rather than that nobody
+/// answered: a handshake classified incompatible, a `Hello` on another
+/// attach protocol or one the desktop does not admit, a replaced daemon, an
+/// older daemon without batches, or the request refused whole. An execution
+/// answers every entry, and which outcome depends on what the bridge can
+/// place:
+///
+/// - a failure known to come before the request was written (the deck could
+///   not be reached or trusted, its `Hello` failed or was declined, it is a
+///   successor of the daemon that listed the cards), and the daemon refusing
+///   the whole request, make every entry `failed`: no entry ran. The daemon
+///   refuses a whole request only before it runs any entry; an execution it
+///   started answers per entry, an entry it cannot account for being
+///   `unknown` with its own code, and that answer is passed on as it is. The
+///   deadline running out while the link is still being acquired is one of
+///   these: the request is written only after the link is held.
+/// - a failure after it was written (the connection broke, the reply was cut
+///   off or unreadable) makes every entry [`CARD_BATCH_UNKNOWN`] with
+///   [`CODE_CARD_BATCH_CONNECTION_LOST`]: the daemon may have delivered it, or
+///   be delivering it still, so "not sent" would be a claim nobody can make.
+///   The client says which by answering [`ClientError::Unanswered`] for every
+///   failure after the first byte of the request.
+/// - the bound running out makes every entry [`CARD_BATCH_UNKNOWN`] with
+///   [`CODE_CARD_BATCH_NO_ANSWER`] once the link is held. The bound does not
+///   say whether the request was written before it ran out (a hung connect or
+///   `Hello` of the exchange spends it too), so the outcome is unconfirmed
+///   rather than sent.
+///
+/// Nothing is sent again: the user decides, from the cards, whether to.
+async fn agent_card_invoke_batch_on(
+    state: &DesktopState,
+    deck_id: &str,
+    instance_id: &str,
+    action_id: &str,
+    mode: dot_agent_deck::agent_cards::CardBatchMode,
+    request_id: &str,
+    entries: Vec<dot_agent_deck::agent_cards::CardBatchEntry>,
+) -> Result<dot_agent_deck::agent_cards::CardBatchResult, String> {
+    use dot_agent_deck::agent_cards::CardBatchMode;
+    let every =
+        |outcome: &str, code: &str, message: &str| dot_agent_deck::agent_cards::CardBatchResult {
+            request_id: request_id.to_string(),
+            entries: entries
+                .iter()
+                .map(|entry| dot_agent_deck::agent_cards::CardBatchOutcome {
+                    pane_id: entry.pane_id.clone(),
+                    agent_id: entry.agent_id.clone(),
+                    outcome: outcome.into(),
+                    code: Some(code.into()),
+                    message: Some(safe_message(message)),
+                    ..Default::default()
+                })
+                .collect(),
+        };
+    // One deadline for the whole command, the link's acquisition included.
+    let deadline = card_batch_reply_timeout(mode, entries.len());
+    let until = tokio::time::Instant::now() + deadline;
+    let failed = dot_agent_deck::agent_cards::BATCH_FAILED;
+    // The request was not written: a preview fails, an execution's entries
+    // are each `failed` with `code`.
+    let not_sent = |code: &str, error: &str| match mode {
+        CardBatchMode::Preview => Err(safe_message(error)),
+        CardBatchMode::Execute => Ok(every(failed, code, &format!("{error}; nothing was sent"))),
+    };
+    // The deck refused, and ran no entry: an execution's entries are each
+    // `failed` (`unsent` says what was not done), a preview's each `skipped`,
+    // with the deck's reason.
+    let refused = |code: &str, reason: &str, unsent: &str| match mode {
+        CardBatchMode::Preview => Ok(every(
+            dot_agent_deck::agent_cards::BATCH_SKIPPED,
+            code,
+            &format!("{reason}; nothing is sent to this agent"),
+        )),
+        CardBatchMode::Execute => Ok(every(failed, code, &format!("{reason}; {unsent}"))),
+    };
+    // The deck answered and declined to take the request on this link: a
+    // preview's entries are each `skipped` with the reason, an execution's
+    // each `failed`, not sent.
+    let declined = |error: &str| match mode {
+        CardBatchMode::Preview => Ok(every(
+            dot_agent_deck::agent_cards::BATCH_SKIPPED,
+            CODE_CARD_BATCH_DECK_REFUSED,
+            &format!("{error}; nothing is sent to this agent"),
+        )),
+        CardBatchMode::Execute => not_sent(CODE_CARD_BATCH_NOT_SENT, error),
+    };
+    let daemon = match crate::dto::DeckScope::resolve(Some(deck_id)) {
+        Ok(scope) => {
+            match tokio::time::timeout_at(until, state.daemon.trusted(scope.endpoint())).await {
+                Ok(Ok(daemon)) => daemon,
+                Ok(Err(error)) => return not_sent(CODE_CARD_BATCH_NOT_SENT, &error),
+                Err(_) => {
+                    return not_sent(
+                        CODE_CARD_BATCH_NOT_SENT,
+                        &format!(
+                            "the deck could not be reached within {}s",
+                            deadline.as_secs()
+                        ),
+                    );
+                }
+            }
+        }
+        Err(error) => return not_sent(CODE_CARD_BATCH_NOT_SENT, &error),
+    };
+    // The handshake was answered and classified incompatible.
+    if let Err(error) = daemon.require_compatible() {
+        return declined(&error);
+    }
+    let client = &daemon.client;
+    // Issue #2620: an executed batch of an action that sends text is typed
+    // into each agent's input box (or handed to its integration) when the
+    // daemon offers it; a preview, an older daemon, and an action that sends
+    // no text (a close) take the card verb as before.
+    let reply = async {
+        if mode == CardBatchMode::Execute {
+            let typed = client
+                .typed_card_action_batch(instance_id, mode, action_id, request_id, entries.clone())
+                .await?;
+            if let GatedQuery::Answered(result) = typed
+                && !dot_agent_deck::typed_delivery::typed_batch_sends_no_text(&result)
+            {
+                return Ok(GatedQuery::Answered(result));
+            }
+        }
+        client
+            .invoke_card_action_batch(instance_id, mode, action_id, request_id, entries.clone())
+            .await
+    };
+    let answer = match tokio::time::timeout_at(until, reply).await {
+        Ok(Ok(answer)) => answer,
+        Ok(Err(ClientError::DaemonRestarted | ClientError::DaemonUnnamed)) => {
+            return refused(
+                dot_agent_deck::agent_cards::CODE_DAEMON_REPLACED,
+                "the deck's daemon was restarted after these cards were read",
+                "nothing was sent",
+            );
+        }
+        Ok(Err(ClientError::Unanswered(detail))) => {
+            return match mode {
+                CardBatchMode::Preview => Err(safe_message(format!(
+                    "the deck's answer to the preview was lost or could not be read ({detail})"
+                ))),
+                CardBatchMode::Execute => Ok(every(
+                    CARD_BATCH_UNKNOWN,
+                    CODE_CARD_BATCH_CONNECTION_LOST,
+                    &card_batch_connection_lost_message(&detail),
+                )),
+            };
+        }
+        // The `Hello` on the request's own connection was answered on another
+        // attach protocol, or one this desktop does not admit: nothing was
+        // sent.
+        Ok(Err(error @ (ClientError::ProtocolMismatch { .. } | ClientError::NotAdmitted(_)))) => {
+            return declined(&error.to_string());
+        }
+        // The daemon refused the `Hello` or the request: either way it ran no
+        // entry, though the request itself may have reached it. The daemon
+        // refuses a batch whole only before it runs any entry; once it runs
+        // one, its answer is per entry and arrives as `Answered` below.
+        Ok(Err(error @ ClientError::Server(_))) => {
+            return refused(
+                CODE_CARD_BATCH_DECK_REFUSED,
+                &format!("the deck refused the request: {error}"),
+                "nothing was delivered",
+            );
+        }
+        // Every failure after the request's first byte is `Unanswered`, so
+        // what is left failed before it: connecting, or the `Hello`.
+        Ok(Err(error)) => return not_sent(CODE_CARD_BATCH_NOT_SENT, &error.to_string()),
+        Err(_) => {
+            return match mode {
+                CardBatchMode::Preview => Err(safe_message(format!(
+                    "the daemon took the connection but did not answer the preview within {}s",
+                    deadline.as_secs()
+                ))),
+                CardBatchMode::Execute => Ok(every(
+                    CARD_BATCH_UNKNOWN,
+                    CODE_CARD_BATCH_NO_ANSWER,
+                    &card_batch_no_answer_message(deadline),
+                )),
+            };
+        }
+    };
+    match answer {
+        GatedQuery::Answered(result) => Ok(result),
+        GatedQuery::Unsupported => refused(
+            "unsupported",
+            "this deck's daemon does not support batch card actions; upgrade it to act on several cards at once",
+            "nothing was sent",
+        ),
+    }
 }
 
 /// Has the selection moved since this receiver last observed it?
@@ -2541,8 +3400,8 @@ async fn generate_config_on(
 const LISTING_OPTIONS_UNSUPPORTED: &str = "This daemon cannot show hidden or symlinked directories, or filter a listing past its limit. Upgrade the daemon to use them.";
 
 /// PRD #1223 M4: what the New agent form needs to know about the deck
-/// `deck_id` names — its default command, its agent registry, its experimental
-/// flag, the authoring kinds it can compose — plus that deck's last command.
+/// `deck_id` names — its default command, its agent registry, the authoring
+/// kinds it can compose — plus that deck's last command.
 ///
 /// The last command comes from the deck itself when it keeps one (issue #1540,
 /// [`LastCommandKeeper::Daemon`]), so the TUI's form and this dialog offer the
@@ -2668,7 +3527,6 @@ async fn new_agent_options_on(
                     DesktopAgentOption::new(agent.id, &agent.display_name, agent.default_command)
                 })
                 .collect(),
-            experimental: options.experimental,
             authoring_kinds: options.authoring_kinds,
             last_command,
         },
@@ -4028,6 +4886,7 @@ async fn desktop_voice_resolve(
     endpoints: Option<crate::settings::EndpointSettings>,
     dictation: Option<voice::VoiceDictationTarget>,
     reading: Option<voice::VoiceReadingState>,
+    dashboard: Option<voice::VoiceDashboard>,
 ) -> Result<voice::VoiceResult, String> {
     ensure_main_webview(&webview)?;
     if utterance.len() > MAX_UTTERANCE_BYTES {
@@ -4073,6 +4932,7 @@ async fn desktop_voice_resolve(
             endpoints: endpoints.as_ref(),
             dictation: dictation.as_ref(),
             reading: reading.unwrap_or_default(),
+            dashboard: dashboard.as_ref(),
             other_agents: &others,
         },
         voice::Transcript::new(utterance),
@@ -4080,6 +4940,9 @@ async fn desktop_voice_resolve(
         // Issue #1198: the deck is an experimental surface, so voice neither
         // offers nor dispatches the way there while it is hidden.
         dot_agent_deck::features::show_desktop_deck(),
+        // PRD #2557: so is the dashboard's Fleet view, so voice neither sends
+        // its rows to the Commands backend nor resolves to it while hidden.
+        dot_agent_deck::features::show_desktop_fleet_view(),
     )
     .await
 }
@@ -4094,6 +4957,9 @@ struct VoiceDeclaration<'a> {
     dictation: Option<&'a voice::VoiceDictationTarget>,
     /// PRD #1497 — reading mode and the app's own speech, two booleans.
     reading: voice::VoiceReadingState,
+    /// PR #2491 (2026-11-25) — the agent dashboard's view and Needs you only,
+    /// while the dashboard is the screen.
+    dashboard: Option<&'a voice::VoiceDashboard>,
     /// PRD #2374 (PR #2378 review) — under All daemons, each other observed
     /// deck's agents, by deck id ([`other_deck_agents`]), which voice reaches
     /// beside the selected deck's ([`voice::VoiceDeck::agents`]). Empty when
@@ -4104,7 +4970,7 @@ struct VoiceDeclaration<'a> {
 /// [`desktop_voice_resolve`] once the live state is read: the decks voice
 /// resolves against, the utterance's outcome, and a switch addressed to the
 /// Deck selector's token. Separate so it runs without a webview or a daemon.
-// Eight: each piece `desktop_voice_resolve` reads or is sent, as `handle_utterance_with_dictation` takes them.
+// Ten: each piece `desktop_voice_resolve` reads or is sent, as `handle_utterance_with_dictation` takes them.
 #[allow(clippy::too_many_arguments)]
 async fn resolve_declared_utterance(
     resolver: &dyn voice::IntentResolver,
@@ -4116,6 +4982,7 @@ async fn resolve_declared_utterance(
     transcript: voice::Transcript,
     labels: crate::settings::LabelSharing,
     show_deck: bool,
+    show_fleet_view: bool,
 ) -> Result<voice::VoiceResult, String> {
     let mut decks = voice_decks(observed, declared.deck_step, agents_deck);
     with_other_agents(&mut decks, declared.other_agents);
@@ -4126,7 +4993,7 @@ async fn resolve_declared_utterance(
     let selections = selector_voice_decks(declared.endpoints, &mut decks, declared.deck_step);
     let mut result = voice::handle_utterance_with_modes(
         resolver,
-        voice::table(),
+        voice::table_for(show_fleet_view),
         screen,
         agents,
         &decks,
@@ -4134,6 +5001,7 @@ async fn resolve_declared_utterance(
         declared.new_agent,
         declared.dictation,
         declared.reading,
+        declared.dashboard,
         transcript,
         labels,
         show_deck,
@@ -4238,6 +5106,7 @@ async fn desktop_voice_choice(
             endpoints: endpoints.as_ref(),
             dictation: None,
             reading: voice::VoiceReadingState::default(),
+            dashboard: None,
             other_agents: &others,
         },
     ))
@@ -5021,11 +5890,14 @@ async fn desktop_voice_speech_audio(
     let ticket = voice_state.speech.register(&text);
     let settings = voice_settings_now().await.map_err(SpeechError::failed)?;
     voice::speech::speech_permitted(&settings, &text).map_err(SpeechError::refused)?;
-    let intent = settings.intent;
+    let crate::settings::VoiceSettings {
+        intent, read_aloud, ..
+    } = settings;
     let revoked = voice_state.speech.prepared_for(ticket, intent.clone());
     let audio = voice::speech::unless_revoked(
         voice::speech::synthesise(
             &intent,
+            &read_aloud,
             Arc::new(KeychainSecretStore::new()),
             &text,
             || async { voice::speech::permitted_on(&voice_settings_now().await?, &intent, &text) },
@@ -5500,8 +6372,7 @@ async fn desktop_voice_commands(
     if let Some(new_agent) = &new_agent {
         validate_voice_new_agent(new_agent)?;
     }
-    Ok(voice::annotate_for(
-        voice::table(),
+    Ok(voice_discovery(
         screen,
         directories.as_ref(),
         new_agent.as_ref(),
@@ -5514,7 +6385,31 @@ async fn desktop_voice_commands(
         // Issue #1198: the list marks the deck's row unavailable while the deck
         // is hidden, for the same reason the resolver refuses it.
         dot_agent_deck::features::show_desktop_deck(),
+        // PRD #2557: and lists no Fleet view row while that view is hidden,
+        // as the resolver sends none to the Commands backend.
+        dot_agent_deck::features::show_desktop_fleet_view(),
     ))
+}
+
+/// [`desktop_voice_commands`]'s list once the flags and settings are read:
+/// the table for whether the Fleet view shows ([`voice::table_for`]),
+/// annotated for the screen. Separate so it runs without a webview.
+fn voice_discovery(
+    screen: voice::Screen,
+    directories: Option<&voice::VoiceDirectories>,
+    new_agent: Option<&voice::VoiceNewAgent>,
+    labels: crate::settings::LabelSharing,
+    show_deck: bool,
+    show_fleet_view: bool,
+) -> Vec<voice::AnnotatedCommand> {
+    voice::annotate_for(
+        voice::table_for(show_fleet_view),
+        screen,
+        directories,
+        new_agent,
+        labels,
+        show_deck,
+    )
 }
 
 /// Put the newest saved document's deck selection into force (PRD #741 M7,
@@ -6282,8 +7177,6 @@ struct ActivateOrchestrationRequest {
     /// The run's name (issue #1044), absent when the form's Name is empty.
     display_title: Option<String>,
     cwd: String,
-    task_prompt: String,
-    roles: Vec<OrchestrationRoleInput>,
     rows: Option<u16>,
     cols: Option<u16>,
     config_revision: Option<String>,
@@ -6291,95 +7184,55 @@ struct ActivateOrchestrationRequest {
 
 /// The Runs screen's orchestration launch ([`DesktopAction::ActivateOrchestration`]).
 ///
-/// # It launches on the SELECTED deck, and never under All Decks
+/// # It runs the project's configured commands (issue #824)
 ///
-/// The Runs screen shows one deck, so its launch names none and goes to the
-/// selected one through [`trusted_daemon`]. Under **All Decks** that refuses
-/// before any deck is contacted (#1083): the selection resolves to the local
-/// deck there only because the plumbing needs an endpoint, and a launch that
-/// took it would start agents on this machine because the user chose every
-/// deck. The webview shows "Select a deck" instead of the launch form in that
-/// state; this is the backstop. Split out of the action arm so that property
-/// can be driven against a real daemon
-/// (`daemon_bridge::tests::a_runs_launch_under_all_decks_never_reaches_the_local_deck`).
+/// It is the New agent launch ([`start_orchestration_action`]) with the Runs
+/// screen's deck capture: every role starts with the command the project's
+/// `.dot-agent-deck.toml` gives it, which is the text the project-commands
+/// review showed and the user approved. It used to send commands built from
+/// desktop agent profiles instead, which no review had shown. A deck that
+/// cannot start a role with its configured command (no
+/// `prepared-role-command`) is refused with
+/// [`CONFIGURED_ROLE_COMMAND_UNSUPPORTED`] before anything is prepared, rather
+/// than sent commands of this app's own.
+///
+/// # It launches on the deck it names, else the SELECTED deck, and never under All Decks
+///
+/// A launch that names its deck (the one its review was asked of) goes to
+/// that deck through [`crate::dto::DeckScope::resolve`]. One that names none
+/// goes to the selected deck, and under **All Decks** that refuses before any
+/// deck is contacted (#1083): the selection resolves to the local deck there
+/// only because the plumbing needs an endpoint, and a launch that took it
+/// would start agents on this machine because the user chose every deck.
+/// Split out of the action arm so that property can be driven against a real
+/// daemon (`daemon_bridge::tests::a_runs_launch_under_all_decks_never_reaches_the_local_deck`).
 async fn activate_orchestration_action(
     state: &DesktopState,
     request: ActivateOrchestrationRequest,
-) -> Result<OrchestrationLaunchResult, DesktopActionError> {
+) -> Result<StartedOrchestration, DesktopActionError> {
     let ActivateOrchestrationRequest {
         deck_id,
         name,
         display_title,
         cwd,
-        task_prompt,
-        roles,
         rows,
         cols,
         config_revision,
     } = request;
-    ensure_desktop_orchestration_platform_supported(std::env::consts::OS)?;
-    let (rows, cols) =
-        validate_orchestration_shape(&name, &cwd, &roles, rows.unwrap_or(32), cols.unwrap_or(120))?;
-    // The New agent launch's rule for the same field (`start_orchestration_action`):
-    // an empty name never reaches here — the webview omits it — and anything
-    // sent must be a name a tab can carry.
-    if let Some(title) = display_title.as_deref()
-        && !is_valid_display_name(title)
-    {
-        return Err("the run name is invalid, oversized, or contains control characters".into());
-    }
-    // PRD #819 M6: the connection comes FIRST now. Resolution used to
-    // run two lines above the first daemon contact, against this
-    // process's own filesystem; it now runs on the daemon's, so a
-    // connection has to exist before a launch can be prepared at all.
-    // The supported non-Pi coordinator still uses the readiness-gated,
-    // identity-bound retry path in `launch_orchestration`; Pi is rejected
-    // inside the preparation, before anything is spawned.
-    //
-    // PRD #1885 review: a launch that names its deck goes to that deck, the
-    // one its project-commands review was asked of and approved on, never to
-    // whatever is selected when it arrives. The id is resolved against the
-    // observed decks (`DeckScope::resolve`), so an id this app does not
-    // observe is refused before any deck is contacted.
-    let daemon = match deck_id.as_deref() {
-        Some(deck_id) => {
-            let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
-            state.daemon.trusted(scope.endpoint()).await?
-        }
-        None => trusted_daemon(&state.daemon).await?,
-    };
-    daemon.require_compatible()?;
-    ensure_daemon_can_prepare(daemon.client.cached_capabilities().as_ref())?;
-    let launch_client = bind_launch(&daemon.client).await?;
-    let (roles, prepared) = prepare_orchestration_launch(
-        &launch_client,
-        &name,
-        &cwd,
-        &task_prompt,
-        &roles,
-        config_revision.as_deref(),
-    )
-    .await?;
-    let orchestration_id = mint_orchestration_id();
-    launch_orchestration(
-        &launch_client,
-        &name,
-        display_title.as_deref(),
-        // The daemon's CANONICAL spelling, not the one that was sent.
-        // An alias or a symlink resolves elsewhere, canonicalising
-        // changes the basename, and an empty orchestration name is
-        // derived from that basename — so preparing under one spelling
-        // and spawning under another is PRD #220's bug verbatim.
-        &prepared.path,
-        &roles,
+    let request = validate_orchestration_start(StartOrchestrationRequest {
+        path: cwd,
+        orchestration: name,
+        display_title,
+        config_revision,
         rows,
         cols,
-        &orchestration_id,
-        &prepared.prompt,
-        Some(&prepared.token),
-    )
-    .await
-    .map_err(|failure| DesktopActionError::launch(failure.message, failure.unconfirmed_stops))
+    })?;
+    // ONE capture, before the first await (issue #1116).
+    let scope = match deck_id.as_deref() {
+        Some(deck_id) => crate::dto::DeckScope::resolve(Some(deck_id))?,
+        None => crate::dto::DeckScope::one_selected()?,
+    };
+    start_orchestration_on(state, scope, request).await
 }
 
 /// Launch one of a project's orchestrations on the deck `deck_id` names, the
@@ -6393,18 +7246,6 @@ async fn activate_orchestration_action(
 /// and the coordinator delivery all go to the one deck the dialog chose, and an
 /// id this app no longer observes is refused before anything is asked.
 ///
-/// # What it deliberately does not inherit from the Runs launch
-///
-/// The Runs screen's [`DesktopAction::ActivateOrchestration`] builds each role's
-/// command from desktop agent profiles, refuses a Pi coordinator (its
-/// desktop-side delivery needs an acknowledgement Pi's native seed cannot give)
-/// and refuses Windows (its profile commands are POSIX-quoted). None of those
-/// reasons holds here: the deck runs its own configured commands, and a Pi
-/// coordinator is seeded by the deck exactly as the TUI's is — see
-/// [`launch_configured_orchestration`]. The Runs screen keeps all three. It
-/// used to refuse an empty task as well; issue #1044 removed that, so on the
-/// task and the run's name the two launches now follow the same TUI rules.
-///
 /// # Before preparing
 ///
 /// A deck that cannot start a role with its configured command is refused
@@ -6415,6 +7256,28 @@ async fn start_orchestration_action(
     deck_id: &str,
     request: StartOrchestrationRequest,
 ) -> Result<StartedOrchestration, DesktopActionError> {
+    let request = validate_orchestration_start(request)?;
+    // ONE capture, before the first await (issue #1116).
+    let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
+    start_orchestration_on(state, scope, request).await
+}
+
+/// A [`StartOrchestrationRequest`] whose fields have passed the shape checks
+/// both launches share ([`validate_orchestration_start`]).
+struct ValidatedOrchestrationStart {
+    path: String,
+    orchestration: String,
+    display_title: Option<String>,
+    config_revision: Option<String>,
+    rows: u16,
+    cols: u16,
+}
+
+/// The shape checks the New agent launch and the Runs launch share, run
+/// before any deck is contacted.
+fn validate_orchestration_start(
+    request: StartOrchestrationRequest,
+) -> Result<ValidatedOrchestrationStart, DesktopActionError> {
     let StartOrchestrationRequest {
         path,
         orchestration,
@@ -6436,61 +7299,51 @@ async fn start_orchestration_action(
         return Err("the run name is invalid, oversized, or contains control characters".into());
     }
     let (rows, cols) = validate_dimensions(rows.unwrap_or(32), cols.unwrap_or(120))?;
-    // ONE capture, before the first await (issue #1116).
-    let scope = crate::dto::DeckScope::resolve(Some(deck_id))?;
+    Ok(ValidatedOrchestrationStart {
+        path,
+        orchestration,
+        display_title,
+        config_revision,
+        rows,
+        cols,
+    })
+}
+
+/// Both launches after their deck is captured: prepare with no task, then
+/// start every role with the command its project config gives it, on the
+/// deck `scope` names.
+async fn start_orchestration_on(
+    state: &DesktopState,
+    scope: crate::dto::DeckScope,
+    request: ValidatedOrchestrationStart,
+) -> Result<StartedOrchestration, DesktopActionError> {
+    let ValidatedOrchestrationStart {
+        path,
+        orchestration,
+        display_title,
+        config_revision,
+        rows,
+        cols,
+    } = request;
     let daemon = state.daemon.trusted(scope.endpoint()).await?;
     daemon.require_compatible()?;
     if let Some(reason) = orchestration_launch_unavailable(&daemon).await? {
         return Err(reason.into());
     }
+    // A deck that offers the project verbs but withholds the prepare verb
+    // because its platform cannot publish the context safely: said in the
+    // deck's own `unsupported-platform` words rather than the generic
+    // capability sentence.
+    ensure_daemon_can_prepare(daemon.client.cached_capabilities().as_ref())?;
     ensure_one_orchestration_of_that_name(&daemon, &path, &orchestration).await?;
     let launch_client = bind_launch(&daemon.client).await?;
-    // Against a deck older than issue #1233, deliberately NOT under a
-    // client-side deadline, unlike every other call this launch makes (PRD
-    // #1223 audit V1). Such a deck resolves, composes, issues the token and
-    // publishes the coordinator context on its blocking pool, and dropping this
-    // future cannot stop that: a preparation reported here as timed out would
-    // still publish afterwards, possibly over a retry's context once the
-    // retry's last prepared-role check has passed. A deck that advertises
-    // `prepare-deadline` owns a shorter deadline, withdraws what it could not
-    // finish, and publishes each preparation to a file of its own, so there the
-    // call is bounded like the rest.
-    // The role starts and rollback stops below stay bounded, and for two
-    // different reasons (audit W6 — this comment used to give the start's
-    // reason for both). A start that elapses is reported as INDETERMINATE and
-    // goes through the pane-and-orchestration reconciliation, so one that
-    // landed anyway is found and stopped. A stop that elapses is reconciled
-    // against nothing at all: `rollback_orchestration_agents` records it as an
-    // unconfirmed stop and the launch's error names the role, which is a
-    // report to the user rather than a remedy — but it does bound what the
-    // rollback costs and lets it reach the roles behind a wedged stop. A
-    // preparation has neither: dropping it neither finds out what happened nor
-    // says anything useful, so it is waited out instead.
-    let prepare = async {
-        launch_client
-            .prepare_orchestration(&path, &orchestration, "", config_revision.as_deref())
-            .await
-            .map_err(|error| prepare_refusal_message(&error, &orchestration))
-    };
-    let prepared = if daemon_bounds_preparation(&daemon.client) {
-        crate::daemon_bridge::bounded_reply("PrepareOrchestration", prepare).await?
-    } else {
-        prepare.await?
-    };
-    // Both are `#[serde(default)]` on the reply, and neither may be invented
-    // here — see `prepare_orchestration_launch`.
-    if prepared.path.is_empty() {
-        return Err(
-            "the daemon prepared the orchestration but reported no canonical project path; nothing was started"
-                .into(),
-        );
-    }
-    if prepared.prompt.trim().is_empty() {
-        return Err(
-            "the daemon prepared the orchestration but reported no orchestrator prompt; nothing was started"
-                .into(),
-        );
-    }
+    let prepared = prepare_orchestration_launch(
+        &launch_client,
+        &orchestration,
+        &path,
+        config_revision.as_deref(),
+    )
+    .await?;
     let launched = launch_configured_orchestration(
         &launch_client,
         &orchestration,
@@ -7093,6 +7946,171 @@ async fn desktop_upgrade_daemon(
     Ok(settled.outcome)
 }
 
+/// Issue #1600: **Upgrade all**'s check — every remote deck on the deck list,
+/// checked at once by the root crate's batch
+/// ([`dot_agent_deck::daemon_upgrade_batch::check_all`]). Resolves with what
+/// each deck will have done to it, in the crate's words, and a batch id the
+/// run names; nothing is installed or restarted. Only the last check can run.
+#[tauri::command]
+async fn desktop_upgrade_all_check(
+    webview: Webview,
+    batches: State<'_, upgrade_all::UpgradeAllState>,
+) -> Result<upgrade_all::UpgradeAllPlanDto, String> {
+    ensure_main_webview(&webview)?;
+    let n = batches.begin_check();
+    let path = crate::decks::remotes_path();
+    let checked = tauri::async_runtime::spawn_blocking(move || upgrade_all::Checked::check(&path))
+        .await
+        .map_err(|error| safe_message(error.to_string()))??;
+    Ok(batches.insert(n, checked))
+}
+
+/// Issue #1600: run the batch `batch_id` checked — the older decks upgraded
+/// one after another by [`dot_agent_deck::daemon_upgrade_batch::run_plan`],
+/// each through the same `upgrade_daemon` a single Upgrade runs. Each deck's
+/// start, stages and result are emitted on `desktop://upgrade-all` with
+/// `attempt_id`; a daemon with live work asks on `desktop://upgrade-decision`,
+/// answered by [`desktop_upgrade_decide`]. A deck whose old daemon may be gone
+/// has its terminal sessions ended as a single Upgrade's would be, as soon as
+/// its part is over.
+///
+/// Rejects only when the batch could not start: not the last check, or a deck
+/// it would upgrade already being upgraded in this app.
+#[tauri::command]
+async fn desktop_upgrade_all_run(
+    app: AppHandle,
+    webview: Webview,
+    upgrades: State<'_, upgrade::UpgradeState>,
+    batches: State<'_, upgrade_all::UpgradeAllState>,
+    batch_id: String,
+    attempt_id: String,
+) -> Result<upgrade_all::UpgradeAllReportDto, String> {
+    use dot_agent_deck::daemon_upgrade_batch::{BatchEvent, DeckResult, run_plan};
+
+    ensure_main_webview(&webview)?;
+    let attempt_id = upgrade::validate_attempt_id(&attempt_id)?;
+    let (checked, running) = batches.take(&batch_id)?;
+    let _slots = checked.reserve(&upgrades)?;
+    let stop = running.stop_flag();
+    // The deck being upgraded, so a run that stops without reporting it can
+    // still let go of what that deck may have lost.
+    let in_progress: std::sync::Arc<std::sync::Mutex<Option<String>>> = Default::default();
+    let in_progress_run = std::sync::Arc::clone(&in_progress);
+    let cleanup_app = app.clone();
+    let upgrade_id = upgrades.next_upgrade_id();
+    let handle = tokio::runtime::Handle::current();
+    let decider_state = upgrades.inner().clone();
+    let id_for_run = upgrade_id.clone();
+    let run = tauri::async_runtime::spawn_blocking(move || {
+        let decision_app = app.clone();
+        let decider = upgrade_all::BatchDecider::new(
+            decider_state,
+            &checked,
+            attempt_id.clone(),
+            id_for_run,
+            std::sync::Arc::new(move |event: &upgrade::UpgradeDecisionEvent| {
+                let _ = decision_app.emit(upgrade::DECISION_EVENT, event);
+            }),
+        );
+        let decks = checked.decks();
+        let report = run_plan(
+            &decks,
+            checked.plan(),
+            &decider,
+            &|| stop.load(std::sync::atomic::Ordering::SeqCst),
+            &mut |event| {
+                let mut current = in_progress_run
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                match &event {
+                    BatchEvent::Started { index, .. } => {
+                        *current = checked.deck_ids().get(*index).cloned().flatten();
+                    }
+                    BatchEvent::Finished { .. } => *current = None,
+                    BatchEvent::Progress { .. } => {}
+                }
+                drop(current);
+                // The deck's own cleanup first, so the webview hears its
+                // result after the app has let go of its old daemon.
+                if let BatchEvent::Finished { index, report } = &event
+                    && let (Some(Some(deck_id)), DeckResult::Ran { .. }) =
+                        (checked.deck_ids().get(*index), &report.result)
+                {
+                    handle.block_on(after_batch_deck(
+                        &app,
+                        deck_id,
+                        upgrade_all::ends_sessions(report),
+                    ));
+                }
+                let _ = app.emit(
+                    upgrade_all::BATCH_EVENT,
+                    upgrade_all::UpgradeAllEventDto::new(
+                        &batch_id,
+                        &attempt_id,
+                        checked.deck_ids(),
+                        &event,
+                    ),
+                );
+            },
+        );
+        upgrade_all::UpgradeAllReportDto::new(&report, checked.deck_ids())
+    })
+    .await;
+    // A question a panicked run left waiting is closed, as for a single Upgrade.
+    upgrades.end_upgrade(&upgrade_id);
+    drop(running);
+    if run.is_err() {
+        // A run that stopped mid-deck may have had that deck's restart
+        // accepted: treat it as a single Upgrade's interrupted run does, and
+        // end its sessions (PRD #1487, Qodo #15).
+        let deck = in_progress
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(deck_id) = deck {
+            after_batch_deck(&cleanup_app, &deck_id, true).await;
+        }
+    }
+    run.map_err(|error| {
+        safe_message(format!(
+            "Upgrade all stopped unexpectedly, so it is not known how far it got: {error}. Reconnect shows what each daemon runs now."
+        ))
+    })
+}
+
+/// Issue #1600: **Stop after this daemon** — the batch `batch_id` starts no
+/// deck after the one being upgraded, which finishes.
+#[tauri::command]
+fn desktop_upgrade_all_stop(
+    webview: Webview,
+    batches: State<'_, upgrade_all::UpgradeAllState>,
+    batch_id: String,
+) -> Result<(), String> {
+    ensure_main_webview(&webview)?;
+    batches.stop(&batch_id)
+}
+
+/// Issue #1600: what a single Upgrade does for its deck once it returns, for
+/// one deck of Upgrade all: drop the handshake held for it, end its terminal
+/// sessions when its old daemon may be gone, and re-establish against
+/// whatever answers now. Other decks are not touched.
+async fn after_batch_deck(app: &AppHandle, deck_id: &str, ends_sessions: bool) {
+    let state = app.state::<DesktopState>();
+    let Ok(scope) = crate::dto::DeckScope::resolve(Some(deck_id)) else {
+        return;
+    };
+    let endpoint = scope.endpoint().clone();
+    state.daemon.invalidate(&endpoint).await;
+    if ends_sessions {
+        terminal::detach_deck(&state, &endpoint).await;
+    }
+    state.request_refetch(&endpoint.identity());
+    ensure_snapshot_watchers(app, &state);
+    if let Some(snapshot) = target_deck_snapshot(&state.daemon, &scope).await {
+        emit_snapshot(app, &snapshot);
+    }
+}
+
 /// PRD #1487 M5: the decision dialog's answer to the restart question an
 /// upgrade is waiting on — `"restart-now"` or `"keep-current"`. Closing the
 /// dialog sends `"keep-current"`; an id with no question waiting is refused,
@@ -7212,34 +8230,33 @@ async fn desktop_run_action(
             name,
             display_title,
             cwd,
-            task_prompt,
-            roles,
             rows,
             cols,
             config_revision,
         } => {
-            let launched = activate_orchestration_action(
+            let started = activate_orchestration_action(
                 &state,
                 ActivateOrchestrationRequest {
                     deck_id,
                     name,
                     display_title,
                     cwd,
-                    task_prompt,
-                    roles,
                     rows,
                     cols,
                     config_revision,
                 },
             )
             .await?;
-            result_agent_id = Some(launched.start_agent_id);
-            result_agent_incarnation = Some(launched.incarnation);
-            result_agent_ids = launched.agent_ids;
-            result_message = Some(
-                "Orchestration activated from its configuration. Commands were applied for this activation only; profile/model command write-back is not implemented."
-                    .into(),
-            );
+            // The target deck directly, as after the New agent launch.
+            if let Some(snapshot) = target_deck_snapshot(&state.daemon, &started.scope).await {
+                emit_snapshot(&app, &snapshot);
+            }
+            state.request_refetch(&started.scope.identity());
+            result_agent_id = Some(started.start_agent_id);
+            result_agent_incarnation = Some(started.incarnation);
+            result_agent_ids = started.agent_ids;
+            result_message =
+                Some("Orchestration activated with the commands in the project's config.".into());
         }
         DesktopAction::StopAgent {
             deck_id,
@@ -7536,6 +8553,29 @@ fn window_ends_capture(event: &tauri::WindowEvent) -> bool {
     )
 }
 
+/// Whether a window event means the dashboard's document is gone for good,
+/// for state that document owns ([`main_document_ended`]).
+///
+/// `Destroyed` only, unlike [`window_ends_capture`]: a close the app vetoes
+/// leaves the document, and the Fleet it shows, on screen, so a vetoed
+/// `CloseRequested` must not tell the backend that Fleet closed.
+fn window_ends_document(event: &tauri::WindowEvent) -> bool {
+    matches!(event, tauri::WindowEvent::Destroyed)
+}
+
+/// PRD #2557 (round-3 verification, 2026-11-28): the dashboard's document is
+/// gone — the window destroyed, a reload or navigation started, or (on
+/// Apple's platforms) its web content process terminated — so what only that
+/// document said goes with it. Today that is Fleet being open
+/// ([`DesktopState::set_fleet_open`]): the React cleanup that would say
+/// `false` does not run when the document is replaced or its process dies,
+/// and without this the deck watchers kept re-reading fleet listings on every
+/// membership change and reconciliation tick with no Fleet on screen. A
+/// replacement document that shows Fleet says so again when it mounts.
+fn main_document_ended(state: &DesktopState) {
+    state.set_fleet_open(false);
+}
+
 /// The app's compiled context. One expansion of `generate_context!` only: on
 /// macOS each one embeds an `_EMBED_INFO_PLIST` symbol, so a second one in a
 /// test build fails to link.
@@ -7556,6 +8596,8 @@ pub fn run() {
         .manage(VoiceState::default())
         // PRD #1487 M5: the running upgrades and the restart questions they wait on.
         .manage(upgrade::UpgradeState::default())
+        // Issue #1600: the last Upgrade all check, and the batch running from it.
+        .manage(upgrade_all::UpgradeAllState::default())
         // Issue #1635: the plans last shown and the one upgrade of this app's own copies.
         .manage(self_upgrade::SelfUpgradeState::default())
         // Issue #845: the stored Light/Dark choice reaches the document root
@@ -7563,8 +8605,9 @@ pub fn run() {
         // already the one the user chose. Registered before `build()`, which is
         // what puts it in the plugin store ahead of the config-declared window.
         .plugin(appearance::init())
-        // Issue #1403: the terminal copy chord's clipboard write. The page may
-        // only write through it (`capabilities/default.json`).
+        // Issue #1403: the terminal copy chord's clipboard write, and (issue
+        // #1964) the terminal's paste on macOS. The page may only write and
+        // read text through it (`capabilities/default.json`).
         .plugin(tauri_plugin_clipboard_manager::init())
         // Issue #2075: the one notification for a question left unanswered.
         // The page may only post through it (`capabilities/default.json`).
@@ -7638,6 +8681,13 @@ pub fn run() {
             {
                 release_microphone(&voice);
             }
+            // PRD #2557: the document that said Fleet was open is gone.
+            if window.label() == "main"
+                && window_ends_document(event)
+                && let Some(state) = window.try_state::<DesktopState>()
+            {
+                main_document_ended(&state);
+            }
         })
         // PRD #802's audit blocker, teardown trigger 2: the DOCUMENT is being
         // replaced without the window going anywhere — a hard reload, or a
@@ -7656,6 +8706,15 @@ pub fn run() {
                 && let Some(voice) = webview.try_state::<VoiceState>()
             {
                 release_microphone(&voice);
+            }
+            // PRD #2557: a reload or navigation replaces the document that
+            // said Fleet was open; the one about to mount says so again if it
+            // shows Fleet.
+            if webview.label() == "main"
+                && payload.event() == tauri::webview::PageLoadEvent::Started
+                && let Some(state) = webview.try_state::<DesktopState>()
+            {
+                main_document_ended(&state);
             }
             // PRD #1401: the document that owned the pull request browser's
             // toolbar is gone, so the browser goes with it rather than staying
@@ -7687,6 +8746,13 @@ pub fn run() {
         {
             release_microphone(&voice);
         }
+        // PRD #2557: the process holding the document that said Fleet was
+        // open is gone. On Linux the reload that follows a crash resets it.
+        if webview.label() == "main"
+            && let Some(state) = webview.try_state::<DesktopState>()
+        {
+            main_document_ended(&state);
+        }
     });
     let app = app
         .invoke_handler(tauri::generate_handler![
@@ -7697,6 +8763,8 @@ pub fn run() {
             desktop_new_agent_orchestrations,
             trust_review::desktop_project_trust_state,
             trust_review::desktop_approve_project_trust,
+            trust_review::desktop_project_role_commands_support,
+            trust_review::desktop_set_project_role_commands,
             trust_review::desktop_deny_trust_request,
             star_prompt::desktop_star_prompt_launch,
             star_prompt::desktop_star_prompt_choose,
@@ -7709,10 +8777,21 @@ pub fn run() {
             agent_cards_consume,
             agent_cards_list,
             agent_card_invoke,
+            agent_card_invoke_batch,
+            agent_card_catalog_edit,
+            fleet_views_list,
+            fleet_view_open,
+            fleet_view_request,
+            fleet_view_control,
+            send_fleet_view_message,
+            cancel_typed_press,
+            typed_press_status,
             interrupted_work_list,
             interrupted_work_show,
             interrupted_work_reclaim,
             interrupted_work_dismiss,
+            interrupted_work_restore,
+            interrupted_work_start_over,
             desktop_new_agent_options,
             desktop_bootstrap,
             desktop_reconnect_deck,
@@ -7732,6 +8811,9 @@ pub fn run() {
             desktop_run_action,
             desktop_upgrade_daemon,
             desktop_upgrade_decide,
+            desktop_upgrade_all_check,
+            desktop_upgrade_all_run,
+            desktop_upgrade_all_stop,
             self_upgrade::desktop_self_upgrade_check,
             self_upgrade::desktop_self_upgrade_run,
             self_upgrade::desktop_self_upgrade_relaunch,
@@ -7808,7 +8890,7 @@ async fn release_on_exit(state: &DesktopState, voice: &VoiceState) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::VecDeque;
+    use std::collections::{HashSet, VecDeque};
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -8494,13 +9576,244 @@ mod tests {
                 endpoints: Some(endpoints),
                 dictation: None,
                 reading: voice::VoiceReadingState::default(),
+                dashboard: None,
                 other_agents: &[],
             },
             voice::Transcript::new(said),
             crate::settings::LabelSharing::Shared,
             true,
+            true,
         )
         .await
+    }
+
+    /// A [`voice::StubResolver`] that also keeps what each command call was
+    /// SENT — the trusted half of the request, as the Commands backend reads
+    /// it ([`voice::prompt::commands_state`]) — so a test can assert on what
+    /// would leave the machine. Meaning votes go to the stub, which records
+    /// their bodies itself.
+    struct RecordingCommands {
+        stub: voice::StubResolver,
+        sent: std::sync::Mutex<Vec<serde_json::Value>>,
+    }
+
+    impl voice::IntentResolver for RecordingCommands {
+        fn resolve<'a>(
+            &'a self,
+            request: voice::IntentRequest<'a>,
+        ) -> voice::resolver::ResolveFuture<'a> {
+            self.sent
+                .lock()
+                .expect("unpoisoned")
+                .push(voice::prompt::commands_state(&request));
+            self.stub.resolve(request)
+        }
+
+        fn judge_meaning<'a>(
+            &'a self,
+            request: voice::MeaningRequest<'a>,
+        ) -> voice::resolver::MeaningFuture<'a> {
+            self.stub.judge_meaning(request)
+        }
+
+        fn backend_name(&self) -> &'static str {
+            "stub"
+        }
+    }
+
+    /// One utterance said on the agent dashboard, through the seam
+    /// `desktop_voice_resolve` answers with, in a window that does or does not
+    /// show the Fleet view; with the outcome, every command call's trusted
+    /// request and every meaning vote's body, serialized.
+    async fn resolve_on_dashboard(
+        said: &str,
+        answer: voice::IntentAnswer,
+        show_fleet_view: bool,
+    ) -> (voice::VoiceOutcome, Vec<String>) {
+        let resolver = RecordingCommands {
+            stub: voice::StubResolver::new().answering(said, answer),
+            sent: std::sync::Mutex::new(Vec::new()),
+        };
+        let result = resolve_declared_utterance(
+            &resolver,
+            voice::Screen::Overview,
+            &[],
+            None,
+            &[],
+            VoiceDeclaration {
+                directories: None,
+                new_agent: None,
+                deck_step: None,
+                endpoints: None,
+                dictation: None,
+                reading: voice::VoiceReadingState::default(),
+                dashboard: None,
+                other_agents: &[],
+            },
+            voice::Transcript::new(said),
+            crate::settings::LabelSharing::Shared,
+            true,
+            show_fleet_view,
+        )
+        .await
+        .expect("resolves");
+        let mut sent: Vec<String> = resolver
+            .sent
+            .lock()
+            .expect("unpoisoned")
+            .iter()
+            .map(serde_json::Value::to_string)
+            .collect();
+        assert!(!sent.is_empty(), "the Commands backend was asked");
+        sent.extend(
+            resolver
+                .stub
+                .meaning_requests()
+                .into_iter()
+                .flat_map(|recorded| recorded.bodies),
+        );
+        (result.outcome, sent)
+    }
+
+    /// Scenario (PRD #2557, round 18): with the experimental flag off, the
+    /// voice discovery overlay on the agent dashboard lists none of the Fleet
+    /// view's seven commands, and the view switch's description names only the
+    /// table and the cards. The control: with the flag on, all seven are listed
+    /// and callable there, and the view switch names the fleet.
+    #[test]
+    fn voice_discovery_offers_the_fleet_view_only_while_it_is_shown() {
+        let discovered = |show_fleet_view: bool| {
+            voice_discovery(
+                voice::Screen::Overview,
+                None,
+                None,
+                crate::settings::LabelSharing::Shared,
+                false,
+                show_fleet_view,
+            )
+        };
+        let overview_mode = |commands: &[voice::AnnotatedCommand]| {
+            commands
+                .iter()
+                .find(|command| command.id == "set_overview_mode")
+                .expect("the view switch is listed")
+                .description
+                .clone()
+        };
+
+        let hidden = discovered(false);
+        let listed: Vec<&str> = hidden.iter().map(|command| command.id.as_str()).collect();
+        for id in voice::FLEET_VIEW_ROWS {
+            assert!(!listed.contains(&id), "{id} is listed with the flag off");
+        }
+        assert!(
+            !overview_mode(&hidden).to_lowercase().contains("fleet"),
+            "{}",
+            overview_mode(&hidden)
+        );
+
+        let shown = discovered(true);
+        for id in voice::FLEET_VIEW_ROWS {
+            let command = shown
+                .iter()
+                .find(|command| command.id == id)
+                .unwrap_or_else(|| panic!("{id} is listed with the flag on"));
+            assert!(command.callable, "{id} is callable on the dashboard");
+        }
+        assert!(overview_mode(&shown).contains("the fleet"));
+    }
+
+    /// Scenario (PRD #2557, round 18): with the experimental flag off, an
+    /// utterance on the agent dashboard sends the Commands backend and the
+    /// meaning check none of the Fleet view's commands and no word of the
+    /// fleet. The control: with the flag on, every one is sent, callable.
+    #[tokio::test]
+    async fn voice_resolve_sends_the_fleet_view_only_while_it_is_shown() {
+        let said = "please do the usual thing";
+        let answer = || voice::IntentAnswer::new("filter_needs_you_cards");
+
+        // Not "no `fleet` anywhere": `open_overview` has said "the whole
+        // fleet" (every agent) since before the Fleet view existed.
+        let (_, hidden) = resolve_on_dashboard(said, answer(), false).await;
+        for body in &hidden {
+            for id in voice::FLEET_VIEW_ROWS {
+                assert!(!body.contains(id), "the flag-off request sends {id}");
+            }
+            for words in ["Fleet view", "the fleet (", "\"fleet\""] {
+                assert!(!body.contains(words), "the flag-off request says {words}");
+            }
+        }
+        let commands: serde_json::Value =
+            serde_json::from_str(&hidden[0]).expect("the trusted half is JSON");
+        let switch = commands["commands"]
+            .as_array()
+            .expect("a command list")
+            .iter()
+            .find(|command| command["id"] == "set_overview_mode")
+            .expect("the view switch is sent");
+        let description = switch["description"].as_str().expect("a description");
+        assert!(
+            !description.to_lowercase().contains("fleet"),
+            "{description}"
+        );
+
+        let (_, shown) = resolve_on_dashboard(said, answer(), true).await;
+        let commands: serde_json::Value =
+            serde_json::from_str(&shown[0]).expect("the trusted half is JSON");
+        let commands = commands["commands"].as_array().expect("a command list");
+        for id in voice::FLEET_VIEW_ROWS {
+            let command = commands
+                .iter()
+                .find(|command| command["id"] == id)
+                .unwrap_or_else(|| panic!("{id} is sent with the flag on"));
+            assert_eq!(command["callable"], true, "{id}");
+        }
+    }
+
+    /// Scenario (PRD #2557, round 18): the Commands backend picks the
+    /// dashboard's view switch without a view. With the flag off the
+    /// clarification asks "the table or the cards", naming no fleet; with it on
+    /// it asks "the table, the cards or the fleet". And "show the fleet view"
+    /// resolved to the fleet switches nothing with the flag off — no view of
+    /// the dashboard matches — while with it on it dispatches the switch.
+    #[tokio::test]
+    async fn voice_overview_mode_names_the_fleet_only_while_it_is_shown() {
+        let said = "change how the dashboard looks";
+        let unsaid = || voice::IntentAnswer::new("set_overview_mode");
+        let (hidden, _) = resolve_on_dashboard(said, unsaid(), false).await;
+        assert!(
+            matches!(hidden, voice::VoiceOutcome::ParamMissing { .. }),
+            "{hidden:?}"
+        );
+        assert!(
+            hidden
+                .sentence()
+                .contains("I could not tell whether you wanted the table or the cards"),
+            "{}",
+            hidden.sentence()
+        );
+        assert!(!hidden.sentence().to_lowercase().contains("fleet"));
+        let (shown, _) = resolve_on_dashboard(said, unsaid(), true).await;
+        assert!(
+            shown
+                .sentence()
+                .contains("I could not tell whether you wanted the table, the cards or the fleet"),
+            "{}",
+            shown.sentence()
+        );
+
+        let said = "show the fleet view";
+        let fleet = || voice::IntentAnswer::new("set_overview_mode").with_param("view", "fleet");
+        let (hidden, _) = resolve_on_dashboard(said, fleet(), false).await;
+        assert!(
+            matches!(hidden, voice::VoiceOutcome::ParamUnresolved { .. }),
+            "{hidden:?}"
+        );
+        let (shown, _) = resolve_on_dashboard(said, fleet(), true).await;
+        assert!(
+            matches!(shown, voice::VoiceOutcome::Dispatch { .. }),
+            "{shown:?}"
+        );
     }
 
     /// Scenario (issue #1491): the Daemon selector is on This machine with two
@@ -8694,6 +10007,7 @@ mod tests {
             endpoints: Some(endpoints),
             dictation: None,
             reading: voice::VoiceReadingState::default(),
+            dashboard: None,
             other_agents: &[],
         };
         assert_eq!(
@@ -9237,6 +10551,30 @@ mod tests {
     /// the direction that would be a bug in either direction — `Destroyed`
     /// must release, and a focus change must not, because focus changes arrive
     /// constantly while a user is dictating.
+    /// PRD #2557 (round-3 verification, 2026-11-28): the reset the
+    /// document-loss hooks call (page load started, window destroyed, web
+    /// content process terminated) leaves Fleet closed, so a reload whose new
+    /// document never mounts Fleet leaves no membership or tick re-reads
+    /// behind; and only `Destroyed` among window events counts, so a focus
+    /// change never closes it.
+    #[test]
+    fn a_lost_dashboard_document_closes_fleet() {
+        let state = DesktopState::default();
+        state.set_fleet_open(true);
+        assert!(state.fleet_open());
+        main_document_ended(&state);
+        assert!(!state.fleet_open());
+        // Idempotent: the first load, and a second hook for the same loss, are no-ops.
+        main_document_ended(&state);
+        assert!(!state.fleet_open());
+        // A replacement document that shows Fleet says so again.
+        state.set_fleet_open(true);
+        assert!(state.fleet_open());
+        assert!(window_ends_document(&tauri::WindowEvent::Destroyed));
+        assert!(!window_ends_document(&tauri::WindowEvent::Focused(true)));
+        assert!(!window_ends_document(&tauri::WindowEvent::Focused(false)));
+    }
+
     #[test]
     fn a_destroyed_window_ends_capture_and_a_focus_change_does_not() {
         assert!(window_ends_capture(&tauri::WindowEvent::Destroyed));
@@ -10387,7 +11725,6 @@ mod tests {
     struct PrepareRequest {
         cwd: String,
         orchestration: String,
-        task: String,
         config_revision: Option<String>,
     }
 
@@ -10485,38 +11822,10 @@ mod tests {
         }
     }
 
-    impl OrchestrationDaemon for FakeOrchestrationDaemon {
-        async fn prepare_orchestration(
-            &self,
-            cwd: &str,
-            orchestration: &str,
-            task: &str,
-            config_revision: Option<&str>,
-        ) -> Result<PreparedOrchestration, String> {
-            self.prepare_requests.lock().unwrap().push(PrepareRequest {
-                cwd: cwd.to_string(),
-                orchestration: orchestration.to_string(),
-                task: task.to_string(),
-                config_revision: config_revision.map(str::to_string),
-            });
-            // Read and released before the await: the guard is not `Send`, and
-            // holding it across one would make this future unspawnable.
-            let delay = *self.prepare_delay.lock().unwrap();
-            if let Some(delay) = delay {
-                tokio::time::sleep(delay).await;
-            }
-            self.prepare_results
-                .lock()
-                .unwrap()
-                .pop_front()
-                .unwrap_or_else(|| Ok(prepared_orchestration()))
-        }
-
-        fn bounds_preparation(&self) -> bool {
-            self.bounds_preparation.load(Ordering::SeqCst)
-        }
-
-        async fn start_orchestration_agent(
+    impl FakeOrchestrationDaemon {
+        /// What the deck does with one role start: records it, then answers it,
+        /// refuses it, or never answers.
+        async fn record_start(
             &self,
             options: StartAgentOptions,
             prep_token: Option<&str>,
@@ -10545,6 +11854,36 @@ mod tests {
                 .pop_front()
                 .unwrap_or(Ok(agent_id))
         }
+    }
+
+    impl OrchestrationDaemon for FakeOrchestrationDaemon {
+        async fn prepare_orchestration(
+            &self,
+            cwd: &str,
+            orchestration: &str,
+            config_revision: Option<&str>,
+        ) -> Result<PreparedOrchestration, String> {
+            self.prepare_requests.lock().unwrap().push(PrepareRequest {
+                cwd: cwd.to_string(),
+                orchestration: orchestration.to_string(),
+                config_revision: config_revision.map(str::to_string),
+            });
+            // Read and released before the await: the guard is not `Send`, and
+            // holding it across one would make this future unspawnable.
+            let delay = *self.prepare_delay.lock().unwrap();
+            if let Some(delay) = delay {
+                tokio::time::sleep(delay).await;
+            }
+            self.prepare_results
+                .lock()
+                .unwrap()
+                .pop_front()
+                .unwrap_or_else(|| Ok(prepared_orchestration()))
+        }
+
+        fn bounds_preparation(&self) -> bool {
+            self.bounds_preparation.load(Ordering::SeqCst)
+        }
 
         async fn start_configured_role(
             &self,
@@ -10554,7 +11893,7 @@ mod tests {
             if self.configured_unsupported.load(Ordering::SeqCst) {
                 return Ok(GatedQuery::Unsupported);
             }
-            self.start_orchestration_agent(options, Some(prep_token))
+            self.record_start(options, Some(prep_token))
                 .await
                 .map(GatedQuery::Answered)
         }
@@ -10655,53 +11994,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn orchestration_roles_follow_config_order_but_keep_launch_commands() {
-        let config = [config_role("planner", true), config_role("builder", false)];
-        let requested = vec![
-            OrchestrationRoleInput {
-                role: "builder".into(),
-                command: "codex --model gpt-5.6-sol".into(),
-                start: false,
-            },
-            OrchestrationRoleInput {
-                role: "planner".into(),
-                command: "claude".into(),
-                start: true,
-            },
-        ];
-        let ordered = order_orchestration_roles(&config, &requested).unwrap();
-        assert_eq!(ordered[0].role, "planner");
-        assert_eq!(ordered[0].command, "claude");
-        assert_eq!(ordered[1].role, "builder");
-        assert_eq!(ordered[1].command, "codex --model gpt-5.6-sol");
-    }
-
-    #[test]
-    fn orchestration_roles_reject_missing_or_mismatched_start_role() {
-        let config = [config_role("planner", true), config_role("builder", false)];
-        let missing = vec![OrchestrationRoleInput {
-            role: "planner".into(),
-            command: "claude".into(),
-            start: true,
-        }];
-        assert!(order_orchestration_roles(&config, &missing).is_err());
-
-        let wrong_start = vec![
-            OrchestrationRoleInput {
-                role: "planner".into(),
-                command: "claude".into(),
-                start: false,
-            },
-            OrchestrationRoleInput {
-                role: "builder".into(),
-                command: "codex".into(),
-                start: true,
-            },
-        ];
-        assert!(order_orchestration_roles(&config, &wrong_start).is_err());
-    }
-
     /// PRD #819 M6 rewrote this test rather than deleting it, because the
     /// migration destroys its premise rather than its subject.
     ///
@@ -10730,8 +12022,8 @@ mod tests {
         ));
         std::fs::create_dir(&project_dir).unwrap();
         // A config that DISAGREES with the daemon: reversed role order, and a
-        // start marker on the other role. A client that reads it would order
-        // `builder` first and reject the requested start marker.
+        // start marker on the other role. A client that reads it would answer
+        // `builder` first, marked as the start role.
         std::fs::write(
             project_dir.join(".dot-agent-deck.toml"),
             r#"
@@ -10750,51 +12042,27 @@ command = "configured-planner"
         )
         .unwrap();
 
-        let requested = vec![
-            OrchestrationRoleInput {
-                role: "builder".into(),
-                command: "codex --model gpt-5.6-sol".into(),
-                start: false,
-            },
-            OrchestrationRoleInput {
-                role: "planner".into(),
-                command: "claude --model opus".into(),
-                start: true,
-            },
-        ];
         let cwd = project_dir.to_str().unwrap().to_string();
         let daemon = FakeOrchestrationDaemon::new(std::iter::empty(), Ok(()));
 
-        let (roles, prepared) = prepare_orchestration_launch(
-            &daemon,
-            "loop",
-            &cwd,
-            "  Build the requested feature.  ",
-            &requested,
-            Some("revision-7"),
-        )
-        .await
-        .unwrap();
+        let prepared = prepare_orchestration_launch(&daemon, "loop", &cwd, Some("revision-7"))
+            .await
+            .unwrap();
 
-        // The request went out verbatim — including the trimmed task and the
-        // revision the picker resolved against, which is what closes the window
-        // between the pick and the write.
+        // The request went out verbatim, including the revision the picker
+        // resolved against, which is what closes the window between the pick
+        // and the write.
         assert_eq!(
             *daemon.prepare_requests.lock().unwrap(),
             [PrepareRequest {
                 cwd: cwd.clone(),
                 orchestration: "loop".into(),
-                task: "Build the requested feature.".into(),
                 config_revision: Some("revision-7".into()),
             }]
         );
 
-        // The DAEMON's order won, not the file's. Launch commands are still the
-        // client's own, which is the one thing this side still owns.
-        assert_eq!(roles[0].role, "planner");
-        assert_eq!(roles[0].command, "claude --model opus");
-        assert_eq!(roles[1].role, "builder");
-        assert_eq!(roles[1].command, "codex --model gpt-5.6-sol");
+        // The DAEMON's roles and order won, not the file's.
+        assert_eq!(prepared.roles, prepared_orchestration().roles);
         // The coordinator prompt is the daemon's, not a sentence composed here.
         assert_eq!(prepared.prompt, prepared_orchestration().prompt);
         assert_eq!(prepared.token, "prep-token-1");
@@ -10815,31 +12083,26 @@ command = "configured-planner"
     #[tokio::test]
     async fn the_prepared_canonical_path_is_the_spawn_cwd() {
         let daemon = FakeOrchestrationDaemon::new([Ok(())], Ok(()));
-        let (roles, prepared) = prepare_orchestration_launch(
+        let prepared = prepare_orchestration_launch(
             &daemon,
             "loop",
             // A symlinked alias, whose basename differs from the canonical
             // directory's — which is exactly what makes an empty orchestration
             // name resolve differently on the two spellings.
             "/home/dev/current",
-            "Build it.",
-            &launch_roles("claude"),
             None,
         )
         .await
         .unwrap();
 
-        launch_orchestration(
+        launch_configured_orchestration(
             &daemon,
             "loop",
             None,
-            &prepared.path,
-            &roles,
+            &prepared,
             32,
             120,
             "orchestration-1",
-            &prepared.prompt,
-            Some(&prepared.token),
         )
         .await
         .unwrap();
@@ -10872,41 +12135,6 @@ command = "configured-planner"
         );
     }
 
-    /// Issue #1044. Scenario: the Runs form submits a blank task — nothing
-    /// typed, or only whitespace. The preparation must go to the daemon with
-    /// the empty string rather than being refused here, because the daemon and
-    /// the TUI allow it and the daemon decides what a task-less coordinator
-    /// context looks like; the launch then proceeds on the daemon's answer.
-    #[tokio::test]
-    async fn a_blank_task_is_prepared_by_the_daemon_rather_than_refused() {
-        for blank in ["", "  \n\t "] {
-            let daemon = FakeOrchestrationDaemon::new(std::iter::empty(), Ok(()));
-            let (roles, prepared) = prepare_orchestration_launch(
-                &daemon,
-                "loop",
-                "/home/dev/project",
-                blank,
-                &launch_roles("claude"),
-                None,
-            )
-            .await
-            .unwrap_or_else(|error| panic!("a blank task {blank:?} was refused: {error}"));
-
-            assert_eq!(
-                *daemon.prepare_requests.lock().unwrap(),
-                [PrepareRequest {
-                    cwd: "/home/dev/project".into(),
-                    orchestration: "loop".into(),
-                    task: String::new(),
-                    config_revision: None,
-                }],
-                "a blank task reaches the daemon as the empty string"
-            );
-            assert_eq!(roles.len(), 2);
-            assert_eq!(prepared.prompt, prepared_orchestration().prompt);
-        }
-    }
-
     /// Issue #1044. Scenario: launch from the Runs form once with a run name
     /// and once with the Name cleared. Every role carries the name as its
     /// orchestration membership's title in the first launch; in the second
@@ -10923,17 +12151,14 @@ command = "configured-planner"
             (None, None),
         ] {
             let daemon = FakeOrchestrationDaemon::new([Ok(())], Ok(()));
-            launch_orchestration(
+            launch_configured_orchestration(
                 &daemon,
                 "loop",
                 title,
-                "/canonical/project",
-                &launch_roles("claude"),
+                &prepared_launch("/canonical/project", "Read the context."),
                 32,
                 120,
                 "orchestration-1044",
-                "Read the context.",
-                None,
             )
             .await
             .unwrap();
@@ -10990,28 +12215,18 @@ command = "configured-planner"
             "malformed request: unknown variant `start-prepared-agent`, expected one of \
              `list-agents`, `start-agent`, `hello`",
         ));
-        let (roles, prepared) = prepare_orchestration_launch(
-            &daemon,
-            "loop",
-            "/home/dev/project",
-            "Build it.",
-            &launch_roles("claude"),
-            None,
-        )
-        .await
-        .unwrap();
+        let prepared = prepare_orchestration_launch(&daemon, "loop", "/home/dev/project", None)
+            .await
+            .unwrap();
 
-        let failure = launch_orchestration(
+        let failure = launch_configured_orchestration(
             &daemon,
             "loop",
             None,
-            &prepared.path,
-            &roles,
+            &prepared,
             32,
             120,
             "orchestration-1",
-            &prepared.prompt,
-            Some(&prepared.token),
         )
         .await
         .unwrap_err();
@@ -11038,31 +12253,6 @@ command = "configured-planner"
             daemon.submissions.lock().unwrap().is_empty(),
             "a launch that failed closed must not brief a coordinator"
         );
-    }
-
-    /// The token-LESS counterpart, and the half that keeps the fix from becoming
-    /// a tax on every other path: a launch with no preparation sends no token,
-    /// so it stays on plain `start-agent` and nothing about it changed.
-    #[tokio::test]
-    async fn a_token_less_launch_presents_no_token() {
-        let daemon = FakeOrchestrationDaemon::new([Ok(())], Ok(()));
-
-        launch_orchestration(
-            &daemon,
-            "loop",
-            None,
-            "/canonical/project",
-            &launch_roles("claude"),
-            32,
-            120,
-            "orchestration-1",
-            "seed",
-            None,
-        )
-        .await
-        .unwrap();
-
-        assert_eq!(*daemon.start_tokens.lock().unwrap(), [None, None]);
     }
 
     /// PRD #819 audit fix. Scenario: connect to a daemon that speaks this exact
@@ -11154,19 +12344,12 @@ command = "configured-planner"
         let daemon = FakeOrchestrationDaemon::new(std::iter::empty(), Ok(()));
         *daemon.prepare_delay.lock().unwrap() = Some(ORCHESTRATION_ROLE_START_TIMEOUT * 4);
 
-        let (roles, prepared) = prepare_orchestration_launch(
-            &daemon,
-            "loop",
-            "/home/dev/repo",
-            "Build it.",
-            &launch_roles("claude"),
-            None,
-        )
-        .await
-        .expect("a preparation the deck answers late must still be accepted");
+        let prepared = prepare_orchestration_launch(&daemon, "loop", "/home/dev/repo", None)
+            .await
+            .expect("a preparation the deck answers late must still be accepted");
 
         assert!(!prepared.path.is_empty());
-        assert!(!roles.is_empty());
+        assert!(!prepared.roles.is_empty());
         assert_eq!(daemon.prepare_requests.lock().unwrap().len(), 1);
     }
 
@@ -11184,16 +12367,9 @@ command = "configured-planner"
         daemon.bounds_preparation.store(true, Ordering::SeqCst);
         *daemon.prepare_delay.lock().unwrap() = Some(crate::daemon_bridge::DECK_REPLY_TIMEOUT * 4);
 
-        let error = prepare_orchestration_launch(
-            &daemon,
-            "loop",
-            "/home/dev/repo",
-            "Build it.",
-            &launch_roles("claude"),
-            None,
-        )
-        .await
-        .expect_err("a deadline deck that never answers must be given up on");
+        let error = prepare_orchestration_launch(&daemon, "loop", "/home/dev/repo", None)
+            .await
+            .expect_err("a deadline deck that never answers must be given up on");
 
         assert!(
             error.contains("PrepareOrchestration")
@@ -11207,16 +12383,9 @@ command = "configured-planner"
 
         // And one that answers inside the bound is accepted as usual.
         *daemon.prepare_delay.lock().unwrap() = Some(crate::daemon_bridge::DECK_REPLY_TIMEOUT / 2);
-        prepare_orchestration_launch(
-            &daemon,
-            "loop",
-            "/home/dev/repo",
-            "Build it.",
-            &launch_roles("claude"),
-            None,
-        )
-        .await
-        .expect("a deadline deck that answers in time is accepted");
+        prepare_orchestration_launch(&daemon, "loop", "/home/dev/repo", None)
+            .await
+            .expect("a deadline deck that answers in time is accepted");
     }
 
     /// A refused preparation starts nothing — not even a subscription. The
@@ -11230,16 +12399,9 @@ command = "configured-planner"
             "unresolved: that path is not a project this daemon can offer".into(),
         ));
 
-        let error = prepare_orchestration_launch(
-            &daemon,
-            "loop",
-            "/home/dev/gone",
-            "Build it.",
-            &launch_roles("claude"),
-            None,
-        )
-        .await
-        .unwrap_err();
+        let error = prepare_orchestration_launch(&daemon, "loop", "/home/dev/gone", None)
+            .await
+            .unwrap_err();
 
         assert!(error.contains("unresolved"), "unexpected error: {error}");
         assert!(daemon.started.lock().unwrap().is_empty());
@@ -11273,16 +12435,9 @@ command = "configured-planner"
                 .unwrap()
                 .push_back(Ok(prepared));
 
-            let error = prepare_orchestration_launch(
-                &daemon,
-                "loop",
-                "/home/dev/project",
-                "Build it.",
-                &launch_roles("claude"),
-                None,
-            )
-            .await
-            .unwrap_err();
+            let error = prepare_orchestration_launch(&daemon, "loop", "/home/dev/project", None)
+                .await
+                .unwrap_err();
 
             assert!(error.contains(expected), "unexpected error: {error}");
             assert!(daemon.started.lock().unwrap().is_empty());
@@ -11316,59 +12471,15 @@ command = "configured-planner"
             .unwrap()
             .push_back(Err(sentence.to_string()));
 
-        let error = prepare_orchestration_launch(
-            &daemon,
-            "loop",
-            "/home/dev/project",
-            "Build it.",
-            &launch_roles("claude"),
-            None,
-        )
-        .await
-        .unwrap_err();
+        let error = prepare_orchestration_launch(&daemon, "loop", "/home/dev/project", None)
+            .await
+            .unwrap_err();
 
         assert_eq!(error, sentence, "the sentence must arrive verbatim");
         assert!(error.contains("/home/dev/project/.dot-agent-deck"));
         assert!(error.contains("chmod go-w"));
         assert!(error.contains("0775"));
         assert!(daemon.started.lock().unwrap().is_empty());
-    }
-
-    /// A Pi coordinator is refused during preparation, before any role is
-    /// spawned — the guard moved with the rest of the flow and did not get lost
-    /// on the way.
-    #[tokio::test]
-    async fn a_pi_coordinator_is_refused_during_preparation() {
-        let daemon = FakeOrchestrationDaemon::new(std::iter::empty(), Ok(()));
-
-        let error = prepare_orchestration_launch(
-            &daemon,
-            "loop",
-            "/home/dev/project",
-            "Build it.",
-            &launch_roles("pi"),
-            None,
-        )
-        .await
-        .unwrap_err();
-
-        assert!(error.contains("Pi cannot be the desktop orchestration's orchestrator"));
-        assert!(daemon.started.lock().unwrap().is_empty());
-    }
-
-    fn launch_roles(start_command: &str) -> Vec<OrchestrationRoleInput> {
-        vec![
-            OrchestrationRoleInput {
-                role: "planner".into(),
-                command: start_command.into(),
-                start: true,
-            },
-            OrchestrationRoleInput {
-                role: "builder".into(),
-                command: "codex".into(),
-                start: false,
-            },
-        ]
     }
 
     /// PRD #1666 S5: a non-Pi coordinator's context is posted to its start
@@ -11379,17 +12490,14 @@ command = "configured-planner"
         let daemon = FakeOrchestrationDaemon::new([Ok(())], Err("no live target".to_string()));
         let seed = "Read .dot-agent-deck/orchestrator-context-0123456789abcdef0123456789abcdef.md and wait.";
 
-        let launched = launch_orchestration(
+        let launched = launch_configured_orchestration(
             &daemon,
             "loop",
             None,
-            "/tmp/project",
-            &launch_roles("claude"),
+            &prepared_launch("/tmp/project", seed),
             32,
             120,
             "orchestration-1",
-            seed,
-            Some("prep-token-1"),
         )
         .await
         .unwrap();
@@ -11626,6 +12734,16 @@ command = "configured-planner"
         assert!(daemon.started.lock().unwrap().is_empty());
         assert!(daemon.stopped.lock().unwrap().is_empty());
         assert!(daemon.submissions.lock().unwrap().is_empty());
+    }
+
+    /// [`prepared_orchestration`] prepared at `path`, with `prompt` as the
+    /// coordinator prompt.
+    fn prepared_launch(path: &str, prompt: &str) -> PreparedOrchestration {
+        PreparedOrchestration {
+            path: path.into(),
+            prompt: prompt.into(),
+            ..prepared_orchestration()
+        }
     }
 
     /// A preparation with `names.len()` roles, the first the start role.
@@ -11974,50 +13092,6 @@ command = "configured-planner"
         }
     }
 
-    /// Scenario (PRD #1223 audit F4): the Runs launch shares the rollback, and
-    /// its starts are bounded the same way — a second role the deck never
-    /// answers ends the launch at the start bound and the first is stopped.
-    #[tokio::test(start_paused = true)]
-    async fn a_runs_launch_bounds_a_start_the_deck_never_answers() {
-        let daemon = FakeOrchestrationDaemon::new(std::iter::empty(), Ok(()));
-        daemon.start_hangs.lock().unwrap().insert(1);
-
-        let failure = launch_orchestration(
-            &daemon,
-            "loop",
-            None,
-            "/tmp/project",
-            &launch_roles("claude"),
-            32,
-            120,
-            "orchestration-1",
-            "coordinator prompt",
-            Some("prep-token-1"),
-        )
-        .await
-        .unwrap_err();
-        let error = &failure.message;
-
-        assert!(
-            error.contains("failed to activate orchestration role builder: the daemon did not answer the start within 15s"),
-            "{error}"
-        );
-        assert!(
-            error.contains("stopped 1 already-started role(s)"),
-            "{error}"
-        );
-        assert!(
-            error.contains("if it starts late it will not be stopped"),
-            "{error}"
-        );
-        assert_eq!(*daemon.stopped.lock().unwrap(), ["agent-0"]);
-        assert_eq!(
-            failure.unconfirmed_stops,
-            ["builder"],
-            "the Runs launch carries the role it could not vouch for as data (audit V2)"
-        );
-    }
-
     /// Scenario (PRD #1223 audit V5): a real `DaemonClient` against a scripted
     /// deck that takes the start's connection, READS the request and then drops
     /// it without answering — the lost reply of a request the deck may well
@@ -12207,17 +13281,14 @@ command = "configured-planner"
             .unwrap()
             .insert("agent-0".to_string(), "stop refused".to_string());
 
-        let failure = launch_orchestration(
+        let failure = launch_configured_orchestration(
             &daemon,
             "loop",
             None,
-            "/tmp/project",
-            &launch_roles("claude"),
+            &prepared_launch("/tmp/project", "coordinator prompt"),
             32,
             120,
             "orchestration-1",
-            "coordinator prompt",
-            Some("prep-token-1"),
         )
         .await
         .unwrap_err();
@@ -12249,58 +13320,20 @@ command = "configured-planner"
         }
     }
 
-    #[test]
-    fn desktop_coordinator_guard_rejects_pi_launch_forms() {
-        let error = validate_desktop_orchestrator(&launch_roles("pi")).unwrap_err();
-        assert!(error.contains("Pi cannot be the desktop orchestration's orchestrator"));
-        let wrapped_error = validate_desktop_orchestrator(&launch_roles("sh -c 'pi'")).unwrap_err();
-        assert!(wrapped_error.contains("native seed delivery has no acknowledgement"));
-        assert!(validate_desktop_orchestrator(&launch_roles("claude")).is_ok());
-    }
-
-    #[tokio::test]
-    async fn pi_coordinator_is_rejected_before_subscription_or_spawn() {
-        let daemon = FakeOrchestrationDaemon::new(std::iter::empty(), Ok(()));
-
-        let failure = launch_orchestration(
-            &daemon,
-            "loop",
-            None,
-            "/tmp/project",
-            &launch_roles("pi"),
-            32,
-            120,
-            "orchestration-1",
-            "coordinator prompt",
-            Some("prep-token-1"),
-        )
-        .await
-        .unwrap_err();
-        let error = &failure.message;
-
-        assert!(error.contains("Pi cannot be the desktop orchestration's orchestrator"));
-        assert!(daemon.started.lock().unwrap().is_empty());
-        assert!(daemon.reconciliation_requests.lock().unwrap().is_empty());
-        assert!(daemon.submissions.lock().unwrap().is_empty());
-    }
-
     /// PRD #1666 S5: a coordinator that announces nothing gets its context the
     /// same way — posted at once, with no readiness timeout to sit out.
     #[tokio::test]
     async fn a_hookless_coordinator_is_posted_without_a_readiness_wait() {
         let daemon = FakeOrchestrationDaemon::new([Ok(())], Ok(()));
 
-        launch_orchestration(
+        launch_configured_orchestration(
             &daemon,
             "loop",
             None,
-            "/tmp/project",
-            &launch_roles("opencode"),
+            &prepared_launch("/tmp/project", "coordinator prompt"),
             32,
             120,
             "orchestration-1",
-            "coordinator prompt",
-            Some("prep-token-1"),
         )
         .await
         .unwrap();
@@ -12316,17 +13349,14 @@ command = "configured-planner"
         let daemon =
             FakeOrchestrationDaemon::new(std::iter::empty(), Err("no live target".to_string()));
 
-        let failure = launch_orchestration(
+        let failure = launch_configured_orchestration(
             &daemon,
             "loop",
             None,
-            "/tmp/project",
-            &launch_roles("claude"),
+            &prepared_launch("/tmp/project", "coordinator prompt"),
             32,
             120,
             "orchestration-1",
-            "coordinator prompt",
-            Some("prep-token-1"),
         )
         .await
         .unwrap_err();
@@ -12357,30 +13387,21 @@ command = "configured-planner"
             .lock()
             .unwrap()
             .push_back(Ok(Some("agent-planner".to_string())));
-        let roles = vec![
-            OrchestrationRoleInput {
-                role: "builder".into(),
-                command: "codex".into(),
-                start: false,
-            },
-            OrchestrationRoleInput {
-                role: "planner".into(),
-                command: "claude".into(),
-                start: true,
-            },
-        ];
+        // The start role second, so the role whose reply is lost is the one
+        // the coordinator prompt would have gone to.
+        let prepared = PreparedOrchestration {
+            roles: vec![config_role("builder", false), config_role("planner", true)],
+            ..prepared_orchestration()
+        };
 
-        let failure = launch_orchestration(
+        let failure = launch_configured_orchestration(
             &daemon,
             "loop",
             None,
-            "/tmp/project",
-            &roles,
+            &prepared,
             32,
             120,
             "orchestration-1",
-            "coordinator prompt",
-            Some("prep-token-1"),
         )
         .await
         .unwrap_err();
@@ -12422,17 +13443,14 @@ command = "configured-planner"
             .unwrap()
             .push_back(Err("list-agents unavailable".to_string()));
 
-        let failure = launch_orchestration(
+        let failure = launch_configured_orchestration(
             &daemon,
             "loop",
             None,
-            "/tmp/project",
-            &launch_roles("claude"),
+            &prepared_launch("/tmp/project", "coordinator prompt"),
             32,
             120,
             "orchestration-1",
-            "coordinator prompt",
-            Some("prep-token-1"),
         )
         .await
         .unwrap_err();
@@ -12462,5 +13480,286 @@ command = "configured-planner"
         connected.connection.status = ConnectionStatus::Connected;
         connected.connection.error = None;
         assert!(ensure_explicit_start_connected(true, &connected).is_ok());
+    }
+
+    /// PRD #2557, rounds 10 and 11 of the 2026-11-28 review: a control press
+    /// against a daemon that took the connection and never answers settles
+    /// naming the bound, marked unanswered rather than refused (the daemon may
+    /// still send it), instead of a press the webview waits on forever. A
+    /// refusal the daemon answers is not marked.
+    #[tokio::test(start_paused = true)]
+    async fn fleet_control_press_is_bounded_by_the_deck_reply_timeout() {
+        let stalled = std::future::pending::<
+            Result<GatedQuery<dot_agent_deck::fleet_view_store::FleetControlResult>, ClientError>,
+        >();
+        let outcome = tokio::time::timeout(Duration::from_secs(600), fleet_control_answer(stalled))
+            .await
+            .expect("a control press must bound its own wait for the daemon");
+        let error = outcome.expect_err("a press the daemon never answered is not confirmed");
+        assert!(
+            error.starts_with(&format!("{FLEET_CONTROL_UNANSWERED}: ")),
+            "marked unanswered, not refused, so the webview shows it as uncertain: {error}"
+        );
+        assert!(error.contains("FleetControl"), "names the verb: {error}");
+        assert!(
+            error.contains(
+                &crate::daemon_bridge::DECK_REPLY_TIMEOUT
+                    .as_secs()
+                    .to_string()
+            ),
+            "names the bound it exceeded: {error}"
+        );
+
+        let answered = fleet_control_answer(async {
+            Ok::<_, ClientError>(GatedQuery::Answered(
+                dot_agent_deck::fleet_view_store::FleetControlResult {
+                    message_id: "m-1".to_string(),
+                },
+            ))
+        })
+        .await;
+        assert_eq!(answered.as_deref(), Ok("m-1"));
+        let unsupported = fleet_control_answer(async {
+            Ok::<GatedQuery<dot_agent_deck::fleet_view_store::FleetControlResult>, ClientError>(
+                GatedQuery::Unsupported,
+            )
+        })
+        .await;
+        assert_eq!(unsupported.unwrap_err(), FLEET_VIEW_UNSUPPORTED);
+        let refused = fleet_control_answer(async {
+            Err::<GatedQuery<dot_agent_deck::fleet_view_store::FleetControlResult>, _>(
+                ClientError::Server("fleet-control: deck_busy: the deck was too busy".to_string()),
+            )
+        })
+        .await
+        .unwrap_err();
+        assert!(
+            !refused.starts_with(FLEET_CONTROL_UNANSWERED),
+            "a refusal the deck answered is not uncertain: {refused}"
+        );
+    }
+
+    /// Issue #2616: a message send answers the message id, names a daemon
+    /// without messages from Fleet in its own words, and is unanswered as a press
+    /// is when its reply was lost.
+    #[tokio::test]
+    async fn fleet_message_answers_like_a_control_with_its_own_unsupported() {
+        type Reply =
+            Result<GatedQuery<dot_agent_deck::fleet_view_store::FleetControlResult>, ClientError>;
+        let answered = fleet_message_answer(async {
+            Ok(GatedQuery::Answered(
+                dot_agent_deck::fleet_view_store::FleetControlResult {
+                    message_id: "m-1".to_string(),
+                },
+            )) as Reply
+        })
+        .await;
+        assert_eq!(answered.as_deref(), Ok("m-1"));
+        let unsupported =
+            fleet_message_answer(async { Ok(GatedQuery::Unsupported) as Reply }).await;
+        assert_eq!(unsupported.unwrap_err(), FLEET_VIEW_MESSAGE_UNSUPPORTED);
+        let lost = fleet_message_answer(async {
+            Err(ClientError::Unanswered("reply cut off".into())) as Reply
+        })
+        .await
+        .unwrap_err();
+        assert!(lost.starts_with(FLEET_CONTROL_UNANSWERED), "{lost}");
+    }
+
+    /// PRD #2557, round 13 of the 2026-11-28 review: a press whose reply was
+    /// lost after it was sent — the connection broke, or the reply was cut
+    /// off or malformed — is marked unanswered like one that timed out, since
+    /// the daemon may have sent it. A refusal the daemon answered, and a
+    /// failure to connect before anything was sent, are not.
+    #[tokio::test]
+    async fn fleet_control_press_lost_after_the_send_is_unanswered_and_a_refusal_is_not() {
+        type Reply =
+            Result<GatedQuery<dot_agent_deck::fleet_view_store::FleetControlResult>, ClientError>;
+        let lost = fleet_control_answer(async {
+            Err::<_, ClientError>(ClientError::Unanswered(
+                "malformed daemon response: daemon closed connection before sending RESP".into(),
+            )) as Reply
+        })
+        .await
+        .unwrap_err();
+        assert!(
+            lost.starts_with(&format!("{FLEET_CONTROL_UNANSWERED}: ")),
+            "a reply lost after the send is uncertain, not refused: {lost}"
+        );
+        assert!(
+            lost.contains("closed connection"),
+            "keeps the transport's words: {lost}"
+        );
+
+        let refused = fleet_control_answer(async {
+            Err::<_, ClientError>(ClientError::Server(
+                "the view this control was pressed in is no longer shown; nothing was sent".into(),
+            )) as Reply
+        })
+        .await
+        .unwrap_err();
+        assert!(
+            !refused.starts_with(FLEET_CONTROL_UNANSWERED),
+            "an answered refusal is not sent, not uncertain: {refused}"
+        );
+        assert!(refused.contains("no longer shown"), "{refused}");
+
+        let unreachable = fleet_control_answer(async {
+            Err::<_, ClientError>(ClientError::Io(std::io::Error::new(
+                std::io::ErrorKind::ConnectionRefused,
+                "connection refused",
+            ))) as Reply
+        })
+        .await
+        .unwrap_err();
+        assert!(
+            !unreachable.starts_with(FLEET_CONTROL_UNANSWERED),
+            "a press that never left is not uncertain: {unreachable}"
+        );
+    }
+    /// Issue #2620: a Fleet press goes the typed way when the daemon offers
+    /// it, and the inbox verb only when the client library answers
+    /// `Unsupported` (sending nothing). An accepted typed press answers its
+    /// delivery id, a refused one the daemon's sentence and never the inbox
+    /// verb, and a lost answer is unanswered with the typed mark in front.
+    #[tokio::test]
+    async fn fleet_press_is_typed_when_offered_and_falls_back_only_when_unsupported() {
+        use dot_agent_deck::fleet_view_store::FleetControlResult;
+        use dot_agent_deck::typed_delivery::{OUTCOME_ACCEPTED, OUTCOME_REFUSED, TypedPressResult};
+        type Inbox = Result<GatedQuery<FleetControlResult>, ClientError>;
+        let inbox_called = std::sync::atomic::AtomicUsize::new(0);
+        let inbox = || {
+            inbox_called.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async {
+                Ok(GatedQuery::Answered(FleetControlResult {
+                    message_id: "m-inbox".into(),
+                })) as Inbox
+            }
+        };
+        let accepted = typed_or_inbox(
+            async {
+                Ok(GatedQuery::Answered(TypedPressResult {
+                    request_id: "r".into(),
+                    outcome: OUTCOME_ACCEPTED.into(),
+                    delivery_id: Some("t-1".into()),
+                    ..TypedPressResult::default()
+                }))
+            },
+            inbox,
+        )
+        .await;
+        assert!(matches!(accepted, Ok(GatedQuery::Answered(ref r)) if r.message_id == "t-1"));
+        let refused = typed_or_inbox(
+            async {
+                Ok(GatedQuery::Answered(TypedPressResult {
+                    request_id: "r".into(),
+                    outcome: OUTCOME_REFUSED.into(),
+                    message: Some("the view is no longer shown; nothing was sent".into()),
+                    ..TypedPressResult::default()
+                }))
+            },
+            inbox,
+        )
+        .await;
+        assert!(
+            matches!(refused, Err(ClientError::Server(ref why)) if why.contains("no longer shown"))
+        );
+        assert_eq!(inbox_called.load(std::sync::atomic::Ordering::SeqCst), 0);
+        let older = typed_or_inbox(async { Ok(GatedQuery::Unsupported) }, inbox).await;
+        assert!(matches!(older, Ok(GatedQuery::Answered(ref r)) if r.message_id == "m-inbox"));
+        assert_eq!(inbox_called.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let lost = fleet_control_answer(typed_or_inbox(
+            async { Err(ClientError::Unanswered("connection reset".into())) },
+            inbox,
+        ))
+        .await
+        .unwrap_err();
+        assert!(
+            lost.starts_with(&format!(
+                "{FLEET_CONTROL_UNANSWERED}: {FLEET_TYPED_UNANSWERED} "
+            )),
+            "{lost}"
+        );
+        assert!(lost.contains("connection reset"), "{lost}");
+    }
+
+    /// Issue #2620: Cancel answers nothing when the deck cancelled the
+    /// waiting press, the deck's sentence when it could not, and says there
+    /// is nothing to cancel on a daemon that types no presses.
+    #[test]
+    fn cancel_typed_press_reads_the_decks_answer() {
+        use dot_agent_deck::typed_delivery::{OUTCOME_ACCEPTED, OUTCOME_REFUSED, TypedPressResult};
+        assert_eq!(
+            typed_cancel_answer(GatedQuery::Answered(TypedPressResult {
+                outcome: OUTCOME_ACCEPTED.into(),
+                ..TypedPressResult::default()
+            })),
+            Ok(())
+        );
+        let late = typed_cancel_answer(GatedQuery::Answered(TypedPressResult {
+            outcome: OUTCOME_REFUSED.into(),
+            message: Some("the deck has already typed this press".into()),
+            ..TypedPressResult::default()
+        }))
+        .unwrap_err();
+        assert!(late.contains("already typed"), "{late}");
+        assert!(
+            typed_cancel_answer(GatedQuery::Unsupported)
+                .unwrap_err()
+                .contains("nothing to cancel")
+        );
+    }
+
+    /// Issue #2620 (review D1): Check again's lookup reads the deck's answer
+    /// as accepted (with the press's state now), refused (with its reason),
+    /// unknown, a restarted deck, or a deck that cannot be asked; a failure
+    /// to ask is an error, which says nothing about the press.
+    #[test]
+    fn typed_press_status_reads_the_decks_answer() {
+        use crate::dto::{
+            TYPED_STATUS_ACCEPTED, TYPED_STATUS_REFUSED, TYPED_STATUS_RESTARTED,
+            TYPED_STATUS_UNKNOWN, TYPED_STATUS_UNSUPPORTED,
+        };
+        use dot_agent_deck::typed_delivery::{
+            OUTCOME_ACCEPTED, OUTCOME_REFUSED, OUTCOME_UNKNOWN, TypedPressResult, TypedState,
+        };
+        let accepted = typed_status_answer(Ok(GatedQuery::Answered(TypedPressResult {
+            outcome: OUTCOME_ACCEPTED.into(),
+            state: Some(TypedState::Waiting),
+            ..TypedPressResult::default()
+        })))
+        .unwrap();
+        assert_eq!(accepted.outcome, TYPED_STATUS_ACCEPTED);
+        assert_eq!(accepted.typed_state.as_deref(), Some("waiting"));
+        let refused = typed_status_answer(Ok(GatedQuery::Answered(TypedPressResult {
+            outcome: OUTCOME_REFUSED.into(),
+            message: Some("the view is stale".into()),
+            ..TypedPressResult::default()
+        })))
+        .unwrap();
+        assert_eq!(refused.outcome, TYPED_STATUS_REFUSED);
+        assert_eq!(refused.message.as_deref(), Some("the view is stale"));
+        assert_eq!(
+            typed_status_answer(Ok(GatedQuery::Answered(TypedPressResult {
+                outcome: OUTCOME_UNKNOWN.into(),
+                ..TypedPressResult::default()
+            })))
+            .unwrap()
+            .outcome,
+            TYPED_STATUS_UNKNOWN
+        );
+        assert_eq!(
+            typed_status_answer(Ok(GatedQuery::Unsupported))
+                .unwrap()
+                .outcome,
+            TYPED_STATUS_UNSUPPORTED
+        );
+        assert_eq!(
+            typed_status_answer(Err(ClientError::DaemonRestarted))
+                .unwrap()
+                .outcome,
+            TYPED_STATUS_RESTARTED
+        );
+        assert!(typed_status_answer(Err(ClientError::Unanswered("cut off".into()))).is_err());
     }
 }

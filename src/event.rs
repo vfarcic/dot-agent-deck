@@ -821,6 +821,47 @@ impl GenerationVerdict {
 /// `changelog.d/243.breaking.md`.
 pub const SESSION_START_ORIGIN_METADATA_KEY: &str = "session_start_origin";
 
+/// Issue #2495: the conversation id the agent itself resumes by, for an agent
+/// whose event `session_id` is not that id. Pi's events are keyed on
+/// `<pane>-session` (`crate::hook::build_agent_event_cli`), and the deck's
+/// OpenCode plugin files every later session in a folder under the folder's
+/// first one, so neither `session_id` names the conversation to resume. The
+/// Pi extension sends Pi's own session id with `agent-event --agent-session`,
+/// and the OpenCode plugins send the root session's raw id as the payload's
+/// `agent_session`; [`agent_session`] reads it back.
+///
+/// The daemon records it, not `session_id`, as the attempt's session for
+/// those two agents (`crate::work_tracking::conversation_of`). It is held to
+/// the same provenance as the event's `session_id`: only an attested report
+/// of the pane's own agent is recorded. Additive: an older daemon ignores the
+/// key, and a report without it records no session for Pi or OpenCode.
+pub const AGENT_SESSION_METADATA_KEY: &str = "agent_session";
+
+/// The longest [`AGENT_SESSION_METADATA_KEY`] value the deck accepts.
+pub const MAX_AGENT_SESSION_BYTES: usize = 128;
+
+/// `id` as an [`AGENT_SESSION_METADATA_KEY`] value, or `None` when it is
+/// empty, longer than [`MAX_AGENT_SESSION_BYTES`], or holds anything but
+/// ASCII letters, digits, `-` and `_` (the ids Pi and OpenCode report, and
+/// nothing a shell or a terminal reads specially).
+pub fn plausible_agent_session(id: &str) -> Option<&str> {
+    (!id.is_empty()
+        && id.len() <= MAX_AGENT_SESSION_BYTES
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'))
+    .then_some(id)
+}
+
+/// The conversation id `event` carries under [`AGENT_SESSION_METADATA_KEY`],
+/// when it is a plausible one ([`plausible_agent_session`]).
+pub fn agent_session(event: &AgentEvent) -> Option<&str> {
+    event
+        .metadata
+        .get(AGENT_SESSION_METADATA_KEY)
+        .and_then(|id| plausible_agent_session(id))
+}
+
 /// The [`SESSION_START_ORIGIN_METADATA_KEY`] value meaning "this `SessionStart`
 /// was emitted by `dot-agent-deck wrap` right after `fork`/`exec`, purely to
 /// surface the dashboard card for a slow-booting agent" (PRD #225 M3). It does
@@ -1047,6 +1088,28 @@ pub const WRAPPER_PROMPT_REPORTS_UNAVAILABLE_METADATA_VALUE: &str = "1";
 /// [`AgentEvent::is_subagent_permission_reply`]), which a plain `Thinking`
 /// would end too.
 pub const SUBAGENT_ID_METADATA_KEY: &str = "subagent_id";
+
+/// Issue #2542: `AgentEvent.metadata` key marking a `Thinking` that opens a
+/// turn the agent's harness started by itself — OpenCode 2.x starting a turn
+/// to report a background command that finished — when the turn carries no
+/// prompt that says so. Claude Code's own such turns are recognised by their
+/// `<task-notification>` prompt instead
+/// ([`crate::injected_prompt::opens_harness_turn`] reads both).
+///
+/// Set by the hook CLI from the deck's OpenCode plugin's `turn_origin`
+/// (`crate::opencode_manage`): the plugin marks the busy report of a turn every
+/// inbox item of which OpenCode queued as `synthetic`. Additive like
+/// [`SUBAGENT_ID_METADATA_KEY`]: an older daemon ignores it and reads the turn
+/// as a new one, today's behaviour, and an older hook CLI never sets it, so no
+/// [`crate::daemon_protocol::PROTOCOL_VERSION`] bump is needed. Nor is it a
+/// privilege: its one effect is that the turn continues the chain of turns
+/// before it, which a producer can already claim with a `<task-notification>`
+/// prompt.
+pub const HARNESS_TURN_METADATA_KEY: &str = "harness_turn";
+
+/// The one [`HARNESS_TURN_METADATA_KEY`] value the hook CLI sets: OpenCode's
+/// `synthetic` inbox items.
+pub const HARNESS_TURN_OPENCODE_SYNTHETIC: &str = "opencode_synthetic";
 
 /// PRD #1631: the question an event raises, as a JSON-encoded
 /// [`crate::question::PendingQuestion`] riding the free-form `metadata` map.
@@ -1970,6 +2033,15 @@ pub enum DaemonMessage {
     /// never sent it.
     #[serde(rename = "card_publish")]
     CardPublish(CardPublishRequest),
+    /// PRD #2557: a dispatcher sends its fleet view — `dot-agent-deck fleet
+    /// send`. **Withheld unless the daemon answered the same connection's
+    /// [`HookCapabilitiesRequest`] with [`FLEET_VIEW`]**
+    /// ([`crate::hook::confirms_fleet_view`]). Answered with one
+    /// [`FleetViewSendReply`]. Additive on the unversioned hook socket, so it
+    /// does NOT move the attach `PROTOCOL_VERSION`; an older daemon is never
+    /// sent it.
+    #[serde(rename = "fleet_view_send")]
+    FleetViewSend(FleetViewSendRequest),
 }
 
 impl DaemonMessage {
@@ -2006,6 +2078,7 @@ impl DaemonMessage {
             DaemonMessage::Question(s) => &s.pane_id,
             DaemonMessage::ComposerInvocation(r) => &r.pane_id,
             DaemonMessage::CardPublish(r) => &r.pane_id,
+            DaemonMessage::FleetViewSend(r) => &r.pane_id,
         }
     }
 
@@ -2038,6 +2111,7 @@ impl DaemonMessage {
             DaemonMessage::Question(s) => s.token.as_deref(),
             DaemonMessage::ComposerInvocation(r) => r.token.as_deref(),
             DaemonMessage::CardPublish(r) => r.token.as_deref(),
+            DaemonMessage::FleetViewSend(r) => r.token.as_deref(),
         }
     }
 
@@ -2068,6 +2142,8 @@ impl DaemonMessage {
             // (`hook_provenance::classify_event`), so a refusal carries the
             // provenance gate's own codes.
             DaemonMessage::CardPublish(_) => false,
+            // PRD #2557: checked in its own arm, as a card publish is.
+            DaemonMessage::FleetViewSend(_) => false,
             DaemonMessage::Delegate(_)
             | DaemonMessage::WorkDone(_)
             | DaemonMessage::HookCapabilities(_)
@@ -2111,6 +2187,7 @@ impl DaemonMessage {
             | DaemonMessage::InputMode(_)
             | DaemonMessage::ComposerInvocation(_)
             | DaemonMessage::CardPublish(_)
+            | DaemonMessage::FleetViewSend(_)
             | DaemonMessage::Question(_) => None,
         };
         claimed.filter(|id| !id.is_empty())
@@ -2146,6 +2223,7 @@ impl DaemonMessage {
             DaemonMessage::Question(_) => "question",
             DaemonMessage::ComposerInvocation(_) => "composer_invocation",
             DaemonMessage::CardPublish(_) => "card_publish",
+            DaemonMessage::FleetViewSend(_) => "fleet_view_send",
         }
     }
 
@@ -2205,6 +2283,9 @@ impl DaemonMessage {
             }
             DaemonMessage::CardPublish(_) => {
                 serde_json::to_string(&CardPublishReply::refused(reason, message))
+            }
+            DaemonMessage::FleetViewSend(_) => {
+                serde_json::to_string(&FleetViewSendReply::refused(reason, message, Vec::new()))
             }
             DaemonMessage::WorkDone(_)
             | DaemonMessage::Dispatch(_)
@@ -2289,6 +2370,7 @@ impl DaemonMessage {
             | DaemonMessage::Question(_)
             | DaemonMessage::ComposerInvocation(_)
             | DaemonMessage::CardPublish(_)
+            | DaemonMessage::FleetViewSend(_)
             | DaemonMessage::InboxWait(_)
             | DaemonMessage::InboxAnnounce(_)
             | DaemonMessage::InboxFetch(_)
@@ -3212,7 +3294,8 @@ pub enum BroadcastMsg {
     /// A hook event (existing M2.17 wire shape, now wrapped).
     #[serde(rename = "event")]
     Event(AgentEvent),
-    /// PRD #120: a daemon-spawned ORCHESTRATION (the issue-dispatch path),
+    /// A daemon-spawned ORCHESTRATION (`dispatch --orchestration`, a scheduled
+    /// fire),
     /// pushed to already-attached TUIs so they can build the orchestration tab
     /// LIVE — mid-session, with no reconnect. The single-agent live-surface
     /// path (a synthetic [`EventType::SessionStart`] painted as a flat
@@ -3246,7 +3329,7 @@ pub enum BroadcastMsg {
     /// [`crate::daemon_protocol::PROTOCOL_VERSION`] bump as the request variant
     /// it ships with.
     #[serde(rename = "worktree_kept")]
-    WorktreeKept(crate::issue_dispatch_run::KeptWorktree),
+    WorktreeKept(crate::worktree::KeptWorktree),
     /// PRD #1666 S3: a message in an agent's inbox changed state — posted
     /// (`queued`), taken (`fetched`), handed back (`queued` again),
     /// acknowledged, or found undeliverable (its agent exited, or it was taken
@@ -3494,7 +3577,7 @@ pub struct InboxNotice {
     pub notices: crate::inbox_hub::InboxCardNotices,
 }
 
-/// PRD #120: the structural membership of a daemon-spawned orchestration,
+/// The structural membership of a daemon-spawned orchestration,
 /// pushed to attached TUIs (via [`BroadcastMsg::OrchestrationSurface`]) so they
 /// can build the orchestration tab live. Mirrors what the hydration partition
 /// (`OrchestrationHydrationBucket`) reconstructs from per-pane
@@ -3883,7 +3966,7 @@ pub struct InboxWaitRequest {
     /// PRD #1666 §11: the integration the hand-over component declares
     /// (`--adapter-integration`), forwarded by the watcher apart from its own
     /// version. A component the receipt policy covers is refused below
-    /// [`crate::inbox_hub::ADAPTER_INTEGRATION`].
+    /// [`crate::inbox_hub::ADAPTER_INTEGRATION_FLOOR`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub adapter_integration: Option<u32>,
     /// PRD #1666 §4: this stream only carries the component's doorbell
@@ -3902,6 +3985,14 @@ pub struct InboxWaitRequest {
     /// without it, or below it, is refused before anything is issued to it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hook_integration: Option<u32>,
+    /// Issue #2620: this watcher forwards a hand-out's `verbatim` mark to its
+    /// component. Set by a watcher that knows the mark, for a stream whose
+    /// component declared [`crate::inbox_hub::VERBATIM_INTEGRATION`] or
+    /// above: an older watcher would drop the mark while re-sending the
+    /// line, so the deck marks nothing for a stream without it. An older
+    /// daemon ignores the unknown key (no `deny_unknown_fields` here).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub forwards_verbatim: bool,
 }
 
 /// PRD #1666 §2, §4: one attempt, by its identity. Every control on the
@@ -4333,6 +4424,14 @@ pub struct InboxDelivery {
     /// PRD #1666 §2: on a receipt stream, the attempt this hand-out is.
     #[serde(flatten, default, skip_serializing_if = "Option::is_none")]
     pub attempt: Option<InboxDeliveryAttempt>,
+    /// Issue #2620: a press on the native route, handed to a receiver that
+    /// honours the mark ([`crate::inbox_hub::VERBATIM_INTEGRATION`]): `text`
+    /// is the body alone, exactly what the user pressed, and the receiver
+    /// hands it to the agent as an ordinary user message, without the inbox
+    /// framing. Additive and optional: absent on every other hand-out, and
+    /// never sent to a receiver that did not declare the integration.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub verbatim: bool,
 }
 
 /// The line written for [`DaemonMessage::InboxWait`] and
@@ -4641,6 +4740,11 @@ pub struct HookCapabilitiesReply {
     /// CLI sends a publish only on the connection whose answer named it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_card: Option<u32>,
+    /// PRD #2557: this daemon stores fleet views
+    /// ([`DaemonMessage::FleetViewSend`]) at this version ([`FLEET_VIEW`]).
+    /// The CLI sends a view only on the connection whose answer named it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fleet_view: Option<u32>,
     /// On a refusal (the provenance gate), its stable code and sentence.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
@@ -4667,6 +4771,63 @@ pub const DISPATCH_LAUNCH: u32 = 1;
 /// A sender requires equality ([`HookCapabilitiesReply::agent_card`]), never
 /// `>=`.
 pub const AGENT_CARD: u32 = 1;
+
+/// PRD #2557: the version of [`DaemonMessage::FleetViewSend`] this build
+/// speaks. A sender requires equality ([`HookCapabilitiesReply::fleet_view`]),
+/// never `>=`.
+pub const FLEET_VIEW: u32 = 1;
+
+/// PRD #2557: a dispatcher sends its fleet view — `dot-agent-deck fleet
+/// send`. Sent only on a connection whose [`HookCapabilitiesReply`] named
+/// [`FLEET_VIEW`]; answered with one [`FleetViewSendReply`]. Sends nothing to
+/// any agent.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FleetViewSendRequest {
+    pub pane_id: String,
+    /// The agent the sender speaks for (`DOT_AGENT_DECK_AGENT_ID`); refused
+    /// when it is not the one the token attests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub token: Option<String>,
+    /// The view as the dispatcher wrote it: a JSON array of A2UI messages,
+    /// as text, so the daemon checks the bytes it was sent
+    /// ([`crate::fleet_view::validate_view`]). Withheld from the daemon's log
+    /// like a card report.
+    pub fleet_view: String,
+    pub timestamp: DateTime<Utc>,
+}
+
+/// PRD #2557: the answer to a [`FleetViewSendRequest`].
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FleetViewSendReply {
+    pub accepted: bool,
+    /// The view's revision once stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+    /// Every reason the validator refused the view, each naming its
+    /// component or message.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasons: Vec<String>,
+}
+
+impl FleetViewSendReply {
+    /// A refusal with its stable `code`, the sentence the dispatcher reads and
+    /// the validator's reasons.
+    pub fn refused(code: &str, message: &str, reasons: Vec<String>) -> Self {
+        FleetViewSendReply {
+            accepted: false,
+            code: Some(code.to_string()),
+            message: Some(message.to_string()),
+            reasons,
+            ..Default::default()
+        }
+    }
+}
 
 /// PRD #2374: an agent publishes (or replaces) its card's report —
 /// `dot-agent-deck card publish`. Sent only on a connection whose
@@ -5694,7 +5855,7 @@ mod tests {
         assert_eq!(round.context_path.as_deref(), Some(path));
     }
 
-    // PRD #120: the live-orchestration-surface broadcast must round-trip
+    // The live-orchestration-surface broadcast must round-trip
     // through the same `BroadcastMsg` wire the daemon forwards over KIND_EVENT,
     // and tag itself `orchestration_surface` so it's distinguishable from the
     // `event` variant an older peer expects (the reason PROTOCOL_VERSION bumped).

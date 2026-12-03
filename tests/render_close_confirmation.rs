@@ -4,12 +4,12 @@
 //! exercised through the spawned binary by `tests/e2e_pane_close.rs`.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use dot_agent_deck::issue_dispatch_run::KeptWorktree;
 use dot_agent_deck::keybindings::KeybindingConfig;
 use dot_agent_deck::ui::{
     Action, CloseConfirmState, CloseScope, close_confirmation_for_action, global_action,
     handle_close_confirm_key, render_close_confirm_to_buffer,
 };
+use dot_agent_deck::worktree::KeptWorktree;
 use spec::spec;
 
 fn buffer_to_text(buffer: &ratatui::buffer::Buffer) -> String {

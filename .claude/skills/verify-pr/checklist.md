@@ -16,9 +16,9 @@ Cite findings as `file_path:line`. For each finding, decide and record: **blocki
 Applies when the diff changes user-visible TUI behaviour (panes, statuses, prompts, focus, layout, modes, embedded panes, hook delivery). Pure refactors with no observable behaviour change need no new tests.
 
 - [ ] L1 (`TestBackend` + `insta`) for pure widget/layout changes; L2 (`e2e_*.rs`, `#[cfg(feature = "e2e")]`, PTY + vt100) when the change touches the spawned binary, daemon, hooks, attach protocol, or a real agent.
-- [ ] For a **major user-facing feature**: at least one **PTY-attached L2** test, not only a headless daemon-serve (`RunNow`) test. PRD #120 is the cautionary case — `scheduler/dispatch/001-010` were all headless.
+- [ ] For a **major user-facing feature**: at least one **PTY-attached L2** test, not only a headless daemon-serve (`RunNow`) test. PRD #120's scheduled issue dispatch (since removed) is the cautionary case — its first ten tests were all headless.
 - [ ] For a **major user-facing feature**: at least one **real-agent** test on a cheap model (Haiku / a mini model), driving the genuine spawn→agent→work path, with a directive prompt plus a uniquely-named **sentinel file** so the assertion survives LLM phrasing variance. A stand-in (`cat`, scripted echo, synthesized hook events) proves plumbing, never that an agent runs against the cloned/worktree state.
-- [ ] The bar: **at least one test validates the feature as a user actually uses and sees it** — a live interactive agent working in the pane with real status. `claude -p` print mode and stand-ins do not clear this bar. `scheduler/dispatch/013` is the reference implementation; "headless is hard" is not an accepted reason where it is achievable.
+- [ ] The bar: **at least one test validates the feature as a user actually uses and sees it** — a live interactive agent working in the pane with real status. `claude -p` print mode and stand-ins do not clear this bar. `chain-smoke/claude/001` (`tests/e2e_inbox_seeds_live.rs`) is a reference implementation; "headless is hard" is not an accepted reason where it is achievable.
 - [ ] CLAUDE.md rule 3: no milestone/PRD prefixes in new filenames (`tests/event_forwarding.rs`, never `tests/m2_17_event_forwarding.rs` or `src/prd76_*.rs`).
 - [ ] CLAUDE.md rule 7: every new/modified `#[spec(...)]` test carries a 1–3 sentence `/// Scenario:` doc comment. `linkage-check` enforces this, but read the comment anyway — a comment that does not describe what the test does passes the gate and fails the reader.
 - [ ] Test names follow `<sub-area>_<NNN>_<suffix>` (Decision 17) so CLAUDE.md rule 6's single-test filter picks exactly one.
@@ -39,9 +39,9 @@ Applies when the diff touches the daemon, the TUI↔daemon protocol, orchestrati
 
 ## E. CLAUDE.md rule 9 — the experimental flag
 
-- [ ] A new user-visible surface (pane, field, command, tab, footer, keybinding) either ships behind `experimental` or was a deliberate visible-by-default decision.
-- [ ] If gated: exactly **one** wrapper in `src/features.rs` (`show_<feature>()`), and it is checked **only at the render / input-binding seam**. Business logic, daemon protocols, and hook handling must not branch on the flag — it is a presentation switch (M3.2).
-- [ ] The flag is noted in the PRD, the changelog fragment, and `docs/develop/experimental-flag.md`, and a `graduate-<feature>` follow-up issue exists.
+- [ ] A new user-visible surface (pane, field, command, tab, footer, keybinding) ships visible unless a person's explicit instruction to gate it is recorded (in the PRD, the issue or the PR). A surface that is not gated is **not** a finding; a surface gated without such an instruction is.
+- [ ] If a person asked for the flag: exactly **one** wrapper in `src/features.rs` (`show_<feature>()`), and it is checked **only at the render / input-binding seam**. Business logic, daemon protocols, and hook handling must not branch on the flag — it is a presentation switch (M3.2).
+- [ ] The flag is noted in the PRD, the changelog fragment, and `docs/develop/experimental-flag.md`, and a `graduate-<feature>` follow-up issue exists and carries the `graduation` label (the stale bot closes it otherwise).
 
 ## F. Docs and changelog
 

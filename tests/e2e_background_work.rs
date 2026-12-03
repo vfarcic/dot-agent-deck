@@ -481,7 +481,96 @@ fn background_014_natural_exit_clears_the_attached_card_only() {
     );
 }
 
-/// Scenario: A Claude-shaped stand-in reports a turn that starts a real detached command and ends while the command runs: the attached card reads Waiting with `Background: 1 command`, and when the command exits it reads Idle with no background line. A command started in one turn and still running when a later turn ends leaves the card Idle with its background line.
+/// Scenario: An OpenCode-shaped stand-in reports, through the real `hook --agent opencode` CLI, a typed turn that starts a real detached command and ends while it runs: the attached card reads Waiting with `Background: 1 command`. OpenCode then starts a turn of its own, reported as a busy status with no prompt that the deck's plugin marks `turn_origin: "harness"`, and ends it while the command still runs: the card still reads Waiting. The same turn without the mark, as an older plugin sends it, leaves the card Idle with its background line (issue #2542).
+#[spec("status/waiting/007")]
+#[test]
+fn status_waiting_007_opencode_turn_it_started_itself_keeps_waiting() {
+    let f = Fixture::new(AgentType::OpenCode);
+    let grid_within = |what: &str, predicate: &dyn Fn(&str) -> bool| {
+        assert!(
+            f.deck.wait_for_grid_predicate_within(
+                common::load_scaled(Duration::from_secs(10)),
+                |grid| predicate(grid)
+            ),
+            "{what}:\n{}",
+            f.deck.snapshot_grid()
+        );
+    };
+    let idle = json!({"status": "idle"});
+    f.opencode("session.created", json!({}));
+    // Turn 1 ends with nothing running, so the turns below each start after
+    // an ended one.
+    f.opencode("session.status", json!({"status": "busy"}));
+    f.opencode("session.prompt", json!({"prompt": "turn 1"}));
+    f.opencode("session.status", idle.clone());
+
+    // Turn 2 starts a command and ends while it runs.
+    f.opencode("session.status", json!({"status": "busy"}));
+    f.opencode("session.prompt", json!({"prompt": "turn 2"}));
+    let before = f.events.snapshot().len();
+    f.command("one", true);
+    f.wait_sampled_in_turn(before);
+    let ended = f.opencode("session.status", idle.clone());
+    f.wait_commands(1);
+    let live = f.live();
+    assert_eq!(
+        live["status"],
+        json!("Waiting"),
+        "a turn that ended while its own command runs is Waiting: {live} (idle broadcast {ended})"
+    );
+    grid_within("the card reads Waiting with its Background line", &|grid| {
+        grid.contains("● Waiting") && grid.contains("Background: 1 command")
+    });
+
+    // OpenCode starts a turn of its own to report another background command
+    // that finished, and ends it while the command still runs.
+    let woke = f.opencode(
+        "session.status",
+        json!({"status": "busy", "turn_origin": "harness"}),
+    );
+    assert!(
+        woke["metadata"]
+            .get(dot_agent_deck::event::HARNESS_TURN_METADATA_KEY)
+            .is_some(),
+        "the hook CLI marks the turn OpenCode started itself: {woke}"
+    );
+    let ended = f.opencode("session.status", idle.clone());
+    let live = f.live();
+    assert_eq!(
+        live["status"],
+        json!("Waiting"),
+        "a turn OpenCode started itself keeps the chain's command awaited: {live} (idle \
+         broadcast {ended})"
+    );
+    assert_eq!(live["background"]["awaited"], json!(1), "{live}");
+    grid_within(
+        "the card still reads Waiting after OpenCode's own turn",
+        &|grid| grid.contains("● Waiting") && grid.contains("Background: 1 command"),
+    );
+
+    // Control: the same turn unmarked starts a new chain.
+    f.opencode("session.status", json!({"status": "busy"}));
+    let ended = f.opencode("session.status", idle);
+    let live = f.live();
+    assert_eq!(
+        live["status"],
+        json!("Idle"),
+        "an unmarked prompt-less turn leaves the command an earlier turn's: {live} (idle \
+         broadcast {ended})"
+    );
+    grid_within(
+        "Idle with the carried-over command's Background line",
+        &|grid| {
+            grid.contains("Idle")
+                && !grid.contains("Waiting")
+                && grid.contains("Background: 1 command")
+        },
+    );
+    f.command("one", false);
+    f.wait_commands(0);
+}
+
+/// Scenario: A Claude-shaped stand-in reports a turn that starts a real detached command and ends while the command runs: the attached card reads Waiting with `Background: 1 command`, still reads Waiting after a turn Claude Code opens with a `<task-notification>` prompt ends, and when the command exits it reads Idle with no background line. A command started in one turn and still running when a later turn ends leaves the card Idle with its background line.
 #[spec("status/waiting/007")]
 #[test]
 fn status_waiting_007_card_waits_on_this_turns_command() {
@@ -527,6 +616,29 @@ fn status_waiting_007_card_waits_on_this_turns_command() {
     grid_within("the card reads Waiting with its Background line", &|grid| {
         grid.contains("● Waiting") && grid.contains("Background: 1 command")
     });
+
+    // Issue #2505: Claude Code opens a turn of its own to report another
+    // background job that finished, and ends it while the command still runs.
+    // That turn continues the chain that started the command: still Waiting.
+    f.hook(
+        "claude-code",
+        "UserPromptSubmit",
+        json!({"prompt": "<task-notification>\n<task-id>b7x2k</task-id>\n\
+            <status>completed</status>\n<summary>Background command completed</summary>\n\
+            </task-notification>"}),
+    );
+    let ended = f.hook("claude-code", "Stop", json!({}));
+    let live = f.live();
+    assert_eq!(
+        live["status"],
+        json!("Waiting"),
+        "a task-notification turn keeps the chain's command awaited: {live} (Stop broadcast {ended})"
+    );
+    assert_eq!(live["background"]["awaited"], json!(1), "{live}");
+    grid_within(
+        "the card still reads Waiting after a task-notification turn",
+        &|grid| grid.contains("● Waiting") && grid.contains("Background: 1 command"),
+    );
 
     // The command exits: Idle, and the Background line goes.
     f.command("one", false);
