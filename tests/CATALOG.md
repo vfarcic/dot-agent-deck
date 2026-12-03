@@ -1640,6 +1640,54 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** the Restore, Start over or Send saved task handlers, or deliberate session-and-ancestry escape.
 - **Platform coverage:** mac+linux (Unix).
 
+##### journal/restore/168 — A live closing pane remains refused by the person-only guard.
+
+- **Layer:** L1 registry close pause and real process-origin classifier, fast tier (`src/agent_pty.rs`, test module).
+- **Agent:** synthetic cat PTY child, no credential.
+- **Asserts:** the live child's identity-free origin is a pane both before close and after its record is removed but before termination; close then reaps the fixture.
+- **Does not assert:** the Dismiss handler itself or signal trap timing; the existing close pause deterministically holds the same live-child gap.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/169 — A live respawn predecessor remains refused by the person-only guard.
+
+- **Layer:** L1 registry respawn pause and real process-origin classifier, fast tier (`src/agent_pty.rs`, test module).
+- **Agent:** synthetic cat PTY generations, no credential.
+- **Asserts:** the old generation remains a pane after respawn removes its record and before it terminates that child, with the published generation as a refusal control.
+- **Does not assert:** the Dismiss handler itself or signal trap timing.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/170 — A checked-out unconfirmed child remains refused by the person-only guard.
+
+- **Layer:** L1 retained-child fixture, real close retry and process-origin classifier, fast tier (`src/agent_pty.rs`, test module).
+- **Agent:** synthetic cat PTY child, no credential.
+- **Asserts:** an unconfirmed live child is refused both while retained and while a real close retry has checked out its handle before termination.
+- **Does not assert:** an actual OS reap failure; the test constructs the retained record with a live child and holds its PTY open through the retry.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/171 — An unrelated pending spawn does not deny an outside person's request.
+
+- **Layer:** L1 registry pre-fork pause and real process-origin classifier, fast tier (`src/agent_pty.rs`, test module).
+- **Agent:** none; the real test runner's outside ancestry supplies the caller.
+- **Asserts:** an outside caller with readable ancestry stays accepted before, during and after a pane's start whose child pid is not yet known.
+- **Does not assert:** a stalled filesystem operation or socket transport; publication-window child refusal remains covered by 165.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/172 — Pane-first restart detection preserves later stopped agents beside an older automatic notice.
+
+- **Layer:** L1 TUI real pane controller, restart fixture, production restart-drop/key/render harness (`src/ui.rs`, test module).
+- **Agent:** synthetic pane fixture, no credential.
+- **Asserts:** an unread automatic result from A survives a restart into B with restore off, and beta started under B remains named when its pane detects C before the stream; the footer, opened notice, first dismiss key and later stream catch-up all preserve beta.
+- **Does not assert:** live-daemon persistence or desktop pane-loss ordering; the desktop derives stopped notices solely from fleet incarnation changes, with no independent terminal-loss input.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/173 — Queued restarts keep each stopped agent associated with its own restart.
+
+- **Layer:** L1 TUI queued stream drops and production restart-drop/key/render harness (`src/ui.rs`, test module).
+- **Agent:** none; injected cards and stream incarnations.
+- **Asserts:** beta stopped by B-to-C and gamma stopped by C-to-D are both named when processed together; D's automatic result for gamma leaves beta in the footer and opened notice and after the first dismiss key.
+- **Does not assert:** actual daemon restarts or agent restoration.
+- **Platform coverage:** in-process TestBackend (mac+linux).
+
 #### journal/compat
 
 ##### journal/compat/001 — Lines of a newer schema or an unknown kind are skipped and kept.

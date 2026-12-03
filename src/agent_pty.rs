@@ -9611,6 +9611,9 @@ pub struct AgentPtyRegistry {
     /// [`Self::pause_next_publish_for_test`].
     #[cfg(test)]
     publish_pause: PublishPause,
+    /// Pause a start before the PTY child is forked (origin availability test).
+    #[cfg(test)]
+    before_fork_pause: Mutex<Option<StdPause>>,
     /// Issue #1973 test seam: see [`Self::hook_repairs_for_test`].
     #[cfg(test)]
     hook_repairs: Mutex<Vec<crate::event::AgentType>>,
@@ -12184,6 +12187,8 @@ impl AgentPtyRegistry {
             pane_forks: Mutex::new(PaneForks::default()),
             #[cfg(test)]
             publish_pause: Mutex::new(None),
+            #[cfg(test)]
+            before_fork_pause: Mutex::new(None),
             #[cfg(test)]
             hook_repairs: Mutex::new(Vec::new()),
             #[cfg(test)]
@@ -16643,6 +16648,14 @@ impl AgentPtyRegistry {
         // the child can run until its pane is published (or it is killed and
         // reaped) it is a pane to the person-only verbs.
         let mut fork_mark = ForkMark::new(&self.pane_forks);
+        #[cfg(test)]
+        {
+            let pause = self.before_fork_pause.lock().unwrap().take();
+            if let Some((reached, release)) = pause {
+                let _ = reached.send(());
+                let _ = release.recv();
+            }
+        }
         let guard = PtyGuard::new(spawn_with_dir(opts, dir)?);
         fork_mark.forked(guard.pty.as_ref().and_then(|pty| pty.child.process_id()));
         // PRD #1666 part 3, round 5-wake: before anything can reap the child,
@@ -38333,6 +38346,195 @@ mod spawn_tests {
         assert!(
             reaped.iter().all(|r| r.load(Ordering::SeqCst)),
             "every agent must still be reaped, not merely signalled"
+        );
+    }
+
+    #[cfg(unix)]
+    fn origin_probe_pane(registry: &Arc<AgentPtyRegistry>, pane: &str) -> (String, u32) {
+        let id = registry
+            .spawn_agent(SpawnOptions {
+                command: Some("cat"),
+                env: crate::test_isolation::pin_unreachable_endpoints(vec![(
+                    DOT_AGENT_DECK_PANE_ID.to_string(),
+                    pane.to_string(),
+                )]),
+                ..SpawnOptions::default()
+            })
+            .expect("start the synthetic pane");
+        let pid = registry.child_pid(&id).expect("the pane's child pid");
+        (id, pid)
+    }
+
+    #[cfg(unix)]
+    fn origin_of_probe(pid: u32, registry: &AgentPtyRegistry) -> crate::request_origin::Origin {
+        crate::request_origin::classify_with(
+            Some(pid),
+            &registry.pane_process_ids(),
+            &crate::request_origin::PLATFORM,
+        )
+    }
+
+    /// Scenario: A pane's close removes its card while its child is still alive before termination. The identity-free caller from that child must remain refused by the person-only guard, just as it was before close began.
+    #[spec("journal/restore/168")]
+    #[cfg(unix)]
+    #[test]
+    fn journal_restore_168_a_closing_pane_is_not_a_person() {
+        use crate::request_origin::Origin;
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let (id, pid) = origin_probe_pane(&registry, "origin-close");
+        assert_eq!(
+            origin_of_probe(pid, &registry),
+            Origin::Pane,
+            "control: the published pane is refused"
+        );
+        let (reached, release) = registry.hold_close_before_reap_for_test(&id);
+        let closing = std::thread::spawn({
+            let registry = Arc::clone(&registry);
+            move || registry.close_agent(&id)
+        });
+        reached
+            .recv_timeout(Duration::from_secs(30))
+            .expect("close removed the card before termination");
+        let during_close = origin_of_probe(pid, &registry);
+        release.send(()).unwrap();
+        closing.join().unwrap().expect("close the fixture child");
+        registry.shutdown_all();
+        assert_eq!(
+            during_close,
+            Origin::Pane,
+            "a still-running closing pane must not acquire person-only Dismiss permission after its record is removed"
+        );
+    }
+
+    /// Scenario: A pane starts over, and its old generation remains alive while the replacement is paused before termination. Clearing its caller identity must not grant that old generation person-only Dismiss permission.
+    #[spec("journal/restore/169")]
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn journal_restore_169_a_respawning_predecessor_is_not_a_person() {
+        use crate::request_origin::Origin;
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let (_, pid) = origin_probe_pane(&registry, "origin-respawn");
+        assert_eq!(
+            origin_of_probe(pid, &registry),
+            Origin::Pane,
+            "control: the published pane is refused"
+        );
+        let (reached, release) = registry.pause_next_respawn_for_test();
+        let respawning = tokio::spawn({
+            let registry = Arc::clone(&registry);
+            async move {
+                registry
+                    .respawn_agent_for_pane("origin-respawn", "cat")
+                    .await
+            }
+        });
+        tokio::time::timeout(Duration::from_secs(30), reached)
+            .await
+            .unwrap()
+            .expect("respawn removed the old card before termination");
+        let during_respawn = origin_of_probe(pid, &registry);
+        release.send(()).unwrap();
+        respawning.await.unwrap().expect("publish the replacement");
+        registry.shutdown_all();
+        assert_eq!(
+            during_respawn,
+            Origin::Pane,
+            "a still-running respawn predecessor must not acquire person-only Dismiss permission while its record is absent"
+        );
+    }
+
+    /// Scenario: A retired pane's child is retained after an unconfirmed close, then a close retry checks its handle out for termination. The live child's identity-free caller must remain refused both before and during that retry.
+    #[spec("journal/restore/170")]
+    #[cfg(unix)]
+    #[test]
+    fn journal_restore_170_an_unconfirmed_close_retry_is_not_a_person() {
+        use crate::request_origin::Origin;
+        let registry = Arc::new(AgentPtyRegistry::new());
+        let (id, pid) = origin_probe_pane(&registry, "origin-retry");
+        // Model the retained-child result without relying on an actual OS
+        // failure to reap. The retry below is the real close path, with its
+        // real live child and the same retained fields as close_agent stores.
+        let _pty = {
+            let mut inner = registry.inner.lock();
+            let agent = inner.agents.remove(&id).unwrap();
+            inner.unconfirmed_agents.insert(
+                id.clone(),
+                UnconfirmedAgent {
+                    record: AgentPtyRegistry::cleanup_record(&id, &agent),
+                    root_dirs: agent.root_dirs.clone(),
+                    child: Some(UnconfirmedChild {
+                        child: agent.child,
+                        process_group: agent.process_group,
+                        removal: agent.removal,
+                    }),
+                    kill_reported_ok: false,
+                    pane_handed_over: false,
+                },
+            );
+            (agent.master, agent.writer)
+        };
+        assert_eq!(
+            origin_of_probe(pid, &registry),
+            Origin::Pane,
+            "control: the retained unconfirmed child is refused"
+        );
+        let (reached, release) = registry.hold_close_before_reap_for_test(&id);
+        let retrying = std::thread::spawn({
+            let registry = Arc::clone(&registry);
+            move || registry.close_agent(&id)
+        });
+        reached
+            .recv_timeout(Duration::from_secs(30))
+            .expect("retry checked out the child before termination");
+        let during_retry = origin_of_probe(pid, &registry);
+        release.send(()).unwrap();
+        retrying.join().unwrap().expect("reap the fixture child");
+        registry.shutdown_all();
+        assert_eq!(
+            during_retry,
+            Origin::Pane,
+            "a still-running unconfirmed child must not acquire person-only Dismiss permission while a retry owns its handle"
+        );
+    }
+
+    /// Scenario: One pane's start is paused before its child pid is known while a person outside the daemon's process tree requests a person-only action. That outside caller must remain accepted throughout the unrelated pending start.
+    #[spec("journal/restore/171")]
+    #[cfg(unix)]
+    #[test]
+    fn journal_restore_171_an_unidentified_spawn_does_not_refuse_an_outside_person() {
+        use crate::request_origin::Origin;
+        let registry = Arc::new(AgentPtyRegistry::new());
+        // The runner that started this test is outside this registry/daemon's
+        // descendant tree, with real readable kernel ancestry.
+        let outside = crate::platform::proc::parent_pid_of(std::process::id()).unwrap();
+        assert_eq!(
+            origin_of_probe(outside, &registry),
+            Origin::Person,
+            "control: readable outside ancestry is accepted before spawn"
+        );
+        let (reached_tx, reached) = std::sync::mpsc::channel();
+        let (release, release_rx) = std::sync::mpsc::channel();
+        *registry.before_fork_pause.lock().unwrap() = Some((reached_tx, release_rx));
+        let spawning = std::thread::spawn({
+            let registry = Arc::clone(&registry);
+            move || origin_probe_pane(&registry, "origin-unrelated-spawn")
+        });
+        reached
+            .recv_timeout(Duration::from_secs(30))
+            .expect("the real spawn paused before forking its child");
+        let during_spawn = origin_of_probe(outside, &registry);
+        release.send(()).unwrap();
+        spawning.join().unwrap();
+        assert_eq!(
+            origin_of_probe(outside, &registry),
+            Origin::Person,
+            "control: the outside caller is accepted after spawn settles"
+        );
+        registry.shutdown_all();
+        assert_eq!(
+            during_spawn,
+            Origin::Person,
+            "an unrelated spawn with no known pid must not deny a readable outside person's Dismiss request"
         );
     }
 

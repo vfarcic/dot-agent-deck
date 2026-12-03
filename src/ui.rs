@@ -50214,6 +50214,136 @@ mod tests {
         KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE)
     }
 
+    /// Scenario: Process A's automatic result stays unread through a restart into B with automatic restore off, where beta starts. Beta's pane detects the next restart before the stream learns C; beta must be named in the footer and opened notice and survive dismissal of A's older result, including after the stream catches up.
+    #[spec("journal/restore/172")]
+    #[cfg(unix)]
+    #[test]
+    fn journal_restore_172_pane_loss_before_stream_preserves_later_stopped_agents() {
+        use crate::daemon_client::{Incarnation, restart_fixture::RestartingDaemon};
+        use crate::embedded_pane::{EmbeddedPaneController, PaneLostReason};
+        use tokio::sync::RwLock;
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let named = |p: &str| Incarnation::from(Some(p.to_string()));
+        let daemon = runtime.block_on(async { RestartingDaemon::spawn("process-b") });
+        let controller = Arc::new(
+            EmbeddedPaneController::new(daemon.path.clone(), runtime.handle().clone())
+                .with_protocol_gate(),
+        );
+        let pane = controller.create_pane(Some("cat"), None).unwrap();
+        let pc: Arc<dyn PaneController> = controller.clone();
+        let mut tab_manager = TabManager::new(pc.clone());
+        let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+        let mut ui = default_ui();
+        let mut notice = RestartNotice::default();
+        notice.follow_auto(
+            "process-a",
+            format!(
+                "{}: alpha.",
+                crate::interrupted_work::AUTO_RESTORE_CONVERSATIONS
+            ),
+        );
+        ui.restart_notice = Some(notice);
+        {
+            let mut st = state.blocking_write();
+            st.learn_stream_incarnation(named("process-a"));
+            st.learn_stream_incarnation(named("process-b"));
+            st.sessions.insert(
+                "beta-card".into(),
+                restart_card("beta-card", Some(&pane), "beta", "process-b"),
+            );
+        }
+        let before = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        assert!(
+            before.contains("alpha") && before.contains("beta"),
+            "control: alpha's unread notice and running beta are visible:\n{before}"
+        );
+        daemon.restart_as("process-c");
+        controller.mark_pane_lost_for_test(&pane, PaneLostReason::DeckRestarted);
+        // The real pane-loss path precedes the independent stream update.
+        process_restart_drops(&state, &*pc, &mut tab_manager, &mut ui);
+        let footer = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        restart_press(plain('a'), &mut ui, &*pc, &state, &mut tab_manager);
+        let overlay = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        restart_press(plain('c'), &mut ui, &*pc, &state, &mut tab_manager);
+        let dismissed = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        state
+            .blocking_write()
+            .learn_stream_incarnation(named("process-c"));
+        process_restart_drops(&state, &*pc, &mut tab_manager, &mut ui);
+        let caught_up = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        assert!(
+            footer.contains("beta")
+                && overlay.contains("beta")
+                && dismissed.contains("beta")
+                && caught_up.contains("beta"),
+            "pane-first restart detection must keep beta visible and preserve it across the first c; footer:\n{footer}\nopened notice:\n{overlay}\nafter first c:\n{dismissed}\nafter stream catch-up:\n{caught_up}"
+        );
+    }
+
+    /// Scenario: Beta stops in the B-to-C restart and gamma stops in C-to-D, with both drops queued before one render. D's automatic result for gamma must leave beta visibly stopped, and the first dismiss key must preserve beta after clearing the automatic results.
+    #[spec("journal/restore/173")]
+    #[test]
+    fn journal_restore_173_queued_restarts_preserve_each_stopped_agents_notice() {
+        use crate::daemon_client::Incarnation;
+        use tokio::sync::RwLock;
+
+        let named = |p: &str| Incarnation::from(Some(p.to_string()));
+        let state: SharedState = Arc::new(RwLock::new(AppState::default()));
+        let pc: Arc<dyn PaneController> = Arc::new(CapturingPaneController::new());
+        let mut tab_manager = TabManager::new(pc.clone());
+        let mut ui = default_ui();
+        let mut notice = RestartNotice::default();
+        notice.follow_auto(
+            "process-a",
+            format!(
+                "{}: alpha.",
+                crate::interrupted_work::AUTO_RESTORE_CONVERSATIONS
+            ),
+        );
+        ui.restart_notice = Some(notice);
+        {
+            let mut st = state.blocking_write();
+            st.learn_stream_incarnation(named("process-b"));
+            st.sessions.insert(
+                "beta-card".into(),
+                restart_card("beta-card", None, "beta", "process-b"),
+            );
+            st.learn_stream_incarnation(named("process-c"));
+            st.sessions.insert(
+                "gamma-card".into(),
+                restart_card("gamma-card", None, "gamma", "process-c"),
+            );
+            st.learn_stream_incarnation(named("process-d"));
+        }
+        process_restart_drops(&state, &*pc, &mut tab_manager, &mut ui);
+        let stopped = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        assert!(
+            stopped.contains("beta") && stopped.contains("gamma"),
+            "control: both queued restarts name their stopped agents:\n{stopped}"
+        );
+        ui.restart_notice.as_mut().unwrap().follow_auto(
+            "process-d",
+            format!(
+                "{}: gamma.",
+                crate::interrupted_work::AUTO_RESTORE_CONVERSATIONS
+            ),
+        );
+        let footer = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        restart_press(plain('a'), &mut ui, &*pc, &state, &mut tab_manager);
+        let overlay = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        restart_press(plain('c'), &mut ui, &*pc, &state, &mut tab_manager);
+        let dismissed = restart_frame_rows(&state.blocking_read(), &mut ui).join("\n");
+        assert!(
+            footer.contains("beta") && overlay.contains("beta") && dismissed.contains("beta"),
+            "D's automatic result must not hide beta from the earlier B-to-C restart or erase it on the first c; footer:\n{footer}\nopened notice:\n{overlay}\nafter first c:\n{dismissed}"
+        );
+    }
+
     /// Scenario: Process B's automatic restore of alpha remains unread while beta runs, then a restart with automatic restore off stops beta under process C. The footer and opened notice must name beta beside alpha's earlier result, and dismissing the older result must leave the later stopped-agent notice readable.
     #[spec("journal/restore/164")]
     #[test]
