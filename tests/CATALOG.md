@@ -1914,6 +1914,54 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** a start deciding several runs at once (the clients' unit tests cover that meaning), or an older daemon without the field.
 - **Platform coverage:** mac+linux.
 
+##### journal/restore/183 — A post-fork PTY setup failure cannot admit the surviving worker.
+
+- **Layer:** L1 real registry spawn, test-only post-fork writer failure and socket peer classification, fast tier (`src/agent_pty.rs`).
+- **Agent:** synthetic Python PTY leader and identity-free same-session worker; no credential.
+- **Asserts:** ChildGuard reaps the leader after the writer fault, but the worker outside the daemon tree stays refused; an outside person remains accepted (N1).
+- **Does not assert:** real descriptor exhaustion, verb handlers or a worker deliberately calling setsid.
+- **Platform coverage:** Linux; an outside subreaper adopts and reaps the worker.
+
+##### journal/restore/184 — A classification snapshot predating the pane record cannot admit an orphan.
+
+- **Layer:** L1 real registry spawn and socket peer classification, with test-only pauses before the record and after the classification snapshot (`src/agent_pty.rs`).
+- **Agent:** synthetic Python leader and identity-free same-session worker; no credential.
+- **Asserts:** classification copies the registry before the leader is recorded; after the leader exits, publishes and is reaped, the resumed request still refuses the orphan. A fresh request refuses it and an outside person remains accepted (N1).
+- **Does not assert:** arbitrary scheduler interleavings beyond the controlled handoff or the person-only verb handlers.
+- **Platform coverage:** Linux; the worker's supervisor is outside the daemon tree.
+
+##### journal/restore/185 — A fork during a process listing cannot erase a living pane session.
+
+- **Layer:** L1 real closed registry and kernel socket-peer classification, with a pause after the real pid snapshot (`src/agent_pty.rs`, `src/platform/proc/mod.rs`).
+- **Agent:** synthetic Python leader, worker W and same-session successor W2; no credential.
+- **Asserts:** the pid snapshot includes W and omits W2; W forks W2 and exits before its session is queried. An outside person's classification must not permanently retire that session: W2's subsequent identity-free connection stays refused, and the person stays accepted (N1).
+- **Does not assert:** a complete atomic OS process listing or deliberately escaped sessions.
+- **Platform coverage:** Linux, with an outside subreaper for fixture cleanup.
+
+##### journal/restore/186 — A person's reused session stays refused after an unobserved generation (accepted residual).
+
+- **Layer:** L1 registry classification with test-only process-table observations (`src/agent_pty.rs`, `src/platform/proc/mod.rs`).
+- **Agent:** none; injected pid/session generations.
+- **Asserts:** with a retained pane entry holding a known start time, an outside person's child stays refused after the old session ended and its numeric pid/SID was reused by a new leader that has also been reaped. This pins an accepted residual: the deck sees the same facts as 183's orphaned pane worker (a same-session process whose leader is gone), and the maintainer decided on 2026-12-03 that an orphan must never pass as a person, so a person refused here is the cost.
+- **Does not assert:** forced kernel pid reuse; the unobserved generation is an injected premise.
+- **Platform coverage:** Unix registry test module (mac+linux), using an injected process table.
+
+##### journal/restore/187 — With an unreadable retained start time, a reused session's reaped holder is refused and its live holder accepted.
+
+- **Layer:** L1 registry classification with test-only process-table observations (`src/agent_pty.rs`, `src/platform/proc/mod.rs`).
+- **Agent:** none; injected pid/session generations.
+- **Asserts:** the same unobserved session-reuse case as 186, with the original pane's recorded start time None: after the replacement person's leader is reaped the child stays refused, the accepted residual with the same facts as 183's orphan (maintainer's decision, 2026-12-03); while that leader lives the child is accepted.
+- **Does not assert:** a real unreadable process or actual kernel pid reuse.
+- **Platform coverage:** Unix registry test module (mac+linux), using an injected process table.
+
+##### journal/restore/188 — macOS can identify an exited, unreaped pane leader.
+
+- **Layer:** fast in-module process lookup test (`src/platform/proc/unix.rs`).
+- **Agent:** synthetic shell child; no credential.
+- **Asserts:** after waitid observes exit with WNOWAIT, parent_pid_of and process_start_of still return the live child's original parent and start time, then the fixture reaps it.
+- **Does not assert:** a full orphan socket request or Linux behavior.
+- **Platform coverage:** macOS only; Linux cannot execute this test.
+
 ##### journal/compat/001 — Lines of a newer schema or an unknown kind are skipped and kept.
 - **Layer:** L2 headless `daemon serve`, lane 1 (`tests/e2e_work_journal.rs`), on a state directory planted before it starts.
 - **Agent:** none.
