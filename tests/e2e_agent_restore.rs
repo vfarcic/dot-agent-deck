@@ -2778,24 +2778,39 @@ fn journal_restore_134_bare_agent_name_has_no_warning_on_the_attached_card() {
     launch_warning_card(Decks::command, false);
 }
 
-/// Scenario: Start a plain shell pane (command `sh`, no agent) whose startup file runs a scripted Claude by its absolute path, then attach the TUI. The agent reports to the deck, but its card shows no launcher warning and its record carries none, since the docs say a plain shell is not warned.
+/// Scenario: Start a plain shell pane whose startup file runs a scripted Claude by absolute path, then attach the TUI. Its card stays unwarned, but the forecast promises no conversation return, Stop refuses, and automatic restart leaves its work listed without claiming a restore slot.
 #[spec("journal/restore/150")]
 #[test]
 fn journal_restore_150_an_agent_run_in_a_plain_shell_is_not_warned() {
-    let decks = Decks::start();
+    plain_shell_conversation_is_not_restored(false);
+}
+
+/// Scenario: Run a scripted Claude by name inside a plain shell and attach the TUI. Its unwarned card must not imply a conversation return: the forecast refuses that promise, Stop counts it, and automatic restart leaves it listed without a restore slot.
+#[spec("journal/restore/150")]
+#[test]
+fn journal_restore_150_a_by_name_agent_in_a_plain_shell_gets_no_restore_promise() {
+    plain_shell_conversation_is_not_restored(true);
+}
+
+fn plain_shell_conversation_is_not_restored(by_name: bool) {
+    let mut decks = Decks::start();
+    decks.restart_auto(&[]);
+    decks.auto_status("settled");
     let name = "plain-shell-150";
     // An interactive `sh` reads the file `ENV` names as it starts, as if the
     // person had typed its line at the prompt.
     let startup = decks.root.join("plain-shell-startup.sh");
+    let command = if by_name {
+        "exec claude --model restore-synthetic".to_string()
+    } else {
+        format!(
+            "exec '{}' --model restore-synthetic",
+            decks.bin.join("claude").display()
+        )
+    };
     std::fs::write(
         &startup,
-        format!(
-            "{}\n",
-            common::capability_export_command(&format!(
-                "exec '{}' --model restore-synthetic",
-                decks.bin.join("claude").display()
-            ))
-        ),
+        format!("{}\n", common::capability_export_command(&command)),
     )
     .unwrap();
     let reply = inbox::attach(
@@ -2826,6 +2841,103 @@ fn journal_restore_150_an_agent_run_in_a_plain_shell_is_not_warned() {
         .find(|r| r.pane_id_env.as_deref() == Some(name))
         .expect("the plain shell pane is registered");
     assert_eq!(record.restore_warning, None, "{record:?}");
+
+    let id = string(&reply, "id");
+    let attempt = string(&decks.attempt(&id), "attempt");
+    let out = decks.person(&["daemon", "forecast", "--json"]);
+    exit(&out, 0);
+    let forecast: Value = serde_json::from_slice(&out.stdout).unwrap();
+    let comes_back = forecast["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|agent| agent["id"] == id)
+        .expect("the shell-hosted agent is forecast")["comes_back"]
+        .clone();
+    let stopped = inbox::attach(&decks.live, json!({"op":"stop-daemon", "force":false}));
+    // Collect the planner outcome even on the regressed path where Stop
+    // wrongly accepts; that path has already stopped this fixture's daemon.
+    if stopped["ok"] == true {
+        assert!(decks.live.wait_for_exit(common::child_boot_budget()));
+        start_after_stop(&mut decks, &[]);
+    } else {
+        decks.restart_auto(&[]);
+    }
+    let status = decks.auto_status("settled");
+    let listed = decks.list()["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|item| {
+            item["agents"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|a| a["attempt"] == attempt)
+        });
+    let claimed = status["claimed"]
+        .as_array()
+        .unwrap()
+        .contains(&json!(attempt));
+    assert_eq!(
+        json!({"comes_back":comes_back, "stop_ok":stopped["ok"], "claimed":claimed, "listed":listed}),
+        json!({"comes_back":{"kind":"none", "reason":"default-shell"}, "stop_ok":false, "claimed":false, "listed":true}),
+        "an agent run in a plain shell has no replayable agent launch (by_name={by_name}); Stop: {stopped}; automatic restore: {status}"
+    );
+}
+
+/// Scenario: Forecast two non-resumable synthetic Devin agents, one carrying a stale previous launch's warning, then restart automatically. For each, the forecast's promise to start over must agree with whether startup claims and starts it; the ordinary unwarned agent is the control.
+#[spec("journal/restore/149")]
+#[test]
+fn journal_restore_149_a_stale_warning_keeps_forecast_and_plan_in_agreement() {
+    let mut decks = Decks::start();
+    decks.restart_auto(&[]);
+    decks.auto_status("settled");
+    let mut cases = Vec::new();
+    for (name, warned) in [("devin-control-149", false), ("devin-stale-149", true)] {
+        let original = decks.start_pane_with(name, &decks.folder(name), &decks.command());
+        let id = string(&original, "agent");
+        let attempt = string(&decks.attempt(&id), "attempt");
+        cannot_resume(&decks, &attempt);
+        edit_launch(&decks, &attempt, |record| {
+            record["outside_launcher"] = json!(warned)
+        });
+        cases.push((id, attempt, warned));
+    }
+    let out = decks.person(&["daemon", "forecast", "--json"]);
+    exit(&out, 0);
+    let forecast: Value = serde_json::from_slice(&out.stdout).unwrap();
+    decks.restart_auto(&[]);
+    let status = decks.auto_status("settled");
+    for (id, attempt, warned) in cases {
+        let comes_back = &forecast["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|agent| agent["id"] == id)
+            .expect("the running agent is forecast")["comes_back"];
+        let claimed = status["claimed"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(attempt));
+        let started_over = status["outcomes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|outcome| outcome["attempt"] == attempt && outcome["outcome"] == "started_over");
+        let promised = comes_back["kind"] == "start_over";
+        if !warned {
+            assert!(
+                promised && claimed && started_over,
+                "control: an unwarned Devin starts over: {forecast}; {status}"
+            );
+        }
+        assert_eq!(
+            (promised, promised),
+            (claimed, started_over),
+            "a non-resumable agent's forecast and automatic plan must agree (stale_warning={warned}): {forecast}; {status}"
+        );
+    }
 }
 
 fn assert_launch_warning_surfaces(

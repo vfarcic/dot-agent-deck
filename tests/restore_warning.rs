@@ -58,18 +58,32 @@ fn successive_pi_launches(first_shimmed: bool) {
                 Some(shimmed),
                 LaunchBoundary::of(&shutdown),
             );
+            assert_eq!(
+                check.warning(),
+                (!shimmed).then_some(OUTSIDE_LAUNCHER_REASON),
+                "Pi's shutdown report does not end its warning"
+            );
+            // Devin reports no resumable conversation. This is the next
+            // agent in the same untyped launcher pane, not a Pi SessionEnd.
+            let devin = report("devin", "launcher-pane", "idle");
+            check.observe(None, &AgentType::Devin, None, LaunchBoundary::of(&devin));
+            assert_eq!(
+                check.warning(),
+                None,
+                "Devin cannot resume, so Pi's previous-launch warning must leave its card"
+            );
         }
     }
 }
 
-/// Scenario: A shell runs Pi by name, Pi reports its start and shutdown as finished/Idle, then the shell runs Pi by absolute path with a new session. The second launch must show the launcher warning.
+/// Scenario: A shell runs Pi by name, Pi reports its start and shutdown as finished/Idle, then Devin reports in that pane before Pi runs by absolute path with a new session. Devin stays unwarned, and the final Pi launch must show its own launcher warning.
 #[spec("journal/restore/138")]
 #[test]
 fn journal_restore_138_pi_by_name_then_absolute_path_warns() {
     successive_pi_launches(true);
 }
 
-/// Scenario: A shell runs Pi by absolute path, Pi reports its start and shutdown as finished/Idle, then the shell runs Pi by name with a new session. The second launch must clear the first launch's warning.
+/// Scenario: A shell runs Pi by absolute path, Pi reports its start and shutdown as finished/Idle, then Devin reports in that pane before Pi runs by name with a new session. Devin must clear the previous launch's warning, and the final Pi stays unwarned.
 #[spec("journal/restore/138")]
 #[test]
 fn journal_restore_138_pi_absolute_path_then_by_name_clears_the_warning() {

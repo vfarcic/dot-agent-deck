@@ -1603,8 +1603,8 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 ##### journal/restore/138 — Each agent launch in a persistent shell gets its own warning decision.
 
 - **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`), plus fast-tier launch reducer (`tests/restore_warning.rs`).
-- **Agent:** synthetic Claude, twice in one shell pane, and Pi's actual finished/Idle lifecycle report shapes in the reducer.
-- **Asserts:** absolute-path then by-name clears the warning; by-name then absolute-path adds it. Checks the attached card, the ListAgents record used by fresh clients, and a fresh TUI after each Claude launch; checks the warning reason after successive Pi launches in both orders.
+- **Agent:** synthetic Claude, twice in one shell pane, and Pi's actual finished/Idle lifecycle report shapes with an intervening non-resumable Devin report in the reducer.
+- **Asserts:** absolute-path then by-name clears the warning; by-name then absolute-path adds it. Checks the attached card, the ListAgents record used by fresh clients, and a fresh TUI after each Claude launch; checks the warning reason after successive Pi launches in both orders, and that Devin's intervening report clears Pi's previous warning without needing a Pi SessionEnd.
 - **Does not assert:** real-agent exit behavior or old-generation hook rejection.
 - **Platform coverage:** mac+linux (Unix).
 
@@ -1664,11 +1664,11 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** thread scheduling, hook attestation or attached-client event ordering; it orders the two persistence calls deterministically.
 - **Platform coverage:** mac+linux (Unix).
 
-##### journal/restore/146 — A launcher-warned candidate takes no slot of startup's restore limit.
+##### journal/restore/146 — A launcher's warning and forecast agree on startup slot use.
 
 - **Layer:** in-process state integration, fast tier (`tests/restore_forecast.rs`).
-- **Agent:** 65 synthetic journalled standalone Claude conversations; no process spawned.
-- **Asserts:** once the first of 65 startup candidates is marked `outside-launcher`, it forecasts no return for that reason and the other 64 forecast a conversation return, matching the startup planner, which leaves a warned agent out and spends no slot on it. An unwarned 65-candidate batch, all `auto-too-many`, is the positive control.
+- **Agent:** 65 synthetic journalled standalone candidates, with Claude conversations and a non-resumable Devin variant; no process spawned.
+- **Asserts:** once the first of 65 Claude startup candidates is marked `outside-launcher`, it forecasts no return for that reason and the other 64 forecast a conversation return. For a Devin carrying a previous launch's warning, its individual forecast determines whether the other 64 conversations fit: a promised start over consumes a slot, while a refusal leaves room. An unwarned 65-candidate batch, all `auto-too-many`, is the positive control.
 - **Does not assert:** which agents startup actually restores (`journal/restore/149` does).
 - **Platform coverage:** mac+linux (Unix).
 
@@ -1696,20 +1696,20 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** which agents automatic startup selects or actually restores; the reboot rule; real agent execution, daemon startup or client rendering.
 - **Platform coverage:** mac+linux (Unix).
 
-##### journal/restore/149 — Automatic restore leaves a launcher-warned agent listed.
+##### journal/restore/149 — Automatic restore agrees with the launch-warning forecast.
 
 - **Layer:** L2 headless `daemon serve` with the local forecast CLI, lane 1 (`tests/e2e_agent_restore.rs`).
-- **Agent:** synthetic Claude launched by absolute path with a journalled valid conversation.
-- **Asserts:** after the forecast says `outside-launcher`, a restart with automatic restore on starts nothing for the agent, claims no plan slot for it, keeps it listed in Interrupted work, and reports a `not_restored` outcome with reason `outside-launcher`.
-- **Does not assert:** a person's manual Restore of the listed agent or the clients' rendering of the outcome.
+- **Agent:** synthetic Claude launched by absolute path with a journalled valid conversation; synthetic Claude executable with Devin launch records for the non-resumable variant.
+- **Asserts:** after the forecast says `outside-launcher`, a restart with automatic restore on starts nothing for the agent, claims no plan slot for it, keeps it listed in Interrupted work, and reports a `not_restored` outcome with reason `outside-launcher`. A non-resumable agent carrying a previous launch's `outside_launcher` bit is claimed and started over exactly when its forecast promises a start over; an unwarned Devin is the control.
+- **Does not assert:** a person's manual Restore of the listed agent, the clients' rendering of the outcome or native Pi-to-Devin hook delivery; the stale persisted record is planted explicitly, while `journal/restore/138` covers the launch transition.
 - **Platform coverage:** mac+linux (Unix).
 
 ##### journal/restore/150 — An agent run in a plain shell pane is not warned.
 
 - **Layer:** L2 PTY-attached TUI, lane 1 (`tests/e2e_agent_restore.rs`).
-- **Agent:** synthetic Claude run by absolute path from the startup file of a pane started as `sh` with no agent type.
-- **Asserts:** the agent reports its conversation, yet the attached card shows no launcher warning and the fresh-client agent record carries no `restore_warning`.
-- **Does not assert:** the desktop's rendering or what a restart does with the pane.
+- **Agent:** synthetic Claude run by absolute path or by name from the startup file of a pane started as `sh` with no agent type.
+- **Asserts:** the agent reports its conversation, yet the attached card shows no launcher warning and the fresh-client agent record carries no `restore_warning`; the forecast says `default-shell`, non-forced Stop refuses, and automatic restart leaves the work listed without claiming a restore slot.
+- **Does not assert:** the desktop's rendering or a person's manual restart of the shell.
 - **Platform coverage:** mac+linux (Unix).
 
 #### journal/compat

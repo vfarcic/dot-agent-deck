@@ -363,6 +363,74 @@ fn journal_restore_146_a_warned_agent_takes_no_startup_slot() {
     );
 }
 
+/// Scenario: Forecast a non-resumable Devin with a previous launch's warning alongside 64 resumable conversations. Its individual forecast determines whether it uses a startup slot: a promised start over must push the batch over the limit, while a refusal must leave room for all 64 conversations.
+#[spec("journal/restore/146")]
+#[test]
+fn journal_restore_146_a_stale_non_resumable_warning_counts_slots_as_forecast() {
+    let fixture = Fixture::new();
+    let attempts: Vec<_> = (1..=MAX_AUTO_RESTORE as u64 + 1)
+        .map(|agent| fixture.add_agent(agent))
+        .collect();
+    fixture.journal().flush();
+    let read = fixture.journal().read().unwrap();
+    let mut launches = launch_records::read_all_with_stats(fixture.root.path()).unwrap();
+    let first = launches
+        .records
+        .iter_mut()
+        .find(|r| r.attempt == attempts[0])
+        .unwrap();
+    first.agent_type = Some(AgentType::Devin);
+    first.command = Some("devin".into());
+    let predict = |launches: &launch_records::LaunchRead, count| {
+        auto_restore::forecast_batch(
+            &ForecastBasis {
+                read: Some(&read),
+                launches: Some(launches),
+                switch: Switch::On,
+                store_complete: true,
+                reports_complete: true,
+            },
+            &attempts[..count],
+        )
+    };
+    assert_eq!(
+        predict(&launches, 1),
+        vec![ComesBack::start_over(RestoreReason::AgentCannotResume)],
+        "control: Devin can start over"
+    );
+    assert_eq!(
+        predict(&launches, attempts.len()),
+        vec![ComesBack::none(RestoreReason::AutoTooMany); MAX_AUTO_RESTORE + 1],
+        "control: an ordinary start over consumes a slot"
+    );
+    launches
+        .records
+        .iter_mut()
+        .find(|r| r.attempt == attempts[0])
+        .unwrap()
+        .outside_launcher = true;
+    let single = predict(&launches, 1)[0];
+    let batch = predict(&launches, attempts.len());
+    if single.kind == dot_agent_deck::interrupted_work::ComesBackKind::StartOver {
+        assert_eq!(
+            batch,
+            vec![ComesBack::none(RestoreReason::AutoTooMany); MAX_AUTO_RESTORE + 1],
+            "a promised start over uses a slot"
+        );
+    } else {
+        assert_eq!(
+            single.kind,
+            dot_agent_deck::interrupted_work::ComesBackKind::None
+        );
+        assert_eq!(batch[0], single);
+        assert_eq!(
+            &batch[1..],
+            vec![ComesBack::conversation(); MAX_AUTO_RESTORE],
+            "a refused stale-warning candidate takes no slot"
+        );
+    }
+}
+
 /// Scenario: Forecast 65 standalone agents, with a non-resumable Devin created first and 64 resumable conversations after it. Removing Devin's old process identity must leave it forecast as unknown without promising that the last conversation returns, because automatic startup still spends a slot on Devin.
 #[spec("journal/restore/148")]
 #[test]
