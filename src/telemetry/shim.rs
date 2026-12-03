@@ -2484,6 +2484,8 @@ mod tests {
 
         let own = f.telemetry.join("own-agy.log");
         std::fs::write(&own, "a line of an earlier run\n").unwrap();
+        // Owner-only whatever the umask: a group-writable log is refused.
+        std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o600)).unwrap();
         let own_text = own.to_str().unwrap();
         let attached = format!("-log-file={own_text}");
         for (token, args) in [
@@ -2652,6 +2654,8 @@ mod tests {
             ("two lines", |dir| {
                 let odd = dir.join("odd\nname.log");
                 std::fs::write(&odd, "kept\n").unwrap();
+                // Owner-only whatever the umask, so only its name refuses it.
+                std::fs::set_permissions(&odd, std::fs::Permissions::from_mode(0o600)).unwrap();
                 odd
             }),
         ];
