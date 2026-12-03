@@ -584,6 +584,12 @@ fn scan_gh_stderr_on_success_stays_out_of_the_parsed_values() {
 /// CI-checks step tolerates a failed capture and then reads it under `set -u`,
 /// which would otherwise end the scan before `SUCCESS` (Qodo's and Greptile's
 /// finding on #2655).
+///
+/// The `mktemp` failure is simulated with a stand-in `mktemp` function, not
+/// with an unusable `TMPDIR`: macOS's bare `mktemp` takes its directory from
+/// `confstr(_CS_DARWIN_USER_TEMP_DIR)` and reads `TMPDIR` only when that call
+/// fails (`shell_cmds/mktemp/mktemp.c`), so a bad `TMPDIR` made the case pass
+/// on Linux and fail on `build-macos` (`main`'s runs after #2655).
 #[test]
 fn capture_keeps_stderr_out_of_the_value() {
     if !tool_present("bash") {
@@ -600,8 +606,11 @@ capture v ok; rc=$?
 printf 'ok rc=%s value=[%s] err_has_hint=%s\n' "$rc" "$v" "$([ "$CAPTURE_ERR" = "$HINT" ] && echo yes || echo no)"
 capture w bad; rc=$?
 printf 'bad rc=%s value=[%s] err=[%s]\n' "$rc" "$w" "$CAPTURE_ERR"
-TMPDIR=/nonexistent/capture-probe capture u ok 2>/dev/null; rc=$?
-printf 'no-tmp rc=%s value=[%s] err=[%s]\n' "$rc" "$u" "$CAPTURE_ERR"
+(
+  mktemp() { echo 'mktemp: mkstemp failed: No space left on device' >&2; return 1; }
+  capture u ok 2>/dev/null; rc=$?
+  printf 'no-tmp rc=%s value=[%s] err=[%s]\n' "$rc" "$u" "$CAPTURE_ERR"
+)
 "#;
 
     let out = Command::new("bash")
