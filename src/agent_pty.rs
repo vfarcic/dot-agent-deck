@@ -1613,25 +1613,59 @@ impl Drop for PtyGuard {
 /// session's id stays out of reuse while any member of the session lives
 /// (Linux frees a pid only once no process, group or session uses it; XNU
 /// skips a pid that is a live group or session id). It is dropped once
-/// another process is seen holding the pid, or the pid is free and the
-/// session has no members left, after which nothing can carry the session.
+/// another process is seen holding the pid, or once two listings of every
+/// process, the second begun after the first ended, each found the pid free
+/// and no process in the session, with no listed process vanishing before
+/// its session was read (round-4 re-audit C: one listing is not atomic, and
+/// a member that forks and exits while it is read can make a live session
+/// look empty).
+///
+/// Recorded by `spawn_with_dir` the moment the fork returns, before any step
+/// that can fail and reap the child (round-4 re-audit A).
 #[derive(Default)]
 struct PaneForks {
-    /// Leader pid → its start time as the fork returned
+    /// Leader pid → what is known of that fork.
+    sessions: HashMap<u32, PaneFork>,
+    /// Forks recorded so far: each entry's [`PaneFork::fork`].
+    forks: u64,
+    /// Listings begun so far: each copy taken for one is numbered by it.
+    scans: u64,
+}
+
+/// One pane leader [`PaneForks`] keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct PaneFork {
+    /// Its start time as the fork returned
     /// ([`crate::platform::proc::process_start_of`]), `None` where it could
     /// not be read.
-    sessions: HashMap<u32, Option<u64>>,
+    started: Option<u64>,
+    /// Which recording this is, so a check of one fork never retires a
+    /// later fork given the same pid.
+    fork: u64,
+    /// Set by a listing that found the session empty: the number the next
+    /// listing to begin would take then. A second listing numbered at or
+    /// above it that also finds it empty retires the entry; one that finds a
+    /// member clears it.
+    empty_since: Option<u64>,
 }
 
 impl PaneForks {
     /// The fork returned this child, before anything can reap it.
     fn record(forks: &Mutex<PaneForks>, pid: Option<u32>, started: Option<u64>) {
         if let Some(pid) = pid {
-            forks
+            let mut forks = forks
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .sessions
-                .insert(pid, started);
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            forks.forks += 1;
+            let fork = forks.forks;
+            forks.sessions.insert(
+                pid,
+                PaneFork {
+                    started,
+                    fork,
+                    empty_since: None,
+                },
+            );
         }
     }
 }
@@ -1646,7 +1680,7 @@ type SpawnDir<'a> = Option<&'a std::convert::Infallible>;
 
 /// Spawn a new PTY-attached child process.
 pub fn spawn(opts: SpawnOptions<'_>) -> Result<AgentPty, AgentPtyError> {
-    spawn_with_dir(opts, None)
+    spawn_with_dir(opts, None, None)
 }
 
 /// [`spawn`], with the child started in `dir` — the project directory a prepared
@@ -1705,7 +1739,7 @@ pub fn spawn_in(
     opts: SpawnOptions<'_>,
     dir: &crate::project_resolve::VerifiedProjectDir,
 ) -> Result<AgentPty, AgentPtyError> {
-    spawn_with_dir(opts, Some(dir))
+    spawn_with_dir(opts, Some(dir), None)
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -2021,9 +2055,12 @@ fn linux_fd_cwd(
     }
 }
 
+/// `forks`, when given, records the child's session the moment the fork
+/// returns ([`PaneForks`]), before any later step here can fail and reap it.
 fn spawn_with_dir(
     opts: SpawnOptions<'_>,
     verified_dir: SpawnDir<'_>,
+    forks: Option<&Mutex<PaneForks>>,
 ) -> Result<AgentPty, AgentPtyError> {
     // Mirror the `resize` bounds at spawn time: reject 0 rows/cols and clamp
     // oversized values down to [`PTY_RESIZE_DIM_MAX`]. Without this, a same-uid
@@ -2373,6 +2410,21 @@ fn spawn_with_dir(
         .slave
         .spawn_command(cmd)
         .map_err(|e| AgentPtyError::Spawn(e.to_string()))?;
+    // PRD #1790 (round-4 re-audit A): the pane's session is recorded from
+    // here on, on every path out of this function, an error below included:
+    // a failure after this point reaps the child through `ChildGuard`, and a
+    // same-session member it forked first must still be recognised. Until
+    // this line the child cannot have been reaped, so a member of its
+    // session is recognised by its leader still being the daemon's child
+    // ([`crate::request_origin::classify_with`]).
+    if let Some(forks) = forks {
+        let pid = child.process_id();
+        PaneForks::record(
+            forks,
+            pid,
+            pid.and_then(crate::platform::proc::process_start_of),
+        );
+    }
     ForkWatch::note(child.process_id());
     let (launch_dir, launch_dir_moved_from) = if pathname_start {
         confirm_launch_dir(launch_dir, launch_identity, child.process_id())
@@ -16632,17 +16684,13 @@ impl AgentPtyRegistry {
                 let _ = release.recv();
             }
         }
-        let guard = PtyGuard::new(spawn_with_dir(opts, dir)?);
+        // PRD #1790 (round-4 re-audit A): the fork records the pane's
+        // session itself ([`PaneForks`]), whatever happens after it.
+        let guard = PtyGuard::new(spawn_with_dir(opts, dir, Some(&self.pane_forks))?);
         let child_pid = guard.pty.as_ref().and_then(|pty| pty.child.process_id());
         // PRD #1666 part 3, round 5-wake: before anything can reap the child,
         // so the pid is still its own, and outside the registry lock.
         let child_started = child_pid.and_then(crate::platform::proc::process_start_of);
-        // PRD #1790 (audit B1, round 4): the pane's session is recorded from
-        // here on, whatever happens to its record. Before this line the
-        // child cannot have been reaped, so a member of its session is
-        // recognised by its leader still being the daemon's child
-        // ([`crate::request_origin::classify_with`]).
-        PaneForks::record(&self.pane_forks, child_pid, child_started);
         #[cfg(test)]
         {
             let pause = self.publish_pause.lock().unwrap().take();
@@ -20198,16 +20246,20 @@ impl AgentPtyRegistry {
                     Some((pid, None, false))
                 }))
                 .collect();
-            let forked: Vec<(u32, Option<u64>)> = self
+            let mut forks = self
                 .pane_forks
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let scan = forks.scans;
+            forks.scans += 1;
+            let forked: Vec<(u32, PaneFork)> = forks
                 .sessions
                 .iter()
-                .map(|(pid, started)| (*pid, *started))
+                .map(|(pid, fork)| (*pid, *fork))
                 .collect();
-            (records, forked)
+            (records, (scan, forked))
         };
+        let (scan, forked) = forked;
         #[cfg(test)]
         if let Some(hook) = AFTER_ORIGIN_SNAPSHOT.with(|hook| hook.borrow_mut().take()) {
             hook();
@@ -20248,48 +20300,86 @@ impl AgentPtyRegistry {
         // forked, published or not, its record removed or not ([`PaneForks`]).
         // Matched as a session only: the session's members are what a
         // missing record would otherwise hide.
-        let mut retired = Vec::new();
+        enum Seen {
+            /// Another process holds the pid: the session emptied before the
+            /// pid could be reissued, so nothing carries it any more.
+            Reissued,
+            /// The pid is free and one listing found no process in the
+            /// session.
+            Empty,
+            /// The pid is free and the session has a process, or that could
+            /// not be read.
+            Occupied,
+        }
+        let mut seen = Vec::new();
         // One listing for every retained session whose leader is gone, read
         // only when there is one.
         let mut occupied: Option<Option<HashSet<u32>>> = None;
-        for (pid, started) in forked {
-            match (crate::platform::proc::probe_process_held(pid), started) {
+        for (pid, fork) in forked {
+            match (crate::platform::proc::probe_process_held(pid), fork.started) {
                 // The leader itself, running or waiting to be reaped.
                 (ProcessProbe::Started(now), Some(then)) if now == then => {
                     panes.ended.insert(pid);
                 }
-                // Another process holds the pid: the session emptied before
-                // it could be reissued, so no member is left to carry it.
-                (ProcessProbe::Started(_), Some(_)) => retired.push((pid, started)),
-                // Free: kept while the session has members, and while that
-                // cannot be read (fail closed).
+                (ProcessProbe::Started(_), Some(_)) => seen.push((pid, fork, Seen::Reissued)),
+                // Round-4 re-audit D: a held pid whose fork's start time was
+                // never read cannot be told to be the leader's, and is not
+                // matched: while it is the leader, unreaped, the leader's
+                // parent is the daemon, which `classify_with` matches its
+                // session by. Kept, so it is matched once the pid is free.
+                (ProcessProbe::Started(_), None) => {}
+                // Free: matched while the session has members, and while that
+                // cannot be read (fail closed). An empty listing is matched
+                // too: only a second one retires the entry.
                 (ProcessProbe::Absent, _) => {
                     let occupied =
                         occupied.get_or_insert_with(crate::platform::proc::sessions_with_members);
-                    if occupied
+                    let empty = occupied
                         .as_ref()
-                        .is_some_and(|sessions| !sessions.contains(&pid))
-                    {
-                        retired.push((pid, started));
-                    } else {
-                        panes.ended.insert(pid);
-                    }
+                        .is_some_and(|sessions| !sessions.contains(&pid));
+                    panes.ended.insert(pid);
+                    seen.push((pid, fork, if empty { Seen::Empty } else { Seen::Occupied }));
                 }
                 // Cannot be told apart from a reissue: still matched as a
                 // session, which refuses at worst (fail closed).
-                (ProcessProbe::Started(_) | ProcessProbe::Exited | ProcessProbe::Unknown, _) => {
+                (ProcessProbe::Exited | ProcessProbe::Unknown, _) => {
                     panes.ended.insert(pid);
                 }
             }
         }
-        if !retired.is_empty() {
+        if !seen.is_empty() {
             let mut forks = self
                 .pane_forks
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            // Only the entry probed: a pane forked since may hold the pid.
-            for (pid, started) in retired {
-                if forks.sessions.get(&pid) == Some(&started) {
+            let next_scan = forks.scans;
+            for (pid, probed, seen) in seen {
+                // Only the fork probed: a pane forked since may hold the pid.
+                let Some(entry) = forks.sessions.get_mut(&pid) else {
+                    continue;
+                };
+                if entry.fork != probed.fork {
+                    continue;
+                }
+                let retire = match seen {
+                    Seen::Reissued => true,
+                    // Round-4 re-audit C: never on one listing alone. A
+                    // second, begun after the first that found it empty had
+                    // ended, retires it.
+                    Seen::Empty => match entry.empty_since {
+                        Some(since) if scan >= since => true,
+                        Some(_) => false,
+                        None => {
+                            entry.empty_since = Some(next_scan);
+                            false
+                        }
+                    },
+                    Seen::Occupied => {
+                        entry.empty_since = None;
+                        false
+                    }
+                };
+                if retire {
                     forks.sessions.remove(&pid);
                 }
             }

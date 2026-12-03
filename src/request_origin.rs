@@ -65,14 +65,34 @@
 //!   still the daemon, so a session whose leader is the daemon's child is a
 //!   pane's. This holds from the fork, before the registry has the leader's
 //!   pid at all;
-//! - from the moment the fork returns, the registry keeps the leader's pid
+//! - from the moment the fork returns, before any later step of the spawn
+//!   can fail and reap the leader, the registry keeps the leader's pid
 //!   ([`PaneProcesses::ended`], `AgentPtyRegistry`'s `PaneForks`), through
-//!   publication, close, respawn and a retried close, whether or not a
-//!   record still names the pane, until the pid is seen held by another
-//!   process or the session has no members left. "No members" is read from
-//!   one listing of every process, which is not atomic: a member that forks
-//!   and exits exactly while the listing is read can make its session look
-//!   empty. That takes a deliberate race, the same-uid adversary below.
+//!   publication, close, respawn, a retried close and a spawn that failed
+//!   after its fork, whether or not a record still names the pane. It is
+//!   dropped once the pid is seen held by a process with another start
+//!   time, or once two listings of every process, the second begun after
+//!   the first ended, each found the pid free and nothing in the session.
+//!   One listing is not an atomic look: a member that forks and exits while
+//!   it is read can make its session look empty, so a listing in which a
+//!   listed process is gone before its session is read decides nothing, and
+//!   one listing alone never drops a session.
+//!
+//! The registry is copied before the walk reads the process table, so a
+//! leader recorded after the copy and reaped before the walk's reads would
+//! be in neither. [`classify_settled`] copies the registry again after the
+//! walk and keeps a [`Origin::Person`] answer only when the second copy adds
+//! no pane: a leader is recorded before anything can reap it, so one reaped
+//! before the walk read is in the second copy.
+//!
+//! What this gives up (the orchestrator's decision of 2026-12-03, "C wins"):
+//! a session whose leader the registry kept, whose pid was later reissued
+//! to a person's terminal that called `setsid` and exited before any
+//! request was classified, leaving a process of its own in that session,
+//! cannot be told from the pane's: a pane member forked after its leader
+//! was reaped looks the same. Such a process is refused like a pane; a
+//! terminal of the person's own whose session the deck never ran is not
+//! affected.
 //!
 //! The controlling terminal does not answer this: when a session leader
 //! exits the kernel clears the controlling terminal of every member of its
@@ -104,10 +124,9 @@
 //! Linux reads the session with `getsid(2)` and the parent from
 //! `/proc/<pid>/stat`, which still names the parent of an exited, unreaped
 //! process. macOS reads the session with `getsid(2)` and the parent with
-//! `proc_pidinfo`; whether that answers for an exited, unreaped leader is
-//! not established, so there the interval between the fork and the
-//! registry recording the leader's pid rests on daemon ancestry alone,
-//! which a member whose leader exited inside that interval has lost.
+//! `proc_pidinfo`, asked with the `arg` that makes it find an exited,
+//! unreaped process too (`platform::proc::unix`, with the XNU source it
+//! rests on).
 //! Windows has no sessions, so none of the session matching applies: a pane
 //! member whose parent exited reads as the top of its tree and is taken for
 //! a person. The pane's job object, which every process the pane starts
@@ -165,6 +184,18 @@ impl PaneProcesses {
             live: pids.into_iter().collect(),
             ..Self::default()
         }
+    }
+
+    /// Whether every pid `later` names as a pane's, running or ended, this
+    /// names too: a walk judged against `self` matched everything `later`
+    /// would have, the daemon's descendants aside, which both match.
+    fn covers(&self, later: &PaneProcesses) -> bool {
+        later.daemon == self.daemon
+            && later
+                .live
+                .iter()
+                .chain(&later.ended)
+                .all(|pid| self.live.contains(pid) || self.ended.contains(pid))
     }
 
     fn is_pane_session(&self, sid: u32) -> bool {
@@ -243,13 +274,54 @@ pub fn classify_with(peer: Option<u32>, panes: &PaneProcesses, lookups: &Lookups
 }
 
 /// [`classify_with`] for the process on the other end of `stream`, against
-/// the processes `registry` runs in its panes.
+/// the processes `registry` runs in its panes ([`classify_settled`]).
 pub fn of_stream(
     stream: &crate::platform::ipc::IpcStream,
     registry: &crate::agent_pty::AgentPtyRegistry,
 ) -> Origin {
     let peer = crate::platform::peercred::peer_pid(stream).ok();
-    classify_with(peer, &registry.pane_process_ids(), &PLATFORM)
+    classify_settled(peer, || registry.pane_process_ids(), &PLATFORM)
+}
+
+/// How many snapshots [`classify_settled`] takes before it answers
+/// [`Origin::Unknown`].
+const SETTLE_ATTEMPTS: usize = 4;
+
+/// PRD #1790 (round-4 re-audit B): [`classify_with`] against `snapshot()`,
+/// with an [`Origin::Person`] answer kept only when a snapshot taken after
+/// the walk's process-table reads names no pid the one the walk was judged
+/// against did not ([`PaneProcesses::covers`]); otherwise the walk runs
+/// again against the later one, and after [`SETTLE_ATTEMPTS`] snapshots
+/// that each add one the answer is [`Origin::Unknown`].
+///
+/// The snapshot is copied from the registry before the walk reads the
+/// process table, so a pane leader forked before the copy and recorded
+/// after it, then exited and reaped before the walk read its session, would
+/// be in neither: not in the copy, and no longer the daemon's child when its
+/// parent was read. The registry records a leader the moment its fork
+/// returns, before anything can reap it, so a leader reaped before the walk's
+/// reads was recorded before them too, and the snapshot after the walk has
+/// it. A leader not recorded by then was not reaped while the walk read, so
+/// the walk saw it as the daemon's child. Only a [`Origin::Person`] answer is
+/// rechecked: the others already refuse.
+pub fn classify_settled(
+    peer: Option<u32>,
+    mut snapshot: impl FnMut() -> PaneProcesses,
+    lookups: &Lookups,
+) -> Origin {
+    let mut panes = snapshot();
+    for _ in 0..SETTLE_ATTEMPTS {
+        let origin = classify_with(peer, &panes, lookups);
+        if !origin.is_person() {
+            return origin;
+        }
+        let after = snapshot();
+        if panes.covers(&after) {
+            return origin;
+        }
+        panes = after;
+    }
+    Origin::Unknown
 }
 
 #[cfg(test)]
@@ -439,6 +511,57 @@ mod tests {
         );
         // An unreadable ancestry stays unknown.
         assert_eq!(classify_with(Some(900), &daemon, &LOOKUPS), Origin::Unknown);
+    }
+
+    #[test]
+    fn a_person_answer_stands_only_against_a_snapshot_that_held_after_the_walk() {
+        // 750's session leader, 740, is recorded only after the first copy.
+        let mut copies = vec![
+            PaneProcesses::default(),
+            PaneProcesses {
+                ended: HashSet::from([740]),
+                ..PaneProcesses::default()
+            },
+        ]
+        .into_iter();
+        let mut last = PaneProcesses::default();
+        let origin = classify_settled(
+            Some(750),
+            || {
+                if let Some(next) = copies.next() {
+                    last = next;
+                }
+                last.clone()
+            },
+            &LOOKUPS,
+        );
+        assert_eq!(origin, Origin::Pane);
+        // A registry that keeps the same panes: one walk, accepted.
+        let mut taken = 0;
+        let origin = classify_settled(
+            Some(101),
+            || {
+                taken += 1;
+                panes()
+            },
+            &LOOKUPS,
+        );
+        assert_eq!((origin, taken), (Origin::Person, 2));
+        // Panes that only leave: one walk, accepted.
+        let mut leaving = vec![PaneProcesses::running([600, 601]), panes()].into_iter();
+        let origin = classify_settled(Some(101), || leaving.next().unwrap(), &LOOKUPS);
+        assert_eq!(origin, Origin::Person);
+        // One that keeps adding a pane: refused.
+        let mut n = 0;
+        let origin = classify_settled(
+            Some(101),
+            || {
+                n += 1;
+                PaneProcesses::running([10_000 + n])
+            },
+            &LOOKUPS,
+        );
+        assert_eq!(origin, Origin::Unknown);
     }
 
     #[test]

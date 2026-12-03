@@ -296,11 +296,25 @@ pub fn session_has_members(sid: u32) -> Option<bool> {
     session_has_members_in(sid, all_pids()?, running_session_of)
 }
 
-/// PRD #1790 (audit B1, round 4): every session that has a process that can
-/// still run, from one listing ([`session_has_members`] for many sessions at
-/// once). `None` when that cannot be established for every session: the
-/// list could not be read, or a listed process's session could not be read
-/// for any reason but the process having exited.
+/// PRD #1790 (audit B1, round 4): every session that has a process in it,
+/// one exited and not yet reaped included, from one listing. `None` when
+/// that cannot be established for every session: the list could not be
+/// read, a listed process's session could not be read, or a listed process
+/// was gone by the time its session was read.
+///
+/// Round-4 re-audit C: the listing and the reads after it are not one
+/// atomic look. A process missing from the listing was forked after it, by
+/// a process in the same session, which descends from one the listing has;
+/// so a session the listing misses had a listed member exit before its
+/// session was read, and that read answers "gone". A listing with such a
+/// read answers `None`. A process exited and not yet reaped is still in its
+/// session, and counted: it may have forked before exiting. What this does
+/// not see is a pid that was freed and reissued to another process between
+/// the listing and its read, which takes the pid space wrapping inside one
+/// listing; [`AgentPtyRegistry::pane_process_ids`] also never retires a
+/// session on one listing.
+///
+/// [`AgentPtyRegistry::pane_process_ids`]: crate::agent_pty::AgentPtyRegistry::pane_process_ids
 pub fn sessions_with_members() -> Option<std::collections::HashSet<u32>> {
     #[cfg(test)]
     if let Some((pids, session_of)) =
@@ -308,7 +322,7 @@ pub fn sessions_with_members() -> Option<std::collections::HashSet<u32>> {
     {
         return sessions_with_members_in(pids, session_of);
     }
-    sessions_with_members_in(all_pids()?, running_session_of)
+    sessions_with_members_in(all_pids()?, session_of_checked)
 }
 
 /// Thread-local, test-only process observations for origin generation tests.
@@ -327,17 +341,17 @@ pub(crate) mod origin_test_table {
     }
 }
 
-/// [`sessions_with_members`] over `pids`, with `session_of` as for
-/// [`session_has_members_in`].
+/// [`sessions_with_members`] over `pids`, with `session_of` answering
+/// `Some(Some(sid))` for a process in `sid`, `Some(None)` for one gone since
+/// it was listed, and `None` for one whose session could not be read; either
+/// of the last two answers `None` for the whole listing.
 pub fn sessions_with_members_in(
     pids: impl IntoIterator<Item = u32>,
     session_of: impl Fn(u32) -> Option<Option<u32>>,
 ) -> Option<std::collections::HashSet<u32>> {
     let mut sessions = std::collections::HashSet::new();
     for pid in pids {
-        if let Some(sid) = session_of(pid)? {
-            sessions.insert(sid);
-        }
+        sessions.insert(session_of(pid)??);
     }
     Some(sessions)
 }
