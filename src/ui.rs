@@ -2608,9 +2608,10 @@ impl RestartNotice {
     /// Audit B6: whether daemon process `process`'s automatic notice replaces
     /// the stopped agent `identity`: the agent was stopped by the restart
     /// into that process. An agent that ran under that process was stopped by
-    /// a later restart, which the notice does not speak for; when the restart
-    /// that stopped it is not known, any other process's notice replaces it,
-    /// as before.
+    /// a later restart, which the notice does not speak for. When the restart
+    /// that stopped it is not known, no notice replaces it: the agent stays
+    /// named, and the first `c` leaves it, rather than a notice that says
+    /// nothing of it hiding it (the re-audit's B6).
     fn superseded(identity: &StoppedIdentity, process: &str) -> bool {
         let ran_under = identity.process.as_deref();
         if ran_under == Some(process) {
@@ -2618,8 +2619,35 @@ impl RestartNotice {
         }
         match identity.into.as_deref() {
             Some(into) if Some(into) != ran_under => into == process,
-            _ => true,
+            _ => false,
         }
+    }
+
+    /// Audit B6: name the restart that stopped each agent whose restart was
+    /// not known when it joined, once the event stream has seen it
+    /// ([`crate::state::AppState::restart_successor`]): a pane that found its
+    /// deck restarted before the stream did.
+    fn learn_successors(
+        &mut self,
+        successor: impl Fn(&crate::daemon_client::Incarnation) -> crate::daemon_client::Incarnation,
+    ) {
+        for (identity, _) in &mut self.agents {
+            if identity.into.is_unnamed() || identity.into == identity.process {
+                let into = successor(&identity.process);
+                if !into.is_unnamed() {
+                    identity.into = into;
+                }
+            }
+        }
+    }
+
+    /// Whether an agent's restart is still to be learned
+    /// ([`Self::learn_successors`]).
+    fn awaits_successor(&self) -> bool {
+        self.agents.iter().any(|(identity, _)| {
+            !identity.process.is_unnamed()
+                && (identity.into.is_unnamed() || identity.into == identity.process)
+        })
     }
 
     /// The stopped agents no automatic notice replaces, which the notice
@@ -2722,10 +2750,11 @@ struct StoppedIdentity {
     key: Option<String>,
     agent: Option<String>,
     process: crate::daemon_client::Incarnation,
-    /// Audit B6: the daemon process the deck restarted into when the agent
-    /// was named stopped, as the event stream knew it then; unnamed, or the
-    /// agent's own process, when that was not known yet. Not part of which
-    /// agent this is ([`Self::same_agent`]).
+    /// Audit B6: the daemon process the restart that stopped the agent went
+    /// into, as the event stream saw that restart
+    /// ([`crate::state::AppState::restart_successor`]); unnamed, or the
+    /// agent's own process, while that is not known. Not part of which agent
+    /// this is ([`Self::same_agent`]).
     into: crate::daemon_client::Incarnation,
 }
 
@@ -5144,15 +5173,22 @@ fn process_restart_drops(
     // the controller's map. The event subscriber's own drops, queued in card
     // key order, are named before these, so when both report one restart the
     // notice's order is not one sort over all of them.
+    // Audit B6: an agent named before the stream saw its restart learns it
+    // once the stream has.
+    if let Some(notice) = ui
+        .restart_notice
+        .as_mut()
+        .filter(|notice| notice.awaits_successor())
+    {
+        let st = state.blocking_read();
+        notice.learn_successors(|process| st.restart_successor(process));
+    }
     let mut lost_panes = pane.panes_lost_to_restart();
     lost_panes.sort_by(|a, b| a.0.cmp(&b.0));
     if lost_panes.is_empty() && state.blocking_read().pending_restart_drops.is_empty() {
         return;
     }
     let mut dropped = state.blocking_write().take_restart_drops();
-    // Audit B6: the process the deck restarted into, as far as the stream
-    // knows it now.
-    let into = state.blocking_read().stream_incarnation.clone();
     // The local panes to drop: each lost to the restart, and each a dropped
     // card was attached through — its own process's pane under its pane id.
     let mut panes: Vec<String> = Vec::new();
@@ -5176,6 +5212,7 @@ fn process_restart_drops(
             .collect();
         for key in cards {
             if let Some(card) = st.sessions.remove(&key) {
+                let into = st.restart_successor(&card.incarnation);
                 dropped.push(crate::state::RestartDroppedCard {
                     key,
                     held: true,
@@ -5184,6 +5221,7 @@ fn process_restart_drops(
                     display_name: card.display_name,
                     agent_type: card.agent_type,
                     incarnation: card.incarnation,
+                    into,
                 });
             }
         }
@@ -5215,12 +5253,19 @@ fn process_restart_drops(
         } else {
             card.incarnation.clone()
         };
+        // Audit B6: the restart this drop was queued for, not the one the
+        // stream is on by now.
+        let into = if card.into.is_unnamed() {
+            state.blocking_read().restart_successor(&process)
+        } else {
+            card.into.clone()
+        };
         let identity = StoppedIdentity {
             pane: card.pane_id.clone(),
             key: card.pane_id.is_none().then(|| card.key.clone()),
             agent: card.agent_id.clone(),
             process,
-            into: into.clone(),
+            into,
         };
         let label = card
             .held
@@ -5252,13 +5297,15 @@ fn process_restart_drops(
         let (role, orchestration) = tab_manager
             .role_of_pane(pane_id)
             .map_or((None, None), |(role, name)| (Some(role), Some(name)));
+        let process = pane.pane_incarnation(pane_id).unwrap_or_default();
+        let into = state.blocking_read().restart_successor(&process);
         stopped.join(
             StoppedIdentity {
                 pane: Some(pane_id.clone()),
                 key: None,
                 agent: pane.pane_agent_id(pane_id),
-                process: pane.pane_incarnation(pane_id).unwrap_or_default(),
-                into: into.clone(),
+                process,
+                into,
             },
             crate::daemon_client::StoppedAgent {
                 label: ui
@@ -31898,7 +31945,11 @@ pub fn run_interrupted_work_seam(
                     key: None,
                     agent: Some(i.to_string()),
                     process: crate::daemon_client::Incarnation::from(Some("replaced".to_string())),
-                    into: crate::daemon_client::Incarnation::UNNAMED,
+                    // Stopped by the restart into the attached daemon, whose
+                    // automatic notice speaks for them (audit B6).
+                    into: crate::daemon_client::Incarnation::from(Some(
+                        INTERRUPTED_SEAM_FIRST_DAEMON.to_string(),
+                    )),
                 },
                 crate::daemon_client::StoppedAgent {
                     label: (*label).to_string(),

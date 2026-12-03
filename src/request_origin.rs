@@ -14,14 +14,32 @@
 //!
 //! The kernel reports the process on the other end of the attach socket
 //! (`SO_PEERCRED` on Linux, `LOCAL_PEERPID` on macOS), and an agent cannot
-//! change that by editing its environment. The daemon knows every pane's
-//! process, and that process leads the pane's session (the PTY spawn makes
-//! it one). So [`classify_with`] answers [`Origin::Pane`] when the sender, or
-//! any process it descends from, is a pane's process or belongs to a pane's
-//! session; [`Origin::Person`] when the walk up its parents reaches the top
-//! of the tree without meeting either; and [`Origin::Unknown`] when it cannot
-//! tell, which the person-only verbs refuse as they refuse a pane (fail
-//! closed).
+//! change that by editing its environment. Every pane process starts as the
+//! daemon's own child, and each leads its pane's session (the PTY spawn makes
+//! it one). So [`classify_with`] answers [`Origin::Pane`] when the sender
+//! descends from the daemon's own process, or when it, or any process it
+//! descends from, is a pane's process or belongs to a pane's session;
+//! [`Origin::Person`] when the walk up its parents reaches the top of the
+//! tree without meeting any of them; and [`Origin::Unknown`] when its
+//! ancestry cannot be read to the top, which the person-only verbs refuse as
+//! they refuse a pane (fail closed).
+//!
+//! # Why descending from the daemon is enough (the orchestrator's decision
+//! # of 2026-12-03)
+//!
+//! A person's TUI, desktop app or CLI started outside the deck does not
+//! descend from the daemon: the TUI and the desktop app start the daemon
+//! detached as *their* child (`daemon_attach::spawn_daemon_serve_detached`),
+//! so they are its parent, not its descendants, and a daemon restarted by
+//! `restart-daemon` is a new process whose pid is the one compared. A remote
+//! client reaches the socket through `sshd`, which the daemon did not start.
+//! A pane's process, by contrast, is the daemon's child from its fork until
+//! it is reaped: before its pane is published, while it is closed or
+//! respawned and given its termination grace, and while a retry of an
+//! unconfirmed close holds it. The ancestry answers for all of those without
+//! the registry having to name the process at that instant. The daemon's own
+//! process is not its own descendant, so a client running in the daemon's
+//! process is judged by its parents like any other.
 //!
 //! # What counts as a pane
 //!
@@ -36,15 +54,12 @@
 //! judged by that daemon's panes, so a TUI run inside a pane of one deck,
 //! attached to another, is a person to the second.
 //!
-//! # Panes that have not been published, and panes that have ended
+//! # Pane members that left the daemon's tree, and panes that have ended
 //!
-//! The daemon forks a pane's child before it records the pane, and the child
-//! can run (and connect) in between. The registry marks every fork before it
-//! happens and drops the mark only once the pane is published, or once the
-//! child was killed and reaped, so [`PaneProcesses`] always names a forked
-//! child one way or the other: by its pid once the fork returned it, and as
-//! [`PaneProcesses::unidentified`] before that, which makes every answer
-//! [`Origin::Unknown`] until the pid is known.
+//! A process whose parent exits is re-parented out of the daemon's tree, so
+//! the walk also matches the panes the registry records: a pane's running
+//! process, as a process or an ancestor, and its session, which a member
+//! that lost its parents still carries.
 //!
 //! A pane whose process has ended keeps its card, and its pid can be given
 //! to an unrelated process later. Such a pid is matched only as a *session*
@@ -105,9 +120,11 @@ pub struct PaneProcesses {
     /// session still carry, never as a process or a parent, since a later
     /// process given the pid is not the pane.
     pub ended: HashSet<u32>,
-    /// A pane's child has been forked and its pid is not known yet: no sender
-    /// can be told apart from it, so every answer is [`Origin::Unknown`].
-    pub unidentified: bool,
+    /// The daemon's own pid (`std::process::id()` in the daemon), every pane
+    /// process's parent: a sender that descends from it is a pane, whatever
+    /// the records above say. The daemon's process itself is not one of its
+    /// descendants. `None` checks the records alone.
+    pub daemon: Option<u32>,
 }
 
 impl PaneProcesses {
@@ -148,14 +165,17 @@ const MAX_DEPTH: usize = crate::platform::proc::MAX_ANCESTRY_DEPTH;
 /// `None` when it could not) against `panes`, the processes this daemon runs
 /// in its panes.
 pub fn classify_with(peer: Option<u32>, panes: &PaneProcesses, lookups: &Lookups) -> Origin {
-    let Some(mut current) = peer else {
+    let Some(peer) = peer else {
         return Origin::Unknown;
     };
-    if panes.unidentified {
-        return Origin::Unknown;
-    }
+    let mut current = peer;
     for _ in 0..MAX_DEPTH {
         if panes.live.contains(&current) {
+            return Origin::Pane;
+        }
+        // Every pane process is the daemon's child: a sender below the
+        // daemon is in a pane, published or not, closing or not.
+        if current != peer && panes.daemon == Some(current) {
             return Origin::Pane;
         }
         // A pane's process leads its session, so the session id is that
@@ -331,15 +351,38 @@ mod tests {
     }
 
     #[test]
-    fn a_fork_whose_pid_is_not_known_yet_makes_every_sender_unknown() {
-        let forking = PaneProcesses {
-            unidentified: true,
+    fn a_process_below_the_daemon_is_a_pane_whatever_the_records_say() {
+        // No record names any pane: the daemon's ancestry alone decides.
+        let daemon = PaneProcesses {
+            daemon: Some(500),
             ..PaneProcesses::default()
         };
-        assert_eq!(
-            classify_with(Some(101), &forking, &LOOKUPS),
-            Origin::Unknown
-        );
+        // The pane process, its descendants, and one that left the pane's
+        // session with `setsid` but not the daemon's tree.
+        for pid in [600, 601, 602, 603] {
+            assert_eq!(
+                classify_with(Some(pid), &daemon, &LOOKUPS),
+                Origin::Pane,
+                "{pid}"
+            );
+        }
+        // The daemon itself, its ancestry and everyone else outside it.
+        for pid in [500, 1, 100, 101, 800] {
+            assert_eq!(
+                classify_with(Some(pid), &daemon, &LOOKUPS),
+                Origin::Person,
+                "{pid}"
+            );
+        }
+        // Re-parented out of the daemon's tree: only the records catch it.
+        assert_eq!(classify_with(Some(700), &daemon, &LOOKUPS), Origin::Person);
+        let recorded = PaneProcesses {
+            daemon: Some(500),
+            ..panes()
+        };
+        assert_eq!(classify_with(Some(700), &recorded, &LOOKUPS), Origin::Pane);
+        // An unreadable ancestry stays unknown.
+        assert_eq!(classify_with(Some(900), &daemon, &LOOKUPS), Origin::Unknown);
     }
 
     #[test]

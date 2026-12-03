@@ -1585,15 +1585,14 @@ impl Drop for PtyGuard {
 }
 
 /// PRD #1790 (audit B1): the pane children [`AgentPtyRegistry::spawn_agent`]
-/// is forking or has forked and not yet published. A child runs from its
-/// fork, and the pane is published only later, under the registry lock, so
-/// [`AgentPtyRegistry::pane_process_ids`] reads these too: without them a
-/// child that connected before its pane was published would be no pane.
+/// forked and then refused before publishing them. A forked child that is
+/// still running descends from the daemon, which is how
+/// [`crate::request_origin`] tells it is no person; these are the ones
+/// killed with their process group and reaped, of which a process moved out
+/// of that group may survive, re-parented out of the daemon's tree but still
+/// carrying the pane's session.
 #[derive(Default)]
 struct PaneForks {
-    next: u64,
-    /// Each fork in flight, `None` until the fork returned the child's pid.
-    pending: HashMap<u64, Option<u32>>,
     /// The pids of children refused after their fork. Each was killed with
     /// its process group and reaped, but a process it had moved out of that
     /// group still carries its session, so its pid stays a pane session
@@ -1602,28 +1601,20 @@ struct PaneForks {
     abandoned: HashSet<u32>,
 }
 
-/// One fork in [`PaneForks::pending`], from before the fork until the pane
-/// is published or the child is killed and reaped. Declared before the
-/// spawn's [`PtyGuard`], so on a refusal it drops after the guard has killed
-/// and reaped the child.
+/// One fork, from before it until the pane is published or the child is
+/// killed and reaped. Declared before the spawn's [`PtyGuard`], so on a
+/// refusal it drops after the guard has killed and reaped the child, and
+/// records the child in [`PaneForks::abandoned`].
 struct ForkMark<'a> {
     forks: &'a Mutex<PaneForks>,
-    token: u64,
     pid: Option<u32>,
     published: bool,
 }
 
 impl<'a> ForkMark<'a> {
     fn new(forks: &'a Mutex<PaneForks>) -> Self {
-        let mut state = forks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let token = state.next;
-        state.next += 1;
-        state.pending.insert(token, None);
         Self {
             forks,
-            token,
             pid: None,
             published: false,
         }
@@ -1632,15 +1623,9 @@ impl<'a> ForkMark<'a> {
     /// The fork returned this child.
     fn forked(&mut self, pid: Option<u32>) {
         self.pid = pid;
-        let mut state = self
-            .forks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.pending.insert(self.token, pid);
     }
 
-    /// The child's pane is in the registry's `agents`, inserted under a lock
-    /// hold that ended before this mark drops.
+    /// The child's pane is in the registry's `agents`.
     fn published(&mut self) {
         self.published = true;
     }
@@ -1648,15 +1633,15 @@ impl<'a> ForkMark<'a> {
 
 impl Drop for ForkMark<'_> {
     fn drop(&mut self) {
-        let mut state = self
-            .forks
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state.pending.remove(&self.token);
-        if !self.published
-            && let Some(pid) = self.pid
-        {
-            state.abandoned.insert(pid);
+        if self.published {
+            return;
+        }
+        if let Some(pid) = self.pid {
+            self.forks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .abandoned
+                .insert(pid);
         }
     }
 }
@@ -16644,9 +16629,9 @@ impl AgentPtyRegistry {
             command: installed_command.as_deref().or(opts.command),
             ..opts
         };
-        // PRD #1790 (audit B1): marked before the fork, so from the instant
-        // the child can run until its pane is published (or it is killed and
-        // reaped) it is a pane to the person-only verbs.
+        // PRD #1790 (audit B1): until its pane is published the child is a
+        // pane to the person-only verbs because it descends from the daemon;
+        // this mark records it if the spawn is refused after its fork.
         let mut fork_mark = ForkMark::new(&self.pane_forks);
         #[cfg(test)]
         {
@@ -20190,21 +20175,24 @@ impl AgentPtyRegistry {
     /// PRD #1790 (decision 2026-12-03): the processes this registry runs in
     /// its panes, as [`crate::request_origin`] reads them.
     ///
-    /// Audit B1: a child forked and not yet published is read from
-    /// [`PaneForks`] under the same registry lock hold that reads `agents`.
-    /// Its mark is set before the fork and dropped only after the lock hold
-    /// that inserted it into `agents`, so this hold sees it in one or the
-    /// other; before the fork returned its pid the answer is
-    /// [`crate::request_origin::PaneProcesses::unidentified`].
+    /// Audit B1, the orchestrator's decision of 2026-12-03: every pane child
+    /// is forked by this process, so [`PaneProcesses::daemon`] (this
+    /// process's pid) names each one still in the daemon's tree, whatever
+    /// the registry says of it: forked and not yet published, closing or
+    /// respawning in its termination grace, or checked out by a close retry.
+    /// The records below catch pane members that left that tree by being
+    /// re-parented.
     ///
     /// Audit B5: a pane's pid counts as a running process only while the
     /// process holding it is the pane's own (its start time as spawned, or a
     /// zombie not yet reaped). Once the pane's process is gone, the pid is
     /// only a session that members of the pane may still carry, and once
     /// another process holds it, it is nothing of the pane's.
+    ///
+    /// [`PaneProcesses::daemon`]: crate::request_origin::PaneProcesses::daemon
     pub fn pane_process_ids(&self) -> crate::request_origin::PaneProcesses {
         // (pid, started as spawned, whether the record says it exited)
-        let (records, forks, abandoned) = {
+        let (records, abandoned) = {
             let inner = self.inner.lock();
             let records: Vec<(u32, Option<u64>, bool)> = inner
                 .agents
@@ -20218,23 +20206,20 @@ impl AgentPtyRegistry {
                     Some((pid, None, false))
                 }))
                 .collect();
-            let forks = self
+            let abandoned: Vec<u32> = self
                 .pane_forks
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let pending: Vec<Option<u32>> = forks.pending.values().copied().collect();
-            let abandoned: Vec<u32> = forks.abandoned.iter().copied().collect();
-            (records, pending, abandoned)
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .abandoned
+                .iter()
+                .copied()
+                .collect();
+            (records, abandoned)
         };
-        let mut panes = crate::request_origin::PaneProcesses::default();
-        for pid in forks {
-            match pid {
-                Some(pid) => {
-                    panes.live.insert(pid);
-                }
-                None => panes.unidentified = true,
-            }
-        }
+        let mut panes = crate::request_origin::PaneProcesses {
+            daemon: Some(std::process::id()),
+            ..Default::default()
+        };
         use crate::platform::proc::ProcessProbe;
         for (pid, started, exited) in records {
             match (crate::platform::proc::probe_process(pid), started) {
