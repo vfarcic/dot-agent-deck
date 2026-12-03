@@ -5491,46 +5491,7 @@ impl DaemonClient {
         // exception: the TUI's daemon Stop sends it, and so does the desktop's
         // local Stop daemon on Windows (`run_daemon_stop`).
         let (mut rd, mut wr) = self.connect().await?;
-        write_frame(&mut wr, KIND_SHUTDOWN, &[]).await?;
-        // Bound the wait at 1s — the daemon writes the ack BEFORE
-        // beginning teardown (so the wire ordering is honest even when
-        // the registry drain takes the full 3-second SIGTERM grace),
-        // so a daemon that recognised the frame should respond in
-        // sub-millisecond. 1s is comfortable headroom for unusual
-        // scheduler stalls.
-        let read_result =
-            tokio::time::timeout(std::time::Duration::from_secs(1), read_frame(&mut rd)).await;
-        match read_result {
-            Ok(Ok(Some((kind, _payload)))) if kind == KIND_SHUTDOWN_ACK => Ok(()),
-            // PRD #1487 (audit A1): a daemon that has committed to a restart
-            // refuses the stop with an error reply instead of acknowledging
-            // it, because it cannot stop instead. Report what it said.
-            Ok(Ok(Some((kind, payload)))) if kind == KIND_RESP => {
-                match serde_json::from_slice::<AttachResponse>(&payload) {
-                    Ok(resp) if !resp.ok => Err(ClientError::Server(
-                        resp.error
-                            .unwrap_or_else(|| "the daemon refused the stop".to_string()),
-                    )),
-                    _ => Err(ClientError::Server(format!(
-                        "expected KIND_SHUTDOWN_ACK (0x{KIND_SHUTDOWN_ACK:02x}), got a reply the \
-                         stop cannot be read from"
-                    ))),
-                }
-            }
-            Ok(Ok(Some((kind, _)))) => Err(ClientError::Server(format!(
-                "expected KIND_SHUTDOWN_ACK (0x{:02x}), got kind 0x{:02x} — daemon may predate PROTOCOL_VERSION 2",
-                KIND_SHUTDOWN_ACK, kind
-            ))),
-            Ok(Ok(None)) => Err(ClientError::Server(
-                "daemon closed connection without acknowledging KIND_SHUTDOWN — possibly a binary predating PROTOCOL_VERSION 2"
-                    .to_string(),
-            )),
-            Ok(Err(e)) => Err(ClientError::Io(e)),
-            Err(_) => Err(ClientError::Server(
-                "timed out waiting for KIND_SHUTDOWN_ACK after 1 second — daemon is unresponsive"
-                    .to_string(),
-            )),
-        }
+        shutdown_over(&mut rd, &mut wr).await
     }
 
     /// PRD #1487: ask the daemon to restart — onto the build installed at its
@@ -5700,11 +5661,39 @@ impl DaemonClient {
     /// poll, is [`crate::daemon_stop::run_daemon_stop_over_wire`], so a caller
     /// holding a `DaemonClient` and a caller holding only an address take the
     /// same path.
+    ///
+    /// PR #2646 audit A7: the daemon is asked whether it guards its stop, and
+    /// sent the stop, over one connection
+    /// ([`crate::daemon_stop::stop_daemon_checked`]), so the daemon that
+    /// stops is the one that answered, and the process this handle is bound
+    /// to ([`Self::bound_to`]) when it is bound. One that does not offer the
+    /// verb is sent nothing.
     pub async fn stop_daemon(
         &self,
         force: bool,
     ) -> Result<crate::daemon_stop::WireStopOutcome, crate::daemon_stop::StopError> {
-        crate::daemon_stop::run_daemon_stop_over_wire(&self.socket_path, force).await
+        match self.stop_daemon_checked(force, false).await? {
+            crate::daemon_stop::CheckedStop::Wire(outcome) => Ok(outcome),
+            crate::daemon_stop::CheckedStop::Shutdown
+            | crate::daemon_stop::CheckedStop::Unguarded => {
+                Err(crate::daemon_stop::StopError::WireRejected(
+                    "the daemon does not offer stop-daemon".into(),
+                ))
+            }
+        }
+    }
+
+    /// PR #2646 audit A7: [`crate::daemon_stop::stop_daemon_checked`] on this
+    /// handle's endpoint, checked against the process it is bound to.
+    /// `legacy` sends a daemon that does not guard its stop the unguarded
+    /// shutdown frame, on the connection that daemon said so on.
+    pub async fn stop_daemon_checked(
+        &self,
+        force: bool,
+        legacy: bool,
+    ) -> Result<crate::daemon_stop::CheckedStop, crate::daemon_stop::StopError> {
+        crate::daemon_stop::stop_daemon_checked(&self.socket_path, force, legacy, self.binding())
+            .await
     }
 
     /// Open an attach-stream connection. Returns once the daemon has
@@ -6096,6 +6085,57 @@ impl AttachConnection {
             },
             peer,
         )
+    }
+}
+
+/// PRD #92: send the header-only `KIND_SHUTDOWN` frame on a connection and
+/// wait, at most one second, for the daemon's acknowledgement. Shared by
+/// [`DaemonClient::send_shutdown`] and the checked stop (PR #2646 audit A7,
+/// [`crate::daemon_stop::stop_daemon_checked`]), which sends it to the daemon
+/// that answered its question.
+pub(crate) async fn shutdown_over<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
+    rd: &mut R,
+    wr: &mut W,
+) -> Result<(), ClientError> {
+    write_frame(wr, KIND_SHUTDOWN, &[]).await?;
+
+    // Bound the wait at 1s — the daemon writes the ack BEFORE
+    // beginning teardown (so the wire ordering is honest even when
+    // the registry drain takes the full 3-second SIGTERM grace),
+    // so a daemon that recognised the frame should respond in
+    // sub-millisecond. 1s is comfortable headroom for unusual
+    // scheduler stalls.
+    let read_result = tokio::time::timeout(std::time::Duration::from_secs(1), read_frame(rd)).await;
+    match read_result {
+        Ok(Ok(Some((kind, _payload)))) if kind == KIND_SHUTDOWN_ACK => Ok(()),
+        // PRD #1487 (audit A1): a daemon that has committed to a restart
+        // refuses the stop with an error reply instead of acknowledging
+        // it, because it cannot stop instead. Report what it said.
+        Ok(Ok(Some((kind, payload)))) if kind == KIND_RESP => {
+            match serde_json::from_slice::<AttachResponse>(&payload) {
+                Ok(resp) if !resp.ok => Err(ClientError::Server(
+                    resp.error
+                        .unwrap_or_else(|| "the daemon refused the stop".to_string()),
+                )),
+                _ => Err(ClientError::Server(format!(
+                    "expected KIND_SHUTDOWN_ACK (0x{KIND_SHUTDOWN_ACK:02x}), got a reply the \
+                     stop cannot be read from"
+                ))),
+            }
+        }
+        Ok(Ok(Some((kind, _)))) => Err(ClientError::Server(format!(
+            "expected KIND_SHUTDOWN_ACK (0x{:02x}), got kind 0x{:02x} — daemon may predate PROTOCOL_VERSION 2",
+            KIND_SHUTDOWN_ACK, kind
+        ))),
+        Ok(Ok(None)) => Err(ClientError::Server(
+            "daemon closed connection without acknowledging KIND_SHUTDOWN — possibly a binary predating PROTOCOL_VERSION 2"
+                .to_string(),
+        )),
+        Ok(Err(e)) => Err(ClientError::Io(e)),
+        Err(_) => Err(ClientError::Server(
+            "timed out waiting for KIND_SHUTDOWN_ACK after 1 second — daemon is unresponsive"
+                .to_string(),
+        )),
     }
 }
 

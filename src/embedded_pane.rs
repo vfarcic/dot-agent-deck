@@ -2980,26 +2980,25 @@ impl EmbeddedPaneController {
     /// [`Self::shutdown_daemon`] frame, as before. One that did not answer it
     /// is sent nothing ([`GuardedStop::Unchecked`], review N5): whether the
     /// stop is safe is not known.
+    ///
+    /// PR #2646 audit A7: the question and the stop go to one daemon
+    /// ([`crate::daemon_client::DaemonClient::stop_daemon_checked`]): the
+    /// answer is never one a daemon this one replaced gave, so a newer
+    /// daemon that took its place is never sent the unguarded frame.
     pub fn stop_daemon_guarded(&self) -> Result<GuardedStop, PaneError> {
         let client = self.client.clone();
         self.runtime.block_on(async move {
-            let guarded = match client.capabilities().await {
-                Ok(caps) => caps.supports(crate::daemon_protocol::CAP_STOP_DAEMON),
+            match client.stop_daemon_checked(false, true).await {
                 // No daemon was there to ask, so the stop failed.
-                Err(e) if not_reached(&e) => {
-                    return Err(PaneError::CommandFailed(format!("stop-daemon: {e}")));
-                }
-                Err(e) => return Ok(GuardedStop::Unchecked(e.to_string())),
-            };
-            if !guarded {
-                return client
-                    .send_shutdown()
-                    .await
-                    .map(|()| GuardedStop::Stopped)
-                    .map_err(|e| PaneError::CommandFailed(format!("send_shutdown: {e}")));
-            }
-            match client.stop_daemon(false).await {
+                Ok(crate::daemon_stop::CheckedStop::Wire(
+                    crate::daemon_stop::WireStopOutcome::NoDaemonRunning,
+                )) => Err(PaneError::CommandFailed(
+                    "stop-daemon: no daemon was running".into(),
+                )),
                 Ok(_) => Ok(GuardedStop::Stopped),
+                Err(crate::daemon_stop::StopError::Unchecked(reason)) => {
+                    Ok(GuardedStop::Unchecked(reason))
+                }
                 Err(crate::daemon_stop::StopError::Refused(refusal)) => {
                     // The names the daemon knows its agents by, so the
                     // refusal names what holds the stop up.
@@ -3018,20 +3017,6 @@ impl EmbeddedPaneController {
                 Err(e) => Err(PaneError::CommandFailed(format!("stop-daemon: {e}"))),
             }
         })
-    }
-}
-
-/// Whether `error` says no daemon was reached, rather than that one did not
-/// answer.
-fn not_reached(error: &crate::daemon_client::ClientError) -> bool {
-    use crate::daemon_client::ClientError;
-    match error {
-        ClientError::SocketMissing(_) => true,
-        ClientError::Io(e) => matches!(
-            e.kind(),
-            std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
-        ),
-        _ => false,
     }
 }
 

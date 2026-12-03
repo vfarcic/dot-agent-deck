@@ -1269,6 +1269,126 @@ pub async fn run_daemon_stop_over_wire_with(
     }
 }
 
+/// PR #2646 audit A7: what [`stop_daemon_checked`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CheckedStop {
+    /// The daemon guards its own stop and was asked to stop with
+    /// `StopDaemon` ([`WireStopOutcome`]), or no daemon was there.
+    Wire(WireStopOutcome),
+    /// The daemon does not guard its stop, and was sent the unguarded
+    /// shutdown frame, as `legacy` asked.
+    Shutdown,
+    /// The daemon does not guard its stop, and nothing was sent.
+    Unguarded,
+}
+
+/// PR #2646 audit A7: stop the daemon at `address` after asking it whether
+/// it guards its own stop, with the question and the stop sent to that one
+/// daemon: on the connection its `Hello` was answered on, when it serves a
+/// follow-on request ([`crate::daemon_protocol::CAP_HELLO_FOLLOW_ON`]); else
+/// on a new connection only when its peer is the same process as the one
+/// that answered, and otherwise nothing is sent ([`StopError::Unchecked`]).
+/// A daemon that guards its stop gets `StopDaemon { force }`; one that does
+/// not gets the unguarded shutdown frame when `legacy` asks for it, and
+/// nothing otherwise ([`CheckedStop::Unguarded`]). A daemon that does not
+/// answer the question is sent nothing ([`StopError::Unchecked`]).
+///
+/// `expected`, when given, is the daemon process the caller means
+/// ([`crate::daemon_client::Incarnation`]): a daemon whose `Hello` names
+/// another one, or none, is sent nothing.
+pub async fn stop_daemon_checked(
+    address: &std::path::Path,
+    force: bool,
+    legacy: bool,
+    expected: Option<&crate::daemon_client::Incarnation>,
+) -> Result<CheckedStop, StopError> {
+    stop_daemon_checked_with(
+        address,
+        force,
+        legacy,
+        expected,
+        WIRE_STOP_REQUEST_TIMEOUT,
+        WIRE_STOP_CONFIRM_TIMEOUT,
+    )
+    .await
+}
+
+/// [`stop_daemon_checked`] with its two budgets spelled out.
+pub async fn stop_daemon_checked_with(
+    address: &std::path::Path,
+    force: bool,
+    legacy: bool,
+    expected: Option<&crate::daemon_client::Incarnation>,
+    request_timeout: Duration,
+    confirm_timeout: Duration,
+) -> Result<CheckedStop, StopError> {
+    let Some(stream) = connect_daemon(address).await? else {
+        return Ok(CheckedStop::Wire(WireStopOutcome::NoDaemonRunning));
+    };
+    let probed = peer_pid(&stream).ok();
+    let (mut rd, mut wr) = stream.into_split();
+    let hello = AttachRequest::Hello {
+        client_version: crate::daemon_protocol::PROTOCOL_VERSION,
+        client_build_version: None,
+        follow_on: true,
+    };
+    let resp = tokio::time::timeout(request_timeout, issue_command(&mut rd, &mut wr, &hello))
+        .await
+        .map_err(|_| unchecked("the daemon did not answer the capability query".into()))?
+        .map_err(|e| unchecked(e.to_string()))?;
+    if !resp.ok {
+        return Err(unchecked(resp.error.unwrap_or_default()));
+    }
+    if let Some(expected) = expected
+        && !expected.same_process(&crate::daemon_client::Incarnation::of_hello(&resp))
+    {
+        return Err(unchecked(
+            "another daemon took over while the stop was being decided".into(),
+        ));
+    }
+    let capabilities = resp.capabilities.as_deref();
+    let guarded = supports_wire_stop(capabilities);
+    if !guarded && !legacy {
+        return Ok(CheckedStop::Unguarded);
+    }
+    let follow_on = capabilities.is_some_and(|caps| {
+        caps.iter()
+            .any(|c| c == crate::daemon_protocol::CAP_HELLO_FOLLOW_ON)
+    });
+    if !follow_on {
+        // An older daemon closed this connection after its reply: the next
+        // one must reach the process that answered.
+        drop((rd, wr));
+        let Some(stream) = connect_daemon(address).await? else {
+            return Ok(CheckedStop::Wire(WireStopOutcome::NoDaemonRunning));
+        };
+        match (probed, peer_pid(&stream).ok()) {
+            (Some(probed), Some(now)) if probed == now => {}
+            _ => {
+                return Err(unchecked(
+                    "another daemon took over while the stop was being decided".into(),
+                ));
+            }
+        }
+        (rd, wr) = stream.into_split();
+    }
+    if !guarded {
+        return crate::daemon_client::shutdown_over(&mut rd, &mut wr)
+            .await
+            .map(|()| CheckedStop::Shutdown)
+            .map_err(|e| StopError::WireRejected(e.to_string()));
+    }
+    request_wire_stop_on(&mut rd, &mut wr, force, request_timeout).await?;
+    drop((rd, wr));
+    Ok(CheckedStop::Wire(
+        if poll_daemon_gone_over_wire(address, confirm_timeout).await {
+            WireStopOutcome::Stopped
+        } else {
+            WireStopOutcome::AcceptedNotConfirmed
+        },
+    ))
+}
+
 /// Send `StopDaemon` on `stream`; `Ok` once the daemon accepted it.
 async fn request_wire_stop(
     stream: IpcStream,
@@ -1276,12 +1396,22 @@ async fn request_wire_stop(
     request_timeout: Duration,
 ) -> Result<(), StopError> {
     let (mut rd, mut wr) = stream.into_split();
+    request_wire_stop_on(&mut rd, &mut wr, force, request_timeout).await
+}
+
+/// [`request_wire_stop`] on a connection already split.
+async fn request_wire_stop_on<R: tokio::io::AsyncRead + Unpin, W: tokio::io::AsyncWrite + Unpin>(
+    rd: &mut R,
+    wr: &mut W,
+    force: bool,
+    request_timeout: Duration,
+) -> Result<(), StopError> {
     // Bounded: `issue_command` has no timeout of its own, and over a forwarded
     // socket a stalled upstream yields a connection that is open and silent
     // forever. See `StopError::WireTimedOut`.
     let resp = match tokio::time::timeout(
         request_timeout,
-        issue_command(&mut rd, &mut wr, &AttachRequest::StopDaemon { force }),
+        issue_command(rd, wr, &AttachRequest::StopDaemon { force }),
     )
     .await
     {
@@ -1289,8 +1419,6 @@ async fn request_wire_stop(
         Ok(Err(e)) => return Err(StopError::WireRejected(e.to_string())),
         Err(_) => return Err(StopError::WireTimedOut),
     };
-    drop(rd);
-    drop(wr);
 
     if !resp.ok {
         // The structured refusal when the daemon sent one; otherwise whatever it
@@ -2122,5 +2250,180 @@ mod local_stop_tests {
             );
             assert_eq!(*silent.asked.lock().unwrap(), ["hello"], "nothing was sent");
         }
+    }
+}
+
+/// PR #2646 audit A7: the checked stop asks a daemon whether it guards its
+/// stop and stops it over one connection. The daemon is scripted in this
+/// process and records each frame with the connection it arrived on.
+#[cfg(all(test, unix))]
+mod checked_stop_tests {
+    use super::*;
+    use crate::daemon_client::Incarnation;
+    use crate::daemon_protocol::{
+        AttachResponse, CAP_HELLO_FOLLOW_ON, KIND_REQ, KIND_SHUTDOWN, KIND_SHUTDOWN_ACK,
+        PROTOCOL_VERSION, read_frame, write_frame, write_resp,
+    };
+    use std::sync::{Arc, Mutex};
+
+    struct Daemon {
+        _dir: tempfile::TempDir,
+        path: std::path::PathBuf,
+        /// `(connection, what arrived)`: a request's op, or `shutdown`.
+        frames: Arc<Mutex<Vec<(usize, String)>>>,
+        server: tokio::task::JoinHandle<()>,
+    }
+
+    impl Drop for Daemon {
+        fn drop(&mut self) {
+            self.server.abort();
+        }
+    }
+
+    /// A daemon whose `Hello` advertises `capabilities` and names `instance`,
+    /// serving one more frame on the connection when it advertises the
+    /// follow-on, and going away once it accepted a stop.
+    fn daemon(capabilities: Vec<&'static str>, instance: Option<&'static str>) -> Daemon {
+        let dir = crate::test_temp::tempdir().expect("scratch dir for the socket");
+        let path = dir.path().join("checked.sock");
+        let listener = tokio::net::UnixListener::bind(&path).expect("bind the scripted daemon");
+        let frames = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&frames);
+        let follow_on = capabilities.contains(&CAP_HELLO_FOLLOW_ON);
+        let server = tokio::spawn(async move {
+            let mut connection = 0;
+            while let Ok((mut stream, _)) = listener.accept().await {
+                connection += 1;
+                let mut served = 0;
+                while let Ok(Some((kind, payload))) = read_frame(&mut stream).await {
+                    served += 1;
+                    if kind == KIND_SHUTDOWN {
+                        log.lock().unwrap().push((connection, "shutdown".into()));
+                        let _ = write_frame(&mut stream, KIND_SHUTDOWN_ACK, &[]).await;
+                        return;
+                    }
+                    assert_eq!(kind, KIND_REQ);
+                    let request: serde_json::Value = serde_json::from_slice(&payload).unwrap();
+                    let op = request["op"].as_str().unwrap_or_default().to_string();
+                    log.lock().unwrap().push((connection, op.clone()));
+                    let answer = match op.as_str() {
+                        "hello" => {
+                            let mut hello = AttachResponse::hello(PROTOCOL_VERSION);
+                            hello.capabilities =
+                                Some(capabilities.iter().map(|c| c.to_string()).collect());
+                            hello.instance_id = instance.map(str::to_string);
+                            hello
+                        }
+                        _ => AttachResponse::ok(),
+                    };
+                    let _ = write_resp(&mut stream, &answer).await;
+                    if op == "stop-daemon" {
+                        return;
+                    }
+                    if !(op == "hello" && follow_on && served == 1) {
+                        break;
+                    }
+                }
+            }
+        });
+        Daemon {
+            _dir: dir,
+            path,
+            frames,
+            server,
+        }
+    }
+
+    async fn stop(
+        daemon: &Daemon,
+        legacy: bool,
+        expected: Option<&Incarnation>,
+    ) -> Result<CheckedStop, StopError> {
+        stop_daemon_checked_with(
+            &daemon.path,
+            false,
+            legacy,
+            expected,
+            Duration::from_secs(5),
+            Duration::from_millis(300),
+        )
+        .await
+    }
+
+    fn frames(daemon: &Daemon) -> Vec<(usize, String)> {
+        daemon.frames.lock().unwrap().clone()
+    }
+
+    /// Scenario: the daemon answering now guards its stop (whatever an
+    /// earlier answer said): it is asked to stop with the guarded verb on the
+    /// connection it answered on, and is never sent the unguarded frame.
+    #[tokio::test]
+    async fn a_daemon_that_guards_its_stop_gets_the_verb_on_the_same_connection() {
+        let guarded = daemon(vec![CAP_STOP_DAEMON, CAP_HELLO_FOLLOW_ON], Some("new"));
+        let stopped = stop(&guarded, true, None).await;
+        assert!(matches!(stopped, Ok(CheckedStop::Wire(_))), "{stopped:?}");
+        assert_eq!(
+            frames(&guarded),
+            [(1, "hello".to_string()), (1, "stop-daemon".to_string())]
+        );
+    }
+
+    /// Scenario: the daemon answering now does not guard its stop (whatever
+    /// an earlier answer said): the desktop's stop sends it nothing, and the
+    /// TUI's sends the unguarded frame on the connection it answered on.
+    #[tokio::test]
+    async fn a_daemon_without_the_guard_gets_nothing_or_the_frame_on_the_same_connection() {
+        let older = daemon(vec![CAP_HELLO_FOLLOW_ON], Some("old"));
+        assert!(matches!(
+            stop(&older, false, None).await,
+            Ok(CheckedStop::Unguarded)
+        ));
+        assert_eq!(frames(&older), [(1, "hello".to_string())]);
+        let older = daemon(vec![CAP_HELLO_FOLLOW_ON], Some("old"));
+        let stopped = stop(&older, true, None).await;
+        assert!(matches!(stopped, Ok(CheckedStop::Shutdown)), "{stopped:?}");
+        assert_eq!(
+            frames(&older),
+            [(1, "hello".to_string()), (1, "shutdown".to_string())]
+        );
+    }
+
+    /// Scenario: a daemon that serves no follow-on is stopped on a second
+    /// connection whose peer is the process that answered.
+    #[tokio::test]
+    async fn a_daemon_without_the_follow_on_is_stopped_from_the_same_process() {
+        let guarded = daemon(vec![CAP_STOP_DAEMON], None);
+        let stopped = stop(&guarded, true, None).await;
+        assert!(matches!(stopped, Ok(CheckedStop::Wire(_))), "{stopped:?}");
+        assert_eq!(
+            frames(&guarded),
+            [(1, "hello".to_string()), (2, "stop-daemon".to_string())]
+        );
+    }
+
+    /// Scenario: a daemon that names another process than the one the caller
+    /// means, or none, is sent nothing, in both capability directions.
+    #[tokio::test]
+    async fn a_daemon_that_replaced_the_expected_one_is_sent_nothing() {
+        let expected = Incarnation::from(Some("probed".to_string()));
+        for capabilities in [
+            vec![CAP_STOP_DAEMON, CAP_HELLO_FOLLOW_ON],
+            vec![CAP_HELLO_FOLLOW_ON],
+        ] {
+            for instance in [Some("replacement"), None] {
+                let other = daemon(capabilities.clone(), instance);
+                let stopped = stop(&other, true, Some(&expected)).await;
+                assert!(
+                    matches!(stopped, Err(StopError::Unchecked(_))),
+                    "{capabilities:?} {instance:?}: {stopped:?}"
+                );
+                assert_eq!(frames(&other), [(1, "hello".to_string())]);
+            }
+        }
+        let same = daemon(vec![CAP_STOP_DAEMON, CAP_HELLO_FOLLOW_ON], Some("probed"));
+        assert!(matches!(
+            stop(&same, true, Some(&expected)).await,
+            Ok(CheckedStop::Wire(_))
+        ));
     }
 }
