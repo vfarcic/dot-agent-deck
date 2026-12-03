@@ -9904,7 +9904,15 @@ impl AppState {
         pane_id: &str,
     ) {
         self.note_restore_warning_decision(pane_id, &record.id, record.restore_warning.as_deref());
-        self.seed_restore_warning(pane_id, &record.id, record.restore_warning.as_deref());
+        // The card was seeded from the stream's process
+        // ([`Self::seed_hydrated_session`]).
+        let learned_from = self.stream_incarnation.clone();
+        self.seed_restore_warning(
+            pane_id,
+            &record.id,
+            record.restore_warning.as_deref(),
+            &learned_from,
+        );
     }
 
     /// PRD #1790 PR C: remember `warning` as the newest decision the daemon
@@ -9988,10 +9996,11 @@ impl AppState {
                     None
                 }
             });
-        match streamed {
-            Some(warning) => self.seed_restore_warning(pane_id, agent_id, warning.as_deref()),
-            None => self.seed_restore_warning(pane_id, agent_id, listed),
-        }
+        let warning = match streamed {
+            Some(warning) => warning,
+            None => listed.map(str::to_string),
+        };
+        self.seed_restore_warning(pane_id, agent_id, warning.as_deref(), incarnation);
     }
 
     /// PRD #1790 PR C (journal/restore/159, 167): whether startup hydration's
@@ -10095,15 +10104,25 @@ impl AppState {
     }
 
     /// PRD #1790 PR C: `warning` (a record's restore warning) on the cards of
-    /// agent `agent_id` on `pane_id` a hydration path just seeded.
+    /// agent `agent_id` on `pane_id` a hydration path just seeded from a
+    /// listing of daemon process `learned_from`.
+    ///
+    /// Journal/restore/189: only a card learned from that process — the rule
+    /// [`Self::seed_hydrated_session_learned`] holds its snapshot to. Pane and
+    /// agent ids are daemon-local, so a replacement daemon that reuses both
+    /// draws a card the listing does not describe, and the listing's warning is
+    /// not that card's.
     pub(crate) fn seed_restore_warning(
         &mut self,
         pane_id: &str,
         agent_id: &str,
         warning: Option<&str>,
+        learned_from: &Incarnation,
     ) {
         for card in self.sessions.values_mut().filter(|s| {
-            s.pane_id.as_deref() == Some(pane_id) && s.agent_id.as_deref() == Some(agent_id)
+            s.pane_id.as_deref() == Some(pane_id)
+                && s.agent_id.as_deref() == Some(agent_id)
+                && s.incarnation == *learned_from
         }) {
             set_card_restore_warning(card, warning);
         }

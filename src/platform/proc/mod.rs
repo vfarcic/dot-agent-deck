@@ -296,26 +296,62 @@ pub fn session_has_members(sid: u32) -> Option<bool> {
     session_has_members_in(sid, all_pids()?, running_session_of)
 }
 
-/// PRD #1790 (audit B1, round 4): every session that has a process that can
-/// still run, from one listing ([`session_has_members`] for many sessions at
-/// once). `None` when that cannot be established for every session: the
-/// list could not be read, or a listed process's session could not be read
-/// for any reason but the process having exited.
+/// PRD #1790 (audit B1, round 4): every session that has a process in it,
+/// one exited and not yet reaped included, from one listing. `None` when
+/// that cannot be established for every session: the list could not be
+/// read, a listed process's session could not be read, or a listed process
+/// was gone by the time its session was read.
+///
+/// Round-4 re-audit C: the listing and the reads after it are not one
+/// atomic look. A process missing from the listing was forked after it, by
+/// a process in the same session, which descends from one the listing has;
+/// so a session the listing misses had a listed member exit before its
+/// session was read, and that read answers "gone". A listing with such a
+/// read answers `None`. A process exited and not yet reaped is still in its
+/// session, and counted: it may have forked before exiting. What this does
+/// not see is a pid that was freed and reissued to another process between
+/// the listing and its read, which takes the pid space wrapping inside one
+/// listing; [`AgentPtyRegistry::pane_process_ids`] also never retires a
+/// session on one listing.
+///
+/// [`AgentPtyRegistry::pane_process_ids`]: crate::agent_pty::AgentPtyRegistry::pane_process_ids
 pub fn sessions_with_members() -> Option<std::collections::HashSet<u32>> {
-    sessions_with_members_in(all_pids()?, running_session_of)
+    #[cfg(test)]
+    if let Some((pids, session_of)) =
+        origin_test_table::MEMBERS.with(|table| table.borrow_mut().take())
+    {
+        return sessions_with_members_in(pids, session_of);
+    }
+    sessions_with_members_in(all_pids()?, session_of_checked)
 }
 
-/// [`sessions_with_members`] over `pids`, with `session_of` as for
-/// [`session_has_members_in`].
+/// Thread-local, test-only process observations for origin generation tests.
+#[cfg(test)]
+pub(crate) mod origin_test_table {
+    use super::ProcessProbe;
+    type HeldProbe = fn(u32) -> ProcessProbe;
+    type MemberListing = (Vec<u32>, fn(u32) -> Option<Option<u32>>);
+    #[cfg(target_os = "linux")]
+    type SnapshotHook = Box<dyn FnOnce(&[u32])>;
+    thread_local! {
+        pub(crate) static HELD: std::cell::Cell<Option<HeldProbe>> = const { std::cell::Cell::new(None) };
+        pub(crate) static MEMBERS: std::cell::RefCell<Option<MemberListing>> = const { std::cell::RefCell::new(None) };
+        #[cfg(target_os = "linux")]
+        pub(crate) static AFTER_PID_LIST: std::cell::RefCell<Option<SnapshotHook>> = const { std::cell::RefCell::new(None) };
+    }
+}
+
+/// [`sessions_with_members`] over `pids`, with `session_of` answering
+/// `Some(Some(sid))` for a process in `sid`, `Some(None)` for one gone since
+/// it was listed, and `None` for one whose session could not be read; either
+/// of the last two answers `None` for the whole listing.
 pub fn sessions_with_members_in(
     pids: impl IntoIterator<Item = u32>,
     session_of: impl Fn(u32) -> Option<Option<u32>>,
 ) -> Option<std::collections::HashSet<u32>> {
     let mut sessions = std::collections::HashSet::new();
     for pid in pids {
-        if let Some(sid) = session_of(pid)? {
-            sessions.insert(sid);
-        }
+        sessions.insert(session_of(pid)??);
     }
     Some(sessions)
 }
@@ -513,6 +549,10 @@ impl ProcessHandle {
 /// [`ProcessProbe::Exited`]: a process that exited and waits to be reaped
 /// still holds its pid, and is named by its start time like a running one.
 pub fn probe_process_held(pid: u32) -> ProcessProbe {
+    #[cfg(test)]
+    if let Some(probe) = origin_test_table::HELD.with(|table| table.get()) {
+        return probe(pid);
+    }
     probe_process_with(pid, process_start_of, pid_is_free)
 }
 
@@ -590,6 +630,10 @@ fn all_pids() -> Option<Vec<u32>> {
         }) {
             pids.push(pid);
         }
+    }
+    #[cfg(test)]
+    if let Some(hook) = origin_test_table::AFTER_PID_LIST.with(|hook| hook.borrow_mut().take()) {
+        hook(&pids);
     }
     // A `/proc` that lists no process at all (not mounted, a bare directory)
     // cannot answer: this process is always in a real one.

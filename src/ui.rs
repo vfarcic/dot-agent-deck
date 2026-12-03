@@ -4015,6 +4015,18 @@ fn seed_hydrated_card(st: &mut crate::state::AppState, h: &HydratedPane) {
     );
 }
 
+/// Journal/restore/189: whether startup hydration's listing `h` comes from a
+/// daemon process other than the one the event stream is on now — one the deck
+/// replaced, or a named process beside the stream's named one. Pane and agent
+/// ids are daemon-local, so such a listing describes no pane this client
+/// shows, and what it says per pane id is not the current agent's.
+fn hydrated_listing_superseded(st: &crate::state::AppState, h: &HydratedPane) -> bool {
+    st.process_replaced(&h.incarnation)
+        || (!h.incarnation.is_unnamed()
+            && !st.stream_incarnation.is_unnamed()
+            && !h.incarnation.same_process(&st.stream_incarnation))
+}
+
 /// PRD #76 M2.12: partition hydrated daemon panes into dashboard /
 /// orchestration buckets based on each agent's recorded
 /// `tab_membership`. Pure function for testability.
@@ -16774,7 +16786,14 @@ pub fn run_tui(
             // and a `SessionStart` with `Some(daemon-id)` would not match → a
             // second card would appear beside the hydrated one.
             seed_hydrated_card(&mut st, h);
+            // Journal/restore/189: the pane's name and directory are keyed by
+            // pane id alone, which a replacement daemon reuses; a listing from
+            // a process the stream has moved past names neither.
+            let stale_listing = hydrated_listing_superseded(&st, h);
             drop(st);
+            if stale_listing {
+                continue;
+            }
             let display_name = h.display_name.clone().unwrap_or_else(|| h.agent_id.clone());
             ui.pane_display_names
                 .insert(h.pane_id.clone(), display_name.clone());
@@ -35851,6 +35870,143 @@ mod tests {
             "delayed startup hydration must keep the newer Pi reporter's warning; (delayed hydration, warning visible)\n{}",
             frames.join("\n")
         );
+    }
+
+    /// Scenario: Startup captures daemon A's agent 7 on pane 1, then reconnect draws daemon B's agent with the same ids and the opposite warning decision. Applying A's delayed hydration must keep B's own warning visible or hidden on its card, whether reconnect kept the placeholder key or a streamed conversation key; omitting delayed hydration is the control.
+    #[spec("journal/restore/189")]
+    #[test]
+    fn journal_restore_189_delayed_hydration_keeps_the_successor_daemons_warning() {
+        use crate::daemon_client::Incarnation;
+        use crate::launch_mark::{OUTSIDE_LAUNCHER_REASON, RestoreWarningNotice};
+        use crate::state::{AppState, placeholder_session_id};
+
+        let captured_at = Utc::now();
+        let listed = |cwd: &str, warning: Option<&str>| {
+            serde_json::from_value::<Vec<crate::agent_pty::AgentRecord>>(serde_json::json!([{
+                "id": "7", "pane_id_env": "1", "cwd": cwd,
+                "agent_type": "claude_code", "restore_warning": warning,
+                "live": {
+                    "status": "WaitingForInput", "tool_count": 0,
+                    "agent_type": "claude_code",
+                    "last_activity_ms": captured_at.timestamp_millis(),
+                },
+            }]))
+            .unwrap()
+        };
+        let frame = |st: &AppState| {
+            glossary_frame_rows_at_width(st, &mut default_ui(), 240)
+                .iter()
+                .map(|row| row.trim_end())
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let mut outcomes = Vec::new();
+        let mut expected = Vec::new();
+        let mut frames = Vec::new();
+        for conversation_key in [false, true] {
+            for b_warning in [Some(OUTSIDE_LAUNCHER_REASON), None] {
+                for delayed_hydration in [false, true] {
+                    let a_warning = b_warning.is_none().then_some(OUTSIDE_LAUNCHER_REASON);
+                    let a_records = listed("/fixture/old-a", a_warning);
+                    let mut h = hydrated("1", "7", Some("/fixture/old-a"), None);
+                    h.agent_type = a_records[0].agent_type.clone();
+                    h.live = a_records[0].live.clone();
+                    h.restore_warning = a_records[0].restore_warning.clone();
+                    h.incarnation = Incarnation::from(Some("daemon-A".to_string()));
+
+                    let mut view = AppState::default();
+                    view.register_pane("1".into());
+                    view.learn_stream_incarnation(h.incarnation.clone());
+                    view.learn_stream_incarnation(Incarnation::from(Some("daemon-B".to_string())));
+                    if conversation_key {
+                        view.apply_event(
+                            serde_json::from_value(serde_json::json!({
+                                "session_id": "b-conversation", "agent_type": "claude_code",
+                                "event_type": "session_start", "pane_id": "1", "agent_id": "7",
+                                "cwd": "/fixture/live-b", "timestamp": captured_at,
+                            }))
+                            .unwrap(),
+                        );
+                    }
+                    view.card_unseen_agents(&listed("/fixture/live-b", b_warning));
+                    view.apply_restore_warning(&RestoreWarningNotice {
+                        pane_id: "1".into(),
+                        agent_id: "7".into(),
+                        restore_warning: b_warning.map(str::to_string),
+                        revision: 0,
+                    });
+                    let key = if conversation_key {
+                        "b-conversation".to_string()
+                    } else {
+                        placeholder_session_id("1")
+                    };
+                    assert!(
+                        view.sessions.contains_key(&key),
+                        "setup: B's card uses {key}"
+                    );
+                    let before = frame(&view);
+                    assert!(
+                        before.contains("live-b"),
+                        "control: B is visible:\n{before}"
+                    );
+                    assert_eq!(
+                        before.contains("Won't come back"),
+                        b_warning.is_some(),
+                        "control: B shows its own warning before delayed hydration:\n{before}"
+                    );
+                    if delayed_hydration {
+                        seed_hydrated_card(&mut view, &h);
+                    }
+                    let after = frame(&view);
+                    let case = format!(
+                        "conversation_key={conversation_key}, B_warned={}, delayed_hydration={delayed_hydration}",
+                        b_warning.is_some()
+                    );
+                    outcomes.push((
+                        case.clone(),
+                        after.contains("live-b"),
+                        after.contains("old-a"),
+                        after.contains("Won't come back"),
+                    ));
+                    expected.push((case.clone(), true, false, b_warning.is_some()));
+                    if delayed_hydration {
+                        frames.push(format!("{case}:\n{after}"));
+                    }
+                }
+            }
+        }
+        assert_eq!(
+            outcomes,
+            expected,
+            "delayed startup hydration from A must preserve B's own warning when pane and agent ids are reused; (case, B visible, A visible, warning visible)\n{}",
+            frames.join("\n")
+        );
+    }
+
+    /// Journal/restore/189's pane-keyed half: startup hydration names a pane
+    /// and its directory only from a listing of the process the stream is on,
+    /// or before any named stream has opened.
+    #[test]
+    fn hydrated_listing_superseded_only_for_another_process() {
+        use crate::daemon_client::Incarnation;
+        use crate::state::AppState;
+
+        let named = |id: &str| Incarnation::from(Some(id.to_string()));
+        let superseded = |st: &AppState, process: Incarnation| {
+            let mut h = hydrated("1", "7", Some("/fixture/old-a"), None);
+            h.incarnation = process;
+            hydrated_listing_superseded(st, &h)
+        };
+        let mut st = AppState::default();
+        assert!(!superseded(&st, named("daemon-A")));
+        assert!(!superseded(&st, Incarnation::UNNAMED));
+        st.learn_stream_incarnation(named("daemon-A"));
+        assert!(!superseded(&st, named("daemon-A")));
+        assert!(superseded(&st, named("daemon-C")));
+        st.learn_stream_incarnation(named("daemon-B"));
+        assert!(superseded(&st, named("daemon-A")));
+        assert!(!superseded(&st, named("daemon-B")));
+        assert!(!superseded(&st, Incarnation::UNNAMED));
     }
 
     /// Scenario: An outside or surviving agent reports on an unmanaged pane through a named daemon, then that daemon's registry starts agent 1 while the TUI is disconnected. Reconnecting with agent 1 listed must show its directory alone with its own warning, even when the outside agent's decimal or non-decimal id sorts higher and agent 1's start never arrives.
