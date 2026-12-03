@@ -17678,6 +17678,7 @@ mod tests {
             pane_id: "pane".into(),
             agent_id: "agent".into(),
             restore_warning: Some(raw_reason),
+            revision: 0,
         });
         let warning = state.sessions["s"].restore_warning();
         {
@@ -17704,6 +17705,7 @@ mod tests {
             pane_id: "pane".into(),
             agent_id: "agent".into(),
             restore_warning: warning.map(str::to_string),
+            revision: 0,
         };
         let reason = crate::launch_mark::OUTSIDE_LAUNCHER_REASON;
         state.apply_restore_warning(&notice(Some(reason)));

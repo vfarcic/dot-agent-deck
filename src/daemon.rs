@@ -9870,10 +9870,17 @@ async fn run_hook_loop_with_limits(
                             // agrees with it.
                             if let Some(notice) = launch_notice {
                                 let registry = pty_registry.clone();
-                                let (agent_id, outside_launcher) =
-                                    (notice.agent_id.clone(), notice.restore_warning.is_some());
+                                let (agent_id, revision, outside_launcher) = (
+                                    notice.agent_id.clone(),
+                                    notice.revision,
+                                    notice.restore_warning.is_some(),
+                                );
                                 let _ = tokio::task::spawn_blocking(move || {
-                                    registry.work().launch_decided(&agent_id, outside_launcher)
+                                    registry.work().launch_decided(
+                                        &agent_id,
+                                        revision,
+                                        outside_launcher,
+                                    )
                                 })
                                 .await;
                                 let _guard = state.write().await;

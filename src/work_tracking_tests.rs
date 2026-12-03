@@ -1806,7 +1806,7 @@ async fn a_launch_decision_is_written_onto_the_launch_record() {
     };
     let spawned = read();
     assert!(!spawned.outside_launcher, "undecided at spawn");
-    registry.work().launch_decided(&agent, true);
+    registry.work().launch_decided(&agent, 1, true);
     let warned = read();
     assert!(warned.outside_launcher, "the decision is on the record");
     assert_eq!(
@@ -1819,7 +1819,7 @@ async fn a_launch_decision_is_written_onto_the_launch_record() {
         ),
         "only the decision changed"
     );
-    registry.work().launch_decided(&agent, false);
+    registry.work().launch_decided(&agent, 2, false);
     assert!(
         !read().outside_launcher,
         "a cleared warning is written back"

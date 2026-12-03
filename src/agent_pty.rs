@@ -11134,6 +11134,11 @@ struct RegistryInner {
     /// arrive before the record is published, and a launch decided by that
     /// first report must not be lost at publication.
     pending_launch_checks: HashMap<String, (Option<AgentType>, crate::launch_mark::LaunchCheck)>,
+    /// PRD #1790 PR C: the revision of the last launch decision
+    /// [`AgentPtyRegistry::note_launch_evidence`] answered, so each notice
+    /// carries a newer one than any before it
+    /// ([`crate::launch_mark::RestoreWarningNotice::revision`]).
+    launch_revision: u64,
     /// PRD #1666 part 3, round 5 (plan D7): what each reserved respawn
     /// successor's reader waits on at its EOF, by its agent id. Taken by the
     /// reader; dropped with a reservation that is given up.
@@ -11996,6 +12001,7 @@ impl AgentPtyRegistry {
                 pending_turned: HashMap::new(),
                 pending_facts: HashMap::new(),
                 pending_launch_checks: HashMap::new(),
+                launch_revision: 0,
                 replacement_waits: HashMap::new(),
                 abandoned_turns: Vec::new(),
                 turn_seq: 0,
@@ -21376,10 +21382,14 @@ impl AgentPtyRegistry {
         if !check.observe(spawned_as.as_ref(), reported, shimmed, boundary) {
             return None;
         }
+        let restore_warning = check.warning().map(str::to_string);
+        let pane_id = pane_id?;
+        inner.launch_revision += 1;
         Some(crate::launch_mark::RestoreWarningNotice {
-            pane_id: pane_id?,
+            pane_id,
             agent_id: id.to_string(),
-            restore_warning: check.warning().map(str::to_string),
+            restore_warning,
+            revision: inner.launch_revision,
         })
     }
 

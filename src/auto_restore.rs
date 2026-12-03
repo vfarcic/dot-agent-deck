@@ -2141,21 +2141,6 @@ pub fn forecast_batch(basis: &ForecastBasis<'_>, attempts: &[AttemptId]) -> Vec<
         .iter()
         .flat_map(|item| item.agents.iter().map(|agent| (&agent.attempt, agent)))
         .collect();
-    let mut forecasts: Vec<ComesBack> = attempts
-        .iter()
-        .map(|attempt| {
-            let forecast = forecast(read, &launches.records, attempt, true);
-            match verdicts.get(attempt) {
-                Some(agent)
-                    if automatic_action(agent.restore, agent.agent_type.as_ref()).is_none()
-                        && forecast.kind != crate::interrupted_work::ComesBackKind::None =>
-                {
-                    ComesBack::none(agent.restore.reason().unwrap_or(RestoreReason::Unknown))
-                }
-                _ => forecast,
-            }
-        })
-        .collect();
     let back = |kind| {
         matches!(
             kind,
@@ -2163,7 +2148,34 @@ pub fn forecast_batch(basis: &ForecastBasis<'_>, attempts: &[AttemptId]) -> Vec<
                 | crate::interrupted_work::ComesBackKind::StartOver
         )
     };
-    if forecasts.iter().filter(|f| back(f.kind)).count() > MAX_AUTO_RESTORE {
+    // Each forecast, and whether the next start's plan spends one of its
+    // MAX_AUTO_RESTORE slots on the agent: every one coming back, and one
+    // started outside the launcher that the plan takes all the same, since
+    // the plan does not read that decision.
+    let (mut forecasts, slots): (Vec<ComesBack>, Vec<bool>) = attempts
+        .iter()
+        .map(|attempt| {
+            let forecast = forecast(read, &launches.records, attempt, true);
+            let planned = verdicts
+                .get(attempt)
+                .map(|agent| automatic_action(agent.restore, agent.agent_type.as_ref()).is_some());
+            match (verdicts.get(attempt), planned) {
+                (Some(agent), Some(false))
+                    if forecast.kind != crate::interrupted_work::ComesBackKind::None =>
+                {
+                    let reason = agent.restore.reason().unwrap_or(RestoreReason::Unknown);
+                    (ComesBack::none(reason), false)
+                }
+                _ => {
+                    let slot = back(forecast.kind)
+                        || (planned == Some(true)
+                            && forecast.reason == Some(RestoreReason::OutsideLauncher));
+                    (forecast, slot)
+                }
+            }
+        })
+        .unzip();
+    if slots.iter().filter(|slot| **slot).count() > MAX_AUTO_RESTORE {
         for one in forecasts.iter_mut().filter(|f| back(f.kind)) {
             *one = ComesBack::none(RestoreReason::AutoTooMany);
         }
@@ -2172,14 +2184,31 @@ pub fn forecast_batch(basis: &ForecastBasis<'_>, attempts: &[AttemptId]) -> Vec<
 }
 
 /// The daemon's forecast for each of its agents, by agent id. Blocking.
+///
+/// `decided` is the launch decision the daemon holds for each running agent
+/// ([`crate::work_tracking::WorkTracker::launch_decisions`]), which its
+/// launch record should carry: it stands in for the record's, so a decision
+/// whose record could not be rewritten is still what the forecast says.
 pub fn forecast_agents(
     journal: &crate::work_journal::WorkJournal,
     ids: &[String],
+    decided: &HashMap<String, bool>,
 ) -> HashMap<String, ComesBack> {
     journal.flush();
     let read = journal.read().ok();
     let state_dir = journal.state_dir();
-    let launches = state_dir.and_then(|dir| crate::launch_records::read_all_with_stats(dir).ok());
+    let mut launches =
+        state_dir.and_then(|dir| crate::launch_records::read_all_with_stats(dir).ok());
+    if let Some(launches) = launches.as_mut() {
+        for (id, outside) in decided {
+            let Some(attempt) = id.parse().ok().and_then(|agent| journal.attempt_id(agent)) else {
+                continue;
+            };
+            for record in launches.records.iter_mut().filter(|r| r.attempt == attempt) {
+                record.outside_launcher = *outside;
+            }
+        }
+    }
     let store_complete = state_dir.is_some_and(|dir| read_store(dir).complete);
     let basis = ForecastBasis {
         read: read.as_ref(),
@@ -2251,7 +2280,7 @@ pub fn forecast_registry(
     ids: &[String],
 ) -> HashMap<String, ComesBack> {
     match registry.work().journal().cloned() {
-        Some(journal) => forecast_agents(&journal, ids),
+        Some(journal) => forecast_agents(&journal, ids, &registry.work().launch_decisions(ids)),
         None => HashMap::new(),
     }
 }
@@ -2274,7 +2303,7 @@ pub fn not_coming_back_forecast(
     let Some(journal) = registry.work().journal().cloned() else {
         return (ids.to_vec(), Vec::new());
     };
-    let forecasts = forecast_agents(&journal, ids);
+    let forecasts = forecast_agents(&journal, ids, &registry.work().launch_decisions(ids));
     ids.iter()
         .filter(|id| {
             forecasts.get(*id).map(|f| f.kind)

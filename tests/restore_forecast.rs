@@ -98,9 +98,11 @@ impl Fixture {
     }
 
     fn persist(&self, notice: &RestoreWarningNotice) {
-        self.registry
-            .work()
-            .launch_decided(&notice.agent_id, notice.restore_warning.is_some());
+        self.registry.work().launch_decided(
+            &notice.agent_id,
+            notice.revision,
+            notice.restore_warning.is_some(),
+        );
     }
 
     fn add_agent(&self, agent: u64) -> AttemptId {

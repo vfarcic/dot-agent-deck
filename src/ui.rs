@@ -35044,6 +35044,7 @@ mod tests {
                 pane_id: "1".into(),
                 agent_id: "a-1".into(),
                 restore_warning: newer_warning.map(str::to_string),
+                revision: 0,
             });
             assert_eq!(
                 warnings(&streamed),

@@ -418,6 +418,12 @@ pub struct RestoreWarningNotice {
     /// whose launch the shim saw.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub restore_warning: Option<String>,
+    /// The daemon's order of this decision among its registry's launch
+    /// decisions, so persisting them out of order cannot let an older one
+    /// overwrite a newer one ([`crate::work_tracking::WorkTracker::launch_decided`]).
+    /// Daemon-local: never on the wire, so a client reads `0`.
+    #[serde(skip)]
+    pub revision: u64,
 }
 
 #[cfg(test)]

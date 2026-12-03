@@ -798,6 +798,7 @@ mod tests {
                 pane_id: "pane-7".into(),
                 agent_id: "7".into(),
                 restore_warning: Some(reason.into()),
+                revision: 0,
             },
         ));
         assert_eq!(view.needs_fetch(now), Some(FetchReason::RestoreWarning));
@@ -833,6 +834,7 @@ mod tests {
                 pane_id: "pane-7".into(),
                 agent_id: "7".into(),
                 restore_warning: None,
+                revision: 0,
             },
         ));
         assert_eq!(view.needs_fetch(now), Some(FetchReason::RestoreWarning));

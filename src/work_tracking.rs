@@ -466,11 +466,15 @@ pub struct WorkTracker {
     journal: OnceLock<WorkJournal>,
     book: Mutex<Book>,
     /// PRD #1790 PR C: each live attempt's launch decision — whether the
-    /// agent running in it was started outside the deck's launcher — held so
-    /// its launch record carries it whichever of the two is written first.
-    /// Every launch record is written under this lock ([`Self::launch_recorded`],
-    /// [`Self::launch_decided`]), which is never taken with `book` held.
-    outside_launcher: Mutex<HashMap<String, bool>>,
+    /// agent running in it was started outside the deck's launcher — with
+    /// the decision's revision, held so its launch record carries it
+    /// whichever of the two is written first, so an older decision persisted
+    /// late cannot overwrite a newer one, and so the restart forecast of a
+    /// running agent holds it even when its record could not be rewritten
+    /// ([`Self::launch_decisions`]). Every launch record is written under
+    /// this lock ([`Self::launch_recorded`], [`Self::launch_decided`]), which
+    /// is never taken with `book` held.
+    outside_launcher: Mutex<HashMap<String, (u64, bool)>>,
 }
 
 impl std::fmt::Debug for WorkTracker {
@@ -1073,7 +1077,7 @@ impl WorkTracker {
             pid: launch.pid,
             pid_start: launch.pid.and(launch.pid_start),
             launch_nonce: launch.launch_nonce.map(str::to_string),
-            outside_launcher: held.get(agent_id).copied().unwrap_or(false),
+            outside_launcher: held.get(agent_id).is_some_and(|&(_, outside)| outside),
         };
         if let Err(error) = crate::launch_records::write(state_dir, &record) {
             tracing::warn!(
@@ -1090,9 +1094,13 @@ impl WorkTracker {
     /// started outside the deck's launcher. Rewrites the generation's launch
     /// record with it ([`crate::launch_records::LaunchRecord::outside_launcher`]),
     /// which the restart forecast reads; a record not written yet takes it
-    /// when it is ([`Self::launch_recorded`]). File I/O: call it with no lock
-    /// held. A failure is logged.
-    pub fn launch_decided(&self, agent_id: &str, outside_launcher: bool) {
+    /// when it is ([`Self::launch_recorded`]). `revision` is the decision's
+    /// ([`crate::launch_mark::RestoreWarningNotice::revision`]): one older
+    /// than the decision already held for the agent is stale and changes
+    /// nothing, since persisting decisions can finish out of order. File
+    /// I/O: call it with no lock held. A failure is logged, and the decision
+    /// is still held for the forecast of the running agent.
+    pub fn launch_decided(&self, agent_id: &str, revision: u64, outside_launcher: bool) {
         let Some(journal) = self.journal().filter(|j| j.is_enabled()) else {
             return;
         };
@@ -1109,7 +1117,13 @@ impl WorkTracker {
             .outside_launcher
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        held.insert(agent_id.to_string(), outside_launcher);
+        if held
+            .get(agent_id)
+            .is_some_and(|&(newest, _)| newest > revision)
+        {
+            return;
+        }
+        held.insert(agent_id.to_string(), (revision, outside_launcher));
         // Only live attempts' decisions are held: an ended one's record is
         // not rewritten again.
         {
@@ -1132,6 +1146,19 @@ impl WorkTracker {
                 "launch records: could not record whether an agent was started outside the launcher"
             );
         }
+    }
+
+    /// PRD #1790 PR C: the launch decision held for each live agent of
+    /// `ids`, by agent id ([`Self::launch_decided`]): what its launch record
+    /// says, or should say when rewriting it failed.
+    pub fn launch_decisions(&self, ids: &[String]) -> HashMap<String, bool> {
+        let held = self
+            .outside_launcher
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        ids.iter()
+            .filter_map(|id| Some((id.clone(), held.get(id)?.1)))
+            .collect()
     }
 
     /// Generation `agent_id` ended.
