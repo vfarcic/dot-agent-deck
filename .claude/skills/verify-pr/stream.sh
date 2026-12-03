@@ -93,6 +93,9 @@ capture() { # <var> <command> [args...]
   local __capture_var="$1"
   shift
   local __capture_err __capture_out __capture_rc
+  # Assigned before anything can fail, so a caller that tolerates the failure
+  # (`capture v cmd || true`) never reads an unset name under `set -u`.
+  printf -v "$__capture_var" '%s' ""
   __capture_err=$(mktemp) || {
     CAPTURE_ERR="cannot create a temporary file for stderr"
     return 1

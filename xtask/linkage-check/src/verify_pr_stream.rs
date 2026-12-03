@@ -580,6 +580,10 @@ fn scan_gh_stderr_on_success_stays_out_of_the_parsed_values() {
 /// `setup.sh` has no runtime harness (it fetches and adds worktrees), so the
 /// helper is driven directly: stdout becomes the value, stderr only
 /// `CAPTURE_ERR`, and the command's status survives — success and failure.
+/// When no temporary file can be made, the variable is still SET (empty): the
+/// CI-checks step tolerates a failed capture and then reads it under `set -u`,
+/// which would otherwise end the scan before `SUCCESS` (Qodo's and Greptile's
+/// finding on #2655).
 #[test]
 fn capture_keeps_stderr_out_of_the_value() {
     if !tool_present("bash") {
@@ -596,6 +600,8 @@ capture v ok; rc=$?
 printf 'ok rc=%s value=[%s] err_has_hint=%s\n' "$rc" "$v" "$([ "$CAPTURE_ERR" = "$HINT" ] && echo yes || echo no)"
 capture w bad; rc=$?
 printf 'bad rc=%s value=[%s] err=[%s]\n' "$rc" "$w" "$CAPTURE_ERR"
+TMPDIR=/nonexistent/capture-probe capture u ok 2>/dev/null; rc=$?
+printf 'no-tmp rc=%s value=[%s] err=[%s]\n' "$rc" "$u" "$CAPTURE_ERR"
 "#;
 
     let out = Command::new("bash")
@@ -610,7 +616,8 @@ printf 'bad rc=%s value=[%s] err=[%s]\n' "$rc" "$w" "$CAPTURE_ERR"
     assert_eq!(
         stdout.trim(),
         "ok rc=0 value=[head-branch\x1fsha] err_has_hint=yes\n\
-         bad rc=3 value=[partial] err=[HTTP 404: Not Found]",
+         bad rc=3 value=[partial] err=[HTTP 404: Not Found]\n\
+         no-tmp rc=1 value=[] err=[cannot create a temporary file for stderr]",
         "stderr: {}",
         String::from_utf8_lossy(&out.stderr)
     );
