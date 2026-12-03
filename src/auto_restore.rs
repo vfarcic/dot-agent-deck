@@ -1327,7 +1327,9 @@ fn reported_left(reason: Option<RestoreReason>) -> bool {
 /// - audit A9: a config file that exists and could not be read, which may be
 ///   the one that switched it off, unless the environment decided.
 ///
-/// Nothing to decide holds nothing.
+/// Nothing to decide holds nothing. Shared by [`plan`] and
+/// [`forecast_batch_planned`] (audit B3), so a stop is not let through on a
+/// forecast the next start's hold would break.
 fn hold_reason(
     files: &HashMap<&str, &RunFile>,
     store_complete: bool,
@@ -1377,9 +1379,9 @@ struct RunChoice<'a> {
 
 /// Which dead runs a start whose own run is `own_run` decides about, given
 /// the newest journal line of every run (`newest`), the other runs' files
-/// (`store`) and which runs are live. Shared by [`plan`] and the forecast's
-/// limit accounting ([`forecast_batch_planned`]), so the two count the same
-/// runs.
+/// (`store`) and which runs are live. Shared by [`plan`] and the forecast
+/// ([`forecast_batch_planned`]: its hold and its limit accounting), so the
+/// two decide about and count the same runs.
 fn choose_runs<'a>(
     newest: &HashMap<&'a str, u64>,
     store: &[RunFile],
@@ -2191,6 +2193,44 @@ pub fn forecast_batch_planned(
     next: Option<&NextStart<'_>>,
     attempts: &[AttemptId],
 ) -> Vec<ComesBack> {
+    let forecast_runs: HashSet<&str> = attempts.iter().map(AttemptId::run).collect();
+    // The runs the next start decides about and plans from, as `plan` chooses
+    // them ([`choose_runs`]).
+    let choice = match (next, basis.read) {
+        (Some(next), Some(read)) => {
+            let mut newest: HashMap<&str, u64> = HashMap::new();
+            for line in &read.lines {
+                let at = newest.entry(line.run.as_str()).or_default();
+                *at = (*at).max(line.ts_ms);
+            }
+            // The next start runs under a new run id, and the runs being
+            // forecast have stopped by then.
+            let stays_live = |run: &str| !forecast_runs.contains(run) && (next.stays_live)(run);
+            Some((
+                choose_runs(&newest, next.store, "", &stays_live),
+                next.store,
+            ))
+        }
+        _ => None,
+    };
+    // Audit B3: whether that start holds its automatic restore, by the
+    // planner's own decision ([`hold_reason`]), so a run that crashed during
+    // its restore holds the forecast as it holds the start. The runs being
+    // forecast are left out of the files it reads, as `plan` leaves out its
+    // own: the stop this forecast is for records each one stopped.
+    if let Some((choice, store)) = &choice {
+        let files: HashMap<&str, &RunFile> = store
+            .iter()
+            .filter(|f| !forecast_runs.contains(f.run.as_str()))
+            .map(|f| (f.run.as_str(), f))
+            .collect();
+        let undecided: Vec<&str> = choice.undecided.iter().map(|(run, _)| *run).collect();
+        if let Some((_, _, reason)) =
+            hold_reason(&files, basis.store_complete, &undecided, basis.switch)
+        {
+            return attempts.iter().map(|_| ComesBack::none(reason)).collect();
+        }
+    }
     if let Some(reason) = basis.blocker() {
         return attempts.iter().map(|_| ComesBack::none(reason)).collect();
     }
@@ -2243,17 +2283,7 @@ pub fn forecast_batch_planned(
                     .is_some_and(|agent| takes_plan_slot(agent, &launches.records))
         })
         .count();
-    let others = next.map_or(0, |next| {
-        let forecast_runs: HashSet<&str> = attempts.iter().map(AttemptId::run).collect();
-        let mut newest: HashMap<&str, u64> = HashMap::new();
-        for line in &read.lines {
-            let at = newest.entry(line.run.as_str()).or_default();
-            *at = (*at).max(line.ts_ms);
-        }
-        // The next start runs under a new run id, and the runs being
-        // forecast have stopped by then.
-        let stays_live = |run: &str| !forecast_runs.contains(run) && (next.stays_live)(run);
-        let choice = choose_runs(&newest, next.store, "", &stays_live);
+    let others = choice.as_ref().map_or(0, |(choice, _)| {
         listed
             .items
             .iter()

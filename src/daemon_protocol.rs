@@ -2057,6 +2057,17 @@ pub const CONTRACT_BREAKS: &[&str] = &[
     // and an older client receives updates with an extra sentence. Listing it
     // would only make the desktop refuse every mixed-version connection. Its
     // fragment is `changelog.d/2485.feature.md`.
+    // PRD #1790 (the maintainer's decision of 2026-12-03, audit B4), at the
+    // current PROTOCOL_VERSION without moving it. Restore, Start over, Send
+    // saved task, Reclaim and Dismiss of interrupted work used to read an
+    // absent `caller` as the person's request; a daemon now refuses them
+    // whenever the process that sent the request runs in one of its panes or
+    // cannot be placed (`crate::request_origin`). Nothing on the wire moved;
+    // what moved is which requests are refused: an older TUI or desktop app
+    // run inside one of the daemon's own panes, whose request a released
+    // daemon carried out, is now refused. `changelog.d/1790.breaking.md` is
+    // its fragment.
+    "1790-person-only-verbs-refused-from-panes",
 ];
 
 /// What comparing this build's [`CONTRACT_BREAKS`] against a peer's found.
@@ -8895,9 +8906,9 @@ async fn handle_connection(
         } => {
             // Every refusal, an agent caller's included, is a report on an
             // `ok` response, as `CloseAgents`' are.
+            let from_agent = from_agent_or_pane(caller.as_ref(), &stream, &registry);
             let outcome =
-                crate::interrupted_work_daemon::reclaim(&registry, id, dry_run, caller.as_ref())
-                    .await;
+                crate::interrupted_work_daemon::reclaim(&registry, id, dry_run, from_agent).await;
             let resp = AttachResponse {
                 interrupted_reclaim: Some(outcome),
                 ..AttachResponse::ok()
@@ -8905,8 +8916,9 @@ async fn handle_connection(
             write_resp(&mut stream, &resp).await?
         }
         AttachRequest::DismissInterrupted { ids, all, caller } => {
+            let from_agent = from_agent_or_pane(caller.as_ref(), &stream, &registry);
             let outcome =
-                crate::interrupted_work_daemon::dismiss(&registry, ids, all, caller.as_ref()).await;
+                crate::interrupted_work_daemon::dismiss(&registry, ids, all, from_agent).await;
             let resp = AttachResponse {
                 interrupted_dismiss: Some(outcome),
                 ..AttachResponse::ok()

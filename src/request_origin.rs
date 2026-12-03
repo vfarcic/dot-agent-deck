@@ -36,6 +36,22 @@
 //! judged by that daemon's panes, so a TUI run inside a pane of one deck,
 //! attached to another, is a person to the second.
 //!
+//! # Panes that have not been published, and panes that have ended
+//!
+//! The daemon forks a pane's child before it records the pane, and the child
+//! can run (and connect) in between. The registry marks every fork before it
+//! happens and drops the mark only once the pane is published, or once the
+//! child was killed and reaped, so [`PaneProcesses`] always names a forked
+//! child one way or the other: by its pid once the fork returned it, and as
+//! [`PaneProcesses::unidentified`] before that, which makes every answer
+//! [`Origin::Unknown`] until the pid is known.
+//!
+//! A pane whose process has ended keeps its card, and its pid can be given
+//! to an unrelated process later. Such a pid is matched only as a *session*
+//! ([`PaneProcesses::ended`]), and only while no other process holds it: a
+//! session's id stays out of reuse while any member of the session lives,
+//! so a session with that id is still the pane's.
+//!
 //! A remote deck is reached through an `ssh -L` forwarded socket, so on the
 //! remote host the process on the other end is `sshd`, which runs in no pane
 //! of the remote daemon: a person's request from a remote client is accepted,
@@ -76,6 +92,38 @@ impl Origin {
     }
 }
 
+/// What a daemon runs in its panes, as [`classify_with`] reads it
+/// (`AgentPtyRegistry::pane_process_ids`).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PaneProcesses {
+    /// Processes running in a pane, each leading its pane's session: a
+    /// sender that is one, descends from one or belongs to one's session is
+    /// a pane.
+    pub live: HashSet<u32>,
+    /// Pids of panes whose process has ended and that no other process holds
+    /// now: matched only as a session id, which members of the pane's
+    /// session still carry, never as a process or a parent, since a later
+    /// process given the pid is not the pane.
+    pub ended: HashSet<u32>,
+    /// A pane's child has been forked and its pid is not known yet: no sender
+    /// can be told apart from it, so every answer is [`Origin::Unknown`].
+    pub unidentified: bool,
+}
+
+impl PaneProcesses {
+    /// Running panes only: `pids` is [`Self::live`].
+    pub fn running(pids: impl IntoIterator<Item = u32>) -> Self {
+        Self {
+            live: pids.into_iter().collect(),
+            ..Self::default()
+        }
+    }
+
+    fn is_pane_session(&self, sid: u32) -> bool {
+        self.live.contains(&sid) || self.ended.contains(&sid)
+    }
+}
+
 /// The process-table reads [`classify_with`] makes, injectable so a test can
 /// stand in a process table.
 pub struct Lookups {
@@ -99,18 +147,22 @@ const MAX_DEPTH: usize = crate::platform::proc::MAX_ANCESTRY_DEPTH;
 /// Classify the sender `peer` (the pid the kernel reported for the socket,
 /// `None` when it could not) against `panes`, the processes this daemon runs
 /// in its panes.
-pub fn classify_with(peer: Option<u32>, panes: &HashSet<u32>, lookups: &Lookups) -> Origin {
+pub fn classify_with(peer: Option<u32>, panes: &PaneProcesses, lookups: &Lookups) -> Origin {
     let Some(mut current) = peer else {
         return Origin::Unknown;
     };
+    if panes.unidentified {
+        return Origin::Unknown;
+    }
     for _ in 0..MAX_DEPTH {
-        if panes.contains(&current) {
+        if panes.live.contains(&current) {
             return Origin::Pane;
         }
         // A pane's process leads its session, so the session id is that
         // process's pid; a member that left the pane's process tree (its
-        // parent exited) still carries it.
-        if (lookups.session_of)(current).is_some_and(|sid| panes.contains(&sid)) {
+        // parent exited) still carries it, as does a member that outlived
+        // the pane's process.
+        if (lookups.session_of)(current).is_some_and(|sid| panes.is_pane_session(sid)) {
             return Origin::Pane;
         }
         if current <= 1 {
@@ -240,8 +292,8 @@ mod tests {
         parent_of: |pid| table(pid).map(|(parent, _)| parent),
     };
 
-    fn panes() -> HashSet<u32> {
-        HashSet::from([600])
+    fn panes() -> PaneProcesses {
+        PaneProcesses::running([600])
     }
 
     #[test]
@@ -265,6 +317,32 @@ mod tests {
     }
 
     #[test]
+    fn an_ended_pane_is_only_a_session() {
+        let ended = PaneProcesses {
+            ended: HashSet::from([600]),
+            ..PaneProcesses::default()
+        };
+        // Members of the ended pane's session are still the pane.
+        assert_eq!(classify_with(Some(602), &ended, &LOOKUPS), Origin::Pane);
+        assert_eq!(classify_with(Some(700), &ended, &LOOKUPS), Origin::Pane);
+        // So is a process descending from one of them.
+        assert_eq!(classify_with(Some(603), &ended, &LOOKUPS), Origin::Pane);
+        assert_eq!(classify_with(Some(101), &ended, &LOOKUPS), Origin::Person);
+    }
+
+    #[test]
+    fn a_fork_whose_pid_is_not_known_yet_makes_every_sender_unknown() {
+        let forking = PaneProcesses {
+            unidentified: true,
+            ..PaneProcesses::default()
+        };
+        assert_eq!(
+            classify_with(Some(101), &forking, &LOOKUPS),
+            Origin::Unknown
+        );
+    }
+
+    #[test]
     fn what_cannot_be_read_is_unknown_not_a_person() {
         assert_eq!(classify_with(None, &panes(), &LOOKUPS), Origin::Unknown);
         assert_eq!(
@@ -279,7 +357,7 @@ mod tests {
     #[test]
     fn with_no_panes_every_readable_process_is_a_person() {
         assert_eq!(
-            classify_with(Some(602), &HashSet::new(), &LOOKUPS),
+            classify_with(Some(602), &PaneProcesses::default(), &LOOKUPS),
             Origin::Person
         );
     }
@@ -291,7 +369,7 @@ mod tests {
             parent_of: |pid| Some(pid + 1),
         };
         assert_eq!(
-            classify_with(Some(10), &HashSet::new(), &looping),
+            classify_with(Some(10), &PaneProcesses::default(), &looping),
             Origin::Unknown
         );
     }
@@ -299,7 +377,7 @@ mod tests {
     #[test]
     fn this_test_process_is_a_person_to_a_daemon_with_no_panes() {
         let me = std::process::id();
-        let origin = classify_with(Some(me), &HashSet::new(), &PLATFORM);
+        let origin = classify_with(Some(me), &PaneProcesses::default(), &PLATFORM);
         if crate::platform::proc::ANCESTRY_LOOKUP {
             assert_eq!(origin, Origin::Person);
         } else {
