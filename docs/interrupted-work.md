@@ -330,6 +330,8 @@ The deck checks again when you confirm. When a check fails it starts nothing, an
 
 An agent running in one of the deck's panes can run `interrupted list` and `interrupted show`, so a dispatcher can tell you what a restart left behind. Reclaiming, dismissing, restoring, starting over and sending a saved task are left to you: from an agent's pane they are refused with `Refused: this request came from an agent in a deck pane, …`. Do them from the TUI, the desktop app or a terminal that is not one of the deck's panes.
 
+Restoring, starting over and sending a saved task are refused for anything running in one of the deck's panes, even a command started with the pane's `DOT_AGENT_DECK_*` variables removed. That includes a plain shell you opened in a deck pane, and a TUI or desktop app you started from one: pressing Restore, Start over or Send saved task there shows the same `Refused: this request came from an agent in a deck pane, …` and changes nothing, and from a shell the command prints it and exits 1. Use a TUI or the desktop app you started outside the deck's panes, or a terminal of your own. A TUI or desktop app attached to a different deck than the one whose pane it runs in is not affected, and neither is a remote deck you reach with `connect`.
+
 ## Differences between the clients
 
 - The TUI shows the interrupted work of the one daemon it is attached to. The desktop app shows a banner for each daemon on its dashboard, and `I` and "show interrupted work" ask you to pick one when several have interrupted work.
