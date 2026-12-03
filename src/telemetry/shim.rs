@@ -3002,6 +3002,29 @@ mod tests {
         );
     }
 
+    /// Scenario: with telemetry off and no restore or Start over asked for, every agent's inspections and managing commands (`opencode --help`, `pi list`, `codex --version`, `claude mcp list`) and an ordinary launch run the real program with their arguments unchanged and nothing removed from the environment: the shim withholds nothing.
+    #[test]
+    fn a_passthrough_spawn_without_a_request_runs_every_shape_unchanged() {
+        let f = fixture();
+        let env = f.env(&[(crate::launch_mark::SHIM_PASSTHROUGH_ENV, "1")]);
+        for (name, args) in [
+            ("opencode", &["--help"][..]),
+            ("opencode", &["session", "list"]),
+            ("pi", &["list"]),
+            ("pi", &["--help"]),
+            ("codex", &["--version"]),
+            ("codex", &["exec", "do the task"]),
+            ("claude", &["mcp", "list"]),
+            ("claude", &["--help"]),
+            ("claude", &["--model", "m"]),
+        ] {
+            let plan = f.plan(name, args, &env).unwrap();
+            assert_eq!(plan.program, f.real.join(name), "{name} {args:?}");
+            assert_eq!(plan.args, os(args), "{name} {args:?}");
+            assert!(plan.remove_env.is_empty(), "{name} {args:?}");
+        }
+    }
+
     /// Issue #2002: the wrapper's embedded-mode pair stays in front of the
     /// exporters; the same arguments anywhere else get no such treatment.
     #[test]
