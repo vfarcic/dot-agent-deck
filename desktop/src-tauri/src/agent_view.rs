@@ -182,6 +182,11 @@ pub(crate) enum FetchReason {
     /// so the tile becomes the role's exited row without waiting for the
     /// periodic reconcile.
     RoleEnded,
+    /// PRD #1790 PR C: the daemon decided whether an agent will come back
+    /// after a restart. The decision rides the record
+    /// (`AgentRecord::restore_warning`), as the inbox counts do, so the next
+    /// refresh re-reads it.
+    RestoreWarning,
     /// The periodic reconciliation, which is the only thing that catches a
     /// silent removal.
     Reconcile,
@@ -417,6 +422,8 @@ impl AgentView {
                 self.mark(FetchReason::RoleEnded);
                 self.fleet_membership_due = true;
             }
+            // PRD #1790 PR C: see `FetchReason::RestoreWarning`.
+            BroadcastMsg::RestoreWarning(_) => self.mark(FetchReason::RestoreWarning),
             BroadcastMsg::Unknown => self.mark(FetchReason::UnknownBroadcast),
         }
     }
@@ -623,6 +630,7 @@ mod tests {
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
+            restore_warning: None,
             id: id.into(),
             pane_id_env: Some(pane_id.into()),
             display_name: Some(format!("worker-{id}")),
@@ -775,6 +783,40 @@ mod tests {
             .expect("the fetched record is served");
         let tile = serde_json::to_value(crate::dto::map_agent(served)).unwrap();
         assert_eq!(tile["inputHeld"]["cause"], "checking", "{tile}");
+    }
+
+    /// Scenario: install one agent, then receive the daemon's decision that it was started outside the deck's launcher (PRD #1790 PR C). The notice makes the next refresh fetch, and the record from that fetch carries the reason to the tile as `restoreWarning`; a record without it gives the tile none.
+    #[test]
+    fn a_restore_warning_reaches_the_tile_through_the_next_fetch() {
+        let now = Instant::now();
+        let mut view = AgentView::default();
+        view.install(listing(vec![record("7", "pane-7")]), now);
+        assert_eq!(view.needs_fetch(now), None);
+        let reason = dot_agent_deck::launch_mark::OUTSIDE_LAUNCHER_REASON;
+        view.apply(&BroadcastMsg::RestoreWarning(
+            dot_agent_deck::launch_mark::RestoreWarningNotice {
+                pane_id: "pane-7".into(),
+                agent_id: "7".into(),
+                restore_warning: Some(reason.into()),
+            },
+        ));
+        assert_eq!(view.needs_fetch(now), Some(FetchReason::RestoreWarning));
+
+        let mut fetched = record("7", "pane-7");
+        fetched.restore_warning = Some(reason.into());
+        view.install(listing(vec![fetched]), now);
+        let served = view
+            .records()
+            .into_iter()
+            .find(|record| record.id == "7")
+            .expect("the fetched record is served");
+        let tile = serde_json::to_value(crate::dto::map_agent(served)).unwrap();
+        assert_eq!(tile["restoreWarning"], reason, "{tile}");
+
+        view.install(listing(vec![record("7", "pane-7")]), now);
+        let served = view.records().into_iter().next().unwrap();
+        let tile = serde_json::to_value(crate::dto::map_agent(served)).unwrap();
+        assert!(tile.get("restoreWarning").is_none(), "{tile}");
     }
 
     /// Scenario: install one agent, then receive the daemon's inbox notice

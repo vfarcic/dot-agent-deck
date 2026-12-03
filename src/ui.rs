@@ -3857,6 +3857,8 @@ fn seed_hydrated_card(st: &mut crate::state::AppState, h: &HydratedPane) {
         h.live.as_ref(),
         h.incarnation.clone(),
     );
+    // PRD #1790 PR C.
+    st.seed_restore_warning(&h.pane_id, &h.agent_id, h.restore_warning.as_deref());
 }
 
 /// PRD #76 M2.12: partition hydrated daemon panes into dashboard /
@@ -14801,6 +14803,7 @@ mod saved_restore_tests {
             live: None,
             orchestrator_context_path: None,
             incarnation: crate::daemon_client::Incarnation::UNNAMED,
+            restore_warning: None,
         }
     }
 
@@ -27330,6 +27333,19 @@ fn render_session_card(
         ));
     }
 
+    // PRD #1790 PR C: the deck saw this agent start outside its launcher, so
+    // a restart will not bring it back. The desktop tile shows the same
+    // sentence (CLAUDE.md rule 22); it wraps like the agent notice, as it is
+    // longer than a card in a two-column grid is wide.
+    let mut wrapped_warning: Option<usize> = None;
+    if !is_placeholder && let Some(reason) = session.restore_warning() {
+        wrapped_warning = Some(attention.len());
+        attention.push((
+            crate::launch_mark::restore_warning_text(reason),
+            Style::default().fg(palette::status_color(&SessionStatus::Blocked)),
+        ));
+    }
+
     // Issue #1678: background work the agent left running after its turn
     // ended, under the status rows and above the prompt. `fit_card_rows`
     // sheds the separator, prompts and `Dir:` before a status row, but it
@@ -27352,15 +27368,19 @@ fn render_session_card(
     // The rows the wrapped notice may take: what the card has left after its
     // tools and every other status row, between one and
     // [`CARD_AGENT_NOTICE_ROWS`].
-    let other_rows = attention.len().saturating_sub(1)
+    // PRD #1790 PR C: the restore warning wraps too, sharing those rows with
+    // the notice when the card has both.
+    let wraps = usize::from(wrapped_notice.is_some()) + usize::from(wrapped_warning.is_some());
+    let other_rows = attention.len().saturating_sub(wraps.max(1))
         + usize::from(background.is_some() && !shares_row)
         + usize::from(seat_row)
         + usize::from(question_row);
-    let notice_rows = (inner.height as usize)
-        .saturating_sub(density.max_tools() + other_rows)
-        .clamp(1, CARD_AGENT_NOTICE_ROWS);
+    let notice_rows = ((inner.height as usize).saturating_sub(density.max_tools() + other_rows)
+        / wraps.max(1))
+    .clamp(1, CARD_AGENT_NOTICE_ROWS);
     let wrapped = |index: usize, (text, style): (String, Style)| -> Vec<Line<'static>> {
-        if wrapped_notice != Some(index) || (shares_row && index == 0) || notice_rows == 1 {
+        let wraps_here = wrapped_notice == Some(index) || wrapped_warning == Some(index);
+        if !wraps_here || (shares_row && index == 0) || notice_rows == 1 {
             return vec![plain((text, style))];
         }
         card_wrapped_rows(&text, w, notice_rows)
@@ -34965,6 +34985,7 @@ mod tests {
             live: None,
             orchestrator_context_path: None,
             incarnation: crate::daemon_client::Incarnation::UNNAMED,
+            restore_warning: None,
         }
     }
 
@@ -49067,6 +49088,7 @@ mod tests {
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
+            restore_warning: None,
             id: agent_id.to_string(),
             pane_id_env: Some(pane_id.to_string()),
             display_name: Some(name.to_string()),

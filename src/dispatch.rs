@@ -5141,6 +5141,7 @@ mod tests {
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
+            restore_warning: None,
             id: id.into(),
             pane_id_env: Some(format!("pane-{id}")),
             display_name: Some(name.into()),

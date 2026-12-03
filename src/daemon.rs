@@ -9800,6 +9800,23 @@ async fn run_hook_loop_with_limits(
                             let stamped =
                                 observe_hook_sender(&state, &event_tx, &event.agent_type, &line)
                                     .await;
+                            // PRD #1790 PR C: what this line says of its
+                            // agent's launch, read off the line like the
+                            // stamp, and only from a report attested to its
+                            // generation. Decided before the event is
+                            // applied, so a client that lists the agents in
+                            // answer to it sees the decision on the record.
+                            let launch_notice = if unproven {
+                                None
+                            } else {
+                                attested_agent.as_deref().and_then(|owner| {
+                                    pty_registry.note_launch_evidence(
+                                        owner,
+                                        &event.agent_type,
+                                        crate::launch_mark::launch_from_line(&line),
+                                    )
+                                })
+                            };
                             // PRD #1666 part 3 (R-3): Claude Code's and
                             // Codex's hooks from before the deck's messages
                             // never ask for them, and their lines carry no
@@ -9829,6 +9846,15 @@ async fn run_hook_loop_with_limits(
                                 line_read_at,
                             )
                             .await;
+                            // After the event, so an attached client already
+                            // holds the card the notice is for; under the
+                            // state's write guard, so a
+                            // `SubscribeEventsWithSnapshot` reply holds the
+                            // decision or its stream does.
+                            if let Some(notice) = launch_notice {
+                                let _guard = state.write().await;
+                                let _ = event_tx.send(BroadcastMsg::RestoreWarning(notice));
+                            }
                             drop(hook_receipt);
                         } else {
                             // PRD #1666 part 3 (Q87): on a registered composer

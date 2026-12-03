@@ -272,6 +272,28 @@ Some ways of starting an agent cannot be restored, whichever agent it is. The de
 - a wrapper that starts the agent with a different home or configuration folder than it had, so the agent cannot find its conversation;
 - native Windows, which the deck does not run on.
 
+### Warned while it runs
+
+For some of those launches you do not have to wait for a restart to find out. When an agent starts and the deck can tell it was not started the way a restore needs, its card in the TUI says so while it runs, and so do its row on the desktop app's dashboard and the header of its pane when you open it:
+
+> Won't come back after a restart: it was started outside the deck's launcher.
+
+The words are the same in both clients. The deck can tell, and warns, when your command or a script it runs:
+
+- calls the agent by its full path, such as `/usr/local/bin/claude`;
+- sets its own `PATH` before it starts the agent;
+- puts a folder holding the agent in front of the others on `PATH`, such as `export PATH=/opt/claude/bin:$PATH` before running `claude`.
+
+The deck cannot tell, and does not warn, when:
+
+- a wrapper drops the arguments it is given;
+- a wrapper starts the agent with a different home or configuration folder;
+- the agent is set up to send the deck no reports, since the deck learns how the agent started from its first report.
+
+So an agent without the warning does not promise that the agent will come back. The table in [When an agent is not restored](#when-an-agent-is-not-restored) still says what happened when one does not.
+
+The warning is shown only for an agent the deck could restore with its conversation: not for Devin or a plain shell, and not on Windows. An agent the deck brought back or started over is not warned, and neither is one that was already running before the deck's daemon restarted, or one started by a deck version without this check. To clear the warning, stop the agent and start it again by its name, without changing `PATH` first.
+
 ### Things to know
 
 - **A restored unit no longer reports to its dispatcher.** A dispatched unit comes back as an agent of its own: the dispatcher that started it is not told when it finishes. Read what it did in its pane, and tell the dispatcher yourself if it needs to know.

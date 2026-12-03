@@ -628,6 +628,17 @@ desktopScenario("auto-restore-notice", async (page) => {
   await expect(page.locator(".overview-row")).toHaveCount(4);
 });
 
+// PRD #1790 PR C — an agent started by its full path, on the dashboard: its
+// row says a restart will not bring it back (`launcher=bypassed`).
+desktopScenario("launcher-warning", async (page) => {
+  await overview(page, "docs", "&launcher=bypassed");
+  await expect(page.locator(".overview-row")).toHaveCount(2);
+  const warning = page.getByTestId("overview-restore-warning");
+  await expect(warning).toHaveCount(1);
+  await expect(warning).toHaveText("Won't come back after a restart: it was started outside the deck's launcher.");
+  await expect(page.locator(".overview-row").filter({ has: warning })).toContainText("Contract review");
+});
+
 // PRD #1790 — the deck stopped unexpectedly soon after it brought agents
 // back, so this start brought none back (`interrupted=auto-held`).
 desktopScenario("auto-restore-held", async (page) => {

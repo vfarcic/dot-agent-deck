@@ -28,8 +28,13 @@
 //! PRD #1790 stage 3: the shim is also how a restored agent is resumed into
 //! its conversation, so the daemon installs it whether or not telemetry is
 //! on (Unix), and Claude Code goes through it too, unchanged unless a resume
-//! is asked for. With telemetry off its directory goes on no ordinary
-//! spawn's `PATH`, only on a restore spawn's. A restore spawn carries a
+//! is asked for. PRD #1790 PR C: its directory goes first on every spawn's
+//! `PATH` whatever telemetry says; on a spawn the daemon prepared no
+//! telemetry run for (telemetry off) the shim adds nothing
+//! ([`crate::launch_mark::SHIM_PASSTHROUGH_ENV`]). On a call that starts a
+//! conversation it leaves a launch mark ([`crate::launch_mark`]), by which
+//! the agent's hooks tell the deck that this launch came through it. A
+//! restore spawn carries a
 //! one-shot request in its environment ([`RESUME_AGENT_ENV`],
 //! [`RESUME_SESSION_ENV`], [`RESUME_TOKEN_ENV`]). When this program is the
 //! one it names, the shim removes the request from the program's environment,
@@ -368,6 +373,16 @@ fn run(name: &str, dir: &Path, args: Vec<OsString>) -> ExitCode {
     // whole environment exactly: its own values are plain ASCII.
     let resume = ResumeRequest::from_env(&env);
     let fresh = ResumeRequest::fresh_from_env(&env);
+    // PRD #1790 PR C: this launch's mark, read from the program's own
+    // arguments before the plan adds to them.
+    let mark = crate::launch_mark::shim_mark(
+        name,
+        &args,
+        crate::hook_provenance::token_from_env().as_deref(),
+        std::env::var(crate::launch_mark::LAUNCH_MARK_ENV)
+            .ok()
+            .as_deref(),
+    );
     let plan = match plan_with(
         name,
         dir,
@@ -406,6 +421,9 @@ fn run(name: &str, dir: &Path, args: Vec<OsString>) -> ExitCode {
         .env(GUARD_ENV, guarded(guard.as_deref(), name));
     for key in &plan.remove_env {
         command.env_remove(key);
+    }
+    if let Some(mark) = mark {
+        command.env(crate::launch_mark::LAUNCH_MARK_ENV, mark);
     }
     let e = command.exec();
     eprintln!("{name}: {e}");
@@ -532,8 +550,14 @@ fn plan_with(
         remove_env.extend(FRESH_ENV_KEYS.iter().map(OsString::from));
         remove_env.push(RESUME_AUTOMATIC_ENV.into());
     }
+    // PRD #1790 PR C: a spawn the daemon prepared no telemetry run for gets
+    // nothing added ([`crate::launch_mark::SHIM_PASSTHROUGH_ENV`]).
     let added = match env {
-        Some(env) if !shimmed.contains(&name) && launcher_is_certain(name, &program) => {
+        Some(env)
+            if !shimmed.contains(&name)
+                && !is_passthrough(env)
+                && launcher_is_certain(name, &program) =>
+        {
             additions(name, dir, &args, env, pid)
         }
         _ => Vec::new(),
@@ -560,6 +584,15 @@ fn plan_with(
             .collect(),
         remove_env,
     })
+}
+
+/// PRD #1790 PR C: whether the spawn this program runs in asked the shim to
+/// add nothing ([`crate::launch_mark::SHIM_PASSTHROUGH_ENV`]): with telemetry
+/// off the shim is on its `PATH` only to resume a restore and to leave its
+/// launch mark.
+fn is_passthrough(env: &EnvMap) -> bool {
+    env.get(crate::launch_mark::SHIM_PASSTHROUGH_ENV)
+        .is_some_and(|v| v == "1")
 }
 
 /// What a refused `request` makes of the program: run unchanged for a
@@ -2906,6 +2939,27 @@ mod tests {
         assert_eq!(args[2], "-c");
         assert!(args[3].starts_with("otel.metrics_exporter="), "{args:?}");
         assert_eq!(args[4..], ["exec", "--model", "m"]);
+    }
+
+    /// Scenario: with telemetry off the daemon puts the shim on the spawn's PATH as a pass-through; Codex, with an OTLP endpoint in its environment, runs with its own arguments unchanged, while a blank pass-through value still gets the exporters.
+    #[test]
+    fn a_passthrough_spawn_gets_nothing_added() {
+        let f = fixture();
+        let passthrough = f.env(&[(crate::launch_mark::SHIM_PASSTHROUGH_ENV, "1")]);
+        let plan = f
+            .plan("codex", &["exec", "--model", "m"], &passthrough)
+            .unwrap();
+        assert_eq!(plan.program, f.real.join("codex"));
+        assert_eq!(plan.args, os(&["exec", "--model", "m"]));
+        let blank = f.env(&[(crate::launch_mark::SHIM_PASSTHROUGH_ENV, "")]);
+        let plan = f.plan("codex", &["exec"], &blank).unwrap();
+        assert!(
+            plan.args
+                .iter()
+                .any(|a| a.to_string_lossy().starts_with("otel.trace_exporter=")),
+            "{:?}",
+            plan.args
+        );
     }
 
     /// Issue #2002: the wrapper's embedded-mode pair stays in front of the

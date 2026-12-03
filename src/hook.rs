@@ -313,7 +313,7 @@ fn handle_antigravity_hook() -> ExitCode {
         let report = |announce: Option<String>, ingested: bool| {
             // Issue #318: present this pane's hook capability token.
             let token = crate::hook_provenance::token_from_env();
-            if let Ok(json) = crate::event::agent_event_line(&event, token.as_deref())
+            if let Ok(json) = crate::event::agent_hook_event_line(&event, token.as_deref())
                 .and_then(|line| with_turn_reply(line, reply.as_ref()))
             {
                 let _ = match announce {
@@ -945,7 +945,7 @@ pub fn handle_hook(agent: &str) -> ExitCode {
     // Issue #318: present this pane's hook capability token, so the daemon can
     // tell this pane's own report from one naming it from outside.
     let token = crate::hook_provenance::token_from_env();
-    let json = match crate::event::agent_event_line(&event, token.as_deref())
+    let json = match crate::event::agent_hook_event_line(&event, token.as_deref())
         .and_then(|line| with_turn_reply(line, reply.as_ref()))
     {
         Ok(j) => j,
@@ -1771,7 +1771,7 @@ fn settle_hold(
 /// provenance gate treats it as this pane's own report.
 fn send_plain_at(path: &std::path::Path, event: &AgentEvent) {
     let token = crate::hook_provenance::token_from_env();
-    if let Ok(json) = crate::event::agent_event_line(event, token.as_deref()) {
+    if let Ok(json) = crate::event::agent_hook_event_line(event, token.as_deref()) {
         let _ = send_to_socket_at(path, &json);
     }
 }
@@ -3338,7 +3338,7 @@ pub fn agent_event_cli_line(
     token: Option<&str>,
     reply: Option<&crate::daemon_protocol::FinalReply>,
 ) -> serde_json::Result<String> {
-    crate::event::agent_event_line(event, token).and_then(|line| with_turn_reply(line, reply))
+    crate::event::agent_hook_event_line(event, token).and_then(|line| with_turn_reply(line, reply))
 }
 
 /// The total-operation budget for a `delegate`'s reply — the same 5s

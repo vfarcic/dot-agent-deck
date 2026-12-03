@@ -1933,6 +1933,15 @@ impl AutoRestoreScene {
     /// a dispatched unit, `user-path-verification`, recorded as a Devin
     /// agent so the deck can only start it over.
     fn start() -> Self {
+        let scene = Self::without_agents();
+        scene.start_claude("plan", "Plan / architecture");
+        scene.start_claude("review", "Contract review");
+        scene.dispatch_unit("user-path-verification");
+        scene
+    }
+
+    /// The scene's daemon, project and stand-ins, running no agent yet.
+    fn without_agents() -> Self {
         let scratch = common::harness_tempdir().expect("the scene's scratch dir");
         let root = scratch.path().join("sentinels");
         let bin = scratch.path().join("bin");
@@ -1961,7 +1970,7 @@ impl AutoRestoreScene {
             "/.dot-agent-deck/\n.test-capability-*\n.route-*\n",
         )
         .unwrap();
-        let scene = Self {
+        Self {
             live,
             gone: Vec::new(),
             state,
@@ -1969,11 +1978,7 @@ impl AutoRestoreScene {
             root,
             path,
             _scratch: scratch,
-        };
-        scene.start_claude("plan", "Plan / architecture");
-        scene.start_claude("review", "Contract review");
-        scene.dispatch_unit("user-path-verification");
-        scene
+        }
     }
 
     fn command(&self) -> String {
@@ -1981,10 +1986,24 @@ impl AutoRestoreScene {
     }
 
     fn start_claude(&self, pane: &str, name: &str) {
+        self.start_claude_with(pane, name, &self.command());
+    }
+
+    /// The stand-in Claude Code started by its full path, past the deck's
+    /// launcher, as a command such as `/usr/local/bin/claude` starts it.
+    fn bypassed_command(&self) -> String {
+        let bin = Path::new(self.path.split(':').next().unwrap()).join("claude");
+        common::capability_export_command(&format!(
+            "exec {} --model docs-synthetic",
+            shell_word(&bin)
+        ))
+    }
+
+    fn start_claude_with(&self, pane: &str, name: &str, command: &str) {
         let reply = inbox::attach(
             &self.live,
             serde_json::json!({
-                "op":"start-agent", "command":self.command(), "cwd":self.repo,
+                "op":"start-agent", "command":command, "cwd":self.repo,
                 "display_name":name, "agent_type":"claude_code", "rows":40, "cols":140,
                 "env":[["DOT_AGENT_DECK_PANE_ID", pane]]
             }),
@@ -2234,6 +2253,45 @@ fn docs_screenshot_auto_restore_held() {
     let deck = scene.attach_tui();
     capture(&deck, "auto-restore-held", |grid| {
         grid.contains("The deck stopped unexpectedly soon after it last restored agents")
+    });
+}
+
+/// What a card says of an agent a restart will not bring back (PRD #1790 PR C).
+const LAUNCHER_WARNING: &str =
+    "Won't come back after a restart: it was started outside the deck's launcher.";
+
+/// Scenario: Start two stand-in Claude Code agents, `Plan / architecture` by
+/// its name and `Contract review` by its full path, then attach the TUI: the
+/// `Contract review` card says it won't come back after a restart because it
+/// was started outside the deck's launcher, the other card says nothing of
+/// the kind, and that frame is written as `launcher-warning-tui.html`.
+#[test]
+#[ignore = "docs-screenshot generator: run it with `cargo docs-screenshots`"]
+fn docs_screenshot_launcher_warning() {
+    html_dir();
+    let scene = AutoRestoreScene::without_agents();
+    scene.start_claude("plan", "Plan / architecture");
+    scene.start_claude_with("review", "Contract review", &scene.bypassed_command());
+    let deck = scene.attach_tui();
+    capture(&deck, "launcher-warning", |grid| {
+        // The card grid's narrow column wraps the sentence, so read the
+        // columns left of the open pane only, where the cards are.
+        let Some(edge) = ["Plan / architecture", "Contract review"]
+            .iter()
+            .find_map(|name| common::role_pane_left_edge(grid, name))
+        else {
+            return false;
+        };
+        let cards: String = grid
+            .lines()
+            .flat_map(|line| line.chars().take(edge))
+            .collect();
+        common::label_in_box_top_border(grid, "Plan / architecture")
+            && common::label_in_box_top_border(grid, "Contract review")
+            && common::search_key(&cards)
+                .matches(&common::search_key(LAUNCHER_WARNING))
+                .count()
+                == 1
     });
 }
 

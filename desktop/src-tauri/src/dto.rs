@@ -947,6 +947,13 @@ pub struct DesktopAgent {
     /// then keeps the Generate wording. Copied through; never computed here.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project_config_exists: Option<bool>,
+    /// PRD #1790 PR C: why this running agent will not come back after a
+    /// restart, the reason alone ([`AgentRecord::restore_warning`]), made safe
+    /// to show. The tile puts the same lead in front of it as the TUI card
+    /// does. Absent when the daemon did not say so, and from a daemon
+    /// predating the field.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restore_warning: Option<String>,
     pub tab: DesktopTab,
     /// PRD #1666 part 2 (G-fix4): the daemon process this row was listed by,
     /// which the webview sends back with every action on the agent
@@ -2770,6 +2777,10 @@ pub(crate) fn map_agent(record: AgentRecord) -> DesktopAgent {
         answer_settlements,
         pull_request,
         project_config_exists: record.project_config_exists,
+        restore_warning: record
+            .restore_warning
+            .as_deref()
+            .and_then(dot_agent_deck::launch_mark::display_reason),
         tab,
         // Stamped by the snapshot that lists this record, which knows which
         // daemon process answered (`daemon_bridge::connected_snapshot`).
@@ -5294,6 +5305,7 @@ mod tests {
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
+            restore_warning: None,
             id: "agent-7".into(),
             pane_id_env: Some("pane-7".into()),
             display_name: Some("builder".into()),

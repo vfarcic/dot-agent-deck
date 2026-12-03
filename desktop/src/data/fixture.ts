@@ -755,6 +755,26 @@ function autoRestoredDocsAgents(): AgentSession[] {
   });
 }
 
+/**
+ * PRD #1790 PR C — two of the `docs` agents as the `launcher-warning` scene
+ * runs them (`launcher=bypassed`): Plan / architecture started by its name,
+ * and Contract review started by its full path, which its daemon saw, so a
+ * restart would not bring it back. The TUI image runs the same two.
+ */
+function launcherBypassedDocsAgents(): AgentSession[] {
+  return docsAgents
+    .filter((agent) => agent.displayName === "Plan / architecture" || agent.displayName === "Contract review")
+    .map((agent) => ({
+      ...agent,
+      /* Both idle at their prompts, as the TUI image's stand-ins are. */
+      ...fixtureAgentIdentity(agent.cli, "idle"),
+      status: "idle" as const,
+      activeTool: undefined,
+      activeToolDetail: undefined,
+      ...(agent.displayName === "Contract review" ? { restoreWarning: "it was started outside the deck's launcher." } : {}),
+    }));
+}
+
 /** PRD #2557 — whether the `docs` scene is Fleet's (`fleet-view=1` in the URL). */
 export function fleetViewScene(): boolean {
   return typeof window !== "undefined" && new URLSearchParams(window.location.search).get("fleet-view") === "1";
@@ -1656,6 +1676,8 @@ export function createFixtureSnapshot(state: FixtureState = "connected"): DeckSn
     ? [...docsAgents, ...treeAgents].map((agent) => ({ ...agent, worktree: "storefront", ...(agent.displayName === "Contract review" ? { transcript: DOCS_REVIEW_TRANSCRIPT } : {}) }))
     : state === "docs" && fleetViewScene()
       ? fleetViewAgents()
+      : state === "docs" && sceneParam("launcher", "bypassed")
+        ? launcherBypassedDocsAgents()
       : state === "docs" && sceneParam("interrupted", "auto-docs")
         ? autoRestoredDocsAgents()
         /* Held: the deck brought none of them back. */

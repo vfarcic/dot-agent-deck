@@ -129,6 +129,7 @@ fn listed(id: &str) -> AgentRecord {
         input_held: None,
         input_discarded: None,
         project_config_exists: None,
+        restore_warning: None,
         id: id.into(),
         pane_id_env: Some(PANE.into()),
         display_name: None,

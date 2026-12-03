@@ -357,6 +357,7 @@ async fn handle_connection(
                         input_held: None,
                         input_discarded: None,
                         project_config_exists: None,
+                        restore_warning: None,
                         id: replacement_id,
                         pane_id_env: pane_id_env.lock().unwrap().clone(),
                         display_name: None,

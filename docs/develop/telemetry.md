@@ -33,6 +33,8 @@ Codex reports a shell call as its arguments joined with spaces (`JOINED_ARGV_TOO
 
 ## Which `codex` and `devin` the shim adds to
 
+The shim is on every ordinary spawn's `PATH` whether telemetry is on or not, because restore resumes through it ([`agent-restore.md`](agent-restore.md#the-launch-shim-carries-the-resume)). A spawn with no telemetry run carries `DOT_AGENT_DECK_SHIM_PASSTHROUGH=1`, and the shim then adds nothing at all, whatever follows below.
+
 The shim (`src/telemetry/shim.rs`) decides what to add from the environment it runs in, so a program between the shim and the agent that changes that environment would make it decide from the wrong configuration. It therefore adds only to a program it recognises as the agent itself, judged on the file with symlinks resolved (`launcher_is_certain`):
 
 - an ELF or Mach-O executable;

@@ -413,6 +413,11 @@ pub const SCENARIOS: &[Scenario] = &[
         clients: &[Client::Tui, Client::Desktop],
     },
     Scenario {
+        name: "launcher-warning",
+        description: "An agent started by its full path rather than its name: its TUI card and its desktop dashboard row say it won't come back after a restart because it was started outside the deck's launcher, beside an agent started by its name with no warning (PRD #1790).",
+        clients: &[Client::Tui, Client::Desktop],
+    },
+    Scenario {
         name: "auto-restore-held",
         description: "The deck stopped unexpectedly soon after it last brought agents back, so this start brought none back: the notice saying so, in both clients (PRD #1790).",
         clients: &[Client::Tui, Client::Desktop],

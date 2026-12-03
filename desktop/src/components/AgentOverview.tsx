@@ -33,6 +33,7 @@ import { OpenCardReference, OpenFleetReference, OpenPullRequest } from "../lib/p
 import { useNumberedList, useNumbersShown } from "../hooks/useVoiceNumbers";
 import { numberKey, type VoiceNumberedEntryDto, type VoiceNumberedSectionDto } from "../lib/voiceNumbers";
 import { agentSpokenName, orchestrationTitle } from "../lib/agentNames";
+import { restoreWarningText } from "../lib/restoreWarning";
 import { DISPLAY_LIMITS, deckName, displayActivity, displayIdentity, displayPath, displayText, displayTitle, displayUptime, domIdentity, rendersBlank } from "../lib/displayText";
 import { HookBinaryNotices } from "./HookBinaryNotice";
 import { InterruptedWorkBanner, InterruptedWorkDialog } from "./InterruptedWork";
@@ -89,6 +90,8 @@ export type OverviewAgent = Pick<
   | "projectConfigExists"
   /* PRD #1790 decision D4 — the row's Send saved task. */
   | "savedTaskHeld"
+  /* PRD #1790 PR C — the row says the agent will not come back after a restart. */
+  | "restoreWarning"
 > & {
   /**
    * HONEST, and optional exactly as `AgentSession.cwd` is. It was optional here
@@ -144,6 +147,7 @@ export function toOverviewAgent(agent: AgentSession): OverviewAgent {
     ...(paneId ? { paneId } : {}),
     ...(projectConfigExists !== undefined ? { projectConfigExists } : {}),
     ...(agent.savedTaskHeld ? { savedTaskHeld: true } : {}),
+    ...(agent.restoreWarning ? { restoreWarning: agent.restoreWarning } : {}),
     ...withHoldWords(inboxAttentionWords(agent.inbox)),
   };
 }
@@ -3805,6 +3809,7 @@ function OverviewRow({ agent, hoistedCwd, now, columns }: { agent: OverviewAgent
   */
   const name = displayIdentity(agent.displayName, DISPLAY_LIMITS.name, unnamedAgentLabel(agent));
   const shownLease = shownWriteLease(agent.writeLease);
+  const restoreWarningRow = restoreWarningText(agent.restoreWarning);
   /*
     PRD #1105 M5 — the only thing this milestone adds to a card, and the limit
     is deliberate: #745's commitment is that these rows stay terminal-free, so
@@ -3900,6 +3905,12 @@ function OverviewRow({ agent, hoistedCwd, now, columns }: { agent: OverviewAgent
               rest of the row.
             */}
             {rowCard?.entry.needs_you && <span className="overview-needs-you" data-testid="overview-needs-you" title={needsYouSentence(rowCard.entry)}>Needs you</span>}
+            {/*
+              PRD #1790 PR C — the TUI card's restore-warning row, in its words:
+              the deck saw this agent start outside its launcher. Display only,
+              so it opens the agent like the rest of the row.
+            */}
+            {restoreWarningRow && <span className="overview-restore-warning" data-testid="overview-restore-warning" title={restoreWarningRow}>{restoreWarningRow}</span>}
             {/*
               PRD #1790 decision D4 — the deck started this unit over after a
               restart and holds its saved task: Send saved task posts it once,

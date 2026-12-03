@@ -482,6 +482,12 @@ export interface DesktopAgentDto {
    */
   projectConfigExists?: boolean | null;
   /**
+   * PRD #1790 PR C — why this running agent will not come back after a
+   * restart, the reason alone (`AgentRecord.restore_warning`), made safe to
+   * show by the desktop crate. Absent or null when the daemon did not say.
+   */
+  restoreWarning?: string | null;
+  /**
    * The desktop crate's `DesktopTab` is structurally identical to the app
    * model's `AgentTab`, so the DTO reuses it and `agentFromDto` copies the
    * value through rather than flattening it to a role string. If the IPC shape
@@ -3317,6 +3323,11 @@ function agentFromDto(agent: DesktopAgentDto, index: number, daemonId: string): 
     ...(pullRequest ? { pullRequest } : {}),
     // PRD #2119 — only a boolean the daemon sent; anything else is unknown.
     ...(typeof agent.projectConfigExists === "boolean" ? { projectConfigExists: agent.projectConfigExists } : {}),
+    // PRD #1790 PR C — the daemon's reason, bounded like the other daemon text
+    // a tile shows; a blank or non-string value is no warning.
+    ...(typeof agent.restoreWarning === "string" && agent.restoreWarning.trim() !== ""
+      ? { restoreWarning: displayText(agent.restoreWarning, DISPLAY_LIMITS.prompt) }
+      : {}),
     ...(background ? { background } : {}),
     rows: agent.rows,
     cols: agent.cols,

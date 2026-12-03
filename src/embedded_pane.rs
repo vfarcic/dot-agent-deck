@@ -82,6 +82,9 @@ pub struct HydratedPane {
     /// ungated controller. Not the event stream's, which may not be open yet
     /// when hydration seeds the card (PR #1817 review 4347247784).
     pub incarnation: Incarnation,
+    /// PRD #1790 PR C: why this agent will not come back after a restart, as
+    /// its record says ([`crate::agent_pty::AgentRecord::restore_warning`]).
+    pub restore_warning: Option<String>,
 }
 
 /// Commands the per-pane I/O task drains from `input_rx`. `Input` carries
@@ -2576,6 +2579,7 @@ impl EmbeddedPaneController {
                     .as_deref()
                     .map(std::path::PathBuf::from),
                 incarnation: attached_on,
+                restore_warning: record.restore_warning.clone(),
             });
         }
         hydrated

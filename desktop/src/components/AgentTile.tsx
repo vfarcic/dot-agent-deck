@@ -39,6 +39,7 @@ import type {
 } from "../types";
 import { terminalInputState, type AgentRecordFreshness, type NoTerminalState } from "../lib/terminalInput";
 import { blockedReasonText } from "../lib/blockedReason";
+import { restoreWarningText } from "../lib/restoreWarning";
 import { attentionReason, inboxActionText, inboxAttentionWords, inboxBadge, inboxNotice, inputHeldText, INBOX_WORDS } from "../lib/inboxWords";
 import { displayBackgroundWork, displayUptime } from "../lib/displayText";
 import { agentTitle } from "../lib/agentNames";
@@ -521,6 +522,8 @@ export function AgentTile({
   const holdWords = inboxAttentionWords(agent.inbox);
   const inboxNoticeRow = inboxNotice(agent.inbox);
   const inputHeldRow = inputHeldText(agent.inputHeld, agent.inputDiscarded === true);
+  // PRD #1790 PR C: the TUI card's restore-warning row, in its words.
+  const restoreWarningRow = restoreWarningText(agent.restoreWarning);
   const attention = agent.inbox?.attention ?? [];
 
   return (
@@ -668,6 +671,12 @@ export function AgentTile({
                   <InboxAttentionRow key={item.messageId} agent={agent} item={item} onInboxAction={onInboxAction} />
                 ))}
               </ul>
+            )}
+            {/* PRD #1790 PR C: the deck saw this agent start outside its
+                launcher, so a restart will not bring it back. Display only:
+                there is nothing to act on, so no voice action (rule 23). */}
+            {restoreWarningRow && !held && (
+              <p className="agent-delivery-notice" data-testid={`restore-warning-${agent.id}`}>{restoreWarningRow}</p>
             )}
             {/* Issue #1678: the agent's turn is over and something it started
                 is still running — the TUI card's words, counts only. */}

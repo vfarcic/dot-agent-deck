@@ -1899,10 +1899,20 @@ fn assert_launch_path(record: &Value, deck: &TuiDeck, original_path: &str, enabl
             "export ON must prepend the shim even for a scripted/unknown agent"
         );
     } else {
-        assert_eq!(path, original_path, "export OFF must preserve agent PATH");
-        assert!(
-            !std::env::split_paths(path).any(|entry| entry == shim),
-            "export OFF must not put the telemetry shim on PATH"
+        // PRD #1790 PR C: the shim is restore's launch shim as well, so it is
+        // first on every ordinary spawn's PATH whatever telemetry says; with
+        // export off it only passes through, and the rest of PATH is the
+        // agent's own, unchanged.
+        let mut entries = std::env::split_paths(path);
+        assert_eq!(
+            entries.next().as_deref(),
+            Some(shim.as_path()),
+            "export OFF must still put the launch shim first"
+        );
+        assert_eq!(
+            std::env::join_paths(entries).unwrap().to_str(),
+            Some(original_path),
+            "export OFF must otherwise preserve agent PATH"
         );
     }
 }
@@ -1918,7 +1928,7 @@ fn launch_test_shell(root: &Path) -> std::path::PathBuf {
     shell
 }
 
-/// Scenario: Start a Codex recorder, installed where npm puts Codex's launcher, directly and through scripts that call codex by name, change CODEX_HOME, opt out of trace export or put the real Codex's directory in front of PATH, and through an absolute executable path. Inspect argv for exactly one leading embedded-mode pair on direct launches, preserved original arguments and user choices, safe signal activation without header secrets or log export, and unchanged script PATH/argv when export is off.
+/// Scenario: Start a Codex recorder, installed where npm puts Codex's launcher, directly and through scripts that call codex by name, change CODEX_HOME, opt out of trace export or put the real Codex's directory in front of PATH, and through an absolute executable path. Inspect argv for exactly one leading embedded-mode pair on direct launches, preserved original arguments and user choices, safe signal activation without header secrets or log export, and, when export is off, unchanged argv and the script's own PATH behind the launch shim.
 #[spec("telemetry/otlp/016")]
 #[test]
 fn telemetry_otlp_016_codex_launch_enables_only_safe_signals() {

@@ -3102,6 +3102,7 @@ async fn run_hostile_live_list_server(listener: UnixListener) {
                     input_held: None,
                     input_discarded: None,
                     project_config_exists: None,
+                    restore_warning: None,
                     id: "hostile-live-7".into(),
                     pane_id_env: Some("pane-hostile".into()),
                     // Issue #833: hostile in BOTH dimensions, like the live

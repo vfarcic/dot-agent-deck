@@ -4571,6 +4571,10 @@ pub struct RunningAgent {
     /// agent. Per record, so a respawn — a new record with a new prompt —
     /// starts without one.
     pub authoring_kind: Option<crate::authoring_seeds::AuthoringKind>,
+    /// PRD #1790 PR C: whether this generation's launch is expected to pass
+    /// the deck's launch shim, and what its agent's first report said
+    /// ([`crate::launch_mark`]). Per record, so a respawn decides again.
+    pub launch_check: crate::launch_mark::LaunchCheck,
     /// PRD #1666 part 3, round 5 (plan D12): the facts this generation's
     /// token attests with, moved here from its reservation when it is
     /// published. Never on the wire.
@@ -5025,6 +5029,21 @@ pub struct AgentRecord {
     /// `PROTOCOL_VERSION` bump.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_config_exists: Option<bool>,
+    /// PRD #1790 PR C: why this running agent will not come back after a
+    /// restart, when the deck can tell from its launch — today only "it was
+    /// started outside the deck's launcher."
+    /// ([`crate::launch_mark::OUTSIDE_LAUNCHER_REASON`]). The reason alone:
+    /// both clients put [`crate::launch_mark::RESTORE_WARNING_LEAD`] in front
+    /// of it. Copied from [`RunningAgent::launch_check`].
+    ///
+    /// `None` for an agent the deck saw come through its launcher, one it
+    /// has not decided about yet or cannot judge (a restore, a Start over, an
+    /// agent a restarted daemon adopted, an older hook binary, Windows, a
+    /// failed shim install, an agent it cannot resume), and from a daemon
+    /// predating the field. Additive and optional, so no `PROTOCOL_VERSION`
+    /// bump: an older client ignores it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restore_warning: Option<String>,
 }
 
 impl AgentRecord {
@@ -16281,6 +16300,13 @@ impl AgentPtyRegistry {
             &mut opts,
             tab_membership.as_ref(),
         );
+        // PRD #1790 PR C: whether this launch should pass the launch shim,
+        // read from the environment the child gets.
+        let launch_check = crate::launch_mark::LaunchCheck::for_spawn(
+            &opts.env,
+            std::env::var("PATH").ok().as_deref(),
+            crate::telemetry::shim::installed_dir().as_deref(),
+        );
         // Issue #1602: the configured command, before `spawn` wraps it.
         let spawn_command = opts
             .command
@@ -16940,6 +16966,7 @@ impl AgentPtyRegistry {
             // Issue #1496: set after the spawn, by the `StartAgent` handler
             // that accepted an authoring start.
             authoring_kind: None,
+            launch_check,
             // PRD #1666 part 3, round 5: moved from the reservation, under
             // the lock that publishes the record.
             attest_facts,
@@ -18072,6 +18099,9 @@ impl AgentPtyRegistry {
             composer_install: _,
             #[cfg(target_os = "linux")]
                 composer: _,
+            // PRD #1790 PR C: the replacement is a new launch, judged at its
+            // own spawn.
+            launch_check: _,
             // Issue #454: the OLD record is being removed outright, so its
             // handover flag has nothing left to disown. The fresh generation
             // starts `false` and takes the pane over in `spawn_agent`.
@@ -20337,6 +20367,7 @@ impl AgentPtyRegistry {
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
+            restore_warning: None,
         }
     }
 
@@ -20725,6 +20756,7 @@ impl AgentPtyRegistry {
                 input_held: None,
                 input_discarded: None,
                 project_config_exists: None,
+                restore_warning: agent.launch_check.warning().map(str::to_string),
             })
             .collect();
         records.sort_by_key(|r| r.id.parse::<u64>().unwrap_or(0));
@@ -21253,6 +21285,7 @@ impl AgentPtyRegistry {
                 crashed: None,
                 quota_block: None,
                 authoring_kind: None,
+                launch_check: crate::launch_mark::LaunchCheck::default(),
                 attest_facts: crate::hook_provenance::AttestFacts::default(),
                 composer_install: None,
                 #[cfg(target_os = "linux")]
@@ -21278,6 +21311,38 @@ impl AgentPtyRegistry {
             .ok_or_else(|| AgentPtyError::NotFound(id.to_string()))?;
         agent.authoring_kind = Some(kind);
         Ok(())
+    }
+
+    /// PRD #1790 PR C: take what a hook line of the agent `id` — attested to
+    /// that generation's token — says of its launch (`shimmed`, from
+    /// [`crate::launch_mark::launch_from_line`]) for an event `reported` by
+    /// that agent type ([`crate::launch_mark::LaunchCheck::observe`]). Answers
+    /// the notice to broadcast when this decided the generation's check, and
+    /// `None` otherwise: an unknown or exited id, a check already decided or
+    /// not expected, or a report that decides nothing.
+    pub fn note_launch_evidence(
+        &self,
+        id: &str,
+        reported: &AgentType,
+        shimmed: Option<bool>,
+    ) -> Option<crate::launch_mark::RestoreWarningNotice> {
+        let mut inner = self.inner.lock();
+        let agent = inner.agents.get_mut(id)?;
+        if agent.exited.load(Ordering::SeqCst) {
+            return None;
+        }
+        let spawned_as = agent.spawn_agent_type.clone();
+        if !agent
+            .launch_check
+            .observe(spawned_as.as_ref(), reported, shimmed)
+        {
+            return None;
+        }
+        Some(crate::launch_mark::RestoreWarningNotice {
+            pane_id: agent.pane_id_env.clone()?,
+            agent_id: id.to_string(),
+            restore_warning: agent.launch_check.warning().map(str::to_string),
+        })
     }
 
     /// Update the per-agent display name and cwd captured in the registry
@@ -28564,6 +28629,7 @@ mod spawn_tests {
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
+            restore_warning: None,
             id: "1".into(),
             pane_id_env: None,
             display_name: None,
@@ -28816,6 +28882,7 @@ mod spawn_tests {
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
+            restore_warning: None,
         };
         let json = serde_json::to_string(&rec).unwrap();
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
@@ -34195,6 +34262,7 @@ mod spawn_tests {
             input_held: None,
             input_discarded: None,
             project_config_exists: None,
+            restore_warning: None,
         };
         let json = serde_json::to_string(&rec).unwrap();
         let v: serde_json::Value = serde_json::from_str(&json).unwrap();
