@@ -2208,7 +2208,9 @@ pub fn forecast_agents(
 /// daemon's run `own_run` ends. Audit A6: another live run keeps its agents.
 /// Audit N3: only `stopping` is left out as going; an attempt of `own_run`
 /// that already ended keeps the conversation it holds until its launch is
-/// proven gone, as it does for the next restore.
+/// proven gone, as it does for the next restore. Re-check B3: so does one of
+/// `stopping` whose end is already in the read, since the caller took its
+/// ids before the read and the agent may have ended in between.
 fn forecast_stop(
     basis: &ForecastBasis<'_>,
     state_dir: Option<&Path>,
@@ -2216,13 +2218,25 @@ fn forecast_stop(
     run_is_live: &dyn Fn(&str) -> bool,
     stopping: &[AttemptId],
 ) -> Vec<ComesBack> {
+    let ended: HashSet<&AttemptId> = basis
+        .read
+        .map(|read| {
+            read.lines
+                .iter()
+                .filter_map(|line| match &line.event {
+                    Event::AttemptEnded { attempt, .. } => Some(attempt),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     forecast_on_disk(
         basis,
         state_dir,
         stopping,
         &crate::agent_restore::Staying {
             live: &|run| run != own_run && run_is_live(run),
-            going: &|attempt| stopping.contains(attempt),
+            going: &|attempt| stopping.contains(attempt) && !ended.contains(attempt),
         },
     )
 }
@@ -3528,6 +3542,93 @@ mod tests {
         assert_eq!(
             predict(&journal_of(1..=1)),
             vec![(crate::interrupted_work::ComesBackKind::Conversation, None)]
+        );
+    }
+
+    /// PR #2646 re-check B3: a stopped id whose attempt ended after the
+    /// caller's registry snapshot and before the journal read is not going.
+    /// Agent 2 is supplied as stopping, but its attempt already ended in the
+    /// read: its restore edge names agent 1's conversation, it later
+    /// reported another, and its launch cannot be proven gone. Its fence
+    /// still holds agent 1's conversation, as the next restore finds; so
+    /// agent 1 is forecast not to come back into it.
+    #[cfg(unix)]
+    #[test]
+    fn a_stopped_id_whose_attempt_already_ended_keeps_its_fence() {
+        use crate::work_journal::{EndHow, RestoredHow};
+        let state = tempfile::tempdir().unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let mut read = journal_of(1..=1);
+        let line = |seq: u64, event| crate::work_journal::Line {
+            v: 1,
+            seq,
+            ts_ms: seq,
+            run: "r-live".into(),
+            event,
+        };
+        read.lines.extend([
+            line(
+                2,
+                Event::AttemptRestored {
+                    work: work(),
+                    from: AttemptId::new("r-old", 7).unwrap(),
+                    to: attempt(2),
+                    how: RestoredHow::Resumed,
+                    session: Some(SESSION.into()),
+                    auto: true,
+                },
+            ),
+            line(
+                3,
+                Event::AttemptSession {
+                    work: work(),
+                    attempt: attempt(2),
+                    session: "0a1b2c3d-7654-4321-8fab-0123456789ab".into(),
+                    agent: AgentType::ClaudeCode,
+                    own: true,
+                },
+            ),
+        ]);
+        let mut launches = launches_of(1..=1);
+        launches.records[0].cwd = Some(folder.path().to_string_lossy().into_owned());
+        let predict = |read: &JournalRead| {
+            kinds(&forecast_stop(
+                &ForecastBasis {
+                    read: Some(read),
+                    launches: Some(&launches),
+                    switch: Switch::On,
+                    store_complete: true,
+                    reports_complete: true,
+                },
+                Some(state.path()),
+                "r-live",
+                &|run| run == "r-live",
+                &[attempt(1), attempt(2)],
+            ))
+        };
+        // Still running, agent 2 is one the stop ends: agent 1 comes back
+        // into its conversation.
+        assert_eq!(
+            predict(&read)[0],
+            (crate::interrupted_work::ComesBackKind::Conversation, None)
+        );
+        // Ended before the read, it is not.
+        read.lines.push(line(
+            4,
+            Event::AttemptEnded {
+                work: work(),
+                attempt: attempt(2),
+                how: EndHow::Exited,
+                code: None,
+                cause: None,
+            },
+        ));
+        assert_eq!(
+            predict(&read)[0],
+            (
+                crate::interrupted_work::ComesBackKind::None,
+                Some(RestoreReason::SessionInUse)
+            )
         );
     }
 
