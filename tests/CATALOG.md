@@ -1648,6 +1648,30 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** native agent hook execution or client rendering.
 - **Platform coverage:** mac+linux (Unix).
 
+##### journal/restore/144 — A failed launcher-warning write still blocks a non-forced stop.
+
+- **Layer:** in-process state integration, fast tier (`tests/restore_forecast.rs`).
+- **Agent:** `/bin/cat` shell-pane stand-in with a synthetic journalled Claude conversation and launch evidence.
+- **Asserts:** after a permission-denied launch-record rewrite, the registry forecast and stop guard still report `outside-launcher`, including after directory access recovers without another launch decision. An ordinary saved conversation is the positive control.
+- **Does not assert:** the attached card's rendering, daemon broadcast ordering or recovery after a daemon crash while the decision is unwritten.
+- **Platform coverage:** mac+linux (Unix), running as an unprivileged user.
+
+##### journal/restore/145 — A delayed previous-launch clear cannot overwrite a new launch's warning.
+
+- **Layer:** in-process state integration, fast tier (`tests/restore_forecast.rs`).
+- **Agent:** `/bin/cat` shell-pane stand-in with synthetic Claude launch decisions for successive agents in one surviving shell.
+- **Asserts:** after capturing an old launch's clear and a new launch's warning, completing persistence in reverse order leaves the forecast consistent with the new launch's warning. A normally persisted warning is the positive control.
+- **Does not assert:** thread scheduling, hook attestation or attached-client event ordering; it orders the two persistence calls deterministically.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/146 — A launcher-warned candidate still counts toward startup's restore limit.
+
+- **Layer:** in-process state integration, fast tier (`tests/restore_forecast.rs`).
+- **Agent:** 65 synthetic journalled standalone Claude conversations; no process spawned.
+- **Asserts:** the batch forecast retains `auto-too-many` for the other 64 startup candidates after the first candidate is marked `outside-launcher`, matching the startup planner's slot accounting. An unwarned 65-candidate batch is the positive control.
+- **Does not assert:** which agents startup restores or any change to planner eligibility.
+- **Platform coverage:** mac+linux (Unix).
+
 #### journal/compat
 
 ##### journal/compat/001 — Lines of a newer schema or an unknown kind are skipped and kept.

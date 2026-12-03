@@ -1,0 +1,307 @@
+//! Restart promises and stop refusals when launcher decisions cannot be
+//! persisted, finish out of order, or consume the startup restore limit.
+#![cfg(unix)]
+
+use std::os::unix::fs::PermissionsExt;
+use std::sync::{Arc, Mutex};
+
+use dot_agent_deck::agent_pty::{AgentPtyRegistry, DOT_AGENT_DECK_PANE_ID, SpawnOptions};
+use dot_agent_deck::auto_restore::{self, ForecastBasis, MAX_AUTO_RESTORE, Switch};
+use dot_agent_deck::deck_identity::DeckId;
+use dot_agent_deck::event::AgentType;
+use dot_agent_deck::interrupted_work::{ComesBack, RestoreReason};
+use dot_agent_deck::launch_mark::{LaunchBoundary, RestoreWarningNotice};
+use dot_agent_deck::launch_records;
+use dot_agent_deck::work_journal::{AttemptId, JournalOptions, Launch, Refs, WorkJournal};
+use dot_agent_deck::work_tracking::LaunchDetails;
+use spec::spec;
+
+#[path = "common/child_lifetime_bound.rs"]
+mod child_lifetime_bound;
+#[path = "../src/test_temp.rs"]
+mod test_temp;
+
+static LAUNCH_FIXTURES: Mutex<()> = Mutex::new(());
+
+ctor::declarative::ctor! {
+    #[ctor(unsafe)]
+    fn enable_restore_before_main() {
+        // SAFETY: pin this test binary's setting before libtest or a Tokio
+        // runtime can start threads that read the process environment.
+        unsafe { std::env::set_var(auto_restore::AUTO_RESTORE_ENV, "1") };
+    }
+}
+
+struct Fixture {
+    registry: Arc<AgentPtyRegistry>,
+    root: tempfile::TempDir,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        child_lifetime_bound::arm();
+        let root = test_temp::tempdir().unwrap();
+        let registry = Arc::new(AgentPtyRegistry::new());
+        registry.work().install(
+            WorkJournal::try_open_with(
+                root.path(),
+                "forecast-run",
+                &DeckId::generate(),
+                JournalOptions {
+                    home: root.path().join("isolated-home"),
+                    ..JournalOptions::default()
+                },
+            )
+            .unwrap(),
+        );
+        Self { registry, root }
+    }
+
+    fn spawn_shell_pane(&self) -> String {
+        let shim = self.root.path().join("shim");
+        std::fs::create_dir(&shim).unwrap();
+        dot_agent_deck::telemetry::shim::record_installed(shim);
+        let agent = self
+            .registry
+            .spawn_agent(SpawnOptions {
+                command: Some("exec /bin/cat"),
+                cwd: self.root.path().to_str(),
+                display_name: Some("surviving shell"),
+                env: vec![
+                    (DOT_AGENT_DECK_PANE_ID.into(), "forecast-pane".into()),
+                    ("HOME".into(), self.root.path().display().to_string()),
+                    ("PATH".into(), "/usr/bin:/bin".into()),
+                ],
+                agent_type: Some(AgentType::ClaudeCode),
+                ..SpawnOptions::default()
+            })
+            .unwrap();
+        self.registry.work().session_seen(
+            &agent,
+            Some("forecast-pane"),
+            "fedcba98-7654-4321-8fab-000000000001",
+            &AgentType::ClaudeCode,
+            false,
+        );
+        agent
+    }
+
+    fn observe(
+        &self,
+        id: &str,
+        shimmed: Option<bool>,
+        boundary: LaunchBoundary,
+    ) -> RestoreWarningNotice {
+        self.registry
+            .note_launch_evidence(id, &AgentType::ClaudeCode, shimmed, boundary)
+            .expect("the launch decision produces a notice")
+    }
+
+    fn persist(&self, notice: &RestoreWarningNotice) {
+        self.registry
+            .work()
+            .launch_decided(&notice.agent_id, notice.restore_warning.is_some());
+    }
+
+    fn add_agent(&self, agent: u64) -> AttemptId {
+        let tracker = self.registry.work();
+        let id = agent.to_string();
+        let work = tracker
+            .open(Launch::Pane, None, Refs::default(), Some(self.root.path()))
+            .unwrap();
+        tracker.attempt_started(&work, &id, Some(&format!("pane-{agent}")), None);
+        tracker.launch_recorded(
+            &work,
+            &id,
+            LaunchDetails {
+                command: Some("claude"),
+                agent_type: Some(&AgentType::ClaudeCode),
+                cwd: self.root.path().to_str(),
+                pid: Some(u32::MAX),
+                pid_start: Some(1),
+                ..LaunchDetails::default()
+            },
+        );
+        tracker.session_seen(
+            &id,
+            None,
+            &format!("fedcba98-7654-4321-8fab-{agent:012x}"),
+            &AgentType::ClaudeCode,
+            false,
+        );
+        self.journal().attempt_id(agent).unwrap()
+    }
+
+    fn journal(&self) -> &WorkJournal {
+        self.registry.work().journal().unwrap()
+    }
+
+    fn forecast(&self, id: &str) -> Option<ComesBack> {
+        auto_restore::forecast_registry(&self.registry, &[id.into()])
+            .get(id)
+            .copied()
+    }
+}
+
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        self.registry.shutdown_all();
+        self.registry
+            .work()
+            .drain(std::time::Duration::from_secs(5));
+    }
+}
+
+/// Scenario: An absolute-path agent is warned after its launch-record directory becomes unwritable, then the directory recovers without another hook decision. The restart forecast and non-forced stop guard must still say its conversation will not come back.
+#[spec("journal/restore/144")]
+#[tokio::test]
+async fn journal_restore_144_a_failed_warning_write_still_blocks_stop() {
+    let _lock = LAUNCH_FIXTURES.lock().unwrap_or_else(|e| e.into_inner());
+    let fixture = Fixture::new();
+    let id = fixture.spawn_shell_pane();
+    assert_eq!(fixture.forecast(&id), Some(ComesBack::conversation()));
+    assert!(auto_restore::not_coming_back(&fixture.registry, std::slice::from_ref(&id)).is_empty());
+    let notice = fixture.observe(&id, Some(false), LaunchBoundary::Started);
+    assert!(
+        fixture
+            .registry
+            .agent_records()
+            .into_iter()
+            .find(|record| record.id == id)
+            .unwrap()
+            .restore_warning
+            .is_some()
+    );
+
+    let dir = fixture.root.path().join(launch_records::DIR_NAME);
+    let permissions = std::fs::metadata(&dir).unwrap().permissions();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let mut warned = launch_records::read_all(fixture.root.path())
+        .unwrap()
+        .remove(0);
+    warned.outside_launcher = true;
+    let failure = launch_records::write(fixture.root.path(), &warned);
+    fixture.persist(&notice);
+    // Restore directory access even if a premise or the regression fails.
+    std::fs::set_permissions(&dir, permissions).unwrap();
+    assert_eq!(
+        failure.unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied,
+        "premise: rewriting the readable launch record really failed"
+    );
+    assert!(
+        !launch_records::read_all(fixture.root.path()).unwrap()[0].outside_launcher,
+        "premise: disk still holds the earlier launch decision"
+    );
+    assert!(
+        fixture
+            .registry
+            .note_launch_evidence(
+                &id,
+                &AgentType::ClaudeCode,
+                Some(false),
+                LaunchBoundary::Within
+            )
+            .is_none(),
+        "an unchanged later hook produces no new persistence notice"
+    );
+
+    let (blocked, reasons) =
+        auto_restore::not_coming_back_forecast(&fixture.registry, std::slice::from_ref(&id));
+    assert_eq!(
+        (fixture.forecast(&id), blocked, reasons),
+        (
+            Some(ComesBack::none(RestoreReason::OutsideLauncher)),
+            vec![id],
+            vec![Some(ComesBack::none(RestoreReason::OutsideLauncher))]
+        ),
+        "a failed warning write must not promise a conversation return or let a non-forced stop through"
+    );
+}
+
+/// Scenario: A warned agent exits to its surviving shell and a new absolute-path agent starts there. Persist the new warning before the old exit's captured clear; the forecast must agree with the new launch's warning.
+#[spec("journal/restore/145")]
+#[tokio::test]
+async fn journal_restore_145_an_old_clear_cannot_overwrite_a_new_launch_warning() {
+    let _lock = LAUNCH_FIXTURES.lock().unwrap_or_else(|e| e.into_inner());
+    let fixture = Fixture::new();
+    let id = fixture.spawn_shell_pane();
+    let first = fixture.observe(&id, Some(false), LaunchBoundary::Started);
+    fixture.persist(&first);
+    assert_eq!(
+        fixture.forecast(&id),
+        Some(ComesBack::none(RestoreReason::OutsideLauncher)),
+        "control: an ordinary warning write reaches the forecast"
+    );
+
+    let earlier_clear = fixture.observe(&id, None, LaunchBoundary::Ended);
+    assert!(earlier_clear.restore_warning.is_none());
+    let newer_warning = fixture.observe(&id, Some(false), LaunchBoundary::Started);
+    assert!(newer_warning.restore_warning.is_some());
+    // The daemon captures each notice before awaiting ingestion and schedules
+    // each persistence call separately. Complete handler B before handler A.
+    fixture.persist(&newer_warning);
+    fixture.persist(&earlier_clear);
+    assert!(
+        fixture
+            .registry
+            .agent_records()
+            .into_iter()
+            .find(|record| record.id == id)
+            .unwrap()
+            .restore_warning
+            .is_some(),
+        "the current launch is still warned"
+    );
+    assert_eq!(
+        fixture.forecast(&id),
+        Some(ComesBack::none(RestoreReason::OutsideLauncher)),
+        "a delayed previous-launch clear must not promise that the warned current conversation comes back"
+    );
+}
+
+/// Scenario: Forecast 65 eligible standalone conversations, then mark the earliest agent as started outside the launcher. Startup still counts that agent toward its 64-slot limit, so the forecast must retain its over-limit refusal for the other 64 conversations.
+#[spec("journal/restore/146")]
+#[test]
+fn journal_restore_146_a_warned_agent_still_counts_toward_the_startup_limit() {
+    let fixture = Fixture::new();
+    let attempts: Vec<_> = (1..=MAX_AUTO_RESTORE as u64 + 1)
+        .map(|agent| fixture.add_agent(agent))
+        .collect();
+    fixture.journal().flush();
+    let read = fixture.journal().read().unwrap();
+    let mut launches = launch_records::read_all_with_stats(fixture.root.path()).unwrap();
+    let predict = |launches: &launch_records::LaunchRead| {
+        auto_restore::forecast_batch(
+            &ForecastBasis {
+                read: Some(&read),
+                launches: Some(launches),
+                switch: Switch::On,
+                store_complete: true,
+                reports_complete: true,
+            },
+            &attempts,
+        )
+    };
+    assert_eq!(
+        predict(&launches),
+        vec![ComesBack::none(RestoreReason::AutoTooMany); MAX_AUTO_RESTORE + 1],
+        "control: 65 ordinary conversations exceed startup's limit"
+    );
+    launches
+        .records
+        .iter_mut()
+        .find(|r| r.attempt == attempts[0])
+        .unwrap()
+        .outside_launcher = true;
+    let forecasts = predict(&launches);
+    assert_eq!(
+        forecasts[0],
+        ComesBack::none(RestoreReason::OutsideLauncher)
+    );
+    assert_eq!(
+        &forecasts[1..],
+        vec![ComesBack::none(RestoreReason::AutoTooMany); MAX_AUTO_RESTORE],
+        "warning the first of 65 startup candidates must not turn the other 64 into promised conversation returns"
+    );
+}
