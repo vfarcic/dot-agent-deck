@@ -2136,6 +2136,22 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** the timeout variant (the same failure to the TUI, reached through its listing bound), the exit warning (`ui::tests::saved_workspace_unknown_is_said_once_on_the_status_line_and_on_exit`), or the desktop app, which replays no saved workspace.
 - **Platform coverage:** mac+linux (Unix).
 
+##### journal/restore/253 — A shared first run does not make two teams one.
+
+- **Layer:** L1 `Sessions::folder_in_use` over a synthetic journal and launch records in a temp dir, fast tier (`src/agent_restore.rs`).
+- **Agent:** none (synthetic role launch records).
+- **Asserts:** an interrupted member of team A is refused `directory-in-use` beside a live member of team B in its folder when both teams first ran in one daemon run, and so is it when only the orchestration instance or only the team folder matches, or the live launch names no team; a live member of the same instance and team folder brought back from the same first run is not refused; the agent's own live successor still is.
+- **Does not assert:** a restore end to end (`journal/restore/251` covers the partial team), or the same-run rule's own cases (`journal/restore/039`).
+- **Platform coverage:** mac+linux.
+
+##### journal/restore/254 — A first run that cannot be told grants no folder exemption.
+
+- **Layer:** L1 `Sessions::folder_in_use` over a synthetic journal and launch records in a temp dir, fast tier (`src/agent_restore.rs`).
+- **Agent:** none (synthetic role launch records).
+- **Asserts:** with restore links that loop, or that run past the walk's bound, a live member of the same team in the folder refuses the restore `directory-in-use`; a chain within the bound still finds the sibling of the same first run.
+- **Does not assert:** how such links could be written (the journal writes one link per restore), or a restore end to end.
+- **Platform coverage:** mac+linux.
+
 ##### journal/restore/218 — A clear-worker generation change cannot revive old task debt.
 
 - **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`), e2e-only relink pause and open-task diagnostic snapshot.

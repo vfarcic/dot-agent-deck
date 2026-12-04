@@ -886,7 +886,7 @@ struct Sessions<'a> {
     fences: Vec<(&'a AttemptId, &'a [String], bool)>,
     /// PRD #1790 (§1.4): each restored agent (`attempt_restored`'s `to`) and
     /// the attempt it took the place of (`from`), so an agent brought back
-    /// beside its sibling of the same run, or of the same first run
+    /// beside its sibling of the same run, or of the same team and first run
     /// ([`Sessions::origin`]), does not count as newer work in that folder
     /// ([`Sessions::folder_in_use`]).
     restored_from: HashMap<&'a AttemptId, &'a AttemptId>,
@@ -1032,6 +1032,22 @@ impl<'a> Sessions<'a> {
         })
     }
 
+    /// The attempt `attempt` was first restored from, following
+    /// `restored_from` back: itself when it was not restored from another.
+    /// `None` when that cannot be told: the walk ran [`MAX_RESTORE_CHAIN`]
+    /// steps and still found a further predecessor, which is where every
+    /// cycle in the links ends up (audit fix14).
+    fn origin<'b>(&'b self, attempt: &'b AttemptId) -> Option<&'b AttemptId> {
+        let mut at = attempt;
+        for _ in 0..MAX_RESTORE_CHAIN {
+            match self.restored_from.get(at) {
+                Some(from) => at = from,
+                None => return Some(at),
+            }
+        }
+        (!self.restored_from.contains_key(at)).then_some(at)
+    }
+
     /// Review R#3, audit S1/F7: whether a launch other than `attempt`'s,
     /// not ended and of a live run, started in the directory `cwd` names:
     /// newer work in the agent's folder that a restore or start over would
@@ -1046,22 +1062,13 @@ impl<'a> Sessions<'a> {
     /// the same run as `attempt` (an `attempt_restored` whose `from` ran
     /// beside it) does not count: the two agents worked side by side in
     /// that folder before the restart, so bringing back the second is not
-    /// running beside newer work. Anything else live in the folder still
-    /// does.
-    /// The attempt `attempt` was first restored from, following
-    /// `restored_from` back (at most [`MAX_RESTORE_CHAIN`] steps): itself
-    /// when it was not restored from another.
-    fn origin<'b>(&'b self, attempt: &'b AttemptId) -> &'b AttemptId {
-        let mut at = attempt;
-        for _ in 0..MAX_RESTORE_CHAIN {
-            match self.restored_from.get(at) {
-                Some(from) => at = from,
-                None => break,
-            }
-        }
-        at
-    }
-
+    /// running beside newer work. Nor, since PR #2660's review, does one
+    /// brought back from another attempt of the run `attempt` was first
+    /// restored from ([`Sessions::origin`]), when both launch records name
+    /// the same team ([`team_of`]): one daemon run can start several teams,
+    /// so a shared first run alone is no evidence of one (audit fix14). An
+    /// agent's own live successor, a first run that cannot be told, and
+    /// anything else live in the folder still count.
     fn folder_in_use(
         &self,
         attempt: &AttemptId,
@@ -1075,18 +1082,28 @@ impl<'a> Sessions<'a> {
         // begun to the next start, which brings them back from the run they
         // first ran in beside the ones the stopped run brought back from it.
         let own = self.origin(attempt);
-        let sibling = |other: &AttemptId| {
-            self.restored_from.get(other).is_some_and(|from| {
-                let first = self.origin(from);
-                (from.run() == attempt.run() && *from != attempt)
-                    || (first.run() == own.run() && first != own)
+        let mut records = launches.iter().filter(|r| r.attempt == *attempt);
+        let own_team = match (records.next(), records.next()) {
+            (Some(record), None) => team_of(record),
+            _ => None,
+        };
+        let sibling = |other: &LaunchRecord| {
+            self.restored_from.get(&other.attempt).is_some_and(|from| {
+                let same_team = || own_team.is_some() && team_of(other) == own_team;
+                let first_run = || match (own, self.origin(from)) {
+                    (Some(own), Some(first)) => first.run() == own.run() && first != own,
+                    // Audit fix14: a cycle, or a chain past the bound, tells
+                    // no first run, and so grants nothing.
+                    _ => false,
+                };
+                (from.run() == attempt.run() && *from != attempt) || (first_run() && same_team())
             })
         };
         launches.iter().any(|other| {
             if other.attempt == *attempt
                 || self.ended.contains(&other.attempt)
                 || !live(other.attempt.run())
-                || sibling(&other.attempt)
+                || sibling(other)
             {
                 return false;
             }
@@ -1107,6 +1124,18 @@ impl<'a> Sessions<'a> {
             }
         })
     }
+}
+
+/// PR #2660 audit fix14: the team a launch served, as its launch record
+/// keeps it through every restore (a restore spawns the role with the
+/// membership its record names): the orchestration instance and the folder
+/// the team was started for. `None` for a launch that is no role, or whose
+/// record names neither.
+fn team_of(launch: &LaunchRecord) -> Option<(&str, &str)> {
+    Some((
+        launch.orchestration_id.as_deref()?,
+        launch.seat.as_ref()?.orchestration_cwd.as_deref()?,
+    ))
 }
 
 /// How far [`Sessions::origin`] follows an agent's restores back.
@@ -3823,6 +3852,7 @@ fn program_of(agent: &crate::event::AgentType) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use spec::spec;
 
     /// PRD #1790 stage 3 (audit "later slices" 5): the shim leads the
     /// restore's `PATH` once, and an absent or empty `PATH` never becomes
@@ -5471,6 +5501,194 @@ mod tests {
             .unwrap();
         let (_, works) = kept(state.path());
         assert_eq!(works, vec![work(2)]);
+    }
+
+    /// A team member's launch record for [`journal_restore_253_a_shared_first_run_is_no_team`]
+    /// and [`journal_restore_254_an_unknown_first_run_grants_no_exemption`]:
+    /// a role of orchestration instance `instance`, started for the team
+    /// folder `team`, working in `cwd`.
+    fn team_record(attempt: &AttemptId, cwd: &str, instance: &str, team: &str) -> LaunchRecord {
+        LaunchRecord {
+            v: crate::launch_records::SCHEMA_VERSION,
+            work: WorkId::parse("w-abcdefgh-0000000000000001").expect("a work id"),
+            attempt: attempt.clone(),
+            command: None,
+            shell: None,
+            agent_type: None,
+            cwd: Some(cwd.into()),
+            cwd_moved_from: None,
+            name: None,
+            role: Some("coder".into()),
+            orchestration: Some("team".into()),
+            orchestration_id: Some(instance.into()),
+            ts_ms: 1,
+            pid: None,
+            pid_start: None,
+            launch_nonce: None,
+            outside_launcher: false,
+            seat: Some(crate::launch_records::RoleSeat {
+                role_index: 1,
+                is_start_role: false,
+                orchestration_cwd: Some(team.into()),
+                display_title: None,
+            }),
+        }
+    }
+
+    /// A journal holding one `attempt_restored` per `(to, from)` pair.
+    fn restored(pairs: &[(&str, &str)]) -> crate::work_journal::JournalRead {
+        use crate::work_journal::{JournalRead, Line};
+        let attempt = |text: &str| AttemptId::parse(text).expect("an attempt id");
+        JournalRead {
+            lines: pairs
+                .iter()
+                .enumerate()
+                .map(|(seq, (to, from))| Line {
+                    v: 1,
+                    ts_ms: 1,
+                    run: attempt(to).run().into(),
+                    seq: seq as u64 + 1,
+                    event: Event::AttemptRestored {
+                        work: WorkId::parse("w-abcdefgh-0000000000000001").expect("a work id"),
+                        from: attempt(from),
+                        to: attempt(to),
+                        how: RestoredHow::Resumed,
+                        session: None,
+                        auto: true,
+                    },
+                })
+                .collect(),
+            ..crate::work_journal::JournalRead::default()
+        }
+    }
+
+    /// Scenario: Build a journal in which one daemon run started two different teams, A and B, each restored since, B three times, and put B's latest agent, live, in the folder of A's interrupted agent. Restoring A's agent there is refused `directory-in-use`, because a shared first run is no evidence that B is A's team; B's agent of the same team instance and team folder is not refused, and A's own live successor still is.
+    #[spec("journal/restore/253")]
+    #[test]
+    fn journal_restore_253_a_shared_first_run_is_no_team() {
+        let root = crate::test_temp::tempdir().unwrap();
+        let w = root.path().to_str().unwrap().to_string();
+        let attempt = |text: &str| AttemptId::parse(text).expect("an attempt id");
+        // A0 = r-zero/1 -> A1 = r-one/1 (interrupted target);
+        // B0 = r-zero/2 -> B1 = r-one/2 -> B2 = r-two/1 -> B3 = r-three/1 (live).
+        let read = restored(&[
+            ("r-one/1", "r-zero/1"),
+            ("r-one/2", "r-zero/2"),
+            ("r-two/1", "r-one/2"),
+            ("r-three/1", "r-two/1"),
+        ]);
+        let sessions = Sessions::of(&read);
+        let live = |run: &str| run == "r-three";
+        let target = attempt("r-one/1");
+        let b3 = attempt("r-three/1");
+        let a = team_record(&target, &w, "orch-a", "/work/a");
+        assert!(
+            sessions.folder_in_use(
+                &target,
+                &w,
+                &[a.clone(), team_record(&b3, &w, "orch-b", "/work/b")],
+                &live
+            ),
+            "another team's agent that shares only a first run is newer work in the folder"
+        );
+        assert!(
+            sessions.folder_in_use(
+                &target,
+                &w,
+                &[a.clone(), team_record(&b3, &w, "orch-a", "/work/b")],
+                &live
+            ),
+            "the same instance recorded for another team folder is not the same team"
+        );
+        assert!(
+            sessions.folder_in_use(
+                &target,
+                &w,
+                &[a.clone(), team_record(&b3, &w, "orch-b", "/work/a")],
+                &live
+            ),
+            "another instance in the same team folder is not the same team"
+        );
+        let mut untold = team_record(&b3, &w, "orch-a", "/work/a");
+        untold.orchestration_id = None;
+        assert!(
+            sessions.folder_in_use(&target, &w, &[a.clone(), untold], &live),
+            "a live launch that records no team is no sibling"
+        );
+        assert!(
+            !sessions.folder_in_use(
+                &target,
+                &w,
+                &[a.clone(), team_record(&b3, &w, "orch-a", "/work/a")],
+                &live
+            ),
+            "a member of the same team, brought back from the same first run, is a sibling"
+        );
+        // A's own successor, live, of the same team: still newer work.
+        let read = restored(&[("r-one/1", "r-zero/1"), ("r-three/2", "r-one/1")]);
+        let sessions = Sessions::of(&read);
+        let a2 = attempt("r-three/2");
+        assert!(
+            sessions.folder_in_use(
+                &target,
+                &w,
+                &[a.clone(), team_record(&a2, &w, "orch-a", "/work/a")],
+                &live
+            ),
+            "the agent's own live successor is newer work in the folder"
+        );
+    }
+
+    /// Scenario: Build a journal whose restore links loop back on themselves, or run longer than the walk follows, and put a live agent of the same team in the folder of the agent being restored. Its restore is refused `directory-in-use`, because the run either first ran in cannot be told; a chain within the walk's bound still finds the sibling.
+    #[spec("journal/restore/254")]
+    #[test]
+    fn journal_restore_254_an_unknown_first_run_grants_no_exemption() {
+        let root = crate::test_temp::tempdir().unwrap();
+        let w = root.path().to_str().unwrap().to_string();
+        let attempt = |text: &str| AttemptId::parse(text).expect("an attempt id");
+        let live = |run: &str| run == "r-live";
+        let target = attempt("r-target/1");
+        let other = attempt("r-live/1");
+        let launches = [
+            team_record(&target, &w, "orch-a", "/work/a"),
+            team_record(&other, &w, "orch-a", "/work/a"),
+        ];
+        // A cycle: r-origin/1 -> r-middle/1 -> r-origin/2 -> r-origin/1.
+        let read = restored(&[
+            ("r-origin/1", "r-middle/1"),
+            ("r-middle/1", "r-origin/2"),
+            ("r-origin/2", "r-origin/1"),
+            ("r-target/1", "r-origin/1"),
+            ("r-live/1", "r-middle/1"),
+        ]);
+        assert!(
+            Sessions::of(&read).folder_in_use(&target, &w, &launches, &live),
+            "a cycle in the restore links tells no first run"
+        );
+        // A chain from the target back to r-zero/1, `len` links long, and
+        // the live agent restored from r-zero/1000.
+        let chain = |len: usize| {
+            let names: Vec<(String, String)> = (1..len)
+                .map(|n| (format!("r-zero/{}", n + 1), format!("r-zero/{n}")))
+                .chain([("r-target/1".to_string(), format!("r-zero/{len}"))])
+                .chain([("r-live/1".to_string(), "r-zero/1000".to_string())])
+                .collect();
+            let pairs: Vec<(&str, &str)> = names
+                .iter()
+                .map(|(to, from)| (to.as_str(), from.as_str()))
+                .collect();
+            restored(&pairs)
+        };
+        assert!(
+            Sessions::of(&chain(MAX_RESTORE_CHAIN + 44))
+                .folder_in_use(&target, &w, &launches, &live),
+            "a walk that ran out of its bound tells no first run"
+        );
+        assert!(
+            !Sessions::of(&chain(MAX_RESTORE_CHAIN - 56))
+                .folder_in_use(&target, &w, &launches, &live),
+            "a chain within the bound still finds the sibling of the same first run"
+        );
     }
 
     /// PRD #1790 stage 3 (review R#3, audit S1/F7): a launch of a live run,
