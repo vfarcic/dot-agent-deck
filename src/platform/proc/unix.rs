@@ -1076,11 +1076,7 @@ mod tests {
         assert_eq!(parent_pid_of(u32::MAX >> 1), None);
     }
 
-    /// Issue #2237 review: switching macOS to the short flavor leaves how an
-    /// exited process reads unchanged. A child that has exited but is not yet
-    /// reaped (a zombie) and one that has been reaped read the same through
-    /// `parent_pid_of` as through the full flavor it used before, on macOS;
-    /// on Linux the zombie reads its parent and the reaped child reads `None`.
+    /// Scenario: Let a child exit without reaping it, then read its parent before and after reaping. On macOS, the short and full BSD flavors both include zombies and agree; on Linux, the zombie names this process and the reaped child reads `None`.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn parent_pid_of_reads_an_exited_process_as_before() {
@@ -1133,8 +1129,8 @@ mod tests {
         }
     }
 
-    /// `parent_pid_of` as it read before issue #2237, through the full flavor
-    /// (`PROC_PIDTBSDINFO`), for comparison.
+    /// The full BSD flavor (`PROC_PIDTBSDINFO`), including zombies just as
+    /// `parent_pid_of` does, for comparison.
     #[cfg(target_os = "macos")]
     fn full_bsdinfo_parent(pid: u32) -> Option<u32> {
         let pid = libc::c_int::try_from(pid).ok()?;
@@ -1146,7 +1142,7 @@ mod tests {
             libc::proc_pidinfo(
                 pid,
                 libc::PROC_PIDTBSDINFO,
-                0,
+                1, // PROC_PIDINFO_FIND_ZOMBIE, matching the short flavor.
                 &mut info as *mut _ as *mut libc::c_void,
                 size,
             )

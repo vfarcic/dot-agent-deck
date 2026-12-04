@@ -1777,6 +1777,11 @@ async fn run(
         if !written && !items.is_empty() {
             status.phase = AutoRestorePhase::Settled;
             status.claimed.clear();
+            // PR #2646 review (Qodo item 10): no plan on disk means no run
+            // was decided, and none of its agents is started, so this notice
+            // speaks for none of them: each stays named as stopped beside it,
+            // and a later start decides those runs again.
+            status.decided_runs = Some(Vec::new());
         } else {
             inner.guarded = guarded;
         }

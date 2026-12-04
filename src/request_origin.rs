@@ -279,8 +279,75 @@ pub fn of_stream(
     stream: &crate::platform::ipc::IpcStream,
     registry: &crate::agent_pty::AgentPtyRegistry,
 ) -> Origin {
+    of_peer(crate::platform::peercred::peer_pid(stream).ok(), registry)
+}
+
+/// [`of_stream`] off the async worker (PR #2646 review, Qodo item 3): the
+/// walk reads the process table, which can block, so it runs on the blocking
+/// pool and leaves the worker free to serve other clients meanwhile. The
+/// peer's pid is read from `stream` before the hand-off, so the socket stays
+/// with the caller. A walk that panics, or that the runtime cancels, answers
+/// [`Origin::Unknown`], which every person-only verb refuses.
+pub async fn of_stream_off_worker(
+    stream: &crate::platform::ipc::IpcStream,
+    registry: &std::sync::Arc<crate::agent_pty::AgentPtyRegistry>,
+) -> Origin {
     let peer = crate::platform::peercred::peer_pid(stream).ok();
+    let registry = std::sync::Arc::clone(registry);
+    tokio::task::spawn_blocking(move || of_peer(peer, &registry))
+        .await
+        .unwrap_or(Origin::Unknown)
+}
+
+/// [`classify_settled`] for the sender `peer` against the processes
+/// `registry` runs in its panes.
+fn of_peer(peer: Option<u32>, registry: &crate::agent_pty::AgentPtyRegistry) -> Origin {
+    #[cfg(feature = "e2e")]
+    if let Some(lookups) = test_lookups::get(registry) {
+        return classify_settled(peer, || registry.pane_process_ids(), &lookups);
+    }
     classify_settled(peer, || registry.pane_process_ids(), &PLATFORM)
+}
+
+/// Synthetic handler tests can replace process-table reads for one held
+/// registry. The guard must be dropped before that registry is dropped.
+#[cfg(feature = "e2e")]
+#[doc(hidden)]
+pub mod test_lookups {
+    use super::Lookups;
+    use crate::agent_pty::AgentPtyRegistry;
+    use std::collections::HashMap;
+    use std::sync::{Mutex, OnceLock};
+
+    fn overrides() -> &'static Mutex<HashMap<usize, Lookups>> {
+        static OVERRIDES: OnceLock<Mutex<HashMap<usize, Lookups>>> = OnceLock::new();
+        OVERRIDES.get_or_init(Mutex::default)
+    }
+
+    pub struct Guard(usize);
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            overrides().lock().unwrap().remove(&self.0);
+        }
+    }
+
+    pub fn install(registry: &AgentPtyRegistry, lookups: Lookups) -> Guard {
+        let key = std::ptr::from_ref(registry) as usize;
+        assert!(overrides().lock().unwrap().insert(key, lookups).is_none());
+        Guard(key)
+    }
+
+    pub(super) fn get(registry: &AgentPtyRegistry) -> Option<Lookups> {
+        overrides()
+            .lock()
+            .unwrap()
+            .get(&(std::ptr::from_ref(registry) as usize))
+            .map(|lookups| Lookups {
+                session_of: lookups.session_of,
+                parent_of: lookups.parent_of,
+            })
+    }
 }
 
 /// How many walks [`classify_settled`] runs before it answers

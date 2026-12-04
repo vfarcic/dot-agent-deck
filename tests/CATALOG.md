@@ -1906,6 +1906,22 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** daemon persistence or planner decisions; C's off decision for B and gamma's start on C are the fixture premise, not snapshots secretly delivered to the client.
 - **Platform coverage:** TUI TestBackend (platform-independent), desktop jsdom.
 
+##### journal/restore/216 — A blocked origin lookup leaves another attach client able to progress.
+
+- **Layer:** L2 synthetic in-process attach server on a current-thread Tokio runtime, lane 1 (`tests/e2e_request_origin.rs`), with an e2e-only registry-scoped process-table lookup seam.
+- **Agent:** none; two socket clients and a blocked synthetic ancestry lookup.
+- **Asserts:** an identity-free Dismiss enters the blocked lookup, and a second client receives its Hello reply before that lookup is released. An immediate-lookup control answers both requests; an outside watchdog releases the deadlock on the regressed path.
+- **Does not assert:** real process-table latency, every guarded verb, or multithreaded worker-pool saturation.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/215 — A failed automatic plan write keeps its never-started conversation visible.
+
+- **Layer:** L2 headless sandbox daemon, lane 1, with its real listing passed to the production TUI TestBackend notice renderer (`tests/e2e_agent_restore.rs`); desktop DOM contract control (`desktop/src/RestartNoticePerDeck.test.tsx`).
+- **Agent:** synthetic resumable Claude fixture and a task-bearing excluded command; no credential.
+- **Asserts:** a readable but unwritable automatic-restore store starts neither agent, keeps the resumable work listed, and names that agent in the TUI restart notice beside the excluded agent's outcome. The writable control resumes the conversation and names its returned outcome. Desktop's contract control verifies that withdrawing decided-run coverage preserves the stopped conversation beside an excluded outcome and after dismissing that outcome.
+- **Does not assert:** PTY reconnect ordering, a desktop connected to the failing daemon, or disk-full and directory-sync failures; only the listing's incarnation names are translated to the render seam's fixed names.
+- **Platform coverage:** mac+linux, requires a non-root user so directory permissions refuse writes.
+
 ##### journal/restore/181 — Each automatic restore status names the daemon processes it took responsibility for.
 
 - **Layer:** L2 headless `daemon serve`, lane 1 (`tests/e2e_agent_restore.rs`).
