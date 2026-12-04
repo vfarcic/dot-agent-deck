@@ -16683,6 +16683,13 @@ pub fn run_tui(
             }
         }
 
+        // Let the synthetic daemon replace the accepted listing's process
+        // after card seeding, before role placement and saved-shell recovery.
+        #[cfg(feature = "e2e")]
+        tokio::runtime::Handle::current().block_on(crate::task_completion::e2e_seams::pause(
+            "startup-hydration-after-cards",
+        ));
+
         // PRD #76 M2.12: partition hydrated panes by tab_membership and
         // rebuild orchestration tabs from the project config. Panes
         // claiming an orchestration that the cwd's project config

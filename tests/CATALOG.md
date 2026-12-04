@@ -1978,6 +1978,22 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** real shell PTY execution, a direct inspection of the private SavedRestore enum, real daemon process termination, real agents or desktop rendering.
 - **Platform coverage:** mac+linux.
 
+##### journal/restore/211 — A restart after the startup gate cannot badge the successor as an orchestrator.
+
+- **Layer:** L2 PTY-attached production startup loop and subscriber, lane 1 (`tests/e2e_startup_hydration_restart.rs`).
+- **Agent:** synthetic attach-protocol daemon with named processes A and B; no agent credential.
+- **Asserts:** A's listing passes the gate and seeds its coordinator card before the e2e pause; B's ordinary reused-pane agent is carded during that pause; after startup resumes and restart cleanup removes A's tab, B has no ORCHESTRATOR badge. The no-restart flow keeps A's coordinator badge and tab.
+- **Does not assert:** private role maps, process termination, real agents or desktop rendering.
+- **Platform coverage:** mac+linux.
+
+##### journal/restore/212 — A restart after the startup gate cannot suppress a saved shell.
+
+- **Layer:** L2 PTY-attached production startup loop and subscriber, lane 1 (`tests/e2e_startup_hydration_restart.rs`).
+- **Agent:** synthetic attach-protocol daemon with named processes A and B; no agent credential.
+- **Asserts:** A's matching saved shell passes the gate and seeds its card; B, which lacks the shell, replaces A while startup is paused before automatic-restore status is queried; resuming startup restores the saved shell visibly on B. No-restart controls keep an existing shell without duplication and restore one when it is missing.
+- **Does not assert:** shell command execution, private saved-restore state, real agent or daemon process termination, or desktop rendering.
+- **Platform coverage:** mac+linux.
+
 ##### journal/compat/001 — Lines of a newer schema or an unknown kind are skipped and kept.
 - **Layer:** L2 headless `daemon serve`, lane 1 (`tests/e2e_work_journal.rs`), on a state directory planted before it starts.
 - **Agent:** none.
@@ -17661,6 +17677,22 @@ PRD #1666 part 3, round 5: where the deck keeps a worker's report, or a dispatch
 - **Platform coverage:** Linux.
 
 ## Desktop agent cards (webview)
+
+##### journal/restore/213 — A late snapshot of a displaced daemon cannot replace its successor's cards.
+
+- **Test:** vitest `journal/restore/213 …` in `desktop/src/lib/bridge.test.ts`.
+- **Layer:** desktop bridge fleet output (jsdom), with snapshot arrival order supplied through the production listener.
+- **Asserts:** chronological same-process snapshots update the card; after a reconnect snapshot of B's ordinary agent, the old A refresh arriving last cannot replace it with A's coordinator card, start-role badge or launcher warning.
+- **Does not assert:** the Rust producer's host-metrics delay or emission ordering, actual DOM painting, a real daemon restart, or freshness metadata absent from the current DTO.
+- **Platform coverage:** frontend, platform-independent.
+
+##### journal/restore/214 — A late same-process snapshot cannot resurrect a cleared launcher warning.
+
+- **Test:** vitest `journal/restore/214 …` in `desktop/src/lib/bridge.test.ts`.
+- **Layer:** desktop bridge fleet output (jsdom), with snapshot arrival order supplied through the production listener.
+- **Asserts:** an authoritative same-process record clears the previous launch warning in chronological order; the older warned snapshot arriving afterward cannot roll the visible warning decision back.
+- **Does not assert:** the Rust producer's host-metrics delay or emission ordering, actual DOM painting, or a revision field that the current DTO does not carry.
+- **Platform coverage:** frontend, platform-independent.
 
 The desktop half of PRD #2374's agent cards, and of issue #2418's Cards tree. These are Vitest + Testing Library tests in the webview (`cd desktop && pnpm test`), outside the Rust `#[spec]` scanner, so they are named here by test title (`desktop/agent-cards/0NN: …`), as in `question/desktop`. 001–007 are in `desktop/src/components/AgentCardsContract.test.tsx` and render the real `AgentOverview`; 008 and 018 are in `desktop/src/components/AgentCardsVoice.test.tsx` and render the real `DeckShell` with only the microphone and the resolved voice answer synthetic; 009–017 and 020–023 are in `desktop/src/components/AgentCardsTree.test.tsx` and render the real `AgentOverview` (023 calls the issue-address check directly); 019 is the Playwright spec `desktop/e2e/agent-cards-tree.spec.ts` (`cd desktop && pnpm test:browser agent-cards-tree`). The fixtures contradict what a client would compute (a `working` agent the daemon marks needs-you with reason `done`, a `waiting_for_input` one it does not mark, a prompt action disabled `agent_stopped` on a running agent, a primary that is not the first action, entries in neither alphabetical nor needs-you-first order, a roll-up that changes while the entries under it do not, a checked state that differs from the agent's claim), so a view that recomputed status, needs-you, enablement, order, the tree, a roll-up or a reference fails. **Agent:** none. **Platform coverage:** jsdom on Node; CI runs them in `desktop-web`'s vitest; 019 runs in Chromium and WebKit in the desktop browser job.
 

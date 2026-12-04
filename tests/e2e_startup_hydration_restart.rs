@@ -26,6 +26,7 @@ use tokio::net::{UnixListener, UnixStream};
 
 struct StartupScript {
     restart: bool,
+    after_gate: bool,
     switched: AtomicBool,
     switched_notice: tokio::sync::Notify,
     applied_log: PathBuf,
@@ -70,7 +71,16 @@ struct StartupDaemon {
 
 impl StartupDaemon {
     fn new(orchestration: bool, restart: bool) -> Self {
+        Self::with_window(orchestration, restart, false)
+    }
+
+    fn with_window(orchestration: bool, restart: bool, after_gate: bool) -> Self {
         let dir = common::harness_tempdir().unwrap();
+        if after_gate {
+            let controls = dir.path().join("home/startup-pause");
+            std::fs::create_dir_all(&controls).unwrap();
+            std::fs::write(controls.join("startup-hydration-after-cards.armed"), "").unwrap();
+        }
         let repo = dir.path().join("repo");
         std::fs::create_dir(&repo).unwrap();
         let path = dir.path().join("daemon.sock");
@@ -106,6 +116,7 @@ impl StartupDaemon {
         );
         let script = Arc::new(StartupScript {
             restart,
+            after_gate,
             switched: AtomicBool::new(false),
             switched_notice: tokio::sync::Notify::new(),
             applied_log: dir.path().join("applied.log"),
@@ -153,15 +164,57 @@ impl StartupDaemon {
         });
         let saved: dot_agent_deck::config::SavedSession = serde_json::from_value(saved).unwrap();
         std::fs::write(&session, toml::to_string(&saved).unwrap()).unwrap();
-        TuiDeck::builder()
+        let mut builder = TuiDeck::builder()
             .with_pty_size(240, 40)
             .with_env("DOT_AGENT_DECK_ATTACH_SOCKET", self.path.to_string_lossy())
             .with_env("DOT_AGENT_DECK_SESSION", session.to_string_lossy())
             .with_env(
                 "DOT_AGENT_DECK_E2E_APPLIED_LOG",
                 self.script.applied_log.to_string_lossy(),
-            )
-            .launch_with_fixture("tab-close-targets")
+            );
+        if self.script.after_gate {
+            builder = builder
+                .with_env("HOME", self.dir.path().join("home").to_string_lossy())
+                .with_env("DOT_AGENT_DECK_TEST_WORK_DONE_PAUSE_DIR", "startup-pause");
+        }
+        builder.launch_with_fixture("tab-close-targets")
+    }
+
+    fn resume_after_gate(&self) {
+        let controls = self.dir.path().join("home/startup-pause");
+        assert!(
+            common::wait_until(Duration::from_secs(10), || controls
+                .join("startup-hydration-after-cards.reached")
+                .exists()),
+            "fixture: startup did not reach the after-gate pause; trace: {:?}",
+            self.trace()
+        );
+        self.script.note("pause:after-gate");
+        if self.script.restart {
+            *self.script.records.lock().unwrap() = vec![self.script.successor.clone()];
+            self.script.switched.store(true, Ordering::SeqCst);
+            self.script.switched_notice.notify_one();
+            let applied = format!(
+                "{}\tSessionStart",
+                self.script.successor.pane_id_env.as_deref().unwrap()
+            );
+            assert!(
+                common::wait_until(Duration::from_secs(5), || {
+                    std::fs::read_to_string(&self.script.applied_log)
+                        .is_ok_and(|log| log.lines().any(|entry| entry == applied))
+                }),
+                "fixture: B was not carded while startup was paused; trace: {:?}",
+                self.trace()
+            );
+            self.script.note("applied:B-after-gate");
+        }
+        assert!(
+            !controls
+                .join("startup-hydration-after-cards.timed-out")
+                .exists()
+        );
+        self.script.note("resume:after-gate");
+        std::fs::write(controls.join("startup-hydration-after-cards.release"), "").unwrap();
     }
 
     fn trace(&self) -> Vec<String> {
@@ -201,7 +254,11 @@ fn record(id: &str, pane: &str, name: &str, repo: &std::path::Path) -> AgentReco
     serde_json::from_value(json!({
         "id": id, "pane_id_env": pane, "display_name": name,
         "cwd": repo, "rows": 24, "cols": 80,
-        "agent_type": if name == "shell" { "none" } else { "claude_code" }
+        "agent_type": match name {
+            "shell" => "none",
+            "ordinary-b" => "codex",
+            _ => "claude_code",
+        }
     }))
     .unwrap()
 }
@@ -209,7 +266,8 @@ fn record(id: &str, pane: &str, name: &str, repo: &std::path::Path) -> AgentReco
 async fn surface(stream: &mut UnixStream, pane: &str, id: &str, name: &str) {
     let payload = json!({
         "kind": "event",
-            "session_id": format!("startup-{name}"), "agent_type": "claude_code",
+            "session_id": format!("startup-{name}"),
+            "agent_type": if name == "ordinary-b" { "codex" } else { "claude_code" },
             "event_type": "session_start", "timestamp": chrono::Utc::now(),
             "pane_id": pane, "agent_id": id, "cwd": "/repo", "display_name": name
     });
@@ -255,7 +313,11 @@ async fn serve_startup(mut stream: UnixStream, script: Arc<StartupScript>, proce
                 .unwrap();
         }
         AttachRequest::AttachStream { .. } => {
-            if !b && script.restart {
+            if !b && script.after_gate {
+                // The gate must see A's learned stream incarnation. The test
+                // switches the subscriber only once startup reaches its seam.
+                script.wait_applied("9").await;
+            } else if !b && script.restart {
                 script.wait_applied("9").await;
                 *script.records.lock().unwrap() = vec![script.successor.clone()];
                 script.switched.store(true, Ordering::SeqCst);
@@ -270,7 +332,7 @@ async fn serve_startup(mut stream: UnixStream, script: Arc<StartupScript>, proce
                 .unwrap();
             // End A's accepted socket after the delayed reply. Its production
             // StreamBackend then sees B on reconnect and marks DeckRestarted.
-            if !b && script.restart {
+            if !b && script.restart && !script.after_gate {
                 return;
             }
             while read_frame(&mut stream).await.ok().flatten().is_some() {}
@@ -456,4 +518,80 @@ fn journal_restore_202_superseded_startup_cannot_suppress_a_saved_shell() {
 fn shell_card_visible(grid: &str) -> bool {
     grid.lines()
         .any(|line| line.contains(" · shell") && (line.contains('━') || line.contains('─')))
+}
+
+/// Scenario: Start the real TUI on A's coordinator, pause after its startup listing passes the gate and seeds its cards, then reconnect the subscriber to B's ordinary agent on reused pane 1. Resuming startup must leave B without an ORCHESTRATOR badge after restart cleanup; the same flow without a restart keeps A's coordinator badge.
+#[spec("journal/restore/211")]
+#[test]
+fn journal_restore_211_restart_after_startup_gate_cannot_badge_the_successor() {
+    {
+        let control = StartupDaemon::with_window(true, false, true);
+        let deck = control.launch(false);
+        control.resume_after_gate();
+        let (col, row) = deck.wait_for_in_grid("old-team [×]");
+        deck.click(col + 2, row);
+        deck.wait_for_in_grid("ORCHESTRATOR");
+        assert!(deck.snapshot_grid().contains("old-coordinator"));
+    }
+    let daemon = StartupDaemon::with_window(true, true, true);
+    let deck = daemon.launch(false);
+    daemon.resume_after_gate();
+    // Restart cleanup also removes startup's stale display-name map. Identify
+    // B by its distinct visible agent type rather than that discarded name.
+    deck.wait_for_in_grid("Codex");
+    deck.wait_for_in_grid("The deck restarted; these agents were stopped");
+    deck.wait_until_grid("after-gate A tab removed by restart cleanup", |grid| {
+        !grid.contains("old-team [×]")
+    });
+    let grid = deck.snapshot_grid();
+    assert!(
+        !grid.contains("ORCHESTRATOR"),
+        "restart after the startup gate gave B's ordinary agent A's ORCHESTRATOR badge after restart cleanup; trace: {:?}\n{grid}",
+        daemon.trace()
+    );
+}
+
+/// Scenario: Start the real TUI with A's matching saved shell, pause after its listing passes the startup gate and seeds the shell card, then reconnect the subscriber to B, which lacks the shell. Resuming startup must restore the saved shell on B; no-restart controls keep an existing shell without duplication and restore one when it is missing.
+#[spec("journal/restore/212")]
+#[test]
+fn journal_restore_212_restart_after_startup_gate_cannot_suppress_a_saved_shell() {
+    for existing in [true, false] {
+        let control = StartupDaemon::with_window(false, false, true);
+        if !existing {
+            *control.script.records.lock().unwrap() = vec![record(
+                "7",
+                "1",
+                "ordinary-a",
+                &control.dir.path().join("repo"),
+            )];
+        }
+        let deck = control.launch(true);
+        control.resume_after_gate();
+        deck.wait_until_grid("control: saved shell is visible", shell_card_visible);
+        assert_eq!(
+            control
+                .trace()
+                .iter()
+                .filter(|line| *line == "start:A:shell")
+                .count(),
+            usize::from(!existing),
+            "control must start exactly the missing shell"
+        );
+    }
+    let daemon = StartupDaemon::with_window(false, true, true);
+    let deck = daemon.launch(true);
+    daemon.resume_after_gate();
+    deck.wait_for_in_grid("ordinary-b");
+    deck.wait_for_in_grid("The deck restarted; these agents were stopped");
+    assert!(
+        daemon.trace().iter().any(|line| line == "restore-status:B"),
+        "fixture: saved-workspace recovery must ask B's automatic restore status"
+    );
+    let expected = format!(
+        "saved shell restored on B after restart beyond the startup gate; startup trace: {:?}",
+        daemon.trace()
+    );
+    deck.wait_until_grid(&expected, |grid| {
+        shell_card_visible(grid) && daemon.trace().iter().any(|line| line == "start:B:shell")
+    });
 }
