@@ -709,3 +709,100 @@ fn journal_restore_162_an_undecided_crashed_restore_holds_the_restart_forecast()
         "an undecided restore that crashed before becoming stable holds the next start, so an unforced Stop must not rely on this conversation returning"
     );
 }
+
+/// Scenario: An earlier deck run decided an older run and was stopped before it started that run's resumable agent, so the next start brings that agent back in its place, and the running deck has 64 resumable agents of its own. Forecasting the running deck's 64 agents must not promise they all come back, because the carried agent takes a slot too; the same holds while the running deck's own restore still has that agent claimed and not started. Once another start took the carried agent over, or the stopped run stays live, all 64 are forecast back.
+#[spec("journal/restore/250")]
+#[test]
+fn journal_restore_250_carried_unstarted_agents_count_toward_the_startup_limit() {
+    let root = test_temp::tempdir().unwrap();
+    let (older, _) = record_claude_agents(root.path(), "forecast-older-run", 1);
+    let (attempts, read) =
+        record_claude_agents(root.path(), "forecast-running-run", MAX_AUTO_RESTORE as u64);
+    let launches = launch_records::read_all_with_stats(root.path()).unwrap();
+    let basis = ForecastBasis {
+        read: Some(&read),
+        launches: Some(&launches),
+        switch: Switch::On,
+        store_complete: true,
+        reports_complete: true,
+    };
+    let older = older[0].to_string();
+    // The run that decided the older run, and was stopped before it started
+    // the older run's agent.
+    let stopped_run = |unstarted: &[&str]| -> auto_restore::RunFile {
+        serde_json::from_value(serde_json::json!({
+            "v": 1,
+            "run": "forecast-stopped-run",
+            "phase": "running",
+            "decided_runs": ["forecast-older-run"],
+            "claimed": [older],
+            "started_ms": 1,
+            "stable": true,
+            "stopped": {"how": "stop", "ms": 2},
+            "unstarted": unstarted,
+        }))
+        .unwrap()
+    };
+    // The running deck's own file, as it is while its restore is running.
+    let running_run = |phase: &str, claimed: &[&str], carried_from: &[&str]| {
+        serde_json::from_value::<auto_restore::RunFile>(serde_json::json!({
+            "v": 1,
+            "run": "forecast-running-run",
+            "phase": phase,
+            "decided_runs": ["forecast-older-run"],
+            "claimed": claimed,
+            "started_ms": 1,
+            "stable": true,
+            "stopped": null,
+            "carried_from": carried_from,
+        }))
+        .unwrap()
+    };
+    let not_live = |_: &str| false;
+    let predict = |store: &[auto_restore::RunFile], stays_live: &dyn Fn(&str) -> bool| {
+        auto_restore::forecast_batch_planned(
+            &basis,
+            Some(&auto_restore::NextStart { store, stays_live }),
+            &attempts,
+        )
+    };
+    let all_back = vec![ComesBack::conversation(); MAX_AUTO_RESTORE];
+    let pushed_out = vec![ComesBack::none(RestoreReason::AutoTooMany); MAX_AUTO_RESTORE];
+    assert_eq!(
+        predict(&[stopped_run(&[])], &not_live),
+        all_back,
+        "control: a stopped run that left nothing unstarted takes no slot"
+    );
+    assert_eq!(
+        predict(&[stopped_run(&[older.as_str()])], &not_live),
+        pushed_out,
+        "the next start brings the stopped run's unstarted agent back too, so 65 exceed the limit"
+    );
+    assert_eq!(
+        predict(
+            &[
+                stopped_run(&[older.as_str()]),
+                running_run("settled", &[], &["forecast-stopped-run"])
+            ],
+            &not_live
+        ),
+        all_back,
+        "a stopped run another start already took over is not carried again"
+    );
+    assert_eq!(
+        predict(&[stopped_run(&[older.as_str()])], &|run| run
+            == "forecast-stopped-run"),
+        all_back,
+        "a run that stays live through the restart leaves nothing to carry"
+    );
+    assert_eq!(
+        predict(&[running_run("running", &[older.as_str()], &[])], &not_live),
+        pushed_out,
+        "the running deck's own claim, not started when it stops, is left to the next start"
+    );
+    assert_eq!(
+        predict(&[running_run("settled", &[older.as_str()], &[])], &not_live),
+        all_back,
+        "control: a settled restore leaves nothing unstarted"
+    );
+}

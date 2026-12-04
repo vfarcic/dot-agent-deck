@@ -317,6 +317,75 @@ pub fn kept_reports_sentence(kept: usize) -> String {
     }
 }
 
+/// The attempts whose launch records a relink of the journal `lines` looks
+/// up: each owed task's worker, every attempt started under an owed task's
+/// orchestration (its orchestrator among them), and every attempt started
+/// under a dispatched unit that has neither reported nor closed, or under the
+/// orchestration it opened (its terminal agent among them).
+#[cfg(unix)]
+fn relink_needs(lines: &[Line]) -> HashSet<AttemptId> {
+    let owed = owed_tasks(lines);
+    let mut needs: HashSet<AttemptId> = owed.iter().map(|task| task.worker.clone()).collect();
+    let mut works: HashSet<&WorkId> = HashSet::new();
+    for task in &owed {
+        if let Some(orchestration) = &task.orchestration {
+            works.insert(orchestration);
+        }
+    }
+    let mut reported: HashSet<&str> = HashSet::new();
+    let mut ended: HashSet<&WorkId> = HashSet::new();
+    for line in lines {
+        match &line.event {
+            Event::Reported {
+                unit_id: Some(unit),
+                ..
+            } => {
+                reported.insert(unit.as_str());
+            }
+            Event::Closed { work, how } if settles(*how) => {
+                ended.insert(work);
+            }
+            _ => {}
+        }
+    }
+    let mut units: HashSet<&WorkId> = HashSet::new();
+    for line in lines {
+        if let Event::Opened {
+            work,
+            launch: Launch::Dispatch,
+            refs,
+            ..
+        } = &line.event
+            && let Some(unit_id) = refs.unit_id.as_deref()
+            && !reported.contains(unit_id)
+            && !ended.contains(work)
+        {
+            units.insert(work);
+        }
+    }
+    for line in lines {
+        if let Event::Opened {
+            work,
+            launch: Launch::Orchestration,
+            parent: Some(parent),
+            ..
+        } = &line.event
+            && units.contains(parent)
+        {
+            works.insert(work);
+        }
+    }
+    works.extend(units);
+    for line in lines {
+        if let Event::AttemptStarted { work, attempt, .. } = &line.event
+            && works.contains(work)
+        {
+            needs.insert(attempt.clone());
+        }
+    }
+    needs
+}
+
 /// The agent number of `attempt`.
 fn agent_of(attempt: &AttemptId) -> Option<&str> {
     attempt.as_str().rsplit_once('/').map(|(_, agent)| agent)
@@ -353,11 +422,21 @@ mod relinking {
         Duration::from_secs(2),
     ];
 
+    /// What one read of the work journal and the launch records gave.
+    struct RelinkRead {
+        read: crate::work_journal::JournalRead,
+        launches: Vec<LaunchRecord>,
+        /// Records the relink needs ([`relink_needs`]) that the read could
+        /// not read: a read worth trying again.
+        unread: usize,
+    }
+
     /// The work journal and the launch records, read off the async runtime;
-    /// `None` when either read fails.
-    async fn read_journal_and_launches(
-        journal: &WorkJournal,
-    ) -> Option<(crate::work_journal::JournalRead, Vec<LaunchRecord>)> {
+    /// `None` when either read fails. A listing that skipped a record, or
+    /// stopped short, is not taken as complete: each record the relink needs
+    /// and the listing did not give is read on its own, and one that cannot
+    /// be read is counted in [`RelinkRead::unread`].
+    async fn read_journal_and_launches(journal: &WorkJournal) -> Option<RelinkRead> {
         let journal = journal.clone();
         tokio::task::spawn_blocking(move || {
             journal.flush();
@@ -367,10 +446,44 @@ mod relinking {
                 return None;
             }
             let read = journal.read().ok()?;
-            let launches = journal
-                .state_dir()
-                .and_then(|dir| crate::launch_records::read_all_with_stats(dir).ok())?;
-            Some((read, launches.records))
+            let dir = journal.state_dir()?;
+            #[allow(unused_mut)]
+            let mut launches = crate::launch_records::read_all_with_stats(dir).ok()?;
+            // e2e only: one record of the listing whose read fails, as a
+            // transient I/O error on that file does.
+            #[cfg(feature = "e2e")]
+            if let Some(attempt) =
+                crate::task_completion::e2e_seams::fault_payload("restore-relink-record-read")
+            {
+                let before = launches.records.len();
+                launches.records.retain(|r| r.attempt.as_str() != attempt);
+                launches.skipped += before - launches.records.len();
+            }
+            let mut records = launches.records;
+            let mut unread = 0;
+            // PR #2660 audit: a record skipped by the listing may be one the
+            // relink needs, the worker's own among them.
+            if launches.skipped > 0 || launches.truncated {
+                let have: HashSet<AttemptId> = records.iter().map(|r| r.attempt.clone()).collect();
+                for attempt in relink_needs(&read.lines) {
+                    if have.contains(&attempt) {
+                        continue;
+                    }
+                    match crate::launch_records::read_attempt(dir, &attempt) {
+                        Ok(Some(record)) => records.push(record),
+                        Ok(None) => {}
+                        Err(error) => {
+                            unread += 1;
+                            tracing::warn!(%attempt, %error, "team restore: a launch record the relink needs could not be read");
+                        }
+                    }
+                }
+            }
+            Some(RelinkRead {
+                read,
+                launches: records,
+                unread,
+            })
         })
         .await
         .ok()
@@ -389,8 +502,10 @@ mod relinking {
         let _one_at_a_time = RELINKING.lock().await;
         // PR #2660 review (Greptile): the relink after the last member's
         // restore is the last one, so a read that fails is tried again
-        // rather than leaving the team's tasks and units unbound.
-        let mut read = None;
+        // rather than leaving the team's tasks and units unbound. So is one
+        // that left out a launch record the relink needs; when that record
+        // still cannot be read after the retries, what was read is joined.
+        let mut best: Option<RelinkRead> = None;
         for (attempt, wait) in std::iter::once(Duration::ZERO)
             .chain(RELINK_READ_RETRIES.iter().copied())
             .enumerate()
@@ -402,18 +517,33 @@ mod relinking {
                 );
                 tokio::time::sleep(wait).await;
             }
-            read = read_journal_and_launches(journal).await;
-            if read.is_some() {
-                break;
+            if let Some(read) = read_journal_and_launches(journal).await {
+                let complete = read.unread == 0;
+                best = Some(read);
+                if complete {
+                    break;
+                }
             }
         }
-        let Some((read, launches)) = read else {
+        let Some(RelinkRead {
+            read,
+            launches,
+            unread,
+        }) = best
+        else {
             tracing::warn!(
                 "team restore: the journal or launch records could not be read; the restored \
                  agents' tasks and units are joined again at the next restore or restart"
             );
             return;
         };
+        if unread > 0 {
+            tracing::warn!(
+                unread,
+                "team restore: launch records the relink needs could not be read; what they \
+                 join is joined again at the next restore or restart"
+            );
+        }
         let own_run = journal.run().to_string();
         let registry = daemon.registry;
         // Each restored attempt's successor link, followed to the one that

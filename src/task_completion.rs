@@ -89,7 +89,7 @@ pub(crate) const FAULT_AFTER_HANDOVER: &str = "work-done-after-handover";
 /// that pause point write `<seam>.reached` and wait for `<seam>.release`, and
 /// `<seam>.fault` makes the next pass of that fault point fail. Only the
 /// `work-done-*` seams, team relinking's `restore-task-*` seams and its
-/// `restore-relink-read` fault, the automatic restore's
+/// `restore-relink-read` and `restore-relink-record-read` faults, the automatic restore's
 /// `auto-restore-plan-committed` pause, startup's
 /// `startup-hydration-after-cards` and `startup-hydration-committed`, and the
 /// spawn's `dispatch-seed` pause
@@ -113,6 +113,7 @@ pub(crate) mod e2e_seams {
             && name != "startup-hydration-after-cards"
             && name != "startup-hydration-committed"
             && name != "restore-relink-read"
+            && name != "restore-relink-record-read"
             && name != "auto-restore-plan-committed"
         {
             return None;
@@ -141,6 +142,14 @@ pub(crate) mod e2e_seams {
     pub(crate) fn fault(name: &str) -> bool {
         root(name)
             .is_some_and(|root| std::fs::remove_file(root.join(format!("{name}.fault"))).is_ok())
+    }
+
+    /// [`fault`] whose marker names what fails: the marker's text, once.
+    pub(crate) fn fault_payload(name: &str) -> Option<String> {
+        let path = root(name)?.join(format!("{name}.fault"));
+        let payload = std::fs::read_to_string(&path).ok()?;
+        std::fs::remove_file(&path).ok()?;
+        Some(payload.trim().to_string())
     }
 
     /// E2E-only observation of open task debt after a complete relink pass.

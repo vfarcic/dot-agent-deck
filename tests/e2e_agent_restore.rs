@@ -3430,6 +3430,55 @@ fn journal_restore_243_a_failed_relink_read_is_tried_again() {
     );
 }
 
+/// Scenario: After a restart, restore a team's orchestrator, then make the read of the worker's own launch record fail once, while the rest of the listing reads, just as the worker, the last member, is restored. The worker still owes its task from before the restart to the restored orchestrator: its report is accepted and reaches the orchestrator, because a listing that skipped a record the relink needs is not taken as complete.
+#[spec("journal/restore/249")]
+#[test]
+fn journal_restore_249_a_skipped_launch_record_is_read_again() {
+    let mut decks = Decks::start();
+    let (orchestrator, _) = decks.start_team(false);
+    let (first, worker) = decks.delegate_task(&orchestrator, "RELINK-RECORD-T1-249");
+    let caller_attempt = string(&decks.attempt(&string(&orchestrator, "agent")), "attempt");
+    let worker_attempt = string(&decks.attempt(&string(&worker, "agent")), "attempt");
+    decks.stop_live();
+    let next = daemon_with(
+        &decks.state,
+        &decks.path,
+        &[("DOT_AGENT_DECK_TEST_WORK_DONE_PAUSE_DIR", "restore-race")],
+    );
+    decks.gone.push(std::mem::replace(&mut decks.live, next));
+    let orchestrator = decks.restore_member(&orchestrator, &caller_attempt);
+    let seams = decks.live.home.join("restore-race");
+    std::fs::create_dir_all(&seams).unwrap();
+    std::fs::write(
+        seams.join("restore-relink-record-read.fault"),
+        worker_attempt.as_bytes(),
+    )
+    .unwrap();
+    let worker = decks.restore_member(&worker, &worker_attempt);
+    assert!(
+        !seams.join("restore-relink-record-read.fault").exists(),
+        "fixture: the worker's relink must have met the skipped record"
+    );
+    let done = decks.actor(
+        &worker,
+        &[
+            "work-done",
+            "--task-id",
+            &first,
+            "--task",
+            "RELINK-RECORD-DONE-249",
+        ],
+    );
+    let received = decks.actor(&orchestrator, &["inbox", "fetch"]);
+    assert!(
+        done.status.success() && text(&received).contains("RELINK-RECORD-DONE-249"),
+        "a relink whose listing skipped the worker's launch record once must still bind the \
+         worker's task to its orchestrator; work-done: {}; received: {}",
+        text(&done),
+        text(&received)
+    );
+}
+
 /// Scenario: Stop a sandbox daemon gracefully after its automatic restore wrote its plan and before it started the agent it claimed, then start another daemon. That agent comes back in its conversation on the next start, with one Restore-only note, and the stop is not taken for a crash after a restore, so nothing is held.
 #[spec("journal/restore/246")]
 #[test]

@@ -1338,9 +1338,9 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 
 ##### journal/restore/104 — Automatic start over holds a unit's saved task until a person sends it.
 
-- **Layer:** L2 daemon, managed stand-in PTY, human CLI and attached TUI, lane 1 (`tests/e2e_agent_restore.rs`); desktop Rust bridge (`desktop/src-tauri/src/interrupted_work_tests.rs`), action registry (`desktop/src/lib/autoRestore.test.ts`) and Playwright fixture (`desktop/e2e/interrupted-work.spec.ts`).
+- **Layer:** L2 daemon, managed stand-in PTY, human CLI and attached TUI, lane 1 (`tests/e2e_agent_restore.rs`); desktop Rust bridge (`desktop/src-tauri/src/interrupted_work_tests.rs`), action registry (`desktop/src/lib/autoRestore.test.ts`), the dashboard's spoken command behind a dialog (`desktop/src/components/SavedTaskCovered.test.tsx`, vitest) and Playwright fixture (`desktop/e2e/interrupted-work.spec.ts`).
 - **Agent:** synthetic Devin-typed unit; the fixture asserts a fresh start and no ResumeSpec.
-- **Asserts:** a fresh agent starts in its saved worktree, gets no task or note and leaves the saved task file untouched; Send saved task posts once and refuses replay; after a successor naturally exits, sending refuses, its task stops being offered and Interrupted work can start it over with the saved task; a person's close keeps the unit closed. An unsent task survives a second clean restart, an interruption during the next restore's planning, and a crash without a successor end event, with exactly one recovery route, no duplicate successor item, and one delivery to one agent. A managed stand-in's real CLI refuses Send saved task with both a valid agent caller and its identity stripped, with a sentence mentioning the person and no delivery or new launch; a person selects the named card in the attached TUI and presses `T`, sees `Saved task sent.` and delivers the saved task once. The desktop Rust bridge accepts a successful answer, and the desktop control and spoken action share the registry.
+- **Asserts:** a fresh agent starts in its saved worktree, gets no task or note and leaves the saved task file untouched; Send saved task posts once and refuses replay; after a successor naturally exits, sending refuses, its task stops being offered and Interrupted work can start it over with the saved task; a person's close keeps the unit closed. An unsent task survives a second clean restart, an interruption during the next restore's planning, and a crash without a successor end event, with exactly one recovery route, no duplicate successor item, and one delivery to one agent. A managed stand-in's real CLI refuses Send saved task with both a valid agent caller and its identity stripped, with a sentence mentioning the person and no delivery or new launch; a person selects the named card in the attached TUI and presses `T`, sees `Saved task sent.` and delivers the saved task once. The desktop Rust bridge accepts a successful answer, and the desktop control and spoken action share the registry. In the desktop app, "send saved task" by voice sends nothing while a dialog is open over the dashboard, a stop confirmation or the shell's upgrade confirmation, and says something is open there, also for an answer worked out before the dialog opened; once the dialog is cancelled the same command sends the task once; the voice panel's own numbered choice is not such a dialog, so choosing the command from it still sends the task.
 - **Does not assert:** real Devin; a failed resume's fallback (`105`); interrupting a successor between confirmation and publication of its saved-task offer.
 - **Platform coverage:** mac+linux.
 
@@ -2103,6 +2103,22 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Asserts:** a fresh delegation retires the restored worker's older tasks while the relink is paused; the relink's carry-over is refused; the daemon stops before the worker restarts; after the next start the worker's report of the old task is refused and nothing of it reaches the orchestrator.
 - **Does not assert:** a task delegated in the same run whose restart did not happen (residual), the delegation that retired it (never posted here), or real agents.
 - **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/249 — A launch record the relink skipped is read again.
+
+- **Layer:** L2 sandbox daemon and CLI, lane 1 (`tests/e2e_agent_restore.rs`), e2e-only one-shot `restore-relink-record-read` fault that leaves one named launch record out of the relink's listing, as a failed read of that file does.
+- **Agent:** synthetic resumable Claude team; no credentials.
+- **Asserts:** after a restart the orchestrator is restored first; the listing skips the worker's own launch record once as the worker, the last member, is restored; the worker's report of its task from before the restart is still accepted and reaches the restored orchestrator.
+- **Does not assert:** a record that stays unreadable past the retries, a listing cut short at its size limit (read the same way), a unit's relink, or real agents.
+- **Platform coverage:** mac+linux (Unix).
+
+##### journal/restore/250 — Agents a stopped restore left unstarted count toward the startup limit.
+
+- **Layer:** L1 pure restart forecast against a real journal and launch records in a temp dir, fast tier (`tests/restore_forecast.rs`).
+- **Agent:** none (synthetic resumable Claude records).
+- **Asserts:** with 64 resumable agents of the running deck, a stopped run's `unstarted` agent, which the next start carries, makes every one of the 64 read `AutoTooMany`, and so does the running deck's own restore while it still has that agent claimed; a stopped run that left nothing unstarted, one another start already took over, one that stays live through the restart, and a settled restore of the running deck do not.
+- **Does not assert:** which of the agents the next start would bring back (the forecast names none once the limit is passed), the planner itself, or the stop that reads the forecast.
+- **Platform coverage:** mac+linux.
 
 ##### journal/restore/218 — A clear-worker generation change cannot revive old task debt.
 

@@ -2382,7 +2382,8 @@ pub struct NextStart<'a> {
 /// [`forecast_batch`], whose limit also counts what the next start would
 /// count beside `attempts` (PR #2646, fix where found): the agents of every
 /// other interrupted run that start would plan from (`next`; [`choose_runs`]),
-/// by the same [`takes_plan_slot`] rule. The runs of `attempts` are counted
+/// and the agents it would carry from a stopped run
+/// ([`carried_by_next_start`]), by the same [`takes_plan_slot`] rule. The runs of `attempts` are counted
 /// by `attempts`, which its callers pass whole: every live agent of the runs
 /// they forecast.
 pub fn forecast_batch_planned(
@@ -2481,7 +2482,13 @@ pub fn forecast_batch_planned(
                     .is_some_and(|agent| takes_plan_slot(agent, &launches.records))
         })
         .count();
-    let others = choice.as_ref().map_or(0, |(choice, _)| {
+    // PR #2660 audit: and the agents a stopped run left unstarted, which the
+    // next start brings back in its place and counts in the same limit.
+    let others = choice.as_ref().map_or(0, |(choice, store)| {
+        let stays_live = |run: &str| {
+            !forecast_runs.contains(run) && next.is_some_and(|next| (next.stays_live)(run))
+        };
+        let carried = carried_by_next_start(store, &forecast_runs, &stays_live);
         listed
             .items
             .iter()
@@ -2489,7 +2496,7 @@ pub fn forecast_batch_planned(
             .filter(|agent| {
                 let run = agent.attempt.run();
                 !forecast_runs.contains(run)
-                    && choice.candidates.contains(run)
+                    && (choice.candidates.contains(run) || carried.contains(agent.attempt.as_str()))
                     && takes_plan_slot(agent, &launches.records)
             })
             .count()
@@ -2501,6 +2508,40 @@ pub fn forecast_batch_planned(
         }
     }
     forecasts
+}
+
+/// The attempts the next start would bring back in a stopped run's place, as
+/// `plan` carries them ([`RunFile::unstarted`]), for the forecast to count:
+/// the `unstarted` attempts of every stopped run no start took over yet and
+/// that does not stay live, and every attempt claimed by a run being
+/// forecast (`forecast_runs`) whose restore is still running, since its stop
+/// leaves the ones not begun to the next start. It counts more than `plan`
+/// carries where the forecast cannot tell (a claimed attempt already
+/// started, a run from before this boot, past [`MAX_DECIDED_RUNS`]), so the
+/// limit errs toward an agent not coming back rather than being promised.
+fn carried_by_next_start<'s>(
+    store: &'s [RunFile],
+    forecast_runs: &HashSet<&str>,
+    stays_live: &dyn Fn(&str) -> bool,
+) -> HashSet<&'s str> {
+    let carried_over: HashSet<&str> = store
+        .iter()
+        .flat_map(|f| f.carried_from.iter().map(String::as_str))
+        .collect();
+    let mut carried = HashSet::new();
+    for f in store {
+        if forecast_runs.contains(f.run.as_str()) {
+            if f.phase == AutoRestorePhase::Running {
+                carried.extend(f.claimed.iter().map(String::as_str));
+            }
+        } else if f.stopped.is_some()
+            && !stays_live(&f.run)
+            && !carried_over.contains(f.run.as_str())
+        {
+            carried.extend(f.unstarted.iter().map(String::as_str));
+        }
+    }
+    carried
 }
 
 /// Whether the plan counts `agent` toward [`MAX_AUTO_RESTORE`]: the checks
