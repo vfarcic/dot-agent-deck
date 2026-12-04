@@ -613,11 +613,23 @@ pub struct Refs {
     pub schedule: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pane: Option<String>,
+    /// PRD #1790 Stage 4: a dispatch's name as its dispatcher gave it, which
+    /// `close <name>` resolves, so a unit restored after a restart keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unit_name: Option<String>,
+    /// PRD #1790 Stage 4: the dispatcher's own generation when it
+    /// dispatched. Its work is the dispatch's parent, which an
+    /// orchestration's roles share, so the work alone does not say which
+    /// agent dispatched; a restored unit reports only to this agent's
+    /// restored successor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caller: Option<AttemptId>,
 }
 
 impl Refs {
-    fn strings(&self) -> [(&'static str, Option<&str>); 8] {
+    fn strings(&self) -> [(&'static str, Option<&str>); 9] {
         [
+            ("refs.unit_name", self.unit_name.as_deref()),
             ("refs.branch", self.branch.as_deref()),
             ("refs.task_id", self.task_id.as_deref()),
             ("refs.unit_id", self.unit_id.as_deref()),

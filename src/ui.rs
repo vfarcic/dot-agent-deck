@@ -14800,65 +14800,109 @@ fn daemon_auto_restores() -> Option<bool> {
         .map(|caps| caps.supports(crate::daemon_protocol::CAP_AUTO_RESTORE))
 }
 
+/// PRD #1790 Stage 4: what the attached daemon says of the saved teams it
+/// brings back itself ([`daemon_listed_teams`]).
+enum TeamListing {
+    /// It said it does not restore teams (a daemon from a deck version
+    /// before it did): the saved layout is the only way a team comes back.
+    NotRestored,
+    /// It restores teams, and this is its interrupted work list.
+    Listed(Box<crate::interrupted_work::InterruptedList>),
+    /// It could not be asked, or its list could not be read within
+    /// [`SAVED_RESTORE_LIST_TIMEOUT`]: it may hold any saved team.
+    Unknown,
+}
+
 /// PRD #1790 Stage 4: the attached daemon's interrupted work list, when it
-/// restores teams ([`crate::daemon_protocol::CAP_RESTORE_TEAMS`]) and answers
-/// within [`SAVED_RESTORE_LIST_TIMEOUT`]; `None` otherwise.
-fn daemon_listed_teams() -> Option<crate::interrupted_work::InterruptedList> {
-    let handle = tokio::runtime::Handle::try_current().ok()?;
+/// restores teams ([`crate::daemon_protocol::CAP_RESTORE_TEAMS`]).
+fn daemon_listed_teams() -> TeamListing {
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return TeamListing::Unknown;
+    };
     let client = crate::daemon_client::DaemonClient::new(
         crate::endpoint_resolve::client_attach_socket_path(),
     )
     .with_protocol_gate();
     handle.block_on(async {
         tokio::time::timeout(SAVED_RESTORE_LIST_TIMEOUT, async {
-            let caps = client.capabilities().await.ok()?;
+            let Ok(caps) = client.capabilities().await else {
+                return TeamListing::Unknown;
+            };
             if !caps.supports(crate::daemon_protocol::CAP_RESTORE_TEAMS) {
-                return None;
+                return TeamListing::NotRestored;
             }
-            match client.list_interrupted_work(false, None).await.ok()? {
-                crate::daemon_client::GatedQuery::Answered(list) => Some(list),
-                crate::daemon_client::GatedQuery::Unsupported => None,
+            match client.list_interrupted_work(false, None).await {
+                Ok(crate::daemon_client::GatedQuery::Answered(list)) => {
+                    TeamListing::Listed(Box::new(list))
+                }
+                Ok(crate::daemon_client::GatedQuery::Unsupported) | Err(_) => TeamListing::Unknown,
             }
         })
         .await
-        .ok()
-        .flatten()
+        .unwrap_or(TeamListing::Unknown)
     })
 }
 
+/// PRD #1790 Stage 4: whether one of `tabs`, the open orchestration tabs'
+/// titles and folders, is the saved orchestration tab `snap`, saved from
+/// `dir`, rebuilt from the daemon's panes. A tab is matched by its title, as
+/// the saved tab is (`display_title`, else its configuration's name), so
+/// two instances of one configuration in one folder, titled apart, are told
+/// apart.
+fn saved_orchestration_rebuilt<'a>(
+    snap: &config::OrchestrationSnapshot,
+    dir: &str,
+    mut tabs: impl Iterator<Item = (&'a str, &'a str)>,
+) -> bool {
+    let title = snap
+        .display_title
+        .as_deref()
+        .filter(|title| !title.is_empty())
+        .unwrap_or(snap.config_name.as_str());
+    tabs.any(|(name, cwd)| name == title && cwd == dir)
+}
+
 /// PRD #1790 Stage 4: whether the saved orchestration tab `snap`, saved from
-/// `dir`, is left to the daemon rather than started again from its saved
-/// layout with its prompt sent again. The daemon brought the team back when
-/// one of `tabs`, the open orchestration tabs' names and folders, is that
-/// orchestration in that folder, rebuilt from the daemon's panes; and a daemon that restores teams (`listed` is its list)
-/// still lists it in Interrupted work, from where it comes back with its
-/// conversation, unless none of its members can come back in its seat
-/// ([`RestoreReason::RoleSeatUnknown`]), which only the saved layout starts
-/// again.
+/// `dir`, is left to a daemon that restores teams rather than started again
+/// from its saved layout with its prompt sent again. It is when the daemon
+/// brought the team back ([`saved_orchestration_rebuilt`]); when its list
+/// (`listed`) still shows it in Interrupted work, as an orchestration of
+/// that name in that folder or as a dispatched unit in that folder, from
+/// where it comes back with its conversation, unless none of its members
+/// can come back in its seat ([`RestoreReason::RoleSeatUnknown`]), which
+/// only the saved layout starts again; and when the list could not be read
+/// (`None`), since the daemon may hold it.
 ///
 /// [`RestoreReason::RoleSeatUnknown`]: crate::interrupted_work::RestoreReason::RoleSeatUnknown
 fn saved_orchestration_left_to_daemon<'a>(
     snap: &config::OrchestrationSnapshot,
     dir: &str,
-    mut tabs: impl Iterator<Item = (&'a str, &'a str)>,
+    tabs: impl Iterator<Item = (&'a str, &'a str)>,
     listed: Option<&crate::interrupted_work::InterruptedList>,
 ) -> bool {
     use crate::interrupted_work::{ItemKind, RestoreReason, RestoreVerdict};
-    let rebuilt = tabs.any(|(name, cwd)| name == snap.config_name && cwd == dir);
-    rebuilt
-        || listed.is_some_and(|list| {
-            list.items.iter().any(|item| {
-                item.kind == ItemKind::Orchestration
-                    && item.name.as_deref() == Some(snap.config_name.as_str())
-                    && item.agents.iter().any(|agent| {
-                        agent.folder.as_deref() == Some(dir)
-                            && agent.restore
-                                != (RestoreVerdict::NotRestorable {
-                                    reason: RestoreReason::RoleSeatUnknown,
-                                })
-                    })
+    if saved_orchestration_rebuilt(snap, dir, tabs) {
+        return true;
+    }
+    let Some(list) = listed else {
+        return true;
+    };
+    list.items.iter().any(|item| {
+        let named = match item.kind {
+            ItemKind::Orchestration => item.name.as_deref() == Some(snap.config_name.as_str()),
+            // A dispatched unit's worktree is its own.
+            ItemKind::Unit => true,
+            ItemKind::Agent => false,
+        };
+        named
+            && item.agents.iter().any(|agent| {
+                agent.folder.as_deref() == Some(dir)
+                    && agent.restore
+                        != (RestoreVerdict::NotRestorable {
+                            reason: RestoreReason::RoleSeatUnknown,
+                        })
             })
-        })
+    })
 }
 
 #[cfg(test)]
@@ -14942,24 +14986,24 @@ mod saved_restore_tests {
     #[test]
     fn a_saved_team_the_daemon_brought_back_or_lists_is_not_started_again() {
         let snap = team_snapshot();
-        let none = std::iter::empty();
+        let empty = crate::interrupted_work::InterruptedList::default();
         assert!(!saved_orchestration_left_to_daemon(
             &snap,
             "/work/team",
-            none,
-            None
+            std::iter::empty(),
+            Some(&empty)
         ));
         assert!(saved_orchestration_left_to_daemon(
             &snap,
             "/work/team",
             [("team", "/work/team")].into_iter(),
-            None
+            Some(&empty)
         ));
         assert!(!saved_orchestration_left_to_daemon(
             &snap,
             "/work/team",
             [("team", "/work/other"), ("other", "/work/team")].into_iter(),
-            None
+            Some(&empty)
         ));
         let listed = listed_team(None);
         assert!(saved_orchestration_left_to_daemon(
@@ -14984,6 +15028,44 @@ mod saved_restore_tests {
             ),
             "a team that cannot come back in its seats is started from the saved layout"
         );
+    }
+
+    /// Audit I4: two instances of one configuration in one folder, titled
+    /// apart, are matched to their tabs by title, the one brought back
+    /// standing for itself only; an untitled one goes by its configuration's
+    /// name.
+    #[test]
+    fn independently_titled_instances_are_told_apart() {
+        let titled = |title: &str| {
+            let mut snap = team_snapshot();
+            snap.display_title = Some(title.into());
+            snap
+        };
+        let empty = crate::interrupted_work::InterruptedList::default();
+        let tabs = || [("First", "/work/team")].into_iter();
+        assert!(saved_orchestration_left_to_daemon(
+            &titled("First"),
+            "/work/team",
+            tabs(),
+            Some(&empty)
+        ));
+        assert!(!saved_orchestration_left_to_daemon(
+            &titled("Second"),
+            "/work/team",
+            tabs(),
+            Some(&empty)
+        ));
+        assert!(!saved_orchestration_left_to_daemon(
+            &team_snapshot(),
+            "/work/team",
+            tabs(),
+            Some(&empty)
+        ));
+        assert!(saved_orchestration_rebuilt(
+            &team_snapshot(),
+            "/work/team",
+            [("team", "/work/team")].into_iter()
+        ));
     }
 
     fn status(phase: &str, starting: &[&str]) -> SavedRestore {
@@ -17230,12 +17312,11 @@ pub fn run_tui(
         // PRD #1790 Stage 4: a daemon that restores teams brings saved
         // orchestrations back itself, so their tabs are asked about first
         // ([`saved_orchestration_left_to_daemon`]).
-        let listed_teams = saved
-            .panes
-            .iter()
-            .any(|pane| pane.orchestration.is_some())
-            .then(daemon_listed_teams)
-            .flatten();
+        let listed_teams = if saved.panes.iter().any(|pane| pane.orchestration.is_some()) {
+            daemon_listed_teams()
+        } else {
+            TeamListing::NotRestored
+        };
         for (index, saved_pane) in saved.panes.iter().enumerate() {
             // PRD #1790 review F4: nothing else of the workspace.
             if missing_shells
@@ -17265,15 +17346,42 @@ pub fn run_tui(
             // path REPLAYS the saved `orchestrator_prompt` to the start role —
             // there is no live agent with the prompt already in scrollback.
             if let Some(ref orch_snap) = saved_pane.orchestration {
-                if saved_orchestration_left_to_daemon(
-                    orch_snap,
-                    &saved_pane.dir,
+                let open_tabs = || {
                     tab_manager.tabs().iter().filter_map(|tab| match tab {
                         Tab::Orchestration { name, cwd, .. } => Some((name.as_str(), cwd.as_str())),
                         _ => None,
-                    }),
-                    listed_teams.as_ref(),
-                ) {
+                    })
+                };
+                let left = match &listed_teams {
+                    TeamListing::NotRestored => {
+                        saved_orchestration_rebuilt(orch_snap, &saved_pane.dir, open_tabs())
+                    }
+                    TeamListing::Listed(list) => saved_orchestration_left_to_daemon(
+                        orch_snap,
+                        &saved_pane.dir,
+                        open_tabs(),
+                        Some(list),
+                    ),
+                    TeamListing::Unknown => {
+                        if !saved_orchestration_rebuilt(orch_snap, &saved_pane.dir, open_tabs()) {
+                            ui.session_warnings.push(
+                                crate::untrusted_text::escape_control_and_bidi(&format!(
+                                    "Warning: orchestration '{}' was not started again: the \
+                                     deck could not ask the daemon whether it is bringing it \
+                                     back. Look for it in Interrupted work; if it is not \
+                                     there, start it again.",
+                                    orch_snap
+                                        .display_title
+                                        .as_deref()
+                                        .filter(|title| !title.is_empty())
+                                        .unwrap_or(&orch_snap.config_name)
+                                )),
+                            );
+                        }
+                        true
+                    }
+                };
+                if left {
                     continue;
                 }
                 match resolve_orchestration_for_restore(orch_snap, &saved_pane.dir) {

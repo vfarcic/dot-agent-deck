@@ -1238,6 +1238,9 @@ struct Planned {
     attempt: AttemptId,
     name: Option<String>,
     resume: bool,
+    /// Why it is started over rather than restored with its conversation,
+    /// when `resume` is false, as the forecast says it.
+    start_over_reason: RestoreReason,
     unit: bool,
     work: WorkId,
     cwd: Option<String>,
@@ -1623,12 +1626,17 @@ fn plan(
             count += 1;
             // PRD #1790 Stage 4, decision 5: a worker that starts fresh for
             // each task comes back fresh while it is between tasks.
-            let resume =
-                resume && !crate::team_restore::idle_clear_worker(&snap.read.lines, record);
+            let clear_worker =
+                resume && crate::team_restore::idle_clear_worker(&snap.read.lines, record);
             agents.push(Planned {
                 attempt: agent.attempt.clone(),
                 name: agent.name.clone(),
-                resume,
+                resume: resume && !clear_worker,
+                start_over_reason: if clear_worker {
+                    RestoreReason::ClearWorker
+                } else {
+                    RestoreReason::AgentCannotResume
+                },
                 // A team's role is not a unit's agent waiting for its saved
                 // task.
                 unit: item.kind == ItemKind::Unit && !record.is_role(),
@@ -1885,12 +1893,10 @@ async fn run(
                     }
                     let mut result = restored(agent, back.agent_id);
                     result.outcome = AutoRestoreOutcomeKind::StartedOver;
-                    result.reason = Some(code(RestoreReason::AgentCannotResume));
+                    result.reason = Some(code(agent.start_over_reason));
                     result.message = Some(
-                        crate::interrupted_work::restore_reason_sentence(
-                            RestoreReason::AgentCannotResume,
-                        )
-                        .to_string(),
+                        crate::interrupted_work::restore_reason_sentence(agent.start_over_reason)
+                            .to_string(),
                     );
                     result.saved_task_held = held;
                     result

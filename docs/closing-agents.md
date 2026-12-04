@@ -95,7 +95,7 @@ Without a terminal you cannot be shown a confirmation dialog, so `close` refuses
 | `not-your-unit` | An agent asked to close something it did not dispatch. | Close it yourself from a shell, or ask the dispatcher that started it. |
 | `own-pane` | An agent asked to close itself or its own team. | Close it from a shell or a client. |
 | `not-attested` / `superseded` | The request came from a pane the deck cannot confirm, or from an agent that has since been replaced in its pane. | Run `close` from the agent now in that pane, or from a shell. |
-| `unknown-unit` | No running unit has that name. After the daemon restarts, it knows only the units it brought back together with their dispatcher. | Check the name with `close --all`. After a restart, `dot-agent-deck interrupted list` shows the units the restart interrupted, and reclaims or dismisses them ([Interrupted Work](interrupted-work.md)). |
+| `unknown-unit` | No running unit has that name. After the daemon restarts, it knows only the units dispatched since then and the units it brought back. | Check the name with `close --all`. After a restart, `dot-agent-deck interrupted list` shows the units the restart interrupted, and reclaims or dismisses them ([Interrupted Work](interrupted-work.md)). |
 | `already-ended` | The unit has already been closed or has ended. | Nothing to close. |
 | `ambiguous` | Units with that name are running in more than one repository. The refusal lists each one with its unit id, worktree and panes. | Close the one you mean with `--unit-id` and its id from that list. |
 | `unknown-pane` | No agent is in that pane. | Check the id with `daemon status`. |

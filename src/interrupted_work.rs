@@ -2731,6 +2731,10 @@ struct Index<'a> {
     /// Review (Qodo #5): attempts a restore or start over brought back
     /// (`attempt_restored`'s `from`).
     restored: HashSet<&'a AttemptId>,
+    /// The agents those became (`attempt_restored`'s `to`).
+    successors: HashSet<&'a AttemptId>,
+    /// The work each attempt's first `attempt_started` names: its own.
+    first_work: HashMap<&'a AttemptId, &'a WorkId>,
     /// PR #2646 review Q7: attempts the daemon started over on its own, and
     /// the agent each became. A dispatched unit's is closed only once a
     /// person sent that agent its saved task, so until then this is what
@@ -2776,6 +2780,8 @@ impl<'a> Index<'a> {
             role_of: HashMap::new(),
             restore_failed: HashSet::new(),
             restored: HashSet::new(),
+            successors: HashSet::new(),
+            first_work: HashMap::new(),
             auto_started_over: HashMap::new(),
             exited: HashSet::new(),
             stand_ins: HashSet::new(),
@@ -2813,6 +2819,7 @@ impl<'a> Index<'a> {
                         list.push(attempt);
                     }
                     works_of.entry(attempt).or_default().insert(work);
+                    index.first_work.entry(attempt).or_insert(work);
                     if let Some(role) = role {
                         index.role_of.entry(attempt).or_insert(role);
                         let roles = index.roles_of.entry(work).or_default();
@@ -2881,6 +2888,7 @@ impl<'a> Index<'a> {
                     ..
                 } => {
                     index.restored.insert(from);
+                    index.successors.insert(to);
                     if *auto && *how == crate::work_journal::RestoredHow::StartedOver {
                         index.auto_started_over.insert(from, to);
                     } else {
@@ -3083,12 +3091,28 @@ impl<'a> Index<'a> {
             )
     }
 
+    /// PRD #1790 Stage 4: whether `attempt` is written under `work` only
+    /// because a task delegated before a restart was carried over to it
+    /// ([`crate::work_tracking::WorkTracker::task_carried_over`]): an agent
+    /// a restore or start over brought back, under a work that is not its
+    /// own. It is not one of that work's agents.
+    fn carried_into(&self, work: &WorkId, attempt: &AttemptId) -> bool {
+        self.successors.contains(attempt)
+            && self.first_work.get(attempt).is_some_and(|own| *own != work)
+    }
+
+    /// Whether a live agent works on `work`, other than one a task was
+    /// carried over to ([`Self::carried_into`]): a team member restored on
+    /// its own is written under its team's works then, and the item stays
+    /// listed while another member is still interrupted, until every one is
+    /// restored, started over or dismissed.
     fn has_live_attempt(&self, work: &WorkId) -> bool {
         self.attempts(work).any(|attempt| {
-            matches!(
-                self.attempt_state.get(attempt),
-                Some(AttemptState::Open { live: true })
-            )
+            !self.carried_into(work, attempt)
+                && matches!(
+                    self.attempt_state.get(attempt),
+                    Some(AttemptState::Open { live: true })
+                )
         })
     }
 
@@ -3268,6 +3292,9 @@ impl<'a> Index<'a> {
         let mut seen: HashSet<&'a AttemptId> = HashSet::new();
         for work in ordered {
             for attempt in self.attempts(work) {
+                if self.carried_into(work, attempt) {
+                    continue;
+                }
                 if seen.insert(attempt) {
                     attempts.push(attempt);
                 }

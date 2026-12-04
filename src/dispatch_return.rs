@@ -233,6 +233,26 @@ impl DispatchReturns {
         orphaned
     }
 
+    /// PRD #1790 Stage 4: unit `unit_id` was restored after a restart before
+    /// its dispatcher was, so its route was registered orphaned with no
+    /// caller (an empty pane and agent, which nothing holds). Its dispatcher's
+    /// successor `caller` is back now: the route reports to it. `false`,
+    /// changing nothing, for a route that has a caller.
+    pub fn adopt_caller(&mut self, unit_id: &str, caller: DispatchCaller) -> bool {
+        for route in self.by_unit_pane.values_mut() {
+            if route.unit_id == unit_id
+                && route.orphaned
+                && route.caller.pane_id.is_empty()
+                && route.caller.agent_id.is_empty()
+            {
+                route.caller = caller;
+                route.orphaned = false;
+                return true;
+            }
+        }
+        false
+    }
+
     /// PRD #1666 part 3, round 5: orphan every route whose caller is
     /// `pane_id`, whoever holds it — the caller half of a deliberate close.
     pub fn orphan_caller_pane(&mut self, pane_id: &str) -> usize {

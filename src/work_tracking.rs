@@ -1480,7 +1480,7 @@ impl WorkTracker {
         workspace: &Path,
     ) -> Option<WorkId> {
         let work = self.mint_launch()?;
-        self.dispatch_held(work, parent, branch, workspace)
+        self.dispatch_held(work, parent, None, None, branch, workspace)
     }
 
     /// [`Self::dispatch_minted`] for a work id the caller minted earlier
@@ -1491,16 +1491,27 @@ impl WorkTracker {
     /// [`Self::launch_succeeded`] or [`Self::launched_without_unit`] when the
     /// spawn returns, and forgotten by [`Self::launch_failed`] when nothing of
     /// it was written.
+    ///
+    /// PRD #1790 Stage 4: `caller_agent` is the dispatcher's registry agent
+    /// id and `unit_name` the name it gave the dispatch, both written with
+    /// the dispatch (`refs.caller`, `refs.unit_name`) so a restore after a
+    /// restart joins the unit to that agent's successor, under that name.
     pub fn dispatch_held(
         &self,
         work: WorkId,
         parent: Option<&WorkId>,
+        caller_agent: Option<&str>,
+        unit_name: Option<&str>,
         branch: &str,
         workspace: &Path,
     ) -> Option<WorkId> {
         let journal = self.journal()?;
         let refs = Refs {
             branch: self.plain(branch),
+            unit_name: unit_name.and_then(|name| self.plain(name)),
+            caller: caller_agent
+                .and_then(|agent| agent.parse::<u64>().ok())
+                .and_then(|agent| journal.attempt_id(agent)),
             ..Refs::default()
         };
         // Resolved before the book's lock: it reads the filesystem.
@@ -1602,13 +1613,58 @@ impl WorkTracker {
         );
     }
 
+    /// PRD #1790 Stage 4: [`Self::task_carried_over`] is undone for a task
+    /// whose binding was then refused (the inbox already knew it, or its
+    /// report state is torn): the book forgets it, if it still names the
+    /// worker generation `worker_agent`. The `attempt_started` already
+    /// written stays: the task was owed by that worker either way.
+    pub fn task_carry_over_withdrawn(&self, task_id: &str, worker_agent: &str) {
+        let mut book = self.book();
+        if book
+            .tasks
+            .get(task_id)
+            .is_some_and(|task| task.worker_agent == worker_agent)
+        {
+            book.tasks.remove(task_id);
+        }
+    }
+
+    /// PRD #1790 Stage 4: task `task_id`, carried over while its
+    /// orchestrator had not come back, now reports to its orchestration's
+    /// work in this run, once that work is known.
+    pub fn task_orchestrator_back(&self, task_id: &str) {
+        let mut book = self.book();
+        let Some(instance) = book
+            .tasks
+            .get(task_id)
+            .filter(|task| task.orchestration.is_none())
+            .and_then(|task| task.instance.clone())
+        else {
+            return;
+        };
+        let orchestration = book.orchestrations.get(&instance).cloned();
+        if let Some(task) = book.tasks.get_mut(task_id) {
+            task.orchestration = orchestration;
+        }
+    }
+
     /// PRD #1790 Stage 4: unit `unit_id`, opened before a restart as `work`,
     /// reports again, to the work generation `caller_agent` (its restored
-    /// dispatcher) serves now. Its report is journalled on `work`, as before
-    /// the restart ([`Self::reported`]).
-    pub fn unit_carried_over(&self, unit_id: &str, work: &WorkId, caller_agent: &str) {
+    /// dispatcher) serves now, or, while its dispatcher is not back, to
+    /// `caller_work`, the work its dispatcher served when it dispatched. Its
+    /// report is journalled on `work`, as before the restart
+    /// ([`Self::reported`]).
+    pub fn unit_carried_over(
+        &self,
+        unit_id: &str,
+        work: &WorkId,
+        caller_agent: Option<&str>,
+        caller_work: Option<&WorkId>,
+    ) {
         let mut book = self.book();
-        let caller = book.attempts.get(caller_agent).cloned();
+        let caller = caller_agent
+            .and_then(|agent| book.attempts.get(agent).cloned())
+            .or_else(|| caller_work.cloned());
         book.units.insert(
             unit_id.to_string(),
             UnitWork {

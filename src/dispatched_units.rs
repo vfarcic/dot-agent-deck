@@ -474,6 +474,22 @@ impl DispatchedUnits {
         true
     }
 
+    /// PRD #1790 Stage 4: unit `id`, carried over with no dispatcher (an
+    /// empty pane and agent: its dispatcher had not come back), is now
+    /// `dispatcher`'s, the successor of the agent that dispatched it. `false`,
+    /// changing nothing, for a unit that has a dispatcher.
+    pub fn adopt_dispatcher(&mut self, id: &str, dispatcher: Dispatcher) -> bool {
+        match self.get_mut(id) {
+            Some(unit)
+                if unit.dispatcher.pane_id.is_empty() && unit.dispatcher.agent_id.is_empty() =>
+            {
+                unit.dispatcher = dispatcher;
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub fn get(&self, id: &str) -> Option<&DispatchedUnit> {
         self.live.iter().find(|u| u.id == id)
     }

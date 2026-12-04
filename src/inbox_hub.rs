@@ -1135,6 +1135,53 @@ impl InboxHub {
         }
     }
 
+    /// PRD #1790 Stage 4: whether task `task_id` is already known to this
+    /// run's ledger, open or settled; `true` when the report state is torn,
+    /// so nothing is bound over it.
+    pub fn knows_task(&self, task_id: &str) -> bool {
+        self.lock()
+            .guarded_read(|reports| {
+                !matches!(
+                    reports.tasks.lookup(task_id),
+                    crate::report_recovery::TaskLookup::Unknown
+                )
+            })
+            .unwrap_or(true)
+    }
+
+    /// PRD #1790 Stage 4: task `task_id`, carried over to the worker
+    /// generation `(worker_pane, worker_agent)` while its orchestrator had
+    /// not come back, so bound with no orchestrator, reports to
+    /// `orchestrator`, which is back now. `false`, changing nothing, unless
+    /// the task is still open, bound to that worker, and has no
+    /// orchestrator.
+    pub fn adopt_task_orchestrator(
+        &self,
+        task_id: &str,
+        worker_pane: &str,
+        worker_agent: &str,
+        orchestrator: crate::inbox::Recipient,
+    ) -> bool {
+        let mut st = self.lock();
+        match st.guarded_section(|_, reports| match reports.tasks.open_task_mut(task_id) {
+            Some(task)
+                if task.binding.orchestrator.is_none()
+                    && task.binding.worker_pane == worker_pane
+                    && task.binding.worker_agent == worker_agent =>
+            {
+                task.binding.orchestrator = Some(orchestrator);
+                true
+            }
+            _ => false,
+        }) {
+            Ok(adopted) => adopted,
+            Err(_) => {
+                st.log_torn_once("adopt_task_orchestrator");
+                false
+            }
+        }
+    }
+
     /// PRD #1666 S3: broadcast every later state change to attached clients as
     /// [`BroadcastMsg::Inbox`].
     pub fn set_broadcast(&self, tx: broadcast::Sender<BroadcastMsg>) {

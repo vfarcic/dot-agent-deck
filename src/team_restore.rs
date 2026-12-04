@@ -13,9 +13,10 @@
 //!   restart and not reported is bound again, under its old id, to the
 //!   restored worker, with its report going to the restored orchestrator. Its
 //!   message is not posted again (decision D9).
-//! - **Outstanding unit ids**: a dispatched unit whose agent and dispatcher
-//!   both came back is recorded again under its old id, reporting to the
-//!   restored dispatcher.
+//! - **Outstanding unit ids**: a dispatched unit whose agent came back is
+//!   recorded again under its old id and name, reporting to the restored
+//!   successor of the agent that dispatched it; while that agent is not
+//!   back, its report is kept, and it is joined to that agent once it is.
 //! - **The `clear = true` rule** (decision 5 of 2026-12-01,
 //!   [`idle_clear_worker`]): a worker that starts fresh for each task comes
 //!   back with its conversation while it still owes a task, and fresh, started
@@ -60,10 +61,33 @@ fn settles(how: CloseHow) -> bool {
     )
 }
 
-/// The tasks the journal `lines` say are still owed: for each worker pane,
-/// the latest delegation whose worker is in it (a newer task to the same
-/// worker supersedes an older one, which the journal does not record),
-/// unless it was reported or its work closed. Lines are in journal order.
+/// The earliest generation `attempt` was restored or started over from,
+/// following `previous` (each restored generation's predecessor): the
+/// identity a worker keeps across restarts, whatever pane it comes back in.
+fn first_of<'a>(
+    previous: &HashMap<&'a AttemptId, &'a AttemptId>,
+    attempt: &'a AttemptId,
+) -> &'a AttemptId {
+    let mut at = attempt;
+    for _ in 0..MAX_LINEAGE {
+        match previous.get(at) {
+            Some(from) => at = from,
+            None => break,
+        }
+    }
+    at
+}
+
+/// How many restores a lineage is followed through; a longer one is cut.
+const MAX_LINEAGE: usize = 64;
+
+/// The tasks the journal `lines` say are still owed: for each worker, the
+/// latest delegation it was given, unless it was reported or its work
+/// closed. A newer task supersedes an older one given to the same worker,
+/// which the journal does not record as such: the same worker is the same
+/// generation lineage (a generation and the ones restored from it, across
+/// restarts), or the same pane in the same run (a worker started again in
+/// its pane for its next task). Lines are in journal order.
 pub fn owed_tasks(lines: &[Line]) -> Vec<OwedTask> {
     struct Delegated<'a> {
         task_id: &'a str,
@@ -71,8 +95,20 @@ pub fn owed_tasks(lines: &[Line]) -> Vec<OwedTask> {
         parent: Option<&'a WorkId>,
         worker: Option<&'a AttemptId>,
     }
+    #[derive(PartialEq, Eq, Hash)]
+    enum Worker<'a> {
+        Lineage(&'a AttemptId),
+        Pane(&'a str, &'a str),
+    }
+    let mut previous: HashMap<&AttemptId, &AttemptId> = HashMap::new();
+    for line in lines {
+        if let Event::AttemptRestored { from, to, .. } = &line.event {
+            previous.insert(to, from);
+        }
+    }
     let mut delegations: HashMap<&WorkId, Delegated<'_>> = HashMap::new();
-    let mut latest_of_pane: HashMap<&str, &WorkId> = HashMap::new();
+    let mut latest_of: HashMap<Worker<'_>, &WorkId> = HashMap::new();
+    let mut superseded: HashSet<&WorkId> = HashSet::new();
     let mut reported: HashSet<&str> = HashSet::new();
     let mut settled: HashSet<&WorkId> = HashSet::new();
     for line in lines {
@@ -104,7 +140,16 @@ pub fn owed_tasks(lines: &[Line]) -> Vec<OwedTask> {
             } => {
                 if let Some(delegated) = delegations.get_mut(work) {
                     delegated.worker = Some(attempt);
-                    latest_of_pane.insert(pane.as_str(), work);
+                    for worker in [
+                        Worker::Lineage(first_of(&previous, attempt)),
+                        Worker::Pane(attempt.run(), pane.as_str()),
+                    ] {
+                        if let Some(older) = latest_of.insert(worker, work)
+                            && older != work
+                        {
+                            superseded.insert(older);
+                        }
+                    }
                 }
             }
             Event::Reported {
@@ -119,20 +164,17 @@ pub fn owed_tasks(lines: &[Line]) -> Vec<OwedTask> {
             _ => {}
         }
     }
-    let mut owed: Vec<OwedTask> = latest_of_pane
-        .into_values()
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .filter(|work| !settled.contains(work))
-        .filter_map(|work| {
-            let delegated = delegations.get(work)?;
+    let mut owed: Vec<OwedTask> = delegations
+        .iter()
+        .filter(|(work, _)| !settled.contains(*work) && !superseded.contains(*work))
+        .filter_map(|(work, delegated)| {
             if reported.contains(delegated.task_id) {
                 return None;
             }
             Some(OwedTask {
                 task_id: delegated.task_id.to_string(),
                 role: delegated.role.map(str::to_string),
-                work: work.clone(),
+                work: (*work).clone(),
                 orchestration: delegated.parent.cloned(),
                 worker: delegated.worker?.clone(),
             })
@@ -172,7 +214,39 @@ pub fn idle_clear_worker(lines: &[Line], record: &LaunchRecord) -> bool {
 /// kept rather than delivered: a `reported` line sent to it whose report the
 /// store holds unread and left for a caller that is gone, or set aside, as
 /// the interrupted-work list counts them ([`crate::interrupted_work`]).
+///
+/// A restored agent serves a work of its own, so the works the generations
+/// it was restored from served are `reader`'s too, through every restart
+/// (each `attempt_restored` joins the work its new generation started under
+/// to the work of the one it came from).
 pub fn kept_reports_for(lines: &[Line], kept: &[KeptReport], reader: &WorkId) -> usize {
+    let mut work_of: HashMap<&AttemptId, &WorkId> = HashMap::new();
+    for line in lines {
+        if let Event::AttemptStarted { work, attempt, .. } = &line.event {
+            work_of.entry(attempt).or_insert(work);
+        }
+    }
+    let mut earlier: HashMap<&WorkId, Vec<&WorkId>> = HashMap::new();
+    for line in lines {
+        if let Event::AttemptRestored { work, to, .. } = &line.event
+            && let Some(now) = work_of.get(to)
+            && *now != work
+        {
+            earlier.entry(now).or_default().push(work);
+        }
+    }
+    let mut readers: HashSet<&WorkId> = HashSet::from([reader]);
+    let mut queue: Vec<&WorkId> = vec![reader];
+    while let Some(at) = queue.pop() {
+        if readers.len() > MAX_LINEAGE {
+            break;
+        }
+        for before in earlier.get(at).into_iter().flatten() {
+            if readers.insert(before) {
+                queue.push(before);
+            }
+        }
+    }
     let mut counted: HashSet<&str> = HashSet::new();
     for line in lines {
         let Event::Reported {
@@ -184,7 +258,7 @@ pub fn kept_reports_for(lines: &[Line], kept: &[KeptReport], reader: &WorkId) ->
         else {
             continue;
         };
-        if to != reader {
+        if !readers.contains(to) {
             continue;
         }
         let is_kept = kept.iter().any(|report| {
@@ -245,13 +319,21 @@ mod relinking {
         pane: String,
     }
 
+    /// One relink at a time: each reads the journal and the ledgers, then
+    /// binds what is not bound yet, and two at once could each find the
+    /// other's task unbound.
+    static RELINKING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
     /// PRD #1790 Stage 4: join the agents this run brought back to each
     /// other again, from the work journal: bind every task still owed by a
     /// restored worker to it, reporting to its restored orchestrator, and
-    /// record every unit whose agent and dispatcher were both brought back
-    /// under its old id. What is already bound in this run is left alone, so
-    /// this can run after each restore. Sends nothing.
+    /// record every unit whose agent was brought back under its old id,
+    /// reporting to its restored dispatcher. What is already bound in this
+    /// run is left alone, except that a task or unit bound before the agent
+    /// it reports to was back is given that agent once it is, so this runs
+    /// after each restore. Sends nothing.
     pub(crate) async fn relink(daemon: &Daemon<'_>, journal: &WorkJournal) {
+        let _one_at_a_time = RELINKING.lock().await;
         let read = {
             let journal = journal.clone();
             tokio::task::spawn_blocking(move || {
@@ -275,22 +357,26 @@ mod relinking {
         // Each restored attempt's successor link, followed to the one that
         // runs in this run.
         let mut next: HashMap<&AttemptId, &AttemptId> = HashMap::new();
+        let mut successors: HashSet<&AttemptId> = HashSet::new();
         for line in &read.lines {
             if let Event::AttemptRestored { from, to, .. } = &line.event {
                 next.insert(from, to);
+                successors.insert(to);
             }
         }
+        // A restored agent of this run, or one restored from: a task carried
+        // over by an earlier relink names the restored agent itself.
         let live = |attempt: &AttemptId| -> Option<Live> {
             let mut at = attempt;
             let mut hops = 0;
             while let Some(to) = next.get(at) {
                 at = to;
                 hops += 1;
-                if hops > 64 {
+                if hops > MAX_LINEAGE {
                     return None;
                 }
             }
-            if hops == 0 || at.run() != own_run {
+            if (hops == 0 && !successors.contains(at)) || at.run() != own_run {
                 return None;
             }
             let agent = agent_of(at)?.to_string();
@@ -322,12 +408,40 @@ mod relinking {
                         && r.seat.as_ref().is_some_and(|seat| seat.is_start_role)
                 })
                 .find_map(|r| live(&r.attempt));
+            let inbox = registry.inbox();
+            if inbox.knows_task(&task.task_id) {
+                // Bound by an earlier relink while its orchestrator was not
+                // back: its report goes to the orchestrator now that it is.
+                if let Some(orchestrator) = orchestrator
+                    && inbox.adopt_task_orchestrator(
+                        &task.task_id,
+                        &worker.pane,
+                        &worker.agent,
+                        crate::inbox::Recipient::bound(orchestrator.pane, orchestrator.agent),
+                    )
+                {
+                    registry.work().task_orchestrator_back(&task.task_id);
+                    tracing::info!(task = %task.task_id, "team restore: a carried-over task reports to its orchestrator, back now");
+                }
+                continue;
+            }
             let role = task
                 .role
                 .clone()
                 .or_else(|| worker_record.role.clone())
                 .unwrap_or_default();
-            let bound = registry.inbox().carry_over_task(
+            // The journal's bookkeeping goes in before the binding can take a
+            // report, so a report taken as soon as it is bound is journalled
+            // and stays reported after a later restart.
+            registry.work().task_carried_over(
+                &task.task_id,
+                &task.work,
+                Some(&instance),
+                &role,
+                &worker.pane,
+                &worker.agent,
+            );
+            let bound = inbox.carry_over_task(
                 &task.task_id,
                 crate::report_recovery::TaskBinding {
                     worker_pane: worker.pane.clone(),
@@ -343,23 +457,23 @@ mod relinking {
             if bound {
                 #[cfg(test)]
                 registry.pause_point("restore-task-bound").await;
-                registry.work().task_carried_over(
-                    &task.task_id,
-                    &task.work,
-                    Some(&instance),
-                    &role,
-                    &worker.pane,
-                    &worker.agent,
-                );
                 tracing::info!(task = %task.task_id, worker = %worker.agent, "team restore: a task delegated before the restart is owed by its restored worker");
+            } else {
+                registry
+                    .work()
+                    .task_carry_over_withdrawn(&task.task_id, &worker.agent);
             }
         }
 
         relink_units(daemon, &read.lines, &launches, &live).await;
     }
 
-    /// Record every dispatched unit that has not reported, whose agent and
-    /// dispatcher both run again in this run, under its old id.
+    /// Record every dispatched unit that has not reported, whose terminal
+    /// agent runs again in this run, under its old id and its old name. Its
+    /// dispatcher is the successor of the generation that dispatched it
+    /// (`refs.caller`), never another agent of the same work; while that
+    /// successor is not back, the unit has none, so its report is kept, and
+    /// it is given its dispatcher by a later relink once that is back.
     async fn relink_units(
         daemon: &Daemon<'_>,
         lines: &[Line],
@@ -370,6 +484,8 @@ mod relinking {
         let mut reported: HashSet<&str> = HashSet::new();
         let mut ended: HashSet<&WorkId> = HashSet::new();
         let mut attempts_of: HashMap<&WorkId, Vec<&AttemptId>> = HashMap::new();
+        // A dispatched orchestration's own work, under its dispatch's.
+        let mut children: HashMap<&WorkId, Vec<&WorkId>> = HashMap::new();
         for line in lines {
             match &line.event {
                 Event::Reported {
@@ -387,6 +503,12 @@ mod relinking {
                         list.push(attempt);
                     }
                 }
+                Event::Opened {
+                    work,
+                    launch: Launch::Orchestration,
+                    parent: Some(parent),
+                    ..
+                } => children.entry(parent).or_default().push(work),
                 _ => {}
             }
         }
@@ -404,23 +526,42 @@ mod relinking {
             let Some(unit_id) = refs.unit_id.as_deref() else {
                 continue;
             };
-            if reported.contains(unit_id)
-                || ended.contains(work)
-                || registry.dispatched_units().get(unit_id).is_some()
-            {
+            if reported.contains(unit_id) || ended.contains(work) {
                 continue;
             }
-            let Some(dispatcher) = attempts_of
-                .get(caller_work)
-                .into_iter()
-                .flatten()
-                .rev()
-                .find_map(|attempt| live(attempt))
-            else {
-                continue;
+            let dispatcher = match &refs.caller {
+                Some(caller) => live(caller),
+                // A dispatch an older build wrote names no caller: the one
+                // agent of its caller's work that reads reports, when only
+                // one is back.
+                None => {
+                    let mut back: Vec<Live> = Vec::new();
+                    for attempt in attempts_of.get(caller_work).into_iter().flatten() {
+                        let reads = launches
+                            .iter()
+                            .find(|r| r.attempt == **attempt)
+                            .is_none_or(reads_reports);
+                        if let Some(agent) = live(attempt).filter(|_| reads)
+                            && !back.iter().any(|b| b.agent == agent.agent)
+                        {
+                            back.push(agent);
+                        }
+                    }
+                    (back.len() == 1).then(|| back.remove(0))
+                }
             };
-            // The unit's terminal agent: its one agent, or its orchestrator.
-            let unit_attempts: Vec<&AttemptId> = attempts_of.get(work).cloned().unwrap_or_default();
+            if registry.dispatched_units().get(unit_id).is_some() {
+                if let Some(dispatcher) = dispatcher {
+                    adopt_dispatcher(daemon, unit_id, work, &dispatcher);
+                }
+                continue;
+            }
+            // The unit's terminal agent: its one agent, or its orchestrator,
+            // whose attempts are under the orchestration's own work.
+            let unit_attempts: Vec<&AttemptId> = std::iter::once(work)
+                .chain(children.get(work).into_iter().flatten().copied())
+                .flat_map(|w| attempts_of.get(w).into_iter().flatten().copied())
+                .collect();
             let records: Vec<&LaunchRecord> = unit_attempts
                 .iter()
                 .filter_map(|attempt| launches.iter().find(|r| r.attempt == **attempt))
@@ -444,13 +585,17 @@ mod relinking {
             let Some(worktree) = record.cwd.clone() else {
                 continue;
             };
-            let name = record.name.clone().unwrap_or_else(|| {
+            let from_branch = || {
                 refs.branch
                     .as_deref()
                     .and_then(|b| b.strip_prefix("agent/dispatch-"))
-                    .unwrap_or(unit_id)
-                    .to_string()
-            });
+                    .map(str::to_string)
+            };
+            let name = refs
+                .unit_name
+                .clone()
+                .or_else(from_branch)
+                .unwrap_or_else(|| unit_id.to_string());
             let kind = match membership {
                 Some(crate::agent_pty::TabMembership::Orchestration {
                     name: orchestration,
@@ -483,6 +628,12 @@ mod relinking {
                 .await
                 .unwrap_or_else(|_| (folder.clone(), true))
             };
+            // No dispatcher back: none, an empty pane and agent nothing
+            // holds, so its report is kept and only a person closes it.
+            let (dispatcher_pane, dispatcher_agent) = dispatcher
+                .as_ref()
+                .map(|d| (d.pane.clone(), d.agent.clone()))
+                .unwrap_or_default();
             let carried = registry.dispatched_units().carry_over(
                 unit_id,
                 crate::dispatched_units::NewUnit {
@@ -492,8 +643,8 @@ mod relinking {
                     clone_dir,
                     existing_dir,
                     dispatcher: crate::dispatched_units::Dispatcher {
-                        pane_id: dispatcher.pane.clone(),
-                        agent_id: dispatcher.agent.clone(),
+                        pane_id: dispatcher_pane.clone(),
+                        agent_id: dispatcher_agent.clone(),
                     },
                     kind,
                     dispatched_at_ms: i64::try_from(line.ts_ms).unwrap_or(i64::MAX),
@@ -502,22 +653,67 @@ mod relinking {
             if !carried {
                 continue;
             }
-            registry
-                .work()
-                .unit_carried_over(unit_id, work, &dispatcher.agent);
+            registry.work().unit_carried_over(
+                unit_id,
+                work,
+                dispatcher.as_ref().map(|d| d.agent.as_str()),
+                Some(caller_work),
+            );
             registry.register_dispatch_return(
                 &unit_agent.pane,
                 &unit_agent.agent,
                 unit_id,
                 crate::dispatch_return::DispatchCaller {
-                    pane_id: dispatcher.pane.clone(),
-                    agent_id: dispatcher.agent.clone(),
+                    pane_id: dispatcher_pane.clone(),
+                    agent_id: dispatcher_agent.clone(),
                     unit_name: name,
                 },
                 None,
             );
-            tracing::info!(unit = %unit_id, dispatcher = %dispatcher.agent, "team restore: a unit dispatched before the restart reports to its restored dispatcher");
+            match dispatcher {
+                Some(dispatcher) => {
+                    tracing::info!(unit = %unit_id, dispatcher = %dispatcher.agent, "team restore: a unit dispatched before the restart reports to its restored dispatcher");
+                }
+                None => {
+                    registry.orphan_caller_routes("", "");
+                    tracing::info!(unit = %unit_id, "team restore: a unit dispatched before the restart is back before its dispatcher; its report is kept until that is back");
+                }
+            }
         }
+    }
+
+    /// Unit `unit_id` (dispatched as `work`), carried over by an earlier
+    /// relink while its dispatcher was not back, reports to `dispatcher`,
+    /// that dispatcher's successor, back now.
+    fn adopt_dispatcher(daemon: &Daemon<'_>, unit_id: &str, work: &WorkId, dispatcher: &Live) {
+        let registry = daemon.registry;
+        let adopted = registry.dispatched_units().adopt_dispatcher(
+            unit_id,
+            crate::dispatched_units::Dispatcher {
+                pane_id: dispatcher.pane.clone(),
+                agent_id: dispatcher.agent.clone(),
+            },
+        );
+        if !adopted {
+            return;
+        }
+        let name = registry
+            .dispatched_units()
+            .get(unit_id)
+            .map(|unit| unit.name.clone())
+            .unwrap_or_else(|| unit_id.to_string());
+        registry.adopt_orphaned_dispatch_caller(
+            unit_id,
+            crate::dispatch_return::DispatchCaller {
+                pane_id: dispatcher.pane.clone(),
+                agent_id: dispatcher.agent.clone(),
+                unit_name: name,
+            },
+        );
+        registry
+            .work()
+            .unit_carried_over(unit_id, work, Some(&dispatcher.agent), None);
+        tracing::info!(unit = %unit_id, dispatcher = %dispatcher.agent, "team restore: a unit restored before its dispatcher reports to it, back now");
     }
 }
 

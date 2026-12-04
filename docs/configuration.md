@@ -300,7 +300,7 @@ dot-agent-deck daemon stop                    # may refuse while agents are runn
 DOT_AGENT_DECK_LOG=1 dot-agent-deck           # the new TUI starts a new daemon with it
 ```
 
-`daemon stop` refuses while the daemon runs agents that would not come back with their conversation after the restart, orchestration roles among them, and names them; `--force` stops it anyway and ends those agents. Agents that come back with their conversation do not hold it up ([Interrupted Work → What comes back on its own](interrupted-work.md#what-comes-back-on-its-own)). `dot-agent-deck daemon status` lists what it manages. For the desktop app, set the variable in the environment you launch the app from. For a daemon that runs as a service, set it in the service and restart the service ([Run the Daemon as a Service](daemon-service.md#credentials-and-other-environment)).
+`daemon stop` refuses while the daemon runs agents that would not come back with their conversation after the restart, orchestration roles among them, and names them; a worker of a `clear = true` role that is between tasks does not hold it up, since it would start fresh for its next task anyway. `--force` stops it anyway and ends those agents. Agents that come back with their conversation do not hold it up ([Interrupted Work → What comes back on its own](interrupted-work.md#what-comes-back-on-its-own)). `dot-agent-deck daemon status` lists what it manages. For the desktop app, set the variable in the environment you launch the app from. For a daemon that runs as a service, set it in the service and restart the service ([Run the Daemon as a Service](daemon-service.md#credentials-and-other-environment)).
 
 ### Paths and endpoints
 

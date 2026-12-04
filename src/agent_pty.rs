@@ -14145,6 +14145,17 @@ impl AgentPtyRegistry {
         self.inbox().after_section(after);
     }
 
+    /// PRD #1790 Stage 4: unit `unit_id`'s route, registered orphaned with
+    /// no caller when the unit came back before its dispatcher, reports to
+    /// `caller` from now on ([`crate::dispatch_return::DispatchReturns::adopt_caller`]).
+    pub(crate) fn adopt_orphaned_dispatch_caller(
+        &self,
+        unit_id: &str,
+        caller: crate::dispatch_return::DispatchCaller,
+    ) -> bool {
+        self.dispatch_returns.lock().adopt_caller(unit_id, caller)
+    }
+
     /// PRD #1666 part 3, round 5 (plan D7): the caller `(pane, agent)` is
     /// gone — its EOF, or a respawn replacing it — so its routes are
     /// orphaned: kept, so each unit's end is still recorded, and out of the
