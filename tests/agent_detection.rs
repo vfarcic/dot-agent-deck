@@ -167,7 +167,17 @@ fn spawn_005_respawn_wraps_codex() {
         &bin_dir.join("codex"),
         include_str!("fixtures/codex-embedded.py"),
     );
-    let path = format!("{}:/usr/bin:/bin", bin_dir.display());
+    // The fixture directory comes first, so its `codex` and `dot-agent-deck`
+    // shadow any real ones; the rest is the parent's PATH, not a bare
+    // `/usr/bin:/bin`. On macOS `/usr/bin/python3` is an xcrun stub, and in a
+    // devbox shell `DEVELOPER_DIR` names a nix Apple SDK with no python3, so the
+    // stub finds an interpreter only through PATH: with the bare system dirs the
+    // fixture never starts ("tool 'python3' not found").
+    let path = format!(
+        "{}:{}",
+        bin_dir.display(),
+        std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into())
+    );
     // Point the wrapper rewrite at the recorder. The rewrite names the
     // co-located build by absolute path (so the suite tests what it just
     // compiled rather than whatever is installed on $PATH), which means a fake

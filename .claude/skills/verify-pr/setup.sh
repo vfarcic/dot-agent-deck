@@ -106,11 +106,14 @@ git fetch origin "+refs/heads/${default_branch}:refs/remotes/origin/${default_br
 # same class of defect as the forged records in `scan.sh` (issue #521), landing
 # here as silent truncation instead. See `FIELD_SEP` for why the separator is
 # not a tab.
-if ! pr_meta=$(gh pr view "$pr" --json headRefName,headRefOid,baseRefName,author,mergeable,mergeStateStatus,title --jq '
+#
+# `capture`, not `$(… 2>&1)`: gh writes an agent hint on stderr even when it
+# succeeds, and merged in it became the head branch name (see `capture`).
+if ! capture pr_meta gh pr view "$pr" --json headRefName,headRefOid,baseRefName,author,mergeable,mergeStateStatus,title --jq '
   [.headRefName, .headRefOid, .baseRefName, .author.login, .mergeable, .mergeStateStatus, .title]
-  | '"${JQ_FIELDS}" 2>&1); then
+  | '"${JQ_FIELDS}"; then
   emit ERROR true
-  emit MESSAGE "gh pr view $pr failed: ${pr_meta}"
+  emit MESSAGE "gh pr view $pr failed: ${CAPTURE_ERR}"
   exit 0
 fi
 
