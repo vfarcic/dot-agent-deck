@@ -2178,6 +2178,14 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** PTY reconnect ordering, a desktop connected to the failing daemon, or disk-full and directory-sync failures; only the listing's incarnation names are translated to the render seam's fixed names.
 - **Platform coverage:** mac+linux, requires a non-root user so directory permissions refuse writes.
 
+##### journal/restore/220 — A failed automatic plan is retried after storage recovers and a clean restart.
+
+- **Layer:** L2 headless sandbox daemon, lane 1 (`tests/e2e_agent_restore.rs`), extending 215's readable but unwritable plan-directory fixture.
+- **Agent:** synthetic resumable Claude fixture; no credential.
+- **Asserts:** the failed plan starts no agent and leaves the conversation in Interrupted work; after write permissions recover and the daemon stops cleanly, its replacement automatically resumes that conversation exactly once, posts the Restore-only note, and removes its interrupted work. The writable control resumes on both restarts.
+- **Does not assert:** disk-full or directory-sync failures, a crash instead of the clean stop, or client rendering (215 covers the TUI notice).
+- **Platform coverage:** mac+linux, requires a non-root user so directory permissions refuse writes.
+
 ##### journal/restore/181 — Each automatic restore status names the daemon processes it took responsibility for.
 
 - **Layer:** L2 headless `daemon serve`, lane 1 (`tests/e2e_agent_restore.rs`).
@@ -2264,6 +2272,14 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Agent:** synthetic attach-protocol daemon with named processes A and B; no agent credential.
 - **Asserts:** A's matching saved shell passes the gate and seeds its card; B, which lacks the shell, replaces A while startup is paused before automatic-restore status is queried; resuming startup restores the saved shell visibly on B. No-restart controls keep an existing shell without duplication and restore one when it is missing.
 - **Does not assert:** shell command execution, private saved-restore state, real agent or daemon process termination, or desktop rendering.
+- **Platform coverage:** mac+linux.
+
+##### journal/restore/223 — A failed decision-time re-list cannot duplicate the successor's saved shell.
+
+- **Layer:** L2 PTY-attached production startup loop and subscriber, lane 1 (`tests/e2e_startup_hydration_restart.rs`).
+- **Agent:** synthetic attach-protocol daemon with named processes A and B; no agent credential.
+- **Asserts:** A's non-empty hydration commits before B's already-running matching shell is carded during an e2e pause; after startup resumes, a refused B decision-time listing leaves exactly one visible shell card and sends no shell start. The same schedule with a successful B listing is the control, and B's other RPCs remain reachable during list refusal.
+- **Does not assert:** the timeout variant, real shell execution, private saved-restore state, real daemon process termination, or desktop rendering. There is no existing warning surface for this re-list failure to assert.
 - **Platform coverage:** mac+linux.
 
 ##### journal/compat/001 — Lines of a newer schema or an unknown kind are skipped and kept.
@@ -17964,6 +17980,24 @@ PRD #1666 part 3, round 5: where the deck keeps a worker's report, or a dispatch
 - **Layer:** desktop bridge fleet output (jsdom), with snapshot arrival order supplied through the production listener.
 - **Asserts:** snapshots carry read-time `snapshotSeq` values: bootstrap 1 warns, refresh 2 is held, and snapshot 3 clears the warning. Delivering 1, 3, then 2 leaves the visible warning cleared; a newer snapshot 4 reporting another unshimmed launch shows its warning again in the same process.
 - **Does not assert:** the Rust producer's sequence stamping, host-metrics delay or emission ordering, actual DOM painting, or a real unshimmed launch.
+- **Platform coverage:** frontend, platform-independent.
+
+##### journal/restore/221 — A stale bootstrap return cannot replace its successor's fleet.
+
+- **Test:** vitest `journal/restore/221 …` in `desktop/src/lib/bridge.test.ts`.
+- **Layer:** desktop bridge fleet output (jsdom), with an unresolved `desktop_bootstrap` invocation held across a newer watcher event.
+- **Agent:** none.
+- **Asserts:** an ordered bootstrap updates the card and records connected status; while another bootstrap is held, B's ordinary agent replaces A's warned coordinator. Releasing the stale bootstrap and adopting its returned fleet, as Refresh does, keeps B's card without A's role badge or launcher warning and keeps the connection connected.
+- **Does not assert:** Rust sequence stamping or host-metrics collection, actual DOM painting, or a real daemon restart.
+- **Platform coverage:** frontend, platform-independent.
+
+##### journal/restore/222 — A stale same-process bootstrap cannot resurrect a cleared warning.
+
+- **Test:** vitest `journal/restore/222 …` in `desktop/src/lib/bridge.test.ts`.
+- **Layer:** desktop bridge fleet output (jsdom), with an unresolved `desktop_bootstrap` invocation held across a newer watcher event.
+- **Agent:** none.
+- **Asserts:** an ordered bootstrap updates the card and records connected status; the watcher clears the warning while a warned bootstrap from the same process is held. Adopting the stale bootstrap return leaves the warning cleared and the connection connected.
+- **Does not assert:** Rust sequence stamping, actual DOM painting, or a real unshimmed launch.
 - **Platform coverage:** frontend, platform-independent.
 
 The desktop half of PRD #2374's agent cards, and of issue #2418's Cards tree. These are Vitest + Testing Library tests in the webview (`cd desktop && pnpm test`), outside the Rust `#[spec]` scanner, so they are named here by test title (`desktop/agent-cards/0NN: …`), as in `question/desktop`. 001–007 are in `desktop/src/components/AgentCardsContract.test.tsx` and render the real `AgentOverview`; 008 and 018 are in `desktop/src/components/AgentCardsVoice.test.tsx` and render the real `DeckShell` with only the microphone and the resolved voice answer synthetic; 009–017 and 020–023 are in `desktop/src/components/AgentCardsTree.test.tsx` and render the real `AgentOverview` (023 calls the issue-address check directly); 019 is the Playwright spec `desktop/e2e/agent-cards-tree.spec.ts` (`cd desktop && pnpm test:browser agent-cards-tree`). The fixtures contradict what a client would compute (a `working` agent the daemon marks needs-you with reason `done`, a `waiting_for_input` one it does not mark, a prompt action disabled `agent_stopped` on a running agent, a primary that is not the first action, entries in neither alphabetical nor needs-you-first order, a roll-up that changes while the entries under it do not, a checked state that differs from the agent's claim), so a view that recomputed status, needs-you, enablement, order, the tree, a roll-up or a reference fails. **Agent:** none. **Platform coverage:** jsdom on Node; CI runs them in `desktop-web`'s vitest; 019 runs in Chromium and WebKit in the desktop browser job.

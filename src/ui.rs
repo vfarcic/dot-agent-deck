@@ -14703,16 +14703,33 @@ fn missing_saved_shells(
     missing.into_iter().collect()
 }
 
+/// Journal/restore/212, 223: what [`relisted_running_panes`] learnt of the
+/// panes the daemon runs now.
+#[derive(Debug)]
+enum RunningRelist {
+    /// Startup hydration's listing is still the event stream's process's view,
+    /// and the decision reads it.
+    Hydrated,
+    /// A listing of the stream's process, read after hydration committed.
+    Listed(Vec<HydratedPane>),
+    /// No listing of the stream's process could be read: the list failed,
+    /// timed out, or each one came from a process the stream had moved past.
+    /// What runs is not known, which is not the same as nothing running
+    /// (journal/restore/223), so nothing of the saved workspace starts on it.
+    Unknown,
+}
+
 /// Journal/restore/212: the panes the daemon runs now, for a saved-workspace
-/// decision made after startup hydration committed `hydrated`. `None` while
-/// that listing is still the event stream's process's view, and the decision
-/// reads it. Once the stream has moved to another process
+/// decision made after startup hydration committed `hydrated`.
+/// [`RunningRelist::Hydrated`] while that listing is still the event stream's
+/// process's view. Once the stream has moved to another process
 /// ([`hydrated_listing_superseded`]), what that listing says ran describes no
 /// pane of the process the saved workspace would be restored onto, so `list`
 /// reads the daemon again and a listing from the stream's process is the view;
 /// one from a process the stream has also moved past is read again, at most
-/// [`STARTUP_HYDRATION_LISTINGS`] times, and nothing known to run is the view
-/// when no listing of the stream's process can be had.
+/// [`STARTUP_HYDRATION_LISTINGS`] times, and the answer is
+/// [`RunningRelist::Unknown`] when no listing of the stream's process can be
+/// had (journal/restore/223).
 fn relisted_running_panes(
     state: &SharedState,
     hydrated: &[HydratedPane],
@@ -14720,13 +14737,13 @@ fn relisted_running_panes(
         Vec<crate::agent_pty::AgentRecord>,
         crate::daemon_client::Incarnation,
     )>,
-) -> Option<Vec<HydratedPane>> {
+) -> RunningRelist {
     let superseded = |listing: &[HydratedPane]| {
         let st = state.blocking_read();
         listing.iter().any(|h| hydrated_listing_superseded(&st, h))
     };
     if !superseded(hydrated) {
-        return None;
+        return RunningRelist::Hydrated;
     }
     for _ in 0..STARTUP_HYDRATION_LISTINGS {
         let Some((records, incarnation)) = list() else {
@@ -14754,13 +14771,38 @@ fn relisted_running_panes(
             })
             .collect();
         if !superseded(&listing) {
-            return Some(listing);
+            return RunningRelist::Listed(listing);
         }
     }
-    tracing::info!(
-        "saved workspace: no listing of the event stream's daemon process could be read; deciding from none"
+    tracing::warn!(
+        "saved workspace: no listing of the event stream's daemon process could be read; starting none of it"
     );
-    Some(Vec::new())
+    RunningRelist::Unknown
+}
+
+/// Journal/restore/223: the status line for a saved workspace held back
+/// because what the restarted daemon runs could not be listed.
+const SAVED_WORKSPACE_UNKNOWN_STATUS: &str = "Saved workspace not restored: the daemon's agents could not be listed \u{2014} details on exit";
+
+/// Journal/restore/223: tell the user that the saved workspace was held back
+/// because the daemon's running agents could not be listed, the way the other
+/// startup hold-backs do: the status line as the dashboard appears, and the
+/// full text in `session_warnings`, printed on exit, because the status line
+/// expires after [`STATUS_MESSAGE_TTL`]. Said once however many decisions
+/// held it back.
+fn surface_saved_workspace_unknown(ui: &mut UiState) {
+    let warning = "Warning: the saved workspace was not restored: the deck restarted during \
+                   startup and its running agents could not be listed, so nothing was \
+                   started rather than risk a second copy of a pane that already runs. Start \
+                   any pane that is missing from the dashboard yourself.";
+    if ui.session_warnings.iter().any(|shown| shown == warning) {
+        return;
+    }
+    ui.status_message = Some((
+        SAVED_WORKSPACE_UNKNOWN_STATUS.to_string(),
+        std::time::Instant::now(),
+    ));
+    ui.session_warnings.push(warning.to_string());
 }
 
 /// [`relisted_running_panes`]'s read of the daemon the deck attaches to now.
@@ -17612,6 +17654,12 @@ pub fn run_tui(
         );
         daemon_pane_ids.extend(hydrated.iter().map(|h| h.pane_id.clone()));
         hydrated_panes = hydrated;
+        // Let startup-recovery tests change the subscriber's process after
+        // hydration commits, before the saved-workspace decision re-lists it.
+        #[cfg(feature = "e2e")]
+        tokio::runtime::Handle::current().block_on(crate::task_completion::e2e_seams::pause(
+            "startup-hydration-committed",
+        ));
         // A listing dropped whole leaves the landing tab and focus as they
         // were.
         tab_manager.switch_to(preferred_start_tab);
@@ -17633,17 +17681,23 @@ pub fn run_tui(
     // it stays structural (any hydrated managed_pane_id) rather than flag-driven.
     // Journal/restore/212: from the panes the stream's daemon process runs now,
     // when the deck restarted after hydration committed its listing.
-    let mut apply_snapshot =
-        match relisted_running_panes(&state, &hydrated_panes, list_running_agents) {
-            None => should_apply_snapshot(&state.blocking_read()),
-            Some(running) => running.is_empty(),
-        };
+    // Journal/restore/223: a re-list that could not be read leaves what runs
+    // unknown, so nothing of the saved workspace is replayed on it.
+    let relist = relisted_running_panes(&state, &hydrated_panes, list_running_agents);
+    let mut apply_snapshot = match &relist {
+        RunningRelist::Hydrated => should_apply_snapshot(&state.blocking_read()),
+        RunningRelist::Listed(running) => running.is_empty(),
+        RunningRelist::Unknown => {
+            surface_saved_workspace_unknown(&mut ui);
+            false
+        }
+    };
     // PRD #1790 §1.5: a daemon whose every agent is one its automatic restore
     // brought back has not taken over the saved workspace; it is applied pane
     // by pane, each agent the restore claimed skipped, so saved shells and
     // other panes come back too.
     let mut preread: Option<(config::SavedSession, SavedRestore)> = None;
-    if !apply_snapshot {
+    if !apply_snapshot && !matches!(relist, RunningRelist::Unknown) {
         let saved = config::SavedSession::load();
         if let Some(deferral) = saved_restore_beside_agents(&saved, ask_saved_restore, || {
             let client = crate::daemon_client::DaemonClient::new(
@@ -17688,12 +17742,23 @@ pub fn run_tui(
         // so we can land on it (start cursor) after the loop rather than snapping
         // back to the dashboard — mirroring the hydration block's landing logic.
         let mut first_restored_orch_tab: Option<usize> = None;
-        let missing_shells = matches!(restore_deferral, SavedRestore::MissingShells).then(|| {
+        let missing_shells = if matches!(restore_deferral, SavedRestore::MissingShells) {
             // Journal/restore/212: decided from the stream's process's view
             // as it is now, not from a listing of a process it moved past.
-            let relisted = relisted_running_panes(&state, &hydrated_panes, list_running_agents);
-            missing_saved_shells(&saved.panes, relisted.as_deref().unwrap_or(&hydrated_panes))
-        });
+            Some(
+                match relisted_running_panes(&state, &hydrated_panes, list_running_agents) {
+                    RunningRelist::Hydrated => missing_saved_shells(&saved.panes, &hydrated_panes),
+                    RunningRelist::Listed(running) => missing_saved_shells(&saved.panes, &running),
+                    // Journal/restore/223: unknown is not "none runs".
+                    RunningRelist::Unknown => {
+                        surface_saved_workspace_unknown(&mut ui);
+                        HashSet::new()
+                    }
+                },
+            )
+        } else {
+            None
+        };
         // PRD #1790 Stage 4: a daemon that restores teams brings saved
         // orchestrations back itself, so their tabs are asked about first
         // ([`saved_orchestration_left_to_daemon`]).
@@ -51120,6 +51185,26 @@ mod tests {
             Some("No pane linked to agent s0")
         );
         insta::assert_snapshot!(glossary_status_row(&state, &mut ui), @" COMMAND  No pane linked to agent s0");
+    }
+
+    /// Journal/restore/223: a saved workspace held back because the restarted
+    /// daemon's agents could not be listed is said on the status line and kept
+    /// for the exit report, once however many startup decisions held it back.
+    #[test]
+    fn saved_workspace_unknown_is_said_once_on_the_status_line_and_on_exit() {
+        let mut ui = default_ui();
+        surface_saved_workspace_unknown(&mut ui);
+        surface_saved_workspace_unknown(&mut ui);
+        assert_eq!(
+            ui.status_message.as_ref().map(|(text, _)| text.as_str()),
+            Some(SAVED_WORKSPACE_UNKNOWN_STATUS)
+        );
+        assert_eq!(ui.session_warnings.len(), 1, "{:?}", ui.session_warnings);
+        assert!(
+            ui.session_warnings[0].contains("saved workspace was not restored"),
+            "{:?}",
+            ui.session_warnings
+        );
     }
 
     /// Scenario: Start the dashboard after a startup hook install that changed

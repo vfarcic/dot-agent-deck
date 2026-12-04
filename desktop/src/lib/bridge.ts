@@ -6145,6 +6145,21 @@ export class TauriDeckBridge implements DeckBridge {
     this.clearAttachSuppression();
     const invoke = await this.getInvoke();
     const dto = await invoke<DesktopSnapshotDto>("desktop_bootstrap", { options: { startIfMissing: false } });
+    /*
+      PRD #1790 PR C (journal/restore/221, 222): the bootstrap is ordered by the
+      same rule as every watcher snapshot ({@link orderedSnapshot}). A Refresh
+      whose answer was read before a snapshot already folded for its deck —
+      a newer one from the same process, or one from the process that replaced
+      it — returns the fleet as it stands: that fleet already says the deck is
+      connected, and replacing it would put back the older coordinator or a
+      cleared warning. Nothing below runs for it, because everything below is
+      that older answer's statement of the world.
+    */
+    return this.orderedSnapshot(dto, () => this.adoptBootstrap(dto));
+  }
+
+  /** The body of {@link connect} for a bootstrap that is not older than what is shown. */
+  private adoptBootstrap(dto: DesktopSnapshotDto): void {
     // PRD #745 M7: connecting attaches NOTHING. It used to attach every agent
     // the daemon owns, so a nine-agent fleet cost nine sockets and nine
     // scrollback replays before a single terminal was on screen. The UI states
@@ -6158,9 +6173,6 @@ export class TauriDeckBridge implements DeckBridge {
     */
     this.selectedDeckId = dto.fleet?.[0] ?? dto.connection.deckId;
     this.adoptEvidenceDeck(this.selectedDeckId);
-    // PRD #1790 PR C: the user's fresh statement of the world is shown as
-    // read, and is the deck's newest word for the snapshots that follow it.
-    this.staleSnapshot(dto);
     const selected = dto.connection.deckId === this.selectedDeckId;
     const snapshot = mapDesktopSnapshot(
       dto,
@@ -6187,7 +6199,6 @@ export class TauriDeckBridge implements DeckBridge {
     this.fleet.set(dto.connection.deckId, snapshot);
     this.adoptUnconfigured(dto);
     this.adoptObserved(dto);
-    return this.fleetView();
   }
 
   async reconnectDeck(deckId: string): Promise<DeckFleet> {
@@ -6224,8 +6235,21 @@ export class TauriDeckBridge implements DeckBridge {
   }
 
   /**
+   * PRD #1790 PR C: the one ordering rule for everything that shows a deck's
+   * snapshot — {@link foldSnapshot} for the watchers and {@link connect} for a
+   * Refresh's bootstrap — so the two cannot drift apart (journal/restore/221,
+   * 222). `apply` runs only for a snapshot that is not older than what is shown;
+   * either way the answer is the fleet as it then stands.
+   */
+  private orderedSnapshot(dto: DesktopSnapshotDto, apply: () => void): DeckFleet {
+    if (!this.staleSnapshot(dto)) apply();
+    return this.fleetView();
+  }
+
+  /**
    * PRD #1790 PR C: whether `dto` is older than what {@link foldSnapshot} has
-   * folded for its deck, and if not, record it as the newest. Older is read
+   * folded for its deck, and if not, record it as the newest. Call it only
+   * through {@link orderedSnapshot}, whose callers cannot discard its answer. Older is read
    * before the newest folded snapshot (`snapshotSeq`), or from a daemon process
    * the deck has been seen replaced by another one since: a process is not
    * replaced by one it replaced. A payload that names neither is not older.
@@ -6257,7 +6281,6 @@ export class TauriDeckBridge implements DeckBridge {
    * another machine's agent of the same id.
    */
   private foldSnapshot(dto: DesktopSnapshotDto): DeckFleet {
-    const deckId = dto.connection.deckId;
     /*
       PRD #1790 PR C (journal/restore/213, 214): a snapshot read before one
       already folded for this deck, or read from a daemon process this deck has
@@ -6266,7 +6289,12 @@ export class TauriDeckBridge implements DeckBridge {
       over its successor's agents, or an older launch warning over a newer
       decision, so it is dropped whole and the fleet stands.
     */
-    if (this.staleSnapshot(dto)) return this.fleetView();
+    return this.orderedSnapshot(dto, () => this.applyFold(dto));
+  }
+
+  /** The body of {@link foldSnapshot} for a snapshot that is not older than what is shown. */
+  private applyFold(dto: DesktopSnapshotDto): void {
+    const deckId = dto.connection.deckId;
     this.foldsOf.set(deckId, (this.foldsOf.get(deckId) ?? 0) + 1);
     /*
       PRD #742 M5: the selection comes off the wire now, and it is read BEFORE
@@ -6319,7 +6347,6 @@ export class TauriDeckBridge implements DeckBridge {
     // would let a colliding agent id resolve an event to the wrong machine's
     // agent, which is the same mislabel the composite key exists to stop.
     if (selected) this.agentIndex = mapped.agents;
-    return this.fleetView();
   }
 
   async subscribe(onFleet: FleetListener, onTerminal: TerminalListener, onWorktreeKept?: WorktreeKeptListener): Promise<Unsubscribe> {

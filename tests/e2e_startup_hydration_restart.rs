@@ -27,6 +27,9 @@ use tokio::net::{UnixListener, UnixStream};
 struct StartupScript {
     restart: bool,
     after_gate: bool,
+    after_commit: bool,
+    fail_relist: bool,
+    relist_ready: AtomicBool,
     switched: AtomicBool,
     switched_notice: tokio::sync::Notify,
     applied_log: PathBuf,
@@ -75,11 +78,26 @@ impl StartupDaemon {
     }
 
     fn with_window(orchestration: bool, restart: bool, after_gate: bool) -> Self {
+        Self::with_windows(orchestration, restart, after_gate, false, false)
+    }
+
+    fn with_windows(
+        orchestration: bool,
+        restart: bool,
+        after_gate: bool,
+        after_commit: bool,
+        fail_relist: bool,
+    ) -> Self {
         let dir = common::harness_tempdir().unwrap();
-        if after_gate {
+        if after_gate || after_commit {
             let controls = dir.path().join("home/startup-pause");
             std::fs::create_dir_all(&controls).unwrap();
-            std::fs::write(controls.join("startup-hydration-after-cards.armed"), "").unwrap();
+            let seam = if after_commit {
+                "startup-hydration-committed"
+            } else {
+                "startup-hydration-after-cards"
+            };
+            std::fs::write(controls.join(format!("{seam}.armed")), "").unwrap();
         }
         let repo = dir.path().join("repo");
         std::fs::create_dir(&repo).unwrap();
@@ -111,12 +129,15 @@ impl StartupDaemon {
         let successor = record(
             "8",
             if orchestration { "1" } else { "20" },
-            "ordinary-b",
+            if after_commit { "shell" } else { "ordinary-b" },
             &repo,
         );
         let script = Arc::new(StartupScript {
             restart,
             after_gate,
+            after_commit,
+            fail_relist,
+            relist_ready: AtomicBool::new(false),
             switched: AtomicBool::new(false),
             switched_notice: tokio::sync::Notify::new(),
             applied_log: dir.path().join("applied.log"),
@@ -172,7 +193,7 @@ impl StartupDaemon {
                 "DOT_AGENT_DECK_E2E_APPLIED_LOG",
                 self.script.applied_log.to_string_lossy(),
             );
-        if self.script.after_gate {
+        if self.script.after_gate || self.script.after_commit {
             builder = builder
                 .with_env("HOME", self.dir.path().join("home").to_string_lossy())
                 .with_env("DOT_AGENT_DECK_TEST_WORK_DONE_PAUSE_DIR", "startup-pause");
@@ -181,15 +202,19 @@ impl StartupDaemon {
     }
 
     fn resume_after_gate(&self) {
+        self.resume_at("startup-hydration-after-cards");
+    }
+
+    fn resume_at(&self, seam: &str) {
         let controls = self.dir.path().join("home/startup-pause");
         assert!(
             common::wait_until(Duration::from_secs(10), || controls
-                .join("startup-hydration-after-cards.reached")
+                .join(format!("{seam}.reached"))
                 .exists()),
-            "fixture: startup did not reach the after-gate pause; trace: {:?}",
+            "fixture: startup did not reach the {seam} pause; trace: {:?}",
             self.trace()
         );
-        self.script.note("pause:after-gate");
+        self.script.note(format!("pause:{seam}"));
         if self.script.restart {
             *self.script.records.lock().unwrap() = vec![self.script.successor.clone()];
             self.script.switched.store(true, Ordering::SeqCst);
@@ -206,15 +231,12 @@ impl StartupDaemon {
                 "fixture: B was not carded while startup was paused; trace: {:?}",
                 self.trace()
             );
-            self.script.note("applied:B-after-gate");
+            self.script.note(format!("applied:B-at-{seam}"));
         }
-        assert!(
-            !controls
-                .join("startup-hydration-after-cards.timed-out")
-                .exists()
-        );
-        self.script.note("resume:after-gate");
-        std::fs::write(controls.join("startup-hydration-after-cards.release"), "").unwrap();
+        assert!(!controls.join(format!("{seam}.timed-out")).exists());
+        self.script.note(format!("resume:{seam}"));
+        self.script.relist_ready.store(true, Ordering::SeqCst);
+        std::fs::write(controls.join(format!("{seam}.release")), "").unwrap();
     }
 
     fn trace(&self) -> Vec<String> {
@@ -267,7 +289,11 @@ async fn surface(stream: &mut UnixStream, pane: &str, id: &str, name: &str) {
     let payload = json!({
         "kind": "event",
             "session_id": format!("startup-{name}"),
-            "agent_type": if name == "ordinary-b" { "codex" } else { "claude_code" },
+            "agent_type": match name {
+                "ordinary-b" => "codex",
+                "shell" => "none",
+                _ => "claude_code",
+            },
             "event_type": "session_start", "timestamp": chrono::Utc::now(),
             "pane_id": pane, "agent_id": id, "cwd": "/repo", "display_name": name
     });
@@ -307,13 +333,19 @@ async fn serve_startup(mut stream: UnixStream, script: Arc<StartupScript>, proce
         }
         AttachRequest::ListAgents => {
             script.note(format!("list:{}", if b { "B" } else { "A" }));
+            if b && script.fail_relist && script.relist_ready.load(Ordering::SeqCst) {
+                // Refuse only the re-list RPC. Hello, the subscriber and
+                // StartAgent remain reachable on B, so this is not an outage.
+                script.note("list:B:failed");
+                return;
+            }
             let snapshot = script.records.lock().unwrap().clone();
             write_resp(&mut stream, &AttachResponse::agent_records(snapshot))
                 .await
                 .unwrap();
         }
         AttachRequest::AttachStream { .. } => {
-            if !b && script.after_gate {
+            if !b && (script.after_gate || script.after_commit) {
                 // The gate must see A's learned stream incarnation. The test
                 // switches the subscriber only once startup reaches its seam.
                 script.wait_applied("9").await;
@@ -332,7 +364,7 @@ async fn serve_startup(mut stream: UnixStream, script: Arc<StartupScript>, proce
                 .unwrap();
             // End A's accepted socket after the delayed reply. Its production
             // StreamBackend then sees B on reconnect and marks DeckRestarted.
-            if !b && script.restart && !script.after_gate {
+            if !b && script.restart && !script.after_gate && !script.after_commit {
                 return;
             }
             while read_frame(&mut stream).await.ok().flatten().is_some() {}
@@ -346,7 +378,7 @@ async fn serve_startup(mut stream: UnixStream, script: Arc<StartupScript>, proce
                     &mut stream,
                     script.successor.pane_id_env.as_deref().unwrap(),
                     "8",
-                    "ordinary-b",
+                    script.successor.display_name.as_deref().unwrap(),
                 )
                 .await;
             } else {
@@ -594,4 +626,42 @@ fn journal_restore_212_restart_after_startup_gate_cannot_suppress_a_saved_shell(
     deck.wait_until_grid(&expected, |grid| {
         shell_card_visible(grid) && daemon.trace().iter().any(|line| line == "start:B:shell")
     });
+}
+
+/// Scenario: Start the real TUI with A's saved shell and pause after its hydration commits, then let the subscriber card B's already-running matching shell. When startup resumes, a failed decision-time re-list must leave that shell alone with no duplicate card or new shell start; a successful B re-list is the control.
+#[spec("journal/restore/223")]
+#[test]
+fn journal_restore_223_failed_relist_cannot_duplicate_the_successors_saved_shell() {
+    for fail_relist in [false, true] {
+        let daemon = StartupDaemon::with_windows(false, true, false, true, fail_relist);
+        let deck = daemon.launch(true);
+        daemon.resume_at("startup-hydration-committed");
+        deck.wait_for_in_grid("The deck restarted; these agents were stopped");
+        deck.wait_until_grid("B's existing shell remains visible", shell_card_visible);
+        let trace = daemon.trace();
+        let resumed = trace
+            .iter()
+            .position(|line| line == "resume:startup-hydration-committed")
+            .unwrap();
+        assert!(
+            trace[resumed..].iter().any(|line| line == "list:B"),
+            "fixture: startup must re-list B after A's hydration committed; trace: {trace:?}"
+        );
+        assert_eq!(
+            trace.iter().any(|line| line == "list:B:failed"),
+            fail_relist,
+            "fixture: only the failure case refuses B's decision-time list; trace: {trace:?}"
+        );
+        let grid = deck.snapshot_grid();
+        let shell_cards = grid.lines().filter(|line| shell_card_visible(line)).count();
+        assert!(
+            shell_cards == 1 && !trace.iter().any(|line| line.starts_with("start:")),
+            "a failed re-list means unknown, not an empty daemon: keep B's existing saved shell without replay or duplicate cards (fail_relist={fail_relist}, shell_cards={shell_cards}); trace: {trace:?}\n{grid}"
+        );
+        assert_eq!(
+            daemon.script.records.lock().unwrap().len(),
+            1,
+            "B must still own exactly its original shell"
+        );
+    }
 }

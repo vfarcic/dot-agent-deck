@@ -407,6 +407,53 @@ impl AutoRestore {
         self.persist()
     }
 
+    /// Install the plan's run file and write it. Answers whether it was
+    /// written. Blocking.
+    ///
+    /// PR #2646 review (Qodo, write recovery): a plan that did not reach the
+    /// disk commits no decision. On a failed write the run file is put back
+    /// as it was before the plan, its decided runs and adoption watermark
+    /// with it, before the write lock is let go, so no later write of the
+    /// file (the stop's record, a settle) persists the plan's decisions: the
+    /// next start decides those runs again and brings their agents back.
+    /// A write that failed after its rename (the directory sync) is taken
+    /// off the disk as well, as far as the store lets it.
+    fn commit_plan(&self, mut file: RunFile) -> bool {
+        let _writing = self.writing.lock().unwrap_or_else(|e| e.into_inner());
+        let (store, before) = {
+            let mut inner = self.lock();
+            if inner.stopped {
+                file.stopped = Some(Stopped {
+                    how: "stop".into(),
+                    ms: crate::launch_records::now_ms(),
+                });
+            }
+            let before = inner.file.replace(file.clone());
+            (inner.store.clone(), before)
+        };
+        let error = match store.as_deref() {
+            Some(store) => match write_run_file(store, &file) {
+                Ok(()) => return true,
+                Err(error) => {
+                    // Nothing was on disk for this run before the plan.
+                    if before.is_none() {
+                        let _ = store.remove_file(file_name(&file.run));
+                    }
+                    error.to_string()
+                }
+            },
+            None => "its store is not open".to_string(),
+        };
+        tracing::warn!(
+            %error,
+            run = %file.run,
+            "automatic restore: could not write its plan, so it decides nothing and the next \
+             start decides these runs again"
+        );
+        self.lock().file = before;
+        false
+    }
+
     /// Write the run file as it is now, atomically. Answers whether it was
     /// written, its directory synced included. Blocking; `inner` is held
     /// only to copy the file.
@@ -1744,7 +1791,7 @@ async fn run(
         .await
     };
     let Ok(Plan {
-        mut file,
+        file,
         status,
         items,
     }) = planned
@@ -1762,21 +1809,11 @@ async fn run(
         tokio::task::spawn_blocking(move || {
             let auto = writer.auto_restore();
             let store = open_store(&state_dir, true);
-            {
-                let mut inner = auto.lock();
-                if inner.stopped {
-                    file.stopped = Some(Stopped {
-                        how: "stop".into(),
-                        ms: crate::launch_records::now_ms(),
-                    });
-                }
-                if let Err(error) = &store {
-                    tracing::warn!(%error, "automatic restore: its store could not be opened");
-                }
-                inner.store = store.ok().map(Arc::new);
-                inner.file = Some(file);
+            if let Err(error) = &store {
+                tracing::warn!(%error, "automatic restore: its store could not be opened");
             }
-            auto.persist()
+            auto.lock().store = store.ok().map(Arc::new);
+            auto.commit_plan(file)
         })
         .await
         .unwrap_or(false)

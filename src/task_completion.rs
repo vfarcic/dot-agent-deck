@@ -108,6 +108,7 @@ pub(crate) mod e2e_seams {
             && name != "restore-task-ledger"
             && name != "restore-task-clear-retired"
             && name != "startup-hydration-after-cards"
+            && name != "startup-hydration-committed"
         {
             return None;
         }
