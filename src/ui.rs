@@ -2034,13 +2034,20 @@ struct UiState {
     /// each stays in the saved session unchanged ([`keep_held_trust_restores`]),
     /// so the next start asks about it again.
     declined_trust_restores: Vec<config::SavedPane>,
-    /// PRD #1790 Stage 4: saved orchestrations the startup restore held back
-    /// because the daemon's answer could not tell whether it brings them
-    /// back ([`SavedTeamVerdict::Unknown`]). Nothing of one is started and its
-    /// prompt is not sent; like [`Self::declined_trust_restores`], each stays
-    /// in the saved session unchanged ([`keep_held_trust_restores`]) until it
-    /// is open in a live tab, so a later start whose daemon can say it does
-    /// not have the team starts it once from its saved layout.
+    /// PRD #1790 Stage 4: the saved orchestrations this run carries forward
+    /// from the saved session it started with ([`carried_saved_teams`]):
+    /// every one it did not start again, did not hand to the trust prompt,
+    /// and did not find the daemon holding. That includes one the startup
+    /// restore held back because the daemon's answer could not tell whether
+    /// it brings it back ([`SavedTeamVerdict::Unknown`]), and one this run
+    /// never decided about at all (a warm attach, or a start that restored
+    /// only missing shells). Nothing of one is started and its prompt is not
+    /// sent; like [`Self::declined_trust_restores`], each stays in the saved
+    /// session unchanged ([`keep_held_trust_restores`]), left out of a save
+    /// while a live tab of the same team (project, configuration and title)
+    /// is saved instead, and dropped when the person closes that tab
+    /// ([`consume_saved_teams_of_closed_tab`]). So a later start whose daemon
+    /// can say it does not have the team starts it from its saved layout.
     held_saved_team_restores: Vec<config::SavedPane>,
     /// Issue #2330: the attached daemon's approval requests this TUI has
     /// already opened a review for (or found needing none), so each is shown
@@ -12365,8 +12372,20 @@ fn close_tab_by_index(
     tab_manager: &mut TabManager,
     keep_worktree: bool,
 ) {
+    // PRD #1790 Stage 4: which team this tab is, as its panes are saved, so
+    // a carried saved orchestration of it is consumed by the person's close.
+    let closing_teams: Vec<config::OrchestrationSnapshot> = match tab_manager.tabs().get(idx) {
+        Some(Tab::Orchestration { role_pane_ids, .. }) => role_pane_ids
+            .iter()
+            .filter_map(|id| ui.pane_metadata.get(id)?.orchestration.clone())
+            .collect(),
+        _ => Vec::new(),
+    };
     match tab_manager.close_tab_with(idx, keep_worktree) {
         Ok(outcome) => {
+            if outcome.is_clean() {
+                consume_saved_teams_of_closed_tab(ui, &closing_teams);
+            }
             let mut st = state.blocking_write();
             for id in &outcome.closed {
                 st.unregister_pane(id);
@@ -14414,8 +14433,9 @@ fn dispatch_action(
 /// 4: so is every saved orchestration held back because the daemon could not
 /// say whether it brings it back ([`UiState::held_saved_team_restores`]), so
 /// the next start decides about it again. One whose
-/// orchestration (the same project and config name) is open in a live tab, and
-/// so is already saved from that tab, is left out rather than restored twice.
+/// orchestration is open in a live tab ([`saved_team_identity`]: the same
+/// project, config name and title), and so is already saved from that tab,
+/// is left out rather than restored twice.
 fn keep_held_trust_restores(ui: &UiState, session: &mut config::SavedSession) {
     let open = ui
         .trust_prompt
@@ -14435,15 +14455,80 @@ fn keep_held_trust_restores(ui: &UiState, session: &mut config::SavedSession) {
             let Some(orch) = held.orchestration.as_ref() else {
                 return true;
             };
+            let identity = saved_team_identity(orch);
             !session.panes.iter().any(|live| {
-                live.orchestration.as_ref().is_some_and(|o| {
-                    o.project_path == orch.project_path && o.config_name == orch.config_name
-                })
+                live.orchestration
+                    .as_ref()
+                    .is_some_and(|o| saved_team_identity(o) == identity)
             })
         })
         .cloned()
         .collect();
     session.panes.extend(held);
+}
+
+/// PRD #1790 Stage 4: what tells two saved orchestration tabs apart — the
+/// project the orchestration was resolved from, its configuration's name,
+/// and its title (`display_title`, else the configuration's name), so two
+/// instances of one configuration in one project, titled apart, are two.
+fn saved_team_identity(snap: &config::OrchestrationSnapshot) -> (&str, &str, &str) {
+    let title = snap
+        .display_title
+        .as_deref()
+        .filter(|title| !title.is_empty())
+        .unwrap_or(snap.config_name.as_str());
+    (snap.project_path.as_str(), snap.config_name.as_str(), title)
+}
+
+/// PRD #1790 Stage 4: the saved orchestrations of `saved` this run carries
+/// forward ([`UiState::held_saved_team_restores`]): each one but those at an
+/// index in `decided` (started again, handed to the trust prompt, left to
+/// the daemon, or refused) and those the daemon is known to hold — rebuilt
+/// from its panes into one of `tabs`, the open orchestration tabs' titles
+/// and folders ([`saved_orchestration_rebuilt`]).
+fn carried_saved_teams<'a>(
+    saved: &[config::SavedPane],
+    decided: &HashSet<usize>,
+    tabs: impl Iterator<Item = (&'a str, &'a str)> + Clone,
+) -> Vec<config::SavedPane> {
+    saved
+        .iter()
+        .enumerate()
+        .filter(|(index, pane)| {
+            pane.orchestration.as_ref().is_some_and(|snap| {
+                !decided.contains(index)
+                    && !saved_orchestration_rebuilt(snap, &pane.dir, tabs.clone())
+            })
+        })
+        .map(|(_, pane)| pane.clone())
+        .collect()
+}
+
+/// The open orchestration tabs' titles and folders, as
+/// [`saved_orchestration_rebuilt`] reads them.
+fn open_orchestration_tabs(tab_manager: &TabManager) -> impl Iterator<Item = (&str, &str)> + Clone {
+    tab_manager.tabs().iter().filter_map(|tab| match tab {
+        Tab::Orchestration { name, cwd, .. } => Some((name.as_str(), cwd.as_str())),
+        Tab::Dashboard { .. } => None,
+    })
+}
+
+/// PRD #1790 Stage 4: the person closed an orchestration tab whose saved
+/// snapshots are `closed`; a carried saved orchestration of the same team
+/// ([`saved_team_identity`]) goes with it, so a later start does not start
+/// again what the person closed.
+fn consume_saved_teams_of_closed_tab(ui: &mut UiState, closed: &[config::OrchestrationSnapshot]) {
+    if closed.is_empty() {
+        return;
+    }
+    ui.held_saved_team_restores.retain(|held| {
+        held.orchestration.as_ref().is_none_or(|snap| {
+            let identity = saved_team_identity(snap);
+            !closed
+                .iter()
+                .any(|live| saved_team_identity(live) == identity)
+        })
+    });
 }
 
 /// PRD #89 M1.2 — flush the saved-session snapshot to disk when the coalescer
@@ -17771,6 +17856,9 @@ pub fn run_tui(
         // tell whether it brings them back: named in the running session's
         // status line once the loop is done, and printed on exit.
         let mut held_saved_teams: Vec<String> = Vec::new();
+        // The saved orchestrations this run decided about: every other one
+        // is carried forward ([`carried_saved_teams`]).
+        let mut decided_saved_teams: HashSet<usize> = HashSet::new();
         for (index, saved_pane) in saved.panes.iter().enumerate() {
             // PRD #1790 review F4: nothing else of the workspace.
             if missing_shells
@@ -17779,6 +17867,8 @@ pub fn run_tui(
             {
                 continue;
             }
+            // Decided about from here on, unless it is held back below.
+            decided_saved_teams.insert(index);
             let dir = std::path::Path::new(&saved_pane.dir);
             if !dir.is_dir() {
                 ui.session_warnings.push(format!(
@@ -17800,12 +17890,7 @@ pub fn run_tui(
             // path REPLAYS the saved `orchestrator_prompt` to the start role —
             // there is no live agent with the prompt already in scrollback.
             if let Some(ref orch_snap) = saved_pane.orchestration {
-                let open_tabs = || {
-                    tab_manager.tabs().iter().filter_map(|tab| match tab {
-                        Tab::Orchestration { name, cwd, .. } => Some((name.as_str(), cwd.as_str())),
-                        _ => None,
-                    })
-                };
+                let open_tabs = || open_orchestration_tabs(&tab_manager);
                 let verdict = match &listed_teams {
                     TeamListing::NotRestored => {
                         if saved_orchestration_rebuilt(orch_snap, &saved_pane.dir, open_tabs()) {
@@ -17843,7 +17928,8 @@ pub fn run_tui(
                              again."
                         ));
                         held_saved_teams.push(title);
-                        ui.held_saved_team_restores.push(saved_pane.clone());
+                        // Carried forward, so a later start decides again.
+                        decided_saved_teams.remove(&index);
                         continue;
                     }
                     SavedTeamVerdict::Absent => {}
@@ -18059,6 +18145,13 @@ pub fn run_tui(
                 }
             }
         }
+        // PRD #1790 Stage 4: every saved orchestration this start did not
+        // decide about stays in the saved session.
+        ui.held_saved_team_restores = carried_saved_teams(
+            &saved.panes,
+            &decided_saved_teams,
+            open_orchestration_tabs(&tab_manager),
+        );
         // PRD #1790 Stage 4: the saved teams held back are named in the
         // running session, not only on exit; the first frame restarts the
         // status line's clock, as it does the startup hook note's.
@@ -18091,6 +18184,17 @@ pub fn run_tui(
             }
         }
         ui.selected_index = Some(0);
+    } else {
+        // PRD #1790 Stage 4: a start that applies none of the saved session
+        // (a warm attach, or one that cannot tell what the daemon runs)
+        // decides about none of its saved orchestrations, so each the daemon
+        // is not known to hold stays in the saved session.
+        let saved = config::SavedSession::load();
+        ui.held_saved_team_restores = carried_saved_teams(
+            &saved.panes,
+            &HashSet::new(),
+            open_orchestration_tabs(&tab_manager),
+        );
     }
 
     // Issue #949 — put the user back where they were. Runs AFTER both restore
@@ -49847,6 +49951,108 @@ mod tests {
         assert_eq!(
             serde_json::to_value(&session.panes).unwrap(),
             serde_json::to_value(vec![saved("/p/live", "live"), saved("/p/held", "held")]).unwrap()
+        );
+    }
+
+    fn titled_saved_team(project: &str, config: &str, title: Option<&str>) -> config::SavedPane {
+        config::SavedPane {
+            dir: project.to_string(),
+            name: format!("{config}-{}", title.unwrap_or("untitled")),
+            command: String::new(),
+            mode: None,
+            orchestration: Some(config::OrchestrationSnapshot {
+                version: 1,
+                roles: vec!["orchestrator".to_string()],
+                start_role_index: 0,
+                orchestrator_prompt: format!("PROMPT-{}", title.unwrap_or(config)),
+                config_name: config.to_string(),
+                project_path: project.to_string(),
+                started_role_indices: Vec::new(),
+                display_title: title.map(str::to_string),
+            }),
+        }
+    }
+
+    /// Scenario: two saved instances of one configuration in one project,
+    /// titled apart, are carried; a live tab of the first is saved. The save
+    /// leaves out only the first, and keeps the second as it was saved; an
+    /// untitled instance matches a live tab titled as its configuration.
+    #[test]
+    fn a_session_save_tells_held_saved_teams_apart_by_title() {
+        let mut ui = default_ui();
+        ui.held_saved_team_restores = vec![
+            titled_saved_team("/p", "team", Some("First")),
+            titled_saved_team("/p", "team", Some("Second")),
+            titled_saved_team("/p", "team", None),
+        ];
+        let mut session = config::SavedSession {
+            panes: vec![
+                titled_saved_team("/p", "team", Some("First")),
+                titled_saved_team("/p", "team", Some("team")),
+            ],
+            ..Default::default()
+        };
+        keep_held_trust_restores(&ui, &mut session);
+        let titles: Vec<Option<&str>> = session
+            .panes
+            .iter()
+            .map(|pane| {
+                pane.orchestration
+                    .as_ref()
+                    .unwrap()
+                    .display_title
+                    .as_deref()
+            })
+            .collect();
+        assert_eq!(titles, vec![Some("First"), Some("team"), Some("Second")]);
+    }
+
+    /// Scenario: a start carries forward every saved orchestration it did
+    /// not decide about, except one rebuilt into an open tab of the same
+    /// title and folder; a plain saved pane is never carried.
+    #[test]
+    fn a_start_carries_every_saved_team_it_did_not_decide_about() {
+        let mut shell = titled_saved_team("/p", "shell", None);
+        shell.orchestration = None;
+        let saved = vec![
+            titled_saved_team("/p", "team", Some("Decided")),
+            shell,
+            titled_saved_team("/p", "team", Some("Open")),
+            titled_saved_team("/p", "team", Some("Undecided")),
+        ];
+        let decided: HashSet<usize> = [0].into_iter().collect();
+        let carried = carried_saved_teams(&saved, &decided, [("Open", "/p")].into_iter());
+        let titles: Vec<&str> = carried
+            .iter()
+            .map(|pane| {
+                pane.orchestration
+                    .as_ref()
+                    .unwrap()
+                    .display_title
+                    .as_deref()
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(titles, vec!["Undecided"]);
+    }
+
+    /// Scenario: the person closes a live orchestration tab; the carried
+    /// saved orchestration of the same team goes with it, and one titled
+    /// apart stays.
+    #[test]
+    fn closing_a_live_tab_consumes_only_its_own_carried_team() {
+        let mut ui = default_ui();
+        ui.held_saved_team_restores = vec![
+            titled_saved_team("/p", "team", Some("First")),
+            titled_saved_team("/p", "team", Some("Second")),
+        ];
+        let closed = titled_saved_team("/p", "team", Some("First"))
+            .orchestration
+            .unwrap();
+        consume_saved_teams_of_closed_tab(&mut ui, &[closed]);
+        assert_eq!(
+            serde_json::to_value(&ui.held_saved_team_restores).unwrap(),
+            serde_json::to_value(vec![titled_saved_team("/p", "team", Some("Second"))]).unwrap()
         );
     }
 
