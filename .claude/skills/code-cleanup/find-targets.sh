@@ -49,7 +49,7 @@
 set -uo pipefail
 
 # renovate: datasource=crate depName=cargo-shear
-CARGO_SHEAR_VERSION=1.14.0
+CARGO_SHEAR_VERSION=1.14.1
 # renovate: datasource=crate depName=cargo-mutants
 CARGO_MUTANTS_VERSION=27.1.0
 # renovate: datasource=npm depName=knip

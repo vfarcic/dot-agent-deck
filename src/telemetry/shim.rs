@@ -2415,8 +2415,9 @@ mod tests {
 
         let own = f.telemetry.join("own-agy.log");
         std::fs::write(&own, "a line of an earlier run\n").unwrap();
-        // Owner-only whatever the umask: a group-writable log is refused.
-        std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o600)).unwrap();
+        // Set, not left to the umask: under a umask of 0002 the file is created
+        // group-writable, which is the `shared` case below, and is not named.
+        std::fs::set_permissions(&own, std::fs::Permissions::from_mode(0o644)).unwrap();
         let own_text = own.to_str().unwrap();
         let attached = format!("-log-file={own_text}");
         for (token, args) in [

@@ -4429,6 +4429,7 @@ fn journal_restore_034_an_unrecorded_fence_survives_its_daemon() {
 }
 
 /// The fence markers in the state directory's claims folder, as written.
+#[cfg(target_os = "linux")]
 fn fence_markers(state: &Path) -> Vec<Value> {
     let dir = state.join("restore-claims");
     let Ok(entries) = std::fs::read_dir(&dir) else {

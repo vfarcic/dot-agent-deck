@@ -68,7 +68,9 @@ fn tools_present() -> bool {
 
 /// An offline `gh`: `gh api repos/{owner}/{repo}/issues/<n>` prints the file
 /// named by `PRD_STUB_ISSUE`, and every call is appended to `PRD_STUB_LOG` so a
-/// test can prove the issue was, or was not, consulted.
+/// test can prove the issue was, or was not, consulted. With `PRD_STUB_HINT`
+/// set, a successful call also prints that text on stderr, as gh 2.105.0 does
+/// when it detects an agent.
 const GH_STUB: &str = r#"#!/usr/bin/env bash
 echo "gh $*" >> "$PRD_STUB_LOG"
 case "${1:-} ${2:-}" in
@@ -78,6 +80,9 @@ case "${1:-} ${2:-}" in
       exit 1
     fi
     cat "$PRD_STUB_ISSUE"
+    if [ -n "${PRD_STUB_HINT:-}" ]; then
+      printf '%s\n' "$PRD_STUB_HINT" >&2
+    fi
     ;;
   *)
     echo "gh stand-in: unhandled invocation: $*" >&2
@@ -108,6 +113,7 @@ struct Sandbox {
     bin: PathBuf,
     log: PathBuf,
     issue: Option<PathBuf>,
+    hint: Option<String>,
 }
 
 impl Sandbox {
@@ -129,6 +135,7 @@ impl Sandbox {
             bin,
             log,
             issue: None,
+            hint: None,
             _dir: dir,
         }
     }
@@ -137,6 +144,12 @@ impl Sandbox {
     fn with_file(self, name: &str, body: &str) -> Self {
         fs::create_dir_all(self.repo.join("prds")).unwrap();
         fs::write(self.repo.join("prds").join(name), body).unwrap();
+        self
+    }
+
+    /// What the gh stand-in prints on stderr after a successful call.
+    fn with_gh_stderr_on_success(mut self, text: &str) -> Self {
+        self.hint = Some(text.to_string());
         self
     }
 
@@ -184,6 +197,10 @@ impl Sandbox {
         match &self.issue {
             Some(p) => cmd.env("PRD_STUB_ISSUE", p),
             None => cmd.env_remove("PRD_STUB_ISSUE"),
+        };
+        match &self.hint {
+            Some(h) => cmd.env("PRD_STUB_HINT", h),
+            None => cmd.env_remove("PRD_STUB_HINT"),
         };
         let mut child = cmd.spawn().expect("spawn bash");
         if let Some(input) = stdin {
@@ -455,6 +472,37 @@ fn prd_skills_011_an_unreadable_issue_is_an_error_not_a_verdict() {
         let out = sb.run(&prd_source(), bad, None);
         assert!(!out.status.success(), "usage {bad:?} must fail");
     }
+}
+
+/// gh 2.105.0 prints a multi-line hint on stderr after a SUCCESSFUL call when
+/// it detects an agent (CLAUDECODE, CLAUDE_CODE_ENTRYPOINT, AI_AGENT). On
+/// 2026-12-03 it printed one for an open pull request's `gh pr view` and
+/// `gh api …/pulls/<n>/files`, and none for an issue read, so this script was
+/// not yet hit — but it captured with `2>&1`, and any stderr on success would
+/// have trailed the issue's JSON, made jq refuse it and turned a real PRD into
+/// `SOURCE=none` ("did not parse as JSON"). The issue is gh's stdout alone.
+#[test]
+fn prd_skills_025_gh_stderr_on_success_does_not_reach_the_issue() {
+    if !tools_present() {
+        return;
+    }
+    let sb = Sandbox::new()
+        .with_issue("PRD: Close agents from the CLI", PRD_BODY, "OWNER")
+        .with_gh_stderr_on_success(crate::verify_pr_stream::GH_AGENT_HINT);
+    let out = sb.run(&prd_source(), &["42"], None);
+    let text = stdout(&out);
+    assert!(out.status.success(), "{text}");
+    assert_eq!(record(&text, "SOURCE"), Some("issue"), "{text}");
+    assert_eq!(record(&text, "PRD_CONTENT"), Some("yes"), "{text}");
+    assert_eq!(
+        record(&text, "TITLE"),
+        Some("PRD: Close agents from the CLI"),
+        "{text}"
+    );
+    assert!(
+        !text.contains("hint:"),
+        "the hint reached the records:\n{text}"
+    );
 }
 
 #[test]
