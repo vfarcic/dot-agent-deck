@@ -1344,10 +1344,11 @@ describe("TauriDeckBridge", () => {
     }
   });
 
-  /// Scenario: The same daemon reports a warned launch, then a later launcher decision clears the warning while an older refresh is still waiting for host metrics. The ordered updates clear the dashboard card's warning without a restart, and the old refresh arriving last must not put that warning back.
+  /// Scenario: The same daemon reports a warned launch, then a later launcher decision clears the warning while an older refresh is still waiting for host metrics. Snapshots carry their read-time sequence, so the old refresh arriving last must leave the dashboard card's warning cleared. A still newer snapshot reporting another unshimmed launch must show its warning again.
   it("journal/restore/214 keeps the newer same-process warning decision after a late snapshot", async () => {
     const { TauriDeckBridge } = await import("./bridge");
     const warned = structuredClone(snapshot);
+    warned.snapshotSeq = 1;
     warned.connection.incarnation = "same-process";
     warned.agents[0].incarnation = "same-process";
     warned.agents[0].restoreWarning = "it was started outside the deck's launcher.";
@@ -1360,14 +1361,23 @@ describe("TauriDeckBridge", () => {
       expect(initial.agents[0].restoreWarning).toBe(warned.agents[0].restoreWarning);
       const emit = (payload: DesktopSnapshotDto) => listeners.get("desktop://snapshot")?.({ payload });
       const visible = () => (updates.mock.calls.at(-1)?.[0] as DeckFleet)[0].agents[0];
+      const lateRefresh = structuredClone(warned);
+      lateRefresh.snapshotSeq = 2;
       const cleared = structuredClone(warned);
+      cleared.snapshotSeq = 3;
       delete cleared.agents[0].restoreWarning;
       emit(cleared);
       // No-restart control: a fresh authoritative decision clears the warning.
       expect(visible().restoreWarning).toBeUndefined();
       expect(visible().incarnation).toBe("same-process");
-      emit(warned);
+      emit(lateRefresh);
       expect(visible().restoreWarning, "late same-process refresh must not resurrect the older launch warning").toBeUndefined();
+
+      // A newer unshimmed launch in the same process is a genuine new warning.
+      const warnedAgain = structuredClone(warned);
+      warnedAgain.snapshotSeq = 4;
+      emit(warnedAgain);
+      expect(visible().restoreWarning, "a newer same-process snapshot must show a genuine new launch warning").toBe(warnedAgain.agents[0].restoreWarning);
     } finally {
       await bridge.dispose();
     }
