@@ -44,6 +44,106 @@ const TURN: Duration = Duration::from_secs(240);
 const SESSION_FLUSH: Duration = Duration::from_secs(75);
 const CONTROL: Duration = Duration::from_secs(90);
 
+fn trace_restore_focus() -> bool {
+    std::env::var_os("DAD_TRACE_RESTORE_FOCUS").is_some()
+}
+
+// Opt-in observations at the PTY boundary. A snapshot immediately after a
+// write may precede the TUI consuming it; the wait below records later frames.
+struct RestoreFocusTrace {
+    started: Instant,
+    last: RefCell<String>,
+}
+
+impl RestoreFocusTrace {
+    fn new() -> Self {
+        Self {
+            started: Instant::now(),
+            last: RefCell::new(String::new()),
+        }
+    }
+
+    fn observe(&self, deck: &common::TuiDeck, event: &str, force: bool) {
+        if !trace_restore_focus() {
+            return;
+        }
+        let frame = deck.snapshot_grid();
+        let chrome = frame
+            .lines()
+            .filter(|line| {
+                line.contains("COMMAND")
+                    || line.contains("Ctrl+D]")
+                    || line.contains("PaneInput")
+                    || line.contains("focus failed")
+                    || line.contains("Removed stale")
+                    || line.contains("restore-live-team")
+                    || line.contains("orchestrator")
+                    || line.contains("coder")
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let styles =
+            ["orchestrator", "coder"].map(|role| (role, deck.visible_text_cell_styles(role)));
+        let observed = format!("{chrome}\ncard label styles: {styles:?}");
+        if force || *self.last.borrow() != observed {
+            let unix_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis();
+            eprintln!(
+                "restore-focus unix_ms={unix_ms} elapsed_us={} event={event}\n{}",
+                self.started.elapsed().as_micros(),
+                common::redact_credentials_for_output(&observed),
+            );
+            *self.last.borrow_mut() = observed;
+        }
+    }
+
+    fn click(&self, deck: &common::TuiDeck, column: u16, row: u16) {
+        self.observe(deck, &format!("send tab click ({column},{row})"), true);
+        deck.click(column, row);
+        self.observe(deck, "tab click written", true);
+    }
+
+    fn keys(&self, deck: &common::TuiDeck, bytes: &[u8]) {
+        self.observe(deck, &format!("send keys {bytes:?}"), true);
+        deck.send_keys(bytes);
+        self.observe(deck, "keys written", true);
+    }
+
+    fn logs(&self, fixture: &LiveRestore, lifetime: &str) {
+        if !trace_restore_focus() {
+            return;
+        }
+        for log in fixture.logs.iter().cloned().chain(std::iter::once(
+            fixture.state.join(format!("{lifetime}.focus.log")),
+        )) {
+            let text = std::fs::read_to_string(&log).unwrap_or_default();
+            let relevant = text
+                .lines()
+                .filter(|line| {
+                    [
+                        "focus",
+                        "hydrate",
+                        "reconcil",
+                        "restore:",
+                        "pane input mode refused",
+                    ]
+                    .iter()
+                    .any(|needle| line.contains(needle))
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            eprintln!(
+                "restore-focus log {}:\n{}",
+                log.display(),
+                common::redact_credentials_for_output(&relevant),
+            );
+        }
+        eprintln!("{}", common::load_context::failure_report());
+    }
+}
+
 thread_local! {
     /// When this thread's test runs out of [`TEST_BUDGET`].
     static DEADLINE: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
@@ -379,7 +479,7 @@ impl LiveRestore {
         // This client does not spawn the agent; the stable daemon HOME owns
         // credentials/session files. Separate absent saved-layout paths keep
         // workspace replay (018) out of this conversation-restore test.
-        common::TuiDeck::builder()
+        let mut builder = common::TuiDeck::builder()
             .with_pty_size(180, 50)
             .with_env(
                 "DOT_AGENT_DECK_ATTACH_SOCKET",
@@ -393,8 +493,21 @@ impl LiveRestore {
                 "DOT_AGENT_DECK_SESSION",
                 self.state.join(lifetime).to_string_lossy(),
             )
-            .without_agent_credentials()
-            .launch_with_fixture("minimal")
+            .without_agent_credentials();
+        if trace_restore_focus() {
+            builder = builder
+                .with_env(
+                    "RUST_LOG",
+                    "dot_agent_deck=debug,dot_agent_deck::focus_report=trace,pane_input_mode=debug",
+                )
+                .with_env(
+                    "DOT_AGENT_DECK_LOG",
+                    self.state
+                        .join(format!("{lifetime}.focus.log"))
+                        .to_string_lossy(),
+                );
+        }
+        builder.launch_with_fixture("minimal")
     }
 
     fn start(&self, agent: Agent) -> String {
@@ -784,6 +897,7 @@ fn journal_restore_155_real_haiku_team_returns_and_reports_its_original_task() {
     skip_unless!(common::check_claude_available());
     DEADLINE.with(|deadline| deadline.set(Some(Instant::now() + TEST_BUDGET)));
     let mut fixture = LiveRestore::new_with_auto(Agent::Claude, "restore-live-team", true);
+    let trace = RestoreFocusTrace::new();
     let command = Agent::Claude.command();
     std::fs::write(fixture.repo.join(".dot-agent-deck.toml"), format!(
         "[[orchestrations]]\nname = 'restore-live-team'\n[[orchestrations.roles]]\nname = 'orchestrator'\nstart = true\ncommand = {}\n[[orchestrations.roles]]\nname = 'coder'\nclear = false\ncommand = {}\n",
@@ -811,7 +925,7 @@ fn journal_restore_155_real_haiku_team_returns_and_reports_its_original_task() {
     fixture.wait_idle(&orchestrator, &attached);
     fixture.wait_idle(&worker, &attached);
     let (column, row) = attached.wait_for_in_grid("restore-live-team");
-    attached.click(column, row);
+    trace.click(&attached, column, row);
     grid(&attached, "both interactive roles visible", |frame| {
         frame.contains("orchestrator") && frame.contains("coder")
     });
@@ -826,7 +940,18 @@ fn journal_restore_155_real_haiku_team_returns_and_reports_its_original_task() {
         "Use Bash to create {} containing only READY. Remember the task id in this deck message and the report text {report}. Do not report completion yet. End your turn and wait. Only when a person explicitly tells you to continue after the restart, use Bash to run dot-agent-deck work-done --task-id with THIS task's original id and --task with that report text. Only if work-done succeeds create {} containing only REPORTED. Never delegate, dispatch, or look up a different task id.",
         ack_path.display(),continued_path.display()
     )).unwrap();
+    trace.observe(
+        &attached,
+        "before initial focus (Ctrl+D if typing, then 1)",
+        true,
+    );
     focus(&attached, Agent::Claude);
+    trace.observe(&attached, "initial focus complete", true);
+    trace.observe(
+        &attached,
+        "submit initial delegation prompt and Enter",
+        true,
+    );
     prompt(
         &fixture,
         &attached,
@@ -948,13 +1073,28 @@ fn journal_restore_155_real_haiku_team_returns_and_reports_its_original_task() {
         !common::wait_until(Duration::from_secs(12), || continued_path.exists()),
         "restored worker must wait for a person"
     );
+    trace.observe(&attached, "before command mode (Ctrl+D if typing)", true);
     command_mode(&attached);
+    trace.observe(&attached, "command mode observed", true);
     let (column, row) = attached.wait_for_in_grid("restore-live-team");
-    attached.click(column, row);
-    attached.send_keys(b"2");
-    grid(&attached, "restored worker focused", |frame| {
+    trace.click(&attached, column, row);
+    trace.keys(&attached, b"2");
+    let focused = attached.wait_for_grid_predicate_within(control(), |frame| {
+        trace.observe(&attached, "waiting for restored worker focus", false);
         frame.contains("[Command Mode Ctrl+D]")
     });
+    trace.observe(&attached, "restored worker focus wait ended", true);
+    trace.logs(&fixture, "team-after.toml");
+    assert!(
+        focused,
+        "restored worker focused:\n{}",
+        attached.snapshot_grid()
+    );
+    trace.observe(
+        &attached,
+        "submit restored worker resume prompt and Enter",
+        true,
+    );
     prompt(
         &fixture,
         &attached,
@@ -963,6 +1103,7 @@ fn journal_restore_155_real_haiku_team_returns_and_reports_its_original_task() {
         "Continue the task you received before the restart. Report it with its original task id and the report text from your conversation, then write its REPORTED sentinel only if that command succeeds. Do not look up or request another task. ResumeNow155.",
         "ResumeNow155.",
     );
+    trace.observe(&attached, "restored worker prompt submitted", true);
     common::wait_for_file_trimmed_eq(&continued_path, "REPORTED", turn()).unwrap_or_else(
         |observed| {
             panic!(
@@ -991,6 +1132,8 @@ fn journal_restore_155_real_haiku_team_returns_and_reports_its_original_task() {
         "the restored orchestrator must receive the real worker's report for task {task_id}"
     );
     assert_eq!(std::fs::read_to_string(&ack_path).unwrap().trim(), "READY");
+    trace.observe(&attached, "original task reported", true);
+    trace.logs(&fixture, "team-after.toml");
 }
 
 /// Scenario: Launch real interactive Haiku by Claude's absolute path in an isolated pane and ask it to write a uniquely named sentinel. After that visible turn, its TUI card warns that the agent will not come back after a restart because it bypassed the launcher.
@@ -1084,6 +1227,12 @@ fn spawn_with_auto(
     ];
     if !automatic {
         env.push(("DOT_AGENT_DECK_AUTO_RESTORE", "off"));
+    }
+    if trace_restore_focus() {
+        env.push((
+            "RUST_LOG",
+            "dot_agent_deck=debug,dot_agent_deck::focus_report=trace,pane_input_mode=debug",
+        ));
     }
     let key = std::env::var("ANTHROPIC_API_KEY")
         .ok()
