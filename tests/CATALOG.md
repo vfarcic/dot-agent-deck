@@ -1962,6 +1962,22 @@ The daemon's lifecycle record under `<state_dir>/work-journal/` (`docs/develop/w
 - **Does not assert:** a full orphan socket request or Linux behavior.
 - **Platform coverage:** macOS only; Linux cannot execute this test.
 
+##### journal/restore/201 — Superseded startup hydration cannot badge the successor as an orchestrator.
+
+- **Layer:** L2 PTY-attached production startup loop and subscriber, lane 1 (`tests/e2e_startup_hydration_restart.rs`).
+- **Agent:** synthetic attach-protocol daemon with named processes A and B; no agent process or credential.
+- **Asserts:** B's ordinary agent on reused pane 1 is applied by the subscriber before A's accepted coordinator attach returns; after production restart cleanup, the Dashboard has no ORCHESTRATOR badge or A orchestration tab. The same startup without the superseding restart retains A's coordinator badge and tab.
+- **Does not assert:** direct contents of the TUI process's private role/cwd/orchestrator maps, real daemon process termination, real agents or desktop rendering.
+- **Platform coverage:** mac+linux.
+
+##### journal/restore/202 — Superseded startup hydration cannot suppress a saved shell.
+
+- **Layer:** L2 PTY-attached production startup loop and subscriber, lane 1 (`tests/e2e_startup_hydration_restart.rs`).
+- **Agent:** synthetic attach-protocol daemon with named processes A and B; no agent process or credential.
+- **Asserts:** a delayed accepted attach for A's saved shell returns after B's ordinary agent is carded, B's automatic restore status is read, and the saved shell is started on B and appears on the Dashboard. No-restart controls keep A's existing shell without a duplicate and restore the shell when A lacks it.
+- **Does not assert:** real shell PTY execution, a direct inspection of the private SavedRestore enum, real daemon process termination, real agents or desktop rendering.
+- **Platform coverage:** mac+linux.
+
 ##### journal/compat/001 — Lines of a newer schema or an unknown kind are skipped and kept.
 - **Layer:** L2 headless `daemon serve`, lane 1 (`tests/e2e_work_journal.rs`), on a state directory planted before it starts.
 - **Agent:** none.
